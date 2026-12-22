@@ -12,7 +12,8 @@ export function webCsp(html: string, authDomain: string | null): string {
   const photos = [3, 4, 5, 6].map((n) => `https://lh${n}.googleusercontent.com`).join(' ');
   return [
     "default-src 'self'",
-    `script-src 'self' ${hashes.join(' ')} https://apis.google.com`.replace(/ +/g, ' '),
+    // 'wasm-unsafe-eval': compiling the app's own WebAssembly (the spelling checker, #303) – never JS eval.
+    `script-src 'self' 'wasm-unsafe-eval' ${hashes.join(' ')} https://apis.google.com`.replace(/ +/g, ' '),
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob: ${photos}`,
     "font-src 'self'",

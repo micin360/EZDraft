@@ -1,0 +1,151 @@
+/* ------------------------------------------------------------------ find and replace in the script (#340, D-166) */
+/* A zero-height sticky host at the top of the script view: the bar floats over the page without moving it. */
+.find-host {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 20;
+}
+.find-bar {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-3);
+  width: min(560px, calc(100% - 2 * var(--sp-3)));
+  box-sizing: border-box;
+  padding: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-2);
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+}
+.find-bar[hidden],
+.find-row[hidden],
+.find-where-pop[hidden] {
+  display: none;
+}
+.find-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.find-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: var(--ctl-h);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font: inherit;
+}
+.find-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* Nothing found: told by the counter's text too, never by the colour alone. */
+.find-input.find-none {
+  border-color: var(--danger);
+}
+.find-count {
+  min-width: 5.5em;
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  text-align: center;
+  white-space: nowrap;
+}
+.find-opt {
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-mini);
+}
+.find-bar .icon-only svg {
+  transition: transform var(--dur-fast) var(--ease);
+}
+.find-prev svg {
+  transform: rotate(180deg);
+}
+.find-toggle-replace[aria-expanded='false'] svg {
+  transform: rotate(-90deg);
+}
+.find-where {
+  font-size: var(--fs-mini);
+  white-space: nowrap;
+}
+.find-where-pop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-panel);
+}
+.find-where-sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 140px;
+}
+.find-where-sec:last-child {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  flex: 1;
+}
+.find-where-head {
+  grid-column: 1 / -1;
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+}
+.find-check {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--chip-h);
+  cursor: pointer;
+}
+.find-where-all {
+  grid-column: 1 / -1;
+  justify-self: start;
+  font-size: var(--fs-mini);
+}
+.find-status {
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  overflow-wrap: anywhere;
+}
+.find-status:empty {
+  display: none;
+}
+.find-status-label {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.find-status-hit {
+  border-radius: 2px;
+  background: var(--accent-weak);
+  color: var(--text-1);
+}
+/* Said to screen readers only (the counter is aria-hidden; the status speaks it). */
+.find-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* Touch (iPad): the controls reach the 44 px target (D-089). */
+@media (pointer: coarse) {
+  .find-bar .btn,
+  .find-input {
+    min-height: var(--touch);
+  }
+}

@@ -22,6 +22,8 @@ const PATHS = {
   chart: 'M2.75 13.25h10.5M4.75 11V8M8 11V4.5M11.25 11V6.5',
   printer: 'M4.5 6V2.75h7V6M4.5 11.5H3.25a.75.75 0 0 1-.75-.75v-4c0-.4.35-.75.75-.75h9.5c.4 0 .75.35.75.75v4c0 .4-.35.75-.75.75H11.5M4.5 9.5h7v3.75h-7Z',
   x: 'M4 4l8 8M12 4l-8 8',
+  /** Režim soustředění (#343): four corners of a frame. */
+  focus: 'M2.75 6V2.75H6M10 2.75h3.25V6M13.25 10v3.25H10M6 13.25H2.75V10',
   trash: 'M3 4.5h10M5.75 4.5V3.25c0-.4.35-.75.75-.75h3c.4 0 .75.35.75.75V4.5M4.75 4.5l.55 8.1c0 .4.35.65.75.65h3.9c.4 0 .75-.25.75-.65l.55-8.1M6.5 7v4M9.5 7v4',
   // workspaces (issue #83)
   'file-text': 'M4 1.75h5.5l3 3v9.5H4ZM9.5 1.75v3h3M6 8h4.5M6 10.5h4.5',
@@ -32,11 +34,24 @@ const PATHS = {
   coins:
     'M8 2.75a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 1 0 0-10.5ZM9.75 6.25C9.4 5.6 8.8 5.25 8 5.25c-1 0-1.75.55-1.75 1.35 0 1.9 3.5.9 3.5 2.8 0 .8-.75 1.35-1.75 1.35-.8 0-1.4-.35-1.75-1M8 4.25v1M8 10.75v1',
   check: 'M3 8.25 6.5 11.75 13 4.75',
+  // Formatting (#353): a highlighter and „clear formatting“ (a T crossed out).
+  highlighter: 'M9.25 2.75l4 4-5.5 5.5h-4v-4ZM6.25 5.75l4 4M2.75 13.25h6',
+  'clear-format': 'M3.25 3.25h7.5M7 3.25v9.5M10.25 10l3 3M13.25 10l-3 3',
+  // A letter over a wavy line: spelling (#303).
+  spell: 'M3.25 9.5 6 2.75 8.75 9.5M4.25 7.25h3.5M2.25 12.75c1-.9 2-.9 3 0s2 .9 3 0 2-.9 3 0 2 .9 2.5.4',
   export: 'M8 2.25v7.5M5 5.25 8 2.25l3 3M3 10.25v2.5a.75.75 0 0 0 .75.75h8.5a.75.75 0 0 0 .75-.75v-2.5',
   palette: 'M8 2.25a5.75 5.75 0 0 0 0 11.5c.9 0 1.25-.6 1.25-1.15 0-.75-.6-1-.6-1.6 0-.55.45-.95 1-.95h1.6a2.5 2.5 0 0 0 2.5-2.5c0-2.9-2.6-5.3-5.75-5.3ZM4.9 7.6h.1M6.6 4.9h.1M9.6 4.9h.1',
   // Quotation marks: the Rešerše workspace and citations (#284).
   quote: 'M3 11.75c1.6-.6 2.5-1.9 2.5-3.75V4.25H2.75V7.5H5.5M9.5 11.75c1.6-.6 2.5-1.9 2.5-3.75V4.25H9.25V7.5H12',
+  // A picture (#359, D-177): a frame with a sun and a hill.
+  image: 'M2.75 3.25h10.5c.4 0 .75.35.75.75v8c0 .4-.35.75-.75.75H2.75A.75.75 0 0 1 2 12V4c0-.4.35-.75.75-.75ZM2.5 11l3.5-3.5 2.5 2.5 1.75-1.75L13.5 11.5M10.25 6.25h.1',
   camera: 'M2.25 4.75h8c.4 0 .75.35.75.75v5c0 .4-.35.75-.75.75h-8a.75.75 0 0 1-.75-.75v-5c0-.4.35-.75.75-.75ZM11 7l3.25-1.75v5.5L11 9',
+  // Paragraph alternates (#346): two opposite arrows – one version for another.
+  swap: 'M2.75 5.5h10.5M10.5 2.75l2.75 2.75-2.75 2.75M13.25 10.5H2.75M5.5 7.75 2.75 10.5l2.75 2.75',
+  // The stash (#355): a box with a lid – material put aside.
+  archive: 'M2 3.25h12v2.5H2zM3 5.75v6.5c0 .4.35.75.75.75h8.5c.4 0 .75-.35.75-.75v-6.5M6.5 8.25h3',
+  // A footnote (#359, D-177): lines of text with a raised „1“ after the first.
+  footnote: 'M2.75 5h6.5M2.75 8.5h10.5M2.75 12h10.5M11.25 3.25 12.5 2.5v3.75',
 } as const;
 
 export type IconName = keyof typeof PATHS;

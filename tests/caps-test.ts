@@ -11,7 +11,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const rev = (rw: unknown) => ({ updatedAt: 1, version: 1, rw }) as never;
 
-eq('this app: level 13 (#297: shot, general text and act break elements, D-153)', APP_LEVEL, 13);
+eq('this app: at least level 13 (#297, D-153) – the format number from then on (D-185)', APP_LEVEL >= 13, true);
 // Normalised: 2…1000 kept, 1 = anyone (dropped), anything else there = unreadable (as if newer).
 eq('rw normalised', [2, 3, 1000, 1, undefined].map((rw) => normalizeRev(rev(rw)).rw ?? null), [2, 3, 1000, null, null]);
 eq('rw damaged -> unreadable', [0, -1, 2.5, '3', null, 1001, {}, true].map((rw) => normalizeRev(rev(rw)).rw), Array(8).fill(RW_UNREADABLE));
@@ -26,22 +26,17 @@ const json = (r: unknown) => JSON.stringify({ blocks: [], rev: r });
 eq('tooNewJson: from the raw stamp', [json({ updatedAt: 1, version: 1, rw: APP_LEVEL + 1 }), json({ updatedAt: 1, version: 1, rw: 'x' }), json({ updatedAt: 1, version: 1, lv: 9 }), json(undefined), '{', '', undefined].map((j) => tooNewJson(j)), [true, true, false, false, false, false, false]);
 eq('a higher lv alone is no lock (D-099: only rw)', tooNewJson(json({ updatedAt: 1, version: 1, lv: 50 })), false);
 
-// The next stamp keeps a write level up to this app's – a copy of a newer app's project is this app's own.
-eq('nextRev: every save at least the write level of one list of lines (D-132)', [nextRev(null, 5), nextRev(at(2), 5), nextRev(at(4), 5), nextRev(at(5), 5)], [{ updatedAt: 5, version: 1, lv: APP_LEVEL, rw: 5 }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 5 }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 5 }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 5 }]);
-eq('nextRev: a write level up to this app kept, above it not (a copy is this app\'s)', [nextRev(at(6), 5), nextRev(at(APP_LEVEL), 5), nextRev(at(APP_LEVEL + 1), 5), nextRev(at(RW_UNREADABLE), 5)], [{ updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 6 }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: APP_LEVEL }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 5 }, { updatedAt: 5, version: 2, lv: APP_LEVEL, rw: 5 }]);
-// D-142: a project with a sequence is written at level 6 – older apps open it read-only; the level stays when the last one goes.
+// D-185: every save is written at the format number, whatever the project holds and whatever level it had –
+// a copy of a newer app's project is this app's own.
+const S = (version: number) => ({ updatedAt: 5, version, lv: APP_LEVEL, rw: APP_LEVEL });
+eq('nextRev: every save at the format number (D-185)', [nextRev(null, 5), nextRev(at(2), 5), nextRev(at(4), 5), nextRev(at(5), 5)], [S(1), S(2), S(2), S(2)]);
+eq('nextRev: also from a level above this app (a copy is this app\'s)', [nextRev(at(6), 5), nextRev(at(APP_LEVEL), 5), nextRev(at(APP_LEVEL + 1), 5), nextRev(at(RW_UNREADABLE), 5)], [S(2), S(2), S(2), S(2)]);
+// The former levels by content (D-142 sequences 6, D-143 tags 7): no longer of any account – the format number.
 {
   const withSeq = (seq: Record<string, unknown> | undefined) => ({ ...at(5), beatBoard: { canvas: seq === undefined ? {} : { seq } } }) as never;
-  eq('nextRev: a sequence -> rw 6; none, empty or unknown -> 5', [nextRev(withSeq({ q1: { a: 'act1', s: 0, l: 5 } }), 5).rw, nextRev(withSeq({}), 5).rw, nextRev(withSeq(undefined), 5).rw], [6, 5, 5]);
-  eq('nextRev: rw 6 kept after the last sequence is deleted', nextRev({ ...(withSeq({}) as object), rev: { updatedAt: 1, version: 1, rw: 6 } } as never, 5).rw, 6);
-  eq('contentLevel: only with a sequence', [contentLevel(withSeq({ q1: { a: 'act1', s: 0, l: 5 } })), contentLevel(withSeq({})), contentLevel(null), contentLevel({} as never)], [6, 0, 0, 0]);
-}
-// D-143: a project with a tagged card is written at level 7 (above sequences); the level stays when the last tag goes.
-{
-  const withTags = (tags: Record<string, unknown> | undefined, seq?: Record<string, unknown>) => ({ ...at(5), beatBoard: { canvas: { ...(tags === undefined ? {} : { tags }), ...(seq ? { seq } : {}) } } }) as never;
-  eq('nextRev: a tag -> rw 7 (also with sequences); none, empty or unknown -> 5', [nextRev(withTags({ c1: { v: '+' } }), 5).rw, nextRev(withTags({ c1: { v: '+' } }, { q1: { a: 'act1', s: 0, l: 5 } }), 5).rw, nextRev(withTags({}), 5).rw, nextRev(withTags(undefined), 5).rw], [7, 7, 5, 5]);
-  eq('nextRev: rw 7 kept after the last tag is deleted', nextRev({ ...(withTags({}) as object), rev: { updatedAt: 1, version: 1, rw: 7 } } as never, 5).rw, 7);
-  eq('contentLevel: 7 with a tag, 6 with only a sequence', [contentLevel(withTags({ c1: { r: 'climax' } })), contentLevel(withTags({}, { q1: { a: 'act1', s: 0, l: 5 } }))], [7, 6]);
+  const withTags = (tags: Record<string, unknown> | undefined) => ({ ...at(5), beatBoard: { canvas: tags === undefined ? {} : { tags } } }) as never;
+  eq('nextRev: with or without a sequence or a tag – the format number', [withSeq({ q1: { a: 'act1', s: 0, l: 5 } }), withSeq({}), withSeq(undefined), withTags({ c1: { v: '+' } }), withTags({})].map((p) => nextRev(p, 5).rw), Array(5).fill(APP_LEVEL));
+  eq('contentLevel: the format number for any project, none = 0', [contentLevel(withSeq({ q1: { a: 'act1', s: 0, l: 5 } })), contentLevel(withTags({})), contentLevel({} as never), contentLevel(null)], [APP_LEVEL, APP_LEVEL, APP_LEVEL, 0]);
 }
 // #149 (D-114): the canvas parts a version this device knew had and an older app's save doesn't have at all.
 {

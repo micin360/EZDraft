@@ -1,0 +1,216 @@
+/* ------------------------------------------------------------------ Formátování textu (#353, D-175)
+   Formatted text in the script and on the printed pages: spans of formatdom.ts (`.fm` + a class per style,
+   `data-hl` = a highlight colour of the fixed palette). The page stays white in every theme (#81), so the
+   colours are the same in the light and the dark theme; they print as they are (print-color-adjust). */
+.fm-b {
+  font-weight: 700;
+}
+.fm-i {
+  font-style: italic;
+}
+.fm-u {
+  text-decoration-line: underline;
+}
+.fm-s {
+  text-decoration-line: line-through;
+}
+.fm-u.fm-s {
+  text-decoration-line: underline line-through;
+}
+.fm[data-hl] {
+  background-color: var(--fm-hl, transparent);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  border-radius: 2px;
+}
+.fm[data-hl='yellow'] {
+  --fm-hl: #ffe066;
+}
+.fm[data-hl='green'] {
+  --fm-hl: #a6e3a1;
+}
+.fm[data-hl='blue'] {
+  --fm-hl: #a5d8ff;
+}
+.fm[data-hl='pink'] {
+  --fm-hl: #fcc2d7;
+}
+.fm[data-hl='orange'] {
+  --fm-hl: #ffc078;
+}
+.fm[data-hl='violet'] {
+  --fm-hl: #d0bfff;
+}
+
+/* ------------------------------------------------------------------ the bar */
+.fmt-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-2);
+  color: var(--text-1);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  z-index: 30;
+}
+.fmt-bar[hidden],
+.fmt-pal[hidden] {
+  display: none;
+}
+/* At the bottom of the script view: stays in sight while the script scrolls under it. */
+.fmt-bar.bottom {
+  position: sticky;
+  bottom: var(--sp-3);
+  width: fit-content;
+  margin: var(--sp-3) auto 0;
+}
+/* Over the selection: placed by formatbar.ts (window coordinates). */
+.fmt-bar.bubble {
+  position: fixed;
+}
+#app.focus-mode .fmt-bar.bottom {
+  display: none;
+}
+.fmt-btn {
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  padding: 0 var(--sp-2);
+  justify-content: center;
+}
+.fmt-btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.fmt-bold {
+  font-weight: 700;
+}
+.fmt-italic {
+  font-style: italic;
+  font-family: Georgia, serif;
+}
+.fmt-underline {
+  text-decoration: underline;
+}
+.fmt-strike {
+  text-decoration: line-through;
+}
+.fmt-hl-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.fmt-hl {
+  position: relative;
+}
+.fmt-swatch {
+  position: absolute;
+  left: 25%;
+  right: 25%;
+  bottom: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--sw, transparent);
+}
+.fmt-hl-more {
+  min-width: 0;
+  padding: 0 2px;
+}
+.fmt-pal {
+  position: absolute;
+  bottom: calc(100% + var(--sp-1));
+  left: 0;
+  display: flex;
+  gap: var(--sp-1);
+  padding: var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-2);
+}
+.fmt-bar.bubble .fmt-pal {
+  bottom: auto;
+  top: calc(100% + var(--sp-1));
+}
+.fmt-color {
+  width: var(--ctl-h);
+  height: var(--ctl-h);
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--border-ctl);
+  background: var(--sw, transparent);
+  justify-content: center;
+}
+.fmt-color[aria-pressed='true'] {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (pointer: coarse) {
+  .fmt-btn,
+  .fmt-color {
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+}
+
+/* Footnotes (#359, D-177): the number stands right after its character, raised – drawn over the gap after it,
+   taking no width, so the lines wrap exactly as the pagination counts them. Numbered through the script as
+   printed (data-n – editor.ts / print.ts); a working note's own (never printed) only shows a star. */
+.fm-fn {
+  position: relative;
+}
+.fm-fn::after {
+  position: absolute;
+  left: 100%;
+  top: -0.45em;
+  font-size: 0.7em;
+  line-height: 1;
+  white-space: nowrap;
+  content: attr(data-n);
+}
+.script .fm-fn::after {
+  color: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
+}
+.script .fm-fn {
+  text-decoration: underline dotted var(--accent);
+  text-underline-offset: 0.2em;
+}
+.script .el[data-type='note'] .fm-fn::after {
+  content: '*';
+}
+
+/* A footnote's bubble (footnoteview.ts): placed next to its mark (window coordinates). */
+.fn-bubble {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-2);
+}
+.fn-bubble[hidden] {
+  display: none;
+}
+.fn-bubble-n {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}
+.fn-bubble-text {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+.fn-bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

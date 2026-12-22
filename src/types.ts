@@ -1,9 +1,17 @@
 import { cleanShortText, stripInvisible } from './shorttext';
+import { cleanTextMarks, type TextMark } from './textmarks';
+import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
+import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note' | 'image';
 
-/** Order used for Ctrl/Cmd + 1…9. */
-export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
+/** Order used for Ctrl/Cmd + 1…9 and 0 (the tenth, the working note – #341, D-165). */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act', 'note'];
+/**
+ * Every element type a script may have: the ten above and the image paragraph (#359, D-177 – inserted, never
+ * switched to, so it has no number and no button of the types).
+ */
+export const ELEMENT_TYPES: readonly ElementType[] = [...ELEMENT_ORDER, 'image'];
 
 /**
  * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
@@ -14,6 +22,13 @@ export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
 export const ELEMENTS_LEVEL = 13;
 /** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
 export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
+/** Whether a project's script has a working note (#341, D-165). */
+export const hasNotes = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => b.type === 'note');
+/**
+ * A working note (#341, D-165): the writer's own paragraph in the script – never counted in the pages, the
+ * words or the format check, printed only in the margin when chosen, left out of FDX and plain text.
+ */
+export const isNote = (b: Pick<Block, 'type'> | null | undefined): boolean => b?.type === 'note';
 
 export const ELEMENT_LABELS: Record<ElementType, string> = {
   scene: 'Scéna',
@@ -25,6 +40,8 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   shot: 'Záběr',
   general: 'Obecný',
   act: 'Nový akt',
+  note: 'Pracovní poznámka',
+  image: 'Obrázek',
 };
 
 export interface Block {
@@ -35,6 +52,10 @@ export interface Block {
   synopsis?: string;
   /** Plot line id (only meaningful on scene headings). */
   color?: string;
+  /** 1 = this cue's speech stands in the right column next to the speech before it (dual dialogue, #350, D-170). */
+  dual?: 1;
+  /** The picture of an image paragraph (#359, D-177; only on type `image` – its text is the caption). */
+  img?: BlockImage;
 }
 
 export interface TitleMeta {
@@ -44,6 +65,21 @@ export interface TitleMeta {
   source: string;
   draftDate: string;
   contact: string;
+  // Optional text fields (#344, D-168, titlepage.ts): absent = empty.
+  subtitle?: string;
+  /** The contact block on the right (`contact` is the left one). */
+  contactR?: string;
+  /** Intro pages before page 1, separated by a line „===“. */
+  intro?: string;
+  /** Header / footer templates: left, centre, right. */
+  hdrL?: string;
+  hdrC?: string;
+  hdrR?: string;
+  ftrL?: string;
+  ftrC?: string;
+  ftrR?: string;
+  /** „1“ = header and footer on the script's first page too. */
+  hfFirst?: string;
 }
 
 export interface PlotLine {
@@ -203,6 +239,11 @@ export interface BeatCanvas {
    * of the Bible, story value and structural role. Apart from the beat for the same reason as `scenes`.
    */
   tags?: Record<string, BeatTags>;
+  /**
+   * `c:<beat id>` / `a:<act id>` / `q:<sequence id>` -> who the card, act or sequence is assigned to and its
+   * status (#348, D-174; see workdata.ts). Only for items that exist, as the tags.
+   */
+  work?: Record<string, WorkMark>;
 }
 
 /**
@@ -291,7 +332,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -333,8 +374,18 @@ export const DEFAULT_NOTE_TAGS: NoteTag[] = [
 
 // ------------------------------------------------------------------ revisions (colored pages)
 
-/** Industry order of revision colours: White → Blue → Yellow → Green → Pink → Gold → Salmon. */
-export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = [
+/** A revision colour: its name, the paper of its pages and the mark (asterisks, underline) in the text. */
+export interface RevColor {
+  name: string;
+  paper: string;
+  mark: string;
+}
+
+/**
+ * The order of revision colours before D-169 (White → Blue → Yellow → Green → Pink → Gold → Salmon): only
+ * for a revision whose colour was chosen by its name (an FDX import, #301) and never stored – its colour stays.
+ */
+export const LEGACY_REVISION_COLORS: RevColor[] = [
   { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
   { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
   { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
@@ -344,15 +395,36 @@ export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = 
   { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
 ];
 
+/**
+ * The industry (WGA) order of revision colours (D-169): White (the original draft) → Blue → Pink → Yellow →
+ * Green → Goldenrod → Buff → Salmon → Cherry, then „Bílá 2“ … The default of a project's colour list.
+ */
+export const REVISION_COLORS: RevColor[] = [
+  { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
+  { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
+  { name: 'Růžová', paper: '#ffe0ef', mark: '#d6409f' },
+  { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
+  { name: 'Zelená', paper: '#dcf5dc', mark: '#30a46c' },
+  { name: 'Zlatá', paper: '#f9e3a6', mark: '#b8860b' },
+  { name: 'Béžová', paper: '#f3e6cc', mark: '#a0784a' },
+  { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
+  { name: 'Třešňová', paper: '#ffccd5', mark: '#c9183f' },
+];
+
 export interface Revision {
   id: string;
-  /** Index into REVISION_COLORS (wraps around for "double" colours). */
+  /** Place in the colour order when it was started (1 = the first revision; wraps around for „Modrá 2“). */
   colorIndex: number;
   /** e.g. "Modrá" or "Modrá 2" */
   name: string;
   /** ISO date when the revision was started */
   date: string;
   locked: boolean;
+  /**
+   * Its own colour (D-169): set when it is started or the revisions are changed. Absent (a revision of an
+   * app before D-169) = by its place in the project's colour list (`revisions.ts` revisionLook).
+   */
+  color?: RevColor;
 }
 
 /** Revised text in one element: [start, end, revisionId] ranges, plus a whole-line mark for deletions. */
@@ -367,14 +439,70 @@ export interface RevisionState {
   current: string | null;
   list: Revision[];
   marks: Record<string, BlockRevision>;
+  /** The project's ordered colour list (D-169); absent = REVISION_COLORS. The first is the original draft. */
+  palette?: RevColor[];
 }
 
 export function emptyRevisions(): RevisionState {
   return { active: false, current: null, list: [], marks: {} };
 }
 
-export function revisionColor(r: Revision | undefined) {
-  return REVISION_COLORS[(r?.colorIndex ?? 0) % REVISION_COLORS.length];
+/** At most this many colours in a project's list (D-169). */
+export const REV_PALETTE_MAX = 20;
+/** A colour's name: at most this many characters. */
+export const REV_COLOR_NAME_MAX = 40;
+
+/** A valid revision colour or null (also from collaborators). Idempotent. */
+export function cleanRevColor(v: unknown): RevColor | null {
+  if (!isObj(v)) return null;
+  const paper = cleanColor(v.paper);
+  const mark = cleanColor(v.mark);
+  const name = cleanShortText(txt(v.name), REV_COLOR_NAME_MAX);
+  return paper && mark && name ? { name, paper, mark } : null;
+}
+
+/** A valid colour list (at least 2 colours, at most REV_PALETTE_MAX) or undefined = the default. */
+export function cleanRevPalette(v: unknown): RevColor[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.map(cleanRevColor).filter((c): c is RevColor => !!c).slice(0, REV_PALETTE_MAX);
+  return out.length >= 2 ? out : undefined;
+}
+
+// ------------------------------------------------------------------ locked pages (D-169)
+
+/**
+ * Where a locked page starts (D-169): the element (`b`) and the offset in it (`o`, > 0 when the page starts
+ * inside a paragraph or a speech's dialogue), with the page's number then (`p`).
+ */
+export interface PageAnchor {
+  b: string;
+  o: number;
+  p: number;
+}
+
+/** Locked pages: their numbers stay, new material makes A-pages (12A), removed pages join (11–12). */
+export interface PageLock {
+  pages: PageAnchor[];
+}
+
+/** At most this many locked pages (a hostile file never makes pagination slow). */
+export const PAGE_LOCK_MAX = 5000;
+
+/** A valid page lock or undefined (unlocked). Pages in increasing order of their numbers. Idempotent. */
+export function cleanPageLock(v: unknown): PageLock | undefined {
+  if (!isObj(v) || !Array.isArray(v.pages)) return undefined;
+  const pages: PageAnchor[] = [];
+  let last = 0;
+  for (const a of v.pages.slice(0, PAGE_LOCK_MAX)) {
+    if (!isObj(a)) continue;
+    const b = str(a.b);
+    const p = a.p;
+    const o = a.o;
+    if (!b || typeof p !== 'number' || !Number.isInteger(p) || p <= last) continue;
+    pages.push({ b, o: typeof o === 'number' && Number.isInteger(o) && o > 0 ? o : 0, p });
+    last = p;
+  }
+  return pages.length ? { pages } : undefined;
 }
 
 // ------------------------------------------------------------------ script lock (scene numbers)
@@ -402,8 +530,31 @@ export interface BibleEntity {
   images: string[];
   /** Daily rate for the budget (characters = actor's fee, locations = rental); multiplied by shooting days. */
   dayRate?: number;
+  /** Category of the scene breakdown (D-171): a built-in id or a project's own (`bible.cats`); missing = from the kind and `category`. */
+  bd?: string;
   updatedAt: number;
 }
+
+/** Tagged text in the script (D-171): anchored like a citation – element id, offsets and the tagged text. */
+export interface BreakdownMark {
+  id: string;
+  blockId: string;
+  start: number;
+  end: number;
+  quote: string;
+  entityId: string;
+}
+/** A project's own category of the scene breakdown (D-171). */
+export interface BreakdownCat {
+  id: string;
+  name: string;
+}
+export const BD_MARKS_MAX = 3000;
+/** Read back (a file, the shared document, a merge of two devices adds both sides' marks): never cut at the cap of adding. */
+export const BD_MARKS_READ_MAX = 20000;
+export const BD_CATS_READ_MAX = 200;
+export const BD_CATS_MAX = 40;
+export const BD_CAT_NAME_MAX = 40;
 
 export type Character = BibleEntity & { kind: 'character' };
 export type Location = BibleEntity & { kind: 'location' };
@@ -420,6 +571,10 @@ export interface SceneEntityLink {
 export interface ProjectBible {
   entities: BibleEntity[];
   links: SceneEntityLink[];
+  /** Tagged text of the scene breakdown (D-171); missing = none. */
+  marks?: BreakdownMark[];
+  /** The project's own breakdown categories (D-171); missing = none. */
+  cats?: BreakdownCat[];
 }
 
 export const emptyBible = (): ProjectBible => ({ entities: [], links: [] });
@@ -469,7 +624,7 @@ export const emptySchedule = (): ShootingSchedule => ({ days: [] });
 
 // ------------------------------------------------------------------ Production Budget
 
-export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'locations' | 'equipment' | 'post';
+export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'wardrobe' | 'locations' | 'equipment' | 'post';
 
 export interface BudgetCategory {
   id: BudgetCategoryId;
@@ -480,7 +635,8 @@ export interface BudgetCategory {
 export const BUDGET_CATEGORIES: BudgetCategory[] = [
   { id: 'atl', name: 'Above-the-line', hint: 'Práva, scénář, režie, produkce, hlavní tvůrci' },
   { id: 'cast', name: 'Herci (Cast)', hint: 'Honoráře herců, komparz, dabing' },
-  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, maska, kostýmy …' },
+  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, produkce …' },
+  { id: 'wardrobe', name: 'Kostýmy a masky', hint: 'Kostýmy, masky, účesy, maskéři a kostyméři' },
   { id: 'locations', name: 'Lokace', hint: 'Pronájmy, povolení, doprava, catering' },
   { id: 'equipment', name: 'Technika', hint: 'Kamery, světla, grip, rekvizity, vozidla' },
   { id: 'post', name: 'Postprodukce', hint: 'Střih, barvy, zvuk, VFX, hudba' },
@@ -566,6 +722,45 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /** Locked pages (#345, D-169). Absent = unlocked. Synchronised as `f/pageLock`. */
+  pageLock?: PageLock;
+  /**
+   * Formatting of the script's text (#353, D-175): bold, italic, underline, strikethrough and highlights as
+   * ranges of an element's text – the text itself stays plain. Absent = none. Synchronised as formatting of
+   * the elements' shared texts (engine.ts).
+   */
+  textMarks?: TextMark[];
+  /**
+   * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
+   * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
+   * `wst`, `wmark`, `wtask` and their places `word`.
+   */
+  work?: ProjectWork;
+  /**
+   * Alternate versions of script paragraphs (#346, D-172). Absent = unknown (an older file): its absence never
+   * deletes anything (sync, merge). Synchronised as `alt`.
+   */
+  alts?: Alt[];
+  /**
+   * The pictures of the script's image paragraphs by content address (#359, D-177; scriptimages.ts): each
+   * once, only those the script shows when saved. Absent = none. Synchronised in `img/<address>` (D-084).
+   */
+  scriptImages?: Record<string, string>;
+  /**
+   * The stash of discarded material and omitted scenes (#355, D-173). Absent = unknown (an older file): its
+   * absence never deletes anything (sync, merge). Synchronised as `stash` (items) and `sblk` (paragraphs).
+   */
+  stash?: ProjectStash;
+  /**
+   * This project is a branch of another one (#358, D-179): which branch, of what, and the main version's content
+   * when it was made (the base of a merge back). Local to the file, never synchronised (as `share`).
+   */
+  branch?: BranchLink;
+  /**
+   * The branches made of this project and their state (#358, D-179). Absent = unknown (an older file): its absence
+   * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
+   */
+  branches?: BranchRecord[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -601,6 +796,8 @@ export interface PageLayout extends PageGeometry {
   width?: 61;
   /** Paragraphs may break between any two lines (#298); absent = only at the end of a sentence. */
   breakAnywhere?: true;
+  /** A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); absent = kept whole. */
+  splitDual?: true;
 }
 
 const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
@@ -622,7 +819,8 @@ export function cleanPageLayout(raw: unknown): PageLayout | undefined {
   if (raw.std === true) out.std = true;
   if (raw.width === 61) out.width = 61;
   if (raw.breakAnywhere === true) out.breakAnywhere = true;
-  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && isStandardGeometry(out) ? undefined : out;
+  if (raw.splitDual === true) out.splitDual = true;
+  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && !out.splitDual && isStandardGeometry(out) ? undefined : out;
 }
 
 export const isStandardGeometry = (g: PageGeometry): boolean =>
@@ -1083,6 +1281,238 @@ export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
   return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0);
 };
 
+// ------------------------------------------------------------------ paragraph alternates (#346, D-172; see alts.ts)
+
+/**
+ * Where an alternate came from (#346): `merge` = a conflict of a merge kept as an alternate (branches, feature 9),
+ * `l` = what was merged (a branch's or a version's name). Unknown kinds of newer versions are kept.
+ */
+export interface AltSource {
+  k: string;
+  l?: string;
+}
+/**
+ * An alternate version of a script paragraph (#346, D-172): its own type and text, anchored to the paragraph's
+ * id (`b`) – the script's text is always the active version. `o` orders the alternates of one paragraph.
+ */
+export interface Alt {
+  id: string;
+  b: string;
+  type: ElementType;
+  text: string;
+  /** Created / last taken out of the script (Unix ms). */
+  at: number;
+  o: number;
+  src?: AltSource;
+}
+/** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
+export const ALTS_MAX = 10_000;
+export const ALTS_PER_BLOCK = 50;
+export const ALT_TEXT_MAX = 50_000;
+/** All alternates' text together: no new alternate past it (a project must always stay small enough to save). */
+export const ALTS_TEXT_TOTAL = 5_000_000;
+/** Reading cuts only past this (an undo or a merge may go a little past ALTS_MAX – never dropped then). */
+const ALTS_READ_MAX = 2 * ALTS_MAX;
+
+export function cleanAlt(v: unknown): Alt | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const b = str(v.b);
+  if (!id || !b || b.length > 64 || typeof v.text !== 'string') return null;
+  const out: Alt = {
+    id,
+    b,
+    type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action',
+    text: v.text.slice(0, ALT_TEXT_MAX),
+    at: Math.max(0, num(v.at, 0)),
+    o: num(v.o, 0),
+  };
+  if (isObj(v.src) && typeof v.src.k === 'string' && v.src.k && v.src.k.length <= 20) {
+    out.src = { k: v.src.k };
+    const l = shortOpt(v.src.l, 200);
+    if (l) out.src.l = l;
+  }
+  return out;
+}
+
+/** The alternates of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanAlts(raw: unknown): Alt[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // ALTS_PER_BLOCK limits only new alternates (alts.ts): reading never drops one a merge or an undo kept.
+  return cleanList(raw, cleanAlt, ALTS_READ_MAX);
+}
+
+/**
+ * Projects whose alternates were unknown (an older file) and got their first one before the shared document's
+ * were applied (as researchPartial): their pushes write, never delete, alternates.
+ */
+export const altsPartial = new WeakSet<object>();
+
+// ------------------------------------------------------------------ stash and omitted scenes (#355, D-173; see stash.ts)
+
+/**
+ * An item of the stash (#355, D-173): discarded material with an optional title, its paragraphs apart
+ * (`StashPara.s`). `omit` = the id of the heading of an omitted scene (it stays in the script as OMITTED –
+ * its number and every link to it stay), `heading` = that heading's text before it was omitted.
+ */
+export interface StashItem {
+  id: string;
+  title: string;
+  /** Created (Unix ms). */
+  at: number;
+  /** Place among the items. */
+  o: number;
+  omit?: string;
+  heading?: string;
+}
+/** A paragraph of a stash item: as a script paragraph (its id kept from the script), `s` = its item, `o` = its place. */
+export interface StashPara {
+  id: string;
+  s: string;
+  type: ElementType;
+  text: string;
+  o: number;
+  synopsis?: string;
+  color?: string;
+  dual?: 1;
+  /** An image paragraph's picture (#359, D-177): kept while the paragraph is in the stash. */
+  img?: BlockImage;
+}
+export interface ProjectStash {
+  items: StashItem[];
+  paras: StashPara[];
+}
+/** Limits (D-173): no new item / paragraph past them (refused, said – never cut); reading cuts only past twice as many. */
+export const STASH_ITEMS_MAX = 2_000;
+export const STASH_PARAS_MAX = 50_000;
+export const STASH_TITLE_MAX = 200;
+
+export function cleanStashItem(v: unknown): StashItem | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const out: StashItem = { id, title: shortOpt(v.title, STASH_TITLE_MAX) ?? '', at: Math.max(0, num(v.at, 0)), o: num(v.o, 0) };
+  const omit = okId(v.omit);
+  if (omit) {
+    out.omit = omit;
+    out.heading = str(v.heading);
+  }
+  return out;
+}
+
+export function cleanStashPara(v: unknown): StashPara | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const s = okId(v.s);
+  if (!id || !s || typeof v.text !== 'string') return null;
+  const out: StashPara = { id, s, type: ELEMENT_TYPES.includes(v.type as ElementType) ? (v.type as ElementType) : 'action', text: v.text, o: num(v.o, 0) };
+  if (str(v.synopsis)) out.synopsis = str(v.synopsis);
+  if (str(v.color)) out.color = str(v.color);
+  if (v.dual === 1 && out.type === 'character') out.dual = 1;
+  const img = out.type === 'image' ? cleanBlockImage(v.img) : undefined;
+  if (img) out.img = img;
+  return out;
+}
+
+/** The stash of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanStash(raw: unknown): ProjectStash | undefined {
+  if (!isObj(raw)) return undefined;
+  const items = cleanList(raw.items, cleanStashItem, 2 * STASH_ITEMS_MAX);
+  const paras = cleanList(raw.paras, cleanStashPara, 2 * STASH_PARAS_MAX);
+  // Paragraphs whose item is gone (deleted on one device, edited on another – the edit wins): their item again,
+  // untitled, at the top – never text nobody can see.
+  const have = new Set(items.map((x) => x.id));
+  const top = items.reduce((m, x) => Math.min(m, x.o), 0);
+  for (const x of paras) {
+    if (have.has(x.s)) continue;
+    have.add(x.s);
+    items.push({ id: x.s, title: '', at: 0, o: top - 1 });
+  }
+  return { items, paras };
+}
+
+/**
+ * Projects whose stash was unknown (an older file) and got its first item before the shared document's stash
+ * was applied (as researchPartial): their pushes write, never delete, the stash.
+ */
+export const stashPartial = new WeakSet<object>();
+
+// ------------------------------------------------------------------ branches (#358, D-179; see branches.ts)
+
+/**
+ * The link of a branch to its main version (#358, D-179): the branch's id (its record in the main version), the
+ * main version's name when the branch was made, when, and `base` = the main version's project JSON then, images
+ * replaced by references (versions.ts `prepare`) – the base of a three-way merge back ('' = unknown).
+ */
+export interface BranchLink {
+  id: string;
+  name: string;
+  of: string;
+  at: number;
+  base: string;
+  /**
+   * The last merge into the main version (#358): `base` is then the branch as it was merged (the main version's
+   * record has the same `m` while that merge stands); `ob` = the base the branch was made with – used whenever
+   * that merge is not in the main version (undone there, an older version restored, another project).
+   */
+  mt?: number;
+  ob?: string;
+}
+/** active → merged (merged into the main version and archived) / archived; back to active by hand. */
+export const BRANCH_STATES = ['active', 'merged', 'archived'] as const;
+export type BranchState = (typeof BRANCH_STATES)[number];
+/** A branch as the main version knows it (#358, D-179): `st` = when its state changed, `m` = its last merge. */
+export interface BranchRecord {
+  id: string;
+  name: string;
+  at: number;
+  state: BranchState;
+  st: number;
+  m?: number;
+}
+export const BRANCH_NAME_MAX = 80;
+export const BRANCHES_MAX = 500;
+/** The base of a branch (characters): as a version's content (MAX_VERSION_BYTES). */
+export const BRANCH_BASE_MAX = 64 * 1024 * 1024;
+
+export function cleanBranchLink(v: unknown): BranchLink | undefined {
+  if (!isObj(v)) return undefined;
+  const id = okId(v.id);
+  if (!id) return undefined;
+  const base = typeof v.base === 'string' && v.base.length <= BRANCH_BASE_MAX ? v.base : '';
+  const out: BranchLink = { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+  if (typeof v.mt === 'number' && Number.isFinite(v.mt) && v.mt > 0) {
+    out.mt = v.mt;
+    if (typeof v.ob === 'string' && v.ob.length <= BRANCH_BASE_MAX) out.ob = v.ob;
+  }
+  return out;
+}
+
+export function cleanBranchRecord(v: unknown): BranchRecord | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const out: BranchRecord = {
+    id,
+    name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '',
+    at: Math.max(0, num(v.at, 0)),
+    state: BRANCH_STATES.includes(v.state as BranchState) ? (v.state as BranchState) : 'active',
+    st: Math.max(0, num(v.st, 0)),
+  };
+  const m = num(v.m, 0);
+  if (m > 0) out.m = m;
+  return out;
+}
+
+/** The branches of a file: unknown (undefined) when the file has none – never „empty“ (as alternates). Idempotent. */
+export function cleanBranches(raw: unknown): BranchRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return cleanList(raw, cleanBranchRecord, BRANCHES_MAX);
+}
+
+/** Projects whose branches were unknown (an older file) and got their first one before the shared document's: write, never delete. */
+export const branchesPartial = new WeakSet<object>();
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1133,6 +1563,31 @@ export const DEFAULT_PLOTLINES: PlotLine[] = [
   { id: 'f', name: 'Flashback', color: '#12a594' },
 ];
 
+/**
+ * The project's own id (#336, D-163): `meta.pid`, a text field of the metadata – validation keeps unknown
+ * text fields of `meta` (normalizeMeta) and it travels with `f/meta` when shared. It
+ * keys what this device keeps for the project (the voices of the table read). Made only when first
+ * needed; a copy of the project (Uložit jako, a copied file, a restored version) keeps it, a new project,
+ * an import and a template never get one from elsewhere (they start from emptyMeta). Not unique by
+ * design: two copies sharing it share only device preferences.
+ */
+export function projectPid(p: Pick<Project, 'meta'>): string | null {
+  const v = (p.meta as unknown as Record<string, unknown>).pid;
+  // Never a name objects inherit (`__proto__`, `constructor`, `toString` …): it keys plain objects.
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) && !(v in Object.prototype) ? v : null;
+}
+
+/** A new project id (random, as `uid` but longer). */
+export function newPid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  return c?.randomUUID ? c.randomUUID() : `${uid()}${uid()}${uid()}`;
+}
+
+/** The metadata with the project's id (a copy; the id kept when there is one). */
+export function metaWithPid(meta: TitleMeta, pid: string): TitleMeta {
+  return { ...meta, pid } as TitleMeta;
+}
+
 export function emptyMeta(): TitleMeta {
   return { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' };
 }
@@ -1159,6 +1614,7 @@ export function newProject(blocks?: Block[]): Project {
     shots: [],
     scriptColors: { rules: [], chars: {} },
     research: { notes: [], refs: [], cites: [] },
+    work: { statuses: [], marks: {}, tasks: [] },
   };
 }
 
@@ -1238,6 +1694,7 @@ function normalizeBible(raw: unknown): ProjectBible {
           aliases: Array.isArray(e.aliases) ? e.aliases.map((a) => txt(a)).filter(Boolean) : [],
           images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
           ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
+          ...(okId(e.bd) ? { bd: okId(e.bd) } : {}),
           updatedAt: num(e.updatedAt, 0),
         }))
     : [];
@@ -1247,7 +1704,30 @@ function normalizeBible(raw: unknown): ProjectBible {
         .filter((l) => l && ids.has(str(l.entityId)) && l.sceneId)
         .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: txt(l.note) }))
     : [];
-  return { entities, links };
+  // Scene breakdown (D-171): marks of entities that exist, own categories; empty lists are not kept.
+  // Marks of missing items dropped before the cap, the caps of reading above those of adding (two devices merged).
+  const marks = cleanList(Array.isArray(b.marks) ? b.marks.filter((m) => isObj(m) && ids.has(str(m.entityId))) : [], cleanBreakdownMark, BD_MARKS_READ_MAX);
+  const cats = cleanList(b.cats, cleanBreakdownCat, BD_CATS_READ_MAX);
+  return { entities, links, ...(marks.length ? { marks } : {}), ...(cats.length ? { cats } : {}) };
+}
+
+export function cleanBreakdownMark(v: unknown): BreakdownMark | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const entityId = str(v.entityId);
+  const blockId = str(v.blockId);
+  if (!id || !entityId || !blockId || blockId.length > 64) return null;
+  const start = Math.max(0, Math.floor(num(v.start, 0)));
+  const end = Math.floor(num(v.end, start));
+  const quote = str(v.quote).slice(0, RNOTE_QUOTE_MAX);
+  return end > start && quote ? { id, blockId, start, end, quote, entityId } : null; // an empty mark marks nothing
+}
+
+export function cleanBreakdownCat(v: unknown): BreakdownCat | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const name = cleanShortText(txt(v.name), BD_CAT_NAME_MAX);
+  return id && name ? { id, name } : null;
 }
 
 function normalizeRevisions(raw: unknown): RevisionState {
@@ -1261,6 +1741,7 @@ function normalizeRevisions(raw: unknown): RevisionState {
           name: txt(x.name),
           date: str(x.date),
           locked: !!x.locked,
+          ...((c) => (c ? { color: c } : {}))(cleanRevColor(x.color)),
         }))
     : [];
   const ids = new Set(list.map((x) => x.id));
@@ -1275,7 +1756,8 @@ function normalizeRevisions(raw: unknown): RevisionState {
     }
   }
   const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;
-  return { active: !!r.active && !!current, current, list, marks };
+  const palette = cleanRevPalette(r.palette);
+  return { active: !!r.active && !!current, current, list, marks, ...(palette ? { palette } : {}) };
 }
 
 function normalizeLock(raw: unknown): SceneLock {
@@ -1313,7 +1795,7 @@ function normalizeComments(raw: unknown, parent: string): Comment[] {
     .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: txt(c.author), text: txt(c.text), created: str(c.created) }));
 }
 
-const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+export const META_KEYS: readonly (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
 
 /**
  * Title page metadata: known fields must be text (numbers are turned into text, anything else
@@ -1324,7 +1806,7 @@ function normalizeMeta(raw: unknown): TitleMeta {
   if (!isObj(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if ((META_KEYS as string[]).includes(k)) {
+    if ((META_KEYS as readonly string[]).includes(k)) {
       if (typeof v === 'string' || typeof v === 'number') out[k] = txt(v);
     } else if (typeof v === 'string') out[k] = txt(v);
   }
@@ -1663,6 +2145,12 @@ function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCan
     }
     out.tags = tags;
   }
+  if (isObj(c.work)) {
+    // Marks of cards, acts and sequences that exist (#348, D-174), as the tags.
+    const actIds = new Set(acts.map((a) => a.id));
+    const has = (k: string) => (k[0] === 'c' ? ids.has(k.slice(2)) : k[0] === 'a' ? actIds.has(k.slice(2)) : !!out.seq && hasOwn(out.seq, k.slice(2)));
+    out.work = cleanMarks(c.work, true, has);
+  }
   return out;
 }
 
@@ -1978,7 +2466,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   }
   const blocks: Block[] = [];
   (p.blocks as unknown[]).forEach((b, i) => {
-    if (!isObj(b) || !ELEMENT_ORDER.includes(b.type as ElementType)) return;
+    if (!isObj(b) || !ELEMENT_TYPES.includes(b.type as ElementType)) return;
     const block: Block = {
       id: str(b.id) || autoId('block', i),
       type: b.type as ElementType,
@@ -1986,6 +2474,11 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     };
     if (str(b.synopsis)) block.synopsis = str(b.synopsis);
     if (str(b.color)) block.color = str(b.color);
+    // Dual dialogue (#350, D-170): only on a cue.
+    if (b.dual === 1 && block.type === 'character') block.dual = 1;
+    // An image paragraph's picture (#359, D-177); a broken reference leaves a placeholder, never a lost paragraph.
+    const img = block.type === 'image' ? cleanBlockImage(b.img) : undefined;
+    if (img) block.img = img;
     blocks.push(block);
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
@@ -2002,13 +2495,14 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   const lanesBefore = beatBoard.lanes;
   beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
   if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
+  const script: Block[] = blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }];
   return {
     format: 'aidraft',
     version: 1,
     meta: normalizeMeta(p.meta),
     plotLines: plotMirror(beatBoard.lanes),
     pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
-    blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
+    blocks: script,
     beatBoard,
     noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
     notes: normalizeNotes(p.notes),
@@ -2025,5 +2519,13 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { textMarks: x } : {}))(cleanTextMarks(p.textMarks, script)),
+    ...((x) => (x ? { pageLock: x } : {}))(cleanPageLock(p.pageLock)),
+    ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
+    ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
+    ...((x) => (x ? { scriptImages: x } : {}))(cleanScriptImages(p.scriptImages)),
+    ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
+    ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
+    ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
   };
 }

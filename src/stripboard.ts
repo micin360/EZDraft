@@ -20,6 +20,7 @@ import {
   SceneFacts,
   sceneFacts,
   stripCodes,
+  stripEighths,
   stripTone,
 } from './schedule';
 import { enableMultiSort } from './multisort';
@@ -177,7 +178,7 @@ export class Stripboard {
     const bank = bankScenes(scenes, sched);
     const planned = scenes.length - bank.length;
     let total = 0;
-    for (const d of sched.days) for (const it of d.items) if (it.sceneId && byId.has(it.sceneId)) total += it.pageCountEighths ?? this.facts.get(it.sceneId)!.eighths;
+    for (const d of sched.days) for (const it of d.items) if (it.sceneId && byId.has(it.sceneId)) total += stripEighths(it, this.facts.get(it.sceneId)!);
     // In the context bar the workspace name is in the switcher and the summary in the status bar (D-088).
     if (!this.bar) {
       top.append(
@@ -378,7 +379,7 @@ export class Stripboard {
       const s = it.sceneId ? byId.get(it.sceneId) : undefined;
       if (!s) return null;
       const f = this.facts.get(s.id)!;
-      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
+      return it.pageCountEighths && !f.omitted ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
     });
     const stats = h('div', 'sched-day-stats');
     const stat = (k: string, v: string, title?: string) => {
@@ -420,15 +421,15 @@ export class Stripboard {
   /** Scene strip; `item` is null in the bank. */
   private sceneStrip(s: SceneInfo, item: StripItem | null): HTMLElement {
     const f = this.facts.get(s.id)!;
-    const eighths = item?.pageCountEighths ?? f.eighths;
+    const eighths = stripEighths(item, f);
     const el = h('div', `strip tone-${stripTone(s.heading)}`);
     el.dataset.id = item ? item.id : s.id;
     el.dataset.scene = s.id;
     // The scene's plot line (#195): a stripe on the strip's edge, in the tooltip and found by the search.
     const line = scenePlotLine(s, this.host.project().plotLines);
     const lineName = line ? line.name || 'Dějová linka' : '';
-    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName].join(' ').toLocaleLowerCase('cs');
-    el.title = [s.heading, lineName && `Dějová linka: ${lineName}`, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
+    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName, ...(f.items ?? []).flatMap((g) => g.names)].join(' ').toLocaleLowerCase('cs');
+    el.title = [s.heading, lineName && `Dějová linka: ${lineName}`, s.synopsis || s.preview, ...(f.items ?? []).map((g) => `${g.label}: ${g.names.join(', ')}`)].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
     const { ie, dn } = stripCodes(s.heading);
     const pages = h('span', 'strip-pages' + (item?.pageCountEighths ? ' manual' : ''), formatEighths(eighths));
     if (item?.pageCountEighths) pages.title = `Ručně nastavená délka (ze scénáře ${formatEighths(f.eighths)})`;
@@ -443,7 +444,8 @@ export class Stripboard {
     el.append(
       num,
       h('span', 'strip-ie', ie),
-      h('span', 'strip-set', f.location || s.heading),
+      // An omitted scene (#355, D-173 Q2 a): „Vypuštěno“, 0 pages.
+      h('span', 'strip-set', f.omitted ? 'Vypuštěno' : f.location || s.heading),
       h('span', 'strip-dn', dn),
       pages,
       h('span', 'strip-cast', f.cast.join(', ')),

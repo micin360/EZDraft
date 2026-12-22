@@ -5,6 +5,7 @@ import { setEntity, setExtraLine, setRole, setValue } from '../src/beattags';
 import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
 import { paginate } from '../src/paginate';
+import { lockPages } from '../src/pagelock';
 import { setCardTypes } from '../src/story';
 import { setMoreScenes } from '../src/beatscenes';
 import { Block, newProject, Project } from '../src/types';
@@ -182,6 +183,22 @@ eq('prefs: remembered before #259 (no tags) = tags on', readOutlinePrefs(JSON.st
 eq('prefs: malformed JSON = defaults', readOutlinePrefs('{oops'), { format: 'pdf', lanes: true, notes: false, tags: true });
 eq('prefs: wrong types fall back per field', readOutlinePrefs(JSON.stringify({ format: 'docx', lanes: 'ano', notes: true, tags: 1 })), { format: 'pdf', lanes: true, notes: true, tags: true });
 eq('prefs: not an object = defaults', [readOutlinePrefs('null'), readOutlinePrefs('7')], [{ format: 'pdf', lanes: true, notes: false, tags: true }, { format: 'pdf', lanes: true, notes: false, tags: true }]);
+
+// Locked pages (#345): a beat's page as its label („2A“), the page count the last page number.
+{
+  const q: Project = JSON.parse(JSON.stringify(p));
+  q.pageLock = lockPages(q.blocks, paginate(q.blocks, q.pageSize))!;
+  // New text before the third scene's page: it flows onto an A-page, the scene keeps its page.
+  const at = q.blocks.findIndex((b) => b.id === 's2');
+  q.blocks.splice(at, 0, ...Array.from({ length: 60 }, (_, i) => B(`new${i}`, 'action', `Nová akce ${i}.`)));
+  const lo = buildOutline(q, getScenes(q.blocks, q.sceneLock, q.beatBoard.lanes));
+  const lb = lo.acts.flatMap((a) => a.sequences.flatMap((s) => s.beats));
+  const s3 = lb.find((x) => x.id === 'b-late')!;
+  eq('locked: the beat’s page keeps its number, a label given', s3.pageLabel, String(pageOf('s3')));
+  eq('locked: the page count is the last page number (A-pages not counted)', lo.pageCount, pag.pageCount);
+  eq('locked: the text says the label', outlineText(lo).includes(`str. ${pageOf('s3')}`), true);
+  eq('unlocked: no label', get('b-first').pageLabel, undefined);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

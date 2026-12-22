@@ -21,8 +21,14 @@ export const WIDTHS: [60 | 61, string, string][] = [
 
 /** The break rules: value (anywhere), name, hint. */
 export const BREAKS: [boolean, string, string][] = [
-  [false, 'Jen na konci věty', 'Akce a dialog se přes stranu dělí jen mezi větami (aspoň 2 řádky na každé straně); dlouhá replika dostane (MORE) a (CONT’D).'],
-  [true, 'Kdekoli mezi řádky', 'Akce a dialog se dělí mezi kterýmikoli dvěma řádky – strany jsou plnější.'],
+  [false, 'Jen na konci věty', 'Akce, obecný text a dialog se přes stranu dělí jen mezi větami (aspoň 2 řádky na každé straně); dlouhá replika dostane (MORE) a (CONT’D).'],
+  [true, 'Kdekoli mezi řádky', 'Akce, obecný text a dialog se dělí mezi kterýmikoli dvěma řádky – strany jsou plnější.'],
+];
+
+/** A dual dialogue across pages (#350, D-170): value (split), name, hint. */
+export const DUAL_SPLITS: [boolean, string, string][] = [
+  [false, 'Nedělit', 'Dvojitý dialog zůstane celý na jedné straně – když se nevejde, přejde celý na další.'],
+  [true, 'Dělit s (MORE) a (CONT’D)', 'Dvojitý dialog se může rozdělit přes stranu: každý sloupec zvlášť, dole (MORE), nahoře jméno s (CONT’D).'],
 ];
 
 /** The rules in words for the status / dialog: „Standard 60 · jen na konci věty“. */

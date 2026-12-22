@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
+import { APP_LEVEL } from '../src/caps';
 import { newProject, Block, Project } from '../src/types';
 import { SyncEngine as SyncEngineV1, LOCAL_ORIGIN as LOCAL_V1 } from './fixtures/engine-v1';
 
@@ -131,6 +132,51 @@ A.pushData(pa);
 sync();
 pb = B.read(pb);
 eq('meta/notes/revisions/lock', [pb.meta.title, pb.notes.length, pb.revisions.current, pb.revisions.marks.a1, pb.sceneLock], ['Společný scénář', 1, 'r1', { m: [[5, 10, 'r1']] }, { locked: true, numbers: { s1: '1' } }]);
+
+// 7b. Revision colours and locked pages (#345, D-169): shared; unlocking deletes the lock on the other side.
+pa = A.read(pa);
+pa.revisions.palette = [{ name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' }, { name: 'Fialová', paper: '#e8d8ff', mark: '#7c3aed' }];
+pa.revisions.list[0].color = { name: 'Fialová', paper: '#e8d8ff', mark: '#7c3aed' };
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'd1', o: 2, p: 2 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+eq('revision colours and locked pages shared', [pb.revisions.palette?.[1].name, pb.revisions.list[0].color?.name, pb.pageLock], ['Fialová', 'Fialová', { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'd1', o: 2, p: 2 }] }]);
+pa = A.read(pa);
+delete pa.pageLock;
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+eq('unlocked pages shared', 'pageLock' in pb, false);
+
+// 7c. Locked pages and typing (#345): an anchor moved here before a colleague's change is read never brings back
+// pages they unlocked, and goes onto their anchors when both moved some.
+pa = A.read(pa);
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 3, p: 2 }, { b: 'd1', o: 2, p: 3 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+pa = A.read(pa);
+delete pa.pageLock;
+A.pushData(pa);
+sync();
+pb.pageLock!.pages[1].o = 6; // B typed before the anchor, before reading A's unlock
+B.pushData(pb);
+sync();
+eq('an anchor moved after a colleague unlocked: stays unlocked on both', ['pageLock' in A.read(pa), 'pageLock' in B.read(pb)], [false, false]);
+pa = A.read(pa);
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 3, p: 2 }, { b: 'd1', o: 2, p: 3 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+pa = A.read(pa);
+pa.pageLock!.pages[2].o = 4; // A moved the third page's anchor
+A.pushData(pa);
+sync();
+pb.pageLock!.pages[1].o = 6; // B the second one, before reading A's change
+B.pushData(pb);
+sync();
+eq('anchors moved on both sides: both moves kept', [A.read(pa).pageLock?.pages.map((x) => x.o), B.read(pb).pageLock?.pages.map((x) => x.o)], [[0, 6, 4], [0, 6, 4]]);
 
 // 8. A late joiner gets everything from the full state
 const C = new SyncEngine();
@@ -381,7 +427,11 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     s();
     const po = o.read(clone(board0) as never);
     eq('old version reads a document with canvas entries without errors', po.beatBoard.beats.length, 60);
-    eq('old version: reading + pushing its project writes nothing', oldUpdates(() => o.pushData(po)), 0);
+    // #419: the project's metadata is one item per field now; an old version (read-only for it in the app, D-185)
+    // doesn't know them and writes its own `f/meta` – nothing else, and the field items stay as they are.
+    const metaBefore = JSON.stringify([...n.doc.getMap('meta').entries()]);
+    eq('old version: reading + pushing its project writes only its f/meta', [oldUpdates(() => o.pushData(po)), o.doc.getMap('f').has('meta')], [1, true]);
+    eq('old version: the field items untouched', JSON.stringify([...o.doc.getMap('meta').entries()]), metaBefore);
     const pn = n.read(clone(board0));
     pn.beatBoard.canvas.pos!.k3 = { x: 33, y: 33 };
     pn.beatBoard.canvas.type!.k3 = 'turn';
@@ -407,7 +457,7 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     const firstPush = updates(fresh, () => fresh.pushData(rf));
     const editPush = updates(fresh, () => fresh.pushData({ ...rf, pageSize: 'letter' }));
     const againPush = updates(fresh, () => fresh.pushData(fresh.read({ ...rf, pageSize: 'letter' })));
-    eq('document of an old version: new version reads, writes nothing until an edit, which takes the join of the lines along once', [firstPush, editPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [0, 1, 0, 5, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} }]);
+    eq('document of an old version: new version reads, writes nothing until an edit, which takes the join of the lines along once', [firstPush, editPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [0, 1, 0, APP_LEVEL, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} }]);
     const relay = new Y.Doc();
     Y.applyUpdate(relay, Y.encodeStateAsUpdate(n.doc));
     const again = new SyncEngine();

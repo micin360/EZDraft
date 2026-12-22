@@ -15,13 +15,15 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
+import { clearMarks, flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
 
@@ -49,8 +51,11 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   comments: { text: 'long', author: 'silent', at: 'silent' },
   notes: { text: 'long', quote: 'silent', blockId: 'silent', start: 'silent', end: 'silent', author: 'silent' },
   replies: { text: 'long', author: 'silent', at: 'silent' },
-  bible: { description: 'long', name: 'short', category: 'short', o: 'silent' },
+  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', o: 'silent' },
   blinks: { note: 'long' },
+  // Scene breakdown (D-171): a mark's anchor is silent (as a citation's), its item a value; an own category's name a short text.
+  bmark: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', entityId: 'value' },
+  bcat: { name: 'short', o: 'silent' },
   sdays: { notes: 'long', title: 'short', callTime: 'value', date: 'value', o: 'silent' },
   strips: { label: 'short', day: 'silent', o: 'silent' },
   budget: { note: 'long', description: 'short', o: 'silent' },
@@ -66,11 +71,27 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  // Assignments, statuses and tasks (D-174): a task's text and a status' name are short texts; who, when and
+  // what it points at are whole values (both changed = the local one, a person never mixed of two); places as research's.
+  wtask: { text: 'short', done: 'value', a: 'silent', due: 'value', ref: 'silent', created: 'silent', by: 'silent' },
+  wst: { name: 'short', color: 'value' },
+  word: { o: 'silent' },
+  // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
+  // time and origin silently.
+  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
+  // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
+  // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
+  brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
+  // pid: the project's id (D-163) keys only device preferences – two sides' ids never make a conflict record.
+  // Intro pages are text merged as text; „i na první straně“ is a switch (#344).
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent', intro: 'long', hfFirst: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };
@@ -84,7 +105,7 @@ const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol
  * card (D-143) – one side's value must not drop the other side's characters; its lists (further lines,
  * characters and places) are united like sets (additions of both sides kept).
  */
-const SILENT_FIELD_COLS = new Set(['bchr', 'btag']);
+const SILENT_FIELD_COLS = new Set(['bchr', 'btag', 'wmark', 'bwork']);
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 
@@ -229,6 +250,8 @@ export interface NoticeDetail {
   lostBlocks?: number;
   /** Of those elements: only split here, not otherwise edited (MergeReport.splitBlocks, #32). */
   splitBlocks?: number;
+  /** Of the conflicts: a colour / dual mark of a joined or deleted element (MergeReport.lostFields). */
+  lostFields?: { here: number; there: number; records: number; color: boolean; dual: boolean };
   /** Of the conflicts: texts with the other version in a marker (MergeReport.marked). */
   marked?: number;
   /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
@@ -245,8 +268,12 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
   const copies = copySentence(d.copies ?? []);
   if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}`;
-  const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts);
-  const kept = conflicts - lost;
+  // A colour / dual mark of a joined or deleted element (#350): told on its own, never as a text kept.
+  const fRecs = Math.min(Math.max(d.lostFields?.records ?? 0, 0), conflicts);
+  const fHere = fRecs ? Math.max(d.lostFields?.here ?? 0, 0) : 0;
+  const fThere = fRecs ? Math.max(d.lostFields?.there ?? 0, 0) : 0;
+  const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts - fRecs);
+  const kept = conflicts - lost - fRecs;
   const parts: string[] = [head];
   if (kept) {
     const at = kept === 1 ? 'na 1 místě' : `na ${kept} místech`;
@@ -272,9 +299,15 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
           : `Text ${split} bloků, které jste rozdělili, druhá verze smazala: zůstal smazaný, najdete ho v seznamu konfliktů.`,
       );
   }
+  if (fHere || fThere) {
+    const what = d.lostFields?.color && d.lostFields?.dual ? 'barvu nebo dvojitý dialog' : d.lostFields?.dual ? 'dvojitý dialog' : 'barvu';
+    const rows = (n: number) => (n === 1 ? 'u 1 řádku' : `u ${n} řádků`);
+    if (fThere) parts.push(`Druhá verze změnila ${what} ${rows(fThere)}, ${fThere === 1 ? 'který jste ale mezitím spojili s jiným řádkem nebo smazali' : 'které jste ale mezitím spojili s jinými řádky nebo smazali'} – změna se nepřenesla, najdete ji v seznamu konfliktů.`);
+    if (fHere) parts.push(`Změnili jste ${what} ${rows(fHere)}, ${fHere === 1 ? 'který ale druhá verze mezitím spojila s jiným řádkem nebo smazala' : 'které ale druhá verze mezitím spojila s jinými řádky nebo smazala'} – změna se nepřenesla, najdete ji v seznamu konfliktů.`);
+  }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
-  else if (!copies && !d.hadCopies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  else if (!copies && !d.hadCopies && !fHere && !fThere) parts.push('Nic se neztratilo, ale zkontrolujte to.');
   return parts.join(' ');
 }
 
@@ -332,6 +365,13 @@ export interface MergeReport {
   lostBlocks: number;
   /** Of `lostBlocks`: elements only split here, not otherwise edited (#32). */
   splitBlocks?: number;
+  /**
+   * Of `found`: a colour or a dual dialogue mark set on an element the other side joined with another one
+   * or deleted (#350, the owner's decision 2026-12-22): the join / deletion wins, the change is told and
+   * kept as a record. `here` / `there` = elements set in this / the other version, `records` = their
+   * records (an element with both: two); never in `lostEdits`.
+   */
+  lostFields?: { here: number; there: number; records: number; color: boolean; dual: boolean };
   /** Of `found`: texts whose other version is in a marker. */
   marked: number;
 }
@@ -393,9 +433,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   b.read(base);
 
-  a.pushBlocks(local.blocks);
+  // Formatting (#353) as the text: each side writes only its own changes against the base.
+  a.pushBlocks(local.blocks, groupMarks(local.textMarks));
   a.pushData(local);
-  b.pushBlocks(remote.blocks);
+  b.pushBlocks(remote.blocks, groupMarks(remote.textMarks));
   b.pushData(remote);
 
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
@@ -425,7 +466,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
   // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
-  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') ? JSON.parse(v) : null]));
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') || k.startsWith('word/') ? JSON.parse(v) : null]));
   const eb = projectEntries(base, placesOf);
   const el = projectEntries(local, placesOf);
   const er = projectEntries(remote, placesOf);
@@ -436,6 +477,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
       if (k === 'f/plotLines') continue;
+      // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
+      // start, not text: never merged anchor by anchor).
+      if (k === 'f/pageLock') {
+        a.doc.getMap<string>('f').set('pageLock', lv);
+        continue;
+      }
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -466,15 +513,32 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
       const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      // The metadata is one item per field in the document (#419): the merged fields written there.
+      if (k === 'f/meta') {
+        const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
+        const m = a.doc.getMap<string>('meta');
+        for (const [fk, fv] of fields) m.set(fk.slice(5), fv);
+        for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
+        continue;
+      }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
+
+  // Locked pages (#345): unlocked on one side while the other only moved anchors inside their elements (typing)
+  // – the unlock wins (a write would otherwise beat the delete).
+  const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
+  const bl = eb.get('f/pageLock');
+  const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+    a.doc.getMap<string>('f').delete('pageLock');
+  }
 
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const) {
+  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'work'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   // A shot list neither side knows (both saved by an app before shots) stays unknown (D-144).
@@ -483,8 +547,19 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
   // Research neither side knows (both saved by an app before research) stays unknown (D-149).
   if (!local.research && !remote.research) delete merged.research;
+  // Assignments, statuses and tasks neither side knows stay unknown (D-174).
+  if (!local.work && !remote.work) delete merged.work;
+  // Alternates neither side knows (both older files) stay unknown (D-172).
+  if (!local.alts && !remote.alts) delete merged.alts;
+  // A stash neither side knows (both older files) stays unknown (D-173).
+  if (!local.stash && !remote.stash) delete merged.stash;
+  // Branches neither side knows stay unknown (D-179).
+  if (!local.branches && !remote.branches) delete merged.branches;
   a.doc.destroy();
   b.doc.destroy();
+  // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).
+  const fmtMerged = groupMarks(merged.textMarks);
+  const fmtText = new Map(merged.blocks.map((x) => [x.id, x.text]));
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
 
   // Split / joined elements (#32): the base and the other side cut at the same places, every part
@@ -498,6 +573,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const R = byId(remote);
   const M = byId(merged);
   const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check, seen, narrow });
+  /** Image paragraphs added by the merge (#359, D-177): put in after the loop, under `after`. */
+  const extraImages: { after: string | null; block: Project['blocks'][number] }[] = [];
   for (const m of merged.blocks) {
     const v = ap.views.get(m.id);
     const l = v ? v.local : L.get(m.id);
@@ -508,7 +585,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
     // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
-    const long = m.type === 'action' || m.type === 'general' || m.type === 'dialogue';
+    const long = m.type === 'action' || m.type === 'general' || m.type === 'note' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     // Revision marks follow the merged text (inserted text and markers are not attributed to a
@@ -535,6 +612,57 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const col = mergeJson(o?.color ?? '', l.color ?? '', r.color ?? '', 'color', blockCtx(m.id, 'color')) as string;
     if (col) m.color = col;
     else delete m.color;
+    // Dual dialogue (#350, D-170): the side that changed the mark wins (a yes / no – both changing it agree).
+    const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
+    if (dual === 1 && m.type === 'character') m.dual = 1;
+    else delete m.dual;
+    // An image paragraph's picture (#359, D-177): the picture (address and size in pixels) and its width
+    // each from the side that changed it. Both replacing it with different pictures: the local one here,
+    // the other in an image paragraph of its own right under it – no picture is lost.
+    const img = mergeImage(o?.img, l.img, r.img);
+    if (img && m.type === 'image') {
+      m.img = img;
+      if (l.img && r.img && o?.img && l.img.src !== o.img.src && r.img.src !== o.img.src && l.img.src !== r.img.src) {
+        extraImages.push({ after: m.id, block: { id: `${m.id}.${r.img.src.slice(2, 10)}`, type: 'image', text: '', img: r.img } });
+      }
+    } else delete m.img;
+  }
+  // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
+  // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
+  {
+    const sides: [Map<string, Span[]>, Map<string, string>][] = [
+      [fmtMerged, fmtText],
+      [groupMarks(local.textMarks), new Map(local.blocks.map((x) => [x.id, x.text]))],
+      [groupMarks(remote.textMarks), new Map(remote.blocks.map((x) => [x.id, x.text]))],
+    ];
+    const fitted = new Map<string, Span[]>();
+    const fmtBase = groupMarks(base.textMarks);
+    for (const m of merged.blocks) {
+      // An element both sides have whose text at most one of them changed: the formatting merged per character
+      // against the base – also when it was moved (the document re-inserts a moved element with one side's).
+      // Both changed the text: the document's merge of it, which follows every edit.
+      const o = B.get(m.id);
+      const l = L.get(m.id);
+      const r = R.get(m.id);
+      if (!ap.views.has(m.id) && o && l && r && (l.text === o.text || r.text === o.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
+      const src = sides.find(([, t]) => t.has(m.id));
+      const spans = src?.[0].get(m.id);
+      if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
+    }
+    // Conflict markers themselves have no formatting (D-175).
+    for (const m of merged.blocks) {
+      const spans = fitted.get(m.id);
+      if (!spans || !/⟦|\{\{/.test(m.text)) continue;
+      fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
+    }
+    const marks = flatMarks(fitted, merged.blocks);
+    if (marks.length) merged.textMarks = marks;
+    else delete merged.textMarks;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -543,7 +671,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const lostHere = new Set<string>();
   /** Of those: elements only split here (no other edit) – the message says so (#32). */
   const splitHere = new Set<string>();
-  const record = (id: string, field: 'text' | 'synopsis', v: string) => {
+  /** Colour / dual mark records of joined or deleted elements (#350): the side that set it. */
+  const fieldSide = new Map<string, 'local' | 'remote'>();
+  const record = (id: string, field: 'text' | 'synopsis' | 'color' | 'dual', v: string) => {
     const place = { col: 'blocks', item: id, field };
     if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
   };
@@ -560,6 +690,33 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (split.text.trim()) record(id, 'text', split.text);
       const x = split.side === 'local' ? L.get(id) : R.get(id);
       if (x?.synopsis && x.synopsis !== (o.synopsis ?? '')) record(id, 'synopsis', x.synopsis);
+      continue;
+    }
+    // Only a colour or a dual mark set on the side that kept it (#350 – the other side joined it with
+    // another element or deleted it): the join / deletion wins, the change is told and kept as a record.
+    for (const [x, side] of [[L.get(id), 'local'], [R.get(id), 'remote']] as const) {
+      if (!x) continue;
+      if (x.color && x.color !== (o.color ?? '')) {
+        record(id, 'color', x.color);
+        fieldSide.set(id, side);
+      }
+      if (x.type === 'character' && x.dual === 1 && o.dual !== 1) {
+        record(id, 'dual', 'ano');
+        fieldSide.set(id, side);
+      }
+    }
+    // An image paragraph deleted on one side whose picture the other side replaced (#359, D-177): no record
+    // can hold a picture – the paragraph stays (with the other side's picture), deleting it again is one step.
+    const kept = [L.get(id), R.get(id)].find((x) => x?.type === 'image' && x.img && o.type === 'image' && x.img.src !== o.img?.src);
+    if (kept) {
+      const order = (kept === L.get(id) ? local : remote).blocks;
+      const at = order.findIndex((x) => x.id === id);
+      let after: string | null = null;
+      for (let k = at - 1; k >= 0; k--) if (M.has(order[k].id)) {
+        after = order[k].id;
+        break;
+      }
+      extraImages.push({ after, block: { ...kept } });
       continue;
     }
     const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
@@ -581,11 +738,26 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     record(g.id, 'text', g.other);
   }
 
+  for (const { after, block } of extraImages) {
+    if (merged.blocks.some((x) => x.id === block.id)) continue;
+    const at = after === null ? 0 : merged.blocks.findIndex((x) => x.id === after) + 1;
+    merged.blocks.splice(at, 0, block);
+  }
+  // The pictures the merged script shows (#359, D-177): from either version (one address = one picture).
+  const pics = keptImages([...merged.blocks, ...(merged.stash?.paras ?? [])], { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
+  if (pics) merged.scriptImages = pics;
+  else delete merged.scriptImages;
   const report = recordConflicts(merged, cands, opts, known);
   // Conflict copies another device made, new here (#29): in neither the base nor the local list.
   const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
   report.copies = (merged.mergeConflicts ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !had.has(c.id));
-  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item));
+  const fieldRec = (c: MergeConflict) => c.place?.col === 'blocks' && (c.place.field === 'color' || c.place.field === 'dual') && fieldSide.has(c.place.item);
+  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item) && !fieldRec(c));
+  const fieldRecs = report.found.filter(fieldRec);
+  if (fieldRecs.length) {
+    const items = (side: 'local' | 'remote') => new Set(fieldRecs.filter((c) => fieldSide.get(c.place!.item) === side).map((c) => c.place!.item)).size;
+    report.lostFields = { here: items('local'), there: items('remote'), records: fieldRecs.length, color: fieldRecs.some((c) => c.place!.field === 'color'), dual: fieldRecs.some((c) => c.place!.field === 'dual') };
+  }
   report.lostEdits = lostRecs.length;
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
@@ -669,7 +841,17 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']));
+  // The formatting (#353) and an image paragraph's picture (#359) of an element count only when it has some,
+  // so plain projects compare as before.
+  const blocks = (p: Project) => {
+    const fmt = groupMarks(p.textMarks);
+    return stableStringify(
+      p.blocks.map((x) => {
+        const fk = spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
+        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : []), ...(x.img ? [imageKey(x.img)] : [])];
+      }),
+    );
+  };
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);
@@ -691,4 +873,15 @@ export function sameWork(a: Project, b: Project): boolean {
 export function bumpRev(p: Project): Project {
   p.rev = nextRev(p);
   return p;
+}
+
+/**
+ * An image paragraph's reference merged (#359, D-177): the picture (address, size in pixels) and the width
+ * each from the side that changed it against the base (both: the local one).
+ */
+function mergeImage(o: BlockImage | undefined, l: BlockImage | undefined, r: BlockImage | undefined): BlockImage | undefined {
+  if (!l || !r) return sameImage(l, o) ? r : l;
+  const pic = o && l.src === o.src && l.w === o.w && l.h === o.h ? r : l;
+  const size = (l.size ?? 100) !== (o?.size ?? 100) ? l.size : r.size;
+  return { src: pic.src, w: pic.w, h: pic.h, ...(size ? { size } : {}) };
 }

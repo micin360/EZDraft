@@ -3596,7 +3596,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const n = (c: string | undefined, t: string) => (c ? (JSON.parse(c) as Project).blocks.filter((b) => b.text === t).length : 0);
   const shows = (w: W, t: string) => w.shown.blocks.filter((b) => b.text === t).length;
   const TIMEOUT = 'TIMEOUT';
-  const within = <T>(p: Promise<T>, ms = 2000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
+  // A guard against a hang, not a speed limit (#363). The windows here wait for the lock 150 ms (localIoWaitMs):
+  // the guard catches a hang and the app ignoring that wait (its default is 15 s), and L2 checks that B gives up
+  // only after it. A wait a few times longer than 150 ms is not caught here: on a busy machine, where the timers run
+  // late, a tighter wall clock limit failed falsely.
+  const within = <T>(p: Promise<T>, ms = 10_000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
   const settled = async (p: Promise<unknown>) => Promise.race([p.then(() => true, () => true), wait(0).then(() => false)]);
   function gateWrite(when: (path: string, text: string) => boolean) {
     let reached!: () => void;
@@ -3664,8 +3668,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const pA = A.store.save();
     await g.atWrite;
     const before = files.get(path);
-    const rB = await within(B.store.save(), 1500);
+    const tB = Date.now();
+    const rB = await within(B.store.save());
     eq('#52 L2: B gives up waiting (not hung), nothing written, change kept unsaved', [rB, files.get(path) === before, B.store.pending, /jiné okno/.test(B.store.error ?? '')], [false, true, true, true]);
+    eq('#52 L2: … only after its wait for the lock (150 ms)', Date.now() - tB >= 140, true);
     eq('#52 L2: a new attempt is scheduled', (B.store as unknown as { timer: number }).timer !== 0, true);
     g.release();
     await pA;
@@ -4002,7 +4008,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const g = gateWrite((p, t) => p === path && t.includes('Nikdy nedopíše.'));
     const pC = C.store.save();
     await g.atWrite;
-    const r = await within(openIn(B, path), 1500);
+    const r = await within(openIn(B, path));
     eq('#52 O2: opened after the wait (not hung), shows the file', [r, shows(B, 'Základ.')], [undefined, 1]);
     g.release();
     await pC;
@@ -6313,7 +6319,7 @@ eq('no network request was made', network, 0);
   store.pickFolder = realPick;
   const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
   const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
-  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [5, APP_LEVEL, false, ['Novější text.'], true, null, 5]);
+  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [APP_LEVEL, APP_LEVEL, false, ['Novější text.'], true, null, APP_LEVEL]);
   reset();
 
   // Drive delivery: a newer app's version on Drive, as the base, or queued -> refused (the snapshot waits),
@@ -6580,6 +6586,98 @@ eq('no network request was made', network, 0);
   store.pickFolder = realPick;
   const copy = [...files.entries()].find(([k]) => k.includes('Alfa (') || (k !== pathOf('Alfa') && k.endsWith('/Alfa.aidraft.json') && k.startsWith(ROOT)));
   eq('G4 #229 Save as: `before` after the folder, the copy without the sharing', [ok, log, !!copy, copy ? copy[1].includes('kolegaPid') : null], [true, ['pick', 'pick', 'before'], true, false]);
+}
+
+// #350: how far two versions are apart counts a cue's dual dialogue mark (a version told apart by it alone).
+{
+  const { distance } = await import('../src/store');
+  const p = newProject();
+  p.blocks = [{ id: 'c1', type: 'character', text: 'ANNA' }, { id: 'd1', type: 'dialogue', text: 'Ahoj.' }, { id: 'c2', type: 'character', text: 'BOB' }];
+  const q = { ...p, blocks: p.blocks.map((b) => (b.id === 'c2' ? { ...b, dual: 1 as const } : b)) };
+  eq('#350 distance: the same blocks = 0, a dual mark more = the block in neither (2)', [distance(p, { ...p, blocks: p.blocks.map((b) => ({ ...b })) }), distance(p, q)], [0, 2]);
+}
+
+// #350 (the owner's decision 2026-12-22): a colour / dual mark of a joined or deleted element is told after
+// the merge – the counts of both merges (the file's and the one after it) summed into the message.
+{
+  type Rep = import('../src/local/merge').MergeReport;
+  const detail = (ProjectStore as unknown as { detail(a?: Rep, b?: Rep): import('../src/local/merge').NoticeDetail }).detail;
+  const rep = (lostFields?: Rep['lostFields']): Rep => ({ found: [], total: 1, deviceOnly: [], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0, marked: 0, ...(lostFields ? { lostFields } : {}) });
+  eq('#350 merge message: both merges summed', detail(rep({ here: 1, there: 0, records: 1, color: true, dual: false }), rep({ here: 0, there: 2, records: 3, color: false, dual: true })).lostFields, { here: 1, there: 2, records: 4, color: true, dual: true });
+  eq('#350 merge message: one merge only', detail(undefined, rep({ here: 0, there: 1, records: 1, color: false, dual: true })).lostFields, { here: 0, there: 1, records: 1, color: false, dual: true });
+  eq('#350 merge message: none – left out', 'lostFields' in detail(rep(), rep()), false);
+}
+
+// #358: another project's file on Drive rewritten (a branch's base after its merge) – only while it is what
+// was read; changed meanwhile or declined: nothing written; a failed upload throws (the caller says so).
+{
+  let content = '{"v":1}';
+  let version = '7';
+  let failUpload = false;
+  let between: (() => void) | null = null;
+  const uploads: string[] = [];
+  const io = {
+    version: async () => version,
+    read: async () => {
+      const c = content;
+      between?.();
+      return c;
+    },
+    upload: async (_id: string, c: string) => {
+      if (failUpload) throw new Error('Disk nedostupný');
+      uploads.push(c);
+      content = c;
+      version = String(Number(version) + 1);
+      return { version };
+    },
+  };
+  const rs = new ProjectStore({ project: () => newProject(), changed() {}, setRev() {}, applyMerged() {} }, io);
+  eq('#358 rewrite: written', [await rs.rewriteAt('drive:bR', (c) => c.replace('1', '2')), uploads], ['written', ['{"v":2}']]);
+  // Another device wrote at the same moment (Drive counts two versions): said, its write in Drive's history.
+  const upload = io.upload;
+  io.upload = async (i: string, c: string) => {
+    version = String(Number(version) + 1);
+    return upload(i, c);
+  };
+  eq('#358 rewrite: another write at the same moment – said', await rs.rewriteAt('drive:bR', (c) => c), 'raced');
+  io.upload = upload;
+  content = '{"v":2}';
+  uploads.length = 1;
+  eq('#358 rewrite: declined – nothing written', [await rs.rewriteAt('drive:bR', () => null), uploads.length], ['left', 1]);
+  between = () => {
+    version = '99';
+  };
+  eq('#358 rewrite: changed meanwhile – nothing written', [await rs.rewriteAt('drive:bR', (c) => c + ' '), uploads.length, content], ['changed', 1, '{"v":2}']);
+  between = null;
+  const kept = content;
+  content = JSON.stringify({ v: 3, rev: { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 } });
+  eq('#358 rewrite: a newer app’s file – nothing written', [await rs.rewriteAt('drive:bR', (c) => c + ' '), uploads.length], ['left', 1]);
+  content = kept;
+  failUpload = true;
+  let threw = false;
+  try {
+    await rs.rewriteAt('drive:bR', (c) => c + ' ');
+  } catch {
+    threw = true;
+  }
+  eq('#358 rewrite: a failed upload throws, the file as it was', [threw, content], [true, '{"v":2}']);
+}
+// …and a local file: through the checked write (its time), never over a change made meanwhile.
+{
+  const f = '/rw358/Větev.aidraft.json';
+  const proj = JSON.stringify(newProject());
+  files.set(f, proj);
+  mtimes.set(f, 5000);
+  const rs = new ProjectStore({ project: () => newProject(), changed() {}, setRev() {}, applyMerged() {} });
+  const next = proj.replace('"blocks"', '"x":1,"blocks"');
+  eq('#358 rewrite local: written', [await rs.rewriteAt(`local:${f}`, () => next), files.get(f) === next], ['written', true]);
+  const r = await rs.rewriteAt(`local:${f}`, (c) => {
+    files.set(f, c + ' ');
+    mtimes.set(f, 9_000_000);
+    return c.replace('"x":1', '"x":2');
+  });
+  eq('#358 rewrite local: changed meanwhile – nothing written', [r, files.get(f)], ['changed', next + ' ']);
+  eq('#358 rewrite local: declined', [await rs.rewriteAt(`local:${f}`, () => null), files.get(f)], ['left', next + ' ']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

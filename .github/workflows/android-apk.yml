@@ -2,16 +2,6 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "src/**"
-      - "src-tauri/**"
-      - "package.json"
-      - "package-lock.json"
-      - "vite.config.ts"
-      - ".github/workflows/android-apk.yml"
 
 permissions:
   contents: read
@@ -19,7 +9,8 @@ permissions:
 jobs:
   build-apk:
     name: Build Android APK (ARM64, 16 KB compatible)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     env:
       # Keep the debug build type (automatically signed with Android's debug key),
       # but remove Rust debug symbols to avoid an unnecessarily huge APK.

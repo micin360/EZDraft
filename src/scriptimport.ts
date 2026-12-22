@@ -16,6 +16,8 @@ import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
 import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, type TitleMeta } from './types';
 import { ZipError } from './unzip';
+import { flatMarks, groupMarks, shiftMany, tidy, type Run, type TextMark } from './textmarks';
+import { alignRuns } from './markcodec';
 
 export type ImportFormat = 'fdx' | 'fountain' | 'txt' | 'md' | 'docx' | 'pdf';
 /** How plain text is read: recognised automatically, as Fountain, or by its indentation. */
@@ -75,6 +77,8 @@ export interface ImportResult {
   revisions: RevisionState | null;
   /** Fountain notes `[[ ]]` with their element (#301). */
   scriptNotes: { blockId: string; text: string }[];
+  /** Formatting of the text (#353, D-175): FDX runs, Fountain emphasis, a Word document's runs. */
+  textMarks?: TextMark[];
 }
 
 const ext = (name: string) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? '').toLowerCase();
@@ -210,6 +214,24 @@ function finish(blocks: Block[]): Block[] {
   return blocks;
 }
 
+/**
+ * The elements cleaned (finish) with their formatting moved along (a control character out of a text) – or,
+ * from a Word document's runs, put onto them (#353).
+ */
+function finishMarked(blocks: Block[], marks: readonly TextMark[] | undefined, runs?: Run[] | null): { blocks: Block[]; textMarks?: TextMark[] } {
+  const before = new Map(blocks.map((b) => [b.id, b.text]));
+  finish(blocks);
+  const by = groupMarks(marks);
+  if (runs) alignRuns(runs, blocks.map((b) => b.text)).forEach((spans, i) => spans.length && by.set(blocks[i].id, tidy([...(by.get(blocks[i].id) ?? []), ...spans], blocks[i].text.length)));
+  for (const b of blocks) {
+    const was = before.get(b.id);
+    const spans = by.get(b.id);
+    if (spans && was !== undefined && was !== b.text && !runs) by.set(b.id, shiftMany(spans, was, b.text));
+  }
+  const textMarks = by.size ? flatMarks(by, blocks) : [];
+  return textMarks.length ? { blocks, textMarks } : { blocks };
+}
+
 /** Elements by type (preview summary) – every type, also those of #297 (D-153). */
 export function countTypes(blocks: Block[]): Record<ElementType, number> {
   const c = Object.fromEntries(ELEMENT_ORDER.map((t) => [t, 0])) as Record<ElementType, number>;
@@ -243,7 +265,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const p = parseFdx(decodeText(src.bytes));
       const note = importNote(p);
       if (note) notes.push(note);
-      return { format, meta: p.meta, blocks: finish(p.blocks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [] };
+      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [] };
     }
     if (format === 'pdf') {
       if (!deps.pdfPages) throw new ImportError('PDF tu teď nejde načíst.');
@@ -258,16 +280,17 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const layout = mode === 'layout' || (mode === 'auto' && d.laidOut);
       if (layout) {
         const r = layoutToScript(d.lines);
-        return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
+        return { format, meta: r.meta, ...finishMarked(r.blocks, undefined, d.runs), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
-      const f = parseFountain(d.text, { notes: true });
-      return { format, meta: f.meta, blocks: finish(f.blocks), sceneLock: null, notes, layout, modes: true, revisions: null, scriptNotes: f.notes };
+      // Word's own formatting only (D-175): asterisks in its text stay text.
+      const f = parseFountain(d.text, { notes: true, emphasis: false });
+      return { format, meta: f.meta, ...finishMarked(f.blocks, undefined, d.runs), sceneLock: null, notes, layout, modes: true, revisions: null, scriptNotes: f.notes };
     }
     const text = decodeText(src.bytes);
     longLine(text);
     if (format === 'md') {
-      const f = parseFountain(markdownToFountain(text), { notes: true });
-      return { format, meta: f.meta, blocks: finish(f.blocks), sceneLock: null, notes, layout: false, modes: false, revisions: null, scriptNotes: f.notes };
+      const f = parseFountain(markdownToFountain(text), { notes: true, emphasis: false });
+      return { format, meta: f.meta, ...finishMarked(f.blocks, f.textMarks), sceneLock: null, notes, layout: false, modes: false, revisions: null, scriptNotes: f.notes };
     }
     if (format === 'txt') {
       const lines = textLines(text);
@@ -278,8 +301,9 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
         return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
     }
-    const f = parseFountain(text, { notes: true });
-    return { format, meta: f.meta, blocks: finish(f.blocks), sceneLock: null, notes, layout: false, modes: format === 'txt', revisions: null, scriptNotes: f.notes };
+    // Plain text without formatting (D-175); a Fountain file reads its emphasis.
+    const f = parseFountain(text, { notes: true, emphasis: format !== 'txt' });
+    return { format, meta: f.meta, ...finishMarked(f.blocks, f.textMarks), sceneLock: null, notes, layout: false, modes: format === 'txt', revisions: null, scriptNotes: f.notes };
   } catch (e) {
     if (e instanceof ImportError) throw e;
     if (e instanceof FdxError || e instanceof ZipError) throw new ImportError(e.message);
@@ -307,6 +331,11 @@ export interface ImportPick {
  */
 export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: { blockId: string; text: string }[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
   if (pick.revisions && extra.revisions) p.revisions = extra.revisions;
+  // Notes left out: the working notes too (Fountain [[ ]] alone on a line, #341, D-165) – never the whole script.
+  if (!pick.notes && p.blocks.some((b) => b.type === 'note')) {
+    const kept = p.blocks.filter((b) => b.type !== 'note');
+    p.blocks = kept.length ? kept : [{ id: uid(), type: 'action', text: '' }];
+  }
   if (pick.notes && extra.scriptNotes.length) {
     const text = new Map(p.blocks.map((b) => [b.id, b.text]));
     const created = new Date().toISOString();
@@ -328,6 +357,7 @@ export function importedProject(r: ImportResult, pick?: ImportPick, author?: str
   const p = newProject(r.blocks.length ? r.blocks : undefined);
   p.meta = { ...p.meta, ...r.meta };
   if (r.sceneLock) p.sceneLock = r.sceneLock;
+  if (r.textMarks?.length) p.textMarks = r.textMarks;
   applyImported(p, r, pick, author);
   return normalizeProject(JSON.parse(JSON.stringify(p)));
 }

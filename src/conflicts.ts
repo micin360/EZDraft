@@ -5,6 +5,7 @@
  * record: the later state wins, content comes from whichever side has it. This is what keeps a
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
+import { flatMarks, groupMarks, shift as shiftMarks } from './textmarks';
 import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
@@ -222,6 +223,8 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   const has = (t: string | undefined) => !!t && /⟦|\{\{/.test(t) && findMarkers(t).length > 0;
   const out = JSON.parse(JSON.stringify(p)) as Project;
   const strip = (t: string) => stripMarkers(t);
+  // The formatting of the text (#353) moves with each removed span too.
+  const fm = out.textMarks ? groupMarks(out.textMarks) : null;
   for (const b of out.blocks) {
     if (has(b.text)) {
       // One marker at a time, so the revision marks move with each removed span.
@@ -234,11 +237,18 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
           if (moved) out.revisions.marks[b.id] = moved as never;
           else delete out.revisions.marks[b.id];
         }
+        const spans = fm?.get(b.id);
+        if (spans) fm!.set(b.id, shiftMarks(spans, text, next));
         text = next;
       }
       b.text = text;
     }
     if (has(b.synopsis)) b.synopsis = strip(b.synopsis!);
+  }
+  if (fm) {
+    const marks = flatMarks(fm, out.blocks);
+    if (marks.length) out.textMarks = marks;
+    else delete out.textMarks;
   }
   for (const k of out.beatBoard.beats) {
     if (has(k.text)) k.text = strip(k.text);
@@ -257,6 +267,12 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
     if (x.quote && has(x.quote)) x.quote = strip(x.quote);
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
+  for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.paras ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.items ?? []) if (has(x.heading)) x.heading = strip(x.heading!);
+  // The intro pages (#344, D-168) merge as a longer text: printed without markers.
+  const intro = (out.meta as { intro?: string }).intro;
+  if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
   return out;
 }
 
@@ -269,9 +285,14 @@ const BLOCK_NAMES: Record<string, string> = {
   dialogue: 'Dialog',
   parenthetical: 'Poznámka v závorce',
   transition: 'Přechod',
+  note: 'Pracovní poznámka',
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  // The scene breakdown (D-171)
+  bd: 'kategorie rozpisu',
+  kind: 'druh položky',
+  entityId: 'položka rozpisu',
   // The page layout (D-148)
   target: 'cílový počet stran',
   top: 'horní okraj',
@@ -289,6 +310,8 @@ const FIELD_NAMES: Record<string, string> = {
   synopsis: 'synopse',
   type: 'typ',
   color: 'barva',
+  // A dual dialogue mark of a joined / deleted element (#350): its record names it.
+  dual: 'dvojitý dialog',
   label: 'popisek',
   date: 'datum',
   callTime: 'čas srazu',
@@ -298,6 +321,20 @@ const FIELD_NAMES: Record<string, string> = {
   source: 'předloha',
   contact: 'kontakt',
   draftDate: 'datum verze',
+  // Title page, intro pages, header and footer (#344).
+  subtitle: 'podtitul',
+  contactR: 'kontakt vpravo',
+  intro: 'úvodní strany',
+  hdrL: 'záhlaví vlevo',
+  hdrC: 'záhlaví uprostřed',
+  hdrR: 'záhlaví vpravo',
+  ftrL: 'zápatí vlevo',
+  ftrC: 'zápatí uprostřed',
+  ftrR: 'zápatí vpravo',
+  hfFirst: 'záhlaví na první straně',
+  // Tasks (D-174)
+  due: 'termín',
+  done: 'hotovo',
   image: 'obrázek',
   rate: 'sazba',
   quantity: 'množství',
@@ -350,11 +387,19 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'notes') root = byId(p.notes, item);
   else if (col === 'bible') root = byId(p.bible.entities, item);
   else if (col === 'blinks') root = byId(p.bible.links, item);
+  else if (col === 'bmark') root = byId(p.bible.marks, item);
+  else if (col === 'bcat') root = byId(p.bible.cats, item);
   else if (col === 'budget') root = byId(p.budget.items, item);
   else if (col === 'shots') root = byId(p.shots, item);
   else if (col === 'rnote') root = byId(p.research?.notes, item);
   else if (col === 'rref') root = byId(p.research?.refs, item);
   else if (col === 'rcite') root = byId(p.research?.cites, item);
+  else if (col === 'wtask') root = byId(p.work?.tasks, item);
+  else if (col === 'wst') root = byId(p.work?.statuses, item);
+  else if (col === 'alt') root = byId(p.alts, item);
+  else if (col === 'stash') root = byId(p.stash?.items, item);
+  else if (col === 'sblk') root = byId(p.stash?.paras, item);
+  else if (col === 'brn') root = byId(p.branches, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -437,6 +482,10 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Bible · ${name(p.bible.entities as never)} · ${sub}`;
     case 'blinks':
       return 'Bible · vazba · poznámka';
+    case 'bmark':
+      return 'Rozpis scény · značka v textu';
+    case 'bcat':
+      return `Rozpis scény · vlastní kategorie „${name(p.bible.cats)}“`;
     case 'budget':
       return `Rozpočet · ${name(p.budget.items as never)} · ${sub}`;
     case 'shots':
@@ -447,6 +496,20 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Zdroj${name(p.research?.refs) ? ` „${name(p.research?.refs)}“` : ''} · ${sub}`;
     case 'rcite':
       return `Citace ve scénáři · ${sub}`;
+    case 'wtask': {
+      const t = p.work?.tasks.find((x) => x.id === pl.item)?.text ?? '';
+      return `Úkol${t ? ` „${t.length > 40 ? t.slice(0, 40) + '…' : t}“` : ''} · ${sub}`;
+    }
+    case 'wst':
+      return `Stav „${name(p.work?.statuses)}“ · ${sub}`;
+    case 'alt':
+      return `Alternativa odstavce · ${sub}`;
+    case 'stash':
+      return `Položka odkladiště · ${sub}`;
+    case 'sblk':
+      return `Odstavec v odkladišti · ${sub}`;
+    case 'brn':
+      return `Větev „${name(p.branches)}“ · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':

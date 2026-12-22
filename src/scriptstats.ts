@@ -4,8 +4,9 @@
  * (`sceneEighths`, 1 page = 1 minute). Nothing is saved.
  */
 import type { Block, ElementType, PageGeometry, PageSize } from './types';
-import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
-import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules, type Pagination } from './paginate';
+import { characterName, countWords, isOmittedScene, parseHeading, type SceneInfo } from './scenes';
+import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, type Pagination } from './paginate';
+import { dualSides, dualWidth } from './dual';
 import { sceneEighths } from './schedule';
 import { stripInvisible } from './shorttext';
 import { toCsv } from './csv';
@@ -111,9 +112,15 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   let words = 0;
   let cues = 0;
   let speaker: { row: CharacterRow; lines: number; scenes: Set<number> } | null = null;
+  // A speech in a dual dialogue (#350, D-170) takes the lines of its column.
+  const sides = dualSides(blocks);
+  const linesOf = (b: Block, i: number) => (sides[i] ? textLines(b.text, dualWidth(b.type)) : blockLines(b));
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    const w = countWords(b.text);
+    // A working note (#341, D-165) is not part of the script: no words, and a speech goes on past it.
+    if (b.type === 'note') continue;
+    // A picture's caption is no script text (#359, D-177): no words (its lines are on the page – the pages count them).
+    const w = b.type === 'image' ? 0 : countWords(b.text);
     words += w;
     if (b.type === 'dialogue') dialogueWords += w;
     else if (isDescription(b.type)) actionWords += w;
@@ -135,7 +142,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
         cues++;
         e.scenes.add(sceneOf[i]);
         e.row.last = label(sceneOf[i]);
-        e.lines += (i ? SPACE_BEFORE.character : 0) + blockLines(b);
+        e.lines += (i ? SPACE_BEFORE.character : 0) + linesOf(b, i);
         speaker = e;
         break;
       }
@@ -143,7 +150,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
       case 'parenthetical':
         if (speaker) {
           if (b.type === 'dialogue') speaker.row.words += w;
-          speaker.lines += blockLines(b);
+          speaker.lines += linesOf(b, i);
         }
         break;
       default:
@@ -159,6 +166,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   const times = new Map<string, TimeRow>();
   const sceneRows: SceneRow[] = [];
   for (const s of scenes) {
+    // An omitted scene (#355, D-173): no place, time nor pages of its own – it counts only among the scenes.
+    if (isOmittedScene(blocks, s)) continue;
     const eighths = sceneEighths(blocks, s, size, g, rules);
     const h = parseHeading(stripInvisible(blocks[s.start].text));
     const setting = settingOf(h.prefix);

@@ -17,8 +17,12 @@ import {
   targetStep,
   type LayoutStep,
 } from './pagelayout';
+import { shortcutLetter } from './keys';
 import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
+
+/** `f` with a step's outcome: now, or once the question before it is answered (#345). */
+const settled = (r: boolean | Promise<boolean>, f: (ok: boolean) => void) => (typeof r === 'boolean' ? f(r) : void r.then(f));
 
 export interface PageTargetHost {
   project(): Project;
@@ -26,13 +30,19 @@ export interface PageTargetHost {
   pages(): number;
   /** Why the layout can't be changed now (read-only), or null. */
   locked(): string | null;
-  /** Applies and records a step (one Zpět); false = refused. */
-  step(s: LayoutStep): boolean;
+  /**
+   * Applies and records a step (one Zpět) and then tells recorded(); false = refused. Adding A-pages to locked
+   * pages (#345) is asked first: a Promise of the answer, false = declined (nothing changed).
+   */
+  step(s: LayoutStep): boolean | Promise<boolean>;
   /** A short message (the status line of the app). */
   say(msg: string): void;
   openSettings(): void;
   /** Takes typing not yet tracked into the project (before the script is measured). */
   flush(): void;
+  /** Zpět / Znovu of the app's history (the dialog calls them only for its own steps). */
+  undo(): void;
+  redo(): void;
 }
 
 /** The status bar's „/ 90 (+4)“ – empty without a target. */
@@ -54,6 +64,9 @@ export class PageTargetView {
   private now: HTMLElement;
   private layout: HTMLElement;
   private err: HTMLElement;
+  /** Layout steps made while the dialog is open (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
+  private done = 0;
+  private undone = 0;
 
   constructor(private host: PageTargetHost) {
     const d = document.createElement('dialog');
@@ -101,6 +114,32 @@ export class PageTargetView {
       this.commit();
     });
     this.input.addEventListener('change', () => this.commit());
+    // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside the number field: Zpět / Znovu of the changes made in this
+    // dialog only (#338, as the colours' #306); the field keeps its own. On the dialog itself, not only its
+    // form: a key let through would be the browser's own undo – never the script's typing from before.
+    d.addEventListener('keydown', (e) => {
+      const t = e.target as HTMLElement;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || t.tagName === 'INPUT') return;
+      const k = shortcutLetter(e);
+      if (k !== 'z' && k !== 'y') return;
+      e.preventDefault();
+      if (k === 'y' || e.shiftKey) {
+        if (!this.undone) return;
+        this.undone--;
+        this.done++;
+        this.host.redo();
+      } else {
+        if (!this.done) return;
+        this.done--;
+        this.undone++;
+        this.host.undo();
+      }
+      this.refresh();
+    });
+    d.addEventListener('close', () => {
+      this.done = 0;
+      this.undone = 0;
+    });
     document.body.append(d);
   }
 
@@ -138,6 +177,16 @@ export class PageTargetView {
     if (locked) this.layout.textContent += ` ${locked}`;
   }
 
+  /**
+   * A layout step was recorded in the app's history (the host calls it for every one): made while the dialog is
+   * open – here or in Nastavení opened from it – it is one its Ctrl+Z reaches; a new step clears Znovu.
+   */
+  recorded() {
+    if (!this.dlg.open) return;
+    this.done++;
+    this.undone = 0;
+  }
+
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
   private commit() {
     const raw = this.input.value.trim();
@@ -157,9 +206,12 @@ export class PageTargetView {
     this.err.hidden = true;
     this.input.removeAttribute('aria-invalid');
     const s = targetStep(this.host.project(), n);
-    if (s) this.host.step(s);
-    if (n === null) this.input.value = '';
-    this.refresh();
+    settled(s ? this.host.step(s) : true, (ok) => {
+      // Declined: the field back to the target the project keeps.
+      if (!ok) this.input.value = String(layoutFields(this.host.project()).target ?? '');
+      else if (n === null) this.input.value = '';
+      this.refresh();
+    });
   }
 
   /** „Přizpůsobit automaticky“ (also from the menu). */
@@ -173,10 +225,11 @@ export class PageTargetView {
     if (keepsStandard(p)) return this.host.say('Projekt zachovává standardní rozvržení – přizpůsobení povolíte v Soubor › Nastavení… (Stránky).');
     const r = fitLayout(p.blocks, p.pageSize, target, pageRules(p));
     const s = geometryStep(p, r.geometry);
-    if (s) this.host.step(s);
-    // Fitted already (nothing changed): no step, so no „Zpět“ to promise.
-    this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
-    this.refresh();
+    settled(s ? this.host.step(s) : true, (ok) => {
+      // Fitted already (nothing changed): no step, so no „Zpět“ to promise. Declined: nothing said.
+      if (ok) this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
+      this.refresh();
+    });
   }
 
   /** „Obnovit standard“ (also from the menu): the standard margins and line spacing, the target stays. */
@@ -185,8 +238,9 @@ export class PageTargetView {
     if (why) return this.host.say(why);
     const s = resetStep(this.host.project());
     if (!s) return this.host.say('Rozvržení už je standardní.');
-    this.host.step(s);
-    this.host.say('Obnoveno standardní rozvržení stránek (okraje 1″, 6 řádků na palec). Vrátíte ho přes Zpět (Ctrl+Z).');
-    this.refresh();
+    settled(this.host.step(s), (ok) => {
+      if (ok) this.host.say('Obnoveno standardní rozvržení stránek (okraje 1″, 6 řádků na palec). Vrátíte ho přes Zpět (Ctrl+Z).');
+      this.refresh();
+    });
   }
 }

@@ -7,10 +7,14 @@
  * instructions and CDATA markers (CDATA text is kept), and stops at the limits below. Only the screenplay
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
-import { lockScenes, sceneLabels } from './scenes';
-import { ACT_END_RE } from './paginate';
+import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
+import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
+import { dualPairs } from './dual';
+import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
+import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { colorName, revisionColorOf, revisionLook } from './revpalette';
 
 /** Limits of an imported file. */
 export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_000, paragraphChars: 200_000, nodes: 1_000_000 };
@@ -37,6 +41,8 @@ export interface ParsedFdx {
   unknown: number;
   /** Revision sets marked in the text (#301), else null. */
   revisions?: RevisionState | null;
+  /** Bold, italic, underline, strikeout and highlights of the text runs (#353, D-175); none = undefined. */
+  textMarks?: TextMark[];
 }
 
 /** A cheap check before the real parse (the extension alone is not enough for renamed files). */
@@ -178,10 +184,11 @@ const cleanRun = (t: string) =>
  * each run belongs to (`RevisionID`, #301) as ranges of the joined text. Each run is cleaned on its own,
  * so the ranges match the text.
  */
-function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, number, string][] } {
+function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, number, string][]; fmt: Span[] } {
   let raw = 0;
   let text = '';
   const revs: [number, number, string][] = [];
+  const fmt: Run[] = [];
   for (const c of p.children) {
     if (typeof c === 'string' || c.name !== 'Text') continue;
     let s = '';
@@ -197,21 +204,25 @@ function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, num
       if (last && last[1] === text.length && last[2] === rev) last[1] += t.length;
       else revs.push([text.length, text.length + t.length, rev]);
     }
+    // The run's style and highlight (#353), as ranges of the joined text.
+    if (t) fmt.push({ t, f: fdxFormat(c.attrs) });
     text += t;
   }
-  return { text, revs };
+  return { text, revs, fmt: fromRuns(fmt) };
 }
 const paraText = (p: XNode) => paraRuns(p).text;
 
-/** Final Draft's revision set names → index into REVISION_COLORS (White, Blue, Yellow, Green, Pink, Gold, Salmon). */
+/** Final Draft's revision set names → index into REVISION_COLORS (the industry order, D-169). */
 const REV_COLOR: [RegExp, number][] = [
   [/white|bíl/i, 0],
   [/blue|modr/i, 1],
-  [/yellow|žlut/i, 2],
-  [/green|zelen/i, 3],
-  [/pink|růžov/i, 4],
+  [/pink|růžov/i, 2],
+  [/yellow|žlut/i, 3],
+  [/green|zelen/i, 4],
   [/gold|zlat/i, 5],
-  [/salmon|lososov/i, 6],
+  [/buff|béžov/i, 6],
+  [/salmon|lososov/i, 7],
+  [/cherry|třešňov/i, 8],
 ];
 
 /**
@@ -233,7 +244,9 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
     const name = cleanShortText(byId.get(id)?.attrs.Name ?? '', 60);
     const hit = REV_COLOR.find(([re]) => re.test(name));
     const colorIndex = hit ? hit[1] : i + 1;
-    map.set(id, { id: 'r' + uid(), colorIndex, name: name || revisionColor({ colorIndex } as Revision).name, date, locked: true });
+    // Its own colour (D-169): by the set's name, else by its order.
+    const color = { ...REVISION_COLORS[colorIndex % REVISION_COLORS.length] };
+    map.set(id, { id: 'r' + uid(), colorIndex, name: name || colorName(REVISION_COLORS, colorIndex), date, locked: true, color });
   });
   const active = (kid(fd, 'Revisions')?.attrs.ActiveSet ?? '').trim();
   const current = map.get(active) ?? map.get(ids[ids.length - 1])!;
@@ -351,15 +364,19 @@ export function parseFdx(src: string): ParsedFdx {
   const blocks: Block[] = [];
   const numbers: Record<string, string> = {};
   const marks = new Map<string, [number, number, string][]>();
+  const fmts = new Map<string, Span[]>();
   let unknown = 0;
   let scenes = 0;
   let numbered = 0;
   const visit = (p: XNode) => {
     if (blocks.length >= FDX_LIMITS.paragraphs) throw new FdxError('Soubor má příliš mnoho odstavců.');
-    // Dual dialogue: its paragraphs one after another.
+    // Dual dialogue (#350, D-170): its paragraphs one after another, the second cue marked (the right column).
     const dual = kid(p, 'DualDialogue');
     if (dual) {
+      const first = blocks.length;
       for (const q of kids(dual, 'Paragraph')) visit(q);
+      const cue = blocks.slice(first).filter((b) => b.type === 'character')[1];
+      if (cue) cue.dual = 1;
       return;
     }
     const typeName = p.attrs.Type ?? 'Action';
@@ -368,11 +385,16 @@ export function parseFdx(src: string): ParsedFdx {
       type = 'action';
       unknown++;
     }
-    const { text: raw, revs } = paraRuns(p, type === 'scene');
+    const { text: raw, revs, fmt } = paraRuns(p, type === 'scene');
     // A parenthetical in brackets, as the editor keeps it (#297); revision marks shift with the opening one.
     const text = type === 'parenthetical' ? inParens(raw) : raw;
     const b: Block = { id: uid(), type, text };
     if (revs.length) marks.set(b.id, text === raw ? revs : parenRevs(revs, raw, text));
+    // The formatting (#353) moves the same way (a span's kind and colour in the place of the revision).
+    if (fmt.length) {
+      const moved = text === raw ? fmt : parenRevs(fmt.map((m) => [m.s, m.e, `${m.k}|${m.c ?? ''}`] as [number, number, string]), raw, text).map(([s, e, r]) => ({ s, e, k: r.split('|')[0], c: r.split('|')[1] || undefined }) as Span);
+      if (moved.length) fmts.set(b.id, moved);
+    }
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -393,7 +415,8 @@ export function parseFdx(src: string): ParsedFdx {
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
-  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks) };
+  const textMarks = fmts.size ? flatMarks(fmts, blocks) : undefined;
+  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks), ...(textMarks ? { textMarks } : {}) };
 }
 
 /**
@@ -431,7 +454,28 @@ const FDX_TYPE: Record<ElementType, string> = {
   shot: 'Shot',
   general: 'General',
   act: 'New Act',
+  // Never written (#341, D-165): Final Draft has no paragraph for a working note.
+  note: 'Action',
+  // An image paragraph (#359, D-177): its caption as a General line „[Obrázek: …]“ – the picture is left out.
+  image: 'General',
 };
+
+/** What an export to FDX leaves out (#341, D-165, Q2 a): the working notes – a sentence to say so, or null. */
+export function fdxLeftOut(blocks: readonly Block[], marks?: readonly TextMark[]): string | null {
+  const n = blocks.filter((b) => b.type === 'note' && b.text.trim()).length;
+  // Pictures of image paragraphs (#359, D-177): a line „[Obrázek: …]“ marks where each was.
+  const k = blocks.filter((b) => b.type === 'image').length;
+  const notes = n ? `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.` : '';
+  const pics = k ? `${k === 1 ? 'Obrázek ve scénáři se' : `${k} ${k < 5 ? 'obrázky ve scénáři se' : 'obrázků ve scénáři se'}`} do FDX nepřenáší – na jeho místě je řádek „[${FDX_IMAGE}: popisek]“; obrázky zůstávají v projektu a v PDF.` : '';
+  // Footnotes (#359, D-177): Final Draft's files have none – their marks are left out, the text stays.
+  const printed = new Set(blocks.filter((b) => b.type !== 'note').map((b) => b.id));
+  const f = (marks ?? []).filter((m) => m.kind === 'footnote' && printed.has(m.blockId)).length;
+  const fns = f ? `${f === 1 ? 'Poznámka pod čarou se' : `${f} ${f < 5 ? 'poznámky pod čarou se' : 'poznámek pod čarou se'}`} do FDX nepřenáší (soubor Final Draftu je nezná) – zůstávají v projektu, v PDF a v exportu Fountain.` : '';
+  return [notes, pics, fns].filter(Boolean).join(' ') || null;
+}
+
+/** The word of the line an image paragraph leaves in FDX (#359, D-177). */
+export const FDX_IMAGE = 'Obrázek';
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */
 export function xmlText(s: string): string {
@@ -444,30 +488,174 @@ export function xmlText(s: string): string {
   return out;
 }
 
-const para = (type: string, text: string, extra = '', inner = '') => `    <Paragraph Type="${type}"${extra}>${inner}<Text>${xmlText(text)}</Text></Paragraph>`;
+/** The font Final Draft writes its scripts in (#335, D-162). */
+export const FDX_FONT = 'Courier Final Draft';
+/** The standard tab stops of the header, footer and title page: centre 4.25", right 7.25" (#335). */
+export const FDX_TABS = '<Tabstops><Tabstop Position="4.25" Type="Center"/><Tabstop Position="7.25" Type="Right"/></Tabstops>';
 
-/** The screenplay as Final Draft XML. Locked scene numbers go out as `Number`. */
-export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): string {
+const inch = (n: number) => n.toFixed(2);
+const fontSpec = (style: string) => `<FontSpec AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="${FDX_FONT}" RevisionID="0" Size="12" Style="${style}"/>`;
+
+/**
+ * Element settings (#335): Courier Final Draft 12 pt, the indents from the left edge of the page as the
+ * editor lays the elements out (1.5" margin + GEOMETRY, paginate.ts), the blank lines before an element as
+ * points (12 pt = one line), capitals (and the act's underline) where the editor shows them; a new act
+ * starts a page, the end of an act does not (#297).
+ */
+function elementSettings(): string[] {
+  type Row = [name: string, t: ElementType, style: string, align: 'Left' | 'Right' | 'Center', next: string, newPage?: boolean];
+  const rows: Row[] = [
+    ['General', 'general', '', 'Left', 'General'],
+    ['Scene Heading', 'scene', 'AllCaps', 'Left', 'Action'],
+    ['Action', 'action', '', 'Left', 'Action'],
+    ['Character', 'character', 'AllCaps', 'Left', 'Dialogue'],
+    ['Parenthetical', 'parenthetical', '', 'Left', 'Dialogue'],
+    ['Dialogue', 'dialogue', '', 'Left', 'Action'],
+    ['Transition', 'transition', 'AllCaps', 'Right', 'Scene Heading'],
+    ['Shot', 'shot', 'AllCaps', 'Left', 'Action'],
+    ['New Act', 'act', 'Underline+AllCaps', 'Center', 'Scene Heading', true],
+    ['End of Act', 'act', 'Underline+AllCaps', 'Center', 'New Act'],
+  ];
+  return rows.map(([name, t, style, align, next, newPage]) => {
+    const g = GEOMETRY[t];
+    return (
+      `  <ElementSettings Type="${name}">${fontSpec(style)}` +
+      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${SPACE_BEFORE[t] * 12}" Spacing="1" StartsNewPage="${newPage ? 'Yes' : 'No'}"/>` +
+      `<Behavior PaginateAs="${name}" ReturnKey="${next}" Shortcut=""/></ElementSettings>`
+    );
+  });
+}
+
+/** Header with the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
+const HEADER_FOOTER = [
+  '  <HeaderAndFooter FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes" StartingPage="1">',
+  `    <Header><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12">		</Text><DynamicLabel Type="Page #"/><Text Font="${FDX_FONT}" Size="12">.</Text></Paragraph></Header>`,
+  `    <Footer><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12"></Text></Paragraph></Footer>`,
+  '  </HeaderAndFooter>',
+];
+
+/**
+ * A paragraph's revised parts (#345, D-169): [start, end, set number] of the revisions in `revIds`, cut to the
+ * text (a capitalised cue longer or shorter), in order, not overlapping.
+ */
+function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<string, number>): [number, number, number][] {
+  const marks = (br?.m ?? []).filter(([, , r]) => revIds?.has(r)).map(([s, e, r]): [number, number, number] => [Math.min(s, text.length), Math.min(e, text.length), revIds!.get(r)!]);
+  marks.sort((a, b) => a[0] - b[0]);
+  const out: [number, number, number][] = [];
+  let at = 0;
+  for (const [s, e, id] of marks) {
+    const from = Math.max(s, at);
+    if (e <= from) continue;
+    out.push([from, e, id]);
+    at = e;
+  }
+  return out;
+}
+
+/**
+ * A paragraph; `spans` = its formatting (#353): a `<Text>` run per piece of one format; `rev` = its revised parts
+ * (#345): such a piece split further, a revised part in a run of its revision set (`RevisionID`).
+ */
+const para = (type: string, text: string, extra = '', inner = '', spans?: readonly Span[], rev: readonly [number, number, number][] = []) => {
+  const runs = spans?.length ? toRuns(text, spans) : [{ t: text, f: {} }];
+  const parts: string[] = [];
+  let at = 0;
+  for (const r of runs) {
+    const end = at + r.t.length;
+    let from = at;
+    for (const [s, e, id] of rev) {
+      const a = Math.max(s, from);
+      const b = Math.min(e, end);
+      if (b <= a) continue;
+      if (a > from) parts.push(`<Text${fdxRunAttrs(r.f)}>${xmlText(text.slice(from, a))}</Text>`);
+      parts.push(`<Text${fdxRunAttrs(r.f)} RevisionID="${id}">${xmlText(text.slice(a, b))}</Text>`);
+      from = b;
+    }
+    if (from < end) parts.push(`<Text${fdxRunAttrs(r.f)}>${xmlText(text.slice(from, end))}</Text>`);
+    at = end;
+  }
+  return `    <Paragraph Type="${type}"${extra}>${inner}${parts.join('') || '<Text></Text>'}</Paragraph>`;
+};
+
+/** A colour „#rrggbb“ as Final Draft writes it: 16 bits a channel („#RRRRGGGGBBBB“). */
+export const fdxColor = (hex: string): string => {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  return m ? `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`.toUpperCase() : '#FFFFFFFFFFFF';
+};
+
+/**
+ * The revision sets of a project (#345, D-169): each revision as a <Revision> with its name and colour in the
+ * project's order (the names as the writer sees them, Czech or their own), the current one the active set;
+ * the numbers the text runs refer to. None = no revisions.
+ */
+function revisionSets(rs?: RevisionState): { xml: string[]; ids: Map<string, number> } {
+  const ids = new Map<string, number>();
+  if (!rs?.list.length) return { xml: [], ids };
+  rs.list.forEach((r, i) => ids.set(r.id, i + 1));
+  const active = ids.get(rs.current ?? '') ?? rs.list.length;
+  const xml = [
+    `  <Revisions ActiveSet="${active}" Location="7.75" RevisionMode="No" RevisionsShown="Active" ShowAllMarks="No" ShowAllSets="No" ShowPageColor="No">`,
+    ...rs.list.map((r, i) => `    <Revision Color="${fdxColor(revisionColorOf(rs, r.id).mark)}" FullRevision="No" ID="${i + 1}" Mark="*" Name="${xmlText(revisionLook(rs, r).name)}" Style=""/>`),
+    '  </Revisions>',
+  ];
+  return { xml, ids };
+}
+
+/**
+ * The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; `marks` = the formatting by element
+ * (#353); the revisions (#345) as revision sets with the revised text in their runs.
+ */
+export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState): string {
+  const sets = revisionSets(revisions);
+  const rev = (b: Block, text: string) => (sets.ids.size ? revisionCuts(text, revisions!.marks[b.id], sets.ids) : []);
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
+  // An omitted scene (#355, D-173 Q2 a) always has its number („12 OMITTED 12“), also unlocked.
+  const plain = labels ? null : sceneLabels(blocks);
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>', '<FinalDraft DocumentType="Script" Template="No" Version="5">', '  <Content>'];
-  for (const b of blocks) {
+  // Dual dialogues (#350, D-170): both speeches in one <DualDialogue>, as Final Draft writes them.
+  const pairs = new Map(dualPairs(blocks).map((d) => [d.start, d.end]));
+  let dualEnd = -1;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (i === dualEnd) {
+      out.push('    </DualDialogue></Paragraph>');
+      dualEnd = -1;
+    }
+    const end = pairs.get(i);
+    if (end !== undefined) {
+      out.push('    <Paragraph><DualDialogue>');
+      dualEnd = end;
+    }
+    // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
+    if (b.type === 'note') continue;
+    if (b.type === 'image') {
+      const cap = b.text.replace(/\s+/g, ' ').trim();
+      out.push(para(FDX_TYPE.image, `[${FDX_IMAGE}${cap ? `: ${cap}` : ''}]`));
+      continue;
+    }
+    // The formatting only where the text keeps its length (capitals of a few letters are longer – „ß“).
+    const fm = (t: string) => (t.length === b.text.length ? marks?.get(b.id) : undefined);
     if (b.type === 'scene') {
-      const no = labels?.get(b.id);
+      const no = labels?.get(b.id) ?? (isOmittedHeading(b) ? plain?.get(b.id) : undefined);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
-      out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
+      const up = b.text.toUpperCase();
+      out.push(para(FDX_TYPE.scene, up, no ? ` Number="${xmlText(no)}"` : '', summary, fm(up), rev(b, up)));
     } else {
       // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
       const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
       // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
-      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text));
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text, '', '', fm(text), rev(b, text)));
     }
   }
-  out.push('  </Content>');
+  if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
+  out.push('  </Content>', ...sets.xml);
   const tp: [string, string][] = [
     ['Center', meta.title],
+    ['Center', meta.subtitle ?? ''],
     ['Center', meta.credit],
     ['Center', meta.author],
     ['Center', meta.source],
+    ['Right', meta.contactR ?? ''],
     ['Right', meta.draftDate],
     ['Left', meta.contact],
   ];
@@ -475,10 +663,11 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
   if (tp.some(([, v]) => v?.trim() && v !== meta.credit)) {
     out.push('  <TitlePage>', '    <Content>');
     for (const [align, v] of tp) {
-      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General"><Text>${xmlText(line.trim())}</Text></Paragraph>`);
+      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General">${FDX_TABS}<Text>${xmlText(line.trim())}</Text></Paragraph>`);
     }
     out.push('    </Content>', '  </TitlePage>');
   }
+  out.push(...HEADER_FOOTER, ...elementSettings());
   out.push('</FinalDraft>');
   return out.join('\n') + '\n';
 }

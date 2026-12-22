@@ -22,6 +22,9 @@ export interface SidesCharacter {
   sceneIds: string[];
 }
 
+/** The scenes sides choose from: an omitted scene (#355, D-173) has nothing to act, so it is never among them. */
+export const sidesScenes = (scenes: readonly SceneInfo[]): SceneInfo[] => scenes.filter((s) => !s.omitted);
+
 /** Characters with at least one scene: Bible characters (with their aliases) and cues the Bible doesn't know. */
 export function sidesCharacters(scenes: SceneInfo[], bible: ProjectBible): SidesCharacter[] {
   const out: SidesCharacter[] = [];
@@ -179,6 +182,8 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
   const out = new Set<number>();
   let inside = false;
   for (let i = 0; i < blocks.length; i++) {
+    // A working note (#341, D-165) takes no room on the pages: never printed in sides, no page of its own.
+    if (blocks[i].type === 'note') continue;
     if (blocks[i].type === 'scene') inside = sceneIds.has(blocks[i].id);
     // An act break is no part of the scene before it (#297, D-153): crossed out, its page not added.
     else if (blocks[i].type === 'act') inside = false;
@@ -200,12 +205,13 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
 }
 
 /** „3–4, 7, 9–11“. */
-export function pageRanges(pages: number[]): string {
+export function pageRanges(pages: number[], label: (page: number) => string = String): string {
   const parts: string[] = [];
   for (let i = 0; i < pages.length; i++) {
     let j = i;
     while (j + 1 < pages.length && pages[j + 1] === pages[j] + 1) j++;
-    parts.push(j > i ? `${pages[i]}–${pages[j]}` : String(pages[i]));
+    // `label`: a locked page's label („12A“, #345).
+    parts.push(j > i ? `${label(pages[i])}–${label(pages[j])}` : label(pages[i]));
     i = j;
   }
   return parts.join(', ');

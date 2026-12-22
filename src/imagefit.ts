@@ -51,8 +51,8 @@ export function inputRefusal(name: string, bytes: number): string | null {
 }
 
 /** The message for an image that does not fit even when made smaller. */
-export function fitRefusal(name: string): string {
-  return `Obrázek „${name}“ se nepodařilo zmenšit pod ${mb(MAX_IMAGE_BYTES)} MB.`;
+export function fitRefusal(name: string, limit = MAX_IMAGE_BYTES): string {
+  return `Obrázek „${name}“ se nepodařilo zmenšit pod ${mb(limit)} MB.`;
 }
 
 /** A picked file: its name, its size if known before reading (null = only after), and how to read it. */
@@ -69,8 +69,8 @@ export interface PickedFile<B> {
  * it, when its size was not known), one that can't be read or fitted refused with its name – the others
  * are inserted. `fit` throws a message for the user.
  */
-export async function collectImages<B>(files: readonly PickedFile<B>[], fit: (b: B, name: string) => Promise<string>): Promise<{ out: string[]; refused: string[] }> {
-  const out: string[] = [];
+export async function collectImages<B, R = string>(files: readonly PickedFile<B>[], fit: (b: B, name: string) => Promise<R>): Promise<{ out: R[]; refused: string[] }> {
+  const out: R[] = [];
   const refused: string[] = [];
   for (const f of files) {
     const early = f.size === null ? null : inputRefusal(f.name, f.size);

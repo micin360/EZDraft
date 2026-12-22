@@ -1,0 +1,88 @@
+# Browser check on GitHub Actions (D-188, the /browser skill): a session's Playwright scenario against the
+# vite dev server of exactly the head of its branch, in Playwright's Chromium on Linux.
+#   gh workflow run browser.yml --ref <branch> -F scenario=@s.cjs
+# The scenario exists only as the input of the run (never in a branch). Only a manual run (workflow_dispatch,
+# which needs write access to the repository); no push, pull_request or pull_request_target trigger, no secrets.
+# Output (screenshots, scenario.log, vite.log) is the artifact "browser", kept 3 days: gh run download <id>.
+name: Browser
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Scenario (CommonJS, from .claude/skills/browser/template.cjs). All inputs together max 65,535 characters.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# A newer run on the same branch cancels the older one.
+concurrency:
+  group: browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    # Never in a fork (its own Actions): this repository only.
+    if: github.repository == 'micin360/EZDraft'
+    name: Browser (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    env:
+      EZDRAFT_DEV_PORT: '5173'
+    steps:
+      - name: Output folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/browser-out"
+          echo "EZDRAFT_OUT=$RUNNER_TEMP/browser-out" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-ci
+      - id: pw
+        name: Playwright version
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      # Read only: main writes this cache (gate.yml job "caches"); a branch's own copy would fill the 10 GB.
+      - id: pw-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      # Headless Chromium only (chromium.launch() in headless mode never needs the full browser).
+      # Network: up to 3 attempts, 20 s apart.
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          for i in 1 2 3; do npx playwright install --only-shell chromium && exit 0; [ "$i" -lt 3 ] && sleep 20; done
+          exit 1
+      # The system libraries are not cached: installed on every run (apt).
+      - run: |
+          for i in 1 2 3; do npx playwright install-deps chromium && exit 0; [ "$i" -lt 3 ] && sleep 20; done
+          exit 1
+      - name: Dev server
+        run: |
+          nohup npx vite --strictPort > "$EZDRAFT_OUT/vite.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -sf -o /dev/null "http://localhost:$EZDRAFT_DEV_PORT/"; then exit 0; fi
+            sleep 1
+          done
+          cat "$EZDRAFT_OUT/vite.log"
+          echo '::error::The dev server did not start in 60 s.'
+          exit 1
+      # The scenario reaches the shell only as an environment variable and a file, never inside the script.
+      - name: Scenario
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          dir="$RUNNER_TEMP/scenario"
+          mkdir -p "$dir"
+          printf '%s\n' "$SCENARIO" > "$dir/scenario.cjs"
+          set -o pipefail
+          node "$dir/scenario.cjs" 2>&1 | tee "$EZDRAFT_OUT/scenario.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser
+          path: ${{ runner.temp }}/browser-out
+          retention-days: 3
+          if-no-files-found: warn

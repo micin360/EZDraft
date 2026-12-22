@@ -6,9 +6,12 @@
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
-import { BREAKS, WIDTHS } from './pagerules';
+import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 
 let dlg: HTMLDialogElement | null = null;
+
+/** The outcome of a page change: applied (or none to make), false = refused, a Promise = asked first. */
+type Applied = boolean | Promise<boolean> | undefined;
 
 /** Options of the open project (#271, D-144) – not of this device: they travel with the project. */
 export interface ProjectSettings {
@@ -16,16 +19,29 @@ export interface ProjectSettings {
   setOrphanMode(mode: 'keep' | 'delete'): void;
   /** The project keeps the standard page layout (#281, D-148). */
   keepStandard(): boolean;
-  setKeepStandard(keep: boolean): void;
+  /** These four: false = refused, a Promise = asked first (locked pages, #345) – declined = false. */
+  setKeepStandard(keep: boolean): Applied;
   /** The width preset and the sentence rule of the pages (#298). */
   pageRules(): PageRules;
-  setPageWidth(width: 60 | 61): void;
-  setBreakAnywhere(anywhere: boolean): void;
+  setPageWidth(width: 60 | 61): Applied;
+  setBreakAnywhere(anywhere: boolean): Applied;
+  /** A dual dialogue may break across pages (#350, D-170). */
+  setSplitDual(split: boolean): Applied;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
 export function registerProjectSettings(p: ProjectSettings) {
   projectSettings = p;
+}
+
+/** A section another module adds (D-164: Knihovny projektů on the desktop): built once, refreshed at every opening. */
+export interface SettingsSection {
+  build(): HTMLElement;
+  refresh?(): void;
+}
+const extraSections: { s: SettingsSection; el: HTMLElement | null }[] = [];
+export function registerSettingsSection(s: SettingsSection) {
+  extraSections.push({ s, el: null });
 }
 
 const ORPHANS: ['keep' | 'delete', string, string][] = [
@@ -93,7 +109,14 @@ function build(): HTMLDialogElement {
           <h3 id="set-h-typing">Psaní scénáře</h3>
           <label class="set-radio"><input type="checkbox" name="autoCapitalize" aria-describedby="set-typing-hint"><span><b>Automatická velká písmena</b><small>První písmeno věty v akci a dialogu.</small></span></label>
           <label class="set-radio"><input type="checkbox" name="smartPunctuation" aria-describedby="set-typing-hint"><span><b>Typografické uvozovky a pomlčky</b><small>${SMART_PUNCT_HINT}</small></span></label>
+          <label class="set-radio"><input type="checkbox" name="focusFullscreen"><span><b>Režim soustředění na celou obrazovku</b><small>Režim soustředění (Ctrl+Shift+F) přepne i okno na celou obrazovku; po ukončení se vrátí.</small></span></label>
           <p id="set-typing-hint" class="muted small">Platí jen pro nově psaný text – napsaný ani vložený text se nemění. Náhradu vrátí Zpět (Ctrl+Z), zůstane napsaný znak.</p>
+          <fieldset class="set-radios">
+            <legend>Lišta formátování (tučné, kurzíva, podtržení, přeškrtnutí, zvýraznění)</legend>
+            <label class="set-radio"><input type="radio" name="formatBar" value="bottom"><span><b>Lišta dole</b><small>Vždy po ruce pod scénářem.</small></span></label>
+            <label class="set-radio"><input type="radio" name="formatBar" value="bubble"><span><b>Bublina nad výběrem</b><small>Ukáže se jen nad vybraným textem.</small></span></label>
+            <label class="set-radio"><input type="radio" name="formatBar" value="off"><span><b>Skrýt</b><small>Zkratky (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+X, Ctrl+Shift+A) a paleta příkazů (Ctrl+K) fungují dál.</small></span></label>
+          </fieldset>
         </section>
         <section class="set-sec" aria-labelledby="set-h-versions">
           <h3 id="set-h-versions">Verze projektu</h3>
@@ -147,10 +170,17 @@ function build(): HTMLDialogElement {
             ).join('')}
           </fieldset>
           <fieldset class="set-radios">
-            <legend>Dělení akce a dialogu přes stranu</legend>
+            <legend>Dělení akce, obecného textu a dialogu přes stranu</legend>
             ${BREAKS.map(
               ([v, title, hint]) =>
                 `<label class="set-radio"><input type="radio" name="pageBreak" value="${v ? 'any' : 'sentence'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
+          <fieldset class="set-radios">
+            <legend>Dvojitý dialog přes stranu</legend>
+            ${DUAL_SPLITS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="dualSplit" value="${v ? 'split' : 'whole'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
             ).join('')}
           </fieldset>
           <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
@@ -193,6 +223,13 @@ function build(): HTMLDialogElement {
     const box = d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!;
     box.addEventListener('change', () => stored(setSetting(k, box.checked ? 'on' : 'off')));
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="formatBar"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) stored(setSetting('formatBar', r.value === 'bubble' ? 'bubble' : r.value === 'off' ? 'off' : 'bottom'));
+    });
+  }
+  const focusFull = d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!;
+  focusFull.addEventListener('change', () => stored(setSetting('focusFullscreen', focusFull.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
@@ -202,18 +239,28 @@ function build(): HTMLDialogElement {
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setKeepStandard(r.value === 'std');
+      if (r.checked) settled(projectSettings?.setKeepStandard(r.value === 'std'));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setPageWidth(r.value === '61' ? 61 : 60);
+      if (r.checked) settled(projectSettings?.setPageWidth(r.value === '61' ? 61 : 60));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
+      if (r.checked) settled(projectSettings?.setBreakAnywhere(r.value === 'any'));
     });
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) settled(projectSettings?.setSplitDual(r.value === 'split'));
+    });
+  }
+  // Other modules' sections, before the error line.
+  for (const x of extraSections) {
+    x.el = x.s.build();
+    err.before(x.el);
   }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
@@ -235,6 +282,9 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   for (const k of ['autoCapitalize', 'smartPunctuation'] as const) d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked = getSetting(k) === 'on';
+  d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!.checked = getSetting('focusFullscreen') === 'on';
+  const bar = getSetting('formatBar');
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="formatBar"]')) r.checked = r.value === bar;
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   const orphans = projectSettings?.orphanMode() ?? 'keep';
@@ -243,19 +293,13 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
     r.checked = r.value === orphans;
     r.disabled = ro;
   }
-  const std = projectSettings?.keepStandard() ? 'std' : 'fit';
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
-    r.checked = r.value === std;
-    r.disabled = ro;
-  }
-  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false };
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
-    r.checked = r.value === String(rules.width);
-    r.disabled = ro;
-  }
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
-    r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
-    r.disabled = ro;
+  pageRadios(d, ro);
+  for (const x of extraSections) {
+    if (!x.el) {
+      x.el = x.s.build();
+      d.querySelector('.set-error')!.before(x.el);
+    }
+    x.s.refresh?.();
   }
   d.showModal();
   if (focus === 'pages') d.querySelector<HTMLInputElement>('input[name="pageLayout"]:checked')?.focus();
@@ -340,4 +384,33 @@ export function askSelectLeave(onAnswer: (choice: 'off' | 'keep' | null) => void
 /** Back on the canvas (or the mode turned off there): the question is gone, nothing changes. */
 export function dismissSelectLeave() {
   if (answer || (bar && !bar.hidden)) finish(null);
+}
+
+/** The page options' radios as the project has them (#281, #298, #350). */
+function pageRadios(d: HTMLDialogElement, ro: boolean) {
+  const std = projectSettings?.keepStandard() ? 'std' : 'fit';
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
+    r.checked = r.value === std;
+    r.disabled = ro;
+  }
+  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
+    r.checked = r.value === String(rules.width);
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
+    r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.checked = r.value === (rules.splitDual ? 'split' : 'whole');
+    r.disabled = ro;
+  }
+}
+
+/** A page change declined (locked pages asked first, #345) or refused: its radio back to the project's value. */
+function settled(r: Applied) {
+  void Promise.resolve(r).then((ok) => {
+    if (ok === false && dlg) pageRadios(dlg, !projectSettings || projectSettings.readOnly());
+  });
 }

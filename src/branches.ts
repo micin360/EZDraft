@@ -1,0 +1,261 @@
+/**
+ * Branches of a project (#358, D-179): a branch is a project file of its own made from the main version, with a
+ * link to it (`Project.branch`: its id, the main version's name, when, and the main version's content then – the
+ * base of a three-way merge back). The main version keeps a record of each branch (`Project.branches`, shared:
+ * active → merged / archived, back to active by hand). Where the files are (a path, a Drive file) is on this
+ * device only (`brloc:<id>`) – never in a project, so no path of a computer reaches collaborators.
+ *
+ * Pure logic apart from the device registry; the merge itself is `branchmerge.ts`, the dialog `branchview.ts`.
+ */
+import { getDoc, putDoc } from './local/db';
+import { sameContent } from './local/merge';
+import { IMG_REF, prepare, restoreImages } from './local/versions';
+import { cleanShortText } from './shorttext';
+import {
+  BRANCH_BASE_MAX,
+  BRANCH_NAME_MAX,
+  BRANCHES_MAX,
+  branchesPartial,
+  cleanBranchRecord,
+  normalizeProject,
+  uid,
+  type BranchLink,
+  type BranchRecord,
+  type BranchState,
+  type Project,
+} from './types';
+
+export const BRANCH_STATE_LABELS: Record<BranchState, string> = { active: 'aktivní', merged: 'sloučená', archived: 'archivovaná' };
+
+/** A branch's name as typed: one line, at most BRANCH_NAME_MAX graphemes; '' = none. */
+export const cleanBranchName = (name: string): string => cleanShortText(name, BRANCH_NAME_MAX);
+
+/** The file name of a branch: „<main version> – <branch>“. */
+export const branchFileName = (main: string, branch: string): string => `${main.trim() || 'Projekt'} – ${branch.trim()}`;
+
+export const branchesOf = (p: Pick<Project, 'branches'>): readonly BranchRecord[] => p.branches ?? [];
+
+/** The list for the dialog: active ones first (newest first), then merged and archived (latest change first). */
+export function branchList(p: Pick<Project, 'branches'>): BranchRecord[] {
+  const rank = (b: BranchRecord) => (b.state === 'active' ? 0 : 1);
+  return [...branchesOf(p)].sort((a, b) => rank(a) - rank(b) || (rank(a) === 0 ? b.at - a.at : b.st - a.st) || a.id.localeCompare(b.id));
+}
+
+export function findBranch(p: Pick<Project, 'branches'>, id: string): BranchRecord | undefined {
+  return branchesOf(p).find((b) => b.id === id);
+}
+
+/** The project's branches as a list it owns (a project without any gets one – shared ones are written, never deleted). */
+function ensureBranches(p: Project): BranchRecord[] {
+  if (!p.branches) {
+    p.branches = [];
+    branchesPartial.add(p);
+  }
+  return p.branches;
+}
+
+/** A new branch's record in the main version; an error (said to the user) when there is no room. */
+export function addBranchRecord(p: Project, name: string, now = Date.now(), id = uid()): { record: BranchRecord } | { error: string } {
+  const clean = cleanBranchName(name);
+  if (!clean) return { error: 'Zadejte název větve.' };
+  if (branchesOf(p).length >= BRANCHES_MAX) return { error: `Projekt má už ${BRANCHES_MAX} větví – další už mít nemůže (archivované se počítají také).` };
+  const record: BranchRecord = { id, name: clean, at: now, state: 'active', st: now };
+  ensureBranches(p).push(record);
+  return { record };
+}
+
+/** A record's change as a step of Zpět / Znovu: the record before and after (JSON; undefined = none). */
+export interface BranchStep {
+  id: string;
+  before?: string;
+  after?: string;
+}
+const json = (r: BranchRecord | undefined) => (r ? JSON.stringify(r) : undefined);
+
+/**
+ * Sets a branch's state (`merged` also records the merge's time). Returns the step, or null when nothing
+ * changed (unknown branch, same state). A merge of an archived / merged branch records the merge only.
+ */
+export function setBranchState(p: Project, id: string, state: BranchState, now = Date.now(), merged = false): BranchStep | null {
+  const list = ensureBranches(p);
+  const i = list.findIndex((b) => b.id === id);
+  if (i < 0) return null;
+  const before = list[i];
+  const after: BranchRecord = { ...before };
+  if (merged) after.m = now;
+  if (state !== before.state) {
+    after.state = state;
+    after.st = now;
+  }
+  if (json(after) === json(before)) return null;
+  list[i] = after;
+  return { id, before: json(before), after: json(after) };
+}
+
+/** A merge recorded for a branch the main version did not know (a file chosen by hand, another project's list): its record. */
+export function recordMergedBranch(p: Project, link: { id: string; name: string; at: number }, archive: boolean, now = Date.now()): BranchStep | null {
+  if (findBranch(p, link.id)) return setBranchState(p, link.id, archive ? 'merged' : findBranch(p, link.id)!.state, now, true);
+  if (branchesOf(p).length >= BRANCHES_MAX) return null;
+  const record: BranchRecord = { id: link.id, name: cleanBranchName(link.name) || 'Větev', at: link.at || now, state: archive ? 'merged' : 'active', st: now, m: now };
+  ensureBranches(p).push(record);
+  return { id: link.id, after: json(record) };
+}
+
+/**
+ * Undoes / redoes a record's step on the project as it is now: only when the record is still what the step left
+ * (a collaborator's change meanwhile stays); 'kept' = not applied.
+ */
+export function applyBranchStep(p: Project, step: BranchStep, dir: 'undo' | 'redo'): 'applied' | 'kept' {
+  const from = dir === 'undo' ? step.after : step.before;
+  const to = dir === 'undo' ? step.before : step.after;
+  const list = ensureBranches(p);
+  const i = list.findIndex((b) => b.id === step.id);
+  if (json(list[i]) !== from) return 'kept';
+  const rec = to ? cleanBranchRecord(JSON.parse(to)) : null;
+  if (rec) {
+    if (i < 0) list.push(rec);
+    else list[i] = rec;
+  } else if (i >= 0) list.splice(i, 1);
+  return 'applied';
+}
+
+// ------------------------------------------------------------------ making a branch
+
+/** The main version as a base: without its sharing, its own link and records, its save stamp. */
+function baseOf(main: Project): Project {
+  const p: Project = JSON.parse(JSON.stringify(main));
+  delete p.share;
+  delete p.branch;
+  delete p.branches;
+  return p;
+}
+
+/**
+ * The branch project made of the main version now: its content as is (a project of its own – without the
+ * sharing, the main version's branch records and its save stamp) and the link with the base (images in it
+ * only as references to the branch's own images). An error when the base is too large.
+ */
+export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' | 'name' | 'at'>, mainName: string): Promise<Project | { error: string }> {
+  const base = baseOf(main);
+  const { body } = await prepare(JSON.stringify(base));
+  if (body.length > BRANCH_BASE_MAX) return { error: 'Projekt je na větev příliš velký.' };
+  const p = baseOf(main);
+  delete p.rev;
+  p.branch = { id: record.id, name: record.name, of: cleanShortText(mainName, 200), at: record.at, base: body };
+  return p;
+}
+
+// ------------------------------------------------------------------ the base after a merge (#358)
+
+/**
+ * The base of the next merge: the branch as it was last merged while the main version still has that merge
+ * (its record's `m`); else – the merge undone there, an older version restored, another project – the base the
+ * branch was made with (offers more, never hides a change the main version doesn't have).
+ */
+export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): string {
+  if (link.mt === undefined || rec?.m === link.mt) return link.base;
+  return link.ob ?? link.base;
+}
+
+/** The branch as merged, as the next base (images as references); null = too large to keep. */
+export async function nextBase(branch: Project): Promise<string | null> {
+  const p = baseOf(branch);
+  delete p.rev;
+  const { body } = await prepare(JSON.stringify(p));
+  return body.length > BRANCH_BASE_MAX ? null : body;
+}
+
+/**
+ * The branch file's content with the base moved to `next` (the merge of `mt`; the base the branch was made with
+ * kept) – only when the file is still the branch that was merged (else null: nothing written). Everything else
+ * of the file stays as it is.
+ */
+export function withMovedBase(content: string, merged: Project, next: string, mt: number): string | null {
+  let raw: Record<string, unknown>;
+  let now: Project;
+  try {
+    raw = JSON.parse(content) as Record<string, unknown>;
+    now = normalizeProject(JSON.parse(content));
+  } catch {
+    return null;
+  }
+  if (!now.branch || now.branch.id !== merged.branch?.id || !sameContent(now, merged)) return null;
+  const old = now.branch;
+  const link: Record<string, unknown> = { ...(raw.branch as Record<string, unknown>), base: next, mt, ob: old.mt === undefined ? old.base : (old.ob ?? old.base) };
+  raw.branch = link;
+  return JSON.stringify(raw, null, /^\{\r?\n\s/.test(content) ? 2 : undefined);
+}
+
+/** Every string of a JSON value mapped (objects and arrays rebuilt). */
+function mapStrings(v: unknown, fn: (s: string) => string): unknown {
+  if (typeof v === 'string') return fn(v);
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, fn));
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = mapStrings(x, fn);
+    return out;
+  }
+  return v;
+}
+
+/**
+ * The base of a branch as a project: its images taken from the projects given (the main version and the
+ * branch – the same image is the same reference); an image none of them has any more is left out (an image the
+ * merge then sees as added on both sides). null = no base (unknown, damaged).
+ */
+export async function branchBase(base: string, from: readonly Project[]): Promise<Project | null> {
+  if (!base) return null;
+  try {
+    const images = new Map<string, string>();
+    for (const p of from) for (const [h, img] of (await prepare(JSON.stringify(p))).images) images.set(h, img);
+    const restored = JSON.parse(restoreImages(base, images)) as unknown;
+    const clean = mapStrings(restored, (s) => (s.startsWith(IMG_REF) ? '' : s));
+    const p = normalizeProject(clean);
+    delete p.share;
+    delete p.branch;
+    return p;
+  } catch {
+    return null;
+  }
+}
+
+// ------------------------------------------------------------------ where the files are (this device only)
+
+export const BRANCH_LOC = 'brloc:';
+
+/** Where a branch's file and its main version's are on this device: location keys (`local:…`, `drive:…`). */
+export interface BranchPlaces {
+  branch?: string;
+  main?: string;
+}
+
+const okKey = (v: unknown): string | undefined => (typeof v === 'string' && /^(local|drive):./.test(v) && v.length <= 4096 ? v : undefined);
+
+export function cleanPlaces(v: unknown): BranchPlaces {
+  const out: BranchPlaces = {};
+  if (!v || typeof v !== 'object') return out;
+  const o = v as Record<string, unknown>;
+  const b = okKey(o.branch);
+  const m = okKey(o.main);
+  if (b) out.branch = b;
+  if (m) out.main = m;
+  return out;
+}
+
+export async function branchPlaces(id: string): Promise<BranchPlaces> {
+  const row = await getDoc(BRANCH_LOC + id);
+  if (!row?.content) return {};
+  try {
+    return cleanPlaces(JSON.parse(row.content));
+  } catch {
+    return {};
+  }
+}
+
+/** Records where a branch's file / its main version is (only what is given changes). */
+export async function rememberPlaces(id: string, change: BranchPlaces): Promise<boolean> {
+  const now = await branchPlaces(id);
+  const next = cleanPlaces({ ...now, ...change });
+  if (next.branch === now.branch && next.main === now.main) return true;
+  return putDoc({ key: BRANCH_LOC + id, content: JSON.stringify(next) });
+}

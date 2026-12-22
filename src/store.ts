@@ -49,6 +49,7 @@ import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickF
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
+import { imageKey } from './scriptimages';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -1122,8 +1123,9 @@ const BASES_MAX = 4;
  * How far two versions of a project are apart (#117): blocks only in one of them, other parts that differ.
  * The known version nearest to one this window never showed is taken as what that version was made from.
  */
-function distance(a: Project, b: Project): number {
-  const key = (x: { id: string; type: string; text: string }) => `${x.id}\u0000${x.type}\u0000${x.text}`;
+export function distance(a: Project, b: Project): number {
+  // A cue's dual dialogue mark (#350, D-170) makes another block.
+  const key = (x: Project['blocks'][number]) => `${x.id}\u0000${x.type}\u0000${x.text}${x.dual === 1 ? '\u0000^' : ''}${x.img ? `\u0000${imageKey(x.img)}` : ''}`;
   const ka = new Set(a.blocks.map(key));
   const kb = new Set(b.blocks.map(key));
   let d = 0;
@@ -2873,7 +2875,15 @@ export class ProjectStore {
 
   /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
   private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
-    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+  }
+
+  /** A colour / dual mark of a joined or deleted element in either merge (#350): summed, left out when none. */
+  private static lostFields(report: MergeReport | undefined, more: MergeReport | undefined): Pick<NoticeDetail, 'lostFields'> {
+    const a = report?.lostFields;
+    const b = more?.lostFields;
+    if (!a && !b) return {};
+    return { lostFields: { here: (a?.here ?? 0) + (b?.here ?? 0), there: (a?.there ?? 0) + (b?.there ?? 0), records: (a?.records ?? 0) + (b?.records ?? 0), color: !!(a?.color || b?.color), dual: !!(a?.dual || b?.dual) } };
   }
 
   /**
@@ -3378,6 +3388,48 @@ export class ProjectStore {
     const dir = await dirname(path);
     const read = () => readTextFile(path);
     return this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
+  }
+
+  /**
+   * Rewrites another project's file in place (a branch's base after its merge, #358): `change` gets the content
+   * and returns the new one (null = leave it). Written only while the file is what was read – a local file
+   * under its short lock with its time checked, as every save; on Drive its version the same before reading and
+   * before writing. 'changed' = changed meanwhile, 'left' = `change` declined; nothing written then. 'raced' =
+   * written, but Drive counted another write at the same moment (Drive has no conditional update, D-082) – the
+   * other one is in the file's history on Drive.
+   */
+  async rewriteAt(loc: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'> {
+    if (loc.startsWith('drive:')) {
+      const id = loc.slice('drive:'.length);
+      // Under the file's lock, as this device's deliveries of it: never between another window's reading and
+      // uploading; a file another window edits is left to it.
+      const run = async (): Promise<'written' | 'changed' | 'left' | 'raced'> => {
+        if (this.locks && !this.locks.holds(loc) && (await this.locks.heldElsewhere(loc))) return 'changed';
+        const uid = currentAccount();
+        const v = await this.driveIO.version(id);
+        const content = await this.driveIO.read(id);
+        if (tooNewJson(content)) return 'left'; // a newer app's file is never written by this one (D-099)
+        const next = change(content);
+        if (next === null) return 'left';
+        if ((await this.driveIO.version(id)) !== v || currentAccount() !== uid) return 'changed';
+        const up = await this.driveIO.upload(id, next);
+        return up.version && v && Number(up.version) > Number(v) + 1 ? 'raced' : 'written';
+      };
+      return this.locks ? this.locks.withIo(loc, run, this.driveIoWaitMs) : run();
+    }
+    const path = loc.slice('local:'.length);
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { dirname, basename } = await import('@tauri-apps/api/path');
+    const dir = await dirname(path);
+    const file = await basename(path);
+    return this.localIo(dir, file, async () => {
+      const mtime = await fsMtime(path);
+      const content = await readTextFile(path);
+      if (tooNewJson(content)) return 'left';
+      const next = change(content);
+      if (next === null) return 'left';
+      return (await this.putFile(dir, file, path, next, { kind: 'mtime', mtime })) === null ? 'changed' : 'written';
+    });
   }
 
   /** Opens a project file from disk; returns its raw content and sets the location. */

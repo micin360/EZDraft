@@ -3,9 +3,11 @@
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
-import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules } from './paginate';
-import { parseHeading, SceneInfo } from './scenes';
+import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, withoutNotes } from './paginate';
+import { dualPairs, dualWidth } from './dual';
+import { isOmittedScene, parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
+import { catInfo, sceneItems } from './breakdowntags';
 
 /** Id of the scene bank in drag & drop (days use their own ids). */
 export const BANK = 'bank';
@@ -24,9 +26,28 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
  * D-148) – the schedule's eighths; none = standard pages (runtime, the Beat Board's minutes).
  */
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
+  // An omitted scene (#355, D-173 Q2 a): a strip with 0 pages – nothing of it is shot.
+  if (isOmittedScene(blocks, scene)) return 0;
+  // Footnotes (#359) are no screen time: not counted.
+  rules = withoutNotes(rules);
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
-  for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i], rules);
+  // Working notes (#341, D-165) take no room on the page.
+  // A dual dialogue (#350, D-170): as tall as its taller column.
+  const part = blocks.slice(scene.start, scene.end);
+  const pairs = new Map(dualPairs(part).map((d) => [d.start, d]));
+  const col = (from: number, to: number) => {
+    let n = 0;
+    for (let k = from; k < to; k++) if (part[k].type !== 'note') n += textLines(part[k].text, dualWidth(part[k].type));
+    return n;
+  };
+  for (let k = 0; k < part.length; k++) {
+    const d = pairs.get(k);
+    if (d) {
+      lines += (k ? SPACE_BEFORE.character : 0) + Math.max(col(d.start, d.mid), col(d.mid, d.end));
+      k = d.end - 1;
+    } else if (part[k].type !== 'note') lines += (k ? SPACE_BEFORE[part[k].type] : 0) + blockLines(part[k], rules);
+  }
   return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }
 
@@ -205,7 +226,14 @@ export interface SceneFacts {
   /** Display names. */
   location: string;
   cast: string[];
+  /** Further items of the scene breakdown (D-171), by category in its order: „Rekvizity: pistole, kufr“. */
+  items?: { cat: string; label: string; names: string[] }[];
+  /** An omitted scene (#355, D-173): 0 pages whatever was set by hand, no cast nor place – its links stay in the data. */
+  omitted?: true;
 }
+
+/** A strip's length: its manual one, else the scene's; an omitted scene's always 0 (#355). */
+export const stripEighths = (it: { pageCountEighths?: number } | null | undefined, f: SceneFacts): number => (f.omitted ? 0 : (it?.pageCountEighths ?? f.eighths));
 
 /** Display name of a location / character: from the Bible when known, else from the script. */
 function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: string): string {
@@ -214,20 +242,34 @@ function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: st
 
 /** Length, location and cast of a scene (script cues + characters assigned in the Scene Breakdown). */
 export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number, g?: PageGeometry, rules?: PageRules): SceneFacts {
+  if (isOmittedScene(blocks, scene)) return { eighths: 0, location: '', cast: [], omitted: true };
   const cast: string[] = [];
   const add = (n: string) => {
     if (n && !cast.includes(n)) cast.push(n);
   };
   for (const c of scene.characters) add(bibleName(bible, 'character', c));
   let location = scene.location ? bibleName(bible, 'location', scene.location) : '';
-  for (const l of bible.links) {
-    if (l.sceneId !== scene.id) continue;
-    const e = bible.entities.find((x) => x.id === l.entityId);
-    if (e?.kind === 'character') add(e.name);
-    if (e?.kind === 'location' && !location) location = e.name;
+  // Assigned in the Rozpis scény or marked in the text (D-171): the cast joins the cast, the rest is listed by category.
+  const items: NonNullable<SceneFacts['items']> = [];
+  for (const it of sceneItems({ blocks, bible }, scene)) {
+    const e = it.entity;
+    // Cast only: extras and stunts are listed with the scene's other items (their own lines of a breakdown).
+    if (e.kind === 'character' && it.cat === 'cast') {
+      if (it.linked || it.marks) add(e.name);
+      continue;
+    }
+    if (e.kind === 'character' && it.detected && !it.linked && !it.marks) continue; // a cue's speaker – in the cast above
+    if (e.kind === 'location') {
+      if (!location) location = e.name;
+      continue;
+    }
+    let grp = items.find((x) => x.cat === it.cat);
+    if (!grp) items.push((grp = { cat: it.cat, label: catInfo(it.cat, bible)?.label ?? it.cat, names: [] }));
+    const name = e.name || 'Bez jména';
+    if (!grp.names.includes(name)) grp.names.push(name);
   }
   const eighths = override ?? sceneEighths(blocks, scene, size, g, rules);
-  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast };
+  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast, ...(items.length ? { items } : {}) };
 }
 
 export interface DaySummary {

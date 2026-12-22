@@ -65,6 +65,9 @@ const SAMPLE: Record<ElementType, string> = {
   shot: 'DETAIL RUKY',
   general: 'Titulek na začátku.',
   act: 'AKT 2',
+  note: 'Ověřit rok výstavby.',
+  // Pasting into an image paragraph's caption is its own case (scriptimages-dom-test).
+  image: 'Mapa okolí',
 };
 
 // ---- every element type: at the start, in the middle, at the end – the element keeps its id

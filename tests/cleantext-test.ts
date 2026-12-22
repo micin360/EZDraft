@@ -22,13 +22,15 @@ const PLOT: Kinds<PlotLine> = { id: 'other', name: 'text', color: 'other', m: 'o
 const TAG: Kinds<NoteTag> = { id: 'other', name: 'text', color: 'other' };
 // `quote` is a copy of the script's text (the note's anchor): kept exactly as the script has it.
 const NOTE: Kinds<ScriptNote> = { id: 'other', blockId: 'other', start: 'other', end: 'other', quote: 'other', tag: 'other', text: 'text', author: 'text', created: 'other', draft: 'text', resolved: 'other', replies: 'other' };
-const REVISION: Kinds<Revision> = { id: 'other', colorIndex: 'other', name: 'text', date: 'other', locked: 'other' };
-const ENTITY: Kinds<BibleEntity> = { id: 'other', kind: 'other', name: 'text', description: 'text', category: 'text', aliases: 'other', images: 'other', dayRate: 'other', updatedAt: 'other' };
+// `color` (D-169): its name is cleaned by cleanRevColor (tests/revpalette-test.ts).
+const REVISION: Kinds<Revision> = { id: 'other', colorIndex: 'other', name: 'text', date: 'other', locked: 'other', color: 'other' };
+const ENTITY: Kinds<BibleEntity> = { id: 'other', kind: 'other', name: 'text', description: 'text', category: 'text', aliases: 'other', images: 'other', dayRate: 'other', updatedAt: 'other', bd: 'other' };
 const ELINK: Kinds<SceneEntityLink> = { id: 'other', sceneId: 'other', entityId: 'other', note: 'text' };
 const DAY: Kinds<ShootingDay> = { id: 'other', date: 'other', title: 'text', callTime: 'other', notes: 'text', items: 'other' };
 const STRIP: Kinds<StripItem> = { id: 'other', sceneId: 'other', isBanner: 'other', bannerKind: 'other', label: 'text', pageCountEighths: 'other', rank: 'other' };
 const BUDGET: Kinds<BudgetItem> = { id: 'other', category: 'other', description: 'text', unit: 'other', quantity: 'other', rate: 'other', perShootDay: 'other', note: 'text' };
-const META: Kinds<TitleMeta> = { title: 'text', credit: 'text', author: 'text', source: 'text', draftDate: 'text', contact: 'text' };
+// The optional fields of the title page, intro pages and header / footer (#344, D-168) are text too.
+const META: Kinds<TitleMeta> = { title: 'text', credit: 'text', author: 'text', source: 'text', draftDate: 'text', contact: 'text', subtitle: 'text', contactR: 'text', intro: 'text', hdrL: 'text', hdrC: 'text', hdrR: 'text', ftrL: 'text', ftrC: 'text', ftrR: 'text', hfFirst: 'other' };
 
 /** Bidi override + zero-width space + bidi isolate + BOM around the text, a LRM inside. */
 const dirty = (s: string) => `\u202E${s.slice(0, 1)}\u200E${s.slice(1)}\u200B\u2066\uFEFF`;
@@ -105,7 +107,7 @@ for (const [what, obj, kinds] of checks) {
   eq(`${what}: every text field cleaned, its text kept (${fields.join(', ')})`, got, fields.map((k) => `${tag}.${k} Žluťoučký`));
   n += fields.length;
 }
-eq('… all 30 text fields checked (a plot line twice: mirrored and as a line, D-132)', n, 30);
+eq('… all 39 text fields checked (a plot line twice: mirrored and as a line, D-132; 9 optional title page fields #344)', n, 39);
 eq('Bible aliases and scene numbers cleaned', [p.bible.entities[0]?.aliases, p.sceneLock.numbers.s1], [['JANA'], '12A']);
 // The script's own text stays as written (the editor, the notes' anchors and revision marks count on it).
 eq('the script and a note quote are NOT changed', [p.blocks.map((b) => b.text), p.notes[0]?.quote], [['INT. BYT\u200B - DEN', 'Text\u202E scénáře.'], 'Text\u202E']);

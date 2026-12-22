@@ -440,6 +440,9 @@ export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru zálohy �
 /** A file's content parsed before anything is switched (#229). */
 export type PreparedContent = { kind: 'import'; project: Project; name: string; note: string | null } | { kind: 'project'; project: Project };
 
+/** How the window's backup is taken at startup (WindowBackups.start, D-161). */
+export type BackupStart = { abandoned?: boolean; /** A window of the last run (#369): exactly this backup. */ only?: string };
+
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
 
@@ -448,7 +451,7 @@ export class ProjectOpener {
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
    * `note`: what to tell once the Hub is left.
    */
-  async restoreLast(before?: () => Promise<void>): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
+  async restoreLast(before?: () => Promise<void>, start: BackupStart | Promise<BackupStart> = {}): Promise<{ r: boolean | 'stale'; note: string | null; kept?: { id: string; at: number }; stay?: boolean }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
@@ -460,7 +463,9 @@ export class ProjectOpener {
       if (before) await before().catch(() => undefined);
       let taken: Taken | null = null;
       try {
-        taken = await this.h.backups.start();
+        // A further window of the desktop app (D-161): only its own backup after a reload. (Asked while the
+        // writer is held already: a project opened meanwhile is never replaced by the backup.)
+        taken = await this.h.backups.start(await start);
       } catch {
         taken = null;
       }
@@ -1045,6 +1050,7 @@ export class ProjectOpener {
       const p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      if (parsed.textMarks) p.textMarks = parsed.textMarks; // formatting (#353)
       applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
@@ -1066,9 +1072,10 @@ export class ProjectOpener {
       if (r.sceneLock) p.sceneLock = r.sceneLock;
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: null };
     }
-    const { meta, blocks, notes } = parseFountain(f.content, { notes: true });
+    const { meta, blocks, notes, textMarks } = parseFountain(f.content, { notes: true });
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
+    if (textMarks) p.textMarks = textMarks; // emphasis (#353)
     applyImported(p, { revisions: null, scriptNotes: notes }); // notes [[ ]] as ScriptNotes (#301)
     return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
   }

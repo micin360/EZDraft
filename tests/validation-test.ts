@@ -1,6 +1,7 @@
 // V1 + N3: validation of synchronised data (SyncEngine.read) and of project metadata (normalizeProject).
 import * as Y from 'yjs';
 import { SyncEngine, SyncReadError, stableStringify } from '../src/cloud/engine';
+import { APP_LEVEL } from '../src/caps';
 import { newProject, normalizeBoard, normalizeProject, Block, Project } from '../src/types';
 import { normalizeBoard as normalizeBoardV1, normalizeProject as normalizeProjectV1 } from './fixtures/types-v1';
 
@@ -70,9 +71,9 @@ function richProject(): Project {
   const e = new SyncEngine();
   e.seed(p);
   const r = e.read(clone(p));
-  // D-132: the seed writes the level of one list of lines – the stamp of what is read gets it, nothing else differs.
+  // D-185: the seed writes the format number – the stamp of what is read gets it, nothing else differs.
   const { rev: rRev, ...rRest } = r;
-  eq('valid project unchanged by sync read', [stableStringify(rRest), rRev?.rw], [stableStringify(p), 5]);
+  eq('valid project unchanged by sync read', [stableStringify(rRest), rRev?.rw], [stableStringify(p), APP_LEVEL]);
   const before = dump(e);
   eq('valid project: pushData writes nothing', updatesDuring(e, () => e.pushData(r)), 0);
   eq('valid project: document unchanged', dump(e), before);
@@ -146,6 +147,7 @@ attacker.doc.transact(() => {
   m('strips').set('s9', JSON.stringify({ day: 'd1', o: 9 }));
   m('sdays').set('d9', '[1,2,3]');
   m('f').set('meta', '"jen text"');
+  m('meta').set('title', '{"x":1}'); // #419: a field item that is no text
   m('f').set('noteTags', '[null, {"id":"t1","name":"X","color":"#f00"}]');
   m('f').set('plotLines', '{nevalidní');
   m('revmarks').set('a1', '{bad');
@@ -201,7 +203,8 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   victim.pushData(edited);
   const after = JSON.parse(dump(victim)) as Record<string, unknown>;
   const changed = Object.keys({ ...before, ...after }).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
-  eq('only the edited entry changed', changed, ['notes/n1']);
+  // #419: the first real edit converts the old `f/meta` (here a broken one) to field items – it goes with it.
+  eq('only the edited entry changed (and the old f/meta converted)', changed, ['f/meta', 'notes/n1']);
   eq('edit readable on the other replica', (Y.applyUpdate(attacker.doc, Y.encodeStateAsUpdate(victim.doc)), attacker.read(clone(base)).notes[0].text), 'Upravená poznámka');
   eq('corrupted entries were not deleted', ['notes/bad', 'notes/num', 'bible/e3', 'sdays/d9', 'f/plotLines'].every((k) => k in after), true);
 }
@@ -397,7 +400,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   const empty = new SyncEngine();
   empty.seed(newProject([B('s1', 'scene', 'INT. A - DEN')]));
   const re = empty.read(newProject());
-  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} });
+  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} });
   e.doc.transact(() => {
     e.doc.getMap('bpos').set('y', '{"x":"a","y":1}');
     e.doc.getMap('bpos').set('ghost', '{"x":1,"y":1}');
@@ -411,7 +414,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   });
   const before = dump(e);
   const r = e.read(p);
-  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {}, chrono: { x: { o: 'V', l: 'Noc' } }, seq: {}, tags: {} });
+  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {}, chrono: { x: { o: 'V', l: 'Noc' } }, seq: {}, tags: {}, work: {} });
   eq('pushing the read project writes nothing; the entries stay byte-identical', [updatesDuring(e, () => e.pushData(r)), dump(e) === before], [0, true]);
   r.beatBoard.beats[0].text = 'změna';
   e.pushData(r);

@@ -1,0 +1,279 @@
+# Tests on GitHub Actions (D-186, D-187, D-188). Read-only: no secrets, no deploy.
+# - gate/** (merge-gate batch): type check, the full test suite and the web build on Windows.
+# - check/** (a session's check before its PR): type check and the full test suite on Linux (cheapest).
+# - Rust tests (npm run test:rust, --locked) on Windows, only when src-tauri/** differs from main (or asked for).
+# - Firestore rules tests (npm run test:rules: emulator, Java) on Linux, only when the rules, their tests, the
+#   emulator setup or the dependencies differ from main (or asked for: -f rules=true runs only them). Demo
+#   project in the emulator only: no credentials, nothing deployed.
+# - main (through rust-cache.yml, only when the dependencies or the workflows change): only the Rust job
+#   and the job "caches" – they write the build, npm and Chromium caches that every other branch only
+#   reads (a branch reads its own caches and main's, never another branch's; branches write none).
+# - Manual run on a session branch (D-188), only by people with write access, on its exact head:
+#     gh workflow run gate.yml --ref <branch> -f typecheck=true       quick: only the type check (Linux)
+#     gh workflow run gate.yml --ref <branch> -f suites="a b c"       quick: only these suites (Linux)
+#       (both together: the type check alongside the suites; no build, no Rust)
+#     gh workflow run gate.yml --ref <branch> -f shape=true           the format fingerprint for a new FORMAT_LEVEL
+#       (D-185): artifact "format-shape" = tests/fixtures/format-shape.json to commit
+#     gh workflow run gate.yml --ref <branch> -F mutations=@m.json    G4 mutations (mutate.yml)
+#   Mutations are data of the run, never commits of the branch. (Browser checks: browser.yml.)
+# Nothing else (other pushes, pull requests, forks) triggers it.
+name: Gate
+
+on:
+  push:
+    branches: ['gate/**', 'check/**']
+  # Called by rust-cache.yml on main: only the Rust job runs there and writes the build cache.
+  workflow_call:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner of the web tests (auto = Windows for gate/**, Linux otherwise)
+        type: choice
+        options: [auto, windows-2025-vs2026, ubuntu-26.04]
+        default: auto
+      rust:
+        description: Run the Rust tests even without a change in src-tauri
+        type: boolean
+        default: false
+      rules:
+        description: 'Run the Firestore rules tests (alone: only them; npm run test:rules)'
+        type: boolean
+        default: false
+      typecheck:
+        description: 'Quick: only the type check of the app and the tests (with suites: alongside them)'
+        type: boolean
+        default: false
+      shape:
+        description: 'Write the format fingerprint for a new FORMAT_LEVEL (artifact format-shape, D-185)'
+        type: boolean
+        default: false
+      suites:
+        description: 'Quick: only these test suites, space separated (no build, no Rust)'
+        type: string
+        default: ''
+      mutations:
+        description: G4 mutations as JSON [{"id","file","old","new","suites"}] (mutate.yml)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# A newer run of the same kind on the same branch cancels the older one (push to check/**: the newer
+# push; manual runs: per runner and per kind – type check, suites, fingerprint, rules, full); gate/** batches
+# and mutation runs never (each its own group "-run<id>": a batch must finish, a set split into two runs as well).
+concurrency:
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}${{ inputs.typecheck && '-typecheck' || '' }}${{ inputs.suites && '-suites' || '' }}${{ inputs.shape && '-shape' || '' }}${{ inputs.rules && '-rules' || '' }}${{ (inputs.mutations || startsWith(github.ref, 'refs/heads/gate/')) && format('-run{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/gate/') }}
+
+jobs:
+  test:
+    # Not in a rules-only manual run (rules=true without the quick inputs).
+    if: ${{ github.ref != 'refs/heads/main' && !inputs.mutations && !(inputs.rules && !inputs.suites && !inputs.typecheck && !inputs.shape) }}
+    name: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-2025-vs2026' || 'ubuntu-26.04') }})
+    runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-2025-vs2026' || 'ubuntu-26.04') }}
+    timeout-minutes: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 10 || (startsWith(github.ref, 'refs/heads/gate/') && 30 || 20) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-ci
+      # Quick manual run (D-188): the type check of the app and of the tests and/or the chosen suites, all
+      # at once; each part's output is printed whole when it ends. Inputs only through the environment.
+      - name: Quick check
+        if: inputs.suites || inputs.typecheck
+        shell: bash
+        env:
+          SUITES: ${{ inputs.suites }}
+          TYPECHECK: ${{ inputs.typecheck }}
+        run: |
+          if [ -n "$SUITES" ] && ! [[ "$SUITES" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
+            echo "::error::suites: jen názvy sad oddělené mezerou"; exit 1
+          fi
+          log="$RUNNER_TEMP/quick"; mkdir -p "$log"; parts=()
+          if [ "$TYPECHECK" = true ]; then
+            npx tsc --noEmit > "$log/tsc-app.log" 2>&1 & parts+=("tsc-app:$!")
+            npx tsc -p tests > "$log/tsc-tests.log" 2>&1 & parts+=("tsc-tests:$!")
+          fi
+          if [ -n "$SUITES" ]; then
+            node tests/run.mjs $SUITES > "$log/suites.log" 2>&1 & parts+=("suites:$!")
+          fi
+          failed=0
+          for p in "${parts[@]}"; do
+            name=${p%%:*}
+            if wait "${p#*:}"; then state=OK; else state=FAILED; failed=1; fi
+            echo "::group::$name: $state"; cat "$log/$name.log"; echo "::endgroup::"
+            echo "- $name: $state" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ $failed = 1 ]; then echo "::error::Rychlá kontrola selhala"; exit 1; fi
+      # The fingerprint of a new format number (D-185): written here, committed by the session from the artifact.
+      - name: Format fingerprint
+        if: inputs.shape
+        env:
+          FORMAT_SHAPE_WRITE: '1'
+        run: node tests/run.mjs format
+      - if: inputs.shape
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: format-shape
+          path: tests/fixtures/format-shape.json
+          if-no-files-found: error
+          retention-days: 3
+      # Type check of the app first, so a type error fails in seconds, not after the suites.
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape }}
+        run: npm run typecheck
+      # The suites (and the type check of the tests) exactly as package.json defines npm test.
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape }}
+        run: npm test
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape && startsWith(github.ref, 'refs/heads/gate/') }}
+        run: npm run build
+
+  mutations:
+    if: inputs.mutations
+    uses: ./.github/workflows/mutate.yml
+    with:
+      mutations: ${{ inputs.mutations }}
+
+  # Workflow check (actionlint): when .github differs from main, on every check/** and gate/** run, so
+  # a broken workflow never reaches main. Pinned release, its archive checked against SHA-256.
+  workflows:
+    if: ${{ github.ref != 'refs/heads/main' && !inputs.suites && !inputs.typecheck && !inputs.shape && !inputs.mutations && !inputs.rules }}
+    name: Workflow check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        shell: bash
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          # Shell scripts in the workflows: warnings and errors only (no style notes).
+          SHELLCHECK_OPTS: --severity=warning
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do git fetch --no-tags --depth=1 origin main && break; [ "$i" = 3 ] && exit 1; sleep 15; done
+          if git diff --quiet FETCH_HEAD HEAD -- .github; then echo "Bez změny v .github – kontrola workflow se přeskakuje."; exit 0; fi
+          url="https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --retry 3 --retry-delay 15 --retry-all-errors -o "$RUNNER_TEMP/actionlint.tgz" "$url"
+          echo "$SHA256  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+  # Only on main (rust-cache.yml): writes npm's download cache (Linux and Windows) and Playwright's
+  # Chromium, which every other branch only reads.
+  caches:
+    if: github.ref == 'refs/heads/main'
+    name: Caches (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        os: [ubuntu-26.04, windows-2025-vs2026]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-ci
+      - id: pw
+        if: runner.os == 'Linux'
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - if: runner.os == 'Linux' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          for i in 1 2 3; do npx playwright install --only-shell chromium && exit 0; [ "$i" -lt 3 ] && sleep 20; done
+          exit 1
+      - if: runner.os == 'Linux' && steps.pw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+  # Decides on a cheap Linux runner whether the Windows Rust job and the rules job are needed at all.
+  changes:
+    if: ${{ !inputs.mutations && (inputs.rules || (!inputs.suites && !inputs.typecheck && !inputs.shape)) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      rules: ${{ steps.diff.outputs.rules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # A manual run with only quick inputs or rules=true decides Rust only by the input "rust".
+      - id: diff
+        run: |
+          if [ "$FORCE" = true ] || { [ "$ONLY" != true ] && { [ "$GITHUB_REF" = refs/heads/main ] || ! git diff --quiet origin/main...HEAD -- src-tauri; }; }; then
+            echo rust=true >> "$GITHUB_OUTPUT"
+          else
+            echo rust=false >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$RULES" = true ] || ! git diff --quiet origin/main...HEAD -- firestore.rules firebase.json tests/rules package.json package-lock.json; then
+            echo rules=true >> "$GITHUB_OUTPUT"
+          else
+            echo rules=false >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          FORCE: ${{ inputs.rust }}
+          RULES: ${{ inputs.rules }}
+          ONLY: ${{ inputs.rules || inputs.suites != '' || inputs.typecheck || inputs.shape }}
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: Rust tests (windows-2025-vs2026)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 30
+    env:
+      # Exact Rust (the image's own version when pinned): a new stable on GitHub's side cannot change the
+      # gate in the middle of work. Raise it on purpose, together with the image (and mutate.yml).
+      RUSTUP_TOOLCHAIN: 1.100.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          for i in 1 2 3; do rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update && break; [ "$i" = 3 ] && exit 1; sleep 20; done
+          rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          # One key for every caller (gate/**, check/**, main through rust-cache.yml), whatever the job id.
+          shared-key: tauri-windows
+          # Branches read main's cache; only main writes a new one (a cache per branch would be read once).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The Tauri context embeds ../dist; the Rust tests do not need the real web build.
+      - name: Placeholder for the web build
+        shell: bash
+        run: mkdir -p dist && [ -f dist/index.html ] || echo '<!doctype html><title>test</title>' > dist/index.html
+      # --locked: a Cargo.lock that does not match Cargo.toml fails instead of testing other versions.
+      - run: npm run test:rust -- --locked
+
+  # Firestore rules in the emulator (firebase-tools from devDependencies downloads it; Java 21 for it).
+  rules:
+    needs: changes
+    if: needs.changes.outputs.rules == 'true'
+    name: Rules tests (ubuntu-26.04)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: ./.github/actions/npm-ci
+      - run: npm run test:rules

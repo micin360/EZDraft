@@ -12,20 +12,23 @@
  */
 import type { Block } from './types';
 import { textDiff } from './revisions';
+import { imageFromKey, imageKey } from './scriptimages';
+import { shift, sameSpans, tidy, type Span } from './textmarks';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
 
-type Field = 'type' | 'synopsis' | 'color';
-const FIELDS: Field[] = ['type', 'synopsis', 'color'];
+type Field = 'type' | 'synopsis' | 'color' | 'dual' | 'img';
+const FIELDS: Field[] = ['type', 'synopsis', 'color', 'dual', 'img'];
 
-const fieldOf = (b: Block, f: Field): string => (b[f] ?? '') as string;
+// An image paragraph's picture (#359, D-177) is one field: its reference as one string.
+const fieldOf = (b: Block, f: Field): string => (f === 'img' ? imageKey(b.img) : String(b[f] ?? ''));
 
 function sameBlock(a: Block, b: Block): boolean {
   return a.id === b.id && a.text === b.text && FIELDS.every((f) => fieldOf(a, f) === fieldOf(b, f));
 }
 
-/** Whether two scripts are the same (ids, order, type, text, synopsis, colour). */
+/** Whether two scripts are the same (ids, order, type, text, synopsis, colour, dual dialogue). */
 export function sameBlocks(a: readonly Block[], b: readonly Block[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -37,6 +40,8 @@ const copy = (b: Block): Block => {
   const c: Block = { id: b.id, type: b.type, text: b.text };
   if (b.synopsis) c.synopsis = b.synopsis;
   if (b.color) c.color = b.color;
+  if (b.dual === 1) c.dual = 1;
+  if (b.img) c.img = { ...b.img };
   return c;
 };
 
@@ -83,8 +88,16 @@ function mergeBlock(b: Block, m: Block, t: Block): Block | null {
     else if (tv === bv || tv === mv) v = mv;
     else return null;
     if (f === 'type') out.type = v as Block['type'];
-    else if (v) out[f] = v;
+    else if (f === 'dual') {
+      if (v === '1') out.dual = 1;
+    } else if (f === 'img') {
+      const img = imageFromKey(v);
+      if (img) out.img = img;
+    } else if (v) out[f] = v;
   }
+  // A dual dialogue's mark only on a cue (D-170): a collaborator made it another type meanwhile – none.
+  if (out.dual && out.type !== 'character') delete out.dual;
+  if (out.img && out.type !== 'image') delete out.img;
   return out;
 }
 
@@ -171,4 +184,52 @@ export function rebaseStep(base: readonly Block[], mine: readonly Block[], their
     placed.add(id);
   }
   return order.map((id) => out.get(id)!);
+}
+
+/** The formatting of a script by element (#353, D-175) with the texts it fits. */
+export interface MarkedScript {
+  blocks: readonly Block[];
+  marks: ReadonlyMap<string, readonly Span[]>;
+}
+
+/** Whether two scripts' formatting is the same (element by element). */
+export function sameMarks(a: ReadonlyMap<string, readonly Span[]>, b: ReadonlyMap<string, readonly Span[]>): boolean {
+  for (const [id, s] of a) if (s.length && !sameSpans(s as Span[], (b.get(id) ?? []) as Span[])) return false;
+  for (const [id, s] of b) if (s.length && !a.get(id)?.length) return false;
+  return true;
+}
+
+/**
+ * The formatting of the script `result` (what rebaseStep made of the step `base` -> `mine` put onto `theirs`):
+ * an element's formatting the step changed goes with the step (moved with the text it has now), one only the
+ * collaborators changed stays theirs. Both changed the formatting of one element differently: null – the step
+ * is skipped whole (D-140), as with the text.
+ */
+export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: MarkedScript, result: readonly Block[]): Map<string, Span[]> | null {
+  const texts = (s: MarkedScript) => new Map(s.blocks.map((b) => [b.id, b.text]));
+  const B = texts(base);
+  const M = texts(mine);
+  const T = texts(theirs);
+  const of = (s: MarkedScript, id: string, text: string) => tidy((s.marks.get(id) ?? []) as Span[], text.length);
+  const out = new Map<string, Span[]>();
+  for (const r of result) {
+    const id = r.id;
+    const bt = B.get(id);
+    const mt = M.get(id);
+    const tt = T.get(id);
+    let spans: Span[];
+    if (mt === undefined) spans = tt === undefined ? [] : shift(of(theirs, id, tt), tt, r.text);
+    else if (bt === undefined || tt === undefined) spans = shift(of(mine, id, mt), mt, r.text);
+    else {
+      const bm = of(base, id, bt);
+      const mm = of(mine, id, mt);
+      const tm = of(theirs, id, tt);
+      const mineChanged = !sameSpans(shift(bm, bt, mt), mm);
+      const theirsChanged = !sameSpans(shift(bm, bt, tt), tm);
+      if (mineChanged && theirsChanged && !(mt === tt && sameSpans(mm, tm))) return null;
+      spans = mineChanged ? shift(mm, mt, r.text) : shift(tm, tt, r.text);
+    }
+    if (spans.length) out.set(id, spans);
+  }
+  return out;
 }

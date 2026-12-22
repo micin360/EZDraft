@@ -13,6 +13,8 @@ import { cardTypeOf, sortBeats } from './story';
 import { chainOf, shownLinks } from './links';
 import { stripInvisible } from './shorttext';
 import { beatsWithTag, type TagHighlight } from './beattags';
+import { samePerson } from './work';
+import type { WorkPerson } from './workdata';
 import { entityKeys, matchKey } from './bible';
 
 /** Every scene of a card: the main one first, then the further ones (no repeats). */
@@ -91,7 +93,10 @@ export function beatsOfScene(b: BeatBoardData, sceneId: string): Beat[] {
   );
 }
 
-/** Coverage: „Scéna“ cards without an existing scene, scenes without a card (both in their order). */
+/**
+ * Coverage: „Scéna“ cards without an existing scene, scenes without a card (both in their order). An omitted
+ * scene (#355, D-173) is never „without a card“: no card is made for it (its title would read OMITTED).
+ */
 export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]; scenes: SceneInfo[] } {
   const exist = new Set(scenes.map((s) => s.id));
   const covered = new Set<string>();
@@ -101,7 +106,7 @@ export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]
       b,
       b.beats.filter((x) => cardTypeOf(b, x.id) === 'scene' && !scenesOfBeat(b, x).some((id) => exist.has(id))),
     ),
-    scenes: scenes.filter((s) => !covered.has(s.id)),
+    scenes: scenes.filter((s) => !covered.has(s.id) && !s.omitted),
   };
 }
 
@@ -128,7 +133,22 @@ export function beatsWithCharacter(b: BeatBoardData, scenes: readonly SceneInfo[
  * choice (#296): `name` = who speaks in the script, `id` = the Bible character it is (by its name or an alias)
  * – the cards with them in a scene OR in the tags are lit.
  */
-export type Highlight = { kind: 'character'; name: string; id?: string } | { kind: 'chain'; id: string } | TagHighlight;
+export type Highlight = { kind: 'character'; name: string; id?: string } | { kind: 'chain'; id: string } | TagHighlight | WorkHighlight;
+
+/** Cards assigned to a person (`mine` = it is me, „Moje kartičky“) or with a status (#348, D-174). */
+export type WorkHighlight = { kind: 'person'; p: WorkPerson; mine?: boolean } | { kind: 'status'; id: string };
+
+/** The cards a work highlight lights: assigned to the person / with the status (their own mark – D-174). */
+export function beatsWithWork(b: BeatBoardData, hl: WorkHighlight): Set<string> {
+  const out = new Set<string>();
+  const marks = b.canvas.work;
+  if (!marks) return out;
+  for (const beat of b.beats) {
+    const m = hasOwn(marks, `c:${beat.id}`) ? marks[`c:${beat.id}`] : undefined;
+    if (hl.kind === 'person' ? samePerson(m?.a, hl.p) : m?.s === hl.id) out.add(beat.id);
+  }
+  return out;
+}
 
 /** The Bible character a name of the script is (its name or an alias, D-120 key), if any. */
 export function bibleCharacterOf(name: string, entities: readonly BibleEntity[]): BibleEntity | undefined {
@@ -173,6 +193,7 @@ export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl:
     for (const n of namesOfCharacter(hl, scenes, entities)) for (const id of beatsWithCharacter(b, scenes, n)) ids.add(id);
     if (hl.id) for (const id of beatsWithTag(b, { kind: 'entity', id: hl.id })) ids.add(id);
   }
+  else if (hl.kind === 'person' || hl.kind === 'status') ids = beatsWithWork(b, hl);
   else ids = beatsWithTag(b, hl);
   // An open setup stays lit with its card (everything but a chain, which lights the links it walked).
   for (const l of shownLinks(b)) if (ids.has(l.from) && (l.to === undefined ? hl.kind !== 'chain' : ids.has(l.to))) links.add(l.id);

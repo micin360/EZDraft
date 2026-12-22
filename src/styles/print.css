@@ -45,40 +45,7 @@
     top: 0.5in;
     right: calc(var(--page-w) - 7.5in);
   }
-  .title-page .tp-center {
-    position: absolute;
-    top: 3.3in;
-    left: 1.5in;
-    right: calc(var(--page-w) - 7.5in);
-    text-align: center;
-  }
-  .tp-title {
-    font-weight: 700;
-    text-transform: uppercase;
-    text-decoration: underline;
-    white-space: pre-wrap;
-  }
-  .tp-credit {
-    margin-top: calc(var(--line) * 4);
-  }
-  .tp-author,
-  .tp-source {
-    margin-top: var(--line);
-    white-space: pre-wrap;
-  }
-  .tp-contact {
-    position: absolute;
-    left: 1.5in;
-    bottom: 1in;
-    white-space: pre-wrap;
-  }
-  .tp-date {
-    position: absolute;
-    right: calc(var(--page-w) - 7.5in);
-    bottom: 1in;
-    text-align: right;
-    white-space: pre-wrap;
-  }
+  /* The title page, intro pages, header and footer: titlepage.css (shared with the dialog's preview, #344) */
   #print-root {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
@@ -200,5 +167,85 @@
   .pn-reply {
     padding-left: 12pt;
   }
+  /* Watermark (#335, D-162): one fixed element – the print engine repeats it on every page, across the
+     page diagonally, light grey above the text (the text stays readable through it) */
+  .print-watermark {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    z-index: 5;
+    width: 140%;
+    transform: translate(-50%, -50%) rotate(-45deg);
+    font-family: 'Courier Prime', 'Courier New', monospace;
+    font-size: var(--wm-size, 72pt);
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: center;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: rgba(0, 0, 0, 0.13);
+    pointer-events: none;
+  }
+  /* Working notes in the left margin (#341, D-165, marginnotes.ts): the script's monospaced face, so the
+     lines are the ones the layout counts; positions in script lines (--y), never over the text column. */
+  .pmn {
+    position: absolute;
+    left: 0.3in;
+    top: calc(var(--mt) + var(--line) * var(--y, 0));
+    width: var(--bw, 1.1in);
+    font-size: var(--fs, 6.5pt);
+    line-height: calc(var(--line) * var(--lh, 0.6));
+    font-style: italic;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    background: var(--paper-note-bg);
+    color: var(--paper-note-ink);
+  }
+  .pmn-short {
+    font-style: normal;
+    font-weight: 700;
+  }
+  .print-wnotes .pn-item {
+    --tag: var(--paper-note-line);
+  }
+  .print-wnotes .pn-head {
+    color: var(--paper-note-ink);
+  }
+  .print-wnotes .pn-text {
+    white-space: pre-wrap;
+  }
+  /* Footnotes (#359, D-177): at the bottom of the text column of their page, under a short line – in the
+     script's face and lines, as the pagination reserved them (paginate.ts footnoteLines). */
+  /* The full width of an action line (the width preset – 61 characters: 6.1in), as the pagination wraps it. */
+  .pfoot {
+    position: absolute;
+    left: 1.5in;
+    width: var(--full-w, 6in);
+    bottom: var(--mb);
+  }
+  .pfoot::before {
+    content: '';
+    display: block;
+    width: 2in;
+    height: var(--line);
+    border-top: 1px solid #000;
+    box-sizing: border-box;
+    transform: translateY(50%);
+  }
+  /* The number in the first line (4 characters), the text after it and under it at the full width – as counted. */
+  .pfoot-note {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    line-height: var(--line);
+  }
+  .pfoot-n {
+    display: inline-block;
+    width: 4ch;
+  }
+  .pfoot-t {
+    display: inline;
+  }
+  .pfoot-note + .pfoot-note {
+    margin-top: var(--line);
+  }
 }
-
