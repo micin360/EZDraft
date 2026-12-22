@@ -3827,6 +3827,16 @@ export class BeatBoard {
     const first = marks[0];
     const allA = marks.every((m) => (m?.a ? first?.a && personKey(m.a) === personKey(first.a) : !first?.a)) ? first?.a : undefined;
     const allS = marks.every((m) => (m?.s ?? '') === (first?.s ?? '')) ? first?.s : undefined;
+    // The locked canvas (D-090): as the inspector's „Přiřazeno ▾“ / „Stav ▾“ – no menu, only why (also „Přidat
+    // navržené stavy“, which writes the project's statuses, not the canvas).
+    if (!off && this.canvasLock) {
+      const why = () => this.lockedAttempt();
+      return [
+        { separator: true, label: '' },
+        { label: 'Přiřadit', action: why },
+        { label: 'Stav', action: why },
+      ];
+    }
     return [
       { separator: true, label: '' },
       { label: 'Přiřadit', disabled: off, submenu: off ? undefined : assignItems(ui, allA, (p) => this.setMarks(keys, { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')) },

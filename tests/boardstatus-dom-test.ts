@@ -73,6 +73,24 @@ eq('card menu „Stav“ without statuses: the item to add them, no suggestion t
 const both = (board['tagMenus']([A.id, B.id]) as MenuItem[]).find((m) => m.label === 'Stav')!;
 eq('… the same for two selected cards', [both.disabled, labels(both.submenu!)], [false, [SUG, 'Bez stavu', 'Upravit stavy…']]);
 
+// The locked canvas (D-090): the card's menu as the inspector – no „Přiřadit“ / „Stav“ menu, only why; nothing
+// added (not even the suggested statuses, which are the project's, not the canvas').
+board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
+await settle();
+const lockedItems = (board['tagMenus']([A.id, B.id]) as MenuItem[]).filter((m) => m.label === 'Přiřadit' || m.label === 'Stav');
+eq('locked: the card menu\'s „Přiřadit“ and „Stav“ open no menu', lockedItems.map((m) => [m.label, !!m.submenu, typeof m.action]), [['Přiřadit', false, 'function'], ['Stav', false, 'function']]);
+lockedItems[1].action!();
+await settle();
+eq('… „Stav“ says why, adds nothing, no step', [(board['notice'] as HTMLElement).textContent?.includes('Plátno je zatím zamčené'), names(), side.length, mark()], [true, [], 0, undefined]);
+board['select']({ kind: 'beat', id: A.id });
+await settle();
+host.querySelector<HTMLButtonElement>('.bb-work-sec [data-tag-key="wk-status"]')!.click();
+await settle();
+eq('… the inspector\'s „Stav ▾“ the same: no menu, nothing added', [document.querySelector('.ctx-menu'), names(), side.length], [null, [], 0]);
+board.setCanvasLock(null);
+await settle();
+eq('unlocked: the card menu again', labels((board['tagMenus']([A.id]) as MenuItem[]).find((m) => m.label === 'Stav')!.submenu!), [SUG, 'Bez stavu', 'Upravit stavy…']);
+
 // The inspector's „Stav ▾“: the same menu, a real menu of the page (keyboard, screen reader).
 board['select']({ kind: 'beat', id: A.id });
 await settle();
