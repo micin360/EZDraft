@@ -35,6 +35,12 @@ import {
   type Point,
   type ScriptResult,
   type StashStep,
+  knownVersions,
+  marksOf,
+  plainBlocks,
+  versionKey,
+  withMarks,
+  type MBlock,
 } from './stash';
 
 export interface StashHost {
@@ -54,6 +60,9 @@ export interface StashHost {
   showScript(): void;
   smartTyping?(): SmartOptions | null;
 }
+
+/** An editor's paragraphs with their formatting and footnotes (#359). */
+const docBlocks = (e: ScriptEditor): MBlock[] => withMarks(e.getBlocks(), e.marksById());
 
 /** The drag type of a stash item (dragged onto the script). */
 export const STASH_DRAG = 'application/x-ezdraft-stash';
@@ -91,7 +100,7 @@ export class StashView {
   isOpen = false;
   private query = '';
   /** The item open as a small document, its editor and the pending save. */
-  private doc: { id: string; editor: ScriptEditor; root: HTMLElement; base: Project['blocks'] } | null = null;
+  private doc: { id: string; editor: ScriptEditor; root: HTMLElement; base: MBlock[] } | null = null;
   /** The document is being shown again from the project (no edit of its own). */
   private saving = false;
   /** The one editor of the small documents (made once – an item opened loads into it). */
@@ -165,13 +174,14 @@ export class StashView {
   // ------------------------------------------------------------------ actions (one step each)
 
   /** Runs a change of the stash (and maybe of the script) as one step of the script's Zpět / Znovu. */
-  private step(f: (p: Project, script: Project['blocks']) => ScriptResult | boolean): boolean {
+  private step(f: (p: Project, script: MBlock[]) => ScriptResult | boolean): boolean {
     if (this.host.refused()) return false;
     this.saveDoc();
     this.host.sync();
     const p = this.host.project();
     const before = stashEntries(p);
-    const out = f(p, this.host.editor.getBlocks());
+    // The paragraphs with their formatting and footnotes (#359): they go into the stash and come back with them.
+    const out = f(p, withMarks(this.host.editor.getBlocks(), this.host.editor.marksById()));
     if (out === false) return false;
     if (typeof out === 'object' && 'error' in out) {
       this.host.say(out.error);
@@ -181,7 +191,7 @@ export class StashView {
     const side = step ? this.side(step) : undefined;
     if (typeof out === 'object') {
       this.host.showScript();
-      this.host.editor.replaceBlocks(out.script, undefined, false, side);
+      this.host.editor.replaceBlocks(plainBlocks(out.script), undefined, false, side, marksOf(out.script));
       this.host.editor.selectRange(out.focus.id, out.focus.offset, out.focus.offset);
     } else if (side) this.host.editor.recordSide(side);
     else return false;
@@ -267,7 +277,7 @@ export class StashView {
     const { editor, root } = this.docEditor;
     const base = itemBlocks(this.host.project(), id);
     this.doc = null; // loading is no edit
-    editor.load(base);
+    editor.load(plainBlocks(base), marksOf(base));
     editor.setReadOnly(this.host.readOnly());
     this.doc = { id, editor, root, base };
   }
@@ -286,14 +296,14 @@ export class StashView {
       this.keepGoneDoc();
       return;
     }
-    const mine = d.editor.getBlocks();
+    const mine = docBlocks(d.editor);
     const changed = saveItemDoc(p, d.id, d.base, mine);
     this.syncDoc(mine);
     if (changed) this.host.changed();
   }
 
   /** The document shows the item as the project has it (a collaborator's change); its base is that. */
-  private syncDoc(shown = this.doc?.editor.getBlocks()) {
+  private syncDoc(shown = this.doc && docBlocks(this.doc.editor)) {
     const d = this.doc;
     if (!d || !shown) return;
     const now = itemBlocks(this.host.project(), d.id);
@@ -301,7 +311,7 @@ export class StashView {
     if (stableStringify(now) === stableStringify(shown)) return;
     this.saving = true;
     try {
-      d.editor.applyExternal(now, true);
+      d.editor.applyExternal(plainBlocks(now), true, marksOf(now));
     } finally {
       this.saving = false;
     }
@@ -312,12 +322,13 @@ export class StashView {
     const d = this.doc;
     if (!d) return;
     this.doc = null;
-    const blocks = d.editor.getBlocks().filter((b) => b.text.trim());
+    const blocks = docBlocks(d.editor).filter((b) => b.text.trim());
     if (!blocks.length || this.host.readOnly()) return;
     const p = this.host.project();
     // Only when something of it is nowhere else (a returned item's text is in the script).
-    const known = new Set([...p.blocks.map((b) => b.text), ...stashOf(p).paras.map((x) => x.text)]);
-    if (blocks.every((b) => known.has(b.text))) return;
+    // With their formatting and footnotes (#359): a change of only those is text nowhere else too.
+    const known = knownVersions(p);
+    if (blocks.every((b) => known.has(versionKey(b.text, b.fm)))) return;
     const r = addItem(p, blocks.map((b) => ({ ...b, id: uid() })));
     if ('error' in r) {
       this.host.say(`${r.error} Text položky, kterou jste upravovali, je jen v otevřeném okně – zkopírujte si ho.`);

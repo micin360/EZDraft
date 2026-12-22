@@ -478,7 +478,10 @@ export function cleanTextMarks(raw: unknown, blocks: readonly { id: string; text
     if (typeof s !== 'number' || typeof e !== 'number' || !Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e <= s || s >= text.length) continue;
     if (r.kind === 'highlight' && !isHlColor(r.color)) continue;
     const note = r.kind === 'footnote' ? cleanFootNote(r.note) : null;
-    if (r.kind === 'footnote' && (!note || seenNotes.has(note.id))) continue; // one id = one footnote
+    if (r.kind === 'footnote' && !note) continue;
+    // One id = one footnote: a second one with an id already seen (two copies of a paragraph kept by a merge)
+    // gets its own id – the same on every device (from where it is), never dropped.
+    if (note && seenNotes.has(note.id)) note.id = noteIdFor(note.id, `${id}:${s}`, seenNotes);
     const list = by.get(id) ?? [];
     if (list.length >= MARK_LIMITS.perText) continue;
     if (note) seenNotes.add(note.id);
@@ -488,4 +491,117 @@ export function cleanTextMarks(raw: unknown, blocks: readonly { id: string; text
   }
   const out = flatMarks(by, blocks);
   return out.length ? out : undefined;
+}
+
+// ------------------------------------------------------------------ marks carried with copies of text (#359)
+
+/**
+ * The spans of a text as kept with a copy of it (a stashed paragraph, an alternate – #359): known kinds and
+ * colours, valid footnotes, inside the text, within the limit of one text; none = [].
+ */
+export function cleanSpans(raw: unknown, len: number): Span[] {
+  if (!Array.isArray(raw) || !len) return [];
+  const out: Span[] = [];
+  for (const x of raw.slice(0, MARK_LIMITS.perText)) {
+    if (!x || typeof x !== 'object') continue;
+    const r = x as Record<string, unknown>;
+    const s = r.s;
+    const e = r.e;
+    if (!isKind(r.k) || typeof s !== 'number' || typeof e !== 'number' || !Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e <= s || s >= len) continue;
+    if (r.k === 'highlight') {
+      if (isHlColor(r.c)) out.push({ s, e, k: 'highlight', c: r.c });
+    } else if (r.k === 'footnote') {
+      const n = cleanFootNote(r.n);
+      if (n) out.push({ s, e, k: 'footnote', n });
+    } else out.push({ s, e, k: r.k });
+  }
+  return tidy(out, len);
+}
+
+/** The spans written with a copy of a text: plain objects, only the fields of their kind (stable to compare). */
+export function spansRecord(spans: readonly Span[] | undefined, len: number): Span[] | undefined {
+  const t = tidy(spans ?? [], len);
+  if (!t.length) return undefined;
+  return t.map((m) => (m.k === 'highlight' ? { s: m.s, e: m.e, k: m.k, c: m.c } : m.k === 'footnote' ? { s: m.s, e: m.e, k: m.k, n: { id: m.n!.id, text: m.n!.text } } : { s: m.s, e: m.e, k: m.k }));
+}
+
+/** The ids of the footnotes of spans. */
+export const noteIds = (spans: Iterable<readonly Span[]>): Set<string> => {
+  const out = new Set<string>();
+  for (const l of spans) for (const m of l) if (m.k === 'footnote' && m.n) out.add(m.n.id);
+  return out;
+};
+
+/** A new id of a footnote from its old one and where it goes (`salt`) – the same on every device. */
+export function noteIdFor(id: string, salt: string, used: ReadonlySet<string>): string {
+  let out = `${id.slice(0, 48)}-${textHash(`${salt}:${id}`)}`;
+  for (let k = 2; used.has(out); k++) out = `${id.slice(0, 40)}-${textHash(`${salt}:${id}:${k}`)}`;
+  return out;
+}
+
+/**
+ * Footnotes whose id is `used` already (a copy of text going where its original is) get new ids – one id = one
+ * footnote – from where they go (`salt`, e.g. the paragraph's id: two devices putting back one copy give it
+ * the same ids); every id is added to `used`.
+ */
+export function renewNotes(spans: readonly Span[], used: Set<string>, salt: string): Span[] {
+  return spans.map((m) => {
+    if (m.k !== 'footnote' || !m.n) return m;
+    const id = used.has(m.n.id) ? noteIdFor(m.n.id, `${salt}:${m.s}`, used) : m.n.id;
+    used.add(id);
+    return id === m.n.id ? m : { ...m, n: { id, text: m.n.text } };
+  });
+}
+
+/** Where a merge put conflict markers into a text (no mark goes into one). */
+export interface Stretch {
+  start: number;
+  end: number;
+}
+
+/**
+ * Footnotes of `from` (over `fromText`) that `spans` (over `text`, made from them by a merge or a rebase) lost –
+ * put back, never silently dropped (#359): on their character where the words before it are found in `text`
+ * outside the `markers`; found only inside a marker (the text around it is in a conflict): on the last
+ * character before that marker (the end of the stretch it belongs to). Not found at all: on the last character
+ * of the text only with `last` (else its text was deleted – it goes with it). `skip`: ids not to put back (there
+ * elsewhere, or removed on purpose); every id put back is added to it.
+ */
+export function keepNotes(spans: readonly Span[], from: readonly Span[], fromText: string, text: string, skip: Set<string>, opts: { markers?: readonly Stretch[]; last?: boolean } = {}): Span[] {
+  const have = noteIds([spans]);
+  const lost = from.filter((m) => m.k === 'footnote' && m.n && !have.has(m.n.id) && !skip.has(m.n.id));
+  if (!lost.length) return [...spans];
+  const markers = opts.markers ?? [];
+  const inMarker = (i: number) => markers.find((k) => i >= k.start && i < k.end);
+  const taken = new Set(spans.filter((m) => m.k === 'footnote').map((m) => m.s));
+  const ok = (i: number) => i >= 0 && i < text.length && !taken.has(i) && !inMarker(i) && !/\s/.test(text[i]);
+  const before = (i: number) => {
+    for (let j = i - 1; j >= 0; j--) if (ok(j)) return j;
+    for (let j = i; j < text.length; j++) if (ok(j)) return j;
+    return -1;
+  };
+  const out = [...spans];
+  for (const m of lost) {
+    // Its character with up to 7 before it; not found (the word before it changed): its own word.
+    const wide = fromText.slice(Math.max(0, m.s - 7), m.s + 1);
+    const word = /\S*$/.exec(fromText.slice(0, m.s + 1))?.[0] ?? '';
+    let at = -1;
+    let stretch = -1;
+    for (const ctx of [wide, word.length >= 3 && word !== wide ? word : '']) {
+      if (!ctx.trim() || at >= 0) continue;
+      for (let i = text.indexOf(ctx); i >= 0 && at < 0; i = text.indexOf(ctx, i + 1)) {
+        const j = i + ctx.length - 1;
+        const k = inMarker(j);
+        if (!k && ok(j)) at = j;
+        else if (k && stretch < 0) stretch = k.start;
+      }
+    }
+    if (at < 0 && stretch >= 0) at = before(stretch);
+    if (at < 0 && opts.last) at = before(text.length);
+    if (at < 0) continue;
+    taken.add(at);
+    skip.add(m.n!.id);
+    out.push({ s: at, e: at + 1, k: 'footnote', n: m.n });
+  }
+  return tidy(out, text.length);
 }
