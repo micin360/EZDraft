@@ -14,11 +14,11 @@
   min-width: 1.6em;
   height: 1.6em;
   padding: 0 3px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid var(--border-ctl);
   background: var(--bg-panel);
   color: var(--text-1);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   font-weight: 600;
   line-height: 1;
 }
@@ -33,11 +33,11 @@
   gap: 3px;
   max-width: 12em;
   padding: 1px 6px 1px 4px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   border: 1px solid var(--border-ctl);
   background: var(--bg-panel);
   color: var(--text-1);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   line-height: 1.3;
 }
 .wk-status-name {
@@ -50,8 +50,8 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--c, #9a9ca8);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25);
+  background: var(--c, var(--text-3));
+  box-shadow: 0 0 0 1px var(--border-ctl);
 }
 /* A picker button showing a status: its colour as a stripe at the start, the name stays the text. */
 .wk-pick.wk-has-status,
@@ -131,7 +131,7 @@
   align-items: center;
   padding: 6px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
 }
 .wk-task-meta {
   grid-column: 2;
@@ -145,7 +145,7 @@
   color: var(--text-2);
 }
 .wk-task.overdue .wk-due {
-  outline: 2px solid #c4342d;
+  outline: 2px solid var(--danger);
   outline-offset: 1px;
 }
 .wk-pick.mine {
@@ -161,7 +161,7 @@
   padding: 4px 6px;
   border: 1px solid var(--border);
   border-left: 6px solid var(--c, transparent);
-  border-radius: 6px;
+  border-radius: var(--r-2);
 }
 .wk-status-input {
   flex: 1 1 auto;
@@ -171,7 +171,7 @@
   height: 28px;
   padding: 0;
   border: 1px solid var(--border-ctl);
-  border-radius: 4px;
+  border-radius: var(--r-1);
   background: none;
 }
 .wk-uses {
