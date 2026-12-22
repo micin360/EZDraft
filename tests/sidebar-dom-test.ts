@@ -92,5 +92,16 @@ host2.querySelector<HTMLElement>('.scene-item')!.dispatchEvent(new MouseEvent('c
 eq('no plot lines: no submenu', items(), ['Přejít na scénu', 'Ukázat v▸', 'Smazat scénu']);
 closeContextMenu();
 
+// An omitted scene (#355, D-173): marked in the list, the others not.
+{
+  const om = getScenes([...blocks, { id: 's4', type: 'scene', text: 'OMITTED' }]);
+  sb.update(om, lines, 0);
+  await settle();
+  const li = (id: string) => [...host.querySelectorAll<HTMLElement>('.scene-item')].find((x) => om[Number(x.dataset.index)]?.id === id)!;
+  eq('omitted scene: class and tag „vypuštěno“', [li('s4').classList.contains('omitted'), li('s4').querySelector('.omit-tag')?.textContent], [true, 'vypuštěno · v odkladišti']);
+  eq('…an ordinary scene has neither', [li('s1').classList.contains('omitted'), !!li('s1').querySelector('.omit-tag')], [false, false]);
+  sb.update(scenes, lines, 0);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

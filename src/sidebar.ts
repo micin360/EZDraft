@@ -249,7 +249,7 @@ export class Sidebar {
       // The + is a list item of its own: before the first scene, between each pair, after the last.
       if (i === 0) slot(s.index, 'Vložit novou scénu na začátek');
       const li = document.createElement('li');
-      li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '');
+      li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '') + (s.omitted ? ' omitted' : '');
       li.dataset.index = String(s.index);
       const color = this.plot.find((p) => p.id === s.color)?.color;
       if (color) li.style.setProperty('--c', color);
@@ -268,6 +268,8 @@ export class Sidebar {
       main.className = 'scene-main';
       const heading = span('heading', s.heading);
       main.append(heading);
+      // An omitted scene (#355, D-173): its content is in the stash.
+      if (s.omitted) heading.append(span('omit-tag', 'vypuštěno · v odkladišti'));
       if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
       if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
       const chips = this.ev.workChips?.(s.id);
