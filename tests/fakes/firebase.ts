@@ -25,8 +25,11 @@ export const rules = { getMissing: false };
 const denied = (path: string) => {
   if (denyRead.has(path)) return true;
   const d = store.get(path);
-  // The role by e-mail (D-183): the project's team lists the account's e-mail.
-  const member = (pid: string) => !!auth.email && !!(store.get(`teams/${pid}`)?.roles as Record<string, unknown> | undefined)?.[auth.email];
+  // The role by e-mail (D-183): the project's team lists the account's e-mail – and it accepted (D-191).
+  const member = (pid: string) => {
+    const t = store.get(`teams/${pid}`);
+    return !!auth.email && !!(t?.roles as Record<string, unknown> | undefined)?.[auth.email] && Array.isArray(t?.joined) && (t.joined as unknown[]).includes(auth.email);
+  };
   if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit' || member(path.slice(9)));
   // A team: the owner of its project and the people in it.
   if (/^teams\/[^/]+$/.test(path)) return !(store.get(`projects/${path.slice(6)}`)?.owner === auth.uid || member(path.slice(6)));
@@ -40,7 +43,7 @@ export const afterGetFromServer: { fn: (() => void) | null } = { fn: null };
 export const gates: { deleteDoc: Promise<void> | null } = { deleteDoc: null };
 /** Queries (getDocs) fail like a lost connection while on. */
 export const failList = { on: false };
-/** Rules older than D-183: a query by `people` is refused (permission-denied). */
+/** Rules older than D-191: a query by `joined` and of the invitations is refused (permission-denied). */
 export const oldRules = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
 export const reads = { get: 0, list: 0 };
@@ -121,16 +124,33 @@ const qsnap = (col: string, added: string[], w?: Where) => {
 };
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code, name: 'FirebaseError' });
 
+/** arrayUnion / arrayRemove: applied to the field as stored (as the server does). */
+type ArrayOp = { __array: 'union' | 'remove'; v: unknown[] };
+const isArrayOp = (x: unknown): x is ArrayOp => !!x && typeof x === 'object' && '__array' in (x as object);
+const resolve = (before: Data | undefined, d: Data): Data => {
+  const out: Data = {};
+  for (const [k, x] of Object.entries(d)) {
+    if (!isArrayOp(x)) out[k] = x;
+    else {
+      const was = Array.isArray(before?.[k]) ? (before![k] as unknown[]) : [];
+      out[k] = x.__array === 'union' ? [...was, ...x.v.filter((y) => !was.includes(y))] : was.filter((y) => !x.v.includes(y));
+    }
+  }
+  return out;
+};
+
 function apply(ops: Op[]) {
   const added: string[] = [];
+  // A commit is all or nothing: an update of a missing document fails it before anything is written.
+  for (const { op, ref: r } of ops) if (op === 'update' && !store.has(r.path) && !ops.some((o) => o.op === 'set' && o.ref.path === r.path)) throw fail('not-found', 'No document to update');
   for (const { op, ref: r, d } of ops) {
     if (op === 'delete') store.delete(r.path);
     else if (op === 'update') {
       if (!store.has(r.path)) throw fail('not-found', 'No document to update');
-      store.set(r.path, { ...store.get(r.path), ...d });
+      store.set(r.path, { ...store.get(r.path), ...resolve(store.get(r.path), d ?? {}) });
     } else {
       if (!store.has(r.path)) added.push(r.path);
-      store.set(r.path, { ...d });
+      store.set(r.path, resolve(undefined, d ?? {}));
     }
   }
   for (const l of [...listeners]) {
@@ -152,7 +172,8 @@ const F = {
   doc: (a: unknown, ...p: string[]): Ref => ref(p.length ? p.join('/') : `${(a as Col).col}/auto${++auto}`),
   documentId: () => '__name__',
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
-  query: (c: Col, w: Where): Col => ({ col: c.col, where: w }),
+  query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),
+  limit: (n: number) => ({ limit: n }),
   getDoc: async (r: Ref) => {
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
@@ -170,7 +191,9 @@ const F = {
   getDocs: async (q: Col) => {
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
-    if (oldRules.on && q.where?.f === 'people') throw fail('permission-denied', 'Missing or insufficient permissions.');
+    if (oldRules.on && (q.where?.f === 'joined' || q.col === 'invites')) throw fail('permission-denied', 'Missing or insufficient permissions.');
+    // firestore.rules (D-191): the teams are listed only by the account's accepted e-mail.
+    if (q.col === 'teams' && !(q.where?.f === 'joined' && q.where.op === 'array-contains' && q.where.v === auth.email)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },
@@ -217,7 +240,8 @@ const F = {
     apply([{ op: 'delete', ref: r }]);
   },
   serverTimestamp: () => Date.now(),
-  arrayUnion: (...v: unknown[]) => v,
+  arrayUnion: (...v: unknown[]): ArrayOp => ({ __array: 'union', v }),
+  arrayRemove: (...v: unknown[]): ArrayOp => ({ __array: 'remove', v }),
   Bytes: { fromUint8Array: (u: Uint8Array) => ({ toUint8Array: () => u }) },
 };
 
