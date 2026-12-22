@@ -302,6 +302,8 @@ const FIELD_NAMES: Record<string, string> = {
   // The rules of the pages (#298)
   width: 'šířka řádku',
   breakAnywhere: 'dělení přes stranu',
+  // The format template (#356, D-178)
+  format: 'šablona formátu',
   title: 'název',
   name: 'jméno',
   description: 'popis',
