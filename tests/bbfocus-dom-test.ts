@@ -28,6 +28,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 const ents = [
   { id: 'anna', kind: 'character', name: 'Anna', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
   { id: 'byt', kind: 'location', name: 'Byt', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
+  { id: 'karel', kind: 'character', name: 'Karel', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
 ];
 const host = document.createElement('div');
 const bar = document.createElement('div');
@@ -124,7 +125,9 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   const anna = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent?.includes('Anna'))!;
   anna.click();
   await settle();
-  eq('#293 after adding a character: tagged, the focus on „+ Postava ▾“ (disabled: all added) → the new tag’s ×', [tagsOf(board['data'], P.id)?.e, focused()?.dataset.tagKey], [['anna'], 'e:anna']);
+  eq('#293 after adding a character: tagged, the focus back on „+ Postava ▾“', [tagsOf(board['data'], P.id)?.e, focused()?.dataset.tagKey], [['anna'], 'add-char']);
+  // H on the new tag's ×: the value changes, the focus stays there.
+  host.querySelector<HTMLElement>('[data-tag-key="e:anna"]')!.focus();
   await key(focused()!, { key: 'h' });
   eq('#293 H on that button: the next story value, the focus stays', [tagsOf(board['data'], P.id)?.v, focused()?.dataset.tagKey], ['+', 'e:anna']);
   await key(focused()!, { key: 'H', shiftKey: true });
@@ -135,7 +138,7 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   await settle();
   [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((m) => m.textContent?.includes('Byt'))!.click();
   await settle();
-  eq('#293 a place added: the focus on the next enabled add button or its ×', focused()?.dataset.tagKey, 'e:byt');
+  eq('#293 the last place added („+ Místo ▾“ disabled): the focus on its ×', focused()?.dataset.tagKey, 'e:byt');
   const title = host.querySelector<HTMLInputElement>('input.bb-title-input')!;
   title.focus();
   const v = tagsOf(board['data'], P.id)?.v ?? '';
