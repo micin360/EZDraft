@@ -12,6 +12,8 @@
  * „(MORE)“ / „JMÉNO (CONT'D)“ – the same pages as the editor.
  * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
  * sources in the project's style; nothing is inserted into the script's pages.
+ * Paragraph alternates (#346, D-172): an „Alternativy“ appendix at the end – each paragraph with alternates
+ * (scene, page, the version in the script and its alternates); the script's pages stay as the editor's.
  * Export dialog (#335, D-162): a watermark on every printed page, only a range of pages, the paper of this
  * export (the project's own size is not changed).
  * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
@@ -29,6 +31,8 @@ import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
 import { sourcesPage } from './researchreport';
+import { altRows } from './alts';
+import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
 
 export interface PrintOptions {
@@ -41,6 +45,8 @@ export interface PrintOptions {
   colors: boolean;
   /** A „Zdroje“ page with the script's citations and the cited sources (#284, D-149). */
   sources: boolean;
+  /** An „Alternativy“ appendix with the paragraphs' alternates (#346, D-172). */
+  alts: boolean;
   /** Watermark text on every printed page – the title page and the notes too (#335, D-162); absent / '' = none. */
   watermark?: string;
   /** Only these pages of the script (#335); absent / null = all. The title page follows `titlePage` alone. */
@@ -51,7 +57,7 @@ export interface PrintOptions {
   inlineNotes?: boolean;
 }
 
-export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false };
+export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false, alts: false };
 
 export interface PrintContext {
   labels: Map<string, string>;
@@ -117,6 +123,28 @@ function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
     if (n.text) item.append(div('pn-text', n.text));
     item.append(div('pn-meta', [n.author || 'Anonym', formatDate(n.created), n.draft].filter(Boolean).join(' · ')));
     for (const r of n.replies) item.append(div('pn-reply', `${r.author || 'Anonym'} (${formatDate(r.created)}): ${r.text}`));
+    wrap.append(item);
+  }
+  return wrap;
+}
+
+/** The „Alternativy“ appendix (#346): paragraphs with alternates in the script's order, with their pages. */
+export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number): HTMLElement {
+  const wrap = div('print-notes print-alts');
+  wrap.append(div('pn-title', `Alternativy – ${project.meta.title || 'scénář'}`));
+  const rows = altRows(project, scenes, pageOf);
+  if (!rows.length) wrap.append(div('pn-empty', 'Ve scénáři nejsou žádné alternativy.'));
+  let lastScene = '';
+  for (const r of rows) {
+    if (r.scene !== lastScene) {
+      wrap.append(div('pn-scene', r.scene));
+      lastScene = r.scene;
+    }
+    const item = div('pn-item');
+    item.append(div('pn-head', [`Ve scénáři · ${ELEMENT_LABELS[r.main.type]}`, r.page ? `s. ${r.page}` : ''].filter(Boolean).join(' · ')), div('pn-quote', r.main.text));
+    r.alts.forEach((a, i) => {
+      item.append(div('pn-head', `Alternativa ${i + 1} · ${ELEMENT_LABELS[a.type]}`), div('pn-text', a.text));
+    });
     wrap.append(item);
   }
   return wrap;
@@ -360,6 +388,11 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   if (!sides && opts.notes !== 'only' && opts.sources) {
     const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
+  }
+  if (!sides && opts.notes !== 'only' && opts.alts) {
+    // The pages of this export's paper (#335) – as the printed script.
+    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
+    root.appendChild(altsAppendix(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
   // One fixed element: the print engine repeats it on every printed page, the flowing notes and sources too.

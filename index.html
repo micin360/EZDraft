@@ -78,6 +78,7 @@
           <button class="btn" id="btn-spell" data-tool="spell" data-action="spell" data-keep-focus aria-pressed="false" data-icon="spell" aria-label="Pravopis – projít chyby (F7 / Shift+F7: další / předchozí)" title="Pravopis – projít chyby (F7 / Shift+F7: další / předchozí)">Pravopis</button>
           <button class="btn" id="btn-colors" data-tool="colors" data-action="colorsMenu" aria-haspopup="menu" aria-expanded="false" data-icon="palette" data-icon-end="chevron-down" aria-label="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)" title="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)">Barvy</button>
           <button class="btn" id="btn-cite" data-tool="cite" data-action="cite" data-keep-focus data-icon="quote" aria-label="Vložit citaci k označenému textu (Ctrl+Shift+K)" title="Vložit citaci k označenému textu (Ctrl+Shift+K)">Citace</button>
+          <button class="btn" id="btn-alts" data-tool="alts" data-action="alts" data-keep-focus aria-pressed="false" data-icon="swap" aria-label="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit" title="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit">Alternativy</button>
           <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
@@ -141,6 +142,7 @@
         </section>
         <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
         <aside id="check-panel" class="side-panel" aria-label="Kontrola scénáře" hidden></aside>
+        <aside id="alts-panel" class="side-panel" aria-label="Alternativy odstavců" hidden></aside>
         <aside id="spell-panel" class="side-panel" aria-label="Pravopis" hidden></aside>
         <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
       </div>
@@ -255,6 +257,7 @@
           <label class="check"><input type="checkbox" name="sources" /> Připojit stránku Zdroje (citace ve scénáři a seznam citovaných zdrojů)</label>
           <label class="print-style">Citační styl projektu <select name="citeStyle" class="bible-input" aria-label="Citační styl projektu"></select></label>
         </div>
+        <label class="check" data-formats="pdf"><input type="checkbox" name="alts" /> Zahrnout alternativy odstavců (příloha na konci; strany scénáře se nemění)</label>
         <fieldset data-formats="pdf">
           <legend>ScriptNotes</legend>
           <label class="check"><input type="radio" name="notes" value="hide" /> Skrýt poznámky</label>

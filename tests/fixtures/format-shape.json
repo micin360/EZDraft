@@ -1,7 +1,8 @@
 {
- "level": 15,
+ "level": 16,
  "shape": {
   "Project": [
+   "alts",
    "beatBoard",
    "bible",
    "blocks",
@@ -453,8 +454,34 @@
    "iso690",
    "mla"
   ],
+  "Project.alts": [
+   "at",
+   "b",
+   "id",
+   "o",
+   "src",
+   "text",
+   "type"
+  ],
+  "Project.alts.type=": [
+   "act",
+   "action",
+   "character",
+   "dialogue",
+   "general",
+   "note",
+   "parenthetical",
+   "scene",
+   "shot",
+   "transition"
+  ],
+  "Project.alts.src": [
+   "k",
+   "l"
+  ],
   "doc.collections": [
    "acts",
+   "alt",
    "bchr",
    "beatimg",
    "beats",
