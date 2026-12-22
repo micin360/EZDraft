@@ -1785,6 +1785,36 @@ connectivity.report(true); // G, H: online, loaded from the server
   eq('I: startLocal, load fails – error thrown on, nothing sent into the room', [thrownLocal instanceof Error && thrownLocal.message, pushCalls, updates.length], ['načtení selhalo', 0, 0]);
   eq('I: session left safely, the other project stays open', [...leftSafely(), local.meta.title], [...LEFT, 'Můj jiný projekt']);
 }
+// I2. Local room limits (#381): the hosting window waits only briefly (a later answer is not taken – it shows
+//     its own project), a joining window waits up to 3 s before it reports an empty room.
+{
+  const room = 'limity';
+  const S = seeded(sharedProject());
+  const ch = new BroadcastChannel(`aidraft-collab-${room}`);
+  ch.onmessage = (e: MessageEvent) => {
+    const m = e.data as { t: string; from: string };
+    const u = Buffer.from(Y.encodeStateAsUpdate(S.doc)).toString('base64');
+    // (the channel may be closed by then: the test does not wait for this answer)
+    if (m.t === 'hello') setTimeout(() => {
+      try {
+        ch.postMessage({ t: 'state', from: 'pomale-okno', to: m.from, u });
+      } catch {
+        /* closed */
+      }
+    }, 1000);
+  };
+  showOtherProject();
+  await ctrl.startLocal(room, true);
+  eq('I2: host – an answer after 1 s is not taken, its own project is the room\'s', [priv.session !== null, editorBlocks.map((b) => b.text)], [true, ['INT. BYT - DEN', 'Úplně jiný projekt.']]);
+  await ctrl.leave();
+  ch.close();
+  showOtherProject();
+  alerts.length = 0;
+  const t0 = Date.now();
+  await ctrl.startLocal('prazdna-mistnost', false);
+  await wait(0);
+  eq('I2: joining an empty room – told after waiting about 3 s', [Date.now() - t0 >= 2900, alerts.some((a) => a.includes('zatím nikdo není')), priv.session === null], [true, true, true]);
+}
 
 
 // ==================================================================== L. Switching the project while a
