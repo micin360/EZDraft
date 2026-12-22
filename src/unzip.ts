@@ -88,7 +88,10 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
   // read, so one big write would inflate a zip bomb completely (G4). A piece of 16 kB inflates to ~16 MB at most.
   // The next piece waits until the reader has taken (and checked against the cap) the output of the last one: after
   // the write settles, whole task turns go by until one passes in which the reader got nothing more. Without this
-  // wait the feeding raced the reader – how much of a bomb was inflated depended on the machine (#384).
+  // wait the feeding raced the reader – how much of a bomb was inflated depended on the machine (#384). An inflater
+  // as the Compression Streams spec has it (the browsers) has queued a piece's output when its write settles, so
+  // exactly the pieces up to the one that passes the cap are fed; Node's adapter settles a write before its zlib
+  // thread is done, so there the wait only narrows the race (its own buffer, 64 kB, bounds it).
   let stopped = false;
   let reads = 0;
   void (async () => {
@@ -100,7 +103,11 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
       }
     }
     if (!stopped) await writer.close();
-  })().catch(() => undefined);
+  })().catch((e: unknown) => {
+    // A feeding that fails for another reason than the stream's own error errors the stream: the reader ends with
+    // "damaged" instead of waiting for ever.
+    if (!stopped) void writer.abort(e).catch(() => undefined);
+  });
   const parts: Uint8Array[] = [];
   let total = 0;
   try {
