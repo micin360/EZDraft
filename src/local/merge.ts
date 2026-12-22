@@ -21,7 +21,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
@@ -505,6 +505,14 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
       const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      // The metadata is one item per field in the document (#419): the merged fields written there.
+      if (k === 'f/meta') {
+        const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
+        const m = a.doc.getMap<string>('meta');
+        for (const [fk, fv] of fields) m.set(fk.slice(5), fv);
+        for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
+        continue;
+      }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
