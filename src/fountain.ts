@@ -38,8 +38,15 @@ export interface ParsedFountain {
   blocks: Block[];
 }
 
-/** Centred Fountain text that names an act (#297): „AKT 2“, „1. AKT“, „KONEC AKTU“, „ACT ONE“, „END OF ACT TWO“. */
+/** Parts of a TV episode that are acts of their own – only as the whole centred line (no false acts). */
+const ACT_NAMES = /^(?:TEASER|COLD OPEN|TAG|PROLOG|PROLOGUE|EPILOG|EPILOGUE)$/i;
+
+/**
+ * Centred Fountain text that names an act (#297): „AKT 2“, „1. AKT“, „KONEC AKTU“, „ACT ONE“, „END OF ACT
+ * TWO“ – or exactly TEASER, COLD OPEN, TAG, PROLOG(UE), EPILOG(UE) (any case).
+ */
 export function isActText(t: string): boolean {
+  if (ACT_NAMES.test(t.trim().replace(/\s+/g, ' '))) return true;
   return t.length <= 60 && /(?:^|[\s.])(?:AKT|AKTU|ACT)(?=$|[\s.:,])/i.test(t);
 }
 

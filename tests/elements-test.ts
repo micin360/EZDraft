@@ -10,7 +10,11 @@ import { isActText, parseFountain, toFountain } from '../src/fountain';
 import { breaksPage, GEOMETRY, paginateLines, SPACE_BEFORE } from '../src/paginate';
 import { applyFix, checkScript } from '../src/scriptcheck';
 import { scriptStats, statsCsv } from '../src/scriptstats';
-import { getScenes } from '../src/scenes';
+import { deleteScene, getScenes, moveScene } from '../src/scenes';
+import { sceneEighths } from '../src/schedule';
+import { sidesLayout } from '../src/sides';
+import { merge3 } from '../src/local/merge';
+import { paginate } from '../src/paginate';
 import { olderNoticeText } from '../src/notices';
 import { ELEMENT_LABELS, ELEMENT_ORDER, ELEMENTS_LEVEL, emptyMeta, hasNewElements, NEW_ELEMENTS, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
 
@@ -157,6 +161,8 @@ eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT
   eq('isActText', ['AKT 2', '1. AKT', 'KONEC AKTU', 'ACT ONE', 'END OF ACT TWO', 'THE END', 'AKTOVKA', 'KONEC'].map(isActText), [true, true, true, true, true, false, false, false]);
   eq('other centred text stays action', shape(parseFountain('>THE END<\n').blocks), [['action', 'THE END']]);
   eq('isActText: no match inside a word', ['CONTACT', 'REACT', 'AKTA', 'FAKT'].map(isActText), [false, false, false, false]);
+  eq('isActText: TV parts – only the whole line (N3)', ['TEASER', 'Cold Open', 'COLD  OPEN', 'tag', 'PROLOG', 'Prologue', 'EPILOG', 'EPILOGUE', 'PROLOGU', 'TEASER TRAILER', 'THE TAG', 'TAGY', 'OPEN'].map(isActText), [true, true, true, true, true, true, true, true, false, false, false, false, false]);
+  eq('… read back as act breaks', shape(parseFountain('>TEASER<\n\n>COLD OPEN BY<\n').blocks).map((x) => x[0]), ['act', 'action']);
   const multi = toFountain(emptyMeta(), bl([['shot', 'detail\n\npetr\nsedí']]));
   eq('a shot of several paragraphs: each forced – no character read from it (G4)', shape(parseFountain(multi).blocks).map((x) => x[0]), ['action', 'action']);
 }
@@ -173,6 +179,40 @@ eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT
   eq('fix: the shot becomes action, text kept', shape(applyFix(p, f)!.blocks).slice(0, 1), [['action', 'DETAIL']]);
   const e = { ...newProject(), blocks: bl([['scene', 'INT. A - DEN'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN'], ['action', 'y']]) };
   eq('a scene with only an act break after it is empty', checkScript(e).findings.filter((x) => x.kind === 'empty-scene').map((x) => x.blockId), [e.blocks[0].id]);
+}
+
+// ---- an act break is a boundary, no part of the scene before it (N1)
+{
+  const b = bl([['act', 'AKT 1'], ['scene', 'INT. A - DEN'], ['action', 'a'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN'], ['action', 'b'], ['scene', 'INT. C - DEN'], ['action', 'c']]);
+  const ids = (bs: Block[]) => bs.map((x) => x.text);
+  const sc = getScenes(b);
+  eq('scenes: the one before an act break ends at it', sc.map((s) => [s.start, s.end]), [[1, 3], [4, 6], [6, 8]]);
+  eq('move the scene before an act break to the end: the act break stays', ids(moveScene(b, 0, 2)), ['AKT 1', 'INT. B - DEN', 'b', 'AKT 2', 'INT. C - DEN', 'c', 'INT. A - DEN', 'a']);
+  eq('move a scene to the front: it crosses the act break, which stays in place', ids(moveScene(b, 2, 0)), ['AKT 1', 'INT. C - DEN', 'c', 'AKT 2', 'INT. A - DEN', 'a', 'INT. B - DEN', 'b']);
+  eq('move back and forth = the start', ids(moveScene(moveScene(b, 0, 2), 2, 0)), ids(b));
+  eq('delete the scene before an act break: the act break stays', ids(deleteScene(b, 0)), ['AKT 1', 'AKT 2', 'INT. B - DEN', 'b', 'INT. C - DEN', 'c']);
+  const long = bl([['scene', 'INT. A - DEN'], ['action', 'a'], ['act', 'AKT 2']]);
+  const plain = bl([['scene', 'INT. A - DEN'], ['action', 'a']]);
+  eq('eighths: the act break no part of the scene', sceneEighths(long, getScenes(long)[0], 'a4'), sceneEighths(plain, getScenes(plain)[0], 'a4'));
+  const side = bl([['scene', 'INT. A - DEN'], ['action', 'a'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN'], ['action', 'b']]);
+  const lay = sidesLayout(side, paginate(side, 'a4'), new Set([side[0].id]));
+  eq('sides: the act break crossed out, its page (page 2) not printed', [lay.pages, [...lay.out].sort()], [[1], [2, 3, 4]]);
+}
+
+// ---- merging files: general text merged like action, with markers (N2)
+{
+  const base = { ...newProject(), blocks: bl([['scene', 'INT. A - DEN'], ['general', 'Titulek na začátku filmu.']]) };
+  const l = JSON.parse(JSON.stringify(base));
+  const r = JSON.parse(JSON.stringify(base));
+  l.blocks[1].text = 'Titulek na úplném začátku filmu.';
+  r.blocks[1].text = 'Titulek na začátku celého filmu.';
+  eq('general: different places of one paragraph both kept', merge3(base, l, r).project.blocks[1].text, 'Titulek na úplném začátku celého filmu.');
+  const l2 = JSON.parse(JSON.stringify(base));
+  const r2 = JSON.parse(JSON.stringify(base));
+  l2.blocks[1].text = 'Titulek A.';
+  r2.blocks[1].text = 'Titulek B.';
+  const t = merge3(base, l2, r2).project.blocks[1].text;
+  eq('general: the same place changed on both sides – a marker in the text', [t.startsWith('Titulek A'), t.includes('druhá verze')], [true, true]);
 }
 
 // ---- statistics

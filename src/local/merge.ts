@@ -504,10 +504,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const r = v ? v.remote : R.get(m.id);
     if (!l || !r) continue; // only on one side: its content, as replayed
     const o = v ? v.base : B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
-    // Text: a marker only in action and dialogue; headings, characters, transitions, parentheticals
-    // are read by the app (scenes, Bible, numbering) – the local text stays, the other is a record.
+    // Text: a marker only in action, general text (#297, D-150 – free text like action) and dialogue;
+    // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
+    // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
-    const long = m.type === 'action' || m.type === 'dialogue';
+    const long = m.type === 'action' || m.type === 'general' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     // Revision marks follow the merged text (inserted text and markers are not attributed to a
