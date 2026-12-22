@@ -182,6 +182,9 @@ function metaOfBlock(b: Block): BlockMeta | null {
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
+/** Spans without footnotes (a working note never has one – #359). */
+const withoutNotes = (spans: readonly Span[]): Span[] => spans.filter((m) => m.k !== 'footnote');
+
 export class ScriptEditor {
   private meta = new Map<string, BlockMeta>();
   /** The scene whose synopsis the current typing burst is in (null = script text or none). */
@@ -2600,7 +2603,8 @@ export class ScriptEditor {
     // Plain paragraphs (or notes) pasted into a working note stay in it, with their lines – never script text.
     if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action' || b.type === 'note')) {
       const t = parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n');
-      this.insertText(t, runs ? formatOf([t])[0] : undefined);
+      // A working note never has a footnote (#359) – not from a paste either.
+      this.insertText(t, runs ? withoutNotes(formatOf([t])[0]) : undefined);
       this.afterEdit();
       return;
     }
@@ -2613,7 +2617,10 @@ export class ScriptEditor {
     // The pasted elements' formatting: Fountain emphasis in the text and the clipboard's HTML.
     const own = groupMarks(fountain?.textMarks);
     const html = formatOf(parsed.map((b) => b.text));
-    const pastedSpans = (i: number) => tidy([...(own.get(parsed[i].id) ?? []), ...html[i]], parsed[i].text.length);
+    const pastedSpans = (i: number) => {
+      const spans = tidy([...(own.get(parsed[i].id) ?? []), ...html[i]], parsed[i].text.length);
+      return parsed[i].type === 'note' ? withoutNotes(spans) : spans;
+    };
     const c = this.getCaret();
     if (!c) return;
     const type = this.typeOf(c.el);
@@ -2728,6 +2735,9 @@ export class ScriptEditor {
     const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
     if (t.slice(0, s).trim() || t.slice(x).trim() || !t.trim()) return false;
     data.setData('text/plain', toFountain(emptyMeta(), [{ id: '', type: 'note', text: t }]).trim());
+    // Its formatting (#353) in the HTML (a working note has no footnotes).
+    const spans = withoutNotes(this.spansOf(a.el));
+    if (spans.length) data.setData('text/html', toHtml([{ text: t, spans }]));
     if (cut) {
       this.record();
       this.setText(a.el, '');

@@ -22,7 +22,7 @@ import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH
 import { stableOrder, stableStringify } from './cloud/engine';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText } from './shorttext';
-import { flatMarks, joinSpans, noteIds, renewNotes, sliceSpans, spansRecord, type Span, type TextMark } from './textmarks';
+import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, sliceSpans, spansKey, spansRecord, tidy, type Span, type TextMark } from './textmarks';
 
 /**
  * A paragraph with its formatting (#353) and footnotes (#359) as it moves between the script and the stash: the
@@ -40,6 +40,18 @@ export function withMarks(blocks: readonly Block[], by: ReadonlyMap<string, read
 
 /** The formatting of paragraphs as the project keeps it (the editor takes exactly this). */
 export const marksOf = (blocks: readonly MBlock[]): TextMark[] => flatMarks(new Map(blocks.filter((b) => b.fm?.length).map((b) => [b.id, b.fm!])), blocks);
+
+/**
+ * What a paragraph says – its text with its formatting and footnotes (#359) – for knowing whether text exists
+ * somewhere already.
+ */
+export const versionKey = (text: string, fm: readonly Span[] | undefined): string => `${text}\u0000${spansKey(tidy(fm ?? [], text.length))}`;
+
+/** The versions (versionKey) of the script's and the stash's paragraphs. */
+export function knownVersions(p: Pick<Project, 'blocks' | 'textMarks' | 'stash'>): Set<string> {
+  const by = groupMarks(p.textMarks);
+  return new Set([...p.blocks.map((b) => versionKey(b.text, by.get(b.id))), ...stashOf(p).paras.map((x) => versionKey(x.text, x.fm))]);
+}
 
 /** Paragraphs without their formatting (what the project's script keeps). */
 export const plainBlocks = (blocks: readonly MBlock[]): Block[] =>
@@ -532,7 +544,8 @@ export function typedIntoStashed(mine: readonly MBlock[], before: Pick<Project, 
   for (const b of mine) {
     if (inScript.has(b.id) || had.has(b.id)) continue;
     const x = stashed.get(b.id);
-    if (x && x.text !== b.text && b.text.trim()) out.push({ ...b });
+    // Typed here: its text, or only its formatting / footnotes (#359) – a change too.
+    if (x && (x.text !== b.text || !sameSpans(x.fm, spansRecord(b.fm, b.text.length))) && b.text.trim()) out.push({ ...b });
   }
   return out;
 }

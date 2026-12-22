@@ -35,8 +35,10 @@ import {
   type Point,
   type ScriptResult,
   type StashStep,
+  knownVersions,
   marksOf,
   plainBlocks,
+  versionKey,
   withMarks,
   type MBlock,
 } from './stash';
@@ -324,8 +326,9 @@ export class StashView {
     if (!blocks.length || this.host.readOnly()) return;
     const p = this.host.project();
     // Only when something of it is nowhere else (a returned item's text is in the script).
-    const known = new Set([...p.blocks.map((b) => b.text), ...stashOf(p).paras.map((x) => x.text)]);
-    if (blocks.every((b) => known.has(b.text))) return;
+    // With their formatting and footnotes (#359): a change of only those is text nowhere else too.
+    const known = knownVersions(p);
+    if (blocks.every((b) => known.has(versionKey(b.text, b.fm)))) return;
     const r = addItem(p, blocks.map((b) => ({ ...b, id: uid() })));
     if ('error' in r) {
       this.host.say(`${r.error} Text položky, kterou jste upravovali, je jen v otevřeném okně – zkopírujte si ho.`);

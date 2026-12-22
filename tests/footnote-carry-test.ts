@@ -11,7 +11,7 @@ import { merge3 } from '../src/local/merge';
 import { findMarkers } from '../src/conflicts';
 import { rebaseMarks } from '../src/undorebase';
 import { altsFor, applyAltStep, altEntries, cycleAlt, diffAlts, keepEdit, restoreOrphan, saveAsAlt, updateAltText } from '../src/alts';
-import { insertAt, itemBlocks, itemParas, marksOf, omitScene, returnItem, saveItemDoc, takeSelection, unomitScene, withMarks, type MBlock, type ScriptResult } from '../src/stash';
+import { insertAt, itemBlocks, itemParas, knownVersions, marksOf, omitScene, returnItem, saveItemDoc, takeSelection, typedIntoStashed, unomitScene, versionKey, withMarks, type MBlock, type ScriptResult } from '../src/stash';
 import { cleanSpans, cleanTextMarks, flatMarks, groupMarks, keepNotes, noteIds, renewNotes, shiftMany, type Span } from '../src/textmarks';
 import { cleanAlt, cleanStashItem, cleanStashPara, newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -114,6 +114,15 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   const mine = base.map((b) => ({ ...b, fm: [...(b.fm ?? []), bold(0, 4)] }));
   eq('T8 the item document saved: formatting changed only', [saveItemDoc(d, di, base, mine), itemParas(d, di)[0].fm?.some((m) => m.k === 'bold')], [true, true]);
   eq('T9 … unchanged: nothing written', saveItemDoc(d, di, itemBlocks(d, di), itemBlocks(d, di)), false);
+
+  // A collaborator stashed a paragraph while only its formatting was changed here (Z6): that is typing too.
+  const was = newProject(script.map((b) => ({ ...b })));
+  const next = newProject(script.filter((b) => b.id !== 'a1').map((b) => ({ ...b })));
+  next.stash = { items: [{ id: 'i', title: '', at: 0, o: 0 }], paras: [{ id: 'a1', s: 'i', type: 'action', text: 'Petr vaří kávu.', o: 0, fm: [bold(0, 4)] }] };
+  const mineFm = withMarks(script, new Map([['a1', [bold(0, 4), fn(13, 'f1', 'Turecká.')]]]));
+  eq('T10 typed into a stashed paragraph: a footnote added only counts', typedIntoStashed(mineFm, was, next).map((b) => notesOf(b.fm)), [['f1@13:Turecká.']]);
+  eq('T11 … the same text and formatting: nothing', typedIntoStashed(withMarks(script, new Map([['a1', [bold(0, 4)]]])), was, next).length, 0);
+  eq('T12 known versions: the text with its formatting', [knownVersions(next).has(versionKey('Petr vaří kávu.', [bold(0, 4)])), knownVersions(next).has(versionKey('Petr vaří kávu.', []))], [true, false]);
 }
 
 // ---- an omitted scene keeps its heading's formatting

@@ -123,6 +123,25 @@ const load = () => {
   eq('M2 pasted elsewhere: the footnote with a new id, the bold too', [notes().length, new Set(ids()).size, ed.getTextMarks().filter((m) => m.kind === 'bold').length], [2, 2, 2]);
 }
 
+// Into a working note: the text and its formatting, never a footnote; a whole note copied keeps its formatting.
+{
+  const blocks = [B('a', 'Petr sedí u okna.'), B('w', 'Ověřit.', 'note')];
+  ed.load(blocks, flatMarks(new Map([['a', [bold(0, 4), fn(15, 'f1', 'Okno.')]], ['w', [bold(0, 6)]]]), blocks));
+  await settle();
+  for (const k of Object.keys(clip)) delete clip[k];
+  select('a', 0, 'a', 17);
+  fire('copy');
+  select('w', 7);
+  fire('paste');
+  await settle();
+  const w = groupMarks(ed.getTextMarks()).get('w') ?? [];
+  eq('N1 pasted into a working note: bold kept, no footnote', [w.some((m) => m.k === 'bold' && m.s === 7), w.some((m) => m.k === 'footnote'), ids()], [true, false, ['f1']]);
+  for (const k of Object.keys(clip)) delete clip[k];
+  select('w', 0, 'w', ed.getBlocks()[1].text.length);
+  fire('copy');
+  eq('N2 a whole working note copied: Fountain [[…]] and its formatting in the HTML', [(clip['text/plain'] ?? '').startsWith('[['), (clip['text/html'] ?? '').includes('<b>'), (clip['text/html'] ?? '').includes('data-fn')], [true, true, false]);
+}
+
 // An alternate's version into the script with its own formatting; Zpět gives back the old one's.
 {
   load();
