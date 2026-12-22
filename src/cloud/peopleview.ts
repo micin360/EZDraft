@@ -4,12 +4,21 @@
  * the people of another project at once; everybody else sees the list. Writes go through `calls.update`
  * (a Firestore transaction, firestore.ts: the change is made to the list as the server has it then, so
  * another Správce's change in between is kept) – tested with fakes in tests/account-dom-test.ts.
+ * D-191: a person added is invited – each row says whether they wait („Čeká na přijetí“), accepted, or
+ * declined („Odmítl(a) pozvánku“, „Pozvat znovu“); a waiting invitation is revoked („Odvolat“), sent again,
+ * and „Napsat e-mail“ opens the inviter's mail program (nothing is sent by the app).
  */
-import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, restorePerson, ROLE_HINT, ROLE_LABEL, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
+import { stripInvisible } from '../shorttext';
+import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
 
 export interface PeopleCalls {
-  /** Changes the list as the server has it now; resolves with the list written. */
-  update(change: (now: Person[]) => Person[]): Promise<Person[]>;
+  /**
+   * Changes the list as the server has it now; resolves with the list written. `resend`: waiting people
+   * whose invitation is missing get it again.
+   */
+  update(change: (now: Person[]) => Person[], resend?: string[]): Promise<Person[]>;
+  /** „Napsat e-mail“: the inviter's mail program with a prepared text for `email` (nothing sent by the app). */
+  mail?(email: string): Promise<void>;
   /** Other shared projects the account manages, with their people (for „Přidat lidi z jiného projektu“). */
   otherProjects(): Promise<{ id: string; title: string; people: Person[] }[]>;
 }
@@ -25,10 +34,11 @@ export interface PeopleOpts {
   changed?(list: Person[]): void;
 }
 
+// E-mails come from the team document a Správce wrote: shown without invisible characters (D-120).
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) e.textContent = stripInvisible(text);
   return e;
 }
 
@@ -70,13 +80,13 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   undo.setAttribute('role', 'status');
   let busy = false;
 
-  const write = async (change: (now: Person[]) => Person[]): Promise<boolean> => {
+  const write = async (change: (now: Person[]) => Person[], resend?: string[]): Promise<boolean> => {
     if (busy) return false;
     busy = true;
     box.setAttribute('aria-busy', 'true');
     say.textContent = '';
     try {
-      list = await opts.calls.update(change);
+      list = await opts.calls.update(change, resend);
       opts.changed?.(list);
       render();
       return true;
@@ -91,7 +101,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   };
 
   const showUndo = (p: Person, at: number) => {
-    undo.replaceChildren(document.createTextNode(`Odebráno: ${p.email} `));
+    undo.replaceChildren(document.createTextNode(`${statusOf(p) === 'pending' ? 'Pozvánka odvolána' : 'Odebráno'}: ${p.email} `));
     const back = btn('btn small', 'Vrátit');
     back.addEventListener('click', async () => {
       let full = false as boolean;
@@ -103,6 +113,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       undo.hidden = true;
       undo.replaceChildren();
       if (full) say.textContent = `${p.email} se už nevejde – projekt mezitím dosáhl ${MAX_PEOPLE} lidí.`;
+      // Put back = invited again: only the person accepts (D-191).
+      else if (statusOf(p) !== 'pending') say.textContent = `${p.email} dostal(a) novou pozvánku – projekt uvidí, až ji přijme.`;
     });
     undo.append(back);
     undo.hidden = false;
@@ -117,6 +129,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       const row = h('div', 'people-row');
       row.setAttribute('role', 'listitem');
       row.append(h('span', 'people-email', p.email));
+      const status = statusOf(p);
+      if (STATUS_LABEL[status]) row.append(h('span', `people-status people-${status} small`, STATUS_LABEL[status]));
       // A Správce's own row: not changed or removed from here (they would lock themselves out).
       const self = own.has(p.email);
       if (opts.manage && !self) {
@@ -129,12 +143,43 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
           });
           if (ok && gone) say.textContent = `${p.email} mezitím ze seznamu odebral někdo jiný.`;
         });
-        const rm = btn('btn small', 'Odebrat');
-        rm.setAttribute('aria-label', `Odebrat ${p.email}`);
+        row.append(sel);
+        if (status === 'declined') {
+          const again = btn('btn small', 'Pozvat znovu');
+          again.setAttribute('aria-label', `Pozvat znovu ${p.email}`);
+          again.addEventListener('click', async () => {
+            if (await write((now) => reinvited(now, p.email))) say.textContent = `${p.email} má novou pozvánku.`;
+          });
+          row.append(again);
+        }
+        if (status === 'pending') {
+          const resend = btn('btn small', 'Poslat znovu');
+          resend.setAttribute('aria-label', `Poslat pozvánku znovu ${p.email}`);
+          resend.title = 'Pozvánka chybí (třeba po starší verzi aplikace)? Tady ji vytvoříte znovu.';
+          resend.addEventListener('click', async () => {
+            if (await write((now) => now, [p.email])) say.textContent = `Pozvánka pro ${p.email} čeká v jeho EZDraftu (Projekty → „Pozvánky“).`;
+          });
+          row.append(resend);
+          if (opts.calls.mail) {
+            const mail = btn('btn small', 'Napsat e-mail');
+            mail.setAttribute('aria-label', `Napsat e-mail ${p.email}`);
+            mail.title = 'Otevře váš poštovní program s připraveným textem – odešlete ho sami.';
+            mail.addEventListener('click', async () => {
+              try {
+                await opts.calls.mail!(p.email);
+              } catch {
+                say.textContent = 'Poštovní program se nepodařilo otevřít. Napište kolegovi sami.';
+              }
+            });
+            row.append(mail);
+          }
+        }
+        const rm = btn('btn small', status === 'pending' ? 'Odvolat' : 'Odebrat');
+        rm.setAttribute('aria-label', `${status === 'pending' ? 'Odvolat pozvánku' : 'Odebrat'} ${p.email}`);
         rm.addEventListener('click', async () => {
           if (await write((now) => withoutPerson(now, p.email))) showUndo(p, i);
         });
-        row.append(sel, rm);
+        row.append(rm);
       } else row.append(h('span', 'people-role-text muted', self ? `${ROLE_LABEL[p.role]} (vy)` : ROLE_LABEL[p.role]));
       rows.append(row);
     });
@@ -231,7 +276,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       h(
         'p',
         'muted small',
-        'Člověk se přihlásí účtem s tímto e-mailem (přes Google, nebo e-mailem a heslem) a projekt najde v Projektech v části „Sdíleno se mnou“. Aplikace mu e-mail neposílá – dejte mu vědět sami.',
+        'Člověk dostane pozvánku: přihlásí se účtem s tímto e-mailem (přes Google, nebo e-mailem a heslem) a v Projektech ji v části „Pozvánky“ přijme, nebo odmítne. Projekt uvidí až po přijetí. E-mail se neposílá – dejte mu vědět (třeba tlačítkem „Napsat e-mail“).',
       ),
     );
   }

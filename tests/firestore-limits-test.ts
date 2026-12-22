@@ -4,8 +4,9 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { afterGetFromServer, auth as fakeAuth, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
-import { createCloudProject, deleteCloudProject, FirestoreTransport, listCloudProjects, readTeam, roleOf, updatePeople } from '../src/cloud/firestore';
-import { SharedGoneError } from '../src/cloud/transport';
+import { answerInvite, createCloudProject, deleteCloudProject, FirestoreTransport, InviteGoneError, joinCloudProject, leaveProject, listCloudProjects, listInvites, OpenCancelledError, readTeam, roleOf, StopSharingError, updatePeople } from '../src/cloud/firestore';
+import { reinvited, restorePerson, withoutPerson, withPerson, withRole } from '../src/cloud/people';
+import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
@@ -596,16 +597,20 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
 // refused) the rest of the list stays as it was.
 {
   store.set('projects/pL17bNamed', { title: 'n', owner: 'u2', link: 'off', visitors: [], stateVersion: 'v1', createdAt: Date.now(), updatedAt: Date.now() });
-  store.set('teams/pL17bNamed', { people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' } });
+  store.set('teams/pL17bNamed', { people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' }, joined: ['eva@example.com'] });
   // A team whose project is gone (sharing ended meanwhile): never listed.
-  store.set('teams/pL17bGone', { people: ['eva@example.com'], roles: { 'eva@example.com': 'editor' } });
+  store.set('teams/pL17bGone', { people: ['eva@example.com'], roles: { 'eva@example.com': 'editor' }, joined: ['eva@example.com'] });
+  // Invited, not accepted yet (D-191): never listed, no role.
+  store.set('projects/pL17bWait', { title: 'w', owner: 'u2', link: 'off', visitors: [], stateVersion: 'v1', createdAt: Date.now(), updatedAt: Date.now() });
+  store.set('teams/pL17bWait', { people: ['eva@example.com'], roles: { 'eva@example.com': 'editor' } });
   fakeAuth.email = 'eva@example.com';
   const eva = { uid: 'u1', name: 'Eva', email: 'Eva@Example.com', photo: null, verified: true, password: true, google: false } as never;
   const unverified = { ...(eva as object), verified: false } as never;
   const ids = async (u: never) => (await listCloudProjects(u)).map((p) => p.id).filter((id) => id.startsWith('pL17'));
   const all = await listCloudProjects(eva);
   const named = all.find((p) => p.id === 'pL17bNamed');
-  eq('L17b verified: listed with the role and the people', [named?.member, named?.people], ['viewer', [{ email: 'eva@example.com', role: 'viewer' }]]);
+  eq('L17b verified: listed with the role and the people', [named?.member, named?.people], ['viewer', [{ email: 'eva@example.com', role: 'viewer', status: 'joined' }]]);
+  eq('D-191 invited, not accepted: not listed', all.some((p) => p.id === 'pL17bWait'), false);
   eq('L17b a team without its project: not listed', all.some((p) => p.id === 'pL17bGone'), false);
   eq('L17b not verified: not listed', (await ids(unverified)).includes('pL17bNamed'), false);
   oldRules.on = true;
@@ -617,27 +622,170 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   store.delete('projects/pL17bNamed');
   store.delete('teams/pL17bNamed');
   store.delete('teams/pL17bGone');
+  store.delete('projects/pL17bWait');
+  store.delete('teams/pL17bWait');
 }
 
 // L17c. The role by e-mail (D-183) and the people's writes: the higher of the link and the listed role; a
 // Správce edits; only a verified e-mail counts; the team written apart from the project, removed with it.
 {
-  const d = { owner: 'u2', link: 'off', people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' } };
+  const d = { owner: 'u2', link: 'off', people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' }, joined: ['a@example.com', 'e@example.com', 'v@example.com'] };
   const u = (email: string, verified = true) => ({ uid: 'u1', email, verified });
   eq('L17c roleOf: Správce / Editor / Čtenář / not listed', [roleOf(d, u('A@Example.com')), roleOf(d, u('e@example.com')), roleOf(d, u('v@example.com')), roleOf(d, u('x@example.com'))], ['editor', 'editor', 'viewer', null]);
   eq('L17c roleOf: unverified e-mail = no role', roleOf(d, u('a@example.com', false)), null);
-  eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit' }, u('v@example.com')), roleOf({ ...d, link: 'view' }, u('e@example.com'))], ['editor', 'editor']);
+  eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit', visitors: ['u1'] }, u('v@example.com')), roleOf({ ...d, link: 'view', visitors: ['u1'] }, u('e@example.com'))], ['editor', 'editor']);
+  eq('D-191 roleOf: the link counts only for a visitor (a confirmed opening)', [roleOf({ owner: 'u2', link: 'edit', visitors: [] }, u('x@example.com')), roleOf({ owner: 'u2', link: 'edit', visitors: ['u1'] }, u('x@example.com')), roleOf({ ...d, link: 'edit' }, u('v@example.com'))], [null, 'editor', 'viewer']);
   eq('L17c roleOf: the owner stays the owner', roleOf(d, { uid: 'u2', email: 'v@example.com', verified: true }), 'owner');
+  eq('D-191 roleOf: invited or declined, not accepted = no role', [roleOf({ ...d, joined: ['a@example.com'], declined: ['v@example.com'] }, u('e@example.com')), roleOf({ ...d, joined: ['a@example.com'], declined: ['v@example.com'] }, u('v@example.com'))], [null, null]);
+  eq('D-191 roleOf: the link still counts for an invited person who confirmed it', roleOf({ ...d, joined: [], link: 'view', visitors: ['u1'] }, u('e@example.com')), 'viewer');
   store.set('projects/pL17cP', { title: 'P', owner: 'u1', link: 'off', visitors: [], stateVersion: 'v1', createdAt: 1, updatedAt: 1 });
-  const written = await updatePeople('pL17cP', (l) => [...l, { email: 'n@example.com', role: 'editor' }]);
+  const written = await updatePeople('pL17cP', (l) => [...l, { email: 'n@example.com', role: 'editor' }], 'u1@example.com');
   const t = store.get('teams/pL17cP')!;
   eq('L17c updatePeople: the team written (both fields), the project untouched, the list returned', [t.people, t.roles, (t.updatedAt as number) > 0, store.get('projects/pL17cP')!.people, written.map((p) => p.email)], [['n@example.com'], { 'n@example.com': 'editor' }, true, undefined, ['n@example.com']]);
   store.set('teams/pL17cP', { ...t, updatedAt: 1 });
   await updatePeople('pL17cP', (l) => l);
   eq('L17c updatePeople: nothing changed – nothing written', store.get('teams/pL17cP')!.updatedAt, 1);
+  eq('D-191 updatePeople: the person added is invited (title + the inviter)', store.get('invites/pL17cP~n@example.com'), { pid: 'pL17cP', to: 'n@example.com', from: 'u1@example.com', title: 'P', createdAt: store.get('invites/pL17cP~n@example.com')?.createdAt });
   await deleteCloudProject('pL17cP');
   eq('L17c ending the share removes the team too', [store.has('projects/pL17cP'), store.has('teams/pL17cP')], [false, false]);
+  eq('D-191 ending the share removes the waiting invitations (nothing left to accept)', store.has('invites/pL17cP~n@example.com'), false);
   eq('L17c updatePeople: the share ended', await updatePeople('pL17cP', (l) => l).then(() => 'written', (e: unknown) => e instanceof SharedGoneError), true);
+}
+
+// D-191. Invitations: written with the team, gone with the person; only the invited account answers;
+// leaving; a link opened only after the question; ending sharing ends access first and can be run again.
+{
+  const eva = { uid: 'u1', name: 'Eva', email: 'Eva@Example.com', photo: null, verified: true, password: true, google: false } as never;
+  const base = { owner: 'u2', ownerName: 'Ota', ownerEmail: 'ota@example.com', link: 'off', visitors: [], stateVersion: 'v1', createdAt: 1, updatedAt: 1 };
+  store.set('projects/pI1', { ...base, title: 'Smlouva\u202e' });
+  const team = () => store.get('teams/pI1') ?? {};
+  const has = (e: string) => store.has(`invites/pI1~${e}`);
+  await updatePeople('pI1', (l) => withPerson(withPerson(l, 'eva@example.com', 'editor'), 'jan@example.com', 'viewer'), 'ota@example.com');
+  eq('D-191 two invited: both waiting, both have an invitation, nobody accepted', [team().people, team().joined, team().declined, has('eva@example.com'), has('jan@example.com')], [['eva@example.com', 'jan@example.com'], [], [], true, true]);
+  eq('D-191 the invitation: plain title, the inviter, nothing else', Object.keys(store.get('invites/pI1~eva@example.com')!).sort(), ['createdAt', 'from', 'pid', 'title', 'to']);
+  eq('D-191 the invitation: the title without invisible characters', store.get('invites/pI1~eva@example.com')!.title, 'Smlouva');
+  eq('D-191 inviting without the inviter’s verified e-mail: refused, nothing written', await updatePeople('pI1', (l) => withPerson(l, 'x@example.com', 'viewer')).then(() => 'written', () => 'refused'), 'refused');
+  eq('D-191 …nothing written', [team().people, has('x@example.com')], [['eva@example.com', 'jan@example.com'], false]);
+  // The invited account (fake rules: a verified e-mail).
+  fakeAuth.email = 'eva@example.com';
+  store.set('invites/pI1~bad', { pid: 'pI1', to: 'eva@example.com', from: 'ota@example.com', title: 'x', createdAt: 1 });
+  store.set('invites/zz~eva@example.com', { pid: 'pI1', to: 'eva@example.com', from: 'ota@example.com', title: 'x', createdAt: 1 });
+  eq('D-191 listInvites: only well-formed ones, the title and who invites', (await listInvites(eva)).map((v) => [v.pid, v.title, v.from]), [['pI1', 'Smlouva', 'ota@example.com']]);
+  store.delete('invites/pI1~bad');
+  store.delete('invites/zz~eva@example.com');
+  eq('D-191 before accepting: not in Sdíleno se mnou', (await listCloudProjects(eva)).some((p) => p.id === 'pI1'), false);
+  await answerInvite(eva, 'pI1', 'joined');
+  eq('D-191 accepted: in joined, the invitation gone', [team().joined, has('eva@example.com')], [['eva@example.com'], false]);
+  const listed = (await listCloudProjects(eva)).find((p) => p.id === 'pI1');
+  eq('D-191 accepted: listed with the role', [listed?.member, listed?.ownerEmail], ['editor', 'ota@example.com']);
+  // The owner changes roles and removes Jan (waiting): his invitation goes with him; Eva keeps her status.
+  fakeAuth.email = '';
+  await updatePeople('pI1', (l) => withRole(l, 'eva@example.com', 'admin'), 'ota@example.com');
+  eq('D-191 a role changed: the status kept', [team().joined, (team().roles as Record<string, string>)['eva@example.com']], [['eva@example.com'], 'admin']);
+  await updatePeople('pI1', (l) => withoutPerson(l, 'jan@example.com'), 'ota@example.com');
+  eq('D-191 revoked: the person and the invitation gone', [team().people, has('jan@example.com')], [['eva@example.com'], false]);
+  // Put back (Vrátit) a person who had accepted: invited again (only they accept).
+  await updatePeople('pI1', (l) => withoutPerson(l, 'eva@example.com'), 'ota@example.com');
+  await updatePeople('pI1', (l) => restorePerson(l, { email: 'eva@example.com', role: 'admin', status: 'joined' }, 0), 'ota@example.com');
+  eq('D-191 put back: invited again, not accepted', [team().people, team().joined, has('eva@example.com')], [['eva@example.com'], [], true]);
+  // Declined, then invited again.
+  fakeAuth.email = 'eva@example.com';
+  await answerInvite(eva, 'pI1', 'declined');
+  eq('D-191 declined: in declined, the invitation gone, no role', [team().declined, has('eva@example.com'), roleOf({ ...store.get('projects/pI1')!, ...team() }, { uid: 'u1', email: 'eva@example.com', verified: true })], [['eva@example.com'], false, null]);
+  fakeAuth.email = '';
+  await updatePeople('pI1', (l) => reinvited(l, 'eva@example.com'), 'ota@example.com');
+  eq('D-191 invited again: waiting, a new invitation', [team().declined, has('eva@example.com')], [[], true]);
+  // „Poslat znovu“: an invitation that went missing is written again; an existing one is left alone.
+  store.delete('invites/pI1~eva@example.com');
+  await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
+  eq('D-191 sent again: the invitation is back', has('eva@example.com'), true);
+  store.set('invites/pI1~eva@example.com', { ...store.get('invites/pI1~eva@example.com')!, createdAt: 1 });
+  await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
+  eq('D-191 sent again while waiting: never written over', store.get('invites/pI1~eva@example.com')!.createdAt, 1);
+  await updatePeople('pI1', (l) => withRole(l, 'eva@example.com', 'viewer'), 'ota@example.com');
+  eq('D-191 a waiting person’s role changed: the invitation untouched', store.get('invites/pI1~eva@example.com')!.createdAt, 1);
+  // Leaving.
+  fakeAuth.email = 'eva@example.com';
+  await answerInvite(eva, 'pI1', 'joined');
+  // „Poslat znovu“ in a race with the answer: nothing for someone who accepted (the rules would refuse it all).
+  fakeAuth.email = '';
+  await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
+  eq('D-191 sent again after accepting: no invitation', has('eva@example.com'), false);
+  // An accepted person opens it: never asked, never added to the visitors (D-191).
+  fakeAuth.email = 'eva@example.com';
+  store.set('projects/pI1', { ...store.get('projects/pI1')!, link: 'edit' });
+  const askedA: unknown[] = [];
+  const opened = await joinCloudProject(eva, 'pI1', async (q) => (askedA.push(q), false));
+  eq('D-191 accepted: opened without the question, not among the visitors', [opened.role, askedA.length, store.get('projects/pI1')!.visitors], ['viewer', 0, []]);
+  store.set('projects/pI1', { ...store.get('projects/pI1')!, link: 'off' });
+  store.set('projects/pI1', { ...store.get('projects/pI1')!, visitors: ['u1', 'u9'] });
+  await leaveProject(eva, 'pI1');
+  eq('D-191 left: out of people, roles, joined and visitors (others kept)', [team().people, team().roles, team().joined, store.get('projects/pI1')!.visitors], [[], {}, [], ['u9']]);
+  // Sharing ended before the answer: never accepted; the invitation left over is cleaned up.
+  store.set('teams/pI1', { people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' } });
+  store.set('invites/pI1~eva@example.com', { pid: 'pI1', to: 'eva@example.com', from: 'ota@example.com', title: 'S', createdAt: 1 });
+  store.delete('teams/pI1');
+  eq('D-191 sharing ended: InviteGoneError', await answerInvite(eva, 'pI1', 'joined').then(() => 'accepted', (e: unknown) => e instanceof InviteGoneError), true);
+  eq('D-191 sharing ended: nothing created, the invitation cleaned up', [store.has('teams/pI1'), has('eva@example.com')], [false, false]);
+  fakeAuth.email = '';
+  store.delete('projects/pI1');
+}
+
+// D-191. A project opened through its link for the first time: asked with the title and the owner's verified
+// e-mail; declined, unanswerable or without that e-mail = nothing opened, nothing written.
+{
+  const eva = { uid: 'u1', name: 'Eva', email: 'eva@example.com', photo: null, verified: true, password: true, google: false } as never;
+  const link = (pid: string, over: Record<string, unknown> = {}) => store.set(`projects/${pid}`, { owner: 'u2', ownerName: 'Banka', ownerEmail: 'ota@example.com', link: 'edit', visitors: [], stateVersion: 'v1', title: 'Výplata', createdAt: 1, updatedAt: 1, ...over });
+  const kind = (e: unknown) => (e instanceof OpenCancelledError ? 'cancelled' : e instanceof NoAccessError ? 'noAccess' : 'other');
+  const asked: unknown[] = [];
+  link('pLk1');
+  eq('D-191 link declined: cancelled', await joinCloudProject(eva, 'pLk1', async (q) => (asked.push(q), false)).then(() => 'joined', kind), 'cancelled');
+  eq('D-191 link: asked with the title and the owner’s verified e-mail (never the chosen name)', asked, [{ title: 'Výplata', ownerEmail: 'ota@example.com' }]);
+  eq('D-191 link declined: not among the visitors', store.get('projects/pLk1')!.visitors, []);
+  eq('D-191 link without a question: nothing opened', await joinCloudProject(eva, 'pLk1').then(() => 'joined', kind), 'noAccess');
+  eq('D-191 …not among the visitors', store.get('projects/pLk1')!.visitors, []);
+  link('pLk2', { ownerEmail: undefined });
+  asked.length = 0;
+  eq('D-191 link without the owner’s e-mail: nothing opened, not asked', [await joinCloudProject(eva, 'pLk2', async (q) => (asked.push(q), true)).then(() => 'joined', kind), asked.length, store.get('projects/pLk2')!.visitors], ['noAccess', 0, []]);
+  eq('D-191 link confirmed: opened, among the visitors', [await joinCloudProject(eva, 'pLk1', async () => true).then((r) => r.role, kind), store.get('projects/pLk1')!.visitors], ['editor', ['u1']]);
+  asked.length = 0;
+  eq('D-191 link visited before: not asked again', [await joinCloudProject(eva, 'pLk1', async (q) => (asked.push(q), false)).then((r) => r.role, kind), asked.length], ['editor', 0]);
+  // The owner's own: its verified e-mail written (once, or after it changed).
+  link('pLk3', { owner: 'u1', ownerEmail: undefined });
+  await joinCloudProject(eva, 'pLk3');
+  eq('D-191 the owner opens it: its verified e-mail written', store.get('projects/pLk3')!.ownerEmail, 'eva@example.com');
+  for (const p of ['pLk1', 'pLk2', 'pLk3']) store.delete(`projects/${p}`);
+}
+
+// D-191. Ending sharing: the access first (link off, invitations, people), then the rest; a failure says
+// whether the access had ended; running it again finishes it.
+{
+  const setup = () => {
+    store.set('projects/pS1', { owner: 'u1', ownerEmail: 'u1@example.com', link: 'edit', visitors: ['u5'], stateVersion: 'v1', title: 'S', createdAt: 1, updatedAt: 1 });
+    store.set('projects/pS1/updates/a', { u: bytes(new Uint8Array(1)), by: 'u5' });
+    store.set('teams/pS1', { people: ['w@example.com', 'j@example.com'], roles: { 'w@example.com': 'viewer', 'j@example.com': 'editor' }, joined: ['j@example.com'] });
+    store.set('invites/pS1~w@example.com', { pid: 'pS1', to: 'w@example.com', from: 'u1@example.com', title: 'S', createdAt: 1 });
+  };
+  const state = () => [store.get('projects/pS1')?.link ?? null, store.has('invites/pS1~w@example.com'), store.has('teams/pS1'), store.has('projects/pS1/updates/a'), store.has('projects/pS1')];
+  const fail = (n: number) => {
+    commitHook.n = 0;
+    commitHook.fn = (i) => (i === n ? 'network' : 'ok');
+  };
+  setup();
+  fail(1); // the invitations' commit
+  const e1 = await deleteCloudProject('pS1').then(() => null, (e: unknown) => e);
+  commitHook.fn = null;
+  eq('D-191 failed before the people were removed: access not ended', [e1 instanceof StopSharingError, (e1 as StopSharingError).accessEnded], [true, false]);
+  eq('D-191 …the link is off, the people and their invitation still there', state(), ['off', true, true, true, true]);
+  setup();
+  fail(2); // the updates' commit – after the invitations and the team
+  const e2 = await deleteCloudProject('pS1').then(() => null, (e: unknown) => e);
+  commitHook.fn = null;
+  eq('D-191 failed after: access ended (link off, no invitation, no team), the rest left', [(e2 as StopSharingError).accessEnded, ...state()], [true, 'off', false, false, true, true]);
+  await deleteCloudProject('pS1');
+  eq('D-191 run again: the rest deleted', state(), [null, false, false, false, false]);
+  await deleteCloudProject('pS1');
+  eq('D-191 run once more (all gone): fine', state(), [null, false, false, false, false]);
 }
 
 // L18. Compaction decides on the server's answer, never on the device's cache (which may hold only some

@@ -4,7 +4,8 @@
  * sent by the app), Smazat záznam. At the start a bar tells of errors since last time.
  */
 import { isTauri } from './fileio';
-import { loadLog, mailParts, mailtoOf, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type MailParts, type ReportEnv } from './crashlog';
+import { openMail } from './mailopen';
+import { loadLog, mailParts, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type ReportEnv } from './crashlog';
 import { APP_VERSION } from './releasenotes';
 import { hideBar, showBar } from './shellbar';
 
@@ -16,22 +17,6 @@ export function reportEnv(): ReportEnv {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const os = /Windows NT [\d.]+/.exec(ua)?.[0] ?? /Mac OS X [\d_]+/.exec(ua)?.[0]?.replace(/_/g, '.') ?? /Android [\d.]+/.exec(ua)?.[0] ?? (/Linux/.test(ua) ? 'Linux' : 'neznámý systém');
   return { version: APP_VERSION, platform: `${isTauri() ? 'desktop' : 'web'}, ${os}` };
-}
-
-/**
- * The mail program with the report: on the desktop the app's own command builds and opens the mailto: link
- * (the page has no general mailto: permission – D-184 G4), elsewhere a link.
- */
-async function openMail(m: MailParts): Promise<void> {
-  if (isTauri()) {
-    const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('open_mail', { to: m.to, subject: m.subject, body: m.body });
-    return;
-  }
-  const a = document.createElement('a');
-  a.href = mailtoOf(m);
-  a.rel = 'noopener';
-  a.click();
 }
 
 /** Opens the dialog. */
