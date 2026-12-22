@@ -34,13 +34,20 @@ export type LocalOutcome =
   | { kind: 'forbidden'; why: string }
   | { kind: 'unsupported' };
 
+/**
+ * The request headers of `local_write` (the same names in src-tauri/src/lib.rs – a test keeps them equal).
+ * Never a name the browser may drop: `Expect` and other forbidden names of the Fetch standard are silently
+ * left out of the request by WebView2 / Chromium – the command then refused every save (#295).
+ */
+export const WRITE_HEADERS = { dir: 'ezd-dir', file: 'ezd-file', expect: 'ezd-expect' } as const;
+
 /** The content goes as the raw body (projects with images can be large), the rest in headers. */
 export function localWrite(dir: string, file: string, text: string, expect: Expect): Promise<LocalOutcome> {
   return invoke<LocalOutcome>('local_write', new TextEncoder().encode(text), {
     headers: {
-      dir: encodeURIComponent(dir),
-      file: encodeURIComponent(file),
-      expect: expectHeader(expect),
+      [WRITE_HEADERS.dir]: encodeURIComponent(dir),
+      [WRITE_HEADERS.file]: encodeURIComponent(file),
+      [WRITE_HEADERS.expect]: encodeURIComponent(expectHeader(expect)),
     },
   });
 }
