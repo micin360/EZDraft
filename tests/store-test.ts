@@ -3596,7 +3596,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const n = (c: string | undefined, t: string) => (c ? (JSON.parse(c) as Project).blocks.filter((b) => b.text === t).length : 0);
   const shows = (w: W, t: string) => w.shown.blocks.filter((b) => b.text === t).length;
   const TIMEOUT = 'TIMEOUT';
-  const within = <T>(p: Promise<T>, ms = 2000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
+  // A guard against a hang, not a speed limit: what the app waits for itself (the lock's wait) is bounded
+  // by the app; on a busy machine its timers run late, so the guard is generous (#363).
+  const within = <T>(p: Promise<T>, ms = 10_000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
   const settled = async (p: Promise<unknown>) => Promise.race([p.then(() => true, () => true), wait(0).then(() => false)]);
   function gateWrite(when: (path: string, text: string) => boolean) {
     let reached!: () => void;
@@ -3664,7 +3666,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const pA = A.store.save();
     await g.atWrite;
     const before = files.get(path);
-    const rB = await within(B.store.save(), 1500);
+    const rB = await within(B.store.save());
     eq('#52 L2: B gives up waiting (not hung), nothing written, change kept unsaved', [rB, files.get(path) === before, B.store.pending, /jiné okno/.test(B.store.error ?? '')], [false, true, true, true]);
     eq('#52 L2: a new attempt is scheduled', (B.store as unknown as { timer: number }).timer !== 0, true);
     g.release();
@@ -4002,7 +4004,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const g = gateWrite((p, t) => p === path && t.includes('Nikdy nedopíše.'));
     const pC = C.store.save();
     await g.atWrite;
-    const r = await within(openIn(B, path), 1500);
+    const r = await within(openIn(B, path));
     eq('#52 O2: opened after the wait (not hung), shows the file', [r, shows(B, 'Základ.')], [undefined, 1]);
     g.release();
     await pC;
