@@ -24,7 +24,7 @@ const TAG: Kinds<NoteTag> = { id: 'other', name: 'text', color: 'other' };
 const NOTE: Kinds<ScriptNote> = { id: 'other', blockId: 'other', start: 'other', end: 'other', quote: 'other', tag: 'other', text: 'text', author: 'text', created: 'other', draft: 'text', resolved: 'other', replies: 'other' };
 // `color` (D-169): its name is cleaned by cleanRevColor (tests/revpalette-test.ts).
 const REVISION: Kinds<Revision> = { id: 'other', colorIndex: 'other', name: 'text', date: 'other', locked: 'other', color: 'other' };
-const ENTITY: Kinds<BibleEntity> = { id: 'other', kind: 'other', name: 'text', description: 'text', category: 'text', aliases: 'other', images: 'other', dayRate: 'other', updatedAt: 'other' };
+const ENTITY: Kinds<BibleEntity> = { id: 'other', kind: 'other', name: 'text', description: 'text', category: 'text', aliases: 'other', images: 'other', dayRate: 'other', updatedAt: 'other', bd: 'other' };
 const ELINK: Kinds<SceneEntityLink> = { id: 'other', sceneId: 'other', entityId: 'other', note: 'text' };
 const DAY: Kinds<ShootingDay> = { id: 'other', date: 'other', title: 'text', callTime: 'other', notes: 'text', items: 'other' };
 const STRIP: Kinds<StripItem> = { id: 'other', sceneId: 'other', isBanner: 'other', bannerKind: 'other', label: 'text', pageCountEighths: 'other', rank: 'other' };

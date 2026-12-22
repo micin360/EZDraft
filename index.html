@@ -80,7 +80,7 @@
           <button class="btn" id="btn-cite" data-tool="cite" data-action="cite" data-keep-focus data-icon="quote" aria-label="Vložit citaci k označenému textu (Ctrl+Shift+K)" title="Vložit citaci k označenému textu (Ctrl+Shift+K)">Citace</button>
           <button class="btn" id="btn-alts" data-tool="alts" data-action="alts" data-keep-focus aria-pressed="false" data-icon="swap" aria-label="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit" title="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit">Alternativy</button>
           <button class="btn" id="btn-stash" data-tool="stash" data-action="stash" data-keep-focus aria-pressed="false" data-icon="archive" aria-label="Odkladiště – odložený text a vypuštěné scény (přesunout výběr: Ctrl+Shift+E)" title="Odkladiště – odložený text a vypuštěné scény (přesunout výběr: Ctrl+Shift+E)">Odkladiště</button>
-          <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
+          <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – položky scény po kategoriích, režim rozpisu, list rozpisu">
             Rozpis scény
           </button>
         </div>
@@ -224,6 +224,7 @@
         </div>
         <p class="export-pages-error" id="export-pages-error" role="alert" hidden></p>
         <p class="muted export-paper-note" data-formats="pdf" hidden></p>
+        <p class="muted export-stash-note" hidden></p>
         <label class="export-watermark" data-formats="pdf">Vodoznak <input name="watermark" class="bible-input" placeholder="např. KONCEPT nebo jméno příjemce" autocomplete="off" maxlength="60" /></label>
         <fieldset data-formats="pdf">
           <legend>Revize</legend>

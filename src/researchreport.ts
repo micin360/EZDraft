@@ -117,8 +117,11 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
   return [{ first, cont, blocks }];
 }
 
-/** The „Zdroje“ page at the end of the script's PDF: where each source is cited, then the list of the cited sources. */
-export function sourcesPage(p: Project, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number): HTMLElement {
+/**
+ * The „Zdroje“ page at the end of the script's PDF: where each source is cited, then the list of the cited sources.
+ * `labelOf`: a page's label (locked pages „12A“, #345); default its number.
+ */
+export function sourcesPage(p: Project, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number, labelOf: (page: number) => string = String): HTMLElement {
   const style = citeStyleOf(p);
   const wrap = el('div', 'print-notes print-sources');
   wrap.append(el('div', 'pn-title', `Zdroje – ${p.meta.title || 'scénář'}`));
@@ -130,7 +133,7 @@ export function sourcesPage(p: Project, scenes: readonly SceneInfo[], pageOf: (b
   wrap.append(el('div', 'pn-scene', 'Citace ve scénáři'));
   for (const r of rows) {
     const item = el('div', 'pn-item');
-    item.append(el('div', 'pn-head', [r.scene, r.page ? `s. ${r.page}` : ''].filter(Boolean).join(' · ')), el('div', 'pn-quote', `„${r.text}“ ${r.cite}`));
+    item.append(el('div', 'pn-head', [r.scene, r.page ? `s. ${labelOf(r.page)}` : ''].filter(Boolean).join(' · ')), el('div', 'pn-quote', `„${r.text}“ ${r.cite}`));
     wrap.append(item);
   }
   wrap.append(el('div', 'pn-scene', bibliographyTitle(style)));

@@ -22,6 +22,9 @@ export interface SidesCharacter {
   sceneIds: string[];
 }
 
+/** The scenes sides choose from: an omitted scene (#355, D-173) has nothing to act, so it is never among them. */
+export const sidesScenes = (scenes: readonly SceneInfo[]): SceneInfo[] => scenes.filter((s) => !s.omitted);
+
 /** Characters with at least one scene: Bible characters (with their aliases) and cues the Bible doesn't know. */
 export function sidesCharacters(scenes: SceneInfo[], bible: ProjectBible): SidesCharacter[] {
   const out: SidesCharacter[] = [];

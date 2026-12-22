@@ -18,6 +18,7 @@ import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, pushFormat, readSpans } from './textfmt';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
@@ -53,7 +54,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', ...CONFLICT_COLLECTIONS] as const;
 
 /**
  * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
@@ -262,6 +263,9 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
   p.bible.entities.forEach((x, i) => e.set(`bible/${x.id}`, s({ ...x, o: i })));
   for (const l of p.bible.links) e.set(`blinks/${l.id}`, s(l));
+  // Scene breakdown (D-171): a mark of text one item each, an own category one item each (its place in `o`).
+  for (const m of p.bible.marks ?? []) e.set(`bmark/${m.id}`, s(m));
+  p.bible.cats?.forEach((c, i) => e.set(`bcat/${c.id}`, s({ ...c, o: i })));
   e.set('f/budgetCur', s(p.budget.currency));
   p.budget.items.forEach((x, i) => e.set(`budget/${x.id}`, s({ ...x, o: i })));
   // Shot list (#271, D-144): one item per shot, its position in `o`; an unknown list writes nothing.
@@ -658,6 +662,8 @@ export class SyncEngine {
         bible: {
           entities: ordered('bible'),
           links: items('blinks'),
+          marks: items<{ id: string }>('bmark').sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), // one order on every replica
+          cats: ordered('bcat'),
         },
         budget: { currency: get('f/budgetCur', base.budget.currency), items: ordered('budget') },
         // Always known here (the document is the shared truth – D-144).
@@ -1075,6 +1081,14 @@ export class SyncEngine {
           const trace = JSON.stringify({ chosen });
           this.map(col).set(key, trace);
           this.shadowKV.set(k, trace);
+          continue;
+        }
+        // Locked pages (#345): anchors moved by typing never undo a colleague's unlock nor overwrite their anchors.
+        if (k === 'f/pageLock') {
+          const send = lockToSend(this.shadowKV.get(k), v, this.map('f').get('pageLock') as string | undefined, stableStringify);
+          if (send === null) continue;
+          this.map(col).set(key, send);
+          this.shadowKV.set(k, send);
           continue;
         }
         if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {

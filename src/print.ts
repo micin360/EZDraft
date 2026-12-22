@@ -24,7 +24,7 @@ import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader, revisionLook } from './revpalette';
 import { inLabelRange, lastPageNumber, pageLabel, pagesOf } from './pagelock';
 import { type PageRange } from './exportopts';
-import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from './paginate';
+import { MORE_TEXT, pageRules, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
@@ -125,8 +125,8 @@ function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
   return wrap;
 }
 
-/** The „Alternativy“ appendix (#346): paragraphs with alternates in the script's order, with their pages. */
-export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number): HTMLElement {
+/** The „Alternativy“ appendix (#346): paragraphs with alternates in the script's order, with their pages (labels of locked pages, #345). */
+export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number, labelOf: (page: number) => string = String): HTMLElement {
   const wrap = div('print-notes print-alts');
   wrap.append(div('pn-title', `Alternativy – ${project.meta.title || 'scénář'}`));
   const rows = altRows(project, scenes, pageOf);
@@ -138,7 +138,7 @@ export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pag
       lastScene = r.scene;
     }
     const item = div('pn-item');
-    item.append(div('pn-head', [`Ve scénáři · ${ELEMENT_LABELS[r.main.type]}`, r.page ? `s. ${r.page}` : ''].filter(Boolean).join(' · ')), div('pn-quote', r.main.text));
+    item.append(div('pn-head', [`Ve scénáři · ${ELEMENT_LABELS[r.main.type]}`, r.page ? `s. ${labelOf(r.page)}` : ''].filter(Boolean).join(' · ')), div('pn-quote', r.main.text));
     r.alts.forEach((a, i) => {
       item.append(div('pn-head', `Alternativa ${i + 1} · ${ELEMENT_LABELS[a.type]}`), div('pn-text', a.text));
     });
@@ -399,13 +399,14 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
   if (appendix) root.appendChild(appendix);
   if (!sides && opts.notes !== 'only' && opts.sources) {
-    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
-    root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
+    // Locked pages (#345): the page labels („12A“) as printed.
+    const pag = pagesOf(project, project.blocks, pageGeometry(project), pageRules(project), size);
+    root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0, (n) => pageLabel(pag, n)));
   }
   if (!sides && opts.notes !== 'only' && opts.alts) {
     // The pages of this export's paper (#335) – as the printed script.
-    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
-    root.appendChild(altsAppendix(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
+    const pag = pagesOf(project, project.blocks, pageGeometry(project), pageRules(project), size);
+    root.appendChild(altsAppendix(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0, (n) => pageLabel(pag, n)));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
   // One fixed element: the print engine repeats it on every printed page, the flowing notes and sources too.

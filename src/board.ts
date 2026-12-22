@@ -409,7 +409,7 @@ export class Board {
       if (i % cols === 0) lead.classList.add('card-ins-row');
       items.push(lead);
       const card = document.createElement('article');
-      card.className = 'card';
+      card.className = 'card' + (s.omitted ? ' omitted' : '');
       card.dataset.index = String(s.index);
       const color = plot.find((p) => p.id === s.color)?.color;
       if (color) card.style.setProperty('--c', color);
@@ -421,6 +421,13 @@ export class Board {
       num.className = 'num';
       num.textContent = s.label;
       const title = btn('card-title', s.heading, 'Otevřít scénu v editoru');
+      // An omitted scene (#355, D-173): its content is in the stash.
+      if (s.omitted) {
+        const tag = document.createElement('span');
+        tag.className = 'omit-tag';
+        tag.textContent = 'vypuštěno · v odkladišti';
+        title.append(tag);
+      }
       head.append(handle, num, title);
 
       const syn = document.createElement('textarea');
@@ -533,7 +540,7 @@ function plusButton(): HTMLButtonElement {
 /** Everything a card or the legend shows: equal = nothing to re-render (#193). */
 export function boardSig(scenes: readonly SceneInfo[], plot: readonly PlotLine[]): string {
   return JSON.stringify([
-    scenes.map((s) => [s.id, s.index, s.label, s.heading, s.synopsis, s.preview, s.color ?? '', s.characters]),
+    scenes.map((s) => [s.id, s.index, s.label, s.heading, s.synopsis, s.preview, s.color ?? '', s.characters, !!s.omitted]),
     plot.map((p) => [p.id, p.name, p.color]),
   ]);
 }

@@ -69,7 +69,7 @@ import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
 import { BranchView } from './branchview';
 import { branchPlaces, rememberPlaces } from './branches';
-import { STASH_KEYS } from './stash';
+import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -81,7 +81,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { revisionLook } from './revpalette';
-import { lastPageNumber, lockPages, pageLabel, pagesOf } from './pagelock';
+import { lastPageNumber, lockedPagesNotice, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
@@ -90,7 +90,7 @@ import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } fr
 import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
-import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
+import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
@@ -101,6 +101,9 @@ import { DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
+import { BreakdownMode } from './breakdownmarks';
+import { applyBdStep, bdEntries, diffBd } from './breakdowntags';
+import { breakdownCsv, breakdownDocs, breakdownSheets } from './breakdownreport';
 import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
 import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
 import { linkSummary, linkTotal, moreScenesOf, relinkScene, revertRelink, sceneLinkCounts, type RelinkLog, type RelinkMode } from './scenelinks';
@@ -750,6 +753,69 @@ const citeMarks = new CiteMarks({
   openResearch: () => void switchWorkspace('research'),
 });
 
+/**
+ * A change of the scene breakdown (#349, D-171: marks, items, categories, merging) made in the script or its
+ * panel: one step of the script's Zpět / Znovu (the script stays); changed meanwhile by a collaborator =
+ * skipped, said (D-140).
+ */
+function bdStep(f: (p: Project) => boolean): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const before = bdEntries(state.project);
+  if (!f(state.project)) return false;
+  const step = diffBd(before, bdEntries(state.project));
+  if (!step) return false;
+  const run = (dir: 'undo' | 'redo') => {
+    if (!applyBdStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    else bdChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  bdChanged();
+  return true;
+}
+
+function bdChanged() {
+  setDirty(true);
+  scheduleAutosave();
+  bdMode.refresh();
+  breakdown.refresh(true);
+  bibleView.refresh();
+}
+
+// The breakdown mode in the script (#349): category keys, coloured marks; no global shortcut (panel, palette).
+const bdMode: BreakdownMode = new BreakdownMode({
+  editor,
+  project: () => state.project,
+  scenes: () => state.scenes,
+  readOnly: isReadOnly,
+  step: (f) => bdStep(f),
+  say: (t) => showNotice(t, 0),
+  modeChanged: (on) => {
+    if (on && !breakdown.isOpen) breakdown.open(true);
+    else breakdown.refresh(true);
+  },
+  panelOpen: () => breakdown.isOpen,
+});
+
+/** The breakdown sheet (#349): PDF or CSV of a scene or of the whole script. */
+async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null) {
+  try {
+    refresh();
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const sheets = breakdownSheets(out, getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes), sceneId);
+    if (!sheets.length) return void notify('Scénář nemá žádnou scénu k rozpisu.');
+    const title = out.meta.title || 'Bez názvu';
+    if (kind === 'csv') {
+      await saveTextFile(`${title.replace(/[\\/:*?"<>|]/g, '')} – rozpis scén.csv`, breakdownCsv(sheets), { name: 'CSV (Excel)', extensions: ['csv'] });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    await printPages(breakdownDocs(title, sheets), { paper: out.pageSize === 'letter' ? 'letter' : 'a4', orientation: 'portrait', footer: `${title} · Rozpis scén`, created: new Date() });
+  } catch (err) {
+    void notify(`Export se nezdařil.\n${errMsg(err)}`);
+  }
+}
+
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
   editor,
@@ -1027,6 +1093,7 @@ function layoutChanged() {
 function pageLayoutStep(s: LayoutStep): boolean {
   if (layoutLocked()) return false;
   refresh(); // typing not yet tracked goes into its own step first
+  const before = state.pagination?.labels;
   if (applyLayoutStep(state.project, s, 'redo') !== 'applied') return false;
   // Zpět / Znovu change only the fields the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
@@ -1038,7 +1105,19 @@ function pageLayoutStep(s: LayoutStep): boolean {
   // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
   pageTarget.recorded();
   layoutChanged();
+  sayLockedPages(before);
   return true;
+}
+
+/** The latest notice of a paper / layout change with locked pages (#345) – the target dialog adds it to its own message. */
+let lockedNote: string | null = null;
+/** After a change of the paper or the layout with locked pages: the A-pages it added said (D-169, #345). */
+function sayLockedPages(before: readonly string[] | undefined) {
+  lockedNote = state.project.pageLock ? lockedPagesNotice(before, state.pagination?.labels) : null;
+  if (!lockedNote) return;
+  showNotice(lockedNote, 0);
+  // Only for a message said right after this change (in the same task), never a later one.
+  queueMicrotask(() => (lockedNote = null));
 }
 
 const pageTarget = new PageTargetView({
@@ -1046,7 +1125,11 @@ const pageTarget = new PageTargetView({
   pages: () => state.pagination?.pageCount ?? 1,
   locked: layoutLocked,
   step: (s) => pageLayoutStep(s),
-  say: (t) => showNotice(t, 0),
+  // The A-pages a change just added (#345) stay said next to the dialog's own message.
+  say: (t) => {
+    showNotice(lockedNote ? `${t}\n${lockedNote}` : t, 0);
+    lockedNote = null;
+  },
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
   undo: () => editor.undo(),
@@ -1186,16 +1269,18 @@ function scenesEdited() {
   showNotice(`${count === 1 ? 'Smazán 1 záběr' : count < 5 ? `Smazány ${count} záběry` : `Smazáno ${count} záběrů`} odstraněné scény (volba „Smazat se scénou“). Vrátíte ${count === 1 ? 'ho' : 'je'} přes Zpět (Ctrl+Z).`, 0);
 }
 
-const breakdown = new SceneBreakdown($('#breakdown-panel'), {
+const breakdown: SceneBreakdown = new SceneBreakdown($('#breakdown-panel'), {
   openShots: (id) => openShots(id),
   project: () => state.project,
   scenes: () => state.scenes,
   currentScene: () => sceneAt(state.caretIndex),
-  change: () => {
-    setDirty(true);
-    scheduleAutosave();
-    bibleView.refresh();
-  },
+  step: (f) => bdStep(f),
+  say: (t) => showNotice(t, 0),
+  modeActive: () => bdMode.active,
+  toggleMode: () => bdMode.toggle(),
+  tag: (id) => bdMode.tag(id),
+  exportSheet: (kind, id) => void exportBreakdownSheet(kind, id),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   openInBible: (id) => {
     showView('bible');
     void bibleView.focus(id);
@@ -1203,6 +1288,8 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
   showPanel: (open) => {
     $('#breakdown-panel').hidden = !open;
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
+    if (!open) bdMode.set(false); // the mode ends with its panel
+    bdMode.refresh(); // the marks' colours show with the panel
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
     if (open && altsView.isOpen) altsView.open(false);
@@ -1702,6 +1789,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     shotView.refresh();
     researchView.refresh();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     stashView.refresh();
     updateRevisionButton();
@@ -2124,11 +2212,19 @@ document.addEventListener('keydown', (e) => {
 const cloud = new CloudController({
   editor,
   paperWrap: $('#paper-wrap'),
-  project: () => state.project,
+  // Typing not yet tracked (refresh runs 200 ms after the last key) goes into the revision marks and the locked
+  // pages' anchors first (#345): what is sent – also right before a colleague's change is read – carries it.
+  project: () => {
+    if (state.localEdit) revisions.track(editor.getBlocks(), !state.noRevision);
+    return state.project;
+  },
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
+    // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
+    const typed = isReadOnly() ? [] : typedIntoStashed(editor.getBlocks(), state.project, p);
     applyRemoteProject(p, live);
+    keepTyped(typed);
   },
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
@@ -2578,6 +2674,17 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
+/** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
+function keepTyped(typed: Block[]) {
+  if (!typed.length) return;
+  // Over the stash's limits too: this text exists nowhere else.
+  addItem(state.project, typed, TYPED_TITLE, Date.now(), uid(), true);
+  setDirty(true);
+  scheduleAutosave();
+  stashView.refresh();
+  showNotice(TYPED_MSG, 0);
+}
+
 function updateRevisionButton() {
   const rs = state.project.revisions;
   const cur = rs.list.find((r) => r.id === rs.current);
@@ -2688,6 +2795,7 @@ function refresh() {
   shotView.refresh();
   researchView.refresh();
   citeMarks.refresh();
+  bdMode.refresh();
   altsView.refresh();
   stashView.refresh();
   updateBranchStatus();
@@ -2985,7 +3093,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks));
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions);
   return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
@@ -3760,6 +3868,7 @@ function cmdPrintHere() {
 
 const exportDialog = createExportDialog({
   projectSize: () => state.project.pageSize,
+  stashNote: () => stashExportNote(state.project),
   pageCount: (size) => {
     refresh();
     const p = withoutMarkers(currentProject()); // as the export lays it out
@@ -3823,7 +3932,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks))
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions)
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
@@ -3861,8 +3970,9 @@ function cmdSides() {
   if (dlg.open) return;
   refresh();
   const o = readSidesPrefs(readSidesRaw(), sidesProject());
-  sidesState.scenes = state.scenes;
-  sidesState.chars = sidesCharacters(state.scenes, state.project.bible);
+  // An omitted scene (#355) is never in sides: nothing to act.
+  sidesState.scenes = sidesScenes(state.scenes);
+  sidesState.chars = sidesCharacters(sidesState.scenes, state.project.bible);
   // Choices of characters no longer in the script are dropped (scene ids are ignored when missing).
   sidesState.pick = { characters: o.characters.filter((k) => sidesState.chars.some((c) => c.key === k)), added: o.added, removed: o.removed };
   const form = $<HTMLFormElement>('#form-sides');
@@ -3957,8 +4067,9 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   setTimeout(() => {
     const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
     printProject(p, opts, {
-      labels: new Map(scenes.map((s) => [s.id, s.label])),
-      scenes,
+      // All scenes (an omitted one on a page is crossed out with its number).
+      labels: new Map(state.scenes.map((s) => [s.id, s.label])),
+      scenes: state.scenes,
       blockOrder: editor.blockOrder(),
       colors: colors ? scriptColorMap(p.blocks) : undefined,
       sides: { sceneIds: new Set(chosen), label: sidesLabel(pick, chars, scenes) },
@@ -4170,7 +4281,7 @@ async function removeScene(index: number) {
   const blocks = editor.getBlocks();
   const s = getScenes(blocks)[index];
   if (!s) return;
-  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\nSmaže se záhlaví i celý obsah scény. Vrátit to jde přes Zpět (Ctrl+Z).`);
+  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: state.project.stash, blocks }, s.id)} Vrátit to jde přes Zpět (Ctrl+Z).`);
   if (!ok) return;
   editor.replaceBlocks(deleteScene(blocks, index));
   refresh();
@@ -4236,6 +4347,7 @@ function showView(v: View) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   });
@@ -4374,6 +4486,7 @@ function titleStep(next: MetaValues, size: PageSize): boolean {
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
+  const before = state.pagination?.labels;
   applyMetaStep(state.project, s, 'redo');
   const run = (dir: 'undo' | 'redo') => {
     if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
@@ -4381,6 +4494,8 @@ function titleStep(next: MetaValues, size: PageSize): boolean {
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
   titleChanged();
+  // The paper changed with locked pages (#345): the A-pages it added said.
+  sayLockedPages(before);
   return true;
 }
 
@@ -4414,6 +4529,7 @@ function setZoom(z: number) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   });
@@ -4645,6 +4761,10 @@ registerCommands([
   { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },
   { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
+  { id: 'breakdownMode', label: 'Režim rozpisu – označování textu kategoriemi', group: 'Scénář', keywords: 'breakdown tagování značky kategorie rekvizity kostýmy', when: SCRIPT_EDIT, run: () => bdMode.toggle() },
+  { id: 'breakdownSuggest', label: 'Navrhnout značky rozpisu v celém scénáři', group: 'Scénář', keywords: 'breakdown automatické tagování návrhy', when: SCRIPT_EDIT, run: () => breakdown.suggestAll() },
+  { id: 'breakdownPdf', label: 'List rozpisu scén (PDF)', group: 'Soubor', keywords: 'breakdown sheet tisk export', run: () => void exportBreakdownSheet('pdf', null) },
+  { id: 'breakdownCsv', label: 'List rozpisu scén (CSV)', group: 'Soubor', keywords: 'breakdown sheet excel export', run: () => void exportBreakdownSheet('csv', null) },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'markRevised', label: 'Označit jako revidované', group: 'Scénář', keys: MARK_REVISED_KEY, keywords: 'revize hvězdička barva', when: SCRIPT_EDIT, run: () => markRevised(true) },
   { id: 'unmarkRevised', label: 'Zrušit označení revize', group: 'Scénář', keywords: 'revize hvězdička odebrat', when: SCRIPT_EDIT, run: () => markRevised(false) },
@@ -4975,6 +5095,7 @@ $('#script').addEventListener('contextmenu', (e) => {
       { label: 'Označit jako revidované', hint: MARK_REVISED_KEY, disabled: isReadOnly(), action: () => markRevised(true) },
       { label: 'Zrušit označení revize', disabled: isReadOnly(), action: () => markRevised(false) },
       { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: isReadOnly(), action: () => altsView.save() },
+      ...bdMode.menuItems(anchor),
       { label: 'Přesunout do odkladiště', hint: STASH_KEYS.take, disabled: isReadOnly(), action: () => (editor.restoreSelection(range), stashView.take()) },
       ...(dual ? [dual] : []),
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
@@ -4994,6 +5115,7 @@ window.addEventListener('resize', () => {
   layoutTimer = window.setTimeout(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   }, 120);
