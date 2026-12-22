@@ -17,6 +17,8 @@
 import * as Y from 'yjs';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
+import { insertRuns, newText, pushFormat, readSpans } from './textfmt';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -52,11 +54,12 @@ export const REMOTE_ORIGIN = { remote: true };
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
 export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', ...CONFLICT_COLLECTIONS] as const;
 
-function blockToMap(b: Block): Y.Map<unknown> {
+function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
   m.set('id', b.id);
   m.set('type', b.type);
-  m.set('text', new Y.Text(b.text));
+  // Formatting (#353) as attributes of the text.
+  m.set('text', newText(b.text, spans));
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);
@@ -374,6 +377,11 @@ export class SyncEngine {
   /** `mode`: how images are written (doclayout.ts) – merges always inline. */
   constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
   private shadowText = new Map<string, string>();
+  /**
+   * Formatting of each element (#353) as the local editor last agreed with it (read or pushed), with the text it
+   * fits: only what the user changed against it is written, so a collaborator's formatting is never reverted.
+   */
+  private shadowFmt = new Map<string, { t: string; s: Span[] }>();
   /** Type, synopsis and colour of each element as last read or pushed (#140: `differsFromRead`). */
   private shadowMeta = new Map<string, string>();
   /**
@@ -408,7 +416,8 @@ export class SyncEngine {
   seed(p: Project) {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
-      this.blocks.push(p.blocks.map(blockToMap));
+      const marks = groupMarks(p.textMarks);
+      this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;
@@ -464,6 +473,7 @@ export class SyncEngine {
     // Elements without an id are left out (an id made up here would differ on every device).
     // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
     const seenIds = new Set<string>();
+    const fmt = new Map<string, Span[]>();
     const blocks = this.blocks
       .toArray()
       .filter((m) => {
@@ -472,7 +482,11 @@ export class SyncEngine {
         seenIds.add(id);
         return true;
       })
-      .map(mapToBlock);
+      .map((m) => {
+        const b = mapToBlock(m);
+        fmt.set(b.id, readSpans(m.get('text')));
+        return b;
+      });
 
     const kv = new Map<string, string>();
     const f = this.map('f');
@@ -553,6 +567,8 @@ export class SyncEngine {
         format: 'aidraft',
         version: 1,
         blocks: blocks.length ? blocks : base.blocks,
+        // Formatting (#353): validated like a file's (`cleanTextMarks`).
+        textMarks: blocks.length ? flatMarks(fmt, blocks) : base.textMarks,
         meta: get('f/meta', base.meta),
         // Never the local project's (G4): the join must come out the same on every client – none = the defaults.
         plotLines: get('f/plotLines', []),
@@ -620,6 +636,7 @@ export class SyncEngine {
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: fmt.get(b.id) ?? [] }]));
     this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');
@@ -692,6 +709,8 @@ export class SyncEngine {
   differsFromRead(p: Project): boolean {
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
+    const marks = groupMarks(p.textMarks);
+    if (p.blocks.some((b) => !sameSpans(shiftMarks(marks.get(b.id) ?? [], b.text, b.text), this.shadowFmt.get(b.id)?.s ?? []))) return true;
     const cur = projectEntries(p, this.prevOrder());
     for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
     for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
@@ -735,12 +754,15 @@ export class SyncEngine {
     return false;
   }
 
-  /** Pushes local script edits (call synchronously on every editor change). */
-  pushBlocks(dom: Block[]) {
+  /**
+   * Pushes local script edits (call synchronously on every editor change). `marks`: the formatting of the elements
+   * (#353) – without it the formatting in the document is left as it is.
+   */
+  pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
       const order = dom.map((b) => b.id).join('\n');
-      if (order !== this.shadowOrder) this.pushStructure(dom);
+      if (order !== this.shadowOrder) this.pushStructure(dom, marks);
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
         const id = blockId(m);
@@ -761,18 +783,23 @@ export class SyncEngine {
         // A mark left on an element that is no cue now (a type and a mark changed at once, D-170): removed.
         else if (b.type !== 'character' && m.get('type') === b.type && m.has('dual')) m.delete('dual');
         this.shadowMeta.set(b.id, metaOf(b));
+        const spans = marks ? marks.get(b.id) ?? [] : undefined;
         const shadow = this.shadowText.get(b.id);
-        if (shadow === undefined || shadow === b.text) continue;
-        this.edited = true;
-        const yt = m.get('text');
-        if (yt instanceof Y.Text) {
-          applyLocalEdit(yt, shadow, b.text);
-          this.shadowText.set(b.id, yt.toString());
-        } else {
-          // The element's text was not a shared text (faulty client): the local edit replaces it.
-          m.set('text', new Y.Text(b.text));
-          this.shadowText.set(b.id, b.text);
+        if (shadow === undefined) continue;
+        if (shadow !== b.text) {
+          this.edited = true;
+          const yt = m.get('text');
+          if (yt instanceof Y.Text) {
+            applyLocalEdit(yt, shadow, b.text, spans);
+            this.shadowText.set(b.id, yt.toString());
+          } else {
+            // The element's text was not a shared text (faulty client): the local edit replaces it.
+            m.set('text', newText(b.text, spans));
+            this.shadowText.set(b.id, b.text);
+            if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
+          }
         }
+        if (spans) this.pushFmt(b, m.get('text'), spans);
       }
       if (tr.changed.size) {
         this.edited = true; // structure, type, synopsis or colour (D-132)
@@ -784,7 +811,16 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
   }
 
-  private pushStructure(dom: Block[]) {
+  /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
+  private pushFmt(b: Block, yt: unknown, spans: readonly Span[]) {
+    const was = this.shadowFmt.get(b.id);
+    this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
+    if (!was || !(yt instanceof Y.Text)) return;
+    const base = shiftMarks(was.s, was.t, b.text);
+    if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text)) this.edited = true;
+  }
+
+  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
     const arr = this.blocks;
     const domIds = new Set(dom.map((b) => b.id));
     // 1. elements deleted locally (known before, gone now)
@@ -804,16 +840,21 @@ export class SyncEngine {
       // brought back (#249). An element this user brings back (Zpět) was deleted by them: not in the shadow.
       if (idx === -1 && this.shadowIds.has(b.id)) continue;
       if (idx === -1) {
-        arr.insert(prev + 1, [blockToMap(b)]);
+        const spans = marks?.get(b.id);
+        arr.insert(prev + 1, [blockToMap(b, spans)]);
         idx = prev + 1;
         this.shadowText.set(b.id, b.text);
+        this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])] });
       } else if (idx <= prev) {
-        const cur = mapToBlock(arr.get(idx));
+        const old = arr.get(idx);
+        const cur = mapToBlock(old);
+        // Its formatting as the document has it (#353) – moving never loses it.
+        const curSpans = readSpans(old.get('text'));
         arr.delete(idx, 1);
         prev--;
         // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
         // is written by pushBlocks after this.
-        arr.insert(prev + 1, [blockToMap(cur)]);
+        arr.insert(prev + 1, [blockToMap(cur, curSpans)]);
         idx = prev + 1;
       }
       prev = idx;
@@ -1192,7 +1233,7 @@ export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'b
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the
  * same line meanwhile (shared text != shadow), positions are shifted past their edit.
  */
-export function applyLocalEdit(yt: Y.Text, shadow: string, local: string) {
+export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?: readonly Span[]) {
   const L = textDiff(shadow, local);
   const shared = yt.toString();
   let p = L.p;
@@ -1210,5 +1251,7 @@ export function applyLocalEdit(yt: Y.Text, shadow: string, local: string) {
   }
   if (end > p) yt.delete(p, end - p);
   const ins = local.slice(L.p, L.newEnd);
-  if (ins) yt.insert(p, ins);
+  // With the local formatting (#353): the inserted text gets exactly its own, never the neighbour's.
+  if (ins && spans) insertRuns(yt, p, ins, sliceSpans(spans, L.p, L.newEnd));
+  else if (ins) yt.insert(p, ins);
 }

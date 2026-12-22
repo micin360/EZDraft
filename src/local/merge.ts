@@ -15,6 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
+import { flatMarks, groupMarks, shift as shiftMarks, Span } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
@@ -394,9 +395,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   b.read(base);
 
-  a.pushBlocks(local.blocks);
+  // Formatting (#353) as the text: each side writes only its own changes against the base.
+  a.pushBlocks(local.blocks, groupMarks(local.textMarks));
   a.pushData(local);
-  b.pushBlocks(remote.blocks);
+  b.pushBlocks(remote.blocks, groupMarks(remote.textMarks));
   b.pushData(remote);
 
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
@@ -486,6 +488,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.research && !remote.research) delete merged.research;
   a.doc.destroy();
   b.doc.destroy();
+  // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).
+  const fmtMerged = groupMarks(merged.textMarks);
+  const fmtText = new Map(merged.blocks.map((x) => [x.id, x.text]));
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
 
   // Split / joined elements (#32): the base and the other side cut at the same places, every part
@@ -540,6 +545,24 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
     if (dual === 1 && m.type === 'character') m.dual = 1;
     else delete m.dual;
+  }
+  // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
+  // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
+  {
+    const sides: [Map<string, Span[]>, Map<string, string>][] = [
+      [fmtMerged, fmtText],
+      [groupMarks(local.textMarks), new Map(local.blocks.map((x) => [x.id, x.text]))],
+      [groupMarks(remote.textMarks), new Map(remote.blocks.map((x) => [x.id, x.text]))],
+    ];
+    const fitted = new Map<string, Span[]>();
+    for (const m of merged.blocks) {
+      const src = sides.find(([, t]) => t.has(m.id));
+      const spans = src?.[0].get(m.id);
+      if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
+    }
+    const marks = flatMarks(fitted, merged.blocks);
+    if (marks.length) merged.textMarks = marks;
+    else delete merged.textMarks;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).

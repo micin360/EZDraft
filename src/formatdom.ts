@@ -74,7 +74,7 @@ export function textNodes(el: HTMLElement): Text[] {
  * The node of the element's own children before which something goes that must sit right before `t` (a text
  * node): `t` itself, or its span – split there when `t` is not its first text.
  */
-export function topBefore(el: HTMLElement, t: Node): Node {
+export function topBefore(el: HTMLElement, t: ChildNode): ChildNode {
   const p = t.parentNode;
   if (!p || p === el || !isFmSpan(p)) return t;
   if (t === p.firstChild) return p;

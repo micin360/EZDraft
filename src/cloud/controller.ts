@@ -11,6 +11,7 @@
  */
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
+import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOwner, decideOwnerOf, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
@@ -547,7 +548,7 @@ export class CloudController {
   /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
   localEdit() {
     if (!this.canSend) return;
-    this.session?.pushBlocks(this.host.editor.getBlocks());
+    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
   }
 
   /** Anything in the project changed. */
@@ -556,7 +557,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = window.setTimeout(() => {
       if (!this.canSend) return;
-      this.session?.pushBlocks(this.host.editor.getBlocks());
+      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       this.session?.pushData(this.host.project());
     }, 150);
   }
@@ -634,7 +635,7 @@ export class CloudController {
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
-          s.pushBlocks(this.host.editor.getBlocks());
+          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
           s.pushData(this.host.project());
         }
         // Incoming: read and shown also while the session is still being opened.
@@ -752,7 +753,7 @@ export class CloudController {
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.
     if (this.canSend) {
-      s.pushBlocks(this.host.editor.getBlocks());
+      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       s.pushData(this.host.project());
     }
     this.session = null;
@@ -1156,7 +1157,7 @@ export class CloudController {
     const d = copiedBefore ? 'show' : d0 === 'replay' && this.docTooNew ? 'copy' : d0;
     if (d === 'replay') {
       s.read(file);
-      s.pushBlocks(file.blocks);
+      s.pushBlocks(file.blocks, groupMarks(file.textMarks));
       s.pushData(file, keepCanvas);
       this.applyRemote(s.read(file));
       return 'shown';
