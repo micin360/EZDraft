@@ -2,7 +2,7 @@
 // new material before the first page makes A1, a page whose text is gone joins its number with the page
 // before (11–12), a shortened page stays short, anchors inside a paragraph / speech move with local edits,
 // anchors that no longer fit are skipped, and speed on a long script.
-import { carryAnchors, inLabelRange, lockToSend, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
+import { carryAnchors, inLabelRange, lockedPagesNotice, lockToSend, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
 import { paginateLines, STANDARD_RULES, type Pagination } from '../src/paginate';
 import { normalizeProject, type Block, type ElementType, type PageLock } from '../src/types';
 import { cpuMs } from './cputime';
@@ -199,6 +199,14 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   const relocked = JSON.stringify({ pages: [{ b: 'x', o: 0, p: 1 }] });
   eq('locked anew there, an anchor moved here: their lock (my anchor isn’t in it)', lockToSend(base, L(0, 9, 0), relocked), relocked);
   eq('unreadable values: this window’s', [lockToSend('x', L(0), 'y'), lockToSend(base, L(0, 9, 0), 'nonsense')], [L(0), L(0, 9, 0)]);
+}
+
+// A change of the paper / layout with locked pages: the A-pages and joined numbers it added are said.
+{
+  eq('A-pages added: said (at most three named)', lockedPagesNotice(['1', '2', '3'], ['1', '1A', '2', '2A', '2B', '2C', '3'])?.includes('přibyly strany 1A, 2A, 2B …'), true);
+  eq('a joined number added: said', lockedPagesNotice(['1', '2', '3'], ['1', '2–3'])?.includes('2–3'), true);
+  eq('nothing new (fewer A-pages or the same): none', [lockedPagesNotice(['1', '1A', '2'], ['1', '2']), lockedPagesNotice(['1', '1A', '2'], ['1', '1A', '2'])], [null, null]);
+  eq('not locked (no labels): none', lockedPagesNotice(undefined, undefined), null);
 }
 
 // The export's page range with locked pages (#335): by their numbers.

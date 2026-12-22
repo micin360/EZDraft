@@ -327,6 +327,19 @@ export function pagesOf(
 /** The label of a page (1-based) of a pagination: „12A“ with locked pages, else its number. */
 export const pageLabel = (pag: Pick<Pagination, 'labels'>, page: number): string => pag.labels?.[page - 1] ?? String(page);
 
+/**
+ * A change of the paper or the layout with locked pages (#345): what it did to the page numbers – the A-pages
+ * and joined numbers it added („12A“, „11–12“), as a notice; null = none added (or not locked).
+ */
+export function lockedPagesNotice(before: readonly string[] | undefined, after: readonly string[] | undefined): string | null {
+  if (!after) return null;
+  const had = new Set(before ?? []);
+  const added = after.filter((l) => !/^\d+$/.test(l) && !had.has(l));
+  if (!added.length) return null;
+  const shown = added.slice(0, 3).join(', ') + (added.length > 3 ? ' …' : '');
+  return `Strany jsou zamčené – po změně přibyly strany ${shown}. Změnu vrátíte přes Zpět (Ctrl+Z); stránky očíslujete znovu odemknutím (Soubor › Stránky).`;
+}
+
 /** The page numbers a label stands for: „12“ → 12, „12A“ → 12, „11–12“ → 11…12, „A1“ → 1. */
 export function labelNumbers(label: string): [number, number] {
   const m = /(\d+)(?:\D+(\d+))?/.exec(label);
