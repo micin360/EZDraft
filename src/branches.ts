@@ -8,6 +8,7 @@
  * Pure logic apart from the device registry; the merge itself is `branchmerge.ts`, the dialog `branchview.ts`.
  */
 import { getDoc, putDoc } from './local/db';
+import { sameContent } from './local/merge';
 import { IMG_REF, prepare, restoreImages } from './local/versions';
 import { cleanShortText } from './shorttext';
 import {
@@ -18,6 +19,7 @@ import {
   cleanBranchRecord,
   normalizeProject,
   uid,
+  type BranchLink,
   type BranchRecord,
   type BranchState,
   type Project,
@@ -141,6 +143,55 @@ export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' 
   delete p.rev;
   p.branch = { id: record.id, name: record.name, of: cleanShortText(mainName, 200), at: record.at, base: body };
   return p;
+}
+
+// ------------------------------------------------------------------ the base after a merge (#358)
+
+/** The base a merge uses and the merge it came from (none: the branch's first base). */
+export interface UsedBase {
+  base: string;
+  at?: number;
+}
+
+/**
+ * The base of the next merge: the branch as it was last merged while the main version still has that merge
+ * (its record's `m`); else – the merge undone there, or another project – the base before it (offers more,
+ * never less).
+ */
+export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): UsedBase {
+  if (link.mt === undefined || rec?.m === link.mt) return { base: link.base, ...(link.mt !== undefined ? { at: link.mt } : {}) };
+  return link.pb !== undefined ? { base: link.pb, ...(link.pm !== undefined ? { at: link.pm } : {}) } : { base: link.base };
+}
+
+/** The branch as merged, as the next base (images as references); null = too large to keep. */
+export async function nextBase(branch: Project): Promise<string | null> {
+  const p = baseOf(branch);
+  delete p.rev;
+  const { body } = await prepare(JSON.stringify(p));
+  return body.length > BRANCH_BASE_MAX ? null : body;
+}
+
+/**
+ * The branch file's content with the base moved to `next` (the merge of `mt`, the base it used kept as the one
+ * before) – only when the file is still the branch that was merged (else null: nothing written). Everything
+ * else of the file stays as it is.
+ */
+export function withMovedBase(content: string, merged: Project, next: string, used: UsedBase, mt: number): string | null {
+  let raw: Record<string, unknown>;
+  let now: Project;
+  try {
+    raw = JSON.parse(content) as Record<string, unknown>;
+    now = normalizeProject(JSON.parse(content));
+  } catch {
+    return null;
+  }
+  if (!now.branch || now.branch.id !== merged.branch?.id || !sameContent(now, merged)) return null;
+  const link: Record<string, unknown> = { ...(raw.branch as Record<string, unknown>), base: next, mt, pb: used.base };
+  if (used.at !== undefined) link.pm = used.at;
+  else delete link.pm;
+  if (used.base.length + next.length > 2 * BRANCH_BASE_MAX) return null;
+  raw.branch = link;
+  return JSON.stringify(raw, null, /^\{\r?\n\s/.test(content) ? 2 : undefined);
 }
 
 /** Every string of a JSON value mapped (objects and arrays rebuilt). */

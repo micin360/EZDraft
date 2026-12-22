@@ -3390,6 +3390,35 @@ export class ProjectStore {
     return this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
   }
 
+  /**
+   * Rewrites another project's file in place (a branch's base after its merge, #358): `change` gets the content
+   * and returns the new one (null = leave it). Written only while the file is what was read – a local file
+   * under its short lock with its time checked, as every save; on Drive its version the same before reading and
+   * before writing. 'changed' = changed meanwhile, 'left' = `change` declined; nothing written then.
+   */
+  async rewriteAt(loc: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'> {
+    if (loc.startsWith('drive:')) {
+      const id = loc.slice('drive:'.length);
+      const v = await this.driveIO.version(id);
+      const next = change(await this.driveIO.read(id));
+      if (next === null) return 'left';
+      if ((await this.driveIO.version(id)) !== v) return 'changed';
+      await this.driveIO.upload(id, next);
+      return 'written';
+    }
+    const path = loc.slice('local:'.length);
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { dirname, basename } = await import('@tauri-apps/api/path');
+    const dir = await dirname(path);
+    const file = await basename(path);
+    return this.localIo(dir, file, async () => {
+      const mtime = await fsMtime(path);
+      const next = change(await readTextFile(path));
+      if (next === null) return 'left';
+      return (await this.putFile(dir, file, path, next, { kind: 'mtime', mtime })) === null ? 'changed' : 'written';
+    });
+  }
+
   /** Opens a project file from disk; returns its raw content and sets the location. */
   /** Reads a local file; binds to it only while `still()` holds (F8: a newer opening wins). */
   async openLocal(path: string, still?: () => boolean, accept?: (content: string) => boolean, sized = false): Promise<string> {

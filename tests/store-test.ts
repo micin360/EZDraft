@@ -6608,5 +6608,63 @@ eq('no network request was made', network, 0);
   eq('#350 merge message: none – left out', 'lostFields' in detail(rep(), rep()), false);
 }
 
+// #358: another project's file on Drive rewritten (a branch's base after its merge) – only while it is what
+// was read; changed meanwhile or declined: nothing written; a failed upload throws (the caller says so).
+{
+  let content = '{"v":1}';
+  let version = '7';
+  let failUpload = false;
+  let between: (() => void) | null = null;
+  const uploads: string[] = [];
+  const io = {
+    version: async () => version,
+    read: async () => {
+      const c = content;
+      between?.();
+      return c;
+    },
+    upload: async (_id: string, c: string) => {
+      if (failUpload) throw new Error('Disk nedostupný');
+      uploads.push(c);
+      content = c;
+      version = String(Number(version) + 1);
+      return { version };
+    },
+  };
+  const rs = new ProjectStore({ project: () => newProject(), changed() {}, setRev() {}, applyMerged() {} }, io);
+  eq('#358 rewrite: written', [await rs.rewriteAt('drive:bR', (c) => c.replace('1', '2')), uploads], ['written', ['{"v":2}']]);
+  eq('#358 rewrite: declined – nothing written', [await rs.rewriteAt('drive:bR', () => null), uploads.length], ['left', 1]);
+  between = () => {
+    version = '99';
+  };
+  eq('#358 rewrite: changed meanwhile – nothing written', [await rs.rewriteAt('drive:bR', (c) => c + ' '), uploads.length, content], ['changed', 1, '{"v":2}']);
+  between = null;
+  failUpload = true;
+  let threw = false;
+  try {
+    await rs.rewriteAt('drive:bR', (c) => c + ' ');
+  } catch {
+    threw = true;
+  }
+  eq('#358 rewrite: a failed upload throws, the file as it was', [threw, content], [true, '{"v":2}']);
+}
+// …and a local file: through the checked write (its time), never over a change made meanwhile.
+{
+  const f = '/rw358/Větev.aidraft.json';
+  const proj = JSON.stringify(newProject());
+  files.set(f, proj);
+  mtimes.set(f, 5000);
+  const rs = new ProjectStore({ project: () => newProject(), changed() {}, setRev() {}, applyMerged() {} });
+  const next = proj.replace('"blocks"', '"x":1,"blocks"');
+  eq('#358 rewrite local: written', [await rs.rewriteAt(`local:${f}`, () => next), files.get(f) === next], ['written', true]);
+  const r = await rs.rewriteAt(`local:${f}`, (c) => {
+    files.set(f, c + ' ');
+    mtimes.set(f, 9_000_000);
+    return c.replace('"x":1', '"x":2');
+  });
+  eq('#358 rewrite local: changed meanwhile – nothing written', [r, files.get(f)], ['changed', next + ' ']);
+  eq('#358 rewrite local: declined', [await rs.rewriteAt(`local:${f}`, () => null), files.get(f)], ['left', next + ' ']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

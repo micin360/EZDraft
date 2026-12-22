@@ -1431,6 +1431,14 @@ export interface BranchLink {
   of: string;
   at: number;
   base: string;
+  /**
+   * The last merge into the main version (#358): `base` is then the branch as it was merged (the main version's
+   * record has the same `m` while that merge stands); `pb` / `pm` = the base before it and its merge (none:
+   * the base the branch was made with) – used when the main version undid the last merge.
+   */
+  mt?: number;
+  pb?: string;
+  pm?: number;
 }
 /** active → merged (merged into the main version and archived) / archived; back to active by hand. */
 export const BRANCH_STATES = ['active', 'merged', 'archived'] as const;
@@ -1454,7 +1462,13 @@ export function cleanBranchLink(v: unknown): BranchLink | undefined {
   const id = okId(v.id);
   if (!id) return undefined;
   const base = typeof v.base === 'string' && v.base.length <= BRANCH_BASE_MAX ? v.base : '';
-  return { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+  const out: BranchLink = { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+  if (typeof v.mt === 'number' && Number.isFinite(v.mt) && v.mt > 0) {
+    out.mt = v.mt;
+    if (typeof v.pb === 'string' && v.pb.length <= BRANCH_BASE_MAX) out.pb = v.pb;
+    if (out.pb !== undefined && typeof v.pm === 'number' && Number.isFinite(v.pm) && v.pm > 0) out.pm = v.pm;
+  }
+  return out;
 }
 
 export function cleanBranchRecord(v: unknown): BranchRecord | null {

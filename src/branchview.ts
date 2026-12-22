@@ -18,11 +18,15 @@ import {
   cleanBranchName,
   findBranch,
   makeBranch,
+  mergeBaseOf,
+  nextBase,
+  withMovedBase,
   addBranchRecord,
   recordMergedBranch,
   rememberPlaces,
   setBranchState,
   type BranchStep,
+  type UsedBase,
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
 import { sameContent } from './local/merge';
@@ -62,6 +66,11 @@ export interface BranchHost {
   readKey(key: string): Promise<string>;
   /** A project file picked by the user (its location key when known); null = cancelled. */
   pickFile(): Promise<{ content: string; key?: string } | null>;
+  /**
+   * Rewrites the project file at a location key (the branch's base after its merge) through the store's checked
+   * write; 'changed' / 'left' = the file is no longer what was merged, nothing written. Throws when it fails.
+   */
+  rewriteKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'>;
   /** Keeps the open project as a named version; false = not kept. */
   keepVersion(name: string): Promise<boolean>;
   /**
@@ -122,7 +131,7 @@ export class BranchView {
   private plan: MergePlan | null = null;
   private choices = new Map<string, Choice>();
   /** What the preview merges: the branch's record id, its name, its link (for a branch not in the list). */
-  private source: { project: Project; name: string; key?: string } | null = null;
+  private source: { project: Project; name: string; key?: string; used: UsedBase } | null = null;
   private archive!: HTMLInputElement;
   private busy = false;
 
@@ -366,7 +375,9 @@ export class BranchView {
   private async startPreview(branch: Project, key?: string): Promise<void> {
     const link = branch.branch!;
     const main = this.host.project();
-    const base = await branchBase(link.base, [main, branch]);
+    // The base: the branch as last merged while the main version still has that merge (#358).
+    const used = mergeBaseOf(link, findBranch(main, link.id));
+    const base = await branchBase(used.base, [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
     let plan: MergePlan;
     try {
@@ -376,7 +387,7 @@ export class BranchView {
       return this.tell(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
-    this.source = { project: branch, name: link.name, key };
+    this.source = { project: branch, name: link.name, key, used };
     this.plan = plan;
     this.choices = new Map();
     if (this.el.open) this.el.close();
@@ -534,11 +545,30 @@ export class BranchView {
     this.choose(it.key, c);
   }
 
+  /**
+   * The branch file's base moved to the branch as merged (`at` = the merge, the main version's record has it).
+   * Never over a file changed since it was read; why it stayed (said to the user), or null = moved.
+   */
+  private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
+    const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
+    if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
+    const next = await nextBase(src.project);
+    if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
+    let r: 'written' | 'changed' | 'left';
+    try {
+      r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, src.used, at));
+    } catch (e) {
+      return stays(`soubor větve se nepodařilo uložit (${e instanceof Error ? e.message : String(e)})`);
+    }
+    return r === 'written' ? null : stays('soubor větve se mezitím změnil, a tak se nepřepsal');
+  }
+
   /** A collaborator changed the project since the preview was made: the preview again (the choices made stay). */
   private async replan(): Promise<void> {
     const src = this.source!;
     const keep = new Map(this.choices);
-    const base = await branchBase(src.project.branch!.base, [this.host.project(), src.project]);
+    src.used = mergeBaseOf(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id));
+    const base = await branchBase(src.used.base, [this.host.project(), src.project]);
     if (!base) {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
       return;
@@ -578,7 +608,8 @@ export class BranchView {
       const before = this.host.project();
       const merged = applyMerge(plan, this.choices);
       const link = src.project.branch!;
-      const step = recordMergedBranch(merged, link, this.archive.checked) ?? { id: link.id };
+      const at = Date.now();
+      const step = recordMergedBranch(merged, link, this.archive.checked, at) ?? { id: link.id };
       // The record's step is taken against the main version before the merge.
       const prev = before.branches?.find((x) => x.id === link.id);
       step.before = prev ? JSON.stringify(prev) : undefined;
@@ -587,11 +618,15 @@ export class BranchView {
       if (why) return this.host.say(why);
       this.preview.close();
       const n = [...plan.items].filter((it) => (this.choices.get(it.key) ?? defaultChoice(it)) !== 'reject').length;
-      this.host.say(
-        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${this.archive.checked ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.`,
-      );
+      const archived = this.archive.checked;
       this.plan = null;
       this.source = null;
+      // Only now, the merge done: the branch's base moves to the branch as merged (the next merge offers
+      // only what changed since).
+      const moved = await this.moveBase(src, at);
+      this.host.say(
+        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${archived ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.${moved ? ` ${moved}` : ''}`,
+      );
     } finally {
       this.busy = false;
     }

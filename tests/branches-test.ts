@@ -14,10 +14,14 @@ import {
   cleanBranchName,
   cleanPlaces,
   makeBranch,
+  mergeBaseOf,
+  nextBase,
   recordMergedBranch,
   rememberPlaces,
   setBranchState,
+  withMovedBase,
 } from '../src/branches';
+import { applyMerge, planMerge } from '../src/branchmerge';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel } from '../src/conflicts';
@@ -176,6 +180,58 @@ await (async () => {
   await rememberPlaces('pl1', { main: 'drive:abc' });
   await rememberPlaces('pl1', { branch: 'local:/x/y.aidraft.json' });
   eq('both remembered, one at a time', await branchPlaces('pl1'), { branch: 'local:/x/y.aidraft.json', main: 'drive:abc' });
+})();
+
+// ---- the base after a merge (#358 „Nenabízet sloučené“): moved to the branch as merged, only in an unchanged
+// file; the next merge offers only what changed since; Zpět of the merge in the main version = the base before.
+await (async () => {
+  eq('a link: the merge time and the base before it kept', cleanBranchLink({ id: 'b1', base: 'B', mt: 50, pb: 'A', pm: 20 }), { id: 'b1', name: '', of: '', at: 0, base: 'B', mt: 50, pb: 'A', pm: 20 });
+  eq('…no merge time: nothing of it', cleanBranchLink({ id: 'b1', base: 'B', pb: 'A', pm: 20 }), { id: 'b1', name: '', of: '', at: 0, base: 'B' });
+  eq('…a bad time, a non-string base before it', cleanBranchLink({ id: 'b1', base: 'B', mt: -1, pb: 'A' }), { id: 'b1', name: '', of: '', at: 0, base: 'B' });
+  eq('…no base before it: no time of it', cleanBranchLink({ id: 'b1', base: 'B', mt: 5, pm: 2 }), { id: 'b1', name: '', of: '', at: 0, base: 'B', mt: 5 });
+
+  const link = { id: 'b1', name: 'V', of: 'F', at: 1, base: 'NEW', mt: 50, pb: 'OLD', pm: 20 };
+  eq('base: never merged = the first', mergeBaseOf({ id: 'b1', name: '', of: '', at: 1, base: 'FIRST' }, rec('b1')), { base: 'FIRST' });
+  eq('base: the main version has the last merge = the moved one', mergeBaseOf(link, rec('b1', { m: 50 })), { base: 'NEW', at: 50 });
+  eq('base: the merge undone there (an older merge) = the one before', mergeBaseOf(link, rec('b1', { m: 20 })), { base: 'OLD', at: 20 });
+  eq('base: undone, never merged before = the one before', mergeBaseOf(link, rec('b1')), { base: 'OLD', at: 20 });
+  eq('base: a project without the record = the one before', mergeBaseOf(link, undefined), { base: 'OLD', at: 20 });
+
+  // A whole round: made, changed, merged, the base moved, merged again.
+  const main = project();
+  main.branches = [rec('b1')];
+  const made = await makeBranch(main, { id: 'b1', name: 'V', at: 1 }, 'F');
+  if ('error' in made) throw new Error(made.error);
+  const br = normalizeProject(clone(made));
+  br.blocks.push(B('n1', 'action', 'Z větve.'));
+  const file = JSON.stringify(br, null, 2);
+  const base0 = (await branchBase(mergeBaseOf(br.branch!, main.branches[0]).base, [main, br]))!;
+  const plan1 = planMerge(base0, main, br, 'V');
+  eq('first merge: the new paragraph offered', plan1.items.map((x) => x.key), ['add:n1']);
+  const merged = applyMerge(plan1, new Map());
+  recordMergedBranch(merged, br.branch!, true, 500);
+  const next = (await nextBase(br))!;
+  const used = mergeBaseOf(br.branch!, main.branches[0]);
+  const moved = withMovedBase(file, br, next, used, 500);
+  eq('moved: the link has the merge, the base before it, the rest of the file as it was', [!!moved, (() => {
+    const raw = JSON.parse(moved!);
+    return [raw.branch.mt, raw.branch.pb === br.branch!.base, 'pm' in raw.branch, raw.branch.base === next, JSON.stringify({ ...raw, branch: null }) === JSON.stringify({ ...JSON.parse(file), branch: null })];
+  })()], [true, [500, true, false, true, true]]);
+  eq('moved: the same layout of the file', moved!.startsWith('{\n  '), true);
+  eq('not moved: the file changed since', withMovedBase(file.replace('Z větve.', 'Z větve!'), br, next, used, 500), null);
+  eq('not moved: another branch', withMovedBase(file.replace('"b1"', '"b2"'), br, next, used, 500), null);
+  eq('not moved: not a project', withMovedBase('{', br, next, used, 500), null);
+
+  const br2 = normalizeProject(JSON.parse(moved!));
+  const again = (m: Project) => planMerge(branchBaseSync, m, br2, 'V');
+  const branchBaseSync = (await branchBase(mergeBaseOf(br2.branch!, merged.branches![0]).base, [merged, br2]))!;
+  eq('merged again, nothing new: nothing offered', again(merged).items, []);
+  br2.blocks.push(B('n2', 'action', 'Ještě z větve.'));
+  eq('merged again after a new change: only it', planMerge((await branchBase(mergeBaseOf(br2.branch!, merged.branches![0]).base, [merged, br2]))!, merged, br2, 'V').items.map((x) => x.key), ['add:n2']);
+  // Zpět of the merge in the main version: its record as before, the base before it used – both offered again.
+  const undone = clone(main);
+  const b2 = (await branchBase(mergeBaseOf(br2.branch!, undone.branches![0]).base, [undone, br2]))!;
+  eq('the merge undone in the main version: everything offered again', planMerge(b2, undone, br2, 'V').items.map((x) => x.key), ['add:n1', 'add:n2']);
 })();
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
