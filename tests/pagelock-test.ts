@@ -4,7 +4,7 @@
 // anchors that no longer fit are skipped, and speed on a long script.
 import { carryAnchors, inLabelRange, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
 import { paginateLines, STANDARD_RULES, type Pagination } from '../src/paginate';
-import type { Block, ElementType, PageLock } from '../src/types';
+import { normalizeProject, type Block, type ElementType, type PageLock } from '../src/types';
 import { cpuMs } from './cputime';
 
 let fails = 0;
@@ -175,6 +175,15 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('join: a page that started with the element starts where its text now is', [j0.pages[1].b, j0.pages[1].o], ['p', 17]);
   eq('… a split phase moves nothing on a join', carryAnchors(lockOf('n', 6), before, joined, 'split'), false);
   eq('no lock: nothing', carryAnchors(undefined, before, joined, 'join'), false);
+}
+
+// The saved lock through the one validation (normalizeProject): anchors in order, offsets whole, junk dropped.
+{
+  const raw = { format: 'aidraft', version: 1, blocks: [{ id: 'a', type: 'action', text: 'x' }] };
+  const read = (pageLock: unknown) => normalizeProject({ ...raw, pageLock }).pageLock;
+  eq('a valid lock kept', read({ pages: [{ b: 'a', o: 0, p: 1 }, { b: 'a', o: 3, p: 2 }] }), { pages: [{ b: 'a', o: 0, p: 1 }, { b: 'a', o: 3, p: 2 }] });
+  eq('pages out of order, bad offsets and junk dropped or zeroed', read({ pages: [{ b: 'a', o: -2, p: 2 }, { b: 'a', o: 1, p: 1 }, 'x', { b: '', p: 3 }, { b: 'a', o: 1.5, p: 4 }] }), { pages: [{ b: 'a', o: 0, p: 2 }, { b: 'a', o: 0, p: 4 }] });
+  eq('not a lock / empty: none (an older file – nothing to unlock)', [read('x'), read({ pages: [] }), 'pageLock' in normalizeProject(raw)], [undefined, undefined, false]);
 }
 
 // The export's page range with locked pages (#335): by their numbers.
