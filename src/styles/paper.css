@@ -14,6 +14,9 @@
   line-height: var(--line);
   color: var(--ink);
   font-variant-ligatures: none;
+  /* Exactly 10 characters per inch whatever monospace font is used (#374): Courier New's glyphs are
+     0.60009em wide, so 60 of them overflowed the 6in column the pagination counts them in. */
+  letter-spacing: calc(0.6em - 1ch);
 }
 .script {
   box-sizing: border-box;
@@ -36,7 +39,9 @@
   --w: var(--full-w, 6in);
   position: relative;
   box-sizing: border-box;
-  width: var(--w);
+  /* A hair over the column (#374): a full line of exactly 60 characters (35 in dialogue …) never wraps on
+     rounding, one more character still does – the lines are what paginate.ts counts. */
+  width: calc(var(--w) + 0.01in);
   min-height: var(--line);
   margin: var(--line) 0 0 var(--indent);
   white-space: pre-wrap;

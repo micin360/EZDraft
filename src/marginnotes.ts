@@ -73,16 +73,32 @@ export function layoutMargin(notes: readonly MarginNote[], limit: number, blocke
   let best: MarginPage | null = null;
   for (const f of fonts) {
     let page = place(notes, limit, blocked, f, 0);
-    // Some notes got no box: one line kept at the bottom for „+ n dalších“.
+    // Some notes got no box: one line kept at the bottom for „+ n dalších“ – above any scene number there.
     if (page.places.some((p) => p.mode === 'none')) {
-      page = place(notes, limit, blocked, f, f.lh + GAP);
+      const my = moreLine(limit, blocked, f.lh);
+      page = place(notes, limit, blocked, f, limit - my + GAP);
       const n = page.places.filter((p) => p.mode === 'none').length;
-      if (n) page.more = { y: Math.max(0, limit - f.lh), n };
+      if (n) page.more = { y: my, n };
     }
     best = page;
     if (page.places.every((p) => p.mode === 'full')) break;
   }
   return best ?? { font: fonts[0], places: [], more: null };
+}
+
+/** The top of the „+ n“ line: the lowest one of `h` lines that touches no blocked span. */
+function moreLine(limit: number, blocked: readonly [number, number][], h: number): number {
+  let y = limit - h;
+  for (let moved = true; moved && y > 0; ) {
+    moved = false;
+    for (const [a, b] of blocked) {
+      if (y < b && y + h > a) {
+        y = a - h;
+        moved = true;
+      }
+    }
+  }
+  return Math.max(0, y);
 }
 
 function place(notes: readonly MarginNote[], limit: number, blocked: readonly [number, number][], f: MarginFont, reserve: number): MarginPage {
