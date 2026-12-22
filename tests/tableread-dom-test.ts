@@ -424,7 +424,8 @@ eq('and stops it', main.active, false);
   eq('menu: „Čtená zkouška“ with the key', /label: 'Čtená zkouška'[\s\S]{0,400}hint: TABLE_READ_KEY/.test(src), true);
   eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks\);/.test(src), true);
   eq('the refresh puts the highlight back', /tableRead\.repaint\(\)/.test(src), true);
-  eq('the title page dialog changes only its own fields (meta.pid stays)', /for \(const key of META_KEYS\) meta\[key\] = stripInvisible/.test(src), true);
+  eq('the title page dialog changes only its own fields (meta.pid stays)', /if \(key !== \('lang' as string\) && form\.elements\.namedItem\(key\)\) meta\[key\] = stripInvisible/.test(src), true);
+  eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),\n\}\);/.test(src), true);
   const css = readStyle('tableread.css');
   eq('styles: the highlight with paper tokens only, the bar not printed', [/\.el\.tr-now \{[^}]*var\(--paper-reading-bg\)/.test(css), /var\(--(bg-|text-|accent)[^)]*\)/.test(css.split('.tr-bar {')[0]), /@media print \{\s*\.tr-bar \{\s*display: none/.test(css)], [true, false, true]);
 }

@@ -142,6 +142,12 @@ eq('none by hand: the automatic', resolvePick(undefined, { voiceURI: 'uri:Micros
 eq('Czech voice: no message', voiceMessage(cz, 'windows'), null);
 const m1 = voiceMessage(en, 'windows');
 eq('no Czech voice: reads anyway, names the voice and where to add a Czech one', [m1?.blocking, /není český hlas.*„David“ \(en-US\).*Windows: Nastavení → Čas a jazyk → Řeč/.test(m1?.text ?? '')], [false, true]);
+{
+  const enPool = voicePool([jakub, david], 'en');
+  eq('an English script (#303): the English voices', [enPool.pool.map((v) => v.name), voiceMessage(enPool, 'windows', true, 'en')], [['David'], null]);
+  const m = voiceMessage(voicePool([jakub], 'en'), 'mac', true, 'en');
+  eq('an English script without an English voice: names the language and where to add it', [m?.blocking, /není anglický hlas \(jazyk scénáře\).*„Microsoft Jakub“.*Spravovat hlasy → Angličtina/.test(m?.text ?? '')], [false, true]);
+}
 eq('no voices: blocking, says why', [voiceMessage(voicePool([], 'cs'), 'mac')?.blocking, /nejsou žádné hlasy.*macOS/.test(voiceMessage(voicePool([], 'cs'), 'mac')?.text ?? '')], [true, true]);
 eq('online voices only: blocking, says they are not used', [voiceMessage(voicePool([google], 'cs'), 'other')?.blocking, /jen online hlasy.*nepoužívá/.test(voiceMessage(voicePool([google], 'cs'), 'other')?.text ?? '')], [true, true]);
 eq('no Web Speech API: blocking', voiceMessage(cz, 'windows', false)?.blocking, true);

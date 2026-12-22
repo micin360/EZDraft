@@ -362,31 +362,39 @@ export function platformOf(ua: string, touchPoints = 0): Platform {
   return 'other';
 }
 
-/** Where a voice (a Czech one) is added on the platform. */
-export function voiceHint(p: Platform): string {
+/** The languages of the script (#303) by their name in the system's voice settings. */
+const LANG_NAMES: Record<string, { name: string; voice: string }> = {
+  cs: { name: 'Čeština', voice: 'český hlas' },
+  en: { name: 'Angličtina', voice: 'anglický hlas' },
+};
+const langName = (lang: string) => LANG_NAMES[langOf(lang)] ?? { name: lang, voice: `hlas jazyka ${lang}` };
+
+/** Where a voice of the script's language is added on the platform. */
+export function voiceHint(p: Platform, lang = 'cs'): string {
+  const { name, voice } = langName(lang);
   switch (p) {
     case 'windows':
-      return 'Ve Windows: Nastavení → Čas a jazyk → Řeč → Přidat hlasy → Čeština, potom aplikaci restartujte.';
+      return `Ve Windows: Nastavení → Čas a jazyk → Řeč → Přidat hlasy → ${name}, potom aplikaci restartujte.`;
     case 'mac':
-      return 'V macOS: Nastavení systému → Zpřístupnění → Mluvený obsah → Systémový hlas → Spravovat hlasy → Čeština.';
+      return `V macOS: Nastavení systému → Zpřístupnění → Mluvený obsah → Systémový hlas → Spravovat hlasy → ${name}.`;
     case 'ios':
-      return 'V iPadu: Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Čeština.';
+      return `V iPadu: Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → ${name}.`;
     case 'android':
-      return 'V Androidu: Nastavení → Usnadnění → Převod textu na řeč → nainstalujte český hlas.';
+      return `V Androidu: Nastavení → Usnadnění → Převod textu na řeč → nainstalujte ${voice}.`;
     default:
-      return 'Přidejte český hlas v nastavení řeči svého systému.';
+      return `Přidejte ${voice} v nastavení řeči svého systému.`;
   }
 }
 
 /** The message before reading: why it can't read, or what voice it reads with instead; null = all well. */
-export function voiceMessage(pool: VoicePool, p: Platform, supported = true): { text: string; blocking: boolean } | null {
+export function voiceMessage(pool: VoicePool, p: Platform, supported = true, lang = 'cs'): { text: string; blocking: boolean } | null {
   if (!supported) return { text: 'Tady čtená zkouška nefunguje – prostředí nemá předčítání textu (Web Speech API).', blocking: true };
   if (pool.onlineOnly)
-    return { text: `Na tomto zařízení jsou jen online hlasy, které by text scénáře posílaly na internet – EZDraft je nepoužívá. ${voiceHint(p)}`, blocking: true };
-  if (!pool.pool.length) return { text: `Na tomto zařízení nejsou žádné hlasy pro předčítání. ${voiceHint(p)}`, blocking: true };
+    return { text: `Na tomto zařízení jsou jen online hlasy, které by text scénáře posílaly na internet – EZDraft je nepoužívá. ${voiceHint(p, lang)}`, blocking: true };
+  if (!pool.pool.length) return { text: `Na tomto zařízení nejsou žádné hlasy pro předčítání. ${voiceHint(p, lang)}`, blocking: true };
   if (pool.missingLang) {
     const v = pool.pool[0];
-    return { text: `Na tomto zařízení není český hlas – čte se hlasem „${v.name}“ (${v.lang}). ${voiceHint(p)}`, blocking: false };
+    return { text: `Na tomto zařízení není ${langName(lang).voice} (jazyk scénáře) – čte se hlasem „${v.name}“ (${v.lang}). ${voiceHint(p, lang)}`, blocking: false };
   }
   return null;
 }

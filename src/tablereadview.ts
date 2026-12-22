@@ -44,7 +44,7 @@ export const TABLE_READ_KEY = 'Ctrl+Shift+Mezerník';
 export const START_TIMEOUT_MS = 10000;
 /** How long the voices may take to load (they come asynchronously – verified in WebView2). */
 const VOICES_WAIT_MS = 2000;
-/** The script's language (the app writes Czech scripts – smart typing too). */
+/** The script's language when the host doesn't tell it. */
 const LANG = 'cs';
 
 /** What the view needs of an utterance (SpeechSynthesisUtterance). */
@@ -85,6 +85,8 @@ export interface TableReadHost {
   say(msg: string): void;
   /** Whether the script is on screen (reading follows it; elsewhere it stops). */
   scriptOnScreen(): boolean;
+  /** The script's language (#303, „cs“ / „en“): the voices of that language are used. */
+  lang?(): string;
 }
 
 export interface SpeechApi {
@@ -288,7 +290,7 @@ export class TableReadView {
     }
     const pool = await this.loadPool();
     if (my !== this.startGen) return; // stopped (Esc, another project) while the voices loaded
-    const msg = voiceMessage(pool, this.platform());
+    const msg = voiceMessage(pool, this.platform(), true, this.lang());
     if (msg?.blocking) {
       this.host.say(msg.text);
       return;
@@ -400,6 +402,10 @@ export class TableReadView {
     if (!setSetting('tableRead', p)) this.host.say('Volbu nešlo v zařízení uložit – platí do zavření aplikace.');
   }
 
+  private lang(): string {
+    return this.host.lang?.() ?? LANG;
+  }
+
   private platform() {
     return platformOf(this.speech?.ua ?? '', this.speech?.touchPoints ?? 0);
   }
@@ -426,7 +432,7 @@ export class TableReadView {
         synth.addEventListener?.('voiceschanged', done);
       });
     }
-    return voicePool(this.voices(), LANG);
+    return voicePool(this.voices(), this.lang());
   }
 
   /** The voices chosen by hand in the open project. */
@@ -437,7 +443,7 @@ export class TableReadView {
 
   /** Who reads with what now: the automatic voices with the hand-chosen ones over them. */
   private cast(blocks: readonly Block[] = this.host.blocks()) {
-    const pool = voicePool(this.voices(), LANG);
+    const pool = voicePool(this.voices(), this.lang());
     const chars = charactersOf(blocks);
     const auto = autoVoices(pool.pool, chars);
     return { pool, chars, auto, own: this.own() };
@@ -586,7 +592,7 @@ export class TableReadView {
   private fillVoices() {
     const d = this.dlg;
     const { pool, chars, auto, own } = this.cast();
-    const msg = voiceMessage(pool, this.platform(), !!this.speech);
+    const msg = voiceMessage(pool, this.platform(), !!this.speech, this.lang());
     const warn = d.querySelector<HTMLElement>('.tr-warn')!;
     warn.textContent = msg?.text ?? '';
     warn.hidden = !msg;
