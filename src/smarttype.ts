@@ -5,9 +5,10 @@
  * Only new typing: existing text and pasted text are never changed.
  */
 import type { ElementType } from './types';
+import type { ScriptLang } from './scriptlang';
 
-/** The script's language for the typography (quotes, dash). */
-export type ScriptLang = 'cs' | 'en';
+/** The script's language for the typography (quotes, dash) – the one type of the project setting (#303, D-156). */
+export type { ScriptLang };
 
 export interface SmartOptions {
   capitalize: boolean;
