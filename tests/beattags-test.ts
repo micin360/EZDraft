@@ -173,11 +173,11 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   const a = new SyncEngine();
   const pa = project();
   a.seed(pa);
-  eq('no tags: the document stays at its level', a.doc.getMap('f').get('rw'), '5');
+  eq('seeded: the document at the format number (D-185)', a.doc.getMap('f').get('rw'), String(APP_LEVEL));
   setValue(pa.beatBoard, 'c1', '+');
   setEntity(pa.beatBoard, 'c1', 'anna', true);
   a.pushData(pa);
-  eq('a card\'s tags are one item; the document\'s write level 7', [items(a.doc), a.doc.getMap('f').get('rw')], [{ c1: '{"e":["anna"],"v":"+"}' }, '7']);
+  eq('a card\'s tags are one item; the document\'s write level the format number (D-185)', [items(a.doc), a.doc.getMap('f').get('rw')], [{ c1: '{"e":["anna"],"v":"+"}' }, String(APP_LEVEL)]);
   const b = new SyncEngine();
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const pb = b.read(project());
@@ -214,7 +214,7 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   a.pushData(pa);
   const old = new EngineV6();
   Y.applyUpdate(old.doc, Y.encodeStateAsUpdate(a.doc));
-  eq('the app before sees a write level above its own (read-only, #140)', [old.writeLevel(), old.writeLevel() > caps6.APP_LEVEL], [7, true]);
+  eq('the app before sees a write level above its own (read-only, #140)', [old.writeLevel(), old.writeLevel() > caps6.APP_LEVEL], [APP_LEVEL, true]);
   // Even if it wrote (it may not): editing the card never touches its tag item.
   const po = old.read(v6.newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]));
   po.beatBoard.beats.find((x) => x.id === 'c1')!.title = 'Přejmenovaná';
@@ -233,7 +233,7 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   setRole(remote.beatBoard, 'c2', 'setup');
   remote.rev = { updatedAt: 2, version: 2, lv: 7, rw: 5 };
   const m = merge3(base, local, remote).project;
-  eq('merge: different fields of one card and another card all kept; written at level 7', [m.beatBoard.canvas.tags, m.rev?.rw], [{ c1: { e: ['anna'], v: '+' }, c2: { r: 'setup' } }, 7]);
+  eq('merge: different fields of one card and another card all kept; written at the format number', [m.beatBoard.canvas.tags, m.rev?.rw], [{ c1: { e: ['anna'], v: '+' }, c2: { r: 'setup' } }, APP_LEVEL]);
   // The same field on both sides: the local one, silently (no conflict record).
   const l2 = clone(m);
   const r2 = clone(m);
@@ -263,9 +263,9 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   eq('merge: a section neither side knows stays unknown', 'tags' in merge3(none, none, clone(none)).project.beatBoard.canvas, false);
   eq('merge: merging the result again changes nothing', stableStringify(projectEntries(merge3(m, m, m).project)) === stableStringify(projectEntries(m)), true);
   const saved = JSON.stringify({ ...m, rev: nextRev(m) });
-  eq('a saved project with tags: rw 7, read-only for the app before', [JSON.parse(saved).rev.rw, caps6.tooNewJson(saved), contentLevel(m), APP_LEVEL >= TAGS_LEVEL, TAGS_LEVEL], [7, true, 7, true, 7]);
+  eq('a saved project with tags: the format number, read-only for the app before', [JSON.parse(saved).rev.rw, caps6.tooNewJson(saved), contentLevel(m), APP_LEVEL >= TAGS_LEVEL, TAGS_LEVEL], [APP_LEVEL, true, APP_LEVEL, true, 7]);
   const plain = JSON.stringify({ ...base, rev: nextRev(base) });
-  eq('without tags: rw 5, the app before may write it', [JSON.parse(plain).rev.rw, caps6.tooNewJson(plain)], [5, false]);
+  eq('without tags: the format number too – read-only for the app before (D-185)', [JSON.parse(plain).rev.rw, caps6.tooNewJson(plain)], [APP_LEVEL, true]);
   const copy = JSON.stringify({ ...m, rev: copyRev(m) });
   eq('a copy (download, conflict copy, version) with tags: read-only for the app before', caps6.tooNewJson(copy), true);
   // An older app saved the project since: the tags are named in the notice (D-114).
@@ -283,7 +283,7 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   const file = JSON.stringify({ ...p, rev: nextRev(p) });
   const back = normalizeProject(JSON.parse(file));
   eq('saved and opened again: the tags are there, the same', back.beatBoard.canvas.tags, { c1: { l: ['lane3'], v: '+-', r: 'turn2' }, c2: { e: ['byt'] } });
-  eq('… and the project stays at write level 7', back.rev?.rw, 7);
+  eq('… and the project stays at the format number', back.rev?.rw, APP_LEVEL);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

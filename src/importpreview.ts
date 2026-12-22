@@ -25,6 +25,7 @@ const TYPE_PLURALS: Record<string, [string, string, string]> = {
   shot: ['záběr', 'záběry', 'záběrů'],
   general: ['obecný text', 'obecné texty', 'obecných textů'],
   act: ['nový akt', 'nové akty', 'nových aktů'],
+  note: ['pracovní poznámka', 'pracovní poznámky', 'pracovních poznámek'],
 };
 
 /** The counts line: "12 scén · 140 akcí · …" (types with none left out). */
@@ -148,8 +149,11 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       const marked = Object.keys(result.revisions?.marks ?? {}).length;
       revBox.span.textContent = `Importovat revize: ${plural(revs, 'sada', 'sady', 'sad')} (${plural(marked, 'označený prvek', 'označené prvky', 'označených prvků')})`;
       revBox.lab.hidden = !revs;
-      const n = result.scriptNotes.length;
-      noteBox.span.textContent = `Importovat poznámky [[ ]] jako ScriptNotes: ${n}`;
+      // [[ ]] alone on a line = a working note in the script (#341, D-165), inside a line = a ScriptNote.
+      const sn = result.scriptNotes.length;
+      const wn = result.blocks.filter((b) => b.type === 'note').length;
+      const n = sn + wn;
+      noteBox.span.textContent = `Importovat poznámky [[ ]]: ${[wn ? `${plural(wn, ...TYPE_PLURALS.note)} ve scénáři` : '', sn ? `${sn} jako ScriptNotes na okraji` : ''].filter(Boolean).join(', ')}`;
       noteBox.lab.hidden = !n;
       extras.hidden = !revs && !n;
     };

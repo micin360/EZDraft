@@ -22,7 +22,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
-import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
+import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -36,7 +36,7 @@ import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, move
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
-import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
+import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
@@ -781,7 +781,7 @@ function sprintRemote() {
   });
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
-function sprintNumbers(blocks: Block[], pag: Pagination, words = blocks.reduce((n, b) => n + countWords(b.text), 0)): Measure {
+function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
   const p = state.project;
   return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
 }
@@ -2256,7 +2256,7 @@ function refresh() {
   conflictPanel.refresh();
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
 
-  const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
+  const words = scriptWords(blocks);
   $('#st-pages').textContent = String(pag.pageCount);
   const target = state.project.pageLayout?.target;
   const tEl = $('#st-target');
@@ -2625,7 +2625,7 @@ function snapshotOf(p: Project): Snapshot {
   const pages = paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)).pageCount;
   // A sequence: the version too is read-only for older apps (D-142).
   const rev = copyRev(p);
-  return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
+  return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: scriptWords(p.blocks) } };
 }
 
 /**
@@ -3137,9 +3137,16 @@ function fileMenu(): MenuItem[] {
 async function cmdExportFdx() {
   try {
     const content = serialize('fdx');
-    if (!isTauri()) return downloadText(suggestName('fdx'), content);
+    // Working notes are left out (#341, D-165): said once the file is written.
+    const left = fdxLeftOut(currentProject().blocks);
+    if (!isTauri()) {
+      downloadText(suggestName('fdx'), content);
+      if (left) showNotice(left, 0);
+      return;
+    }
     const path = await pickSavePath(suggestName('fdx'), 'fdx');
     if (path) await writeText(path, content);
+    if (path && left) showNotice(left, 0);
   } catch (e) {
     void notify(`Export se nezdařil.\n${errMsg(e)}`);
   }
@@ -3195,6 +3202,7 @@ function cmdPrint() {
   (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
   (el('colors') as HTMLInputElement).checked = o.colors;
   (el('sources') as HTMLInputElement).checked = o.sources;
+  (el('inlineNotes') as HTMLInputElement).checked = !!o.inlineNotes;
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
   const style = el('citeStyle') as HTMLSelectElement;
   if (!style.options.length) for (const x of CITE_STYLES) {
@@ -3223,6 +3231,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
     notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
     colors: (el('colors') as HTMLInputElement).checked,
     sources: (el('sources') as HTMLInputElement).checked,
+    inlineNotes: (el('inlineNotes') as HTMLInputElement).checked,
   };
   const style = (el('citeStyle') as HTMLSelectElement).value as CiteStyle;
   if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
@@ -4033,7 +4042,7 @@ registerCommands([
   { id: 'sidebar', label: 'Panel scén', group: 'Zobrazení', keys: 'Ctrl+\\', when: { views: ['editor', 'board', 'beats'] }, run: () => toggleScenePanel() },
   { id: 'undo', label: 'Zpět', group: 'Úpravy', keys: 'Ctrl+Z', keywords: 'undo vrátit', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.undo() },
   { id: 'redo', label: 'Znovu', group: 'Úpravy', keys: 'Ctrl+Shift+Z', keywords: 'redo zopakovat', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.redo() },
-  ...ELEMENT_ORDER.map((t, i): Command => ({ id: `element:${t}`, label: `Typ prvku: ${ELEMENT_LABELS[t]}`, group: 'Scénář', keys: `Ctrl+${i + 1}`, when: SCRIPT_EDIT, run: () => editor.setTypeAtCaret(t) })),
+  ...ELEMENT_ORDER.map((t, i): Command => ({ id: `element:${t}`, label: `Typ prvku: ${ELEMENT_LABELS[t]}`, group: 'Scénář', keys: `Ctrl+${(i + 1) % 10}`, ...(t === 'note' ? { keywords: 'poznámka inline [[ ]]' } : {}), when: SCRIPT_EDIT, run: () => editor.setTypeAtCaret(t) })),
   { id: 'zoomIn', label: 'Přiblížit stránku', group: 'Zobrazení', keys: 'Ctrl+=', when: SCRIPT_ONLY, run: () => stepZoom(0.1) },
   { id: 'zoomOut', label: 'Oddálit stránku', group: 'Zobrazení', keys: 'Ctrl+−', when: SCRIPT_ONLY, run: () => stepZoom(-0.1) },
   { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },

@@ -1,0 +1,520 @@
+{
+ "level": 14,
+ "shape": {
+  "Project": [
+   "beatBoard",
+   "bible",
+   "blocks",
+   "budget",
+   "format",
+   "mergeConflicts",
+   "meta",
+   "noteTags",
+   "notes",
+   "pageLayout",
+   "pageSize",
+   "plotLines",
+   "research",
+   "rev",
+   "revisions",
+   "sceneLock",
+   "schedule",
+   "scriptColors",
+   "share",
+   "shotOpts",
+   "shots",
+   "version"
+  ],
+  "Project.format=": [
+   "aidraft"
+  ],
+  "Project.meta": [
+   "author",
+   "contact",
+   "credit",
+   "draftDate",
+   "source",
+   "title"
+  ],
+  "Project.plotLines": [
+   "color",
+   "id",
+   "m",
+   "name"
+  ],
+  "Project.pageSize=": [
+   "a4",
+   "letter"
+  ],
+  "Project.blocks": [
+   "color",
+   "id",
+   "synopsis",
+   "text",
+   "type"
+  ],
+  "Project.blocks.type=": [
+   "act",
+   "action",
+   "character",
+   "dialogue",
+   "general",
+   "note",
+   "parenthetical",
+   "scene",
+   "shot",
+   "transition"
+  ],
+  "Project.beatBoard": [
+   "acts",
+   "beats",
+   "canvas",
+   "lanes",
+   "view"
+  ],
+  "Project.beatBoard.acts": [
+   "color",
+   "id",
+   "length",
+   "name"
+  ],
+  "Project.beatBoard.lanes": [
+   "aka",
+   "color",
+   "id",
+   "name"
+  ],
+  "Project.beatBoard.beats": [
+   "color",
+   "comments",
+   "id",
+   "image",
+   "laneId",
+   "length",
+   "sceneId",
+   "start",
+   "text",
+   "title"
+  ],
+  "Project.beatBoard.beats.comments": [
+   "author",
+   "created",
+   "id",
+   "text"
+  ],
+  "Project.beatBoard.canvas": [
+   "chrono",
+   "links",
+   "pos",
+   "scenes",
+   "seq",
+   "tags",
+   "type"
+  ],
+  "Project.beatBoard.canvas.pos[*]": [
+   "x",
+   "y"
+  ],
+  "Project.beatBoard.canvas.links[*]": [
+   "f",
+   "k",
+   "l",
+   "t"
+  ],
+  "Project.beatBoard.canvas.chrono[*]": [
+   "l",
+   "o"
+  ],
+  "Project.beatBoard.canvas.seq[*]": [
+   "a",
+   "l",
+   "n",
+   "s"
+  ],
+  "Project.beatBoard.canvas.tags[*]": [
+   "e",
+   "l",
+   "r",
+   "v"
+  ],
+  "Project.beatBoard.canvas.tags[*].v=": [
+   "+",
+   "+-",
+   "-"
+  ],
+  "Project.beatBoard.view": [
+   "canvas",
+   "mode",
+   "zoom"
+  ],
+  "Project.beatBoard.view.mode=": [
+   "acts",
+   "canvas",
+   "timeline",
+   "treatment"
+  ],
+  "Project.beatBoard.view.canvas": [
+   "x",
+   "y",
+   "zoom"
+  ],
+  "Project.noteTags": [
+   "color",
+   "id",
+   "name"
+  ],
+  "Project.notes": [
+   "author",
+   "blockId",
+   "created",
+   "draft",
+   "end",
+   "id",
+   "quote",
+   "replies",
+   "resolved",
+   "start",
+   "tag",
+   "text"
+  ],
+  "Project.notes.replies": [
+   "author",
+   "created",
+   "id",
+   "text"
+  ],
+  "Project.revisions": [
+   "active",
+   "current",
+   "list",
+   "marks"
+  ],
+  "Project.revisions.list": [
+   "colorIndex",
+   "date",
+   "id",
+   "locked",
+   "name"
+  ],
+  "Project.revisions.marks[*]": [
+   "l",
+   "m"
+  ],
+  "Project.sceneLock": [
+   "locked",
+   "numbers"
+  ],
+  "Project.share": [
+   "owner",
+   "pid"
+  ],
+  "Project.rev": [
+   "lv",
+   "rw",
+   "updatedAt",
+   "version"
+  ],
+  "Project.bible": [
+   "entities",
+   "links"
+  ],
+  "Project.bible.entities": [
+   "aliases",
+   "category",
+   "dayRate",
+   "description",
+   "id",
+   "images",
+   "kind",
+   "name",
+   "updatedAt"
+  ],
+  "Project.bible.entities.kind=": [
+   "character",
+   "location",
+   "prop"
+  ],
+  "Project.bible.links": [
+   "entityId",
+   "id",
+   "note",
+   "sceneId"
+  ],
+  "Project.schedule": [
+   "days"
+  ],
+  "Project.schedule.days": [
+   "callTime",
+   "date",
+   "id",
+   "items",
+   "notes",
+   "title"
+  ],
+  "Project.schedule.days.items": [
+   "bannerKind",
+   "id",
+   "isBanner",
+   "label",
+   "pageCountEighths",
+   "rank",
+   "sceneId"
+  ],
+  "Project.schedule.days.items.bannerKind=": [
+   "end",
+   "lunch",
+   "move",
+   "note"
+  ],
+  "Project.budget": [
+   "currency",
+   "items"
+  ],
+  "Project.budget.currency=": [
+   "CZK",
+   "EUR",
+   "USD"
+  ],
+  "Project.budget.items": [
+   "category",
+   "description",
+   "id",
+   "note",
+   "perShootDay",
+   "quantity",
+   "rate",
+   "unit"
+  ],
+  "Project.budget.items.category=": [
+   "atl",
+   "cast",
+   "crew",
+   "equipment",
+   "locations",
+   "post"
+  ],
+  "Project.budget.items.unit=": [
+   "day",
+   "flat",
+   "hour",
+   "piece",
+   "week"
+  ],
+  "Project.mergeConflicts": [
+   "at",
+   "by",
+   "copy",
+   "cut",
+   "id",
+   "kept",
+   "kind",
+   "onDevice",
+   "other",
+   "place",
+   "res",
+   "state"
+  ],
+  "Project.mergeConflicts.state=": [
+   "gone",
+   "open",
+   "resolved"
+  ],
+  "Project.mergeConflicts.place": [
+   "col",
+   "field",
+   "item"
+  ],
+  "Project.mergeConflicts.copy": [
+   "file",
+   "src"
+  ],
+  "Project.mergeConflicts.copy.src=": [
+   "drive",
+   "file",
+   "shared"
+  ],
+  "Project.mergeConflicts.res": [
+   "at",
+   "by",
+   "chosen",
+   "how"
+  ],
+  "Project.mergeConflicts.res.how=": [
+   "edited",
+   "kept",
+   "other"
+  ],
+  "Project.shots": [
+   "angle",
+   "description",
+   "id",
+   "image",
+   "move",
+   "name",
+   "sceneId",
+   "size"
+  ],
+  "Project.shotOpts": [
+   "orphans"
+  ],
+  "Project.shotOpts.orphans=": [
+   "delete"
+  ],
+  "Project.scriptColors": [
+   "chars",
+   "rules"
+  ],
+  "Project.scriptColors.rules": [
+   "color",
+   "field",
+   "id",
+   "text"
+  ],
+  "Project.pageLayout": [
+   "bottom",
+   "breakAnywhere",
+   "lpi",
+   "std",
+   "target",
+   "top",
+   "width"
+  ],
+  "Project.research": [
+   "cites",
+   "notes",
+   "refs",
+   "style"
+  ],
+  "Project.research.notes": [
+   "created",
+   "id",
+   "links",
+   "page",
+   "quote",
+   "ref",
+   "text",
+   "title",
+   "updated"
+  ],
+  "Project.research.notes.links": [
+   "id",
+   "k"
+  ],
+  "Project.research.notes.links.k=": [
+   "ent",
+   "note",
+   "scene"
+  ],
+  "Project.research.refs": [
+   "accessed",
+   "authors",
+   "container",
+   "doi",
+   "edition",
+   "editors",
+   "id",
+   "isbn",
+   "issue",
+   "key",
+   "lang",
+   "pages",
+   "place",
+   "publisher",
+   "title",
+   "type",
+   "url",
+   "volume",
+   "year"
+  ],
+  "Project.research.refs.authors": [
+   "family",
+   "given",
+   "literal"
+  ],
+  "Project.research.refs.editors": [
+   "family",
+   "given",
+   "literal"
+  ],
+  "Project.research.cites": [
+   "blockId",
+   "end",
+   "id",
+   "locator",
+   "quote",
+   "ref",
+   "start"
+  ],
+  "Project.research.style=": [
+   "apa",
+   "chicago",
+   "iso690",
+   "mla"
+  ],
+  "doc.collections": [
+   "acts",
+   "bchr",
+   "beatimg",
+   "beats",
+   "bedge",
+   "bible",
+   "bimg",
+   "blinks",
+   "bpos",
+   "bscn",
+   "bseq",
+   "btag",
+   "btype",
+   "budget",
+   "ccol",
+   "cgone",
+   "conflicts",
+   "cres",
+   "hrule",
+   "laka",
+   "lanes",
+   "notes",
+   "rcite",
+   "revmarks",
+   "rnote",
+   "rord",
+   "rref",
+   "scenenums",
+   "sdays",
+   "shotimg",
+   "shots",
+   "strips"
+  ],
+  "doc.f": [
+   "budgetCur",
+   "lock",
+   "meta",
+   "noteTags",
+   "pageLayout",
+   "pageSize",
+   "plotLines",
+   "rev",
+   "rstyle",
+   "rw",
+   "shotOpts"
+  ],
+  "doc.entries": [
+   "acts",
+   "f",
+   "laka",
+   "lanes"
+  ],
+  "elements": [
+   "act",
+   "action",
+   "character",
+   "dialogue",
+   "general",
+   "note",
+   "parenthetical",
+   "scene",
+   "shot",
+   "transition"
+  ]
+ }
+}
