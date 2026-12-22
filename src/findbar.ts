@@ -89,6 +89,9 @@ export function occurrences(n: number): string {
   return `${n} ${n === 1 ? 'výskyt' : n >= 2 && n <= 4 ? 'výskyty' : 'výskytů'}`;
 }
 
+/** Said in „Kde hledat“: the stash (#355, D-173) is not searched – its panel has a filter. */
+export const STASH_FIND_NOTE = 'Odkladiště se neprohledává – hledejte filtrem v jeho panelu.';
+
 const mk = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);
   if (cls) el.className = cls;
@@ -510,6 +513,8 @@ export class FindBar {
     const ah = mk('div', 'find-where-head');
     ah.textContent = 'Oblasti';
     areas.append(ah, check('Scénář', o.script, (on) => this.setOptions({ script: on })), check('Synopse scén', o.synopsis, (on) => this.setOptions({ synopsis: on })));
+    // The stash (#355) is not searched: it has its own filter.
+    areas.append(Object.assign(mk('p', 'find-where-note'), { textContent: STASH_FIND_NOTE }));
     const types = mk('div', 'find-where-sec');
     const th = mk('div', 'find-where-head');
     th.textContent = 'Typy prvků ve scénáři';
