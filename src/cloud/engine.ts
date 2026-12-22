@@ -18,7 +18,7 @@
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
@@ -731,7 +731,12 @@ export class SyncEngine {
         // Branches (D-179): known here as alternates are; a project that never had one stays without them.
         branches: ((b) => (b.length || base.branches ? b : undefined))(items('brn')),
         // Translations (D-181): known here as alternates are; a project that never had one stays without them.
-        translations: ((t) => (t.length || base.translations ? t : undefined))(items('tr')),
+        // Only a record stored under its own key (`<lang>:<paragraph>`) – never two of one paragraph – by key.
+        translations: ((t) => (t.length || base.translations ? t : undefined))(
+          items<Translation>('tr')
+            .filter((x) => typeof x.l === 'string' && typeof x.b === 'string' && x.id === trId(x.l, x.b))
+            .sort((a, b) => (a.id < b.id ? -1 : 1)),
+        ),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),

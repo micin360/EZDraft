@@ -16,6 +16,7 @@ import {
   progress,
   setTranslation,
   stateOf,
+  TR_FULL_MSG,
   translatedProject,
   TrHistory,
   trEntries,
@@ -26,7 +27,7 @@ import { startLang, trKey } from '../src/translation';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel, resolveConflict } from '../src/conflicts';
-import { cleanTranslation, cleanTranslations, newProject, normalizeProject, translationsPartial, TRANSLATION_TEXT_MAX, type Block, type Project, type Translation } from '../src/types';
+import { cleanTranslation, cleanTranslations, newProject, normalizeProject, translationsPartial, TRANSLATION_TEXT_MAX, TRANSLATIONS_MAX, TRANSLATIONS_TEXT_TOTAL, type Block, type Project, type Translation } from '../src/types';
 import { otherChanges } from '../src/branchmerge';
 
 let fails = 0;
@@ -85,6 +86,22 @@ function project(): Project {
   eq('editing the translation makes it current', stateOf(blk(p, 'a1'), trMap(p, 'en').get('a1')), 'done');
   eq('an empty text removes it', [setTranslation(p, 'en', blk(p, 'a1'), '   '), trMap(p, 'en').has('a1'), setTranslation(p, 'en', blk(p, 'a1'), '')], [true, false, false]);
   eq('no translation: none', stateOf(blk(p, 'a1'), undefined), 'none');
+  eq('a record without a fingerprint (written elsewhere): done', stateOf(blk(p, 'a1'), { id: 'en:a1', b: 'a1', l: 'en', text: 'x' }), 'done');
+  setTranslation(p, 'en', blk(p, 'a1'), 'Petr cooks goulash.');
+  blk(p, 'a1').text = 'Petr vaří bramboračku.';
+  eq('the same text after the original changed: current again', [setTranslation(p, 'en', blk(p, 'a1'), 'Petr cooks goulash.'), stateOf(blk(p, 'a1'), trMap(p, 'en').get('a1'))], [true, 'done']);
+  eq('a paragraph id reading would drop: refused, nothing kept', [setTranslation(p, 'en', { id: 'a b', text: 'x' }, 'y'), setTranslation(p, 'en', { id: '', text: 'x' }, 'y'), trMap(p, 'en').size], [false, false, 1]);
+}
+
+// ---- the limits: a project that would not save is refused, never cut on reopening
+{
+  const p = project();
+  p.translations = Array.from({ length: TRANSLATIONS_MAX }, (_, i) => ({ id: `en:x${i}`, b: `x${i}`, l: 'en', text: 'a' }));
+  eq('past the most records: refused (full), an existing one still edited', [setTranslation(p, 'en', blk(p, 'a1'), 'x'), setTranslation(p, 'en', { id: 'x1', text: '' }, 'b'), p.translations.length], ['full', true, TRANSLATIONS_MAX]);
+  const big = 'x'.repeat(TRANSLATION_TEXT_MAX);
+  p.translations = Array.from({ length: TRANSLATIONS_TEXT_TOTAL / TRANSLATION_TEXT_MAX }, (_, i) => ({ id: `en:x${i}`, b: `x${i}`, l: 'en', text: big }));
+  eq('past the most text: refused (full), a shorter text still saved', [setTranslation(p, 'en', blk(p, 'a1'), 'x'), setTranslation(p, 'en', { id: 'x0', text: '' }, 'short')], ['full', true]);
+  eq('the message says why and what to do', TR_FULL_MSG.includes('Smažte'), true);
 }
 
 // ---- the rows, the progress, the languages
@@ -112,15 +129,29 @@ function project(): Project {
   const p = project();
   p.textMarks = [
     { blockId: 'a1', start: 0, end: 4, kind: 'bold' },
+    { blockId: 'a1', start: 2, end: 5, kind: 'highlight' },
+    { blockId: 'a1', start: 3, end: 4, kind: 'footnote', note: { id: 'fn1', text: 'Poznámka.' } },
     { blockId: 'a2', start: 0, end: 3, kind: 'italic' },
-  ] as Project['textMarks'];
+  ] as unknown as Project['textMarks'];
+  p.revisions.list = [
+    { id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-01-01', locked: true },
+    { id: 'r2', colorIndex: 2, name: 'Růžová', date: '2026-02-01', locked: false },
+  ];
+  p.revisions.marks = { a1: { m: [[0, 2, 'r2'], [3, 5, 'r1']] }, a2: { m: [[0, 2, 'r1']] } };
   setTranslation(p, 'en', blk(p, 'a1'), 'Petr cooks.');
   setTranslation(p, 'en', blk(p, 'c1'), 'PETER');
+  setTranslation(p, 'en', blk(p, 'n1'), 'working note');
+  setTranslation(p, 'en', blk(p, 'e1'), 'empty');
   const before = clone(p);
   const t = translatedProject(p, 'en');
   eq('translated paragraphs take their text, the others stay in the original', t.blocks.map((b) => b.text), ['INT. KUCHYNĚ - DEN', 'Petr cooks.', 'PETER', 'Dobré ráno.', 'pracovní poznámka', '', 'EXT. LES - NOC', 'Tma.']);
   eq('ids and types kept', t.blocks.map((b) => `${b.id}/${b.type}`), p.blocks.map((b) => `${b.id}/${b.type}`));
-  eq('formatting of a translated paragraph left out, the rest kept', t.textMarks!.map((m) => m.blockId), ['a2']);
+  eq('formatting and highlights of a translated paragraph left out, its footnote kept at its end, the rest kept', t.textMarks!.map((m) => `${m.blockId}/${m.kind}/${m.start}-${m.end}`), ['a1/footnote/10-11', 'a2/italic/0-3']);
+  eq('revision marks: a translated paragraph whole with its latest revision, the others as they were', t.revisions.marks, { a1: { m: [[0, 11, 'r2']] }, a2: { m: [[0, 2, 'r1']] } });
+  const om = project();
+  blk(om, 's2').text = 'OMITTED';
+  setTranslation(om, 'en', { id: 's2', text: 'EXT. LES - NOC' }, 'EXT. FOREST - NIGHT');
+  eq('an omitted scene’s heading: no row, never translated in the export', [trRows(om, 'en').some((r) => r.block.id === 's2'), translatedProject(om, 'en').blocks.find((b) => b.id === 's2')!.text], [false, 'OMITTED']);
   eq('the project itself never changes', JSON.stringify(p), JSON.stringify(before));
   eq('a language without translations: the original', translatedProject(p, 'de').blocks.map((b) => b.text), p.blocks.map((b) => b.text));
 }
@@ -168,6 +199,27 @@ function project(): Project {
   const step = diffTr(b0, trEntries(r))!;
   setTranslation(r, 'en', blk(r, 'a1'), 'Other.');
   eq('a step touches only its records', [applyTrStep(r, step, 'undo'), trMap(r, 'en').has('a2'), trMap(r, 'en').get('a1')?.text], [true, false, 'Other.']);
+  // A collaborator's change in the middle of typing is never joined into one's own step: Zpět takes back only one's own part.
+  let t2 = 0;
+  const h3 = new TrHistory(() => t2);
+  const s = project();
+  const type = (text: string) => {
+    const before = trEntries(s, ['en:a1']);
+    setTranslation(s, 'en', blk(s, 'a1'), text);
+    h3.record(before, trEntries(s, ['en:a1']), 'a1');
+  };
+  type('Petr');
+  s.translations!.find((x) => x.id === 'en:a1')!.text = 'Petr (theirs)';
+  t2 += 100;
+  type('Petr (theirs) cooks.');
+  eq('a collaborator’s change while typing: never joined, Zpět leaves their part', [h3.undo(s), trMap(s, 'en').get('a1')?.text], ['ok', 'Petr (theirs)']);
+  h3.seal();
+  type('X');
+  t2 += 100;
+  const before3 = trEntries(s, ['en:d1']);
+  setTranslation(s, 'en', blk(s, 'd1'), 'Hi.');
+  h3.record(before3, trEntries(s, ['en:d1']), 'd1');
+  eq('another field: a step of its own', [h3.undo(s), trMap(s, 'en').has('d1'), trMap(s, 'en').get('a1')?.text], ['ok', false, 'X']);
 }
 
 // ---- nothing lost after a restart (saved and read)
@@ -191,6 +243,10 @@ function project(): Project {
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const got = b.read(project());
   eq('read back', got.translations!.slice().sort(byId), p.translations!.slice().sort(byId));
+  const odd = new SyncEngine('inline');
+  Y.applyUpdate(odd.doc, Y.encodeStateAsUpdate(a.doc));
+  odd.doc.getMap('tr').set('fr:a1', odd.doc.getMap('tr').get('en:a1'));
+  eq('an item under another key than its own (language:paragraph): not read, never two of one paragraph', odd.read(project()).translations!.map((x) => x.id), ['de:a1', 'en:a1']);
   const q = clone(got);
   const writes: string[] = [];
   b.doc.getMap('tr').observe((ev) => writes.push(...ev.keysChanged));

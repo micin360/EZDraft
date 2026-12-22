@@ -295,6 +295,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('outside the workspaces', ['Numpad9', 'Numpad0', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null]);
   // The tenth workspace (#360, D-181) is on Alt+0.
   eq('Alt+0 → Překlad, the tenth', [workspaceForKey(key('Digit0')), altDigit(WORKSPACES.find((w) => w.id === 'translation')!)], ['translation', 0]);
+  eq('Překlad: its own history (↶ ↷), Ctrl+P the script, no paper on screen', [historyOwner('translation'), printTarget('translation'), scriptOnScreen('translation')], ['translation', 'script', false]);
   eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
   eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
   eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');

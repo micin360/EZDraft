@@ -11,7 +11,9 @@
  * History (as research's, D-149 / D-140): translations are flattened into entries, a step remembers only the
  * ones it changed; undo / redo is all or nothing – an entry a collaborator changed meanwhile skips the step.
  */
-import { isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, translationsPartial, type Block, type Project, type Translation } from './types';
+import { cleanTranslation, isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, TRANSLATIONS_MAX, TRANSLATIONS_TEXT_TOTAL, translationsPartial, type Block, type Project, type Translation } from './types';
+import { isOmittedHeading } from './scenes';
+import { STYLE_KINDS } from './textmarks';
 import { stableStringify } from './cloud/engine';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
@@ -108,7 +110,11 @@ export function langsOf(p: Pick<Project, 'translations'>): string[] {
 }
 
 /** Whether a paragraph is translated: a script paragraph with text (a working note is no text of the script). */
-export const translatable = (b: Pick<Block, 'type' | 'text'>): boolean => !isNote(b) && !!stripInvisible(b.text).trim();
+/**
+ * Whether a paragraph is translated: a script paragraph with text – not a working note (no text of the script)
+ * nor an omitted scene's OMITTED heading (the exports must still know it, #355).
+ */
+export const translatable = (b: Pick<Block, 'type' | 'text'>): boolean => !isNote(b) && !isOmittedHeading(b) && !!stripInvisible(b.text).trim();
 
 export type RowState = 'none' | 'done' | 'stale';
 
@@ -166,12 +172,17 @@ export function progress(p: Pick<Project, 'translations' | 'blocks'>, l: string)
 /** The text of a translation as kept: no invisible characters, within the limit (lines kept). */
 const cleanText = (text: string): string => stripInvisible(text).slice(0, TRANSLATION_TEXT_MAX);
 
+/** Said when a translation can't be kept: the project has too many translations. */
+export const TR_FULL_MSG = `Překlady projektu mají dohromady příliš mnoho textu (nejvýš ${TRANSLATIONS_MAX.toLocaleString('cs')} odstavců a ${TRANSLATIONS_TEXT_TOTAL.toLocaleString('cs')} znaků) – překlad se neuložil. Smažte nejdřív překlad jazyka, který už nepotřebujete.`;
+
 /**
- * A paragraph's translation set (made from the original as it is now); an empty text removes it. False = no
- * change (the same text, a language that is no language).
+ * A paragraph's translation set (made from the original `block.text` – the one the translator sees); an empty
+ * text removes it. False = no change (the same text, a language that is no language, a paragraph id no
+ * translation can be kept for); 'full' = refused, the project has too many translations (TR_FULL_MSG).
  */
-export function setTranslation(p: Project, l: string, block: Pick<Block, 'id' | 'text'>, text: string): boolean {
-  if (!isLangTag(l)) return false;
+export function setTranslation(p: Project, l: string, block: Pick<Block, 'id' | 'text'>, text: string): boolean | 'full' {
+  // Only what reading keeps (a valid language, a paragraph id within the limits) – never a record lost on reopening.
+  if (!cleanTranslation({ b: block.id, l, text: '' })) return false;
   const t = cleanText(text);
   const id = trId(l, block.id);
   const list = p.translations;
@@ -183,6 +194,8 @@ export function setTranslation(p: Project, l: string, block: Pick<Block, 'id' | 
   }
   const h = fingerprint(block.text);
   if (i >= 0 && list![i].text === t && list![i].h === h) return false;
+  const grows = t.length - (i >= 0 ? list![i].text.length : 0);
+  if ((i < 0 && translationsOf(p).length >= TRANSLATIONS_MAX) || (grows > 0 && translationsOf(p).reduce((n, x) => n + x.text.length, grows) > TRANSLATIONS_TEXT_TOTAL)) return 'full';
   const rec: Translation = { id, b: block.id, l, text: t, h };
   if (i >= 0) list![i] = rec;
   else ensureTranslations(p).push(rec);
@@ -226,7 +239,33 @@ export function translatedProject(p: Project, l: string): Project {
     return { ...b, text: t.text };
   });
   const out: Project = { ...p, blocks };
-  if (p.textMarks) out.textMarks = p.textMarks.filter((m) => !done.has(m.blockId));
+  const len = new Map(blocks.map((b) => [b.id, b.text.length]));
+  // Formatting and highlights of a translated paragraph do not fit its text: left out. A footnote is content –
+  // kept, after the translated paragraph's last character (its text stays as written).
+  if (p.textMarks) {
+    const style = new Set<string>([...STYLE_KINDS, 'highlight']);
+    out.textMarks = p.textMarks.flatMap((m) => {
+      if (!done.has(m.blockId)) return [m];
+      if (style.has(m.kind)) return [];
+      const n = len.get(m.blockId) ?? 0;
+      return n ? [{ ...m, start: n - 1, end: n }] : [];
+    });
+  }
+  // Revision marks are ranges of the original's text: a translated paragraph is marked as a whole with its
+  // latest revision (the margin's star stays), never with ranges pointing into another text.
+  const marks = p.revisions?.marks;
+  if (marks) {
+    const order = new Map(p.revisions.list.map((r, i) => [r.id, i]));
+    let next: typeof marks | null = null;
+    for (const id of done) {
+      const r = marks[id];
+      if (!r) continue;
+      next ??= { ...marks };
+      const rev = r.m.reduce<string | null>((best, x) => (best === null || (order.get(x[2]) ?? -1) > (order.get(best) ?? -1) ? x[2] : best), null);
+      next[id] = { ...r, m: rev === null ? [] : [[0, len.get(id) ?? 0, rev]] };
+    }
+    if (next) out.revisions = { ...p.revisions, marks: next };
+  }
   return out;
 }
 

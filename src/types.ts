@@ -1349,9 +1349,15 @@ export interface Translation {
   text: string;
   h?: string;
 }
-/** Limits (D-181): a translation's text is cut, a longer list is cut when read. */
+/**
+ * Limits (D-181): a translation's text is cut; no new translation past TRANSLATIONS_MAX records or past
+ * TRANSLATIONS_TEXT_TOTAL characters of all of them (a project must always stay small enough to save); reading
+ * cuts only past twice the records (an undo or a merge may go a little past – never dropped then).
+ */
 export const TRANSLATION_TEXT_MAX = 50_000;
 export const TRANSLATIONS_MAX = 100_000;
+export const TRANSLATIONS_TEXT_TOTAL = 10_000_000;
+const TRANSLATIONS_READ_MAX = 2 * TRANSLATIONS_MAX;
 /** A language tag of a translation: „cs“, „en“, „en-GB“, „pt-BR“ … (a newer app's language is kept). */
 export const isLangTag = (v: unknown): v is string => typeof v === 'string' && /^[a-z]{2,3}(-[A-Z][A-Za-z]{1,3})?$/.test(v);
 /** The record id of a paragraph's translation into a language. */
@@ -1370,7 +1376,7 @@ export function cleanTranslation(v: unknown): Translation | null {
 /** The translations of a file: unknown (undefined) when the file has none – never „empty“ (as alternates). Idempotent. */
 export function cleanTranslations(raw: unknown): Translation[] | undefined {
   if (!Array.isArray(raw)) return undefined;
-  return cleanList(raw, cleanTranslation, TRANSLATIONS_MAX);
+  return cleanList(raw, cleanTranslation, TRANSLATIONS_READ_MAX);
 }
 
 /**

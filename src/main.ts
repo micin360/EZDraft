@@ -2130,6 +2130,7 @@ function applyReadOnly() {
   const ro = cloudReadOnly || lock;
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
+  translationView.setReadOnly(ro);
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -3858,6 +3859,16 @@ function fileMenu(): MenuItem[] {
       ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
     },
     {
+      // The Překlad workspace (#360, D-181) with its keys.
+      label: 'Překlad',
+      submenu: ((here) => [
+        { label: 'Otevřít pracoviště Překlad', hint: TR_KEYS.open, action: () => switchWorkspace('translation') },
+        { label: 'Další odstavec k překladu', hint: TR_KEYS.next, disabled: !here, action: () => translationView.run('next') },
+        { label: 'Exportovat přeložený scénář…', action: () => translationView.run('export') },
+        { label: 'Smazat překlad jazyka…', disabled: !here || isReadOnly(), action: () => void translationView.deleteLanguage() },
+      ])(state.view === 'translation'),
+    },
+    {
       // Paragraph alternates (#346, D-172) with their keys; where the script is on screen.
       label: 'Alternativy odstavců',
       submenu: ((script, ro) => [
@@ -4911,7 +4922,6 @@ registerCommands([
 ]);
 // Translation mode (#360, D-181): the Překlad workspace's commands (its bar's buttons come in as a source too).
 registerCommands([
-  { id: 'translation.next', label: 'Překlad: další odstavec k překladu', group: 'Překlad', keys: TR_KEYS.next, keywords: 'translation přeložit nepřeložený', when: { views: ['translation'] }, run: () => translationView.run('next') },
   { id: 'translation.done', label: 'Překlad: odpovídá změněnému originálu (Hotovo)', group: 'Překlad', keys: TR_KEYS.done, keywords: 'translation hotovo změněný originál', when: { views: ['translation'], write: true }, run: () => translationView.run('done') },
   { id: 'translation.editor', label: 'Překlad: ukázat odstavec v Editoru', group: 'Překlad', keys: TR_KEYS.editor, keywords: 'translation originál editor', when: { views: ['translation'] }, run: () => translationView.run('editor') },
   { id: 'translation.export', label: 'Exportovat přeložený scénář…', group: 'Překlad', keywords: 'translation export tisk pdf fountain final draft překlad', run: () => translationView.run('export') },

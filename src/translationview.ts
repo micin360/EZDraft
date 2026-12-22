@@ -10,7 +10,7 @@
  * a field the previous / next field, Alt+Enter the paragraph in the Editor, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z (Ctrl+Y)
  * Zpět / Znovu – in the fields too (the workspace's history, not the field's).
  */
-import { ELEMENT_LABELS, trId, type Block, type Project } from './types';
+import { ELEMENT_LABELS, TRANSLATION_TEXT_MAX, trId, type Block, type Project } from './types';
 import type { SceneInfo } from './scenes';
 import {
   deleteLang,
@@ -22,6 +22,7 @@ import {
   progress,
   setTranslation,
   stateOf,
+  TR_FULL_MSG,
   TR_KEYS,
   TR_LANGS,
   TrHistory,
@@ -96,6 +97,9 @@ function writeKey(v: string) {
   }
 }
 
+/** Ids of the „changed original“ notes (a field is described by its own). */
+let staleIds = 0;
+
 /** How many rows are drawn at once; more come as the list scrolls (a long script stays quick). */
 const CHUNK = 300;
 
@@ -117,8 +121,10 @@ export class TranslationView {
     root.classList.add('translation');
     root.addEventListener('keydown', (e) => this.onKey(e));
     root.addEventListener('focusin', (e) => {
-      const id = (e.target as Element | null)?.closest?.<HTMLElement>('.tr-row')?.dataset.id;
-      if (id) this.lastRow = id;
+      const row = (e.target as Element | null)?.closest?.<HTMLElement>('.tr-row');
+      if (row?.dataset.id) this.lastRow = row.dataset.id;
+      // Another field while a redraw waits (a collaborator's change): it shows the project's text before typing.
+      if (row && this.pending && e.target instanceof HTMLTextAreaElement) this.syncRow(row, e.target);
     });
     bar?.addEventListener('keydown', (e) => this.onKey(e));
     // Keys pressed outside the workspace's fields while it is shown (the page after Alt+0).
@@ -155,10 +161,10 @@ export class TranslationView {
     this.visible = v;
     if (!v) return;
     this.render();
-    // Shown by Alt+0 / the switcher: the first field to translate takes the focus (its keys work at once).
+    // Shown by Alt+0 / the switcher: „Další k překladu“ takes the focus (Enter starts; no field is typed into by surprise).
     const a = document.activeElement;
     if (!was && (!a || a === document.body || !(a as HTMLElement).isConnected || (a as HTMLElement).offsetParent === null)) {
-      (this.root.querySelector<HTMLElement>('.tr-row[data-state="none"] .tr-text, .tr-row[data-state="stale"] .tr-text') ?? this.root.querySelector<HTMLElement>('.tr-text'))?.focus();
+      ((this.bar ?? this.root).querySelector<HTMLElement>('.tr-next') ?? this.root.querySelector<HTMLElement>('.tr-text'))?.focus();
     }
   }
 
@@ -175,6 +181,13 @@ export class TranslationView {
       return;
     }
     this.render();
+  }
+
+  /** Read-only switched (another device's lock, a shared project's role): the fields follow at once. */
+  setReadOnly(ro: boolean) {
+    this.root.classList.toggle('read-only', ro);
+    for (const ta of this.root.querySelectorAll<HTMLTextAreaElement>('.tr-text')) ta.readOnly = ro;
+    for (const b of this.root.querySelectorAll<HTMLButtonElement>('.tr-done')) b.disabled = ro;
   }
 
   /** The status bar's summary: how far the translation is. */
@@ -216,6 +229,7 @@ export class TranslationView {
 
   /** An edit of the translations `ids` (record ids) as a step of the history (`group`: typing into one field joins). */
   private edit(ids: string[], f: (p: Project) => unknown, group?: string): boolean {
+    // (f's result is the caller's: setTranslation's 'full' is read there.)
     if (this.host.readOnly()) return false;
     const p = this.host.project();
     const before = trEntries(p, ids);
@@ -232,9 +246,34 @@ export class TranslationView {
 
   private typed(row: HTMLElement, ta: HTMLTextAreaElement) {
     const id = row.dataset.id!;
-    const b = this.blockNow(id) ?? { id, text: row.dataset.orig ?? '' };
     const l = this.language;
-    this.edit([trId(l, id)], (p) => setTranslation(p, l, b, ta.value), `t:${l}:${id}`);
+    // The fingerprint of the original the row shows (a collaborator's change meanwhile keeps it „changed“).
+    const b = { id, text: row.dataset.orig ?? this.blockNow(id)?.text ?? '' };
+    const saved = () => trMap(this.host.project(), l).get(id)?.text ?? '';
+    if (this.host.readOnly()) {
+      ta.value = saved();
+      ta.readOnly = true;
+      return this.host.say('Projekt je teď jen pro čtení – překlad se neuložil.');
+    }
+    let r = false as boolean | 'full';
+    this.edit([trId(l, id)], (p) => (r = setTranslation(p, l, b, ta.value)), `t:${l}:${id}`);
+    if (r === 'full') {
+      ta.value = saved();
+      this.host.say(TR_FULL_MSG);
+    }
+    this.updateRow(row);
+  }
+
+  /** A drawn row brought up to the project (the original, the translation, its state) – before it is typed into. */
+  private syncRow(row: HTMLElement, ta: HTMLTextAreaElement) {
+    const id = row.dataset.id!;
+    const b = this.blockNow(id);
+    if (!b) return;
+    row.dataset.orig = b.text;
+    const src = row.querySelector<HTMLElement>('.tr-src');
+    if (src) src.textContent = b.text;
+    const t = trMap(this.host.project(), this.language).get(id)?.text ?? '';
+    if (ta.value !== t) ta.value = t;
     this.updateRow(row);
   }
 
@@ -253,13 +292,14 @@ export class TranslationView {
   async deleteLanguage() {
     if (this.host.readOnly()) return;
     const l = this.language;
-    const ids = langIds(this.host.project(), l);
-    if (!ids.length) return this.host.say(`Projekt nemá překlad do jazyka ${langLabel(l)}.`);
-    const ok = await ask(`Smazat celý překlad do jazyka ${langLabel(l)} (${ids.length} ${ids.length === 1 ? 'odstavec' : ids.length < 5 ? 'odstavce' : 'odstavců'})? Originál scénáře se nemění. Vrátíte ho jedním Zpět.`, { ok: 'Smazat překlad', cancel: 'Zrušit' }).catch(() => false);
+    const count = langIds(this.host.project(), l).length;
+    if (!count) return this.host.say(`Projekt nemá překlad do jazyka ${langLabel(l)}.`);
+    const ok = await ask(`Smazat celý překlad do jazyka ${langLabel(l)} (${count} ${count === 1 ? 'odstavec' : count < 5 ? 'odstavce' : 'odstavců'})? Originál scénáře se nemění. Vrátíte ho jedním Zpět.`, { ok: 'Smazat překlad', cancel: 'Zrušit' }).catch(() => false);
     if (!ok || this.host.readOnly()) return;
     this.history.seal();
     let n = 0;
-    this.edit(ids, (p) => (n = deleteLang(p, l)));
+    // The records as they are now (a collaborator's added meanwhile too – Zpět brings back every one deleted).
+    this.edit(langIds(this.host.project(), l), (p) => (n = deleteLang(p, l)));
     this.render();
     if (n) this.host.say(`Překlad do jazyka ${langLabel(l)} smazán. Vrátíte ho přes Zpět (Ctrl+Z).`);
   }
@@ -268,6 +308,10 @@ export class TranslationView {
   next(): boolean {
     const p = this.host.project();
     const todo = trRows(p, this.language, 'todo');
+    if (!todo.length && !trRows(p, this.language).length) {
+      this.host.say('Scénář zatím nemá text k překladu – napište ho v Editoru (Alt+1).');
+      return false;
+    }
     if (!todo.length) {
       this.host.say(`Všechny odstavce jsou přeložené (${langLabel(this.language)}).`);
       return false;
@@ -379,6 +423,11 @@ export class TranslationView {
     row.dataset.state = state;
     const stale = row.querySelector<HTMLElement>('.tr-stale');
     if (stale) stale.hidden = state !== 'stale';
+    const ta = row.querySelector<HTMLTextAreaElement>('.tr-text');
+    if (ta && stale) {
+      if (state === 'stale') ta.setAttribute('aria-describedby', stale.id);
+      else ta.removeAttribute('aria-describedby');
+    }
   }
 
   private renderBar(p: Project): HTMLElement[] {
@@ -436,6 +485,7 @@ export class TranslationView {
     go.tabIndex = -1;
     go.addEventListener('click', () => this.host.openBlock(r.block.id));
     const text = h('div', 'tr-src', r.block.text);
+    text.dir = 'auto';
     orig.append(go, text);
 
     const cell = h('div', 'tr-cell');
@@ -446,11 +496,14 @@ export class TranslationView {
     ta.spellcheck = true;
     ta.rows = Math.max(1, Math.min(12, r.block.text.split('\n').length));
     ta.readOnly = ro;
+    ta.maxLength = TRANSLATION_TEXT_MAX;
     ta.setAttribute('aria-label', `Překlad – ${ELEMENT_LABELS[r.block.type]}: ${iso(r.block.text.length > 60 ? `${r.block.text.slice(0, 60)}…` : r.block.text)}`);
     ta.title = `${TR_KEYS.next}: další k překladu · ↑ ↓ na kraji pole: sousední odstavec`;
     ta.addEventListener('input', () => this.typed(row, ta));
     const stale = h('div', 'tr-stale');
+    stale.id = `tr-stale-${++staleIds}`;
     stale.setAttribute('role', 'note');
+    if (r.state === 'stale') ta.setAttribute('aria-describedby', stale.id);
     stale.append(h('span', '', 'Originál se od překladu změnil. '));
     const done = btn('btn tr-done', 'Hotovo', `Překlad odpovídá změněnému originálu (${TR_KEYS.done})`);
     done.disabled = ro;
@@ -516,12 +569,22 @@ export class TranslationView {
     if (!list) return;
     const rows = trRows(this.host.project(), this.language, this.filter);
     if (this.shown >= rows.length) return;
-    // Appended, never drawn again: a field being typed in keeps its focus and text.
+    // Appended, never drawn again: a field being typed in keeps its focus and text. The rows after the last drawn
+    // one (the list may have changed since – translated rows left „K překladu“, a collaborator added paragraphs).
+    const drawn = new Set(Array.from(list.querySelectorAll<HTMLElement>('.tr-row'), (x) => x.dataset.id));
+    const last = list.lastElementChild instanceof HTMLElement ? list.lastElementChild.dataset.id : undefined;
+    const from = Math.max(0, rows.findIndex((r) => r.block.id === last) + 1);
     const scenes = new Map(this.host.scenes().map((s) => [s.id, s]));
     const ro = this.host.readOnly();
     const src = this.host.sourceLang();
-    for (const r of rows.slice(this.shown, this.shown + CHUNK)) list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, this.language));
-    this.shown += CHUNK;
+    let n = 0;
+    for (const r of rows.slice(from)) {
+      if (n >= CHUNK) break;
+      if (drawn.has(r.block.id)) continue;
+      list.append(this.renderRow(r, scenes.get(r.block.id), ro, src, this.language));
+      n++;
+    }
+    this.shown = drawn.size + n;
     const note = this.root.querySelector<HTMLElement>('.tr-more-rows');
     if (note) {
       note.textContent = `Další odstavce se ukážou při posunu dolů (${rows.length - this.shown}).`;
