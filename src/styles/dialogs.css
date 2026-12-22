@@ -241,3 +241,82 @@ dialog.stats-dialog {
 .pt-layout {
   margin: var(--sp-3) 0 var(--sp-2);
 }
+
+/* Writing sprint (#300) */
+.sprint-dialog {
+  width: min(720px, calc(100vw - 32px));
+}
+.sp-now {
+  margin: 0 0 var(--sp-3);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.sp-run,
+.sp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-2);
+}
+.sp-k {
+  min-width: 9em;
+  font-weight: 600;
+}
+.sprint-dialog .sp-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+}
+.sp-field input {
+  width: 8ch;
+}
+.sp-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.sp-err {
+  margin: var(--sp-2) 0 0;
+  color: var(--danger);
+}
+.sprint-dialog .sp-pref {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0;
+}
+.sp-h {
+  margin: var(--sp-3) 0 var(--sp-1);
+}
+.sp-totals {
+  margin: 0 0 var(--sp-2);
+  color: var(--text-2);
+}
+.sp-table-wrap {
+  max-height: 40vh;
+  overflow: auto;
+}
+.sp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.sp-table th,
+.sp-table td {
+  padding: 2px var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.sp-table td:last-child {
+  max-width: 18ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

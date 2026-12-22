@@ -3,7 +3,7 @@
  * smallest change of the vertical margins and line spacing (within LAYOUT_LIMITS) that meets it, the
  * steps of Zpět / Znovu and the words shown for them. Pure logic – the dialog is in pagetargetview.ts.
  */
-import { blockLines, paginateLines, linesPerPage } from './paginate';
+import { blockLines, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
 import {
   cleanPageLayout,
   isStandardGeometry,
@@ -69,11 +69,11 @@ export interface FitResult {
  * The smallest change (D-148) that gives `target` pages – shorter or longer. Not reachable within the
  * limits: the geometry coming closest (the least change among equally close ones).
  */
-export function fitLayout(blocks: Block[], size: PageSize, target: number): FitResult {
-  const heights = blocks.map(blockLines);
+export function fitLayout(blocks: Block[], size: PageSize, target: number, rules: PageRules = STANDARD_RULES): FitResult {
+  const heights = blocks.map((b) => blockLines(b, rules));
   let best: { g: PageGeometry; pages: number; off: number; cost: number } | null = null;
   for (const [lines, g] of geometriesByLines(size)) {
-    const pages = paginateLines(blocks, lines, heights).pageCount;
+    const pages = paginateLines(blocks, lines, heights, rules).pageCount;
     const off = Math.abs(pages - target);
     const cost = layoutCost(g);
     if (!best || off < best.off || (off === best.off && cost < best.cost - 1e-9)) best = { g, pages, off, cost };
@@ -84,7 +84,7 @@ export function fitLayout(blocks: Block[], size: PageSize, target: number): FitR
 
 // ------------------------------------------------------------------ steps (Zpět / Znovu)
 
-export type LayoutField = 'target' | 'top' | 'bottom' | 'lpi' | 'std';
+export type LayoutField = 'target' | 'top' | 'bottom' | 'lpi' | 'std' | 'width' | 'breakAnywhere';
 type Fields = Partial<Record<LayoutField, number | true | undefined>>;
 
 /** A change of the page layout: the fields it changes, from what to what (D-140: only those are checked). */
@@ -93,10 +93,10 @@ export interface LayoutStep {
   to: Fields;
 }
 
-const FIELDS: LayoutField[] = ['target', 'top', 'bottom', 'lpi', 'std'];
+const FIELDS: LayoutField[] = ['target', 'top', 'bottom', 'lpi', 'std', 'width', 'breakAnywhere'];
 
 /** The layout's fields as they are (the standard geometry when the project has none). */
-export function layoutFields(p: Pick<Project, 'pageLayout'>): Required<Pick<PageLayout, 'top' | 'bottom' | 'lpi'>> & Pick<PageLayout, 'target' | 'std'> {
+export function layoutFields(p: Pick<Project, 'pageLayout'>): Required<Pick<PageLayout, 'top' | 'bottom' | 'lpi'>> & Pick<PageLayout, 'target' | 'std' | 'width' | 'breakAnywhere'> {
   const l = p.pageLayout;
   return { ...STANDARD_GEOMETRY, ...(l ?? {}) };
 }
@@ -143,6 +143,11 @@ export const geometryStep = (p: Pick<Project, 'pageLayout'>, g: PageGeometry) =>
 export const resetStep = (p: Pick<Project, 'pageLayout'>) => geometryStep(p, STANDARD_GEOMETRY);
 /** „Zachovat standard“ (true) or let the app fit the layout (false). */
 export const keepStandardStep = (p: Pick<Project, 'pageLayout'>, keep: boolean) => layoutStep(p, { std: keep ? true : undefined });
+
+/** The width preset (#298): Modern = full-width lines of 61 characters, Standard = 60. */
+export const widthStep = (p: Pick<Project, 'pageLayout'>, width: 60 | 61) => layoutStep(p, { width: width === 61 ? 61 : undefined });
+/** Paragraphs and speeches break between any lines (true) or only at the end of a sentence (#298). */
+export const breakStep = (p: Pick<Project, 'pageLayout'>, anywhere: boolean) => layoutStep(p, { breakAnywhere: anywhere ? true : undefined });
 
 /** The project keeps the standard layout (Nastavení, D-148). */
 export const keepsStandard = (p: Pick<Project, 'pageLayout'>): boolean => p.pageLayout?.std === true;
