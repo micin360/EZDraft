@@ -360,6 +360,10 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   eq('the context bar: „Barvy“ with the key in its tooltip', /id="btn-colors"[^>]*data-tool="colors"[^>]*data-action="colorsMenu"[^>]*title="[^"]*Ctrl\+Shift\+H/.test(html), true);
   eq('the File menu: Barvy scénáře with the commands and the key', [/label: 'Barvy scénáře', submenu: colorsMenu\(\)/.test(main), /hint: HIGHLIGHT_KEY, action: \(\) => toggleCharHighlight\(\)/.test(main), /'Barvy záhlaví scén…'/.test(main), /'Barvy postav…'/.test(main)], [true, true, true, true]);
   eq('Ctrl+Shift+H toggles it, not under another dialog or the hub', /e\.shiftKey && letter === 'h'[\s\S]{0,600}!c\.hubOpen && \(!c\.modalOpen \|\| own\)[\s\S]{0,120}toggleCharHighlight\(\)/.test(main), true);
+  // The second argument of showNotice is the number of conflicts, not a time: a number there would show
+  // „Zobrazit konflikty“ and keep the bar up.
+  eq('„Zvýraznit postavy“ said as a plain message (no conflicts, goes by itself)', /function toggleCharHighlight\(\)[\s\S]{0,400}'Zvýraznění postav je vypnuté\.', 0\)/.test(main), true);
+  eq('no message anywhere in the app with a time given as its number of conflicts', /showNotice\([^;]*, [1-9]\d{2,}\)/.test(main), false);
   eq('a shared project’s unknown colours are locked until the shared ones are shown', /state\.project\.share && !state\.project\.scriptColors\) return 'Barvy sdíleného projektu/.test(main), true);
   eq('Zpět / Znovu of a colour step: skipped and said when a collaborator changed it (D-140), also in the open dialog (#307)', /const r = applyColorStep\(state\.project, s, dir\);\s*if \(r === 'skipped'\) \{\s*showNotice\(UNDO_SKIPPED_MSG, 0\);\s*colorsView\.say\(UNDO_SKIPPED_MSG\);/.test(main), true);
   eq('the print and sides dialogs: the colours option', [/id="form-print"[\s\S]*name="colors"[\s\S]*<\/form>/.test(html), /id="form-sides"[\s\S]*name="colors"[\s\S]*<\/form>/.test(html)], [true, true]);

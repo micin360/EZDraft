@@ -657,7 +657,7 @@ function colorStep(s: ColorStep): boolean {
 function toggleCharHighlight() {
   const on = getSetting('charHighlight') !== 'on';
   setSetting('charHighlight', on ? 'on' : 'off');
-  showNotice(on ? `Postavy jsou zvýrazněné – barvy upravíte v Barvy › Barvy postav… (${HIGHLIGHT_KEY} vypne).` : 'Zvýraznění postav je vypnuté.', 4000);
+  showNotice(on ? `Postavy jsou zvýrazněné – barvy upravíte v Barvy › Barvy postav… (${HIGHLIGHT_KEY} vypne).` : 'Zvýraznění postav je vypnuté.', 0); // 0 conflicts – it goes by itself
 }
 onSetting('charHighlight', () => {
   editor.applyColors(scriptColorMap(editor.getBlocks()));
