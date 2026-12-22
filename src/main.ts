@@ -640,7 +640,10 @@ function colorStep(s: ColorStep): boolean {
   // Zpět / Znovu change only what the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
     const r = applyColorStep(state.project, s, dir);
-    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    if (r === 'skipped') {
+      showNotice(UNDO_SKIPPED_MSG, 0);
+      colorsView.say(UNDO_SKIPPED_MSG); // the message bar is under the colours' dialog (#307)
+    }
     if (r === 'applied') colorsChanged();
   };
   const side: StepSide = { undo: () => run('undo'), redo: () => run('redo') };

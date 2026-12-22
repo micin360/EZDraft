@@ -237,6 +237,122 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   view.charsDlg.close();
 }
 
+// ---- #306, #307, #309: the dialog with the app's own host (a step redraws through refresh, the real
+// editor's history under it, a step changed by a collaborator said in the dialog)
+{
+  const root = document.createElement('div');
+  root.contentEditable = 'true';
+  document.body.append(root);
+  const ed = new ScriptEditor(root, { change: () => {}, caret: () => {} });
+  const q = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('a1', 'action', 'Ráno.')]);
+  ed.load(q.blocks);
+  await settle();
+  const SKIP = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
+  let skipped = 0;
+  // As main.ts (colorStep, colorsChanged): applied, one side-only step, the open dialog refreshed.
+  const view: InstanceType<typeof ScriptColorsView> = new ScriptColorsView({
+    project: () => q,
+    blocks: () => ed.getBlocks(),
+    locked: () => null,
+    step: (s) => {
+      if (applyColorStep(q, s, 'redo') !== 'applied') return false;
+      const run = (dir: 'undo' | 'redo') => {
+        const r = applyColorStep(q, s, dir);
+        if (r === 'skipped') {
+          skipped++;
+          view.say(SKIP);
+        }
+        if (r === 'applied') view.refresh();
+      };
+      ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+      view.refresh();
+      return true;
+    },
+    restep: () => {},
+    forget: () => {},
+    undo: () => ed.undo(),
+    redo: () => ed.redo(),
+  });
+  // Typing in the script before the dialog: a step of its own in the editor's history.
+  ed.replaceBlocks(ed.getBlocks().map((b) => (b.id === 'a1' ? { ...b, text: 'Ráno. XYZ' } : b)), undefined, true);
+  await settle();
+  const script = () => ed.getBlocks()[1].text;
+  view.openRules();
+  view.rulesDlg.querySelector<HTMLButtonElement>('[data-add]')!.click();
+  // #309: the text committed as the pointer goes down on ✕ – the row is not redrawn, the click lands.
+  const text = view.rulesDlg.querySelector<HTMLInputElement>('input[data-text]')!;
+  const del = view.rulesDlg.querySelector<HTMLButtonElement>('[aria-label="Smazat pravidlo 1"]')!;
+  text.value = 'kavárna';
+  text.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('#309 text committed: a step, the row not redrawn (its buttons the same)', [q.scriptColors!.rules[0].text, view.rulesDlg.querySelector('[aria-label="Smazat pravidlo 1"]') === del, view.rulesDlg.querySelector('input[data-text]') === text, view.rulesDlg.querySelector('.hr-count')!.textContent], ['kavárna', true, true, '1 scéna']);
+  del.click();
+  eq('#309 … so the first click on ✕ deletes the rule', q.scriptColors!.rules.length, 0);
+  // A collaborator's change (refresh) still redraws the dialog after a commit.
+  q.scriptColors!.rules.push({ id: 'their', field: 'any', text: 'BYT', color: '#333333' });
+  view.refresh();
+  eq('#309 refresh after a commit: a collaborator’s rule shown', view.rulesDlg.querySelectorAll('.hr-row').length, 1);
+  q.scriptColors!.rules.pop();
+  view.refresh();
+  // #306: Ctrl+Z on the dialog itself (its title clicked – the dialog focused) reaches only its steps.
+  const zkey = (target: EventTarget) => {
+    const e = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true });
+    target.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const rulesNow = () => q.scriptColors!.rules.length;
+  eq('#306 Ctrl+Z on the dialog: the delete undone, the browser’s own undo stopped', [zkey(view.rulesDlg), rulesNow(), script()], [true, 1, 'Ráno. XYZ']);
+  zkey(view.rulesDlg);
+  zkey(view.rulesDlg);
+  eq('#306 … the text and the added rule undone, the script’s typing kept', [rulesNow(), script()], [0, 'Ráno. XYZ']);
+  eq('#306 more Ctrl+Z on the dialog: nothing more (the browser’s own undo stopped too)', [zkey(view.rulesDlg), rulesNow(), script()], [true, 0, 'Ráno. XYZ']);
+  // The browser's own undo arriving at the script while the focus is elsewhere (a field whose own steps ran out).
+  const input = () => new InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
+  const field = document.createElement('input');
+  document.body.append(field);
+  field.focus();
+  const ev = input();
+  root.dispatchEvent(ev);
+  await settle();
+  eq('#306 the browser’s undo with the focus outside the script: nothing undone, stopped', [script(), ev.defaultPrevented], ['Ráno. XYZ', true]);
+  field.remove();
+  view.rulesDlg.close();
+  root.focus();
+  root.dispatchEvent(input());
+  await settle();
+  eq('#306 … with the focus in the script: its Zpět (the typing undone)', script(), 'Ráno.');
+  ed.redo();
+  await settle();
+  // The colour picker in the dialog: Ctrl+Z there changes nothing (its choice is one step still being made).
+  view.openRules();
+  view.rulesDlg.querySelector<HTMLButtonElement>('[data-add]')!.click();
+  view.rulesDlg.querySelector<HTMLButtonElement>('.hr-row .swatch')!.click();
+  const pop = view.rulesDlg.querySelector<HTMLElement>('.color-pop')!;
+  const modes = pop.querySelector<HTMLElement>('.color-pop-modes')!;
+  eq('#308 the picker’s modes in Czech, named for screen readers', [[...modes.querySelectorAll('button')].map((b) => b.textContent), modes.getAttribute('role'), modes.getAttribute('aria-label')], [['Vzorník', 'Barevné kolo'], 'group', 'Způsob výběru barvy']);
+  eq('#306 Ctrl+Z in the open colour picker: nothing undone', [zkey(pop.querySelector('button')!), rulesNow()], [true, 1]);
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await settle();
+  // #307: Zpět of a rule a collaborator changed meanwhile – skipped and said in the dialog (the app's
+  // message bar is under it); the message goes with the next change, and with the dialog closed.
+  const said = () => view.rulesDlg.querySelector<HTMLElement>('.colors-said')!.textContent;
+  eq('#307 no message at first, a live region for screen readers', [said(), view.rulesDlg.querySelector('.colors-said')!.getAttribute('role')], ['', 'status']);
+  const t2 = view.rulesDlg.querySelector<HTMLInputElement>('input[data-text]')!;
+  t2.value = 'les';
+  t2.dispatchEvent(new Event('change', { bubbles: true }));
+  q.scriptColors!.rules[0] = { ...q.scriptColors!.rules[0], text: 'KOLEGA' };
+  view.refresh();
+  zkey(view.rulesDlg);
+  eq('#307 Zpět of a rule changed by a collaborator: theirs kept, said in the dialog', [q.scriptColors!.rules[0].text, skipped, said()], ['KOLEGA', 1, SKIP]);
+  view.rulesDlg.querySelector<HTMLButtonElement>('[data-add]')!.click();
+  eq('#307 the next change clears the message', said(), '');
+  view.say(SKIP);
+  view.rulesDlg.close();
+  eq('#307 closing the dialog clears it', said(), '');
+  view.say(SKIP);
+  eq('#307 a closed dialog says nothing', said(), '');
+  root.remove();
+}
+
 // ---- where the app offers it
 {
   const main = readProjectFile('src/main.ts');
