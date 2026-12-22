@@ -106,7 +106,7 @@ eq('an image paragraph: its box and its caption (an empty one keeps its line)', 
   eq(`${MAX_SCRIPT_IMAGES} pictures: one more is refused`, limitRefusal(blocks, map, [pic(30)]), `Do scénáře jde vložit nejvýš ${MAX_SCRIPT_IMAGES} různých obrázků.`);
   eq('… one the script already shows costs nothing again', limitRefusal(blocks, map, [many[3]]), null);
   // 64 MB together: the bytes of a picture are counted decoded (3 bytes per 4 base64 characters).
-  const big = 'data:image/jpeg;base64,' + 'A'.repeat(4 * 1024 * 1024 * 4); // 16 MiB
+  const big = 'data:image/jpeg;base64,' + 'A'.repeat(22_369_624); // a little over 16 MiB decoded
   const four = [0, 1, 2, 3].map((k) => big + B64[k].repeat(4));
   eq('64 MB of pictures together at most', [limitRefusal([], {}, four.slice(0, 3)), limitRefusal([], {}, four)], [null, 'Obrázky ve scénáři smějí mít dohromady nejvýš 64 MB.']);
 }

@@ -2336,9 +2336,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
+  editor.applyExternal(p.blocks, keepHistory);
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
   if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages };
-  editor.applyExternal(p.blocks, keepHistory);
   editor.refreshImages();
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
