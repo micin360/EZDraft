@@ -79,7 +79,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { revisionLook } from './revpalette';
-import { lastPageNumber, lockedPagesNotice, lockPages, pageLabel, pagesOf } from './pagelock';
+import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
@@ -87,7 +87,7 @@ import { createExportDialog } from './exportdialog';
 import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } from './exportopts';
 import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
-import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
+import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
@@ -946,20 +946,20 @@ registerProjectSettings({
   keepStandard: () => keepsStandard(state.project),
   setKeepStandard: (keep) => {
     const s = keepStandardStep(state.project, keep);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   pageRules: () => pageRules(state.project),
   setPageWidth: (w) => {
     const s = widthStep(state.project, w);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   setBreakAnywhere: (any) => {
     const s = breakStep(state.project, any);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   setSplitDual: (split) => {
     const s = dualSplitStep(state.project, split);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   readOnly: isReadOnly,
 });
@@ -976,11 +976,30 @@ function layoutChanged() {
   refresh();
 }
 
-/** A change of the target / layout: applied now and recorded as one step of Zpět / Znovu (the script stays). */
-function pageLayoutStep(s: LayoutStep): boolean {
+/**
+ * A change of the target / layout: applied now and recorded as one step of Zpět / Znovu (the script stays).
+ * Adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
+ */
+function pageLayoutStep(s: LayoutStep): boolean | Promise<boolean> {
   if (layoutLocked()) return false;
   refresh(); // typing not yet tracked goes into its own step first
-  const before = state.pagination?.labels;
+  const q = lockedQuestion((t) => applyLayoutStep(t, s, 'redo'));
+  if (!q) return layoutStepNow(s);
+  return askLocked(q).then((ok) => ok && !layoutLocked() && (refresh(), layoutStepNow(s)));
+}
+
+/** Locked pages (#345, D-169): the question before a change of the paper or layout that adds A-pages; null = ask nothing. */
+function lockedQuestion(change: (trial: Project) => unknown): string | null {
+  const p = state.project;
+  if (!p.pageLock) return null;
+  const trial: Project = { ...p };
+  change(trial);
+  return lockedPagesQuestion(state.pagination?.labels, pagesOf(trial, p.blocks).labels);
+}
+
+const askLocked = (q: string) => ask(q, { ok: 'Změnit', cancel: 'Zrušit' }).catch(() => false);
+
+function layoutStepNow(s: LayoutStep): boolean {
   if (applyLayoutStep(state.project, s, 'redo') !== 'applied') return false;
   // Zpět / Znovu change only the fields the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
@@ -992,19 +1011,7 @@ function pageLayoutStep(s: LayoutStep): boolean {
   // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
   pageTarget.recorded();
   layoutChanged();
-  sayLockedPages(before);
   return true;
-}
-
-/** The latest notice of a paper / layout change with locked pages (#345) – the target dialog adds it to its own message. */
-let lockedNote: string | null = null;
-/** After a change of the paper or the layout with locked pages: the A-pages it added said (D-169, #345). */
-function sayLockedPages(before: readonly string[] | undefined) {
-  lockedNote = state.project.pageLock ? lockedPagesNotice(before, state.pagination?.labels) : null;
-  if (!lockedNote) return;
-  showNotice(lockedNote, 0);
-  // Only for a message said right after this change (in the same task), never a later one.
-  queueMicrotask(() => (lockedNote = null));
 }
 
 const pageTarget = new PageTargetView({
@@ -1012,11 +1019,7 @@ const pageTarget = new PageTargetView({
   pages: () => state.pagination?.pageCount ?? 1,
   locked: layoutLocked,
   step: (s) => pageLayoutStep(s),
-  // The A-pages a change just added (#345) stay said next to the dialog's own message.
-  say: (t) => {
-    showNotice(lockedNote ? `${t}\n${lockedNote}` : t, 0);
-    lockedNote = null;
-  },
+  say: (t) => showNotice(t, 0),
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
   undo: () => editor.undo(),
@@ -4200,7 +4203,11 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   project: () => state.project,
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
   // The script's language (#303) is a setting outside the step, stored only when changed (as before).
-  save: (next, size, lang) => titleStep(next, size) && (setProjectLang(lang), true),
+  save: (next, size, lang) => {
+    const done = (ok: boolean) => (ok && setProjectLang(lang), ok);
+    const r = titleStep(next, size);
+    return typeof r === 'boolean' ? done(r) : r.then(done);
+  },
   revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
   pages: () => state.pagination?.pageCount ?? 1,
 });
@@ -4216,22 +4223,28 @@ function titleChanged() {
   refresh();
 }
 
-/** Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). */
-function titleStep(next: MetaValues, size: PageSize): boolean {
+/**
+ * Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). Another
+ * paper adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
+ */
+function titleStep(next: MetaValues, size: PageSize): boolean | Promise<boolean> {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
-  const before = state.pagination?.labels;
-  applyMetaStep(state.project, s, 'redo');
+  const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
+  if (!q) return titleStepNow(s);
+  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s)));
+}
+
+function titleStepNow(s: MetaStep): boolean {
+  if (applyMetaStep(state.project, s, 'redo') !== 'applied') return false;
   const run = (dir: 'undo' | 'redo') => {
     if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
     else titleChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
   titleChanged();
-  // The paper changed with locked pages (#345): the A-pages it added said.
-  sayLockedPages(before);
   return true;
 }
 

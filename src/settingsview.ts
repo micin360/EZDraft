@@ -10,19 +10,23 @@ import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 
 let dlg: HTMLDialogElement | null = null;
 
+/** The outcome of a page change: applied (or none to make), false = refused, a Promise = asked first. */
+type Applied = boolean | Promise<boolean> | undefined;
+
 /** Options of the open project (#271, D-144) – not of this device: they travel with the project. */
 export interface ProjectSettings {
   orphanMode(): 'keep' | 'delete';
   setOrphanMode(mode: 'keep' | 'delete'): void;
   /** The project keeps the standard page layout (#281, D-148). */
   keepStandard(): boolean;
-  setKeepStandard(keep: boolean): void;
+  /** These four: false = refused, a Promise = asked first (locked pages, #345) – declined = false. */
+  setKeepStandard(keep: boolean): Applied;
   /** The width preset and the sentence rule of the pages (#298). */
   pageRules(): PageRules;
-  setPageWidth(width: 60 | 61): void;
-  setBreakAnywhere(anywhere: boolean): void;
+  setPageWidth(width: 60 | 61): Applied;
+  setBreakAnywhere(anywhere: boolean): Applied;
   /** A dual dialogue may break across pages (#350, D-170). */
-  setSplitDual(split: boolean): void;
+  setSplitDual(split: boolean): Applied;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -235,22 +239,22 @@ function build(): HTMLDialogElement {
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setKeepStandard(r.value === 'std');
+      if (r.checked) settled(projectSettings?.setKeepStandard(r.value === 'std'));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setPageWidth(r.value === '61' ? 61 : 60);
+      if (r.checked) settled(projectSettings?.setPageWidth(r.value === '61' ? 61 : 60));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
+      if (r.checked) settled(projectSettings?.setBreakAnywhere(r.value === 'any'));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
     r.addEventListener('change', () => {
-      if (r.checked) projectSettings?.setSplitDual(r.value === 'split');
+      if (r.checked) settled(projectSettings?.setSplitDual(r.value === 'split'));
     });
   }
   // Other modules' sections, before the error line.
@@ -289,24 +293,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
     r.checked = r.value === orphans;
     r.disabled = ro;
   }
-  const std = projectSettings?.keepStandard() ? 'std' : 'fit';
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
-    r.checked = r.value === std;
-    r.disabled = ro;
-  }
-  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
-    r.checked = r.value === String(rules.width);
-    r.disabled = ro;
-  }
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
-    r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
-    r.disabled = ro;
-  }
-  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
-    r.checked = r.value === (rules.splitDual ? 'split' : 'whole');
-    r.disabled = ro;
-  }
+  pageRadios(d, ro);
   for (const x of extraSections) {
     if (!x.el) {
       x.el = x.s.build();
@@ -397,4 +384,33 @@ export function askSelectLeave(onAnswer: (choice: 'off' | 'keep' | null) => void
 /** Back on the canvas (or the mode turned off there): the question is gone, nothing changes. */
 export function dismissSelectLeave() {
   if (answer || (bar && !bar.hidden)) finish(null);
+}
+
+/** The page options' radios as the project has them (#281, #298, #350). */
+function pageRadios(d: HTMLDialogElement, ro: boolean) {
+  const std = projectSettings?.keepStandard() ? 'std' : 'fit';
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
+    r.checked = r.value === std;
+    r.disabled = ro;
+  }
+  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
+    r.checked = r.value === String(rules.width);
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
+    r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.checked = r.value === (rules.splitDual ? 'split' : 'whole');
+    r.disabled = ro;
+  }
+}
+
+/** A page change declined (locked pages asked first, #345) or refused: its radio back to the project's value. */
+function settled(r: Applied) {
+  void Promise.resolve(r).then((ok) => {
+    if (ok === false && dlg) pageRadios(dlg, !projectSettings || projectSettings.readOnly());
+  });
 }

@@ -14,7 +14,7 @@ const { ScriptEditor } = await import('../src/editor');
 const { printProject, DEFAULT_PRINT } = await import('../src/print');
 const { getScenes } = await import('../src/scenes');
 const { newProject, pageGeometry } = await import('../src/types');
-const { applyLayoutStep, geometryStep, targetStep, keepStandardStep, setGeometryVars } = await import('../src/pagelayout');
+const { applyLayoutStep, geometryStep, hasFitted, targetStep, keepStandardStep, setGeometryVars } = await import('../src/pagelayout');
 const { PageTargetView } = await import('../src/pagetargetview');
 const { NoticeHost } = await import('../src/noticehost');
 const { paginate } = await import('../src/paginate');
@@ -169,6 +169,59 @@ function script(n: number): Block[] {
   eq('read-only: everything off', [input.disabled, btn('set').disabled, btn('fit').disabled, btn('reset').disabled], [true, true, true, true]);
   view.reset();
   eq('reset from the menu while read-only: said, no step', [steps.length, said.at(-1)], [4, 'Projekt je jen pro čtení.']);
+  d.close();
+}
+
+// ---- #345: locked pages – a change adding A-pages is asked first (the host's step a Promise of the answer)
+{
+  const q = newProject(script(40));
+  const said: string[] = [];
+  let answer = false;
+  let asked = 0;
+  const view = new PageTargetView({
+    project: () => q,
+    pages: () => paginate(q.blocks, q.pageSize, pageGeometry(q)).pageCount,
+    locked: () => null,
+    step: async (s) => {
+      asked++;
+      if (!answer) return false;
+      return applyLayoutStep(q, s, 'redo') === 'applied';
+    },
+    say: (t) => void said.push(t),
+    openSettings: () => {},
+    flush: () => {},
+    undo: () => {},
+    redo: () => {},
+  });
+  const d = view.dlg;
+  const input = d.querySelector<HTMLInputElement>('input[name="target"]')!;
+  const btn = (a: string) => d.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!;
+  view.open();
+  input.value = '7';
+  btn('set').click();
+  await settle();
+  eq('declined: nothing changed, the field back to the project’s target', [asked, q.pageLayout?.target, input.value], [1, undefined, '']);
+  answer = true;
+  input.value = '7';
+  btn('set').click();
+  await settle();
+  eq('accepted: the target set', [asked, q.pageLayout?.target], [2, 7]);
+  const target = paginate(q.blocks, q.pageSize).pageCount - 1;
+  applyLayoutStep(q, targetStep(q, target)!, 'redo');
+  answer = false;
+  const before = said.length;
+  btn('fit').click();
+  await settle();
+  eq('fit declined: the layout standard, nothing said', [pageGeometry(q), said.length], [undefined, before]);
+  answer = true;
+  btn('fit').click();
+  eq('fit asked: said only once answered', said.length, before);
+  await settle();
+  eq('fit accepted: fitted and said', [hasFitted(q), said.at(-1)!.startsWith('Rozvržení přizpůsobeno')], [true, true]);
+  answer = false;
+  btn('reset').click();
+  await settle();
+  eq('reset declined: still fitted, nothing said', [hasFitted(q), said.at(-1)!.startsWith('Rozvržení přizpůsobeno')], [true, true]);
   d.close();
 }
 
