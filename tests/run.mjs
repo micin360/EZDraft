@@ -23,6 +23,9 @@
  * The longest suites start first (durations of earlier runs are kept in the system's temporary
  * folder, ezdraft-test-times.json – only the order depends on it, never a result).
  * EZDRAFT_TEST_TIMEOUT: seconds one suite (and the type check) may take before it counts as hung (default 300).
+ * A suite that printed its closing line has 10 s to exit; one that does not (or times out) is asked what keeps it
+ * running (tests/held.mjs, loaded with --import: kinds of active resources such as "Timeout" or "MessagePort", or
+ * "not responding" when its event loop is blocked) and stopped – the report names it at once.
  *
  * Suites named firestore-*-test.ts get tests/fakes/firebase.ts (in-memory Firestore) instead of
  * src/cloud/firebase.ts, so the real src/cloud/firestore.ts runs without the Firebase SDK.
