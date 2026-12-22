@@ -102,6 +102,16 @@ GitHub jen přes `gh api` (REST); `gh issue` / `gh pr` tu nefungují.
 
 **Limit GitHub API (D-188, rozhodnutí vlastníka 2026-12-22 „napořád“):** 5000 dotazů za hodinu je **společných pro všechny relace a projekty** účtu. Na běhy čekej jen skriptem `scripts/gh-wait.mjs` (první dotaz po obvyklé době běhu, pak po 45–60 s, podmíněné dotazy, rozpočet a limity z hlaviček odpovědí); **`gh run watch` ani vlastní smyčky nepoužívej** (hook `gh-watch-guard.mjs` ho odmítne). Výpis běhu a artefakty stahuj jednou, až běh skončí. Kontroly spojuj do jednoho ručního běhu (např. `-f typecheck=true -f suites="a b"`). Zápisy (spuštění workflow, větve, issues, komentáře) po jednom a aspoň 2 s od sebe. **Chyba 403/429 nebo prázdná odpověď není výsledek běhu** – žádný další dotaz před časem z `Retry-After` / `X-RateLimit-Reset`; `gh api rate_limit` nepoužívej jako měřítko (ukazuje jiný stav než hlavičky odpovědí).
 
+## Když GitHub nejde
+
+- **403/429 s limitem dotazů** (`API rate limit exceeded`, `secondary rate limit`): viz limit GitHub API výše – čas obnovy je v hlavičce `X-RateLimit-Reset` (nebo `Retry-After`) odpovědi, která selhala, a čekání řeší `scripts/gh-wait.mjs`; do té doby GitHub nevolej a příkaz neopakuj (`gh api rate_limit` ukazuje jiný stav, neřiď se jím).
+- **401** (`gh` nepřihlášené, `Bad credentials`): napiš EZDBot; přihlášení ani tokeny neobcházej a nic nenastavuj sám.
+- **5xx nebo výpadek** (`gh` vrací 500/502/503, Actions nereagují): stav na githubstatus.com, čekej; nic nezkoušej opakovaně a nepouštěj lokálně bez svolení.
+- **Běh dlouho ve frontě** (`queued`): účet má nejvýš 20 souběžných jobů a dávky `gate/**` mají přednost – čekej; po 30 min ve frontě se podívej na githubstatus.com a napiš EZDBot.
+- **Krok spadl na síti** (stahování, `npm ci`, `ECONNRESET`, `ETIMEDOUT`; kroky už samy zkoušejí 3×): běh zopakuj jednou (`gh run rerun <id> --failed`), podruhé už ne – napiš EZDBot.
+- **Push odmítnutý ochranou tajných údajů** (`GH013`, push protection): neobcházej, tajný údaj z historie nepushuj ani nepovoluj – napiš EZDBot.
+- **422 u ručního běhu**: vstupy dohromady nad 65 535 znaků; rozděl data do více běhů (u mutací dvě sady), nic nezkracuj potají.
+
 ## Trvalé znalosti
 
 Do `docs/decisions.md`, `docs/product/ideas.md` a `docs/research/competitors.md` zapisuje jen koordinátor, a to po souhlasu uživatele (rozhodnutí, stav nápadů, výsledky výzkumu s datem a zdroji).

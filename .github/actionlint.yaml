@@ -1,0 +1,5 @@
+# actionlint (gate.yml job "Workflow check"): runner labels newer than its pinned release.
+# ubuntu-26.04 = the image the gate is pinned to (GitHub-hosted, not self-hosted).
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

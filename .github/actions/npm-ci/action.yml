@@ -1,0 +1,37 @@
+# Node (pinned version) and `npm ci` with retries, for every job that needs node_modules.
+# npm's download cache: only main writes it (gate.yml job "caches", run by rust-cache.yml); other
+# branches only read it (a cache written by a branch is readable by that branch alone and would only
+# fill the repository's 10 GB). Key = the lock file, so a stale cache cannot change what is installed.
+name: npm ci
+description: Pinned Node, npm cache read from main, npm ci with retries
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        # Exact version (in the runner image's tool cache, so no download): a new Node 24.x on GitHub's
+        # side cannot change the gate in the middle of work. Raise it on purpose, together with the image.
+        node-version: 24.24.0
+        package-manager-cache: false
+    - id: dir
+      shell: bash
+      run: echo "path=$(npm config get cache)" >> "$GITHUB_OUTPUT"
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.dir.outputs.path }}
+        key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+        restore-keys: npm-${{ runner.os }}-
+    # Network: up to 3 attempts, 20 s apart (npm itself retries single requests as well).
+    - shell: bash
+      run: |
+        for i in 1 2 3; do
+          if npm ci --no-audit --no-fund; then exit 0; fi
+          if [ "$i" -lt 3 ]; then echo "::warning::npm ci selhalo (pokus $i), opakuji za 20 s"; sleep 20; fi
+        done
+        exit 1
+    - if: github.ref == 'refs/heads/main' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.dir.outputs.path }}
+        key: ${{ steps.restore.outputs.cache-primary-key }}
