@@ -80,6 +80,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
   function fill(o: ExportOptions) {
     radios('format').value = o.format;
     check('titlePage').checked = o.titlePage;
+    check('intro').checked = o.intro;
     check('sceneNumbers').checked = o.sceneNumbers;
     check('onlyRevised').checked = o.onlyRevised;
     check('colors').checked = o.colors;
@@ -100,6 +101,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
     return cleanExportOptions({
       format: format(),
       titlePage: check('titlePage').checked,
+      intro: check('intro').checked,
       sceneNumbers: check('sceneNumbers').checked,
       onlyRevised: check('onlyRevised').checked,
       revisions: radios('revisions').value,

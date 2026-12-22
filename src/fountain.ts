@@ -302,7 +302,7 @@ export function parseFountain(src: string, opts: { notes?: boolean; emphasis?: b
 }
 
 export function hasTitlePage(meta: TitleMeta): boolean {
-  return !!(meta.title.trim() || meta.author.trim() || meta.contact.trim());
+  return !!(meta.title.trim() || meta.author.trim() || meta.contact.trim() || meta.subtitle?.trim() || meta.contactR?.trim());
 }
 
 /**
@@ -314,12 +314,14 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
 
   if (hasTitlePage(meta)) {
     const tp: [string, string][] = [
-      ['Title', meta.title],
+      // Fountain has no subtitle: its second line of the title (#344).
+      ['Title', meta.subtitle?.trim() ? `${meta.title}\n${meta.subtitle}` : meta.title],
       ['Credit', meta.credit],
       ['Author', meta.author],
       ['Source', meta.source],
       ['Draft date', meta.draftDate],
-      ['Contact', meta.contact],
+      // One contact block in Fountain: the right one under the left one (#344).
+      ['Contact', [meta.contact, meta.contactR ?? ''].filter((c) => c.trim()).join('\n')],
     ];
     for (const [k, v] of tp) {
       if (!v || !v.trim()) continue;

@@ -18,8 +18,9 @@
  * export (the project's own size is not changed).
  * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
  * – the pages stay the same – and what doesn't fit there in full on a page after the script.
+ * Title page, intro pages, header and footer templates (#344, D-168): titlepage.ts.
  */
-import { pageGeometry, PageSize, Project, revisionColor, TitleMeta } from './types';
+import { pageGeometry, PageSize, Project, revisionColor } from './types';
 import { inPageRange, type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
@@ -36,6 +37,7 @@ import { sourcesPage } from './researchreport';
 import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
+import { headerFooter, headerFooterEls, introPageEls, metaField, titlePageEl } from './titlepage';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -59,9 +61,11 @@ export interface PrintOptions {
   inlineNotes?: boolean;
   /** Highlights of the text (#353, D-175); absent = left out. Bold, italic, underline and strikethrough always print. */
   highlight?: boolean;
+  /** The intro pages before page 1 (#344, D-168). */
+  intro: boolean;
 }
 
-export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false, alts: false };
+export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false, alts: false, intro: true };
 
 export interface PrintContext {
   labels: Map<string, string>;
@@ -81,19 +85,6 @@ function div(cls: string, text?: string): HTMLDivElement {
   d.className = cls;
   if (text !== undefined) d.textContent = text;
   return d;
-}
-
-function titlePage(m: TitleMeta): HTMLElement {
-  const page = div('print-page screenplay title-page');
-  const center = div('tp-center');
-  center.append(div('tp-title', m.title || 'Bez názvu'));
-  if (m.credit.trim()) center.append(div('tp-credit', m.credit));
-  if (m.author.trim()) center.append(div('tp-author', m.author));
-  if (m.source.trim()) center.append(div('tp-source', m.source));
-  page.append(center);
-  if (m.contact.trim()) page.append(div('tp-contact', m.contact));
-  if (m.draftDate.trim()) page.append(div('tp-date', m.draftDate));
-  return page;
 }
 
 function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
@@ -257,11 +248,16 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
     const current = rs.current;
-    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
+    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePageEl(project.meta));
+    // Intro pages (#344): unnumbered, before page 1.
+    if (!sides && opts.intro && !opts.onlyRevised) root.append(...introPageEls(metaField(project.meta, 'intro'), size));
 
     const geo = pageGeometry(project);
     const rules = pageRules(project);
     const pag = paginate(project.blocks, size, geo, rules);
+    // Header and footer templates (#344): the placeholders' values; no template = the page number as before.
+    const curRev = rs.list.find((x) => x.id === current);
+    const hfValues = (pg: number) => ({ pg, pages: pag.pageCount, title: project.meta.title, rev: curRev?.name ?? '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]> }[] = [];
     // Dual dialogues (#350, D-170): the pair each element is in.
     const pairOf: (DualPlace | undefined)[] = [];
@@ -276,7 +272,12 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         // The width preset (#298): Modern = full-width lines of 61 characters.
         setRulesVars(page, rules);
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
-        if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
+        const hf = sides ? null : headerFooter(project.meta, hfValues(n));
+        if (hf) {
+          // Only a header with text moves the revision line under it.
+          if (hf.header.left || hf.header.center || hf.header.right) page.classList.add('has-hf');
+          page.append(...headerFooterEls(hf));
+        } else if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);
