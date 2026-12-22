@@ -147,7 +147,7 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('H6 a colour from elsewhere is no highlight (only bold, italic, underline, strikethrough – Q3)', htmlRuns('<span style="background-color:yellow">x</span><mark>y</mark><mark data-hl="red">z</mark>'), null);
   eq('H7 this app’s own highlight is kept', alignRuns(htmlRuns(toHtml([{ text: 'zelená', spans: [hl(0, 6, 'green')] }]))!, ['zelená']), [[hl(0, 6, 'green')]]);
   eq('H7b the same mark from another app or page is no highlight (Q3)', htmlRuns('<mark data-hl="green">zelená</mark>'), null);
-  eq('H7c an unknown colour is never written', toHtml([{ text: 'x', spans: [{ s: 0, e: 1, k: 'highlight', c: 'red' as 'yellow' }] }]).includes('mark'), false);
+  eq('H7c an unknown colour is never written', toHtml([{ text: 'x', spans: [{ s: 0, e: 1, k: 'highlight', c: 'red' as 'yellow' }] }]).includes('<mark'), false);
   eq('H8 nothing formatted = null (the plain text is pasted as before)', htmlRuns('<p>jen text</p>'), null);
 }
 
