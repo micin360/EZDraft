@@ -14,6 +14,7 @@ import { parseFountain, toFountain } from './fountain';
 import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
 import { rebaseStep, sameBlocks } from './undorebase';
 import { tint } from './scriptcolors';
+import { smartType, type SmartOptions } from './smarttype';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -23,6 +24,9 @@ export const ENTER_NEXT: Record<ElementType, ElementType> = {
   parenthetical: 'dialogue',
   dialogue: 'action',
   transition: 'scene',
+  shot: 'action',
+  general: 'general',
+  act: 'scene',
 };
 
 /** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
@@ -33,6 +37,9 @@ const EMPTY_ENTER: Record<ElementType, ElementType> = {
   parenthetical: 'dialogue',
   scene: 'action',
   transition: 'scene',
+  shot: 'action',
+  general: 'action',
+  act: 'scene',
 };
 
 /** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
@@ -43,6 +50,9 @@ const TAB_NEXT: Record<ElementType, ElementType> = {
   transition: 'action',
   scene: 'action',
   dialogue: 'parenthetical',
+  shot: 'action',
+  general: 'action',
+  act: 'action',
 };
 const TAB_PREV: Record<ElementType, ElementType> = {
   action: 'transition',
@@ -51,10 +61,13 @@ const TAB_PREV: Record<ElementType, ElementType> = {
   transition: 'parenthetical',
   scene: 'action',
   dialogue: 'character',
+  shot: 'action',
+  general: 'action',
+  act: 'action',
 };
 
 const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
-const SUGGEST_TYPES: ElementType[] = ['scene', 'character', 'transition'];
+const SUGGEST_TYPES: ElementType[] = ['scene', 'character', 'transition', 'shot'];
 const UNDO_LIMIT = 300;
 
 interface Caret {
@@ -93,6 +106,8 @@ export interface EditorEvents {
   caret(type: ElementType, index: number): void;
   /** Zpět / Znovu skipped a step: a collaborator changed the same place meanwhile (#248). */
   skipped?(): void;
+  /** Smart typing now (#299): capitals and typographic quotes while typing; null / absent = off. */
+  smartTyping?(): SmartOptions | null;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -1092,7 +1107,7 @@ export class ScriptEditor {
     }
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     // e.code is layout independent: Ctrl+1 works on Czech keyboards where the key produces "+"/"ě".
-    const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code);
+    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
     if (mod && digit) {
       e.preventDefault();
       this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
@@ -1200,7 +1215,30 @@ export class ScriptEditor {
         }
       }
     }
+    if (sel?.isCollapsed && this.smartInsert(e)) return;
     this.typingRecord();
+  }
+
+  /**
+   * A typed character smart typing replaces (#299): typed as is, then the replacement as a step of its
+   * own – Zpět gives back the character as typed, Znovu the replacement again. False = not replaced.
+   */
+  private smartInsert(e: InputEvent): boolean {
+    if (e.inputType !== 'insertText' || !e.data || e.isComposing || this.root.contentEditable === 'false') return false;
+    const o = this.ev.smartTyping?.();
+    const c = o ? this.getCaret() : null;
+    if (!o || !c) return false;
+    const r = smartType(textOf(c.el).slice(0, c.offset), e.data, this.typeOf(c.el), o);
+    if (!r) return false;
+    e.preventDefault();
+    this.typingRecord();
+    this.insertText(e.data);
+    this.record();
+    const t = textOf(c.el);
+    this.setText(c.el, t.slice(0, r.from) + r.text + t.slice(c.offset + e.data.length));
+    this.setCaret(c.el, r.from + r.text.length);
+    this.onInput();
+    return true;
   }
 
   /**

@@ -35,9 +35,10 @@ const EOL = '\r\n';
 /** The left gutter for scene numbers (0.75" in the PDF margin, here 6 characters). */
 const GUTTER = 6;
 /** Elements written in capitals, as the editor shows them. Types added later keep their own case. */
-const CAPS: ReadonlySet<string> = new Set(['scene', 'character', 'transition', 'shot']);
-/** Right-aligned elements. */
+const CAPS: ReadonlySet<string> = new Set(['scene', 'character', 'transition', 'shot', 'act']);
+/** Right-aligned and centred elements (a new act / the end of an act is centred, #297). */
 const RIGHT: ReadonlySet<string> = new Set(['transition']);
+const CENTER: ReadonlySet<string> = new Set(['act']);
 
 const cols = (inches: number) => Math.round(inches * 10);
 
@@ -52,7 +53,9 @@ function blockText(type: ElementType, text: string, rules: PageRules): string[] 
   return starts.map((s, k) => {
     let line = t.slice(s, k + 1 < starts.length ? starts[k + 1] : t.length).replace(/\s+$/, '');
     if (line.length > width) line = line.slice(0, width);
-    return RIGHT.has(type) ? line.padStart(full) : indent + line;
+    if (RIGHT.has(type)) return line.padStart(full);
+    if (CENTER.has(type)) return ' '.repeat(Math.max(0, Math.floor((full - line.length) / 2))) + line;
+    return indent + line;
   });
 }
 

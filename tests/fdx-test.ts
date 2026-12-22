@@ -80,7 +80,7 @@ const xmlOf = (nums: string[]) =>
     ['dialogue', 'Kde je & <Jana> 😀 A?'],
     ['transition', 'STŘIH NA:'],
     ['scene', 'EXT. ULICE - NOC'],
-    ['action', 'Text <v> CDATA'],
+    ['general', 'Text <v> CDATA'],
     ['character', 'JANA'],
     ['dialogue', 'Ahoj.'],
     ['character', 'PETR'],
@@ -273,6 +273,7 @@ const xmlOf = (nums: string[]) =>
   eq('every element in Courier Final Draft 12 pt', settings.every((x) => x[1] === 'Courier Final Draft' && x[2] === '12'), true);
   const indents = (t: string) => /<ElementSettings Type="([^"]+)">.*?LeftIndent="([\d.]+)" RightIndent="([\d.]+)"/.exec(xml.slice(xml.indexOf(`<ElementSettings Type="${t}">`)))?.slice(2);
   eq('indents from the page edge as the editor lays out (action, character, dialogue)', [indents('Action'), indents('Character'), indents('Dialogue')], [['1.50', '7.50'], ['3.70', '7.50'], ['2.50', '6.00']]);
+  eq('a new act starts a page, the end of an act does not', [/<ElementSettings Type="New Act">.*?StartsNewPage="Yes"/.test(xml), /<ElementSettings Type="End of Act">.*?StartsNewPage="No"/.test(xml)], [true, true]);
   eq('transitions right-aligned', /<ElementSettings Type="Transition">.*?Alignment="Right"/.test(xml), true);
   eq('cues and headings in capitals', /<ElementSettings Type="Character"><FontSpec [^>]*Style="AllCaps"/.test(xml) && /<ElementSettings Type="Scene Heading"><FontSpec [^>]*Style="AllCaps"/.test(xml), true);
   eq('header with the tab stops centre 4.25" and right 7.25"', /<Header>.*<Tabstop Position="4\.25" Type="Center"\/><Tabstop Position="7\.25" Type="Right"\/>.*<DynamicLabel Type="Page #"\/>/.test(xml), true);

@@ -168,6 +168,13 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
   let cur: SceneInfo | null = null;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
+    // An act break (#297, D-153) is a boundary, not a part of the scene before it: it ends that scene
+    // (moving or deleting the scene leaves it in place; its lines are no part of the scene's length).
+    if (b.type === 'act') {
+      if (cur) cur.end = i;
+      cur = null;
+      continue;
+    }
     if (b.type === 'scene') {
       if (cur) cur.end = i;
       // Shown outside the script (sidebar, Beat Board, breakdown, plan, reports): without invisible
@@ -202,18 +209,24 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
   return scenes;
 }
 
-/** Moves scene `from` so it ends up at position `to` (both scene indices). */
+/**
+ * Moves scene `from` so it ends up at position `to` (both scene indices). What lies between scenes (an act
+ * break and what follows it before the next heading, #297) stays between the same positions: a scene moved
+ * across an act break crosses it, the act break never travels with a scene.
+ */
 export function moveScene(blocks: Block[], from: number, to: number): Block[] {
   const scenes = getScenes(blocks);
   if (from === to || from < 0 || to < 0 || from >= scenes.length || to >= scenes.length) return blocks;
   const preamble = blocks.slice(0, scenes[0].start);
   const chunks = scenes.map((s) => blocks.slice(s.start, s.end));
+  // gaps[i]: the blocks after the i-th scene up to the next heading (the end of the script for the last).
+  const gaps = scenes.map((s, i) => blocks.slice(s.end, i + 1 < scenes.length ? scenes[i + 1].start : blocks.length));
   const [moved] = chunks.splice(from, 1);
   chunks.splice(to, 0, moved);
-  return [...preamble, ...chunks.flat()];
+  return [...preamble, ...chunks.flatMap((c, i) => [...c, ...gaps[i]])];
 }
 
-/** Removes a scene (its heading and everything up to the next heading). */
+/** Removes a scene (its heading and everything up to the next heading or act break). */
 export function deleteScene(blocks: Block[], index: number): Block[] {
   const s = getScenes(blocks)[index];
   if (!s) return blocks;

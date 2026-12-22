@@ -97,5 +97,24 @@ const input = (blocks: Block[], meta = emptyMeta()) => ({ meta, blocks, size: 'a
   eq('the other lines shifted by the gutter', lines[4], ' '.repeat(6 + 22) + 'PETR');
 }
 
+
+// ---- the element types of #297: shot in capitals, a new act centred on a page of its own
+{
+  const blocks: Block[] = [
+    { id: 's1', type: 'scene', text: 'INT. A - DEN' },
+    { id: 'g', type: 'general', text: 'Obecný text.' },
+    { id: 'sh', type: 'shot', text: 'detail ruky' },
+    { id: 'act', type: 'act', text: 'druhé dějství' },
+    { id: 'a', type: 'action', text: 'Akce.' },
+  ];
+  const text = scriptText(input(blocks), opts());
+  const lines = text.split('\r\n');
+  eq('shot in capitals at the margin, general as written', [lines.includes('DETAIL RUKY'), lines.includes('Obecný text.')], [true, true]);
+  const act = lines.find((l) => l.includes('DRUHÉ DĚJSTVÍ'));
+  eq('a new act centred in capitals', act, ' '.repeat(Math.floor((60 - 'DRUHÉ DĚJSTVÍ'.length) / 2)) + 'DRUHÉ DĚJSTVÍ');
+  const pag = paginate(blocks, 'a4');
+  eq('the act on the page the pagination gives it', text.indexOf(`${pag.blockPage[3]}.`) >= 0 || pag.blockPage[3] === 1, true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

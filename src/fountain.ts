@@ -42,6 +42,18 @@ export interface ParsedFountain {
   notes: { blockId: string; text: string }[];
 }
 
+/** Parts of a TV episode that are acts of their own – only as the whole centred line (no false acts). */
+const ACT_NAMES = /^(?:TEASER|COLD OPEN|TAG|PROLOG|PROLOGUE|EPILOG|EPILOGUE)$/i;
+
+/**
+ * Centred Fountain text that names an act (#297): „AKT 2“, „1. AKT“, „KONEC AKTU“, „ACT ONE“, „END OF ACT
+ * TWO“ – or exactly TEASER, COLD OPEN, TAG, PROLOG(UE), EPILOG(UE) (any case).
+ */
+export function isActText(t: string): boolean {
+  if (ACT_NAMES.test(t.trim().replace(/\s+/g, ' '))) return true;
+  return t.length <= 60 && /(?:^|[\s.])(?:AKT|AKTU|ACT)(?=$|[\s.:,])/i.test(t);
+}
+
 /** Characters of one imported note. */
 const NOTE_MAX = 10_000;
 /** Notes kept from one file (a hostile file must not make millions, G4). */
@@ -177,7 +189,9 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
       continue;
     }
     if (t.startsWith('>') && t.endsWith('<')) {
-      push('action', t.slice(1, -1).trim());
+      // Centred text: an act break when it names an act (#297, D-153 – „>AKT 2<“, „>END OF ACT ONE<“).
+      const c = t.slice(1, -1).trim();
+      push(isActText(c) ? 'act' : 'action', c);
       prevBlank = false;
       continue;
     }
@@ -258,7 +272,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         }
         break;
       }
-      case 'action': {
+      case 'action':
+      case 'general': {
         const ls = text.split('\n');
         const f = ls[0].trim();
         if (SCENE_RE.test(f) || isAllCaps(f) || /^[!@#~.>=[]/.test(f)) ls[0] = '!' + ls[0];
@@ -285,6 +300,15 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         out.push(/TO:$/.test(up) ? up : '> ' + up);
         break;
       }
+      // Fountain has no shot (#297, D-153): forced action in capitals, read back as action. Every paragraph
+      // of it forced (G4: a capital line after an empty one would be read as a character).
+      case 'shot':
+        out.push(...text.toUpperCase().split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
+        break;
+      // An act break: centred text (read back as an act break when it names an act).
+      case 'act':
+        out.push('>' + text.toUpperCase().replace(/\n/g, ' ').trim() + '<');
+        break;
     }
   }
   return out.join('\n') + '\n';

@@ -8,7 +8,7 @@
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
 import { lockScenes, sceneLabels } from './scenes';
-import { GEOMETRY, SPACE_BEFORE } from './paginate';
+import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 
@@ -249,16 +249,41 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
 const TYPE: Record<string, ElementType> = {
   'Scene Heading': 'scene',
   Action: 'action',
-  General: 'action',
-  Shot: 'action',
+  General: 'general',
+  Shot: 'shot',
   'Cast List': 'action',
-  'New Act': 'action',
-  'End of Act': 'action',
+  'New Act': 'act',
+  'End of Act': 'act',
   Character: 'character',
   Parenthetical: 'parenthetical',
   Dialogue: 'dialogue',
   Transition: 'transition',
 };
+
+/** A parenthetical's text in brackets, as the editor keeps it (#297): „beat“ → „(beat)“; empty stays empty. */
+export function inParens(text: string): string {
+  const t = text.trim();
+  if (!t || (t.startsWith('(') && t.endsWith(')'))) return text;
+  return `${t.startsWith('(') ? '' : '('}${t}${t.endsWith(')') ? '' : ')'}`;
+}
+
+/**
+ * Revision marks of a parenthetical moved onto its text in brackets (inParens): the leading spaces gone, an
+ * added „(“ before it; clipped to the new text (a mark on the trimmed spaces only goes).
+ */
+export function parenRevs(revs: [number, number, string][], raw: string, text: string): [number, number, string][] {
+  const lead = raw.length - raw.trimStart().length;
+  const min = raw.trim().startsWith('(') ? 0 : 1;
+  const shift = min - lead;
+  const max = text.length - (raw.trim().endsWith(')') ? 0 : 1);
+  const out: [number, number, string][] = [];
+  for (const [a, b, r] of revs) {
+    const s = Math.max(min, Math.min(max, a + shift));
+    const e = Math.max(min, Math.min(max, b + shift));
+    if (e > s) out.push([s, e, r]);
+  }
+  return out;
+}
 
 const SYNOPSIS_MAX = 10_000;
 const CONTACT_MAX = 2_000;
@@ -343,9 +368,11 @@ export function parseFdx(src: string): ParsedFdx {
       type = 'action';
       unknown++;
     }
-    const { text, revs } = paraRuns(p, type === 'scene');
+    const { text: raw, revs } = paraRuns(p, type === 'scene');
+    // A parenthetical in brackets, as the editor keeps it (#297); revision marks shift with the opening one.
+    const text = type === 'parenthetical' ? inParens(raw) : raw;
     const b: Block = { id: uid(), type, text };
-    if (revs.length) marks.set(b.id, revs);
+    if (revs.length) marks.set(b.id, text === raw ? revs : parenRevs(revs, raw, text));
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -401,6 +428,9 @@ const FDX_TYPE: Record<ElementType, string> = {
   parenthetical: 'Parenthetical',
   dialogue: 'Dialogue',
   transition: 'Transition',
+  shot: 'Shot',
+  general: 'General',
+  act: 'New Act',
 };
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */
@@ -420,31 +450,33 @@ export const FDX_FONT = 'Courier Final Draft';
 export const FDX_TABS = '<Tabstops><Tabstop Position="4.25" Type="Center"/><Tabstop Position="7.25" Type="Right"/></Tabstops>';
 
 const inch = (n: number) => n.toFixed(2);
-const fontSpec = (caps: boolean) => `<FontSpec AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="${FDX_FONT}" RevisionID="0" Size="12" Style="${caps ? 'AllCaps' : ''}"/>`;
+const fontSpec = (style: string) => `<FontSpec AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="${FDX_FONT}" RevisionID="0" Size="12" Style="${style}"/>`;
 
 /**
  * Element settings (#335): Courier Final Draft 12 pt, the indents from the left edge of the page as the
  * editor lays the elements out (1.5" margin + GEOMETRY, paginate.ts), the blank lines before an element as
- * points (12 pt = one line), capitals where the editor shows them. Shot and General – types Final Draft
- * has and the import maps – get the action's settings.
+ * points (12 pt = one line), capitals (and the act's underline) where the editor shows them; a new act
+ * starts a page, the end of an act does not (#297).
  */
 function elementSettings(): string[] {
-  const rows: [string, ElementType, boolean, 'Left' | 'Right', string][] = [
-    ['General', 'action', false, 'Left', 'General'],
-    ['Scene Heading', 'scene', true, 'Left', 'Action'],
-    ['Action', 'action', false, 'Left', 'Action'],
-    ['Character', 'character', true, 'Left', 'Dialogue'],
-    ['Parenthetical', 'parenthetical', false, 'Left', 'Dialogue'],
-    ['Dialogue', 'dialogue', false, 'Left', 'Action'],
-    ['Transition', 'transition', true, 'Right', 'Scene Heading'],
-    ['Shot', 'scene', true, 'Left', 'Action'],
+  type Row = [name: string, t: ElementType, style: string, align: 'Left' | 'Right' | 'Center', next: string, newPage?: boolean];
+  const rows: Row[] = [
+    ['General', 'general', '', 'Left', 'General'],
+    ['Scene Heading', 'scene', 'AllCaps', 'Left', 'Action'],
+    ['Action', 'action', '', 'Left', 'Action'],
+    ['Character', 'character', 'AllCaps', 'Left', 'Dialogue'],
+    ['Parenthetical', 'parenthetical', '', 'Left', 'Dialogue'],
+    ['Dialogue', 'dialogue', '', 'Left', 'Action'],
+    ['Transition', 'transition', 'AllCaps', 'Right', 'Scene Heading'],
+    ['Shot', 'shot', 'AllCaps', 'Left', 'Action'],
+    ['New Act', 'act', 'Underline+AllCaps', 'Center', 'Scene Heading', true],
+    ['End of Act', 'act', 'Underline+AllCaps', 'Center', 'New Act'],
   ];
-  return rows.map(([name, t, caps, align, next]) => {
+  return rows.map(([name, t, style, align, next, newPage]) => {
     const g = GEOMETRY[t];
-    const before = name === 'General' ? 0 : SPACE_BEFORE[t] * 12;
     return (
-      `  <ElementSettings Type="${name}">${fontSpec(caps)}` +
-      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${before}" Spacing="1" StartsNewPage="No"/>` +
+      `  <ElementSettings Type="${name}">${fontSpec(style)}` +
+      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${SPACE_BEFORE[t] * 12}" Spacing="1" StartsNewPage="${newPage ? 'Yes' : 'No'}"/>` +
       `<Behavior PaginateAs="${name}" ReturnKey="${next}" Shortcut=""/></ElementSettings>`
     );
   });
@@ -470,9 +502,10 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
       out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
     } else {
-      // Cues and transitions in capitals, as the editor shows them (other programs may not set AllCaps).
-      const text = b.type === 'character' || b.type === 'transition' ? b.text.toUpperCase() : b.text;
-      out.push(para(FDX_TYPE[b.type] ?? 'Action', text));
+      // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
+      const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
+      // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text));
     }
   }
   out.push('  </Content>');

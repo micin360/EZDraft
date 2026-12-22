@@ -14,7 +14,7 @@ import { parseFountain } from './fountain';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
-import { newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, type TitleMeta } from './types';
+import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, type TitleMeta } from './types';
 import { ZipError } from './unzip';
 
 export type ImportFormat = 'fdx' | 'fountain' | 'txt' | 'md' | 'docx' | 'pdf';
@@ -210,11 +210,9 @@ function finish(blocks: Block[]): Block[] {
   return blocks;
 }
 
-const TYPE_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition'];
-
-/** Elements by type (preview summary). */
+/** Elements by type (preview summary) – every type, also those of #297 (D-153). */
 export function countTypes(blocks: Block[]): Record<ElementType, number> {
-  const c = Object.fromEntries(TYPE_ORDER.map((t) => [t, 0])) as Record<ElementType, number>;
+  const c = Object.fromEntries(ELEMENT_ORDER.map((t) => [t, 0])) as Record<ElementType, number>;
   for (const b of blocks) c[b.type]++;
   return c;
 }
