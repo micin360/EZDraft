@@ -222,4 +222,8 @@ const F = {
 };
 
 export const bytes = (u: Uint8Array) => F.Bytes.fromUint8Array(u);
-export const firebase = async () => ({ db: {}, auth: {}, A: {}, F });
+/** Firebase Auth's calls (`firebase/auth`), set by the suite that needs them (tests/firestore-account-test.ts). */
+export const authApi: Record<string, unknown> = {};
+/** The Auth instance the calls get (its languageCode and currentUser). */
+export const authInstance: Record<string, unknown> = {};
+export const firebase = async () => ({ db: {}, auth: authInstance, A: authApi, F });
