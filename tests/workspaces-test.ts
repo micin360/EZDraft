@@ -10,6 +10,7 @@ import {
   historyOwner,
   isWorkspaceId,
   keyContext,
+  pageKeyFree,
   layoutOf,
   mayLeave,
   panesFor,
@@ -145,6 +146,21 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     keyContext(page([], ['dialog[open]']), null).modalOpen,
     keyContext(page([], ['.ctx-menu']), null).modalOpen,
   ], [true, true, true, true]);
+
+  // pageKeyFree (#304): a workspace's key pressed outside it – the page, a button; never a field, editable
+  // text, a side panel, a dialog, a menu or the hub; an element in a hidden pane counts as the page.
+  const el = (matches: string[], editable = false) => ({ isContentEditable: editable, closest: (sel: string) => (sel.split(',').some((x) => matches.includes(x.trim())) ? {} : null) });
+  eq('pageKeyFree: the page, a button, a hidden script; not a field, editable text, a side panel, the hub, a dialog, a menu', [
+    pageKeyFree(page([], []), null),
+    pageKeyFree(page([], []), el([])),
+    pageKeyFree(page([], []), el(['[hidden]', '[contenteditable="true"]', 'textarea'], true)),
+    pageKeyFree(page([], []), el(['textarea'])),
+    pageKeyFree(page([], []), el(['[contenteditable="true"]'], true)),
+    pageKeyFree(page([], []), el(['aside'])),
+    pageKeyFree(page(['hub-open'], []), null),
+    pageKeyFree(page([], ['dialog[open]']), null),
+    pageKeyFree(page([], ['.ctx-menu']), el([])),
+  ], [true, true, true, false, false, false, false, false, false]);
 }
 
 // ---- leaving the Bible and switching (#85, D-088)

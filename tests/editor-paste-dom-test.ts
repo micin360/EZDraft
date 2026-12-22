@@ -77,12 +77,14 @@ for (const type of ELEMENT_ORDER) {
     const kept = out.find((b) => b.id === 't');
     const fresh = out.filter((b) => !['s0', 't', 'z'].includes(b.id));
     const expectKept = at === 0 ? text : text.slice(0, at);
+    // The rest of a split element: its leading spaces dropped, like Enter.
+    const rest = text.slice(at).replace(/^ +/, '');
     eq(`${type} / ${where}: the element keeps its id, type and its text`, [kept?.type, kept?.text], [type, expectKept]);
     eq(`${type} / ${where}: the neighbours keep theirs`, [out[0].id, out[out.length - 1].id], ['s0', 'z']);
     // New ids: the pasted scene and its action (+ the rest of a split element, like Enter).
-    eq(`${type} / ${where}: new ids only for the pasted text${where === 'middle' ? ' and the split rest' : ''}`, fresh.map((b) => b.text), where === 'middle' ? ['EXT. LES - NOC', 'Vítr ve stromech.', text.slice(at)] : ['EXT. LES - NOC', 'Vítr ve stromech.']);
+    eq(`${type} / ${where}: new ids only for the pasted text${where === 'middle' ? ' and the split rest' : ''}`, fresh.map((b) => b.text), where === 'middle' ? ['EXT. LES - NOC', 'Vítr ve stromech.', rest] : ['EXT. LES - NOC', 'Vítr ve stromech.']);
     const order = out.map((b) => (b.id === 't' ? 'T' : b.id === 's0' || b.id === 'z' ? b.id : b.text));
-    eq(`${type} / ${where}: the order`, order, at === 0 ? ['s0', 'EXT. LES - NOC', 'Vítr ve stromech.', 'T', 'z'] : where === 'middle' ? ['s0', 'T', 'EXT. LES - NOC', 'Vítr ve stromech.', text.slice(at), 'z'] : ['s0', 'T', 'EXT. LES - NOC', 'Vítr ve stromech.', 'z']);
+    eq(`${type} / ${where}: the order`, order, at === 0 ? ['s0', 'EXT. LES - NOC', 'Vítr ve stromech.', 'T', 'z'] : where === 'middle' ? ['s0', 'T', 'EXT. LES - NOC', 'Vítr ve stromech.', rest, 'z'] : ['s0', 'T', 'EXT. LES - NOC', 'Vítr ve stromech.', 'z']);
     ed.undo();
     eq(`${type} / ${where}: Zpět gives the script back`, rows(ed.getBlocks()), rows(start));
   }
@@ -125,8 +127,11 @@ for (const type of ELEMENT_ORDER) {
   await settle();
   select('e', 0);
   paste(CLIP);
-  eq('empty scene: the pasted scene keeps its id', rows(ed.getBlocks()).slice(0, 3), ['s0|scene|INT. BYT - DEN', 'e|scene|EXT. LES - NOC', rows(ed.getBlocks())[2]]);
-  eq('empty scene: the rest new', ed.getBlocks().map((b) => b.text), ['INT. BYT - DEN', 'EXT. LES - NOC', 'Vítr ve stromech.', 'Konec.']);
+  const out = ed.getBlocks();
+  eq('empty scene: the pasted scene keeps its id', rows(out).slice(0, 2), ['s0|scene|INT. BYT - DEN', 'e|scene|EXT. LES - NOC']);
+  eq('empty scene: the rest new', [out.map((b) => b.text), ['s0', 'e', 'z'].includes(out[2].id)], [['INT. BYT - DEN', 'EXT. LES - NOC', 'Vítr ve stromech.', 'Konec.'], false]);
+  ed.undo();
+  eq('empty scene: Zpět gives the empty scene back', rows(ed.getBlocks()), ['s0|scene|INT. BYT - DEN', 'e|scene|', 'z|action|Konec.']);
 }
 // … of another type: the paste replaces it (as before – no empty line left)
 {
@@ -143,7 +148,28 @@ for (const type of ELEMENT_ORDER) {
   await settle();
   select('s2', 0, 's2', 'INT. KAVÁRNA - DEN'.length);
   paste(CLIP);
-  eq('a selected heading replaced by a pasted scene: the heading keeps its id', ed.getBlocks().find((b) => b.id === 's2')?.text, 'EXT. LES - NOC');
+  // The pasted scene is other content: the heading's bindings (shots, number, cards) must not move to it (G4).
+  eq('a whole selected heading replaced by a pasted scene: its id not given to the pasted scene', [ed.getBlocks().some((b) => b.id === 's2'), ed.getBlocks().map((b) => b.text)], [false, ['INT. BYT - DEN', 'EXT. LES - NOC', 'Vítr ve stromech.', 'Konec.']]);
+  ed.undo();
+  eq('…Zpět gives the heading back with its id', rows(ed.getBlocks()), ['s0|scene|INT. BYT - DEN', 's2|scene|INT. KAVÁRNA - DEN', 'z|action|Konec.']);
+}
+// ---- a selection over two elements from the start of one: the first keeps its id with the rest of the second
+{
+  ed.load([B('s0', 'INT. BYT - DEN', 'scene'), B('a', 'Petr sedí.'), B('b', 'Jana stojí.'), B('z', 'Konec.')]);
+  await settle();
+  select('a', 0, 'b', 5);
+  paste(CLIP);
+  const out = ed.getBlocks();
+  eq('a selection over two elements: the rest stays in the first one (its id) under the paste', [out.find((x) => x.id === 'a')?.text, out.map((x) => x.text)], ['stojí.', ['INT. BYT - DEN', 'EXT. LES - NOC', 'Vítr ve stromech.', 'stojí.', 'Konec.']]);
+}
+// ---- spaces before the caret at the start of the text: the element still stays itself
+{
+  ed.load([B('s0', 'INT. BYT - DEN', 'scene'), B('a', '  Petr sedí.'), B('z', 'Konec.')]);
+  await settle();
+  select('a', 2);
+  paste(CLIP);
+  const out = ed.getBlocks();
+  eq('spaces before the caret: the element keeps its id under the paste', [out.find((x) => x.id === 'a')?.text, out.map((x) => x.id).indexOf('a')], ['Petr sedí.', 3]);
 }
 // ---- over a selection from the start of the text: the rest of the element stays itself
 {

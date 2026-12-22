@@ -1096,7 +1096,10 @@ export class ScriptEditor {
     if (!text) return;
     this.record();
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) this.deleteSelection();
+    // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
+    // bindings must not move to other content (a whole scene pasted over a selected heading).
+    const selected = !!sel && !sel.isCollapsed;
+    if (selected) this.deleteSelection();
 
     const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
     if (!parsed.length) {
@@ -1112,7 +1115,7 @@ export class ScriptEditor {
     const after = t.slice(c.offset);
     // The element pasted into stays itself – its id, which shots, beats, notes, citations and the scene
     // lock point to (#305); only the pasted text gets new elements (and the rest of a split one, like Enter).
-    const reuse = before.trim() === '' && after.trim() === '' && parsed[0].type === type;
+    const reuse = !selected && before.trim() === '' && after.trim() === '' && parsed[0].type === type;
     const nodes = parsed.slice(reuse ? 1 : 0).map((b) => this.makeEl(b.type, b.text));
     let last: HTMLElement;
     if (reuse) {
@@ -1131,7 +1134,7 @@ export class ScriptEditor {
       this.setText(c.el, before);
       c.el.after(...nodes);
       last = nodes[nodes.length - 1];
-      if (after.trim()) last.after(this.makeEl(type, after));
+      if (after.trim()) last.after(this.makeEl(type, after.replace(/^ +/, '')));
     }
     this.focusEl(last, textOf(last).length);
     this.afterEdit();

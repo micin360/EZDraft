@@ -222,6 +222,45 @@ view.setVisible(false);
 key(document.body, 'Enter', { ctrlKey: true });
 eq('hidden: nothing', p.shots!.length, 1);
 view.setVisible(true);
+// The script left focused in its hidden pane (Alt+8 from the Editor): counts as the page (G4).
+const pane = document.createElement('div');
+pane.hidden = true;
+const script = document.createElement('div');
+script.contentEditable = 'true';
+pane.append(script);
+document.body.append(pane);
+key(script, 'Enter', { ctrlKey: true });
+eq('the hidden script focused: Ctrl+Enter adds a shot', p.shots!.length, 2);
+pane.hidden = false;
+key(script, 'Enter', { ctrlKey: true });
+eq('a shown editable text: not ours', p.shots!.length, 2);
+pane.remove();
+const side = document.createElement('aside');
+const sideBtn = document.createElement('button');
+side.append(sideBtn);
+document.body.append(side);
+key(sideBtn, 'Delete', { altKey: true });
+eq('a side panel (Konflikty) focused: Alt+Delete deletes nothing', p.shots!.length, 2);
+side.remove();
+const menu = document.createElement('div');
+menu.className = 'ctx-menu';
+document.body.append(menu);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under a context menu: nothing', p.shots!.length, 2);
+menu.remove();
+// Alt+↑ / ↓ and Alt+Delete act on the last focused shot.
+rows()[0].querySelector<HTMLInputElement>('.shot-name')!.focus();
+const firstShot = rows()[0].dataset.shot!;
+(document.activeElement as HTMLElement).blur();
+key(document.body, 'ArrowDown', { altKey: true });
+eq('page focused: Alt+↓ moves the last focused shot', p.shots!.map((s) => s.id).indexOf(firstShot), 1);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'ArrowUp', { altKey: true });
+eq('page focused: Alt+↑ moves it back', p.shots!.map((s) => s.id).indexOf(firstShot), 0);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'Delete', { altKey: true });
+await settle();
+eq('page focused: Alt+Delete deletes it', p.shots!.some((s) => s.id === firstShot), false);
 
 // ---- the app: Alt+8 button, the File menu lists the keys, settings offer the project option
 const html = readFileSync('index.html', 'utf8');
