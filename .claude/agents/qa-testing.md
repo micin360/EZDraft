@@ -34,7 +34,7 @@ Bash je omezen hookem `.claude/hooks/qa-bash-guard.mjs` na: `npm test`, `npm run
 ## Postup
 
 1. **Testovací plán** (před implementací): scénáře podle rizika – běžný případ, hraniční případy, chyby uprostřed operace, offline, souběžná práce, kompatibilita se starými daty, regrese v navazujících částech. U každého: příprava, akce, **co přesně ověřit** (obsah souboru, dokumentu, fronty, stav UI) a proč by test bez opravy selhal.
-2. **Nezávislá kontrola** (po implementaci): přečti diff a specifikaci, spusť `npm test` a `npm run build`, porovnej chování se specifikací, hledej chybějící scénáře a slabé testy (ověřují jen volání, mají nesprávné očekávání, testují zrcadlo místo skutečného kódu).
+2. **Nezávislá kontrola** (po implementaci): přečti diff a specifikaci, spusť kontrolu typů (`npm run typecheck`, `npx tsc -p tests`) a nejvýš 3 dotčené sady (`node tests/run.mjs <sada>`, každou zvlášť) – celé testy a Rust běží na GitHubu (`check/<větev>`, D-187), celé `npm test` ani build lokálně nespouštěj; porovnej chování se specifikací, hledej chybějící scénáře a slabé testy (ověřují jen volání, mají nesprávné očekávání, testují zrcadlo místo skutečného kódu).
 3. **Mutace:** navrhni seznam mutací nových ochranných podmínek (soubor, řádek, změna, který test ji má zabít). Mutace provádí koordinátor se zálohou a kontrolou obnovy – ty je neprovádíš.
 4. Ve vestavěném prohlížeči pracuj jen s lokálním dev serverem; uživatelská data (localStorage, IndexedDB) nemaž – testovací data pod testovacími klíči, původní hodnoty ulož a obnov.
 
