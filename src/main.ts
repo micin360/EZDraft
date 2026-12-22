@@ -86,6 +86,7 @@ import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated,
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { smartTypingMenu, smartTypingOptions } from './smarttypeprefs';
+import type { ScriptLang } from './smarttype';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -152,11 +153,15 @@ const versionClock = {
 
 // ------------------------------------------------------------------ components
 
+/** The script's language for smart typing (#299): Czech until the project has one (`scriptLang`, #7). */
+function smartTypingLang(): ScriptLang {
+  return 'cs';
+}
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
-  // Capitals and typographic quotes while typing (#299); the quotes in Czech until the script has a language (#7).
-  smartTyping: () => smartTypingOptions('cs'),
+  // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
+  smartTyping: () => smartTypingOptions(smartTypingLang()),
   change: () => {
     state.localEdit = true;
     scenesEdited();
