@@ -17,11 +17,12 @@ import {
   replaceEdits,
   type FindMatch,
   type FindOptions,
+  type SpanEdit,
 } from './findreplace';
 import { icon, type IconName } from './icons';
 import { shortcutLetter } from './keys';
 import { getSetting, setSetting } from './settings';
-import { ELEMENT_LABELS, ELEMENT_ORDER, type Block } from './types';
+import { ELEMENT_LABELS, ELEMENT_ORDER, type Block, type BlockRevision } from './types';
 
 export interface FindHost {
   editor: ScriptEditor;
@@ -33,6 +34,18 @@ export interface FindHost {
   shown(): boolean;
   /** After each pass of a replacement (editor.replaceSpans): the revision marks follow at once. */
   replaced?(): void;
+  /**
+   * The revision marks (revisions.ts), when the app keeps them: a replacement's Zpět / Znovu gives the marks
+   * of its elements back exactly as they were before / after it, instead of marking the undone text as new.
+   */
+  revisions?: {
+    /** The project's marks per element (live – changed in place). */
+    marks(): Record<string, BlockRevision>;
+    /** Takes the script's current text into the marks (as the app's refresh does). */
+    track(): void;
+    /** Marks were put back: save and repaint. */
+    changed(): void;
+  };
   /** The project may be changed (not read-only). */
   canEdit(): boolean;
   /** A Mac / iPad keyboard (⌘ instead of Ctrl). */
@@ -59,6 +72,10 @@ export const FIND_KEYS = {
   prev: 'Shift+F3',
   replaceAll: 'Ctrl+Alt+Enter',
 } as const;
+
+/** Per element: its text and revision marks at one moment (a replacement's Zpět / Znovu). */
+type MarksSnapshot = Map<string, { text: string; marks: BlockRevision | undefined }>;
+const copyMarks = (m: BlockRevision | undefined): BlockRevision | undefined => (m ? (JSON.parse(JSON.stringify(m)) as BlockRevision) : undefined);
 
 export type FindKey = 'find' | 'replace' | 'next' | 'prev' | null;
 
@@ -403,8 +420,10 @@ export class FindBar {
     if (!m) return;
     const blocks = this.blocks();
     const [edit] = replaceEdits(blocks, [m], this.replaceInput.value, this.opts);
+    const marks = this.marksBefore([edit]);
     const n = this.h.editor.replaceSpans([edit], { blockId: m.blockId, offset: m.field === 'text' ? m.start : 0 }, () => this.h.replaced?.());
     if (!n) return;
+    this.keepMarks(marks);
     // The next match after the replaced text (a replacement that contains the query is not found again).
     this.recompute(false, { blockId: m.blockId, field: m.field, offset: m.start + edit.text.length });
   }
@@ -416,11 +435,62 @@ export class FindBar {
     const all = findMatches(blocks, this.input.value, this.opts, Number.MAX_SAFE_INTEGER);
     if (!all.length) return;
     const first = all[0];
-    const n = this.h.editor.replaceSpans(replaceEdits(blocks, all, this.replaceInput.value, this.opts), { blockId: first.blockId, offset: first.field === 'text' ? first.start : 0 }, () => this.h.replaced?.());
+    const edits = replaceEdits(blocks, all, this.replaceInput.value, this.opts);
+    const marks = this.marksBefore(edits);
+    const n = this.h.editor.replaceSpans(edits, { blockId: first.blockId, offset: first.field === 'text' ? first.start : 0 }, () => this.h.replaced?.());
+    if (n) this.keepMarks(marks);
     if (n) this.said = `Nahrazeno: ${occurrences(n)}. Zpět (${displayKeys('Ctrl+Z', this.h.mac)} ve scénáři nebo ↶) je vrátí najednou.`;
     this.recompute(false);
     // The button is disabled now (nothing left to find): the focus stays in the bar.
     if (document.activeElement instanceof HTMLButtonElement && document.activeElement.disabled) this.replaceInput.focus();
+  }
+
+  // ------------------------------------------------------------------ revision marks across Zpět / Znovu
+
+  /** The text and revision marks of the elements a replacement changes (null = the app keeps no marks). */
+  private marksBefore(edits: readonly SpanEdit[]): MarksSnapshot | null {
+    if (!this.h.revisions) return null;
+    const ids = [...new Set(edits.filter((e) => e.field === 'text').map((e) => e.blockId))];
+    return ids.length ? this.marksOf(ids) : null;
+  }
+
+  private marksOf(ids: readonly string[]): MarksSnapshot {
+    const marks = this.h.revisions?.marks() ?? {};
+    const text = new Map(this.blocks().map((b) => [b.id, b.text]));
+    return new Map(ids.map((id) => [id, { text: text.get(id) ?? '', marks: copyMarks(marks[id]) }]));
+  }
+
+  /**
+   * The replacement's step gets a side (after #340): its Zpět puts the marks of its elements back as they were
+   * before it, Znovu as they were after it – the undone text compared with the replaced one would otherwise
+   * be marked new from the first replaced word to the last. After the editor restored the text (a microtask:
+   * the side runs before the text comes back), the script is tracked first, so other changes keep theirs.
+   */
+  private keepMarks(before: MarksSnapshot | null) {
+    if (!before) return;
+    const after = this.marksOf([...before.keys()]);
+    this.h.editor.addSide({
+      undo: () => queueMicrotask(() => this.putMarks(before)),
+      redo: () => queueMicrotask(() => this.putMarks(after)),
+    });
+  }
+
+  /** The marks of elements whose text is again exactly what it was (a colleague's change since: left to tracking). */
+  private putMarks(snap: MarksSnapshot) {
+    const r = this.h.revisions;
+    if (!r) return;
+    r.track();
+    const marks = r.marks();
+    const text = new Map(this.blocks().map((b) => [b.id, b.text]));
+    let changed = false;
+    for (const [id, s] of snap) {
+      if (text.get(id) !== s.text || JSON.stringify(marks[id]) === JSON.stringify(s.marks)) continue;
+      const m = copyMarks(s.marks);
+      if (m) marks[id] = m;
+      else delete marks[id];
+      changed = true;
+    }
+    if (changed) r.changed();
   }
 
   // ------------------------------------------------------------------ keys
