@@ -62,7 +62,7 @@ jobs:
       - name: Dev server
         run: |
           nohup npx vite --strictPort > "$EZDRAFT_OUT/vite.log" 2>&1 &
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             if curl -sf -o /dev/null "http://localhost:$EZDRAFT_DEV_PORT/"; then exit 0; fi
             sleep 1
           done
