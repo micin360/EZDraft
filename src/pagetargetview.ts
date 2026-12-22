@@ -27,7 +27,7 @@ export interface PageTargetHost {
   pages(): number;
   /** Why the layout can't be changed now (read-only), or null. */
   locked(): string | null;
-  /** Applies and records a step (one Zpět); false = refused. */
+  /** Applies and records a step (one Zpět) and then tells recorded(); false = refused. */
   step(s: LayoutStep): boolean;
   /** A short message (the status line of the app). */
   say(msg: string): void;
@@ -58,7 +58,7 @@ export class PageTargetView {
   private now: HTMLElement;
   private layout: HTMLElement;
   private err: HTMLElement;
-  /** Steps made in the open dialog (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
+  /** Layout steps made while the dialog is open (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
   private done = 0;
   private undone = 0;
 
@@ -171,14 +171,14 @@ export class PageTargetView {
     if (locked) this.layout.textContent += ` ${locked}`;
   }
 
-  /** Applies and records a step; made while the dialog is open = one its Ctrl+Z reaches. */
-  private record(s: LayoutStep | null): boolean {
-    if (!s || !this.host.step(s)) return false;
-    if (this.dlg.open) {
-      this.done++;
-      this.undone = 0;
-    }
-    return true;
+  /**
+   * A layout step was recorded in the app's history (the host calls it for every one): made while the dialog is
+   * open – here or in Nastavení opened from it – it is one its Ctrl+Z reaches; a new step clears Znovu.
+   */
+  recorded() {
+    if (!this.dlg.open) return;
+    this.done++;
+    this.undone = 0;
   }
 
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
@@ -199,7 +199,8 @@ export class PageTargetView {
   private setTarget(n: number | null) {
     this.err.hidden = true;
     this.input.removeAttribute('aria-invalid');
-    this.record(targetStep(this.host.project(), n));
+    const s = targetStep(this.host.project(), n);
+    if (s) this.host.step(s);
     if (n === null) this.input.value = '';
     this.refresh();
   }
@@ -215,7 +216,7 @@ export class PageTargetView {
     if (keepsStandard(p)) return this.host.say('Projekt zachovává standardní rozvržení – přizpůsobení povolíte v Soubor › Nastavení… (Stránky).');
     const r = fitLayout(p.blocks, p.pageSize, target, pageRules(p));
     const s = geometryStep(p, r.geometry);
-    this.record(s);
+    if (s) this.host.step(s);
     // Fitted already (nothing changed): no step, so no „Zpět“ to promise.
     this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
     this.refresh();
@@ -227,7 +228,7 @@ export class PageTargetView {
     if (why) return this.host.say(why);
     const s = resetStep(this.host.project());
     if (!s) return this.host.say('Rozvržení už je standardní.');
-    this.record(s);
+    this.host.step(s);
     this.host.say('Obnoveno standardní rozvržení stránek (okraje 1″, 6 řádků na palec). Vrátíte ho přes Zpět (Ctrl+Z).');
     this.refresh();
   }

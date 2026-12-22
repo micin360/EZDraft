@@ -192,23 +192,27 @@ function script(n: number): Block[] {
   document.body.append(app);
   const barHost = new NoticeHost(bar);
   let refused = false;
+  // As main.ts pageLayoutStep: applied, one side-only step of the editor, the dialog told – for the dialog's own
+  // steps and the ones of Nastavení opened from it alike.
+  const hostStep = (s: LayoutStep): boolean => {
+    if (refused || applyLayoutStep(q, s, 'redo') !== 'applied') return false;
+    const run = (dir: 'undo' | 'redo') => {
+      const r = applyLayoutStep(q, s, dir);
+      if (r === 'skipped') {
+        bar.textContent = SKIP;
+        bar.hidden = false;
+      }
+      if (r === 'applied') view.refresh();
+    };
+    ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+    view.recorded();
+    return true;
+  };
   const view: InstanceType<typeof PageTargetView> = new PageTargetView({
     project: () => q,
     pages: () => paginate(q.blocks, q.pageSize, pageGeometry(q)).pageCount,
     locked: () => null,
-    step: (s) => {
-      if (refused || applyLayoutStep(q, s, 'redo') !== 'applied') return false;
-      const run = (dir: 'undo' | 'redo') => {
-        const r = applyLayoutStep(q, s, dir);
-        if (r === 'skipped') {
-          bar.textContent = SKIP;
-          bar.hidden = false;
-        }
-        if (r === 'applied') view.refresh();
-      };
-      ed.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
-      return true;
-    },
+    step: hostStep,
     say: () => {},
     openSettings: () => {},
     flush: () => {},
@@ -218,8 +222,8 @@ function script(n: number): Block[] {
   const d = view.dlg;
   const input = d.querySelector<HTMLInputElement>('input[name="target"]')!;
   const btn = (a: string) => d.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!;
-  const key = (target: EventTarget, k: 'z' | 'Z' | 'y', shift = false) => {
-    const e = new KeyboardEvent('keydown', { key: k, code: k === 'y' ? 'KeyY' : 'KeyZ', ctrlKey: true, shiftKey: shift, bubbles: true, cancelable: true });
+  const key = (target: EventTarget, k: 'z' | 'Z' | 'y', shift = false, mods: KeyboardEventInit = { ctrlKey: true }) => {
+    const e = new KeyboardEvent('keydown', { key: k, code: k === 'y' ? 'KeyY' : 'KeyZ', shiftKey: shift, bubbles: true, cancelable: true, ...mods });
     target.dispatchEvent(e);
     return e.defaultPrevented;
   };
@@ -271,13 +275,40 @@ function script(n: number): Block[] {
   await settle();
   eq('#338 a collaborator’s change: the step skipped, said in the bar inside the open dialog', [q.pageLayout?.target, bar.textContent, bar.hidden, bar.parentElement === d], [77, SKIP, false, true]);
   eq('#338 the refused step not counted: the next Zpět the dialog’s „standard“', [key(d, 'z'), JSON.stringify(pageGeometry(q)) === JSON.stringify(pageGeometry({ ...q, pageLayout: JSON.parse(menuFit) }))], [true, true]);
-  eq('#338 … and then nothing more', [key(d, 'z'), q.pageLayout?.target], [true, 77]);
+  const afterStd = layout();
+  eq('#338 … and then nothing more (not the menu’s fit, not its target)', [key(d, 'z'), layout(), q.pageLayout?.target], [true, afterStd, 77]);
+  // G4: a layout step made in Nastavení opened from the dialog (the same host step) is one of the dialog's –
+  // Znovu after it has nothing to redo, and Zpět never reaches past the dialog's steps.
+  input.value = '10';
+  input.dispatchEvent(new Event('change'));
+  input.value = '11';
+  input.dispatchEvent(new Event('change'));
+  btn('settings').focus();
+  key(d, 'z');
+  key(d, 'z');
+  eq('#338 two steps undone', [q.pageLayout?.target, layout()], [77, afterStd]);
+  hostStep(keepStandardStep(q, true)!); // Nastavení › Stránky › Zachovat standard, opened from the dialog
+  const kept = layout();
+  eq('#338 after a step in Nastavení: Znovu has nothing (the dialog’s undone steps gone)', [key(d, 'y'), key(d, 'y'), layout()], [true, true, kept]);
+  key(d, 'z');
+  key(d, 'z');
+  key(d, 'z');
+  eq('#338 … Zpět: the Nastavení step undone, then nothing (not the menu’s fit, not the typing)', [layout(), q.pageLayout?.target, typed()], [afterStd, 77, true]);
   // Closed: the counts start again; reopened, Ctrl+Z reaches nothing from before.
+  input.value = '12';
+  input.dispatchEvent(new Event('change'));
   d.close();
   await settle();
   eq('#338 closed: the bar back home', bar.parentElement === app, true);
   view.open();
-  eq('#338 reopened: Ctrl+Z stopped, nothing undone', [key(d, 'z'), q.pageLayout?.target, typed()], [true, 77, true]);
+  btn('set').focus();
+  eq('#338 reopened: Ctrl+Z stopped, the step before closing not undone', [key(d, 'z'), q.pageLayout?.target, typed()], [true, 12, true]);
+  // Cmd+Z (macOS) as Ctrl+Z; Ctrl+Alt+Z (AltGr) not taken.
+  input.value = '13';
+  input.dispatchEvent(new Event('change'));
+  btn('set').focus();
+  eq('#338 Ctrl+Alt+Z: not taken, nothing undone', [key(d, 'z', false, { ctrlKey: true, altKey: true }), q.pageLayout?.target], [false, 13]);
+  eq('#338 Cmd+Z: the dialog’s step undone', [key(d, 'z', false, { metaKey: true }), q.pageLayout?.target], [true, 12]);
   d.close();
   barHost.disconnect();
   root.remove();
@@ -303,7 +334,7 @@ function script(n: number): Block[] {
   eq('File › Stránky with the three commands', [/label: 'Stránky', submenu: pagesMenu\(\)/.test(main), /'Cílový počet stran…'/.test(main), /'Přizpůsobit rozvržení cíli'/.test(main), /'Obnovit standardní rozvržení'/.test(main)], [true, true, true, true]);
   eq('the status bar: the pages are a button with the target', /<button type="button" id="st-pages-btn"[^>]*>[\s\S]*?id="st-pages"[\s\S]*?id="st-target"[\s\S]*?<\/button>/.test(html), true);
   const view = readProjectFile('src/pagetargetview.ts');
-  eq('#338 the keys on the dialog itself (not its form), the counts reset on close; the host’s undo / redo the editor’s', [/d\.addEventListener\('keydown'[\s\S]*?shortcutLetter\(e\)[\s\S]*?e\.preventDefault\(\);[\s\S]*?this\.host\.undo\(\)/.test(view), /d\.addEventListener\('close', \(\) => \{\s*this\.done = 0;\s*this\.undone = 0;/.test(view), /new PageTargetView\(\{[\s\S]*?undo: \(\) => editor\.undo\(\),\s*redo: \(\) => editor\.redo\(\),/.test(main)], [true, true, true]);
+  eq('#338 the keys on the dialog itself (not its form), the counts reset on close; the host’s undo / redo the editor’s', [/d\.addEventListener\('keydown'[\s\S]*?shortcutLetter\(e\)[\s\S]*?e\.preventDefault\(\);[\s\S]*?this\.host\.undo\(\)/.test(view), /d\.addEventListener\('close', \(\) => \{\s*this\.done = 0;\s*this\.undone = 0;/.test(view), /new PageTargetView\(\{[\s\S]*?undo: \(\) => editor\.undo\(\),\s*redo: \(\) => editor\.redo\(\),/.test(main), /function pageLayoutStep[\s\S]*?editor\.recordSide\([^;]*;\s*(\/\/[^\n]*\n\s*)?pageTarget\.recorded\(\);/.test(main)], [true, true, true, true]);
   eq('a layout step is a step of the editor’s history; skipped steps said (D-140)', /function pageLayoutStep[\s\S]*?editor\.recordSide\([\s\S]*?\n}/.test(main) && /if \(r === 'skipped'\) showNotice\(UNDO_SKIPPED_MSG, 0\);/.test(main), true);
   eq('paged with the project’s layout; the runtime standard', [/paginate\(blocks, state\.project\.pageSize, geo(, rules)?\)/.test(main), /state\.minutes = runtimeMinutes\(/.test(main), /formatRuntime\(state\.minutes\)/.test(main)], [true, true, true]);
   eq('collaborators’ layout applied; a conflict opens the dialog', [/pr\.pageLayout = p\.pageLayout;/.test(main), /pl\.item === 'pageLayout'\) pageTarget\.open\(\)/.test(main)], [true, true]);
