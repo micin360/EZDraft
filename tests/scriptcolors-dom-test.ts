@@ -12,6 +12,7 @@ const { getScenes } = await import('../src/scenes');
 const { newProject } = await import('../src/types');
 const { applyColorStep, colorMap, charStep, rulesStep, newRule } = await import('../src/scriptcolors');
 const { ScriptColorsView, HIGHLIGHT_KEY } = await import('../src/scriptcolorsview');
+const { NoticeHost } = await import('../src/noticehost');
 const { getSetting, setSetting } = await import('../src/settings');
 const { newEntity } = await import('../src/bible');
 type Block = import('../src/types').Block;
@@ -238,7 +239,7 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
 }
 
 // ---- #306, #307, #309: the dialog with the app's own host (a step redraws through refresh, the real
-// editor's history under it, a step changed by a collaborator said in the dialog)
+// editor's history under it, a step changed by a collaborator said in the message bar – over the dialog, #320)
 {
   const root = document.createElement('div');
   root.contentEditable = 'true';
@@ -248,6 +249,15 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   ed.load(q.blocks);
   await settle();
   const SKIP = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
+  // The app's message bar at its place, moved over an open modal dialog (#320).
+  const app = document.createElement('div');
+  const bar = document.createElement('div');
+  bar.id = 'notice-test';
+  bar.setAttribute('role', 'status');
+  bar.hidden = true;
+  app.append(bar);
+  document.body.append(app);
+  const barHost = new NoticeHost(bar);
   let skipped = 0;
   // As main.ts (colorStep, colorsChanged): applied, one side-only step, the open dialog refreshed.
   const view: InstanceType<typeof ScriptColorsView> = new ScriptColorsView({
@@ -260,7 +270,8 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
         const r = applyColorStep(q, s, dir);
         if (r === 'skipped') {
           skipped++;
-          view.say(SKIP);
+          bar.textContent = SKIP;
+          bar.hidden = false;
         }
         if (r === 'applied') view.refresh();
       };
@@ -332,24 +343,23 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   eq('#306 Ctrl+Z in the open colour picker: nothing undone', [zkey(pop.querySelector('button')!), rulesNow()], [true, 1]);
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await settle();
-  // #307: Zpět of a rule a collaborator changed meanwhile – skipped and said in the dialog (the app's
-  // message bar is under it); the message goes with the next change, and with the dialog closed.
-  const said = () => view.rulesDlg.querySelector<HTMLElement>('.colors-said')!.textContent;
-  eq('#307 no message at first, a live region for screen readers', [said(), view.rulesDlg.querySelector('.colors-said')!.getAttribute('role')], ['', 'status']);
+  // #307: Zpět of a rule a collaborator changed meanwhile – skipped and said in the message bar, which is
+  // in the open dialog (#320: the page under a modal dialog is inert), back at its place once it closes.
+  await settle();
+  const said = () => (bar.hidden ? '' : bar.textContent);
+  eq('#307 the bar in the open dialog, nothing said yet', [bar.parentElement === view.rulesDlg, said()], [true, '']);
   const t2 = view.rulesDlg.querySelector<HTMLInputElement>('input[data-text]')!;
   t2.value = 'les';
   t2.dispatchEvent(new Event('change', { bubbles: true }));
   q.scriptColors!.rules[0] = { ...q.scriptColors!.rules[0], text: 'KOLEGA' };
   view.refresh();
   zkey(view.rulesDlg);
-  eq('#307 Zpět of a rule changed by a collaborator: theirs kept, said in the dialog', [q.scriptColors!.rules[0].text, skipped, said()], ['KOLEGA', 1, SKIP]);
-  view.rulesDlg.querySelector<HTMLButtonElement>('[data-add]')!.click();
-  eq('#307 the next change clears the message', said(), '');
-  view.say(SKIP);
+  eq('#307 Zpět of a rule changed by a collaborator: theirs kept, said in the bar over the dialog', [q.scriptColors!.rules[0].text, skipped, said(), bar.parentElement === view.rulesDlg], ['KOLEGA', 1, SKIP, true]);
   view.rulesDlg.close();
-  eq('#307 closing the dialog clears it', said(), '');
-  view.say(SKIP);
-  eq('#307 a closed dialog says nothing', said(), '');
+  await settle();
+  eq('#307 the dialog closed: the bar back at its place', bar.parentElement === app, true);
+  barHost.disconnect();
+  app.remove();
   root.remove();
 }
 
@@ -365,7 +375,7 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   eq('„Zvýraznit postavy“ said as a plain message (no conflicts, goes by itself)', /function toggleCharHighlight\(\)[\s\S]{0,400}'Zvýraznění postav je vypnuté\.', 0\)/.test(main), true);
   eq('no message anywhere in the app with a time given as its number of conflicts', /showNotice\([^;]*, [1-9]\d{2,}\)/.test(main), false);
   eq('a shared project’s unknown colours are locked until the shared ones are shown', /state\.project\.share && !state\.project\.scriptColors\) return 'Barvy sdíleného projektu/.test(main), true);
-  eq('Zpět / Znovu of a colour step: skipped and said when a collaborator changed it (D-140), also in the open dialog (#307)', /const r = applyColorStep\(state\.project, s, dir\);\s*if \(r === 'skipped'\) \{\s*showNotice\(UNDO_SKIPPED_MSG, 0\);\s*colorsView\.say\(UNDO_SKIPPED_MSG\);/.test(main), true);
+  eq('Zpět / Znovu of a colour step: skipped and said when a collaborator changed it (D-140), in the bar (over the dialog, #307, #320)', /const r = applyColorStep\(state\.project, s, dir\);[^;]*?if \(r === 'skipped'\) showNotice\(UNDO_SKIPPED_MSG, 0\);/.test(main), true);
   eq('the print and sides dialogs: the colours option', [/id="form-print"[\s\S]*name="colors"[\s\S]*<\/form>/.test(html), /id="form-sides"[\s\S]*name="colors"[\s\S]*<\/form>/.test(html)], [true, true]);
   eq('a change of the colours is a step of the editor’s history; drawn on every refresh', [/editor\.recordSide\(/.test(main), /editor\.applyColors\(scriptColorMap\(blocks\)\)/.test(main)], [true, true]);
   eq('collaborators’ colours applied, no longer partial', /pr\.scriptColors = p\.scriptColors;\s*colorsPartial\.delete\(pr\);/.test(main), true);
