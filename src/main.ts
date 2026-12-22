@@ -5,8 +5,11 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
-import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, type LayoutStep } from './pagelayout';
+import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
+import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
+import { SprintView, sprintKey } from './sprintview';
+import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
@@ -18,7 +21,7 @@ import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
-import { formatRuntime, paginate, Pagination, runtimeMinutes } from './paginate';
+import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
@@ -692,6 +695,15 @@ registerProjectSettings({
     const s = keepStandardStep(state.project, keep);
     if (s) pageLayoutStep(s);
   },
+  pageRules: () => pageRules(state.project),
+  setPageWidth: (w) => {
+    const s = widthStep(state.project, w);
+    if (s) pageLayoutStep(s);
+  },
+  setBreakAnywhere: (any) => {
+    const s = breakStep(state.project, any);
+    if (s) pageLayoutStep(s);
+  },
   readOnly: isReadOnly,
 });
 
@@ -734,6 +746,36 @@ const pageTarget = new PageTargetView({
 });
 $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 
+// Writing sprints (#300): kept on this device only (sprintview.ts / sprint.ts); refresh() reports the numbers.
+const sprintView = new SprintView(
+  {
+    flush: () => refresh(),
+    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay),
+    save: async (name, text) => {
+      try {
+        await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
+      } catch (e) {
+        void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    confirm: async (title, message, ok) => (await chooseAction(title, message, [{ value: 'ok', label: ok }])) === 'ok',
+  },
+  $<HTMLButtonElement>('#st-sprint'),
+  $('#statusbar'),
+);
+/** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
+function sprintRemote() {
+  sprintView.remote(() => {
+    const blocks = editor.getBlocks();
+    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+  });
+}
+/** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
+function sprintNumbers(blocks: Block[], pag: Pagination, words = blocks.reduce((n, b) => n + countWords(b.text), 0)): Measure {
+  const p = state.project;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+}
+
 /** The commands of the pages (File › Stránky). */
 function pagesMenu(): MenuItem[] {
   const p = state.project;
@@ -742,7 +784,25 @@ function pagesMenu(): MenuItem[] {
     { label: 'Cílový počet stran…', action: () => pageTarget.open() },
     { label: 'Přizpůsobit rozvržení cíli', disabled: target === undefined || keepsStandard(p) || isReadOnly(), action: () => pageTarget.fit() },
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
+    { label: 'Šířka řádku', submenu: pageRulesMenu().width },
+    { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
   ];
+}
+
+/**
+ * The rules of the pages (#298): the width preset and the sentence rule – the one in use ticked, each change
+ * one step of Zpět / Znovu (also in Nastavení › Stránky).
+ */
+function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
+  const p = state.project;
+  const r = pageRules(p);
+  const ro = isReadOnly();
+  const run = (s: LayoutStep | null) => s && pageLayoutStep(s);
+  return {
+    // The one in use: ticked and disabled (the palette then offers only the switch to the other – a hint would read as a shortcut).
+    width: WIDTHS.map(([w, label]) => ({ label: r.width === w ? `${label} ✓` : label, disabled: ro || r.width === w, action: () => run(widthStep(p, w)) })),
+    breaks: BREAKS.map(([any, label]) => ({ label: r.anywhere === any ? `${label} ✓` : label, disabled: ro || r.anywhere === any, action: () => run(breakStep(p, any)) })),
+  };
 }
 
 /** Shows the shots of a scene in the Záběry workspace (from the Rozpis scény). */
@@ -1182,6 +1242,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   const p = JSON.parse(JSON.stringify(before)) as Project;
   const why = change(p);
   if (why) return why;
+  // A version chosen in the panel is no writing of a sprint (#300).
+  sprintRemote();
   conflictMarks.active = null;
   // The list first (a change of the script below saves it along).
   state.project.mergeConflicts = p.mergeConflicts;
@@ -2012,6 +2074,8 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
+  // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
+  sprintRemote();
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
@@ -2109,10 +2173,13 @@ function refresh() {
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);
-  const pag = paginate(blocks, state.project.pageSize, geo);
+  // The width preset and the sentence rule (#298) too.
+  const rules = pageRules(state.project);
+  const pag = paginate(blocks, state.project.pageSize, geo, rules);
   state.pagination = pag;
-  state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo);
+  state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
+  setRulesVars($('#paper-wrap'), rules);
   editor.applyPagination(pag);
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
@@ -2138,6 +2205,7 @@ function refresh() {
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  sprintView.report(sprintNumbers(blocks, pag, words));
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
@@ -2353,6 +2421,8 @@ function loadProject(p: Project) {
     // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
     // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
     if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
+    // The pages now break as the industry standard (#298): told once on this device, with a project it shows in.
+    if (state.project === p && !writer.showingSample && paginationNoticeDue(state.pagination)) showNotice(PAGINATION_NOTICE, 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
@@ -2487,7 +2557,7 @@ type Snapshot = { content: string; stats: { pages: number; scenes: number; words
 
 /** The project as it is now (taken at once – the open project changes right after a merge). */
 function snapshotOf(p: Project): Snapshot {
-  const pages = paginate(p.blocks, p.pageSize, pageGeometry(p)).pageCount;
+  const pages = paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)).pageCount;
   // A sequence: the version too is read-only for older apps (D-142).
   const rev = copyRev(p);
   return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
@@ -2917,6 +2987,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -3136,7 +3207,7 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p)), new Set(chosen)).pages;
+  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)), new Set(chosen)).pages;
   summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
   go.disabled = false;
 }
@@ -3594,7 +3665,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
   data: () => {
     refresh();
     const p = state.project;
-    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p)), title: p.meta.title || projectName() };
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p), pageRules(p)), title: p.meta.title || projectName() };
   },
   save: async (name, text) => {
     try {
@@ -3704,6 +3775,17 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
     if (!raf) raf = requestAnimationFrame(update);
   };
   bar.addEventListener('scroll', later, { passive: true });
+  // Its scroll bar is hidden: a mouse wheel over the bar scrolls it sideways, so no tool is out of reach
+  // (#291). Never Ctrl + the wheel (zoom), nor a sideways wheel / touchpad (it scrolls on its own).
+  bar.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || bar.scrollWidth <= bar.clientWidth) return;
+      e.preventDefault();
+      bar.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1);
+    },
+    { passive: false },
+  );
   window.addEventListener('resize', later);
   new MutationObserver(later).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   later();
@@ -3846,6 +3928,10 @@ registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
 });
+// The Beat Board's tools that went into „Další ▾“ (#291) are not laid out in the bar – offered from its menu,
+// in the same group; and the selected card's menu (#294, D-157).
+registerCommandSource(() => (state.view === 'beats' ? menuCommands(beatBoard.overflowItems(), 'Beat Board – lišta', 'bar:beats') : []));
+registerCommand({ id: 'beats.cardMenu', label: 'Menu kartičky', group: 'Beat Board', keys: 'Ctrl+Enter', keywords: 'kontextová nabídka Shift+F10 beat', when: { views: ['beats'] }, enabled: () => beatBoard.canCardMenu(), run: () => beatBoard.cardMenu() });
 // Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
 // them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
@@ -3987,6 +4073,14 @@ window.addEventListener('keydown', (e) => {
     const c = keyContext(document, null);
     const own = colorsView.rulesDlg.open || colorsView.charsDlg.open;
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
+    return;
+  }
+  if (e.shiftKey && letter === 'g') {
+    // Ctrl/⌘+Shift+G – „Psací sprint“ (#300): start, pause, stop and the history; not under another dialog,
+    // a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) sprintView.open();
     return;
   }
   if (e.shiftKey && letter === 'k') {
@@ -4131,6 +4225,8 @@ void startCopyLog();
 }
 showView('editor');
 updateTypeIndicator('scene');
+// A sprint left running on this device: paused since the app was closed (or ended, its time over).
+sprintView.init();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount());

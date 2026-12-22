@@ -278,6 +278,9 @@ const FIELD_NAMES: Record<string, string> = {
   bottom: 'dolní okraj',
   lpi: 'řádkování',
   std: 'zachovat standard',
+  // The rules of the pages (#298)
+  width: 'šířka řádku',
+  breakAnywhere: 'dělení přes stranu',
   title: 'název',
   name: 'jméno',
   description: 'popis',

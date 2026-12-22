@@ -123,6 +123,11 @@ eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT
   eq('each act its own page', [pg.pageCount, pg.blockPage], [2, [1, 2]]);
   const end = paginateLines(bl([['scene', 'INT. A - DEN'], ['action', 'x'], ['act', 'END OF ACT ONE'], ['act', 'ACT TWO'], ['scene', 'INT. B - DEN']]), 50);
   eq('the end of an act stays on its page, the next act starts one (no near-empty page)', end.blockPage, [1, 1, 1, 2, 2]);
+  // With the #318 splitting: a long action breaks inside itself, the act after it still starts a page of its own.
+  const long = Array.from({ length: 80 }, (_, k) => `Věta číslo ${k + 1} je o něčem.`).join(' ');
+  const sp = paginateLines(bl([['scene', 'INT. A - DEN'], ['action', long], ['act', 'AKT 2'], ['scene', 'INT. B - DEN']]), 20);
+  eq('split action, then the act on a new page', [sp.splits.has(1), sp.splits.has(2), sp.breaks.has(2), sp.blockPage[2] > sp.blockPage[1], sp.blockPage[3] === sp.blockPage[2]], [true, false, true, true, true]);
+  eq('… the act starts at the top of the page after the action ends', sp.blockPage[2], Math.max(...(sp.splits.get(1) ?? []).map((s) => s.page)) + 1);
 }
 
 // ---- autocomplete: shots like transitions

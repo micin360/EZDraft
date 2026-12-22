@@ -9,6 +9,7 @@
  *  - `printSchedule`: renders into #print-root and opens the system print dialog ("Uložit jako PDF").
  */
 import { pageGeometry, Project, ShootingDay, StripItem } from './types';
+import { pageRules } from './paginate';
 import { parseHeading, SceneInfo } from './scenes';
 import { BANNER_LABELS, bankScenes, daySummary, formatEighths, formatScreenTime, SceneFacts, sceneFacts, stripCodes, stripTone, StripTone } from './schedule';
 
@@ -110,7 +111,7 @@ function factsFor(ctx: ReportContext) {
     const s = it.sceneId ? byId.get(it.sceneId) : undefined;
     if (!s) return null;
     let f = cache.get(s.id);
-    if (!f) cache.set(s.id, (f = sceneFacts(s, p.blocks, p.pageSize, p.bible, undefined, pageGeometry(p))));
+    if (!f) cache.set(s.id, (f = sceneFacts(s, p.blocks, p.pageSize, p.bible, undefined, pageGeometry(p), pageRules(p))));
     return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
   };
   return { byId, facts };

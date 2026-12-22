@@ -23,6 +23,8 @@
  * drops them (the pages are standard again) and a newer device names them as missing;
  * 11 = research notes, sources and citations (D-149) – a project with any is written at level 11 (older
  * apps would drop them when saving, so they open it read-only – as shots);
+ * 12 = the width preset and the sentence rule of the pages (#298) – `lv` only, as the layout: an older
+ * app's saving drops them (Standard 60, breaks at sentences again) and a newer device names them as missing;
  * 13 = shot, general text and act break elements of the script (D-153) – a project with one is written at
  * level 13 (an older app drops such an element with its text when it reads the project, so it opens it
  * read-only – as shots).
@@ -33,6 +35,8 @@ import { ELEMENTS_LEVEL, hasNewElements, NEW_ELEMENTS, normalizeProject, type El
 export const APP_LEVEL = 13;
 /** The level that knows the target page count and fitted layout (D-148). */
 export const LAYOUT_LEVEL = 10;
+/** The level that knows the width preset and the sentence rule of the pages (#298). */
+export const RULES_LEVEL = 12;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -151,7 +155,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors', 'layout', 'research', 'elements'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors', 'layout', 'research', 'rules', 'elements'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**
@@ -174,7 +178,13 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
         out.colors = n ? { n } : {};
       }
       // The target page count and fitted layout (D-148): absent = none (the standard), so only a layout counts.
-      if (p && typeof p === 'object' && p.pageLayout && typeof p.pageLayout === 'object') out.layout = { ...(p.pageLayout as object) };
+      if (p && typeof p === 'object' && p.pageLayout && typeof p.pageLayout === 'object') {
+        const l = p.pageLayout as { width?: unknown; breakAnywhere?: unknown };
+        out.layout = { ...(l as object) };
+        // The rules of the pages (#298) inside the layout: an app before them keeps the layout, drops these.
+        out.rules = { ...(l.width !== undefined ? { width: l.width } : {}), ...(l.breakAnywhere !== undefined ? { breakAnywhere: l.breakAnywhere } : {}) };
+        if (!Object.keys(out.rules as object).length) delete out.rules;
+      }
       // Research (D-149): something in it = a note, a source or a citation.
       if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'research')) {
         const r = p.research as { notes?: unknown; refs?: unknown; cites?: unknown } | null;
@@ -201,8 +211,9 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   // counts in a version written by an app before layouts (G4 – never a false „older app“ notice).
   const lv = levelOf(stampOf(other));
   const knowsLayout = lv >= LAYOUT_LEVEL;
+  const knowsRules = lv >= RULES_LEVEL;
   // The new element types (D-153) are missing too when the user changed the last one to another type:
   // only an app before them drops them (G4 – never a false „older app“ notice).
   const knowsElements = lv >= ELEMENTS_LEVEL;
-  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout) && !(k === 'elements' && knowsElements));
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout) && !(k === 'rules' && knowsRules) && !(k === 'elements' && knowsElements));
 }

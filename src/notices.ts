@@ -63,6 +63,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   shots: 'záběry scén',
   colors: 'barvy záhlaví scén a postav',
   layout: 'cílový počet stran a přizpůsobené rozvržení stránek',
+  rules: 'šířku řádku a pravidlo dělení přes stranu',
   research: 'poznámky rešerše, zdroje a citace',
   elements: 'záběry, obecný text a nové akty ve scénáři',
 };
