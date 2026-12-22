@@ -171,14 +171,38 @@ export class CiteMarks {
 
   /** The dialog choosing the source and the place in it (a new citation, or `c` edited). */
   private openDialog(c: Citation | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
-    const p = this.host.project();
     this.dlg?.remove();
+    const quote = (c?.quote ?? anchor?.quote ?? '').trim();
+    const got = pickSource(this.host.project(), { edit: !!c, quote, ref: c?.ref, locator: c?.locator }, (d) => (this.dlg = d));
+    void got.then((r) => {
+      this.dlg = null;
+      if (r) {
+        if (c) this.host.step((q) => updateCite(q, c.id, { ref: r.ref, locator: r.locator }));
+        else if (anchor) this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));
+      }
+      this.host.editor.restoreCaret();
+    });
+  }
+}
+
+/**
+ * The dialog choosing a source of the research and the place in it (D-149; also for citations in the text of
+ * cards and Bible entries – D-194): resolves with the chosen source and place, null = cancelled. `quote` =
+ * the cited text shown above (none = not shown); `opened` gets the dialog (to close it from outside).
+ */
+export function pickSource(
+  p: Pick<Project, 'research'>,
+  opts: { edit?: boolean; quote?: string; ref?: string; locator?: string },
+  opened?: (d: HTMLDialogElement) => void,
+): Promise<{ ref: string; locator: string } | null> {
+  return new Promise((resolve) => {
+    let result: { ref: string; locator: string } | null = null;
     const d = h('dialog', 'prompt-dialog cite-dialog');
     const form = h('form');
     form.method = 'dialog';
-    const title = h('h2', '', c ? 'Upravit citaci' : 'Vložit citaci');
-    const quote = (c?.quote ?? anchor?.quote ?? '').trim();
-    const cited = h('p', 'muted small cite-quote', `Citovaný text: „${quote.length > 120 ? `${quote.slice(0, 120)}…` : quote}“`);
+    const title = h('h2', '', opts.edit ? 'Upravit citaci' : 'Vložit citaci');
+    const quote = (opts.quote ?? '').trim();
+    const cited = quote ? h('p', 'muted small cite-quote', `Citovaný text: „${quote.length > 120 ? `${quote.slice(0, 120)}…` : quote}“`) : null;
     const search = h('input', 'bible-input');
     search.type = 'search';
     search.placeholder = 'Hledat zdroj (autor, název, rok)…';
@@ -187,7 +211,7 @@ export class CiteMarks {
     list.size = 8;
     list.setAttribute('aria-label', 'Zdroj');
     const fill = () => {
-      const keep = list.value || c?.ref || '';
+      const keep = list.value || opts.ref || '';
       list.replaceChildren();
       for (const r of filterRefs(p, search.value)) {
         const o = h('option', '', refName(r)) as HTMLOptionElement;
@@ -208,7 +232,7 @@ export class CiteMarks {
     const loc = h('input', 'bible-input');
     loc.maxLength = LOCATOR_MAX;
     loc.placeholder = 'např. 12, kap. 3';
-    loc.value = c?.locator ?? '';
+    loc.value = opts.locator ?? '';
     const locLabel = h('label', 'rs-field');
     locLabel.append(h('span', 'rs-label', 'Místo ve zdroji (strana)'), loc);
     const preview = h('p', 'cite-preview');
@@ -224,31 +248,28 @@ export class CiteMarks {
     const cancel = h('button', 'btn', 'Zrušit');
     cancel.type = 'button';
     cancel.addEventListener('click', () => d.close());
-    const ok = h('button', 'btn primary', c ? 'Uložit' : 'Vložit citaci');
+    const ok = h('button', 'btn primary', opts.edit ? 'Uložit' : 'Vložit citaci');
     ok.value = 'ok';
     actions.append(cancel, ok);
-    form.append(title, cited, search, list, locLabel, preview, actions);
+    form.append(title, ...(cited ? [cited] : []), search, list, locLabel, preview, actions);
     d.append(form);
     form.addEventListener('submit', (e) => {
       const by = (e as SubmitEvent).submitter as HTMLButtonElement | null;
       if (by && by !== ok) return;
-      const ref = list.value;
-      if (!ref) {
+      if (!list.value) {
         e.preventDefault();
         return;
       }
-      const locator = loc.value.trim();
-      if (c) this.host.step((q) => updateCite(q, c.id, { ref, locator }));
-      else if (anchor) this.host.step((q) => !!addCite(q, anchor, ref, locator || undefined));
+      result = { ref: list.value, locator: loc.value.trim() };
     });
     d.addEventListener('close', () => {
       d.remove();
-      if (this.dlg === d) this.dlg = null;
-      this.host.editor.restoreCaret();
+      resolve(result);
     });
     document.body.append(d);
-    this.dlg = d;
+    opened?.(d);
     d.showModal();
     search.focus();
-  }
+  });
 }
+

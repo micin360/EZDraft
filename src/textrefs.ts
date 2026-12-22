@@ -14,8 +14,8 @@
  * source is not in the project (deleted, or pasted from another project) shows as „Smazaný zdroj“ and is
  * left out of exports, which report how many.
  */
-import { bibliography, bibliographyTitle, type Run } from './citations';
-import { citeOf, citeStyleOf, fold, lettersOf, researchOf } from './research';
+import { bibliography, bibliographyTitle, plain, type Run } from './citations';
+import { citeOf, citeStyleOf, entryOf, fold, lettersOf, refById, researchOf } from './research';
 import { CITE_HINT_MAX, CITE_ID_SRC, citeTokenRe } from './citemark';
 import { LOCATOR_MAX, type Project, type Reference } from './types';
 
@@ -137,6 +137,47 @@ export function plainCites(p: Pick<Project, 'research'>, text: string, letters?:
     }
   }
   return { text: out, refs, missing };
+}
+
+/** The tooltip of a missing source's citation. */
+export const GONE_TIP = 'Zdroj v Rešerši není – byl smazán nebo citace pochází z jiného projektu.';
+
+/** The tooltip of a citation: the source's entry in the bibliography (or why it is missing). */
+export function citeTip(p: Pick<Project, 'research'>, c: Pick<TextCite, 'ref'>): string {
+  const r = refById(p, c.ref);
+  return r ? plain(entryOf(p, r)) : GONE_TIP;
+}
+
+/**
+ * Appends `text` to `el` with its citations as labels (`.tcite`, a missing source `.tcite.gone`) – text
+ * nodes only, never HTML (a source's fields may come from an import). Returns whether there was any.
+ */
+export function appendCited(el: HTMLElement, p: Pick<Project, 'research'>, text: string): boolean {
+  if (!text.includes('[@')) {
+    el.append(text);
+    return false;
+  }
+  let any = false;
+  for (const x of citePieces(p, text)) {
+    if ('t' in x) el.append(x.t);
+    else {
+      any = true;
+      const s = document.createElement('span');
+      s.className = x.ref ? 'tcite' : 'tcite gone';
+      s.textContent = x.label;
+      s.title = citeTip(p, x.cite);
+      el.append(s);
+    }
+  }
+  return any;
+}
+
+/** An element `<tag class=cls>` of a text with its citations as labels. */
+export function citedEl<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, p: Pick<Project, 'research'>, text: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  appendCited(e, p, text);
+  return e;
 }
 
 /** Only the readable text (`plainCites(…).text`). */

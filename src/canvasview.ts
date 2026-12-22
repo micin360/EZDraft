@@ -111,6 +111,10 @@ export interface BoardHost {
   /** What a card's tags say (its name for screen readers; also its redraw signature with `tagSig`). */
   tagsText(id: string): string;
   tagSig(id: string): string;
+  /** A card's text with its citations as labels (#286, D-194); none = as plain text. */
+  cardText?(text: string): HTMLElement;
+  /** A card's text as it reads (citations from their sources now – a card redraws when they change). */
+  readText?(text: string): string;
   /** H / Shift+H: the next / previous story value of the cards (#256). */
   cycleValue(ids: string[], dir: 1 | -1): void;
   /** The cards' tags in their menu (#256) – the same submenus in every view. */
@@ -775,7 +779,7 @@ export class CanvasView {
       const note = hl && !hl.ids.has(id) ? this.host.dimNote(id) : '';
       const dim = !!note;
       const tagSig = this.host.tagSig(id);
-      const sig = JSON.stringify([note, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle, tagSig]);
+      const sig = JSON.stringify([note, b.title, (this.host.readText?.(b.text) ?? b.text).slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle, tagSig]);
       let node = this.cards.get(id);
       if (!node) {
         const el = h('article', 'cv-card');
@@ -814,7 +818,7 @@ export class CanvasView {
       const head = h('div', 'cv-card-head');
       head.append(typeIcon(t), h('strong', 'cv-card-title' + (b.title ? '' : ' untitled'), b.title || 'Bez názvu'));
       const parts: HTMLElement[] = [head];
-      if (b.text) parts.push(h('p', 'cv-card-text', b.text));
+      if (b.text) parts.push(this.host.cardText ? this.host.cardText(b.text) : h('p', 'cv-card-text', b.text));
       const marks = this.host.tagMarks(id);
       if (marks) parts.push(marks);
       const foot = h('div', 'cv-card-foot');

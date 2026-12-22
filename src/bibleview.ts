@@ -20,6 +20,8 @@ const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
 import { ask, notify } from './fileio';
 import { showContextMenu } from './contextmenu';
+import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
+import { plainCiteText } from './textrefs';
 import { revealMenu, showFound } from './navigate';
 
 export interface BibleViewHost {
@@ -31,6 +33,8 @@ export interface BibleViewHost {
   readOnly(): boolean;
   /** A research note linked to the entry (#284, D-149: „Poznámky rešerše“). */
   openResearchNote?(noteId: string): void;
+  /** Citations of research sources in a description (#286, D-194); none = the text as it is. */
+  cites?(): CiteFieldHost | undefined;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -381,7 +385,7 @@ export class BibleView {
     return this.bible.entities
       .filter((e) => e.kind === this.tab)
       .filter((e) => !this.category || (this.category.startsWith('bd:') ? catOf(e, this.bible) === this.category.slice(3) : e.category === this.category))
-      .filter((e) => !q || [e.name, e.description, e.category, ...e.aliases].join(' ').toLocaleLowerCase('cs').includes(q))
+      .filter((e) => !q || [e.name, plainCiteText(this.host.project(), e.description), e.category, ...e.aliases].join(' ').toLocaleLowerCase('cs').includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
   }
 
@@ -511,6 +515,23 @@ export class BibleView {
       edited();
     });
     field('Popis', desc);
+    const cites = this.host.cites?.();
+    if (cites) {
+      // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
+      const cf = citeField(desc, cites);
+      const row = h('div', 'bible-field tcite-field');
+      if (!ro) {
+        const add = btn('btn small tcite-add', 'Citace');
+        add.title = `Vložit citaci zdroje z Rešerše (${TEXT_CITE_KEY})`;
+        add.addEventListener('click', () => {
+          desc.focus();
+          cf.insert();
+        });
+        row.append(add);
+      }
+      row.append(cf.row);
+      d.append(row);
+    }
 
     // Day rate for the Production Budget (× shooting days the entity appears in).
     {

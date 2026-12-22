@@ -65,6 +65,8 @@ import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { CiteMarks, CITE_KEY } from './citeview';
+import type { CiteFieldHost } from './textrefsview';
+import { missingNotice, plainCiteText } from './textrefs';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
@@ -76,7 +78,7 @@ import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
 import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlinePrefs } from './outline';
-import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentText, type TreatmentPrefs } from './treatment';
+import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentMissing, treatmentText, type TreatmentPrefs } from './treatment';
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
@@ -478,9 +480,25 @@ function undoLines(mark: object | undefined) {
   };
 }
 
+/**
+ * Citations of research sources in the text of cards and Bible entries (#286, D-194): the research is read
+ * live; „Otevřít zdroj“ goes through the switcher (an unsaved edit is asked about first – D-088).
+ */
+const textCiteHost: CiteFieldHost = {
+  project: () => state.project,
+  readOnly: () => isReadOnly(),
+  say: (t) => showNotice(t, 0),
+  openRef: (id) =>
+    void switchWorkspace('research').then(() => {
+      if (state.view === 'research') researchView.focusRef(id);
+    }),
+  openResearch: () => void switchWorkspace('research'),
+};
+
 const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
+  cites: () => textCiteHost,
   workUi: () => workApp?.ui,
   change: () => {
     setDirty(true);
@@ -503,7 +521,8 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     const blocks = editor.getBlocks();
     const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
     const id = uid();
-    const synopsis = [beat.title, beat.text].filter(Boolean).join(' – ');
+    // Citations as readable text (#286, D-194): a scene's synopsis has no citation marks.
+    const synopsis = [beat.title, plainCiteText(state.project, beat.text)].filter(Boolean).join(' – ');
     const heading: Block = { id, type: 'scene', text: '', ...(synopsis ? { synopsis } : {}) };
     editor.replaceBlocks([...blocks.slice(0, at), heading, { id: uid(), type: 'action', text: '' }, ...blocks.slice(at)]);
     refresh();
@@ -659,6 +678,7 @@ const bibleView = new BibleView($('#bible-view'), {
     void switchWorkspace('research').then(() => {
       if (state.view === 'research') researchView.focusNote(id);
     }),
+  cites: () => textCiteHost,
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -735,6 +755,7 @@ const researchView = new ResearchView($('#research-view'), {
     showView('bible');
     void bibleView.focus(id);
   },
+  openBeat: (id) => reveal({ kind: 'beat', id }, 'beats'),
   openCite: (c) => {
     showView('editor');
     const at = anchorCite(editor.blockEl(c.blockId)?.textContent ?? '', c);
@@ -4187,6 +4208,8 @@ async function exportOutline(prefs: OutlinePrefs) {
     refresh();
     const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
     const outline = buildOutline(out, getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes), prefs);
+    // Citations of a deleted source are left out (D-194): said, the export goes on.
+    if (outline.missing) showNotice(missingNotice(outline.missing), 0);
     if (prefs.format === 'txt') {
       const base = suggestName('json').replace(/\.json$/, '');
       await saveTextFile(`${base} – osnova.txt`, outlineText(outline), { name: 'Text (.txt)', extensions: ['txt'] });
@@ -4268,7 +4291,11 @@ async function exportTreatment(prefs: TreatmentPrefs) {
       blocks: out.blocks,
       scenes: getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes),
       entities: out.bible.entities,
+      research: out,
     });
+    // Citations of a deleted source are left out (D-194): said, the export goes on.
+    const gone = missingNotice(treatmentMissing(t, prefs));
+    if (gone) showNotice(gone, 0);
     if (prefs.format === 'txt') {
       const base = suggestName('json').replace(/\.json$/, '');
       await saveTextFile(`${base} – treatment.txt`, treatmentText(t, prefs), { name: 'Text (.txt)', extensions: ['txt'] });
