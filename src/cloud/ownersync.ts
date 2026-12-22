@@ -8,7 +8,8 @@
  *   Drive save, an upload). A file that differs from it came from elsewhere (another device, a backup).
  */
 import { hash53 } from '../conflicts';
-import { linesBeforeJoin, type Project } from '../types';
+import { linesBeforeJoin, type Block, type Project } from '../types';
+import { groupMarks, spansKey, tidy } from '../textmarks';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasCollection } from './engine';
 
 /**
@@ -62,8 +63,11 @@ export function decideOwnerOf(
 }
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
-  // A dual dialogue's mark (#350) only when there is one: the prints of projects without it stay as stored.
-  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', ...(x.dual === 1 ? [1] : [])]);
+  // A dual dialogue's mark (#350) and formatting (#353) only when there is some: the prints of projects without
+  // them stay as stored.
+  const fmt = groupMarks(p.textMarks);
+  const fk = (x: Block) => spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
+  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', ...(x.dual === 1 ? [1] : []), ...(fk(x) ? [fk(x)] : [])]);
   const entries = new Map<string, string>();
   const skip = (k: string) => (CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, k.indexOf('/')));
   if (fill?.keep.size) for (const [k, v] of fill.entries) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);

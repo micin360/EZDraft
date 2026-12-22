@@ -12,6 +12,7 @@ import { kid, kids, parseXml, type XNode } from './fdx';
 import { isAllCaps, looksLaidOut, type LayoutLine } from './layoutimport';
 import { SCENE_RE } from './scenes';
 import { openZip } from './unzip';
+import { hasFormat, sameFormat, type Format, type HlColor, type Run } from './textmarks';
 
 /** Characters of one paragraph (as IMPORT_MAX_CHARS – no import from scriptimport, it imports this module). */
 const IMPORT_LINE_MAX = 200_000;
@@ -27,6 +28,8 @@ export interface DocxContent {
   laidOut: boolean;
   /** The plain text (paragraph per line, empty paragraphs as empty lines) for the Fountain reading. */
   text: string;
+  /** The paragraphs' text with its direct formatting (#353, D-175), a line break after each; null = none formatted. */
+  runs: Run[] | null;
 }
 
 const fold = (s: string) =>
@@ -122,30 +125,59 @@ function readStyles(xml: string | null): Map<string, StyleInfo> {
 /** Elements whose content is never text of the paragraph (deleted changes, field code, drawings, text boxes). */
 const SKIP = new Set(['w:del', 'w:moveFrom', 'w:instrText', 'w:delText', 'w:drawing', 'w:pict', 'mc:AlternateContent', 'w:object', 'w:footnoteReference', 'w:endnoteReference', 'w:commentReference', 'w:pPr', 'w:rPr']);
 
+/** Word's highlight colours → the app's (#353); others (black, white, grey …) none. */
+const DOCX_HL: Record<string, HlColor> = { yellow: 'yellow', green: 'green', brightGreen: 'green', darkGreen: 'green', cyan: 'blue', blue: 'blue', darkBlue: 'blue', darkCyan: 'blue', magenta: 'pink', darkMagenta: 'violet', red: 'pink', darkRed: 'pink', darkYellow: 'orange' };
+
+/** The direct formatting of a run (#353): bold, italic, underline, strikethrough, highlight. */
+function runFormat(rPr: XNode | undefined): Format {
+  const f: Format = {};
+  if (!rPr) return f;
+  if (onOff(kid(rPr, 'w:b'))) f.bold = true;
+  if (onOff(kid(rPr, 'w:i'))) f.italic = true;
+  const u = kid(rPr, 'w:u');
+  if (u && !/^none$/i.test(attr(u, 'val') ?? 'single')) f.underline = true;
+  if (onOff(kid(rPr, 'w:strike')) || onOff(kid(rPr, 'w:dstrike'))) f.strike = true;
+  const hv = attr(kid(rPr, 'w:highlight'), 'val') ?? '';
+  const hl = Object.prototype.hasOwnProperty.call(DOCX_HL, hv) ? DOCX_HL[hv] : undefined;
+  if (hl) f.highlight = hl;
+  return f;
+}
+
 /** A paragraph's text (runs, links, insertions, content controls), tabs and breaks kept; whether it breaks the page. */
-function paraText(p: XNode): { text: string; caps: boolean; pageBreak: boolean } {
+function paraText(p: XNode): { text: string; caps: boolean; pageBreak: boolean; runs: Run[] } {
   let text = '';
   let caps = false;
   let pageBreak = false;
+  const runs: Run[] = [];
+  let fmt: Format = {};
+  const add = (t: string) => {
+    text += t;
+    const last = runs[runs.length - 1];
+    if (last && sameFormat(last.f, fmt)) last.t += t;
+    else runs.push({ t, f: fmt });
+  };
   const walk = (n: XNode) => {
     for (const c of n.children) {
       if (typeof c === 'string') continue;
       if (SKIP.has(c.name)) continue;
       if (c.name === 'w:t') {
-        for (const t of c.children) if (typeof t === 'string') text += t;
-      } else if (c.name === 'w:tab') text += '\t';
+        for (const t of c.children) if (typeof t === 'string') add(t);
+      } else if (c.name === 'w:tab') add('\t');
       else if (c.name === 'w:br' || c.name === 'w:cr') {
         if (attr(c, 'type') === 'page') pageBreak = true;
-        else text += '\n';
-      } else if (c.name === 'w:noBreakHyphen') text += '-';
-      else {
-        if (c.name === 'w:r' && onOff(kid(kid(c, 'w:rPr'), 'w:caps'))) caps = true;
+        else add('\n');
+      } else if (c.name === 'w:noBreakHyphen') add('-');
+      else if (c.name === 'w:r') {
+        if (onOff(kid(kid(c, 'w:rPr'), 'w:caps'))) caps = true;
+        const was = fmt;
+        fmt = runFormat(kid(c, 'w:rPr'));
         walk(c);
-      }
+        fmt = was;
+      } else walk(c);
     }
   };
   walk(p);
-  return { text, caps, pageBreak };
+  return { text, caps, pageBreak, runs };
 }
 
 /** Reads a .docx file's paragraphs. Throws ZipError / FdxError with a message for the user. */
@@ -170,6 +202,8 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
 
   const lines: LayoutLine[] = [];
   const plain: string[] = [];
+  const runs: Run[] = [];
+  let formatted = false;
   let page = 1;
   let anyBreak = false;
   let blank = true;
@@ -181,7 +215,12 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
       page++;
       anyBreak = true;
     }
-    const { text: raw, caps, pageBreak } = paraText(p);
+    const { text: raw, caps, pageBreak, runs: own } = paraText(p);
+    for (const r of own) {
+      if (hasFormat(r.f)) formatted = true;
+      runs.push(r);
+    }
+    runs.push({ t: '\n', f: {} });
     const lead = /^[ \t]*/.exec(raw)![0];
     if (raw.length > IMPORT_LINE_MAX) throw new Error('Dokument obsahuje příliš dlouhý odstavec.');
     const text = raw.slice(lead.length).replace(/\t/g, ' ').trimEnd();
@@ -201,7 +240,7 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
   }
   if (!anyBreak) for (const l of lines) delete l.page;
   const laidOut = hinted >= 3 || looksLaidOut(lines);
-  return { lines, laidOut, text: flatToFountain(plain) };
+  return { lines, laidOut, text: flatToFountain(plain), runs: formatted ? runs : null };
 }
 
 /**
