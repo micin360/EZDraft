@@ -6,4 +6,4 @@
  * Raised by one ONLY by the merge gate, once per merged batch that changes the format (a new field, section
  * or type in the project or in the shared document); never lowered. Features never change it themselves.
  */
-export const FORMAT_LEVEL = 16;
+export const FORMAT_LEVEL = 18;

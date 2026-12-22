@@ -167,37 +167,14 @@
         <button type="button" id="st-sprint" class="st st-sprint" data-tool="stSprint" aria-keyshortcuts="Control+Shift+G" title="Psací sprint (Ctrl+Shift+G)"><span class="st-sprint-text">Sprint</span></button>
         <span class="st" data-tool="stScript"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
         <span class="st" data-tool="stScript"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
+        <button type="button" id="st-work" class="st st-work" hidden></button>
         <span class="st" data-tool="stWorkspace" id="st-workspace" hidden></span>
         <span class="hint" data-tool="hint">Tab = typ · Enter = další · Ctrl/⌘+1–9, 0 = typ prvku · Alt+1–9 = pracoviště</span>
       </footer>
     </div>
 
-    <dialog id="dlg-title">
-      <form id="form-title" method="dialog">
-        <h2>Titulní strana a dokument</h2>
-        <label>Název <input name="title" autocomplete="off" /></label>
-        <label>Označení (Credit) <input name="credit" placeholder="Scénář" autocomplete="off" /></label>
-        <label>Autor <input name="author" autocomplete="off" /></label>
-        <label>Předloha (Source) <input name="source" placeholder="podle románu…" autocomplete="off" /></label>
-        <label>Verze / datum <input name="draftDate" autocomplete="off" /></label>
-        <label>Kontakt <textarea name="contact" rows="3"></textarea></label>
-        <label
-          >Formát stránky
-          <select name="pageSize">
-            <option value="a4">A4</option>
-            <option value="letter">US Letter</option>
-          </select>
-        </label>
-        <label
-          >Jazyk scénáře (kontrola pravopisu)
-          <select name="lang"></select>
-        </label>
-        <div class="dlg-actions">
-          <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
-          <button class="btn primary" value="save">Uložit</button>
-        </div>
-      </form>
-    </dialog>
+    <!-- Title page, intro pages, header and footer (#344): built by titlepageview.ts -->
+    <dialog id="dlg-title"></dialog>
 
     <dialog id="dlg-stats" class="stats-dialog">
       <form method="dialog">
@@ -228,6 +205,7 @@
           <label class="check"><input type="radio" name="format" value="txt" /> Prostý text (.txt)</label>
         </fieldset>
         <label class="check"><input type="checkbox" name="titlePage" /> Titulní strana</label>
+        <label class="check" data-formats="pdf"><input type="checkbox" name="intro" /> Úvodní strany (jsou-li v projektu)</label>
         <label class="check" data-formats="pdf txt"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
         <label class="check" data-formats="txt"><input type="checkbox" name="paginated" /> Po stranách jako PDF (čísla stran, (MORE) / (CONT'D)); vypnuto = souvislý text</label>
         <div class="export-row2" data-formats="pdf txt">

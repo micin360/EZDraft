@@ -1,4 +1,5 @@
 import { cleanShortText, stripInvisible } from './shorttext';
+import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 
 export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
@@ -54,6 +55,21 @@ export interface TitleMeta {
   source: string;
   draftDate: string;
   contact: string;
+  // Optional text fields (#344, D-168, titlepage.ts): absent = empty.
+  subtitle?: string;
+  /** The contact block on the right (`contact` is the left one). */
+  contactR?: string;
+  /** Intro pages before page 1, separated by a line „===“. */
+  intro?: string;
+  /** Header / footer templates: left, centre, right. */
+  hdrL?: string;
+  hdrC?: string;
+  hdrR?: string;
+  ftrL?: string;
+  ftrC?: string;
+  ftrR?: string;
+  /** „1“ = header and footer on the script's first page too. */
+  hfFirst?: string;
 }
 
 export interface PlotLine {
@@ -213,6 +229,11 @@ export interface BeatCanvas {
    * of the Bible, story value and structural role. Apart from the beat for the same reason as `scenes`.
    */
   tags?: Record<string, BeatTags>;
+  /**
+   * `c:<beat id>` / `a:<act id>` / `q:<sequence id>` -> who the card, act or sequence is assigned to and its
+   * status (#348, D-174; see workdata.ts). Only for items that exist, as the tags.
+   */
+  work?: Record<string, WorkMark>;
 }
 
 /**
@@ -301,7 +322,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -576,6 +597,12 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /**
+   * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
+   * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
+   * `wst`, `wmark`, `wtask` and their places `word`.
+   */
+  work?: ProjectWork;
   /**
    * Alternate versions of script paragraphs (#346, D-172). Absent = unknown (an older file): its absence never
    * deletes anything (sync, merge). Synchronised as `alt`.
@@ -1251,6 +1278,7 @@ export function newProject(blocks?: Block[]): Project {
     shots: [],
     scriptColors: { rules: [], chars: {} },
     research: { notes: [], refs: [], cites: [] },
+    work: { statuses: [], marks: {}, tasks: [] },
   };
 }
 
@@ -1755,6 +1783,12 @@ function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCan
     }
     out.tags = tags;
   }
+  if (isObj(c.work)) {
+    // Marks of cards, acts and sequences that exist (#348, D-174), as the tags.
+    const actIds = new Set(acts.map((a) => a.id));
+    const has = (k: string) => (k[0] === 'c' ? ids.has(k.slice(2)) : k[0] === 'a' ? actIds.has(k.slice(2)) : !!out.seq && hasOwn(out.seq, k.slice(2)));
+    out.work = cleanMarks(c.work, true, has);
+  }
   return out;
 }
 
@@ -2119,6 +2153,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
     ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
   };
 }

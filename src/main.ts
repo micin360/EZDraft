@@ -5,6 +5,8 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
+import { WorkApp } from './workapp';
+import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
@@ -77,6 +79,8 @@ import type { PrintOptions } from './print';
 import { createExportDialog } from './exportdialog';
 import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } from './exportopts';
 import { scriptText } from './scripttext';
+import { TitlePageView, type TitleTab } from './titlepageview';
+import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
 import { metaWithPid, newPid, projectPid } from './types';
@@ -202,6 +206,9 @@ const editor = new ScriptEditor($('#script'), {
   },
 });
 
+// Assignments, statuses and tasks (#348, D-174): made below the editor; the views read it lazily.
+let workApp: WorkApp | undefined;
+
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
   editor,
@@ -231,6 +238,11 @@ const findBar = new FindBar({
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
+  workMenus: (id) => workApp?.sceneMenus(id) ?? [],
+  workChips: (id) => workApp?.sceneChips(id) ?? null,
+  workWords: (id) => workApp?.sceneWords(id) ?? '',
+  workFilters: () => workApp?.sceneFilters() ?? [],
+  workPasses: (id, f) => workApp?.scenePasses(id, f) ?? true,
   select: (id) => {
     openSceneEnd(id);
   },
@@ -409,6 +421,7 @@ function undoLines(mark: object | undefined) {
 const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
+  workUi: () => workApp?.ui,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -677,6 +690,45 @@ function setStyleFromScript(style: CiteStyle) {
   if (citeStyleOf(state.project) === style) return;
   citeStep((p) => setCiteStyle(p, style));
 }
+
+workApp = new WorkApp({
+  project: () => state.project,
+  scenes: () => state.scenes,
+  readOnly: () => (isReadOnly() ? 'Projekt je jen pro čtení – úkoly a stavy nejde měnit.' : null),
+  uid: () => cloud.user?.uid ?? null,
+  peers: () => (cloud.session?.peers ?? []).map((x) => ({ n: x.name, u: x.uid })),
+  recordSide: (side) => editor.recordSide(side),
+  undo: () => editor.undo(),
+  redo: () => editor.redo(),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    sidebar.refresh();
+    beatBoard.workChanged();
+    updateWorkStatus();
+  },
+  notice: (t) => showNotice(t, 0),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
+  locKey: () => locKeyOf(store.loc),
+  openScene: (id) => openSceneEnd(id),
+  openCard: (id) => {
+    showView('beats');
+    beatBoard.revealBeat(id);
+  },
+});
+
+/** The script's status in the status bar (#348, D-174): shown when the project has statuses. */
+function updateWorkStatus() {
+  const el = document.getElementById('st-work');
+  if (!el || !workApp) return;
+  const w = state.project.work;
+  const st = w?.statuses.find((x) => x.id === w.marks.p?.s);
+  el.hidden = !w?.statuses.length && !st;
+  el.textContent = st ? `Stav: ${st.name || 'Bez názvu'}` : 'Bez stavu';
+  el.style.setProperty('--c', st?.color ?? 'transparent');
+  el.title = 'Stav scénáře – kliknutím změníte (úkoly a stavy: Soubor › Úkoly a stavy…)';
+}
+document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
 // Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
 const colorsView = new ScriptColorsView({
@@ -1403,7 +1455,7 @@ function goToConflict(c: MergeConflict) {
   }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
-  else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
+  else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog(pl.field === 'intro' ? 'intro' : /^(hdr|ftr|hfFirst)/.test(pl.field ?? '') ? 'hf' : 'title');
   else showView('editor');
 }
 
@@ -1450,6 +1502,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // Research (a conflict of a note's text, a source – D-149): typing in progress ends its step first.
     researchView.history.seal();
     pr.research = p.research;
+    pr.work = p.work;
     // Paragraph alternates (a conflict of an alternate's text – D-172).
     altsView.endTyping();
     pr.alts = p.alts;
@@ -2299,6 +2352,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   else researchView.history.clear();
   pr.research = p.research;
   researchPartial.delete(pr);
+  // Assignments, statuses and tasks (D-174): the shared ones – the local ones are no longer partial.
+  pr.work = p.work;
+  workPartial.delete(pr);
   // Paragraph alternates (D-172): the shared ones – the local ones are no longer partial; typing into one ends its step.
   altsView.endTyping();
   pr.alts = p.alts;
@@ -2385,6 +2441,8 @@ function refresh() {
   conflictMarks.paint(state.project);
   conflictPanel.refresh();
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
+  workApp?.refresh();
+  updateWorkStatus();
 
   const words = scriptWords(blocks);
   $('#st-pages').textContent = String(pag.pageCount);
@@ -3257,6 +3315,15 @@ function fileMenu(): MenuItem[] {
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
+    // Assignments, statuses and tasks (#348, D-174): no shortcut – the palette finds them here.
+    {
+      label: 'Úkoly a stavy',
+      submenu: [
+        { label: 'Úkoly a stavy…', action: () => workApp?.open('tasks') },
+        { label: 'Upravit stavy…', action: () => workApp?.open('statuses') },
+        { label: 'Zvýraznit moje kartičky (Beat Board)', action: () => void workApp?.ensureMe().then((ok) => ok && switchWorkspace('beats').then(() => beatBoard.toggleMine())) },
+      ],
+    },
     // Čtená zkouška (#336, D-163): play from the caret / pause / resume, stop, the voices.
     {
       label: 'Čtená zkouška',
@@ -3394,7 +3461,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     refresh();
     const out = withoutMarkers(currentProject());
     // No title page: the exports write one only from a filled title page.
-    const meta: TitleMeta = opts.titlePage ? out.meta : { ...out.meta, title: '', credit: '', author: '', source: '', draftDate: '', contact: '' };
+    const meta: TitleMeta = opts.titlePage ? out.meta : { ...out.meta, title: '', subtitle: '', credit: '', author: '', source: '', draftDate: '', contact: '', contactR: '' };
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
@@ -3526,7 +3593,7 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   } catch {
     /* ignore */
   }
-  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors, sources: false, alts: false };
+  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors, sources: false, alts: false, intro: false };
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
     const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
@@ -3920,41 +3987,42 @@ function setSplit(on: boolean) {
   showView('beats');
 }
 
-function openTitleDialog() {
-  const dlg = $<HTMLDialogElement>('#dlg-title');
-  const form = $<HTMLFormElement>('#form-title');
-  const m = state.project.meta;
-  for (const key of Object.keys(m) as (keyof TitleMeta)[]) {
-    const input = form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement | null;
-    if (input) input.value = m[key];
-  }
-  (form.elements.namedItem('pageSize') as HTMLSelectElement).value = state.project.pageSize;
-  const langSel = form.elements.namedItem('lang') as HTMLSelectElement;
-  langSel.replaceChildren(...SCRIPT_LANGS.map((l) => new Option(l.label, l.id)));
-  langSel.value = scriptLang(state.project);
-  dlg.showModal();
+// Title page, intro pages, header and footer (#344, D-168): the dialog is titlepageview.ts; saving is one step of Zpět / Znovu.
+const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
+  project: () => state.project,
+  locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
+  // The script's language (#303) is a setting outside the step, stored only when changed (as before).
+  save: (next, size, lang) => titleStep(next, size) && (setProjectLang(lang), true),
+  revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
+  pages: () => state.pagination?.pageCount ?? 1,
+});
+
+function openTitleDialog(tab?: TitleTab) {
+  titleView.open(tab);
 }
 
-$<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
-  const dlg = $<HTMLDialogElement>('#dlg-title');
-  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
-  if (submitter?.value !== 'save') return;
-  if (refused()) return;
-  const form = e.target as HTMLFormElement;
-  const data = new FormData(form);
-  const meta = { ...state.project.meta };
-  // Only the dialog's own fields: other keys of the metadata (the script's language #303, the project's id D-163, a newer app's) stay.
-  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) if (key !== ('lang' as string) && form.elements.namedItem(key)) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
-  state.project.meta = meta;
-  // Stored only when changed (an unchanged dialog never writes the default over a colleague's choice).
-  const lang = data.get('lang');
-  if (isScriptLang(lang) && lang !== scriptLang(state.project)) setScriptLang(state.project, lang);
-  state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
+/** The title page / document changed: paged and drawn again, saved and sent. */
+function titleChanged() {
   document.body.dataset.pageSize = state.project.pageSize;
   setDirty(true);
   refresh();
-  dlg.close();
-});
+}
+
+/** Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). */
+function titleStep(next: MetaValues, size: PageSize): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const s = metaStep(state.project, next, size);
+  if (!s) return true;
+  applyMetaStep(state.project, s, 'redo');
+  const run = (dir: 'undo' | 'redo') => {
+    if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else titleChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  titleChanged();
+  return true;
+}
 
 // Statistics (#181, D-124): the dialog and its numbers live in statsview.ts / scriptstats.ts.
 const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
@@ -4221,6 +4289,8 @@ registerCommands([
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
+  { id: 'introPages', label: 'Úvodní strany…', group: 'Soubor', keywords: 'titulní strana motto intro pages', run: () => openTitleDialog('intro') },
+  { id: 'headerFooter', label: 'Záhlaví a zápatí…', group: 'Soubor', keywords: 'hlavička patička číslo strany header footer', run: () => openTitleDialog('hf') },
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },

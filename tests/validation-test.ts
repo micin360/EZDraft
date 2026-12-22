@@ -398,7 +398,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   const empty = new SyncEngine();
   empty.seed(newProject([B('s1', 'scene', 'INT. A - DEN')]));
   const re = empty.read(newProject());
-  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} });
+  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} });
   e.doc.transact(() => {
     e.doc.getMap('bpos').set('y', '{"x":"a","y":1}');
     e.doc.getMap('bpos').set('ghost', '{"x":1,"y":1}');
@@ -412,7 +412,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   });
   const before = dump(e);
   const r = e.read(p);
-  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {}, chrono: { x: { o: 'V', l: 'Noc' } }, seq: {}, tags: {} });
+  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {}, chrono: { x: { o: 'V', l: 'Noc' } }, seq: {}, tags: {}, work: {} });
   eq('pushing the read project writes nothing; the entries stay byte-identical', [updatesDuring(e, () => e.pushData(r)), dump(e) === before], [0, true]);
   r.beatBoard.beats[0].text = 'změna';
   e.pushData(r);
