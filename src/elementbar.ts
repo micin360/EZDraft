@@ -1,13 +1,19 @@
 /**
- * The element type buttons of the editor's context bar (#297, D-153): one button per type (Ctrl/⌘+1…9 in
+ * The element type buttons of the editor's context bar (#297, D-153): one button per type (Ctrl/⌘+1…9, 0 in
  * the tooltip), and when the bar is too narrow (a narrow window, an iPad) the last types fold into
  * „Další ▾“ – a menu with the same types and shortcuts – instead of scrolling out of sight (#291).
  */
 import { ELEMENT_LABELS, ELEMENT_ORDER, type ElementType } from './types';
 import { menuButton, showContextMenu } from './contextmenu';
 
-/** The shortcut of a type: Ctrl/⌘ + its place in ELEMENT_ORDER. */
-export const typeShortcut = (t: ElementType): string => `Ctrl/⌘+${ELEMENT_ORDER.indexOf(t) + 1}`;
+/** The digit of a type: its place in ELEMENT_ORDER, the tenth (the working note, D-165) is 0. */
+export const typeDigit = (t: ElementType): string => String((ELEMENT_ORDER.indexOf(t) + 1) % 10);
+/** The shortcut of a type: Ctrl/⌘ + its digit. */
+export const typeShortcut = (t: ElementType): string => `Ctrl/⌘+${typeDigit(t)}`;
+/** What a type is for, where its name alone doesn't say (the tooltip). */
+const TYPE_HINTS: Partial<Record<ElementType, string>> = {
+  note: 'vlastní poznámka v textu scénáře – nepočítá se do stran a netiskne se (na okraj jen na přání); „[[“ na začátku prázdného odstavce. Komentář k označenému textu je ScriptNote.',
+};
 
 /**
  * From which button on the types fold into „Další ▾“ (pure, for the tests): `widths` of the buttons in
@@ -41,8 +47,8 @@ export function elementBar(group: HTMLElement, bar: HTMLElement, pick: (t: Eleme
     b.textContent = ELEMENT_LABELS[t];
     b.setAttribute('aria-pressed', 'false');
     b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (${typeShortcut(t)})`);
-    b.setAttribute('aria-keyshortcuts', `Control+${ELEMENT_ORDER.indexOf(t) + 1} Meta+${ELEMENT_ORDER.indexOf(t) + 1}`);
-    b.title = `${ELEMENT_LABELS[t]} (${typeShortcut(t)})`;
+    b.setAttribute('aria-keyshortcuts', `Control+${typeDigit(t)} Meta+${typeDigit(t)}`);
+    b.title = `${ELEMENT_LABELS[t]} (${typeShortcut(t)})${TYPE_HINTS[t] ? ` – ${TYPE_HINTS[t]}` : ''}`;
     keepFocus(b);
     b.addEventListener('click', () => pick(t));
     return b;

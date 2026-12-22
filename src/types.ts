@@ -1,10 +1,10 @@
 import { cleanShortText, stripInvisible } from './shorttext';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
-/** Order used for Ctrl/Cmd + 1…9. */
-export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
+/** Order used for Ctrl/Cmd + 1…9 and 0 (the tenth, the working note – #341, D-165). */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act', 'note'];
 
 /**
  * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
@@ -15,6 +15,13 @@ export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
 export const ELEMENTS_LEVEL = 13;
 /** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
 export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
+/** Whether a project's script has a working note (#341, D-165). */
+export const hasNotes = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => b.type === 'note');
+/**
+ * A working note (#341, D-165): the writer's own paragraph in the script – never counted in the pages, the
+ * words or the format check, printed only in the margin when chosen, left out of FDX and plain text.
+ */
+export const isNote = (b: Pick<Block, 'type'> | null | undefined): boolean => b?.type === 'note';
 
 export const ELEMENT_LABELS: Record<ElementType, string> = {
   scene: 'Scéna',
@@ -26,6 +33,7 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   shot: 'Záběr',
   general: 'Obecný',
   act: 'Nový akt',
+  note: 'Pracovní poznámka',
 };
 
 export interface Block {

@@ -374,15 +374,16 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 {
   const src = 'INT. DŮM - DEN\n\nPetr jde [[pomaleji?]] domů.\n\n[[Samostatná\npoznámka]]\n\nPETR\nAhoj. [[tišeji]]\n';
   const r = await parseImport({ name: 'a.fountain', bytes: enc(src) });
-  eq('fountain notes: text without them, elements as before', shape(r.blocks), [['scene', 'INT. DŮM - DEN'], ['action', 'Petr jde domů.'], ['character', 'PETR'], ['dialogue', 'Ahoj.']]);
-  eq('fountain notes: each with its element (a note alone → the element before)', r.scriptNotes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['Petr jde domů.', 'pomaleji?'], ['Petr jde domů.', 'Samostatná poznámka'], ['Ahoj.', 'tišeji']]);
+  // A note alone on its lines is a working note in the script (#341, D-165 – changes D-150).
+  eq('fountain notes: text without the ones in a line, a note alone a working note', shape(r.blocks), [['scene', 'INT. DŮM - DEN'], ['action', 'Petr jde domů.'], ['note', 'Samostatná\npoznámka'], ['character', 'PETR'], ['dialogue', 'Ahoj.']]);
+  eq('fountain notes: each in a line with its element', r.scriptNotes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['Petr jde domů.', 'pomaleji?'], ['Ahoj.', 'tišeji']]);
   const p = importedProject(r, undefined, 'Eva');
   eq('fountain notes → ScriptNotes on the whole element, signed, marked as imported', p.notes.map((n) => [n.text, n.author, n.draft, n.quote === p.blocks.find((b) => b.id === n.blockId)?.text.slice(n.start, n.end), n.tag]), [
     ['pomaleji?', 'Eva', 'Import ze souboru', true, ''],
-    ['Samostatná poznámka', 'Eva', 'Import ze souboru', true, ''],
     ['tišeji', 'Eva', 'Import ze souboru', true, ''],
   ]);
-  eq('fountain notes left out on request', importedProject(r, { revisions: true, notes: false }).notes.length, 0);
+  const left = importedProject(r, { revisions: true, notes: false });
+  eq('fountain notes left out on request (the working notes too)', [left.notes.length, left.blocks.some((b) => b.type === 'note')], [0, false]);
 }
 
 // ------------------------------------------------------------------ G4 findings
@@ -400,7 +401,9 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   ];
   for (const c of cases) eq(`fountain notes keep the elements: ${JSON.stringify(c.slice(0, 24))}`, [shape(parseFountain(c, { notes: true }).blocks), parseFountain(c, { notes: true }).meta], [shape(parseFountain(c).blocks), parseFountain(c).meta]);
   const r = parseFountain('[[úvod]]\nINT. A - DEN\n\nPETR\nAhoj. [[x]]\n\n[[po replice]]\n\nAkce.', { notes: true });
-  eq('fountain notes: before the first element → the first; alone after an element → that element', r.notes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['INT. A - DEN', 'úvod'], ['Ahoj.', 'x'], ['Ahoj.', 'po replice']]);
+  eq('fountain notes: in a line → that element; alone → working notes in place (#341)', [r.notes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), shape(r.blocks).filter((x) => x[0] === 'note')], [[['Ahoj.', 'x']], [['note', 'úvod'], ['note', 'po replice']]]);
+  const tp = parseFountain('[[na začátku]]\nTitle: Film\n[[v titulní straně]]\nAuthor: Eva\n\nINT. A - DEN\n');
+  eq('notes before and inside the title page: the title page read, the notes first in the script', [tp.meta, shape(tp.blocks)], [{ title: 'Film', author: 'Eva' }, [['note', 'na začátku'], ['note', 'v titulní straně'], ['scene', 'INT. A - DEN']]]);
   eq('pasting (no notes option) keeps no notes', parseFountain('A [[x]]').notes, []);
 }
 {

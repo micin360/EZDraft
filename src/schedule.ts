@@ -26,7 +26,8 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
-  for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i], rules);
+  // Working notes (#341, D-165) take no room on the page.
+  for (let i = scene.start; i < scene.end; i++) if (blocks[i].type !== 'note') lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i], rules);
   return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }
 
