@@ -50,6 +50,10 @@ const block = (rs: typeof paperRules, sel: string) => {
 {
   const sp = block(paperRules, '.screenplay');
   eq('Courier first, 12pt, 6 lpi, ink, no ligatures', [sp.get('font-family')?.split(',')[0].trim(), sp.get('font-size'), sp.get('line-height'), sp.get('color'), sp.get('font-variant-ligatures')], ["'Courier Prime'", '12pt', 'var(--line)', 'var(--ink)', 'none']);
+  // #374: the pitch is exactly 10 cpi in any monospace font, the column a hair wider – 60 characters fit, 61 do not.
+  eq('exact 0.6em pitch (Courier New is 0.60009em)', sp.get('letter-spacing'), 'calc(0.6em - 1ch)');
+  const slack = /^calc\(var\(--w\) \+ ([\d.]+)in\)$/.exec(block(paperRules, '.el').get('width') ?? '');
+  eq('element width: the column + a hair (under a tenth of an inch – less than one more character)', !!slack && Number(slack[1]) > 0 && Number(slack[1]) < 0.1, true);
   const sc = block(paperRules, '.script');
   // Top / bottom margin: --mt / --mb, 1in in the tokens, changed only by a fitted layout (#281, D-148).
   eq('page margins (1" top and bottom via --mt / --mb, 1.5" left, 6" column)', sc.get('padding'), 'var(--mt) calc(var(--page-w) - 7.5in) calc(var(--mb) + var(--tail, 0px)) 1.5in');
