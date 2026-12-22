@@ -1,5 +1,5 @@
 {
- "level": 14,
+ "level": 15,
  "shape": {
   "Project": [
    "beatBoard",
@@ -48,6 +48,7 @@
   ],
   "Project.blocks": [
    "color",
+   "dual",
    "id",
    "synopsis",
    "text",
@@ -374,6 +375,7 @@
    "bottom",
    "breakAnywhere",
    "lpi",
+   "splitDual",
    "std",
    "target",
    "top",
