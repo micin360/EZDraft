@@ -119,7 +119,8 @@ export function findMatches(blocks: readonly Block[], query: string, o: FindOpti
   for (const b of blocks) {
     if (out.length >= limit) break;
     if (o.script && typeSearched(o, b.type)) for (const [start, end] of matchesIn(b.text, q, o, limit - out.length)) out.push({ blockId: b.id, field: 'text', start, end });
-    if (o.synopsis && b.synopsis) for (const [start, end] of matchesIn(b.synopsis, q, o, limit - out.length)) out.push({ blockId: b.id, field: 'synopsis', start, end });
+    // A synopsis belongs to a scene heading (shown only there); one left on another element is not searched.
+    if (o.synopsis && b.synopsis && b.type === 'scene') for (const [start, end] of matchesIn(b.synopsis, q, o, limit - out.length)) out.push({ blockId: b.id, field: 'synopsis', start, end });
   }
   return out;
 }

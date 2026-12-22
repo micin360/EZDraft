@@ -199,6 +199,11 @@ const findBar = new FindBar({
     const c = keyContext(document, null);
     return scriptOnScreen(layoutOf(state.view, state.split)) && !c.hubOpen && !c.modalOpen;
   },
+  shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
+  // Nahradit vše in passes (one place per element each): the revision marks see each place, not the stretch.
+  replaced: () => {
+    if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+  },
   canEdit: () => !isReadOnly(),
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
@@ -1572,6 +1577,7 @@ function applyReadOnly() {
     researchView.refresh();
     breakdown.refresh(true);
     stripboard.refresh();
+    findBar.refresh(); // the replace row follows (#340)
   }
   renderLockBanner();
   updateTitle();
@@ -3527,6 +3533,8 @@ function showView(v: View) {
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
+  // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
+  findBar.refresh();
   if (v === 'board') {
     refresh();
     board.render(state.scenes, state.project.plotLines);

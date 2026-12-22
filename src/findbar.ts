@@ -27,8 +27,12 @@ export interface FindHost {
   editor: ScriptEditor;
   /** The scrolling script view the bar sits on top of (#editor-view). */
   mount: HTMLElement;
-  /** The script page is on screen and nothing covers it (no hub, dialog or menu). */
+  /** The script page is on screen and nothing covers it (no hub, dialog or menu): the keys act. */
   available(): boolean;
+  /** The script page is shown (a hub or dialog over it may be): the matches follow its changes. */
+  shown(): boolean;
+  /** After each pass of a replacement (editor.replaceSpans): the revision marks follow at once. */
+  replaced?(): void;
   /** The project may be changed (not read-only). */
   canEdit(): boolean;
   /** A Mac / iPad keyboard (⌘ instead of Ctrl). */
@@ -172,7 +176,7 @@ export class FindBar {
 
     this.input.addEventListener('input', () => {
       this.said = '';
-      this.schedule(0);
+      this.schedule(0, true);
     });
     this.input.addEventListener('keydown', (e) => this.onFieldKey(e, 'find'));
     this.replaceInput.addEventListener('keydown', (e) => this.onFieldKey(e, 'replace'));
@@ -220,7 +224,7 @@ export class FindBar {
       this.input.select();
     }
     if (!was) this.recompute(true);
-    else this.schedule(0);
+    else this.schedule(0, true);
   }
 
   close() {
@@ -238,22 +242,26 @@ export class FindBar {
     } else if (this.h.available()) this.h.editor.restoreCaret();
   }
 
-  /** The script changed (typing, a colleague, another project) or the view did: the matches follow. */
+  /**
+   * The script changed (typing, a colleague, another project), the view or read-only did: the matches
+   * follow – without scrolling (the writer may be typing elsewhere; only the bar's own actions scroll).
+   */
   refresh() {
     if (!this.isOpen) return;
-    if (!this.h.available()) {
+    this.applyEditable();
+    if (!this.h.shown()) {
+      clearTimeout(this.timer);
       this.clearPaint();
       return;
     }
-    this.applyEditable();
-    this.schedule(150);
+    this.schedule(150, false);
   }
 
   // ------------------------------------------------------------------ searching
 
-  private schedule(ms: number) {
+  private schedule(ms: number, reveal: boolean) {
     clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => this.recompute(false), ms);
+    this.timer = window.setTimeout(() => this.recompute(false, undefined, reveal), ms);
   }
 
   private blocks(): Block[] {
@@ -261,7 +269,7 @@ export class FindBar {
   }
 
   /** The matches anew; the current one stays where it was (or the first after the caret when `fromCaret`). */
-  private recompute(fromCaret: boolean, after?: { blockId: string; field: string; offset: number }) {
+  private recompute(fromCaret: boolean, after?: { blockId: string; field: string; offset: number }, reveal = true) {
     clearTimeout(this.timer);
     const old = this.matches[this.cur];
     const blocks = this.blocks();
@@ -283,7 +291,7 @@ export class FindBar {
       });
       this.cur = this.matches.length ? (i < 0 ? 0 : i) : -1;
     }
-    this.paint(true);
+    this.paint(reveal);
   }
 
   private step(dir: 1 | -1) {
@@ -389,7 +397,7 @@ export class FindBar {
     if (!m) return;
     const blocks = this.blocks();
     const [edit] = replaceEdits(blocks, [m], this.replaceInput.value, this.opts);
-    const n = this.h.editor.replaceSpans([edit], { blockId: m.blockId, offset: m.start });
+    const n = this.h.editor.replaceSpans([edit], { blockId: m.blockId, offset: m.start }, () => this.h.replaced?.());
     if (!n) return;
     // The next match after the replaced text (a replacement that contains the query is not found again).
     this.recompute(false, { blockId: m.blockId, field: m.field, offset: m.start + edit.text.length });
@@ -402,7 +410,7 @@ export class FindBar {
     const all = findMatches(blocks, this.input.value, this.opts, Number.MAX_SAFE_INTEGER);
     if (!all.length) return;
     const first = all[0];
-    const n = this.h.editor.replaceSpans(replaceEdits(blocks, all, this.replaceInput.value, this.opts), { blockId: first.blockId, offset: first.start });
+    const n = this.h.editor.replaceSpans(replaceEdits(blocks, all, this.replaceInput.value, this.opts), { blockId: first.blockId, offset: first.start }, () => this.h.replaced?.());
     if (n) this.said = `Nahrazeno: ${occurrences(n)}. Zpět (${displayKeys('Ctrl+Z', this.h.mac)} ve scénáři nebo ↶) je vrátí najednou.`;
     this.recompute(false);
     // The button is disabled now (nothing left to find): the focus stays in the bar.

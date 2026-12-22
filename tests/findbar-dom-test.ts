@@ -9,6 +9,7 @@ const { ScriptEditor } = await import('../src/editor');
 const { FindBar } = await import('../src/findbar');
 const { getCommand } = await import('../src/commands');
 const { getSetting, storageChanged } = await import('../src/settings');
+const { applyEdit } = await import('../src/revisions');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -47,11 +48,34 @@ const startTexts = texts();
   );
   eq('E1 replaced spans counted (stale and missing left)', n, 3);
   eq('E1 … text and synopsis changed', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:PETR', 'd1:Ahoj.']);
-  eq('E1 … one change event', changes, 1);
+  eq('E1 … a change event per pass (two spans in a1 = two passes)', changes, 2);
   ed.undo();
   eq('E2 one Zpět gives back all of it (synopsis too)', texts(), startTexts);
   ed.redo();
   eq('E3 one Znovu redoes all of it', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:PETR', 'd1:Ahoj.']);
+  ed.undo();
+  // Passes: each shows one changed place per element to whoever compares before and after (sync, revisions).
+  const seen: string[] = [];
+  const multi = [
+    { blockId: 'a1', field: 'text' as const, start: 0, end: 4, expect: 'Petr', text: 'Jan' },
+    { blockId: 'a1', field: 'text' as const, start: 11, end: 15, expect: 'PETR', text: 'JAN' },
+    { blockId: 'a1', field: 'text' as const, start: 24, end: 28, expect: 'petr', text: 'jan' },
+    { blockId: 'c1', field: 'text' as const, start: 0, end: 4, expect: 'PETR', text: 'JAN' },
+  ];
+  ed.replaceSpans(multi, undefined, () => seen.push(ed.getBlocks().find((b) => b.id === 'a1')!.text));
+  eq('E1b passes from the end of the element, one place each', seen, ['Petr sedí. PETR vstane, janklíč.', 'Petr sedí. JAN vstane, janklíč.', 'Jan sedí. JAN vstane, janklíč.']);
+  {
+    // In revision mode the marks follow each pass: only the replaced words are new (never the stretch between).
+    let marks: ReturnType<typeof applyEdit> = undefined;
+    let prev = 'Petr sedí. PETR vstane, petrklíč.';
+    for (const t of seen) {
+      marks = applyEdit(marks, prev, t, 'r1');
+      prev = t;
+    }
+    eq('E1b … revision marks only on the replaced words', marks?.m, [[0, 3, 'r1'], [10, 13, 'r1'], [22, 25, 'r1']]);
+  }
+  eq('E1b … one step for all passes', (ed.undo(), texts()), startTexts);
+  eq('E1c overlapping spans: the later one only', ed.replaceSpans([multi[0], { ...multi[0], start: 2, end: 6, expect: 'tr s', text: 'X' }]), 1);
   ed.undo();
   eq('E4 nothing to replace = no step (Zpět then does nothing more)', ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Nic', text: 'x' }]), 0);
   ed.undo();
@@ -65,7 +89,11 @@ const startTexts = texts();
 // ---- the bar
 let available = true;
 let canEdit = true;
-const bar = new FindBar({ editor: ed, mount, available: () => available, canEdit: () => canEdit, mac: false });
+let shown = true;
+let passes = 0;
+const bar = new FindBar({ editor: ed, mount, available: () => available, shown: () => shown, replaced: () => passes++, canEdit: () => canEdit, mac: false });
+let scrolls = 0;
+mount.scrollBy = (() => scrolls++) as typeof mount.scrollBy;
 const q = <T extends Element>(sel: string) => bar.host.querySelector<T>(sel)!;
 const input = () => bar.host.querySelectorAll<HTMLInputElement>('.find-input')[0];
 const replaceInput = () => bar.host.querySelectorAll<HTMLInputElement>('.find-input')[1];
@@ -152,8 +180,10 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   ed.undo();
   eq('R4 two Zpět = both single replacements back', texts(), startTexts);
   await wait(200);
+  passes = 0;
   btn('Nahradit vše').click();
   eq('R5 Nahradit vše: every whole word, case kept', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:JAN', 'd1:Ahoj.']);
+  eq('R5 … the revision marks followed each pass (a1 twice, the rest once)', passes, 2);
   eq('R5 … said, with how to undo it', /Nahrazeno: 4 výskyty/.test(q('.find-status').textContent ?? ''), true);
   ed.undo();
   eq('R6 one Zpět = all of them back', texts(), startTexts);
@@ -166,6 +196,21 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   btn('Nahradit').click();
   eq('R7 a replacement containing the query: replaced once', texts()[3], 'd1:Ahoj, ahoj.');
   ed.undo();
+}
+
+// ---- a refresh (typing, a colleague) never scrolls; a hidden script clears the paint
+{
+  await type(input(), 'petr');
+  key('F3');
+  const before = scrolls;
+  bar.refresh();
+  await wait(250);
+  eq('V1 refresh: no scrolling to the match', scrolls, before);
+  shown = false;
+  bar.refresh();
+  await wait(250);
+  eq('V2 script hidden: the counter stays, nothing recomputed', counter()?.endsWith('z 4'), true);
+  shown = true;
 }
 
 // ---- read-only

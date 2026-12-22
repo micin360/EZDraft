@@ -211,9 +211,14 @@ export class ScriptEditor {
    * Znovu (D-140), the way typing changes them (no smart typing). A span that no longer says what it
    * expects (the script changed since the search) is left as it is. `caret`: where Zpět puts the caret.
    * The focus stays where it is (the find bar). Returns how many spans were replaced (0 = no step).
+   *
+   * Applied in passes – at most one span of each element per pass, from its end – each followed by the
+   * change event and `pass`: whoever compares an element's text before and after (the shared document,
+   * the revision marks) sees one changed place, never the whole stretch between two replaced words.
    */
-  replaceSpans(edits: readonly SpanEdit[], caret?: { blockId: string; offset: number }): number {
+  replaceSpans(edits: readonly SpanEdit[], caret?: { blockId: string; offset: number }, pass?: () => void): number {
     if (this.root.contentEditable === 'false') return 0; // read-only
+    // Per element and field, the last span first (earlier offsets stay valid); overlapping ones dropped.
     const groups = new Map<string, SpanEdit[]>();
     for (const e of edits) {
       const k = `${e.field}:${e.blockId}`;
@@ -221,24 +226,46 @@ export class ScriptEditor {
       if (list) list.push(e);
       else groups.set(k, [e]);
     }
-    const apply: (() => void)[] = [];
-    let applied = 0;
+    const valueOf = (e: SpanEdit): string | null => {
+      if (e.field === 'synopsis') return this.blockEl(e.blockId) ? (this.meta.get(e.blockId)?.synopsis ?? '') : null;
+      const el = this.blockEl(e.blockId);
+      return el ? textOf(el) : null;
+    };
+    const queues: SpanEdit[][] = [];
     for (const list of groups.values()) {
-      const { blockId, field } = list[0];
-      const el = this.blockEl(blockId);
-      if (!el) continue;
-      const r = applyEdits(field === 'text' ? textOf(el) : (this.meta.get(blockId)?.synopsis ?? ''), list);
-      if (!r.applied) continue;
-      applied += r.applied;
-      apply.push(field === 'text' ? () => this.setText(el, r.text) : () => this.setMeta(blockId, { synopsis: r.text }));
+      const now = valueOf(list[0]);
+      if (now === null) continue;
+      const q: SpanEdit[] = [];
+      let limit = Infinity;
+      for (const e of [...list].sort((x, y) => y.start - x.start)) {
+        if (e.end > limit || e.start > e.end || applyEdits(now, [e]).applied !== 1) continue;
+        q.push(e);
+        limit = e.start;
+      }
+      if (q.length) queues.push(q);
     }
-    if (!applied) return 0;
+    if (!queues.length) return 0;
     this.record();
     const at = caret ? this.blockEl(caret.blockId) : null;
     if (caret && at) this.undoStack[this.undoStack.length - 1].caret = { id: caret.blockId, index: this.els().indexOf(at), offset: caret.offset };
-    for (const f of apply) f();
+    let applied = 0;
+    for (let i = 0; queues.some((q) => i < q.length); i++) {
+      for (const q of queues) {
+        const e = q[i];
+        if (!e) continue;
+        const r = applyEdits(valueOf(e) ?? '', [e]);
+        if (!r.applied) continue;
+        applied++;
+        if (e.field === 'synopsis') this.setMeta(e.blockId, { synopsis: r.text });
+        else {
+          const el = this.blockEl(e.blockId);
+          if (el) this.setText(el, r.text);
+        }
+      }
+      this.changed();
+      pass?.();
+    }
     this.popup.hide();
-    this.changed();
     return applied;
   }
 

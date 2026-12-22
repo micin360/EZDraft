@@ -44,6 +44,7 @@ const spans = (bs: Block[], q: string, o: FindOptions) => findMatches(bs, q, o).
   eq('only the chosen element types', spans(bs, 'petr', O({ types: ['character'] })), ['s1/synopsis:0-4', 'c1/text:0-4']);
   eq('only the script (no synopses)', spans(bs, 'petr', O({ synopsis: false, types: ['scene', 'character'] })), ['c1/text:0-4']);
   eq('only the synopses', spans(bs, 'petr', O({ script: false })), ['s1/synopsis:0-4']);
+  eq('a synopsis left on a non-scene element is not searched (not shown anywhere)', spans([B('x', 'a', 'action', 'Petr')], 'petr', O()), []);
   eq('an empty query finds nothing', spans(bs, '', O()), []);
   eq('matches never overlap (aa in aaaa = 2)', spans([B('x', 'aaaa')], 'aa', O()), ['x/text:0-2', 'x/text:2-4']);
   eq('the limit', findMatches([B('x', 'a'.repeat(50))], 'a', O(), 7).length, 7);
