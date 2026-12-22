@@ -1,0 +1,48 @@
+/**
+ * Entry of auth.html – EZDraft's page for the links in Firebase's e-mails (D-183, src/cloud/authaction.ts).
+ * Built on its own (`npm run build:auth` → dist-auth/, deployed to Firebase Hosting by the owner); only
+ * Firebase Auth, none of the app. The action code is taken from the address and then removed from it (not
+ * kept in the history, never sent on as a referrer).
+ */
+import './styles/tokens.css';
+import './styles/layout.css';
+import './styles/dialogs.css';
+import './styles/cloud.css';
+import './styles/authpage.css';
+import { cloudConfig } from './cloud/config';
+import { AUTH_EMULATOR, emulatorOn } from './cloud/emulator';
+import { renderAction, type ActionCalls } from './cloud/authaction';
+import { passwordStrength } from './cloud/password';
+
+const root = document.getElementById('auth')!;
+const search = location.search;
+history.replaceState(null, '', location.pathname);
+
+if (!cloudConfig) {
+  root.textContent = 'Stránka není nastavená (chybí konfigurace Firebase v buildu).';
+} else {
+  const config = cloudConfig;
+  const auth = async () => {
+    const [{ initializeApp }, A] = await Promise.all([import('firebase/app'), import('firebase/auth')]);
+    const a = A.getAuth(initializeApp(config.firebase));
+    a.languageCode = 'cs';
+    if (import.meta.env.DEV && emulatorOn(import.meta.env)) A.connectAuthEmulator(a, AUTH_EMULATOR, { disableWarnings: true });
+    return { a, A };
+  };
+  const calls: ActionCalls = {
+    verifyEmail: async (code) => {
+      const { a, A } = await auth();
+      await A.applyActionCode(a, code);
+    },
+    checkReset: async (code) => {
+      const { a, A } = await auth();
+      return A.verifyPasswordResetCode(a, code);
+    },
+    confirmReset: async (code, password) => {
+      const { a, A } = await auth();
+      await A.confirmPasswordReset(a, code, password);
+    },
+    strength: passwordStrength,
+  };
+  void renderAction(root, search, calls);
+}

@@ -1,5 +1,7 @@
 node_modules/
 dist/
+# auth.html built on its own (npm run build:auth, D-183)
+dist-auth/
 src-tauri/target/
 src-tauri/gen/
 *.log

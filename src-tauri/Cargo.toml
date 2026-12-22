@@ -30,6 +30,9 @@ serde_json = "1"
 tauri-plugin-oauth = "2"
 # One running instance, more windows (src/windows.rs, D-161); the version pinned
 tauri-plugin-single-instance = "=2.5.5"
+# The aidraft:// scheme on Windows (the page of the e-mail links opens the app – D-183); the app reads
+# nothing from such a link (src/windows.rs `is_link`)
+tauri-plugin-deep-link = "2"
 
 [dev-dependencies]
 # tauri::test::mock_app for the scope tests (lib.rs, D-164) – tests only

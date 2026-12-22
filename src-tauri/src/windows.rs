@@ -87,10 +87,20 @@ impl Launches {
 }
 
 /// The file among a start's arguments: the first that names one of the app's file types (relative to the
-/// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`) and the
-/// program itself are skipped; a missing file is still given (the window says it can't be opened).
+/// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`), links and
+/// the program itself are skipped; a missing file is still given (the window says it can't be opened).
 pub fn launch_file(args: &[String], cwd: &Path) -> Option<String> {
-    args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty()).find_map(|a| app_file(a, Some(cwd)))
+    args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty() && !is_link(a)).find_map(|a| app_file(a, Some(cwd)))
+}
+
+/// A link (`aidraft://…` from the page of the e-mail links – D-183 –, or any `scheme:`): the app was only
+/// asked to come up. Nothing in it is read – it never names a file, a window or a command. A drive letter
+/// (`C:…`, one letter) is not a scheme.
+pub fn is_link(arg: &str) -> bool {
+    let Some((scheme, _)) = arg.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// A path to one of the app's file types as a plain absolute path; relative only with `cwd`. Never a device
@@ -260,6 +270,21 @@ mod tests {
             assert_eq!(launch_file(&args(&["/srv/./film.json"]), cwd), Some("/srv/film.json".into()));
             assert_eq!(launch_file(&args(&["/../film.json"]), cwd), None, "never above the root");
         }
+    }
+
+    /// A start by a link (the page of the e-mail links opens `aidraft://open`, D-183): nothing in it is read –
+    /// never a file, whatever it looks like; a file beside it still opens.
+    #[test]
+    fn a_link_is_never_a_file() {
+        let cwd = Path::new(CWD);
+        for link in ["aidraft://open", "aidraft://open/x.json", "AIDRAFT:../../secret.json", "aidraft:C:/a.json", "http://x/a.json", "file:///C:/a.json", "aidraft://project/abc.fountain?x=1"] {
+            assert!(is_link(link), "{link}");
+            assert_eq!(launch_file(&args(&[link]), cwd), None, "{link}");
+        }
+        assert_eq!(launch_file(&args(&["aidraft://open", "film.json"]), cwd), Some(abs("film.json")), "a file beside it");
+        #[cfg(windows)]
+        assert!(!is_link(r"C:\Scénáře\Film.json"), "a drive letter is no scheme");
+        assert!(!is_link("film.json") && !is_link("C:film.json"));
     }
 
     /// A file the page passes (Nové okno for a file): absolute only, one of the app's types.
