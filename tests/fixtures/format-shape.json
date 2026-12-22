@@ -1,5 +1,5 @@
 {
- "level": 16,
+ "level": 17,
  "shape": {
   "Project": [
    "alts",
@@ -24,7 +24,8 @@
    "share",
    "shotOpts",
    "shots",
-   "version"
+   "version",
+   "work"
   ],
   "Project.format=": [
    "aidraft"
@@ -111,7 +112,8 @@
    "scenes",
    "seq",
    "tags",
-   "type"
+   "type",
+   "work"
   ],
   "Project.beatBoard.canvas.pos[*]": [
    "x",
@@ -143,6 +145,14 @@
    "+",
    "+-",
    "-"
+  ],
+  "Project.beatBoard.canvas.work[*]": [
+   "a",
+   "s"
+  ],
+  "Project.beatBoard.canvas.work[*].a": [
+   "n",
+   "u"
   ],
   "Project.beatBoard.view": [
    "canvas",
@@ -454,6 +464,46 @@
    "iso690",
    "mla"
   ],
+  "Project.work": [
+   "marks",
+   "statuses",
+   "tasks"
+  ],
+  "Project.work.statuses": [
+   "color",
+   "id",
+   "name"
+  ],
+  "Project.work.marks[*]": [
+   "a",
+   "s"
+  ],
+  "Project.work.marks[*].a": [
+   "n",
+   "u"
+  ],
+  "Project.work.tasks": [
+   "a",
+   "by",
+   "created",
+   "done",
+   "due",
+   "id",
+   "ref",
+   "text"
+  ],
+  "Project.work.tasks.a": [
+   "n",
+   "u"
+  ],
+  "Project.work.tasks.ref": [
+   "id",
+   "k"
+  ],
+  "Project.work.tasks.ref.k=": [
+   "card",
+   "scene"
+  ],
   "Project.alts": [
    "at",
    "b",
@@ -495,6 +545,7 @@
    "btag",
    "btype",
    "budget",
+   "bwork",
    "ccol",
    "cgone",
    "conflicts",
@@ -512,7 +563,11 @@
    "sdays",
    "shotimg",
    "shots",
-   "strips"
+   "strips",
+   "wmark",
+   "word",
+   "wst",
+   "wtask"
   ],
   "doc.f": [
    "budgetCur",
