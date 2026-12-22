@@ -19,6 +19,7 @@
 import type { Block, Project } from '../types';
 import { isMarker } from '../conflicts';
 import { matchMap, tokens } from './mergetext';
+import { imageKey } from '../scriptimages';
 
 type Side = 'local' | 'remote';
 
@@ -546,7 +547,7 @@ function planRegion(i: number, base: Project, local: Project, remote: Project, B
     const has = (c: Chain, id: string) => c.blocks.some((b) => b.id === id);
     const sameFields = (c: Chain, m: Block) => {
       const x = c.blocks.find((b) => b.id === m.id);
-      return !x || (x.type === m.type && (x.synopsis ?? '') === (m.synopsis ?? '') && (x.color ?? '') === (m.color ?? '') && (x.dual ?? 0) === (m.dual ?? 0));
+      return !x || (x.type === m.type && (x.synopsis ?? '') === (m.synopsis ?? '') && (x.color ?? '') === (m.color ?? '') && (x.dual ?? 0) === (m.dual ?? 0) && imageKey(x.img) === imageKey(m.img));
     };
     let bad = -1;
     for (let j = 1; j < n && bad < 0; j++) {

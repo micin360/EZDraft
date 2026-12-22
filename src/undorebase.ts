@@ -12,15 +12,17 @@
  */
 import type { Block } from './types';
 import { textDiff } from './revisions';
+import { imageFromKey, imageKey } from './scriptimages';
 import { shift, sameSpans, tidy, type Span } from './textmarks';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
 
-type Field = 'type' | 'synopsis' | 'color' | 'dual';
-const FIELDS: Field[] = ['type', 'synopsis', 'color', 'dual'];
+type Field = 'type' | 'synopsis' | 'color' | 'dual' | 'img';
+const FIELDS: Field[] = ['type', 'synopsis', 'color', 'dual', 'img'];
 
-const fieldOf = (b: Block, f: Field): string => String(b[f] ?? '');
+// An image paragraph's picture (#359, D-177) is one field: its reference as one string.
+const fieldOf = (b: Block, f: Field): string => (f === 'img' ? imageKey(b.img) : String(b[f] ?? ''));
 
 function sameBlock(a: Block, b: Block): boolean {
   return a.id === b.id && a.text === b.text && FIELDS.every((f) => fieldOf(a, f) === fieldOf(b, f));
@@ -39,6 +41,7 @@ const copy = (b: Block): Block => {
   if (b.synopsis) c.synopsis = b.synopsis;
   if (b.color) c.color = b.color;
   if (b.dual === 1) c.dual = 1;
+  if (b.img) c.img = { ...b.img };
   return c;
 };
 
@@ -87,10 +90,14 @@ function mergeBlock(b: Block, m: Block, t: Block): Block | null {
     if (f === 'type') out.type = v as Block['type'];
     else if (f === 'dual') {
       if (v === '1') out.dual = 1;
+    } else if (f === 'img') {
+      const img = imageFromKey(v);
+      if (img) out.img = img;
     } else if (v) out[f] = v;
   }
   // A dual dialogue's mark only on a cue (D-170): a collaborator made it another type meanwhile – none.
   if (out.dual && out.type !== 'character') delete out.dual;
+  if (out.img && out.type !== 'image') delete out.img;
   return out;
 }
 

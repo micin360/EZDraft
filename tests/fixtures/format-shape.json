@@ -1,5 +1,5 @@
 {
- "level": 23,
+ "level": 24,
  "shape": {
   "Project": [
    "alts",
@@ -22,6 +22,7 @@
    "sceneLock",
    "schedule",
    "scriptColors",
+   "scriptImages",
    "share",
    "shotOpts",
    "shots",
@@ -65,6 +66,7 @@
    "color",
    "dual",
    "id",
+   "img",
    "synopsis",
    "text",
    "type"
@@ -75,11 +77,18 @@
    "character",
    "dialogue",
    "general",
+   "image",
    "note",
    "parenthetical",
    "scene",
    "shot",
    "transition"
+  ],
+  "Project.blocks.img": [
+   "h",
+   "size",
+   "src",
+   "w"
   ],
   "Project.beatBoard": [
    "acts",
@@ -589,6 +598,7 @@
    "character",
    "dialogue",
    "general",
+   "image",
    "note",
    "parenthetical",
    "scene",
@@ -615,6 +625,7 @@
    "color",
    "dual",
    "id",
+   "img",
    "o",
    "s",
    "synopsis",
@@ -627,11 +638,18 @@
    "character",
    "dialogue",
    "general",
+   "image",
    "note",
    "parenthetical",
    "scene",
    "shot",
    "transition"
+  ],
+  "Project.stash.paras.img": [
+   "h",
+   "size",
+   "src",
+   "w"
   ],
   "doc.collections": [
    "acts",
@@ -704,6 +722,7 @@
    "character",
    "dialogue",
    "general",
+   "image",
    "note",
    "parenthetical",
    "scene",

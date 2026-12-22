@@ -456,14 +456,22 @@ const FDX_TYPE: Record<ElementType, string> = {
   act: 'New Act',
   // Never written (#341, D-165): Final Draft has no paragraph for a working note.
   note: 'Action',
+  // An image paragraph (#359, D-177): its caption as a General line „[Obrázek: …]“ – the picture is left out.
+  image: 'General',
 };
 
 /** What an export to FDX leaves out (#341, D-165, Q2 a): the working notes – a sentence to say so, or null. */
 export function fdxLeftOut(blocks: readonly Block[]): string | null {
   const n = blocks.filter((b) => b.type === 'note' && b.text.trim()).length;
-  if (!n) return null;
-  return `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.`;
+  // Pictures of image paragraphs (#359, D-177): a line „[Obrázek: …]“ marks where each was.
+  const k = blocks.filter((b) => b.type === 'image').length;
+  const notes = n ? `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.` : '';
+  const pics = k ? `${k === 1 ? 'Obrázek ve scénáři se' : `${k} ${k < 5 ? 'obrázky ve scénáři se' : 'obrázků ve scénáři se'}`} do FDX nepřenáší – na jeho místě je řádek „[${FDX_IMAGE}: popisek]“; obrázky zůstávají v projektu a v PDF.` : '';
+  return [notes, pics].filter(Boolean).join(' ') || null;
 }
+
+/** The word of the line an image paragraph leaves in FDX (#359, D-177). */
+export const FDX_IMAGE = 'Obrázek';
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */
 export function xmlText(s: string): string {
@@ -616,6 +624,11 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
     }
     // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
     if (b.type === 'note') continue;
+    if (b.type === 'image') {
+      const cap = b.text.replace(/\s+/g, ' ').trim();
+      out.push(para(FDX_TYPE.image, `[${FDX_IMAGE}${cap ? `: ${cap}` : ''}]`));
+      continue;
+    }
     // The formatting only where the text keeps its length (capitals of a few letters are longer – „ß“).
     const fm = (t: string) => (t.length === b.text.length ? marks?.get(b.id) : undefined);
     if (b.type === 'scene') {

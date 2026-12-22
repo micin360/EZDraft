@@ -256,7 +256,8 @@ export function deleteScene(blocks: Block[], index: number): Block[] {
 }
 
 /** Words of the script – without its working notes (#341, D-165: no part of the script). */
-export const scriptWords = (blocks: readonly Block[]): number => blocks.reduce((n, b) => (b.type === 'note' ? n : n + countWords(b.text)), 0);
+// Nor captions of pictures (#359, D-177).
+export const scriptWords = (blocks: readonly Block[]): number => blocks.reduce((n, b) => (b.type === 'note' || b.type === 'image' ? n : n + countWords(b.text)), 0);
 
 export function countWords(s: string): number {
   const m = s.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);

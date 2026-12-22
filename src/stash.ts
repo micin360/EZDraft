@@ -64,6 +64,7 @@ function toBlock(x: StashPara): Block {
   if (x.synopsis) b.synopsis = x.synopsis;
   if (x.color) b.color = x.color;
   if (x.dual === 1) b.dual = 1;
+  if (x.img && x.type === 'image') b.img = { ...x.img };
   return b;
 }
 
@@ -72,6 +73,8 @@ function toPara(b: Block, item: string, o: number): StashPara {
   if (b.synopsis) x.synopsis = b.synopsis;
   if (b.color) x.color = b.color;
   if (b.dual === 1 && b.type === 'character') x.dual = 1;
+  // An image paragraph's picture (#359, D-177) goes with it (the project keeps its data while it is here).
+  if (b.img && b.type === 'image') x.img = { ...b.img };
   return x;
 }
 
