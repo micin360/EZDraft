@@ -89,16 +89,12 @@ export class ScriptColorsView {
     const lock = h('p', 'colors-lock');
     lock.setAttribute('role', 'status');
     lock.hidden = true;
-    // What happened to a step (#307: Zpět of a change a collaborator changed meanwhile): said here – the
-    // app's message bar is under the modal dialog. Empty = not shown (CSS), the live region always there.
-    const said = h('p', 'colors-said');
-    said.setAttribute('role', 'status');
     const body = h('div', 'colors-body');
     const actions = h('div', 'dlg-actions');
     const done = h('button', 'btn primary', 'Hotovo');
     done.value = 'done';
     actions.append(done);
-    form.append(t, h('p', 'muted', intro), lock, said, body, actions);
+    form.append(t, h('p', 'muted', intro), lock, body, actions);
     d.append(form);
     // Enter in a text field commits it (change), never closes the dialog. Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)
     // outside a text field: Zpět / Znovu of the changes made in this dialog (a text field keeps its own).
@@ -115,7 +111,6 @@ export class ScriptColorsView {
       const k = shortcutLetter(e);
       if (k !== 'z' && k !== 'y') return;
       e.preventDefault();
-      this.say('');
       // In the open colour picker (put into the dialog): nothing – its choice is one step still being made.
       if (t.closest('.color-pop')) return;
       if (k === 'y' || e.shiftKey) {
@@ -134,7 +129,6 @@ export class ScriptColorsView {
     d.addEventListener('close', () => {
       this.done = 0;
       this.undone = 0;
-      this.say('');
     });
     document.body.append(d);
     return d;
@@ -156,16 +150,7 @@ export class ScriptColorsView {
     p.textContent = why ?? '';
   }
 
-  /** A message in the open dialog (its own line; '' = none). */
-  say(text: string) {
-    for (const d of [this.rulesDlg, this.charsDlg]) {
-      const p = d.querySelector<HTMLElement>('.colors-said');
-      if (p && p.textContent !== (d.open ? text : '')) p.textContent = d.open ? text : '';
-    }
-  }
-
   private record(s: ColorStep | null): boolean {
-    this.say('');
     if (!s || !this.host.step(s)) return false;
     this.done++;
     this.undone = 0;

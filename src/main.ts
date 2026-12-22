@@ -9,7 +9,7 @@ import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep,
 import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -35,6 +35,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
@@ -88,6 +89,9 @@ import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts,
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
+import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
+import { barCommands, keysFromText } from './barcommands';
+import type { CommandPalette } from './palette';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -643,10 +647,8 @@ function colorStep(s: ColorStep): boolean {
   // Zpět / Znovu change only what the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
     const r = applyColorStep(state.project, s, dir);
-    if (r === 'skipped') {
-      showNotice(UNDO_SKIPPED_MSG, 0);
-      colorsView.say(UNDO_SKIPPED_MSG); // the message bar is under the colours' dialog (#307)
-    }
+    // Said in the bar – over the colours' dialog while it is open (#307, #320).
+    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
     if (r === 'applied') colorsChanged();
   };
   const side: StepSide = { undo: () => run('undo'), redo: () => run('redo') };
@@ -764,8 +766,9 @@ function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
   const ro = isReadOnly();
   const run = (s: LayoutStep | null) => s && pageLayoutStep(s);
   return {
-    width: WIDTHS.map(([w, label]) => ({ label, hint: r.width === w ? '✓' : '', disabled: ro, action: () => run(widthStep(p, w)) })),
-    breaks: BREAKS.map(([any, label]) => ({ label, hint: r.anywhere === any ? '✓' : '', disabled: ro, action: () => run(breakStep(p, any)) })),
+    // The one in use: ticked and disabled (the palette then offers only the switch to the other – a hint would read as a shortcut).
+    width: WIDTHS.map(([w, label]) => ({ label: r.width === w ? `${label} ✓` : label, disabled: ro || r.width === w, action: () => run(widthStep(p, w)) })),
+    breaks: BREAKS.map(([any, label]) => ({ label: r.anywhere === any ? `${label} ✓` : label, disabled: ro || r.anywhere === any, action: () => run(breakStep(p, any)) })),
   };
 }
 
@@ -1065,6 +1068,23 @@ let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
 const notices = new NoticeQueue();
+/** 8 s, counted only while no modal dialog is open (#320: never gone unread under one). */
+function noticeCountdown() {
+  clearTimeout(noticeTimer);
+  const n = notices.shown;
+  if (n && !$('#notice').hidden && !sticky(n) && !noticeHost.modalOpen) noticeTimer = window.setTimeout(hideNotice, 8000);
+}
+// The bar over a modal dialog (#320): moved into it while it is open – seen, read out and closable there.
+const noticeHost = new NoticeHost($('#notice'), {
+  modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()),
+  moved: () => {
+    // Said again where it is now (a live region moved is not read out by itself).
+    const n = notices.shown;
+    if (!n || $('#notice').hidden) return;
+    $('#notice-text').textContent = '';
+    requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
+  },
+});
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
@@ -1104,7 +1124,9 @@ function renderNotice(n: Notice) {
   // Set after showing it, so screen readers announce it.
   // (Its text possibly replaced meanwhile – a later save told more, #149.)
   requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
-  if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
+  // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
+  $('#notice').classList.toggle('keep', sticky(n));
+  noticeCountdown();
 }
 function hideNotice() {
   clearTimeout(noticeTimer);
@@ -3806,6 +3828,7 @@ const actions: Record<string, () => void> = {
     }),
   lockScenes: () => void toggleSceneLock(),
   sidebar: () => toggleScenePanel(),
+  palette: () => openPalette(),
   zoomIn: () => stepZoom(0.1),
   zoomOut: () => stepZoom(-0.1),
   // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it);
@@ -3829,6 +3852,90 @@ const actions: Record<string, () => void> = {
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
   if (b.dataset.keepFocus !== undefined) keepFocus(b);
   b.addEventListener('click', () => actions[b.dataset.action!]?.());
+}
+
+// ------------------------------------------------------------------ commands and the palette (#302)
+// The registry (commands.ts, D-151): commands that are no menu item; Soubor ▾ and the workspaces' own bars come in
+// as sources (their items, hints and disabled states as they are). Another module adds its command with
+// one registerCommand({ … }) call.
+const SCRIPT_ONLY = { script: true } as const;
+const SCRIPT_EDIT = { script: true, write: true } as const;
+registerCommands([
+  { id: 'help', label: 'Nápověda a klávesové zkratky', group: 'Nápověda', keywords: 'help zkratky klávesy', run: () => openPalette('help') },
+  ...WORKSPACES.map((w): Command => ({ id: w.action, label: `Otevřít pracoviště ${w.label}`, group: 'Pracoviště', keys: `Alt+${w.key}`, run: () => switchWorkspace(w.id) })),
+  { id: 'cycleView', label: 'Přepnout Editor / Nástěnka / Beat Board', group: 'Pracoviště', keys: 'Ctrl+E', run: () => switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor') },
+  { id: 'sidebar', label: 'Panel scén', group: 'Zobrazení', keys: 'Ctrl+\\', when: { views: ['editor', 'board', 'beats'] }, run: () => toggleScenePanel() },
+  { id: 'undo', label: 'Zpět', group: 'Úpravy', keys: 'Ctrl+Z', keywords: 'undo vrátit', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.undo() },
+  { id: 'redo', label: 'Znovu', group: 'Úpravy', keys: 'Ctrl+Shift+Z', keywords: 'redo zopakovat', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.redo() },
+  ...ELEMENT_ORDER.map((t, i): Command => ({ id: `element:${t}`, label: `Typ prvku: ${ELEMENT_LABELS[t]}`, group: 'Scénář', keys: `Ctrl+${i + 1}`, when: SCRIPT_EDIT, run: () => editor.setTypeAtCaret(t) })),
+  { id: 'zoomIn', label: 'Přiblížit stránku', group: 'Zobrazení', keys: 'Ctrl+=', when: SCRIPT_ONLY, run: () => stepZoom(0.1) },
+  { id: 'zoomOut', label: 'Oddálit stránku', group: 'Zobrazení', keys: 'Ctrl+−', when: SCRIPT_ONLY, run: () => stepZoom(-0.1) },
+  { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },
+  { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
+  { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
+  { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
+  { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
+  { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
+  { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
+  { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
+]);
+registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
+registerCommandSource(() => {
+  const w = WORKSPACES.find((x) => x.id === state.view);
+  return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
+});
+// Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
+// them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.
+for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
+  const base = b.title || b.getAttribute('aria-label') || '';
+  const keys = registeredCommand(b.dataset.action!)?.keys ?? keysFromText(base);
+  if (keys && base) b.title = withKeys(base, keys);
+}
+
+const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+let palette: CommandPalette | null = null;
+let paletteLoading: Promise<CommandPalette> | null = null;
+/** Where the focus goes back when the palette closes: the caret in the script, else the focused element. */
+let paletteReturn: { range: Range | null; el: HTMLElement | null } = { range: null, el: null };
+function loadPalette(): Promise<CommandPalette> {
+  paletteLoading ??= import('./palette')
+    .then(
+      ({ CommandPalette }) =>
+        (palette = new CommandPalette({
+        mac: macKeys,
+        context: () => ({ view: state.view, scriptOnScreen: scriptOnScreen(layoutOf(state.view, state.split)), readOnly: isReadOnly() }),
+        recent: () => getSetting('recentCommands'),
+        setRecent: (ids) => void setSetting('recentCommands', ids),
+        opened: () => {
+          const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          const sel = window.getSelection();
+          const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
+          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el };
+        },
+        closed: () => {
+          const { range, el } = paletteReturn;
+          paletteReturn = { range: null, el: null };
+          if (range && scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreSelection(range);
+          else if (el?.isConnected && el !== document.body) el.focus();
+        },
+        failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
+      })),
+    )
+    .catch((err: unknown) => {
+      paletteLoading = null; // a failed load (or set-up) may be tried again
+      throw err;
+    });
+  return paletteLoading;
+}
+/** Ctrl/⌘+K, the bar's button, „Nápověda“: opens (or, open, closes) the palette; never under the hub, a dialog or a menu. */
+function openPalette(mode: 'commands' | 'help' = 'commands') {
+  if (palette?.isOpen) return palette.close();
+  const c = keyContext(document, null);
+  if (c.hubOpen || c.modalOpen) return;
+  void loadPalette().then(
+    (p) => p.open(mode),
+    (err) => void notify(`Paletu příkazů se nepodařilo načíst.\n${errMsg(err)}`),
+  );
 }
 
 // „Zrušit“ is not a submit button: Enter in a field submits with the primary action (#85), never cancels.
@@ -3906,6 +4013,8 @@ window.addEventListener('keydown', (e) => {
     KeyE: () => void switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
     Backslash: () => toggleScenePanel(),
     Comma: () => openSettings(),
+    // Ctrl/⌘+K – the command palette (#302); Ctrl/⌘+Shift+K is the citation (above).
+    KeyK: () => openPalette(),
   };
   // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
   const letter = shortcutLetter(e);

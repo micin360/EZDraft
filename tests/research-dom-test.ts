@@ -180,6 +180,61 @@ eq('its keys work from the bar too', researchOf(p).notes.length, n0 + 1);
 view.undo();
 await blur();
 
+// ---- the focus left the workspace (a click on a heading, the page): its keys still work (#304)
+{
+  root.querySelector<HTMLElement>('[data-tab="notes"]')!.click();
+  const chosen = root.querySelector<HTMLElement>('.rs-item')!;
+  chosen.click();
+  await blur();
+  const order = () => researchOf(p).notes.map((n) => n.id);
+  const before = order();
+  const id = root.querySelector<HTMLElement>('.rs-item[aria-current="true"]')?.dataset.id;
+  key(document.body, 'ArrowDown', { altKey: true });
+  eq('page focused: Alt+↓ moves the chosen note', order().indexOf(id!), before.indexOf(id!) + 1);
+  await blur();
+  key(document.body, 'ArrowUp', { altKey: true });
+  eq('page focused: Alt+↑ moves it back', order(), before);
+  await blur();
+  const n1 = researchOf(p).notes.length;
+  key(document.body, 'Enter', { ctrlKey: true });
+  eq('page focused: Ctrl+Enter adds a note', researchOf(p).notes.length, n1 + 1);
+  view.undo();
+  await blur();
+  const other = document.createElement('input');
+  document.body.append(other);
+  other.focus();
+  key(other, 'Enter', { ctrlKey: true });
+  eq('another field: not ours', researchOf(p).notes.length, n1);
+  other.remove();
+  const dlg = document.createElement('dialog');
+  dlg.setAttribute('open', '');
+  document.body.append(dlg);
+  key(document.body, 'Delete', { altKey: true });
+  eq('under a dialog: nothing deleted', researchOf(p).notes.length, n1);
+  dlg.remove();
+  document.body.classList.add('hub-open');
+  key(document.body, 'Enter', { ctrlKey: true });
+  eq('under the hub: nothing', researchOf(p).notes.length, n1);
+  document.body.classList.remove('hub-open');
+  key(document.body, 'f', { ctrlKey: true, code: 'KeyF' });
+  eq('page focused: Ctrl+F focuses the search', (document.activeElement as HTMLElement).classList.contains('rs-search'), true);
+  await blur();
+  const z = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true });
+  document.body.dispatchEvent(z);
+  eq('Ctrl+Z on the page is left to the page (the toolbar ↶)', z.defaultPrevented, false);
+  view.setVisible(false);
+  key(document.body, 'Enter', { ctrlKey: true });
+  eq('hidden: nothing', researchOf(p).notes.length, n1);
+  view.setVisible(true);
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  await blur();
+  key(document.body, 'Delete', { altKey: true });
+  await settle();
+  eq('page focused: Alt+Delete deletes the chosen note', researchOf(p).notes.length, n1 - 1);
+  view.undo();
+  await blur();
+}
+
 // ---- search
 key(root.querySelector('.rs-item')!, 'f', { ctrlKey: true });
 eq('Ctrl+F focuses the search', (document.activeElement as HTMLElement).classList.contains('rs-search'), true);
