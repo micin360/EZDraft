@@ -30,6 +30,7 @@ pub fn run() {
         let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
             .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
         app.manage(ProjectScope(fixed));
+        app.manage(AppDataScope(tauri::scope::fs::Scope::new(app, &fixed_scope(APP_DATA))?));
         // Project libraries (D-164): granted again at every start, as the fixed folders are; one that is gone
         // (an unplugged disk) stays listed, not granted.
         let libs = libraries::Libraries::load(app.path().app_config_dir().ok().map(|d| d.join(libraries::FILE)));
@@ -125,12 +126,27 @@ fn percent_decode(s: &str) -> Option<String> {
 }
 
 /// Whether the real path may be touched, and where the lock files are – taken before leaving the IPC thread.
+/// Never the app's own data (D-164), whatever was granted.
 fn project_access<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (impl Fn(&std::path::Path) -> bool + Send + 'static, Option<std::path::PathBuf>) {
     use tauri_plugin_fs::FsExt;
     let fixed = app.state::<ProjectScope>().0.clone();
+    let own = app.state::<AppDataScope>().0.clone();
     let picked = app.fs_scope();
     let locks = app.path().app_local_data_dir().ok().map(|d| d.join("locks"));
-    (move |p: &std::path::Path| fixed.is_allowed(p) || picked.is_allowed(p), locks)
+    (move |p: &std::path::Path| project_allowed(&own, p, |p| fixed.is_allowed(p) || picked.is_allowed(p)), locks)
+}
+
+/// The app's own folders (settings, the library list, lock files, caches, logs – D-164): the page never
+/// reads or writes them through the fs plugin (`fs:scope` deny in capabilities/default.json – a test keeps
+/// them equal), not even after a wider folder was granted; only the app's commands do.
+const APP_DATA: &[&str] = &["$APPCONFIG/**", "$APPDATA/**", "$APPLOCALDATA/**", "$APPCACHE/**", "$APPLOG/**"];
+
+/// The app's own folders as a scope (its `is_allowed` = inside them).
+struct AppDataScope(tauri::scope::fs::Scope);
+
+/// A project path: granted, and never in the app's own folders.
+fn project_allowed(own: &tauri::scope::fs::Scope, p: &std::path::Path, granted: impl Fn(&std::path::Path) -> bool) -> bool {
+    !own.is_allowed(p) && granted(p)
 }
 
 /// The request headers of `local_write` (the web view's `WRITE_HEADERS`, src/local/localfile.ts – a test
@@ -439,6 +455,40 @@ mod scope_tests {
         assert!(super::take_picked(&held, "main", Some(r"D:\Film")).is_err(), "forgotten");
         let held = std::sync::Mutex::new(std::collections::HashMap::new());
         assert!(super::take_picked(&held, "main", Some("")).is_err());
+    }
+
+    /// D-164: the app's own data is denied to the page's fs plugin (the capability) and to the app's own
+    /// commands – reading and writing (the plugin checks one scope for both), also under a wider grant.
+    #[test]
+    fn the_app_data_is_never_the_page_s() {
+        use tauri::Manager;
+        let cap: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let scope = cap["permissions"].as_array().unwrap().iter().find(|p| p["identifier"] == "fs:scope").unwrap();
+        let deny: Vec<String> = scope["deny"].as_array().unwrap().iter().map(|a| a["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(deny, super::APP_DATA, "the capability denies the same folders");
+        let app = tauri::test::mock_app();
+        // A wide folder granted (the home, a disk – D-126 allows it after the warning), and the denial.
+        let wide = tauri::scope::fs::Scope::new(
+            &app,
+            &tauri::utils::config::FsScope::Scope { allow: vec!["$HOME/**".into(), "$APPDATA/..".into()], deny: deny.iter().map(Into::into).collect(), require_literal_leading_dot: Some(true) },
+        )
+        .unwrap();
+        let paths = app.path();
+        let own: Vec<std::path::PathBuf> = [paths.app_config_dir(), paths.app_data_dir(), paths.app_local_data_dir(), paths.app_cache_dir(), paths.app_log_dir()].into_iter().map(|d| d.unwrap()).collect();
+        for d in &own {
+            for f in ["libraries.json", "locks/v1-0.lock", "a/b.json"] {
+                assert!(!wide.is_allowed(&d.join(f)), "{}", d.join(f).display());
+            }
+        }
+        let home = paths.home_dir().unwrap();
+        assert!(wide.is_allowed(&home.join("Scénáře").join("Film.json")), "the rest of the grant stays");
+        // The app's own commands (local_write / local_rename): never there, whatever was granted.
+        let own_scope = tauri::scope::fs::Scope::new(&app, &super::fixed_scope(super::APP_DATA)).unwrap();
+        for d in &own {
+            assert!(!super::project_allowed(&own_scope, &d.join("libraries.json"), |_| true), "{}", d.display());
+        }
+        assert!(super::project_allowed(&own_scope, &home.join("Scénáře").join("Film.json"), |_| true));
+        assert!(!super::project_allowed(&own_scope, &home.join("Scénáře").join("Film.json"), |_| false));
     }
 
     /// D-164: a library is only the folder this window just picked – never a typed path, another window's
