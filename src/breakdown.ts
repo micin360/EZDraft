@@ -66,6 +66,13 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
+/** An <option> (the test DOM has no `Option` constructor). */
+function opt(label: string, value = label): HTMLOptionElement {
+  const o = h('option', '', label);
+  o.value = value;
+  return o;
+}
+
 const dot = (color: string) => {
   const d = h('span', 'bd-dot');
   d.style.setProperty('--c', color);
@@ -383,7 +390,7 @@ export class SceneBreakdown {
     const form = h('form', 'bd-add');
     const cat = h('select', 'bible-input bd-add-cat');
     cat.setAttribute('aria-label', 'Kategorie nové položky');
-    for (const c of allCats(bible)) cat.append(new Option(c.label, c.id));
+    for (const c of allCats(bible)) cat.append(opt(c.label, c.id));
     cat.value = this.lastCat;
     if (cat.selectedIndex < 0) cat.selectedIndex = 0;
     const input = h('input', 'bible-input');
@@ -393,7 +400,7 @@ export class SceneBreakdown {
     dl.id = 'bd-add-list';
     const fill = () => {
       const kind = catInfo(cat.value, bible)?.kind ?? 'prop';
-      dl.replaceChildren(...bible.entities.filter((x) => x.kind === kind && !isLinked(bible, scene.id, x.id)).map((x) => new Option(x.name)));
+      dl.replaceChildren(...bible.entities.filter((x) => x.kind === kind && !isLinked(bible, scene.id, x.id)).map((x) => opt(x.name)));
     };
     fill();
     cat.addEventListener('change', () => {
