@@ -245,8 +245,13 @@ function project(): Project {
   eq('read back', got.translations!.slice().sort(byId), p.translations!.slice().sort(byId));
   const odd = new SyncEngine('inline');
   Y.applyUpdate(odd.doc, Y.encodeStateAsUpdate(a.doc));
-  odd.doc.getMap('tr').set('fr:a1', odd.doc.getMap('tr').get('en:a1'));
-  eq('an item under another key than its own (language:paragraph): not read, never two of one paragraph', odd.read(project()).translations!.map((x) => x.id), ['de:a1', 'en:a1']);
+  {
+    const m = odd.doc.getMap('tr');
+    const v = m.get('en:a1');
+    const wrong = typeof v === 'string' ? JSON.stringify({ ...JSON.parse(v), text: 'WRONG' }) : { ...(v as object), text: 'WRONG' };
+    m.set('aa:a1', wrong); // sorts before its own key
+  }
+  eq('an item under another key than its own (language:paragraph): not read, never two of one paragraph', odd.read(project()).translations!.map((x) => `${x.id}=${x.text}`), ['de:a1=Petr kocht.', 'en:a1=Petr cooks.']);
   const q = clone(got);
   const writes: string[] = [];
   b.doc.getMap('tr').observe((ev) => writes.push(...ev.keysChanged));
