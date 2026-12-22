@@ -152,6 +152,7 @@ inputs()[1].value = 'Jan';
 // ---- a colleague's change of the element since: its text differs from the step's, so its marks are left to
 // tracking (the step never puts back marks of a text that is no longer there)
 {
+  await wait(200); // the bar's matches follow the undone script (refresh is debounced)
   btn('Nahradit vše').click();
   refresh();
   const replaced = 'Jan sedí. Pak Jan vstane a Jan odejde.';
