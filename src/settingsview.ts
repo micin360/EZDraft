@@ -6,7 +6,7 @@
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
-import { BREAKS, WIDTHS } from './pagerules';
+import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 
 let dlg: HTMLDialogElement | null = null;
 
@@ -21,6 +21,8 @@ export interface ProjectSettings {
   pageRules(): PageRules;
   setPageWidth(width: 60 | 61): void;
   setBreakAnywhere(anywhere: boolean): void;
+  /** A dual dialogue may break across pages (#350, D-170). */
+  setSplitDual(split: boolean): void;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -153,6 +155,13 @@ function build(): HTMLDialogElement {
                 `<label class="set-radio"><input type="radio" name="pageBreak" value="${v ? 'any' : 'sentence'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
             ).join('')}
           </fieldset>
+          <fieldset class="set-radios">
+            <legend>Dvojitý dialog přes stranu</legend>
+            ${DUAL_SPLITS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="dualSplit" value="${v ? 'split' : 'whole'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
           <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
         </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
@@ -215,6 +224,11 @@ function build(): HTMLDialogElement {
       if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
     });
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setSplitDual(r.value === 'split');
+    });
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -255,6 +269,10 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.checked = r.value === (rules.splitDual ? 'split' : 'whole');
     r.disabled = ro;
   }
   d.showModal();

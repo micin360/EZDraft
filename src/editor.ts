@@ -13,6 +13,7 @@ import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
 import { rebaseStep, sameBlocks } from './undorebase';
+import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
 
@@ -121,11 +122,26 @@ const textOf = (el: Element): string => el.textContent ?? '';
  * repeated cue „(CONT'D)“ (paper.css).
  */
 const SPLIT_CLASS = 'pg-split';
+
+/** What an element keeps beside its text: a scene's synopsis and colour, a cue's dual dialogue mark (#350). */
+interface BlockMeta {
+  synopsis?: string;
+  color?: string;
+  dual?: 1;
+}
+/** The meta a block brings; none = null. */
+function metaOfBlock(b: Block): BlockMeta | null {
+  const m: BlockMeta = {};
+  if (b.synopsis) m.synopsis = b.synopsis;
+  if (b.color) m.color = b.color;
+  if (b.dual === 1) m.dual = 1;
+  return m.synopsis || m.color || m.dual ? m : null;
+}
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
 export class ScriptEditor {
-  private meta = new Map<string, { synopsis?: string; color?: string }>();
+  private meta = new Map<string, BlockMeta>();
   /** The scene whose synopsis the current typing burst is in (null = script text or none). */
   private burstMeta: string | null = null;
   private undoStack: Snapshot[] = [];
@@ -162,7 +178,10 @@ export class ScriptEditor {
 
   load(blocks: Block[]) {
     this.meta.clear();
-    for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { synopsis: b.synopsis, color: b.color });
+    for (const b of blocks) {
+      const m = metaOfBlock(b);
+      if (m) this.meta.set(b.id, m);
+    }
     this.render(blocks);
     this.undoStack = [];
     this.redoStack = [];
@@ -179,6 +198,7 @@ export class ScriptEditor {
       const m = this.meta.get(id);
       if (m?.synopsis) b.synopsis = m.synopsis;
       if (m?.color) b.color = m.color;
+      if (m?.dual === 1 && b.type === 'character') b.dual = 1;
       return b;
     });
   }
@@ -197,13 +217,21 @@ export class ScriptEditor {
       const ids = new Set(blocks.map((b) => b.id));
       for (const id of [...this.meta.keys()]) if (!ids.has(id)) this.meta.delete(id);
       for (const b of blocks) {
-        const m = { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) };
-        if (m.synopsis || m.color) this.meta.set(b.id, m);
+        const m = metaOfBlock(b);
+        if (m) this.meta.set(b.id, m);
         else this.meta.delete(b.id);
       }
     }
-    // New blocks may bring their synopsis / colour (e.g. a scene created from a Beat Board beat).
-    else for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+    // New blocks may bring their synopsis / colour (e.g. a scene created from a Beat Board beat); the dual
+    // dialogue mark (#350) is always exactly the given one.
+    else
+      for (const b of blocks) {
+        const m: BlockMeta = { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) };
+        if (b.dual === 1) m.dual = 1;
+        else delete m.dual;
+        if (m.synopsis || m.color || m.dual) this.meta.set(b.id, m);
+        else this.meta.delete(b.id);
+      }
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();
@@ -238,6 +266,55 @@ export class ScriptEditor {
     const m = { ...this.meta.get(id), ...patch };
     if (!m.color) delete m.color;
     this.meta.set(id, m);
+  }
+
+  /**
+   * What „Udělat / Zrušit dvojitý“ (#350, D-170) would do at the caret or the selection now: 'make', 'break'
+   * or null (not possible here – dual.ts dualToggle).
+   */
+  dualAction(): 'make' | 'break' | null {
+    const t = this.dualTarget();
+    return t ? (t.make ? 'make' : 'break') : null;
+  }
+
+  /** „Udělat / Zrušit dvojitý“ (#350, D-170): one step of Zpět / Znovu. False = not possible here. */
+  toggleDual(): boolean {
+    if (this.root.contentEditable === 'false') return false;
+    const t = this.dualTarget();
+    if (!t) return false;
+    const el = this.els()[t.cue];
+    if (!el.dataset.id) el.dataset.id = uid();
+    const id = el.dataset.id;
+    this.record();
+    const m: BlockMeta = { ...this.meta.get(id) };
+    if (t.make) m.dual = 1;
+    else delete m.dual;
+    if (m.synopsis || m.color || m.dual) this.meta.set(id, m);
+    else this.meta.delete(id);
+    this.changed();
+    return true;
+  }
+
+  /** The elements of the selection (or the last caret's), as dualToggle takes them. */
+  private dualTarget(): { cue: number; make: boolean } | null {
+    const els = this.els();
+    let a: number;
+    let b: number;
+    const sel = window.getSelection();
+    const r = sel && sel.rangeCount && this.root.contains(sel.anchorNode) ? sel.getRangeAt(0) : null;
+    if (r) {
+      const pa = this.pointFor(r.startContainer, r.startOffset);
+      const pb = this.pointFor(r.endContainer, r.endOffset);
+      if (!pa || !pb) return null;
+      a = els.indexOf(pa.el);
+      b = els.indexOf(pb.el);
+      // A selection ending at the very start of an element (a triple click) doesn't take that element.
+      if (b > a && pb.offset === 0) b--;
+    } else if (this.lastCaret && els.length) a = b = Math.min(this.lastCaret.index, els.length - 1);
+    else return null;
+    if (a < 0 || b < 0) return null;
+    const list = els.map((el) => ({ type: this.typeOf(el), dual: this.meta.get(el.dataset.id ?? '')?.dual }));
+    return dualToggle(list, a, b);
   }
 
   /** A plot line is gone (deleted): no undo / redo step gives it back to a scene (#195). */
@@ -508,7 +585,8 @@ export class ScriptEditor {
         el = this.makeEl(b.type, b.text, b.id);
       }
       // Exactly (#249): a synopsis / colour a collaborator removed is gone here too (never sent back).
-      if (b.synopsis || b.color) this.meta.set(b.id, { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+      const m = metaOfBlock(b);
+      if (m) this.meta.set(b.id, m);
       else this.meta.delete(b.id);
       frag.push(el);
     }
@@ -625,6 +703,8 @@ export class ScriptEditor {
   /** Marks page starts so CSS can draw page gaps and page numbers. */
   applyPagination(p: Pagination) {
     const els = this.els();
+    // The columns first: the marks of page breaks inside them use their widths.
+    const tail = this.applyDuals(p, els);
     els.forEach((el, i) => {
       const br = p.breaks.get(i);
       if (br) {
@@ -636,7 +716,47 @@ export class ScriptEditor {
       }
       this.applySplits(el, p.splits?.get(i));
     });
-    this.root.style.setProperty('--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)})`);
+    this.root.style.setProperty('--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)}${tail ? ` + ${tail}` : ''})`);
+  }
+
+  /**
+   * The columns of the dual dialogues (#350, D-170) in the flat element list: each element of a pair gets its
+   * column (`data-dual`, paper.css), the right column's cue moves up by the height of the left column and the
+   * element after a pair down by what the left column is taller – heights as the pagination counts them.
+   * Returns that extra height of a pair at the end of the script (for the rest of the last page).
+   */
+  private applyDuals(p: Pagination, els: HTMLElement[]): string {
+    const side = new Map<HTMLElement, 'l' | 'r'>();
+    const up = new Map<HTMLElement, string>();
+    const after = new Map<HTMLElement, string>();
+    let tail = '';
+    for (const d of p.duals ?? []) {
+      const height = (c: { lines: number; pads: number; marks: number }) => `(var(--line) * ${c.lines + c.pads} + (var(--mb) + var(--gap) + var(--mt)) * ${c.marks})`;
+      for (let i = d.start; i < d.end && i < els.length; i++) side.set(els[i], i < d.mid ? 'l' : 'r');
+      if (els[d.mid]) up.set(els[d.mid], `calc(-1 * ${height(d.cols[0])})`);
+      const extra = `max(0px, ${height(d.cols[0])} - ${height(d.cols[1])})`;
+      if (els[d.end]) after.set(els[d.end], extra);
+      else tail = extra;
+    }
+    const prop = (el: HTMLElement, attr: 'dualUp' | 'dualAfter', name: string, v: string | undefined) => {
+      if (v === undefined) {
+        if (el.dataset[attr] === undefined) return;
+        delete el.dataset[attr];
+        el.style.removeProperty(name);
+      } else {
+        el.dataset[attr] = '';
+        if (el.style.getPropertyValue(name) !== v) el.style.setProperty(name, v);
+      }
+    };
+    for (const el of els) {
+      const s = side.get(el);
+      if (s) {
+        if (el.dataset.dual !== s) el.dataset.dual = s;
+      } else if (el.dataset.dual) delete el.dataset.dual;
+      prop(el, 'dualUp', '--dual-up', up.get(el));
+      prop(el, 'dualAfter', '--dual-after', after.get(el));
+    }
+    return tail;
   }
 
   /** The marks of the page breaks inside an element (#298); redrawn only when they changed. */
@@ -645,7 +765,7 @@ export class ScriptEditor {
     if (!have.length && !list?.length) return;
     // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
-    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}` }));
+    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
     const offsetOf = (m: HTMLElement) => {
       const r = document.createRange();
       r.setStart(el, 0);
@@ -668,7 +788,7 @@ export class ScriptEditor {
     for (const { s, key } of want) {
       // Offset 0 also in an empty element (a speech going on in a new, still empty parenthetical / dialogue).
       if (s.offset < 0 || (s.offset > 0 && s.offset >= len)) continue;
-      this.insertAt(el, s.offset, this.splitMark(s, key));
+      this.insertAt(el, s.offset, this.splitMark(s, key, !!el.dataset.dual));
     }
     if (saved && sel) {
       const at = (off: number): [Node, number] => {
@@ -692,7 +812,7 @@ export class ScriptEditor {
     }
   }
 
-  private splitMark(s: PageSplit, key: string): HTMLElement {
+  private splitMark(s: PageSplit, key: string, dual = false): HTMLElement {
     const m = document.createElement('span');
     m.className = SPLIT_CLASS;
     m.contentEditable = 'false';
@@ -706,6 +826,8 @@ export class ScriptEditor {
       p.dataset.t = text;
       m.append(p);
     };
+    // The right column of a dual dialogue breaking with the left one (#350): the left one's mark says the page.
+    if (s.twin) m.classList.add('twin');
     if (s.more) {
       m.classList.add('more');
       part('pg-more', MORE_TEXT);
@@ -714,7 +836,7 @@ export class ScriptEditor {
     if (s.contd) {
       m.classList.add('contd');
       // A long cue takes more lines – as the pagination counts them.
-      m.style.setProperty('--c', `calc(var(--line) * ${textLines(s.contd, lineWidth('character'))})`);
+      m.style.setProperty('--c', `calc(var(--line) * ${textLines(s.contd, dual ? dualWidth('character') : lineWidth('character'))})`);
       part('pg-cue', s.contd);
     }
     return m;
@@ -903,7 +1025,8 @@ export class ScriptEditor {
   private restore(s: Snapshot) {
     // The synopsis and colour go back too (#193): a block's meta is exactly what the snapshot had.
     for (const b of s.blocks) {
-      if (b.synopsis || b.color) this.meta.set(b.id, { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+      const m = metaOfBlock(b);
+      if (m) this.meta.set(b.id, m);
       else this.meta.delete(b.id);
     }
     this.render(s.blocks);
@@ -942,6 +1065,12 @@ export class ScriptEditor {
       }
     }
     el.dataset.type = type;
+    // A cue no more: no dual dialogue mark (#350) waits for it to become one again.
+    const meta = old === 'character' && el.dataset.id ? this.meta.get(el.dataset.id) : undefined;
+    if (meta?.dual) {
+      delete meta.dual;
+      if (!meta.synopsis && !meta.color) this.meta.delete(el.dataset.id!);
+    }
     if (type === 'parenthetical' && !text.trim().startsWith('(')) {
       text = `(${text})`;
       caret += 1;
@@ -1364,11 +1493,17 @@ export class ScriptEditor {
     // The element pasted into stays itself – its id, which shots, beats, notes, citations and the scene
     // lock point to (#305); only the pasted text gets new elements (and the rest of a split one, like Enter).
     const reuse = !selected && before.trim() === '' && after.trim() === '' && parsed[0].type === type;
-    const nodes = parsed.slice(reuse ? 1 : 0).map((b) => this.makeEl(b.type, b.text));
+    const nodes = parsed.slice(reuse ? 1 : 0).map((b) => {
+      const el = this.makeEl(b.type, b.text);
+      // A pasted dual dialogue (#350, Fountain „^“) stays side by side.
+      if (b.dual === 1) this.meta.set(el.dataset.id!, { dual: 1 });
+      return el;
+    });
     let last: HTMLElement;
     if (reuse) {
       // An empty element of the same type: the first pasted element is it.
       this.setText(c.el, parsed[0].text);
+      if (parsed[0].dual === 1 && c.el.dataset.id) this.meta.set(c.el.dataset.id, { ...this.meta.get(c.el.dataset.id), dual: 1 });
       c.el.after(...nodes);
       last = nodes[nodes.length - 1] ?? c.el;
     } else if (before.trim() === '') {
@@ -1408,7 +1543,10 @@ export class ScriptEditor {
       let t = textOf(els[i]);
       if (i === ib) t = t.slice(0, b.offset);
       if (i === ia) t = t.slice(a.offset);
-      blocks.push({ id: '', type: this.typeOf(els[i]), text: t });
+      const b: Block = { id: '', type: this.typeOf(els[i]), text: t };
+      // Dual dialogue (#350): „^“ when both speeches are copied.
+      if (b.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) b.dual = 1;
+      blocks.push(b);
     }
     e.preventDefault();
     e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks).trim());

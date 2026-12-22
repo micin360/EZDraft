@@ -59,6 +59,7 @@ function blockToMap(b: Block): Y.Map<unknown> {
   m.set('text', new Y.Text(b.text));
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
+  if (b.dual === 1) m.set('dual', 1);
   return m;
 }
 
@@ -81,6 +82,8 @@ function mapToBlock(m: Y.Map<unknown>): Block {
   const col = m.get('color');
   if (typeof syn === 'string' && syn) b.synopsis = syn;
   if (typeof col === 'string' && col) b.color = col;
+  // Dual dialogue (#350, D-170): only on a cue.
+  if (m.get('dual') === 1 && b.type === 'character') b.dual = 1;
   return b;
 }
 
@@ -340,7 +343,7 @@ const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), re
  * anything else = RW_UNREADABLE – a newer app's).
  */
 /** An element's type, synopsis and colour as one value (#140). */
-const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}`;
+const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}\u0000${b.dual === 1 ? '1' : ''}`;
 
 export function docWriteLevel(doc: Y.Doc): number {
   const f = doc.getMap<unknown>('f');
@@ -757,6 +760,8 @@ export class SyncEngine {
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
+        // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
+        if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;

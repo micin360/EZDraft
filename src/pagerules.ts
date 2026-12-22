@@ -25,6 +25,12 @@ export const BREAKS: [boolean, string, string][] = [
   [true, 'Kdekoli mezi řádky', 'Akce, obecný text a dialog se dělí mezi kterýmikoli dvěma řádky – strany jsou plnější.'],
 ];
 
+/** A dual dialogue across pages (#350, D-170): value (split), name, hint. */
+export const DUAL_SPLITS: [boolean, string, string][] = [
+  [false, 'Nedělit', 'Dvojitý dialog zůstane celý na jedné straně – když se nevejde, přejde celý na další.'],
+  [true, 'Dělit s (MORE) a (CONT’D)', 'Dvojitý dialog se může rozdělit přes stranu: každý sloupec zvlášť, dole (MORE), nahoře jméno s (CONT’D).'],
+];
+
 /** The rules in words for the status / dialog: „Standard 60 · jen na konci věty“. */
 export function describeRules(r: PageRules): string {
   return `${r.width === 61 ? 'Modern 61' : 'Standard 60'} znaků · ${r.anywhere ? 'dělení kdekoli mezi řádky' : 'dělení jen na konci věty'}`;
