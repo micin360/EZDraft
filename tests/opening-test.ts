@@ -24,6 +24,7 @@ const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
+const { ImportError } = await import('../src/scriptimport');
 const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
@@ -1285,6 +1286,33 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const before = F.w.shown;
   await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
   eq('FDX: a refused file opens nothing, told why', [F.w.shown === before, F.w.notes.some((n) => n.includes('DTD'))], [true, true]);
+}
+
+{
+  // Script import (#301, D-150): Otevřít… reads a laid-out .txt by its indentation, Fountain notes as ScriptNotes,
+  // FDX revisions; openImport leaves the open project only for a previewed, parsed import.
+  const I = win('IMP301');
+  // A cue right after action (no empty line): Fountain would read one action – the indentation tells.
+  const txt = ['INT. A - DEN', '', 'Akce.', '                    PETR', '          Ahoj.', '                    JANA', '          Čau.'].join('\n');
+  await I.opener.openChosen(async () => ({ path: null, name: 'scenar.txt', content: txt }));
+  eq('#301 Otevřít… .txt laid out: elements by indentation', I.w.shown.blocks.map((b) => b.type), ['scene', 'action', 'character', 'dialogue', 'character', 'dialogue']);
+  await I.opener.openChosen(async () => ({ path: null, name: 'film.fountain', content: 'INT. A - DEN\n\nAkce [[ověřit]] tady.\n' }));
+  eq('#301 Otevřít… .fountain: the note as a ScriptNote, the text without it', [I.w.shown.blocks[1].text, I.w.shown.notes.map((n) => [n.text, n.draft])], ['Akce tady.', [['ověřit', 'Import ze souboru']]]);
+  await I.opener.openChosen(async () => ({ path: null, name: 'rev.fdx', content: '<FinalDraft><Content><Paragraph Type="Action"><Text>A </Text><Text RevisionID="1">b</Text></Paragraph></Content></FinalDraft>' }));
+  eq('#301 Otevřít… .fdx: revision marks', [I.w.shown.revisions.list.length, Object.values(I.w.shown.revisions.marks)[0]?.m.map((m) => [m[0], m[1]])], [1, [[2, 3]]]);
+  const shown = I.w.shown;
+  const opens = I.w.afterOpens;
+  await I.opener.openImport(async () => null, async () => ({ project: proj('X', 'x'), name: 'X', note: null }));
+  await I.opener.openImport(async () => ({ name: 'a.pdf', bytes: new Uint8Array() }), async () => null);
+  eq('#301 openImport: cancelled picker or preview changes nothing, says nothing', [I.w.shown === shown, I.w.afterOpens, I.w.notes.filter((n) => n.includes('importovat')).length], [true, opens, 0]);
+  await I.opener.openImport(async () => ({ name: 'a.pdf', bytes: new Uint8Array() }), async () => Promise.reject(new ImportError('PDF je chráněné heslem.')));
+  eq('#301 openImport: a file that fails changes nothing, told why', [I.w.shown === shown, I.w.notes.at(-1)], [true, 'Scénář se nepodařilo importovat.\nPDF je chráněné heslem.']);
+  I.w.switchOk = false;
+  await I.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Y', 'y'), name: 'Y', note: null }));
+  eq('#301 openImport: the open project kept when leaving it is refused', I.w.shown === shown, true);
+  I.w.switchOk = true;
+  await I.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Z', 'z obsah'), name: 'Z', note: null }));
+  eq('#301 openImport: opened as a new unsaved project', [texts(I.w.shown), I.store.loc.kind, I.store.name], [['z obsah'], 'memory', 'Z']);
 }
 
 // ==================================================================== #229 – the open project is left only for a project that opens
