@@ -9,7 +9,6 @@
  * closes, Ctrl/⌘+K closes. ARIA: a combobox with a listbox (aria-activedescendant), the focus stays in
  * the field. The palette runs commands only – the edits are theirs, with their own Zpět / Znovu.
  */
-import './styles/palette.css';
 import { availableCommands, allCommands, displayKeys, pushRecent, type Command, type CommandContext } from './commands';
 import { searchCommands, searchHelp, type HelpTopic } from './commandsearch';
 import { helpTopics } from './helptopics';
