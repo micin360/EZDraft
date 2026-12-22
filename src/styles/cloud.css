@@ -249,3 +249,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.people > .btn-link {
+  justify-self: start;
+}
