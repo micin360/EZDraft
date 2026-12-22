@@ -49,6 +49,57 @@
 .rev-item.current {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+.rev-item .muted {
+  margin-left: auto;
+  text-align: right;
+}
+/* The revisions' and the list's colours and names (#345, D-169): editable in place. */
+.rev-dialog input.rev-color {
+  width: 30px;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: var(--r-1);
+  background: none;
+  flex: none;
+  cursor: pointer;
+}
+.rev-dialog input.rev-name {
+  flex: 1 1 8em;
+  min-width: 6em;
+  max-width: 16em;
+  min-height: 0;
+  padding: 4px 6px;
+}
+.rev-palette {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+}
+.rev-palette > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.rev-pal-list {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+  padding-left: 1.6em;
+}
+.rev-pal-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rev-pages {
+  margin: 12px 0;
+}
+.rev-pages h3 {
+  margin: 0 0 4px;
+  font-size: var(--fs-md);
+}
 .rev-chip {
   width: 22px;
   height: 22px;

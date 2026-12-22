@@ -62,12 +62,14 @@ import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlineP
 import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentText, type TreatmentPrefs } from './treatment';
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
-import { applyEdit, Revisions } from './revisions';
+import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
+import { RevisionsView } from './revisionsview';
+import { revisionLook } from './revpalette';
+import { lockPages, pagesOf } from './pagelock';
 import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -444,11 +446,80 @@ const revisions = new Revisions({
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
-  change: () => {
-    setDirty(true);
-    scheduleAutosave();
-    updateRevisionButton();
-  },
+  change: () => revChanged(),
+});
+
+/** The revisions or locked pages changed (#345): drawn, saved and sent. */
+function revChanged() {
+  setDirty(true);
+  scheduleAutosave();
+  refresh();
+  updateRevisionButton();
+}
+
+/**
+ * A change of the revisions or locked pages (#345, D-169): one step of the script's Zpět / Znovu (the
+ * script stays); changed meanwhile by a collaborator = skipped, said (D-140). `ids`: elements whose marks change.
+ */
+function revStepRun(ids: string[], f: () => void): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const step = revStep(state.project, ids, f);
+  if (!step) return false;
+  const run = (dir: 'undo' | 'redo') => {
+    if (applyRevStep(state.project, step, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else revChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  revChanged();
+  return true;
+}
+
+/** „Označit jako revidované“ / „Zrušit označení revize“ (#345) on the selected text (a bare caret = its element). */
+function markRevised(on: boolean) {
+  if (refused()) return;
+  const spans = editor.selectionSpans();
+  if (!spans.length) {
+    showNotice('Nejdřív klikněte do řádku nebo označte text ve scénáři.', 0);
+    return;
+  }
+  const done = revStepRun(
+    spans.map((x) => x.blockId),
+    () => void revisions.markSpans(spans, on),
+  );
+  if (done && on) {
+    const cur = revisions.currentRevision();
+    showNotice(`Označeno jako revidované: ${revisionLook(state.project.revisions, cur).name}.`, 0);
+  }
+}
+
+/** Locks the pages as they are now (#345). */
+function lockPagesNow() {
+  revStepRun([], () => {
+    const blocks = editor.getBlocks();
+    const lock = lockPages(blocks, pagesOf({ ...state.project, pageLock: undefined }, blocks));
+    if (lock) state.project.pageLock = lock;
+  });
+  if (state.project.pageLock) showNotice('Strany jsou zamčené – nový text přeteče na strany 12A, 12B …', 0);
+}
+
+/** Unlocks the pages after a confirmation (#345). */
+async function unlockPagesNow() {
+  if (!state.project.pageLock || refused()) return;
+  if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
+  revStepRun([], () => delete state.project.pageLock);
+}
+
+const MARK_REVISED_KEY = 'Ctrl+Shift+U';
+const revisionsView = new RevisionsView({
+  project: () => state.project,
+  revisions,
+  step: (f) => revStepRun([], f),
+  readOnly: () => isReadOnly(),
+  lockPages: () => lockPagesNow(),
+  unlockPages: () => unlockPagesNow(),
+  markKeys: MARK_REVISED_KEY,
+  changed: () => updateRevisionButton(),
 });
 
 const isReadOnly = () => document.body.classList.contains('read-only');
@@ -794,6 +865,9 @@ function pagesMenu(): MenuItem[] {
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
     { label: 'Šířka řádku', submenu: pageRulesMenu().width },
     { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
+    p.pageLock
+      ? { label: 'Odemknout strany…', disabled: isReadOnly(), action: () => void unlockPagesNow() }
+      : { label: 'Zamknout strany', disabled: isReadOnly(), action: () => lockPagesNow() },
   ];
 }
 
@@ -1282,6 +1356,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.research = p.research;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
+    pr.pageLock = p.pageLock;
+    if (!pr.pageLock) delete pr.pageLock;
     beatBoard.refreshExternal();
     shotView.refresh();
     researchView.refresh();
@@ -2094,6 +2170,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   pr.notes = p.notes;
   pr.revisions = p.revisions;
   pr.sceneLock = p.sceneLock;
+  // Locked pages (#345): the shared ones.
+  if (p.pageLock) pr.pageLock = p.pageLock;
+  else delete pr.pageLock;
   // The shared document's write level (#140): kept in the stamp, saved with the file.
   pr.rev = withWriteLevel(pr.rev, writeLevelOf(p));
   // Beat Board content from collaborators (incl. canvas positions / types); the local view stays.
@@ -2136,9 +2215,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
 function updateRevisionButton() {
   const rs = state.project.revisions;
   const cur = rs.list.find((r) => r.id === rs.current);
-  $('#rev-label').textContent = cur ? `Revize: ${cur.name}` : 'Revize';
-  $('#rev-dot').style.setProperty('--rev-color', cur ? revisionColor(cur).mark : 'transparent');
+  const look = revisionLook(rs, cur);
+  $('#rev-label').textContent = cur ? `Revize: ${look.name}` : 'Revize';
+  $('#rev-dot').style.setProperty('--rev-color', cur ? look.color.mark : 'transparent');
   $('#btn-rev').setAttribute('aria-pressed', String(rs.active));
+  revisionsView.refresh();
 }
 
 function updateLockButton() {
@@ -2183,7 +2264,8 @@ function refresh() {
   const geo = pageGeometry(state.project);
   // The width preset and the sentence rule (#298) too.
   const rules = pageRules(state.project);
-  const pag = paginate(blocks, state.project.pageSize, geo, rules);
+  // Locked pages (#345): every locked page starts where it did, the rest flows onto A-pages.
+  const pag = pagesOf(state.project, blocks, geo, rules);
   state.pagination = pag;
   state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
@@ -2209,7 +2291,8 @@ function refresh() {
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
-  pBtn.title = `${statusTargetLabel(pag.pageCount, target)} (Soubor › Stránky › Cílový počet stran…)`;
+  pBtn.title = `${statusTargetLabel(pag.pageCount, target)}${state.project.pageLock ? ' · strany zamčené' : ''} (Soubor › Stránky › Cílový počet stran…)`;
+  pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
@@ -3216,7 +3299,7 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)), new Set(chosen)).pages;
+  const pages = sidesLayout(p.blocks, pagesOf(p, p.blocks), new Set(chosen)).pages;
   summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
   go.disabled = false;
 }
@@ -3874,11 +3957,7 @@ const actions: Record<string, () => void> = {
   },
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
-  revisions: () =>
-    revisions.openDialog(() => {
-      updateRevisionButton();
-      refresh();
-    }),
+  revisions: () => revisionsView.open(),
   lockScenes: () => void toggleSceneLock(),
   sidebar: () => toggleScenePanel(),
   palette: () => openPalette(),
@@ -3927,6 +4006,10 @@ registerCommands([
   { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
+  { id: 'markRevised', label: 'Označit jako revidované', group: 'Scénář', keys: MARK_REVISED_KEY, keywords: 'revize hvězdička barva', when: SCRIPT_EDIT, run: () => markRevised(true) },
+  { id: 'unmarkRevised', label: 'Zrušit označení revize', group: 'Scénář', keywords: 'revize hvězdička odebrat', when: SCRIPT_EDIT, run: () => markRevised(false) },
+  { id: 'lockPages', label: 'Zamknout strany', group: 'Scénář', keywords: 'revize stránky čísla 12A produkce', when: SCRIPT_ONLY, enabled: () => !state.project.pageLock && !isReadOnly(), run: () => lockPagesNow() },
+  { id: 'unlockPages', label: 'Odemknout strany…', group: 'Scénář', keywords: 'revize stránky čísla produkce', when: SCRIPT_ONLY, enabled: () => !!state.project.pageLock && !isReadOnly(), run: () => void unlockPagesNow() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
@@ -4107,6 +4190,13 @@ window.addEventListener('keydown', (e) => {
     if (!keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
+  if (e.shiftKey && letter === 'u') {
+    // Ctrl/⌘+Shift+U – „Označit jako revidované“ (#345); not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) markRevised(true);
+    return;
+  }
   if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
@@ -4156,6 +4246,8 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      { label: 'Označit jako revidované', hint: MARK_REVISED_KEY, disabled: isReadOnly(), action: () => markRevised(true) },
+      { label: 'Zrušit označení revize', disabled: isReadOnly(), action: () => markRevised(false) },
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
     { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },

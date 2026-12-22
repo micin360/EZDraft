@@ -360,7 +360,8 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 </FinalDraft>`;
   const r = await parseImport({ name: 'a.fdx', bytes: enc(FDX) });
   const rs = r.revisions!;
-  eq('fdx revisions: used sets only, named, coloured by name, active set current and open, others locked, mode off', rs.list.map((x) => [x.name, x.colorIndex, x.locked]).concat([[rs.active, rs.current === rs.list[1].id]]), [['Blue Revision', 1, true], ['Pink Revision', 4, false], [false, true]]);
+  eq('fdx revisions: used sets only, named, coloured by name, active set current and open, others locked, mode off', rs.list.map((x) => [x.name, x.colorIndex, x.locked]).concat([[rs.active, rs.current === rs.list[1].id]]), [['Blue Revision', 1, true], ['Pink Revision', 2, false], [false, true]]);
+  eq('fdx revisions: own colours by the set name (D-169)', rs.list.map((x) => x.color?.name), ['Modrá', 'Růžová']);
   const act = r.blocks[1];
   eq('fdx revisions: ranges of the text (adjacent runs of one set joined)', [act.text, rs.marks[act.id].m.map(([a, b, id]) => [act.text.slice(a, b), id === rs.list[1].id])], ['Petr rychle běží.', [['rychle běží', true]]]);
   eq('fdx revisions: revision 0 (original) unmarked', rs.marks[r.blocks[3].id], undefined);

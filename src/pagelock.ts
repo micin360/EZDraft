@@ -1,0 +1,202 @@
+/**
+ * Locked pages (#345, D-169). Pure logic (no DOM, testable in Node).
+ *
+ * Locking keeps where every page starts (an anchor: the element and the offset in it, with the page's
+ * number). The script is then paginated page by page between the anchors: every locked page starts where
+ * it started, what no longer fits on it flows onto A-pages (12A, 12B … Z, AA …), new material before the
+ * first page makes A1, B1 …, and a locked page whose text is gone joins its number with the page before
+ * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
+ * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
+ */
+import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { textDiff } from './revisions';
+import { pageGeometry, type Block, type PageAnchor, type PageLock, type PageSize, type PageGeometry, type Project } from './types';
+
+/** Letters of A-pages: A … Z, AA, AB … (bijective base 26). `n` ≥ 1. */
+export function pageLetters(n: number): string {
+  let s = '';
+  for (let k = Math.floor(n); k > 0; k = Math.floor((k - 1) / 26)) s = String.fromCharCode(65 + ((k - 1) % 26)) + s;
+  return s;
+}
+
+/** The anchors of the pages of a pagination: where each page starts (page 1 = the first element). */
+export function lockPages(blocks: Block[], pag: Pagination): PageLock | undefined {
+  if (!blocks.length) return undefined;
+  const at = new Map<number, PageAnchor>();
+  at.set(1, { b: blocks[0].id, o: 0, p: 1 });
+  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
+  for (const [i, list] of pag.splits) for (const s of list) if (blocks[i] && !at.has(s.page)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
+  return { pages: [...at.values()].sort((a, b) => a.p - b.p) };
+}
+
+/**
+ * Anchors moved with an edit of one element's text (local typing – as revision marks move): an anchor in
+ * the edited part goes to its start. Returns whether any anchor moved.
+ */
+export function shiftAnchors(lock: PageLock | undefined, blockId: string, oldText: string, newText: string): boolean {
+  if (!lock || oldText === newText) return false;
+  const { p, oldEnd, newEnd } = textDiff(oldText, newText);
+  const delta = newText.length - oldText.length;
+  let moved = false;
+  for (const a of lock.pages) {
+    if (a.b !== blockId || a.o === 0) continue;
+    const o = a.o <= p ? a.o : a.o >= oldEnd ? a.o + delta : Math.min(p, newEnd);
+    if (o !== a.o) {
+      a.o = o;
+      moved = true;
+    }
+  }
+  return moved;
+}
+
+/** A position in the script: element `i`, offset `o` in it. */
+interface Pos {
+  i: number;
+  o: number;
+  p: number;
+}
+
+/** An offset inside a text snapped back to the start of a word (0 = the element's start). */
+function snap(text: string, o: number): number {
+  if (o <= 0) return 0;
+  if (o >= text.length) return -1;
+  let k = o;
+  while (k > 0 && !/\s/.test(text[k - 1])) k--;
+  return k;
+}
+
+/** The anchors that still fit, in the script's order and the pages' order (later ones that don't are skipped). */
+export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
+  const index = new Map(blocks.map((b, i) => [b.id, i]));
+  const out: Pos[] = [];
+  for (const a of lock.pages) {
+    const i = index.get(a.b);
+    if (i === undefined) continue;
+    const o = snap(blocks[i].text, a.o);
+    if (o < 0) continue;
+    const last = out[out.length - 1];
+    if (last && (i < last.i || (i === last.i && o <= last.o))) continue;
+    out.push({ i, o, p: a.p });
+  }
+  return out;
+}
+
+/** The cue of the speech element `i` belongs to (a parenthetical / dialogue after a character), else null. */
+function speechCue(blocks: Block[], i: number): string | null {
+  const t = blocks[i]?.type;
+  if (t !== 'dialogue' && t !== 'parenthetical') return null;
+  for (let k = i - 1; k >= 0; k--) {
+    const tk = blocks[k].type;
+    if (tk === 'character') return blocks[k].text;
+    if (tk !== 'dialogue' && tk !== 'parenthetical') return null;
+  }
+  return null;
+}
+
+/** Whether a page starting at `pos` continues a speech (its cue repeated with „(CONT'D)“, „(MORE)“ before). */
+function continues(blocks: Block[], pos: { i: number; o: number }): string | null {
+  const cue = speechCue(blocks, pos.i);
+  if (cue === null) return null;
+  // At the start of the speech's first element after the cue: not a continuation.
+  if (pos.o === 0 && blocks[pos.i - 1]?.type === 'character') return null;
+  return contdCue(cue);
+}
+
+/** The labels of a segment's pages: its own numbers first, the rest A-pages; fewer pages join the numbers. */
+function segmentLabels(base: number, own: number, count: number, before: boolean): string[] {
+  const out: string[] = [];
+  if (before) {
+    // New material before the first page: A1, B1 …
+    for (let k = 1; k <= count; k++) out.push(`${pageLetters(k)}${base}`);
+    return out;
+  }
+  for (let k = 0; k < count; k++) {
+    if (k < own) out.push(String(base + k));
+    else out.push(`${base + own - 1}${pageLetters(k - own + 1)}`);
+  }
+  if (count < own && count > 0) out[count - 1] = `${base + count - 1}–${base + own - 1}`;
+  return out;
+}
+
+/**
+ * Pagination with locked pages: as `paginateLines`, every anchor starting a page, with the pages' labels.
+ * No anchor that fits = the plain pagination (numbered as it would be).
+ */
+export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, lock: PageLock): Pagination {
+  const anchors = resolveAnchors(blocks, lock);
+  if (!anchors.length || !blocks.length) return paginateLines(blocks, LPP, undefined, rules);
+  // Segments: [start, end) positions; the first starts at the script's start.
+  const starts: (Pos & { before?: boolean })[] = [];
+  if (anchors[0].i > 0 || anchors[0].o > 0) starts.push(anchors[0].p > 1 ? { i: 0, o: 0, p: 1 } : { i: 0, o: 0, p: 1, before: true });
+  starts.push(...anchors);
+  const breaks = new Map<number, PageBreak>();
+  const splits = new Map<number, PageSplit[]>();
+  const blockPage: number[] = new Array(blocks.length).fill(0);
+  const labels: string[] = [];
+  const addSplit = (i: number, s: PageSplit) => {
+    const list = splits.get(i);
+    if (list) list.push(s);
+    else splits.set(i, [s]);
+  };
+  let pages = 0;
+  let lastUsed = 0;
+  starts.forEach((s, k) => {
+    const end = starts[k + 1];
+    const endI = end ? end.i : blocks.length;
+    // The segment's elements: [global index, offset of the piece in it, its text]; a cue / „(MORE)“ added.
+    const parts: { gi: number; off: number }[] = [];
+    const seg: Block[] = [];
+    const cont = k > 0 || s.i > 0 || s.o > 0 ? continues(blocks, s) : null;
+    if (cont) seg.push({ id: '~cue', type: 'character', text: cont }), parts.push({ gi: -1, off: 0 });
+    for (let i = s.i; i <= endI && i < blocks.length; i++) {
+      const from = i === s.i ? s.o : 0;
+      const to = end && i === end.i ? end.o : blocks[i].text.length;
+      if (end && i === end.i && end.o === 0) break;
+      seg.push({ ...blocks[i], text: blocks[i].text.slice(from, to) });
+      parts.push({ gi: i, off: from });
+    }
+    if (end && continues(blocks, end)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });
+    const pag = seg.length ? paginateLines(seg, LPP, undefined, rules) : null;
+    const count = pag ? pag.pageCount : 1;
+    const first = pages + 1;
+    // Where this segment starts: a page break (or a split inside an element) on the previous page.
+    if (k > 0) {
+      const pad = Math.max(0, LPP - lastUsed);
+      if (s.o > 0 || cont) addSplit(s.i, { offset: s.o, page: first, pad, ...(cont ? { more: true as const, contd: cont } : {}) });
+      else breaks.set(s.i, { page: first, pad });
+    }
+    if (pag) {
+      parts.forEach((x, j) => {
+        if (x.gi < 0) return;
+        // The page an element starts on: where its first piece is (a piece after an anchor inside it isn't).
+        if (x.off === 0) blockPage[x.gi] = pages + (pag.blockPage[j] ?? 1);
+        const br = pag.breaks.get(j);
+        if (br) breaks.set(x.gi, { page: pages + br.page, pad: br.pad });
+        for (const sp of pag.splits.get(j) ?? []) addSplit(x.gi, { ...sp, offset: sp.offset + x.off, page: pages + sp.page });
+      });
+      lastUsed = pag.lastUsed;
+    } else lastUsed = 0;
+    const own = end ? Math.max(1, end.p - s.p) : 1;
+    labels.push(...segmentLabels(s.p, own, count, !!s.before));
+    pages += count;
+  });
+  // Labels on the breaks (the editor draws them): a break's page → its label.
+  for (const br of breaks.values()) br.label = labels[br.page - 1];
+  for (const list of splits.values()) {
+    list.sort((a, b) => a.offset - b.offset);
+    for (const sp of list) sp.label = labels[sp.page - 1];
+  }
+  for (let i = 0; i < blockPage.length; i++) if (!blockPage[i]) blockPage[i] = i ? blockPage[i - 1] : 1;
+  const pageCount = Math.max(1, pages);
+  return { pageCount, linesPerPage: LPP, breaks, splits, blockPage, lastUsed, minutes: pageCount - 1 + lastUsed / LPP, labels };
+}
+
+/** A project's pages: locked ones when its pages are locked (#345), else the plain pagination. */
+export function pagesOf(p: Pick<Project, 'pageSize' | 'pageLayout' | 'pageLock'>, blocks: Block[], g: PageGeometry | undefined = pageGeometry(p as Project), rules: PageRules = pageRules(p)): Pagination {
+  if (!p.pageLock) return paginate(blocks, p.pageSize as PageSize, g, rules);
+  return paginateLocked(blocks, linesPerPage(p.pageSize, g), rules, p.pageLock);
+}
+
+/** The label of a page (1-based) of a pagination: „12A“ with locked pages, else its number. */
+export const pageLabel = (pag: Pick<Pagination, 'labels'>, page: number): string => pag.labels?.[page - 1] ?? String(page);
+

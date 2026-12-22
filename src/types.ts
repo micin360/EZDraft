@@ -333,8 +333,18 @@ export const DEFAULT_NOTE_TAGS: NoteTag[] = [
 
 // ------------------------------------------------------------------ revisions (colored pages)
 
-/** Industry order of revision colours: White → Blue → Yellow → Green → Pink → Gold → Salmon. */
-export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = [
+/** A revision colour: its name, the paper of its pages and the mark (asterisks, underline) in the text. */
+export interface RevColor {
+  name: string;
+  paper: string;
+  mark: string;
+}
+
+/**
+ * The order of revision colours before D-169 (White → Blue → Yellow → Green → Pink → Gold → Salmon): only
+ * for a revision whose colour was chosen by its name (an FDX import, #301) and never stored – its colour stays.
+ */
+export const LEGACY_REVISION_COLORS: RevColor[] = [
   { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
   { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
   { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
@@ -344,15 +354,36 @@ export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = 
   { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
 ];
 
+/**
+ * The industry (WGA) order of revision colours (D-169): White (the original draft) → Blue → Pink → Yellow →
+ * Green → Goldenrod → Buff → Salmon → Cherry, then „Bílá 2“ … The default of a project's colour list.
+ */
+export const REVISION_COLORS: RevColor[] = [
+  { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
+  { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
+  { name: 'Růžová', paper: '#ffe0ef', mark: '#d6409f' },
+  { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
+  { name: 'Zelená', paper: '#dcf5dc', mark: '#30a46c' },
+  { name: 'Zlatá', paper: '#f9e3a6', mark: '#b8860b' },
+  { name: 'Béžová', paper: '#f3e6cc', mark: '#a0784a' },
+  { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
+  { name: 'Třešňová', paper: '#ffccd5', mark: '#c9183f' },
+];
+
 export interface Revision {
   id: string;
-  /** Index into REVISION_COLORS (wraps around for "double" colours). */
+  /** Place in the colour order when it was started (1 = the first revision; wraps around for „Modrá 2“). */
   colorIndex: number;
   /** e.g. "Modrá" or "Modrá 2" */
   name: string;
   /** ISO date when the revision was started */
   date: string;
   locked: boolean;
+  /**
+   * Its own colour (D-169): set when it is started or the revisions are changed. Absent (a revision of an
+   * app before D-169) = by its place in the project's colour list (`revisions.ts` revisionLook).
+   */
+  color?: RevColor;
 }
 
 /** Revised text in one element: [start, end, revisionId] ranges, plus a whole-line mark for deletions. */
@@ -367,14 +398,70 @@ export interface RevisionState {
   current: string | null;
   list: Revision[];
   marks: Record<string, BlockRevision>;
+  /** The project's ordered colour list (D-169); absent = REVISION_COLORS. The first is the original draft. */
+  palette?: RevColor[];
 }
 
 export function emptyRevisions(): RevisionState {
   return { active: false, current: null, list: [], marks: {} };
 }
 
-export function revisionColor(r: Revision | undefined) {
-  return REVISION_COLORS[(r?.colorIndex ?? 0) % REVISION_COLORS.length];
+/** At most this many colours in a project's list (D-169). */
+export const REV_PALETTE_MAX = 20;
+/** A colour's name: at most this many characters. */
+export const REV_COLOR_NAME_MAX = 40;
+
+/** A valid revision colour or null (also from collaborators). Idempotent. */
+export function cleanRevColor(v: unknown): RevColor | null {
+  if (!isObj(v)) return null;
+  const paper = cleanColor(v.paper);
+  const mark = cleanColor(v.mark);
+  const name = cleanShortText(txt(v.name), REV_COLOR_NAME_MAX);
+  return paper && mark && name ? { name, paper, mark } : null;
+}
+
+/** A valid colour list (at least 2 colours, at most REV_PALETTE_MAX) or undefined = the default. */
+export function cleanRevPalette(v: unknown): RevColor[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.map(cleanRevColor).filter((c): c is RevColor => !!c).slice(0, REV_PALETTE_MAX);
+  return out.length >= 2 ? out : undefined;
+}
+
+// ------------------------------------------------------------------ locked pages (D-169)
+
+/**
+ * Where a locked page starts (D-169): the element (`b`) and the offset in it (`o`, > 0 when the page starts
+ * inside a paragraph or a speech's dialogue), with the page's number then (`p`).
+ */
+export interface PageAnchor {
+  b: string;
+  o: number;
+  p: number;
+}
+
+/** Locked pages: their numbers stay, new material makes A-pages (12A), removed pages join (11–12). */
+export interface PageLock {
+  pages: PageAnchor[];
+}
+
+/** At most this many locked pages (a hostile file never makes pagination slow). */
+export const PAGE_LOCK_MAX = 5000;
+
+/** A valid page lock or undefined (unlocked). Pages in increasing order of their numbers. Idempotent. */
+export function cleanPageLock(v: unknown): PageLock | undefined {
+  if (!isObj(v) || !Array.isArray(v.pages)) return undefined;
+  const pages: PageAnchor[] = [];
+  let last = 0;
+  for (const a of v.pages.slice(0, PAGE_LOCK_MAX)) {
+    if (!isObj(a)) continue;
+    const b = str(a.b);
+    const p = a.p;
+    const o = a.o;
+    if (!b || typeof p !== 'number' || !Number.isInteger(p) || p <= last) continue;
+    pages.push({ b, o: typeof o === 'number' && Number.isInteger(o) && o > 0 ? o : 0, p });
+    last = p;
+  }
+  return pages.length ? { pages } : undefined;
 }
 
 // ------------------------------------------------------------------ script lock (scene numbers)
@@ -566,6 +653,8 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /** Locked pages (#345, D-169). Absent = unlocked. Synchronised as `f/pageLock`. */
+  pageLock?: PageLock;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1243,6 +1332,7 @@ function normalizeRevisions(raw: unknown): RevisionState {
           name: txt(x.name),
           date: str(x.date),
           locked: !!x.locked,
+          ...((c) => (c ? { color: c } : {}))(cleanRevColor(x.color)),
         }))
     : [];
   const ids = new Set(list.map((x) => x.id));
@@ -1257,7 +1347,8 @@ function normalizeRevisions(raw: unknown): RevisionState {
     }
   }
   const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;
-  return { active: !!r.active && !!current, current, list, marks };
+  const palette = cleanRevPalette(r.palette);
+  return { active: !!r.active && !!current, current, list, marks, ...(palette ? { palette } : {}) };
 }
 
 function normalizeLock(raw: unknown): SceneLock {
@@ -2007,5 +2098,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { pageLock: x } : {}))(cleanPageLock(p.pageLock)),
   };
 }

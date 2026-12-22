@@ -132,6 +132,22 @@ sync();
 pb = B.read(pb);
 eq('meta/notes/revisions/lock', [pb.meta.title, pb.notes.length, pb.revisions.current, pb.revisions.marks.a1, pb.sceneLock], ['Společný scénář', 1, 'r1', { m: [[5, 10, 'r1']] }, { locked: true, numbers: { s1: '1' } }]);
 
+// 7b. Revision colours and locked pages (#345, D-169): shared; unlocking deletes the lock on the other side.
+pa = A.read(pa);
+pa.revisions.palette = [{ name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' }, { name: 'Fialová', paper: '#e8d8ff', mark: '#7c3aed' }];
+pa.revisions.list[0].color = { name: 'Fialová', paper: '#e8d8ff', mark: '#7c3aed' };
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'd1', o: 2, p: 2 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+eq('revision colours and locked pages shared', [pb.revisions.palette?.[1].name, pb.revisions.list[0].color?.name, pb.pageLock], ['Fialová', 'Fialová', { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'd1', o: 2, p: 2 }] }]);
+pa = A.read(pa);
+delete pa.pageLock;
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+eq('unlocked pages shared', 'pageLock' in pb, false);
+
 // 8. A late joiner gets everything from the full state
 const C = new SyncEngine();
 Y.applyUpdate(C.doc, Y.encodeStateAsUpdate(A.doc), REMOTE_ORIGIN);

@@ -22,7 +22,8 @@ const PLOT: Kinds<PlotLine> = { id: 'other', name: 'text', color: 'other', m: 'o
 const TAG: Kinds<NoteTag> = { id: 'other', name: 'text', color: 'other' };
 // `quote` is a copy of the script's text (the note's anchor): kept exactly as the script has it.
 const NOTE: Kinds<ScriptNote> = { id: 'other', blockId: 'other', start: 'other', end: 'other', quote: 'other', tag: 'other', text: 'text', author: 'text', created: 'other', draft: 'text', resolved: 'other', replies: 'other' };
-const REVISION: Kinds<Revision> = { id: 'other', colorIndex: 'other', name: 'text', date: 'other', locked: 'other' };
+// `color` (D-169): its name is cleaned by cleanRevColor (tests/revpalette-test.ts).
+const REVISION: Kinds<Revision> = { id: 'other', colorIndex: 'other', name: 'text', date: 'other', locked: 'other', color: 'other' };
 const ENTITY: Kinds<BibleEntity> = { id: 'other', kind: 'other', name: 'text', description: 'text', category: 'text', aliases: 'other', images: 'other', dayRate: 'other', updatedAt: 'other' };
 const ELINK: Kinds<SceneEntityLink> = { id: 'other', sceneId: 'other', entityId: 'other', note: 'text' };
 const DAY: Kinds<ShootingDay> = { id: 'other', date: 'other', title: 'text', callTime: 'other', notes: 'text', items: 'other' };
