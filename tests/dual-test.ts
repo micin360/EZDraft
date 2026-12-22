@@ -271,6 +271,13 @@ eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lp
   const t = txt([...bl([['action', 'Začátek.']]), ...pair, ...bl([['action', 'Konec.']])], false);
   eq('text: the cues on one row (left 9 in, right at 3.1" + 9)', t[2], ' '.repeat(9) + 'ANNA' + ' '.repeat(31 - 13 + 9) + 'BOB');
   eq('… then the speeches side by side, the note left out, the action after it', [t[3], t[4], t[5], t[6]], ['Ahoj.' + ' '.repeat(31 - 5 + 3) + '(tiše)', ' '.repeat(31) + 'Čau.', '', 'Konec.']);
+  // A note last in the pair (it belongs to the right column): the pair still written before what follows.
+  const noteLast = txt(bl([['character', 'A'], ['dialogue', 'Ahoj.'], ['character', 'B', 1], ['dialogue', 'Čau.'], ['note', 'n'], ['action', 'Konec.']]), false);
+  eq('text: a note last in the pair – the columns, then the action', noteLast.filter(Boolean).map((l) => l.trim().replace(/\s+/g, ' ')), ['A B', 'Ahoj. Čau.', 'Konec.']);
+  // Wrapped at the column's width (28), not the full dialogue width (35).
+  const long = 'Tohle je dost dlouhá věta, která se v úzkém sloupci zalomí.';
+  const wrapped = txt(bl([['character', 'A'], ['dialogue', long], ['character', 'B', 1], ['dialogue', long]]), false).slice(1).filter(Boolean);
+  eq('text: both columns wrapped at 28 characters', [wrapped.length > 1, wrapped.every((l) => l.slice(0, 31).trimEnd().length <= 28 && l.slice(31).length <= 28)], [true, true]);
   // Pushed to the bottom of a page, both columns broken (splitDual): (MORE) twice, both cues (CONT'D) on page 2.
   const fill = (k: number) => bl(Array.from({ length: k }, (_, j): Row => ['action', `Řádek ${j}.`]));
   const cols2 = bl([['character', 'LEFT'], ['dialogue', lines(10, 'L')], ['character', 'RIGHT', 1], ['dialogue', lines(10, 'R')]]);
