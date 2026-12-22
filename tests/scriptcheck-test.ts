@@ -1,5 +1,6 @@
 // Script check (#180, D-123): each check, what it must not report, Bible exceptions, ids, hidden findings.
 import { applyFix, checkScript, fixFinding, scriptOrder, stepFinding, type Finding, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
+import { cpuMs } from './cputime';
 import { newEntity } from '../src/bible';
 import { newProject, type Block, type ElementType } from '../src/types';
 
@@ -286,20 +287,21 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
     const name = [...letters.slice(0, 10)].map((c, i) => ((m >> i) & 1 ? marks[c] : c)).join('');
     rows.push(['character', name], ['dialogue', 'x']);
   }
-  let t = Date.now();
+  let t = cpuMs();
   const r = checkScript(proj(rows));
-  const ms = Date.now() - t;
+  const ms = cpuMs() - t;
   eq('similar pairs capped, the rest counted', [r.findings.filter((f) => f.kind === 'similar-character').length, r.similarMore], [SIMILAR_MAX, (1000 * 999) / 2 - SIMILAR_MAX]);
-  eq(`1000 spellings checked quickly (${ms} ms)`, ms < 3000, true);
+  eq(`1000 spellings checked quickly (${ms.toFixed(0)} ms)`, ms < 3000, true);
   // Two very long names: not compared.
-  t = Date.now();
+  t = cpuMs();
   const long = checkScript(proj([['character', 'X' + 'A'.repeat(20000)], ['dialogue', 'x'], ['character', 'Y' + 'A'.repeat(20000)], ['dialogue', 'y']]));
-  eq(`long names: skipped (${Date.now() - t} ms)`, [long.findings.length, Date.now() - t < 1000], [0, true]);
+  const msLong = cpuMs() - t;
+  eq(`long names: skipped (${msLong.toFixed(0)} ms)`, [long.findings.length, msLong < 1000], [0, true]);
   const typo = (len: number) => checkScript(proj([['character', 'MARTIN' + 'A'.repeat(len - 6)], ['dialogue', 'x'], ['character', 'MRATIN' + 'A'.repeat(len - 6)], ['dialogue', 'y']])).findings.filter((f) => f.kind === 'similar-character').length;
   eq('a typo: found at 60 characters, not at 61', [typo(SIM_LEN_MAX), typo(SIM_LEN_MAX + 1)], [1, 0]);
-  t = Date.now();
+  t = cpuMs();
   editDistance('X' + 'A'.repeat(200000), 'Y' + 'A'.repeat(200000), 2);
-  eq('distance of 200 000 characters in the band: quick', Date.now() - t < 2000, true);
+  eq('distance of 200 000 characters in the band: quick', cpuMs() - t < 2000, true);
 }
 
 // ---- G4 qa: edges of the limits, the Bible, other spellings of one name, a line after an empty one
