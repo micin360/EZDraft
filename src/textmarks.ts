@@ -11,9 +11,31 @@
  */
 
 export type StyleKind = 'bold' | 'italic' | 'underline' | 'strike';
-export type MarkKind = StyleKind | 'highlight';
+/**
+ * `footnote` (#359, D-177): a footnote whose mark (its number) stands right after the one character it covers –
+ * the note's text is in the span (`n`). It moves with the text as formatting does, never spreads to typed text
+ * and goes with its character.
+ */
+export type MarkKind = StyleKind | 'highlight' | 'footnote';
 export const STYLE_KINDS: readonly StyleKind[] = ['bold', 'italic', 'underline', 'strike'];
-export const MARK_KINDS: readonly MarkKind[] = [...STYLE_KINDS, 'highlight'];
+export const MARK_KINDS: readonly MarkKind[] = [...STYLE_KINDS, 'highlight', 'footnote'];
+
+/** A footnote: its id (stable through edits, for the bubble) and its text. */
+export interface FootNote {
+  id: string;
+  text: string;
+}
+/** The longest text of a footnote (it always fits on a page). */
+export const FOOTNOTE_MAX = 1000;
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** A footnote as this app keeps it (a valid id, a text within the limit, one line); null = none. */
+export function cleanFootNote(v: unknown): FootNote | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as Record<string, unknown>;
+  if (typeof o.id !== 'string' || !ID_RE.test(o.id) || typeof o.text !== 'string') return null;
+  return { id: o.id, text: o.text.replace(/[\r\n\t]+/g, ' ').slice(0, FOOTNOTE_MAX) };
+}
+const sameNote = (a: FootNote | undefined, b: FootNote | undefined) => (a?.id ?? '') === (b?.id ?? '') && (a?.text ?? '') === (b?.text ?? '');
 
 export type HlColor = 'yellow' | 'green' | 'blue' | 'pink' | 'orange' | 'violet';
 /** The highlight colours: a fixed palette (the themes draw them – format.css), never a colour of its own. */
@@ -33,6 +55,8 @@ export interface Span {
   e: number;
   k: MarkKind;
   c?: HlColor;
+  /** A footnote's id and text (kind `footnote`). */
+  n?: FootNote;
 }
 
 /** A mark of a script element as the project keeps it (outside the text, D-175). */
@@ -42,13 +66,15 @@ export interface TextMark {
   end: number;
   kind: MarkKind;
   color?: HlColor;
+  /** A footnote (kind `footnote`, #359): its id and text. */
+  note?: FootNote;
 }
 
 /** Limits of what a file or a collaborator may bring (validation drops the rest). */
 export const MARK_LIMITS = { perText: 2000, total: 200_000 } as const;
 
 /** The format of a piece of text. */
-export type Format = Partial<Record<StyleKind, true>> & { highlight?: HlColor };
+export type Format = Partial<Record<StyleKind, true>> & { highlight?: HlColor; fn?: FootNote };
 /** A piece of text with one format. */
 export interface Run {
   t: string;
@@ -58,7 +84,7 @@ export interface Run {
 export type Pending = Partial<Record<StyleKind, boolean>> & { highlight?: HlColor | false };
 
 const isKind = (k: unknown): k is MarkKind => typeof k === 'string' && (MARK_KINDS as readonly string[]).includes(k);
-const sameKind = (a: Span, b: Span) => a.k === b.k && (a.k !== 'highlight' || a.c === b.c);
+const sameKind = (a: Span, b: Span) => a.k === b.k && (a.k !== 'highlight' || a.c === b.c) && (a.k !== 'footnote' || sameNote(a.n, b.n));
 
 /**
  * The one changed region a -> b (common prefix and suffix). With `caret` (where the caret is in b after the
@@ -85,11 +111,11 @@ export function diffText(a: string, b: string, caret?: number): { p: number; old
   return { p: want, oldEnd: out.oldEnd - k, newEnd: out.newEnd - k };
 }
 
-/** Removes [s, e) from the spans of one kind (all kinds when `k` is absent), splitting where needed. */
+/** Removes [s, e) from the spans of one kind (all kinds but footnotes when `k` is absent), splitting where needed. */
 function cut(spans: readonly Span[], s: number, e: number, k?: MarkKind): Span[] {
   const out: Span[] = [];
   for (const m of spans) {
-    if ((k && m.k !== k) || m.e <= s || m.s >= e) out.push(m);
+    if ((k ? m.k !== k : m.k === 'footnote') || m.e <= s || m.s >= e) out.push(m);
     else {
       if (m.s < s) out.push({ ...m, e: s });
       if (m.e > e) out.push({ ...m, s: e });
@@ -110,6 +136,12 @@ export function tidy(spans: readonly Span[], len: number): Span[] {
     const s = Math.max(0, Math.min(raw.s, len));
     const e = Math.max(0, Math.min(raw.e, len));
     if (!(e > s) || !isKind(raw.k)) continue;
+    if (raw.k === 'footnote') {
+      // One character: its mark stands right after it.
+      const n = cleanFootNote(raw.n);
+      if (n) style.push({ s: e - 1, e, k: 'footnote', n });
+      continue;
+    }
     if (raw.k === 'highlight') {
       if (!isHlColor(raw.c)) continue;
       // Past every earlier one (what runs give, in order) needs no cutting – keeps long lists linear.
@@ -118,11 +150,13 @@ export function tidy(spans: readonly Span[], len: number): Span[] {
       hl.push({ s, e, k: 'highlight', c: raw.c });
     } else style.push({ s, e, k: raw.k });
   }
-  const all = [...style, ...hl].sort((a, b) => MARK_KINDS.indexOf(a.k) - MARK_KINDS.indexOf(b.k) || a.s - b.s || (a.c ?? '').localeCompare(b.c ?? ''));
+  const all = [...style, ...hl].sort((a, b) => MARK_KINDS.indexOf(a.k) - MARK_KINDS.indexOf(b.k) || a.s - b.s || (a.c ?? '').localeCompare(b.c ?? '') || (a.n?.id ?? '').localeCompare(b.n?.id ?? ''));
   const out: Span[] = [];
   for (const m of all) {
     const last = out[out.length - 1];
-    if (last && sameKind(last, m) && last.e >= m.s) last.e = Math.max(last.e, m.e);
+    // Two footnotes never share a character: the first one there stays.
+    if (m.k === 'footnote' && last?.k === 'footnote' && last.s === m.s) continue;
+    if (last && sameKind(last, m) && last.e >= m.s && m.k !== 'footnote') last.e = Math.max(last.e, m.e);
     else out.push({ ...m });
   }
   return out;
@@ -133,11 +167,18 @@ export function sameSpans(a: readonly Span[] | undefined, b: readonly Span[] | u
   const x = a ?? [];
   const y = b ?? [];
   if (x.length !== y.length) return false;
-  return x.every((m, i) => m.s === y[i].s && m.e === y[i].e && m.k === y[i].k && (m.c ?? '') === (y[i].c ?? ''));
+  return x.every((m, i) => m.s === y[i].s && m.e === y[i].e && m.k === y[i].k && (m.c ?? '') === (y[i].c ?? '') && sameNote(m.n, y[i].n));
 }
 
 /** A short text of the spans (for comparing and remembering what is drawn). */
-export const spansKey = (spans: readonly Span[] | undefined): string => (spans ?? []).map((m) => `${m.k[0]}${m.c ?? ''}${m.s}-${m.e}`).join(',');
+export const spansKey = (spans: readonly Span[] | undefined): string => (spans ?? []).map((m) => `${m.k[0]}${m.c ?? ''}${m.n ? `${m.n.id}:${m.n.text.length}:${textHash(m.n.text)}` : ''}${m.s}-${m.e}`).join(',');
+
+/** A short hash of a text (a footnote's, in `spansKey`). */
+function textHash(t: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
 
 /**
  * The spans after the text changed `oldText` -> `newText` (any edit: typing, deleting, a replacement).
@@ -154,7 +195,8 @@ export function shift(spans: readonly Span[], oldText: string, newText: string, 
   const hasAnchor = ins && anchor < oldText.length;
   let out: Span[] = [];
   for (const m of spans) {
-    const inherit = hasAnchor && m.s <= anchor && anchor < m.e;
+    // A footnote never spreads to typed text (its mark stays after its character).
+    const inherit = hasAnchor && m.k !== 'footnote' && m.s <= anchor && anchor < m.e;
     let s = m.s < p ? m.s : m.s >= oldEnd ? m.s + delta : newEnd;
     let e = m.e <= p ? m.e : m.e >= oldEnd ? m.e + delta : p;
     if (inherit) {
@@ -270,6 +312,7 @@ export function formatAt(spans: readonly Span[], i: number): Format {
   for (const m of spans) {
     if (m.s <= i && i < m.e) {
       if (m.k === 'highlight') f.highlight = m.c;
+      else if (m.k === 'footnote') f.fn = m.n;
       else f[m.k] = true;
     }
   }
@@ -279,7 +322,8 @@ export function formatAt(spans: readonly Span[], i: number): Format {
 /** The format text typed at `pos` takes over (the character before it; at the start the one after it). */
 export function typingFormat(spans: readonly Span[], textLength: number, pos: number): Format {
   if (!textLength) return {};
-  return formatAt(spans, pos > 0 ? pos - 1 : 0);
+  const { fn: _fn, ...f } = formatAt(spans, pos > 0 ? pos - 1 : 0);
+  return f;
 }
 
 /** The spans of [s, e) of a text, as spans of that piece (copying, splitting an element). */
@@ -333,7 +377,7 @@ export function toRuns(text: string, spans: readonly Span[]): Run[] {
 }
 
 export function sameFormat(a: Format, b: Format): boolean {
-  return STYLE_KINDS.every((k) => !!a[k] === !!b[k]) && (a.highlight ?? '') === (b.highlight ?? '');
+  return STYLE_KINDS.every((k) => !!a[k] === !!b[k]) && (a.highlight ?? '') === (b.highlight ?? '') && sameNote(a.fn, b.fn);
 }
 
 /** The spans of pieces of text (the inverse of toRuns). */
@@ -345,6 +389,7 @@ export function fromRuns(runs: readonly Run[]): Span[] {
     if (e > at) {
       for (const k of STYLE_KINDS) if (r.f[k]) out.push({ s: at, e, k });
       if (r.f.highlight && isHlColor(r.f.highlight)) out.push({ s: at, e, k: 'highlight', c: r.f.highlight });
+      if (r.f.fn) out.push({ s: e - 1, e, k: 'footnote', n: r.f.fn });
     }
     at = e;
   }
@@ -370,6 +415,9 @@ export function mergeSpans(base: readonly Span[], local: readonly Span[], remote
     for (const k of STYLE_KINDS) if (!!l[i][k] !== !!b[i][k] ? l[i][k] : r[i][k]) f[k] = true;
     const h = (l[i].highlight ?? '') !== (b[i].highlight ?? '') ? l[i].highlight : r[i].highlight;
     if (h) f.highlight = h;
+    // A footnote (#359): the side that added, removed or edited it wins (both: the local one).
+    const n = !sameNote(l[i].fn, b[i].fn) ? l[i].fn : r[i].fn;
+    if (n) f.fn = n;
     runs.push({ t: text[i], f });
   }
   return fromRuns(runs);
@@ -384,7 +432,7 @@ export const hasFormat = (f: Format): boolean => STYLE_KINDS.some((k) => f[k]) |
 export function groupMarks(list: readonly TextMark[] | undefined): Map<string, Span[]> {
   const out = new Map<string, Span[]>();
   for (const m of list ?? []) {
-    const s: Span = m.kind === 'highlight' ? { s: m.start, e: m.end, k: m.kind, c: m.color } : { s: m.start, e: m.end, k: m.kind };
+    const s: Span = m.kind === 'highlight' ? { s: m.start, e: m.end, k: m.kind, c: m.color } : m.kind === 'footnote' ? { s: m.start, e: m.end, k: m.kind, n: m.note } : { s: m.start, e: m.end, k: m.kind };
     const l = out.get(m.blockId);
     if (l) l.push(s);
     else out.set(m.blockId, [s]);
@@ -398,7 +446,7 @@ export function flatMarks(by: ReadonlyMap<string, readonly Span[]>, blocks: read
   for (const b of blocks) {
     const spans = by.get(b.id);
     if (!spans?.length) continue;
-    for (const m of tidy(spans, b.text.length)) out.push(m.k === 'highlight' ? { blockId: b.id, start: m.s, end: m.e, kind: m.k, color: m.c } : { blockId: b.id, start: m.s, end: m.e, kind: m.k });
+    for (const m of tidy(spans, b.text.length)) out.push(m.k === 'highlight' ? { blockId: b.id, start: m.s, end: m.e, kind: m.k, color: m.c } : m.k === 'footnote' ? { blockId: b.id, start: m.s, end: m.e, kind: m.k, note: m.n } : { blockId: b.id, start: m.s, end: m.e, kind: m.k });
   }
   return out;
 }
@@ -411,6 +459,7 @@ export function cleanTextMarks(raw: unknown, blocks: readonly { id: string; text
   if (!Array.isArray(raw) || !raw.length) return undefined;
   const texts = new Map(blocks.map((b) => [b.id, b.text]));
   const by = new Map<string, Span[]>();
+  const seenNotes = new Set<string>();
   let n = 0;
   for (const x of raw) {
     if (n >= MARK_LIMITS.total) break;
@@ -423,9 +472,12 @@ export function cleanTextMarks(raw: unknown, blocks: readonly { id: string; text
     const e = r.end;
     if (typeof s !== 'number' || typeof e !== 'number' || !Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e <= s || s >= text.length) continue;
     if (r.kind === 'highlight' && !isHlColor(r.color)) continue;
+    const note = r.kind === 'footnote' ? cleanFootNote(r.note) : null;
+    if (r.kind === 'footnote' && (!note || seenNotes.has(note.id))) continue; // one id = one footnote
     const list = by.get(id) ?? [];
     if (list.length >= MARK_LIMITS.perText) continue;
-    list.push(r.kind === 'highlight' ? { s, e: Math.min(e, text.length), k: r.kind, c: r.color as HlColor } : { s, e: Math.min(e, text.length), k: r.kind });
+    if (note) seenNotes.add(note.id);
+    list.push(r.kind === 'highlight' ? { s, e: Math.min(e, text.length), k: r.kind, c: r.color as HlColor } : note ? { s, e: Math.min(e, text.length), k: 'footnote', n: note } : { s, e: Math.min(e, text.length), k: r.kind as MarkKind });
     by.set(id, list);
     n++;
   }

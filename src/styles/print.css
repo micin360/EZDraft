@@ -214,4 +214,38 @@
   .print-wnotes .pn-text {
     white-space: pre-wrap;
   }
+  /* Footnotes (#359, D-177): at the bottom of the text column of their page, under a short line – in the
+     script's face and lines, as the pagination reserved them (paginate.ts footnoteLines). */
+  .pfoot {
+    position: absolute;
+    left: 1.5in;
+    right: calc(var(--page-w) - 7.5in);
+    bottom: var(--mb);
+  }
+  .pfoot::before {
+    content: '';
+    display: block;
+    width: 2in;
+    height: var(--line);
+    border-top: 1px solid #000;
+    box-sizing: border-box;
+    transform: translateY(50%);
+  }
+  .pfoot-note {
+    display: flex;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    line-height: var(--line);
+  }
+  .pfoot-n {
+    flex: none;
+    width: 4ch;
+  }
+  .pfoot-t {
+    flex: 1;
+    min-width: 0;
+  }
+  .pfoot-note + .pfoot-note {
+    margin-top: var(--line);
+  }
 }

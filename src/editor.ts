@@ -20,7 +20,7 @@ import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
 import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
-import { domRuns, edgeText, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
+import { domRuns, edgeText, FN_CLASS, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 
 /** Element predicted by Enter at the end of a non-empty element. */
@@ -1031,7 +1031,7 @@ export class ScriptEditor {
       .map((m) => ({ m, at: offsetOf(m) }));
     const text = runs.map((r) => r.t).join('');
     el.replaceChildren(...runNodes(runs));
-    if (runs.some((r) => STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight)) this.drawn = true;
+    if (runs.some((r) => STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight || r.f.fn)) this.drawn = true;
     if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
     for (const { m, at } of marks) this.insertAt(el, at, m);
     if (saved) this.placeSelection(el, saved.a, el, saved.f);
@@ -1153,6 +1153,91 @@ export class ScriptEditor {
     if (!segs) return false;
     if (!segs.some((x) => x.e > x.s)) return this.setPending(() => ({ bold: false, italic: false, underline: false, strike: false, highlight: false }));
     return this.formatStep((spans, len, s, e) => clearMarks(spans, len, s, e));
+  }
+
+  // ------------------------------------------------------------------ footnotes (#359, D-177)
+
+  /** The footnote of a mark in the script (a node inside its character's span); null = none. */
+  footnoteAt(node: Node | null): { blockId: string; id: string; text: string } | null {
+    const span = (node instanceof HTMLElement ? node : node?.parentElement)?.closest<HTMLElement>(`.${FN_CLASS}`);
+    const el = span?.closest<HTMLElement>('.el');
+    if (!span || !el || el.parentElement !== this.root || !el.dataset.id) return null;
+    const id = span.dataset.fn ?? '';
+    const n = this.spansOf(el).find((m) => m.k === 'footnote' && m.n?.id === id)?.n;
+    return n ? { blockId: el.dataset.id, id: n.id, text: n.text } : null;
+  }
+
+  /**
+   * A footnote at the caret (the end of a selection), as one step of Zpět / Znovu: its mark right after the
+   * character before the caret. One there already: that one. Null = not here (no character before the caret,
+   * a working note, read-only, the locked part of „Jen piš dál“).
+   */
+  insertFootnote(): { blockId: string; id: string; text: string } | null {
+    if (!this.mayFormat()) return null;
+    const segs = this.segments();
+    const seg = segs?.[segs.length - 1];
+    if (!seg || !seg.el.dataset.id) return null;
+    const pos = seg.e;
+    const type = this.typeOf(seg.el);
+    if (pos < 1 || type === 'note') return null;
+    const text = textOf(seg.el);
+    const cur = this.spansOf(seg.el);
+    const had = cur.find((m) => m.k === 'footnote' && m.e === pos);
+    if (had?.n) return { blockId: seg.el.dataset.id, id: had.n.id, text: had.n.text };
+    const n = { id: uid(), text: '' };
+    this.record();
+    this.setFm(seg.el.dataset.id, tidy([...cur, { s: pos - 1, e: pos, k: 'footnote', n }], text.length), text);
+    this.paintFormat(seg.el);
+    this.focusEl(seg.el, pos, false);
+    this.changed();
+    return { blockId: seg.el.dataset.id, id: n.id, text: '' };
+  }
+
+  /**
+   * A footnote's text changed (one step of Zpět / Znovu; `sameStep`: part of the step that inserted it – the
+   * text of a new footnote); false = no such footnote or no change.
+   */
+  setFootnote(id: string, text: string, sameStep = false): boolean {
+    return this.footnoteStep(id, (m) => ({ ...m, n: { id, text } }), sameStep);
+  }
+
+  /** The caret right after a footnote's mark (its bubble closed). */
+  focusFootnote(id: string) {
+    for (const el of this.els()) {
+      const m = this.fm.has(el.dataset.id ?? '') ? this.spansOf(el).find((x) => x.k === 'footnote' && x.n?.id === id) : undefined;
+      if (m) return this.focusEl(el, m.e, false);
+    }
+  }
+
+  /** A footnote removed (its mark; the text of the script stays) as one step of Zpět / Znovu (`sameStep`: of the step before). */
+  removeFootnote(id: string, sameStep = false): boolean {
+    return this.footnoteStep(id, () => null, sameStep);
+  }
+
+  /** The last step of Zpět forgotten (a new footnote left empty and removed again: as if never inserted). */
+  dropStep() {
+    this.undoStack.pop();
+  }
+
+  private footnoteStep(id: string, change: (m: Span) => Span | null, sameStep = false): boolean {
+    if (this.root.contentEditable === 'false') return false;
+    for (const el of this.els()) {
+      const cur = this.fm.has(el.dataset.id ?? '') ? this.spansOf(el) : [];
+      const at = cur.findIndex((m) => m.k === 'footnote' && m.n?.id === id);
+      if (at < 0) continue;
+      if (!this.mayEdit('other') || this.locked(el)) return false;
+      const next = change(cur[at]);
+      if (next && next.n?.text === cur[at].n?.text) return false;
+      const text = textOf(el);
+      const spans = cur.filter((_, k) => k !== at);
+      if (next) spans.push(next);
+      if (!sameStep) this.record();
+      this.setFm(el.dataset.id!, tidy(spans, text.length), text);
+      this.paintFormat(el);
+      this.changed();
+      return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------ „Jen piš dál“ (#343, D-167)

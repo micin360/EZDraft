@@ -29,7 +29,7 @@ import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
 import { groupMarks, sliceSpans, toRuns } from './textmarks';
-import { runNodes } from './formatdom';
+import { FN_CLASS, runNodes } from './formatdom';
 import { formatDate, formatDay } from './identity';
 import { isOmittedHeading, type SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
@@ -281,7 +281,9 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     // in the project's colour order (#345, D-169).
     const curRev = rs.list.find((x) => x.id === current);
     const hfValues = (pg: number) => ({ pg, label: pageLabel(pag, pg), pages: lastPageNumber(pag), title: project.meta.title, rev: curRev ? revisionLook(rs, curRev).name : '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
-    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]> }[] = [];
+    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]>; notes?: HTMLElement }[] = [];
+    /** Footnotes (#359, D-177): numbered through the script; each at the bottom of the page its mark is on. */
+    let footnoteNo = 0;
     // Dual dialogues (#350, D-170): the pair each element is in.
     const pairOf: (DualPlace | undefined)[] = [];
     for (const d of pag.duals ?? []) for (let i = d.start; i < d.end; i++) pairOf[i] = d;
@@ -357,8 +359,21 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       const piece = (p: number, from: number, to = b.text.length) => {
         const page = pageAt(p);
         const el = div('el');
-        el.append(...runNodes(toRuns(b.text.slice(from, to), sliceSpans(fmt.get(b.id) ?? [], from, to))));
+        const spans = sliceSpans(fmt.get(b.id) ?? [], from, to);
+        el.append(...runNodes(toRuns(b.text.slice(from, to), spans)));
         el.dataset.type = b.type;
+        const marks = Array.from(el.querySelectorAll<HTMLElement>(`.${FN_CLASS}`));
+        spans
+          .filter((m) => m.k === 'footnote' && m.n)
+          .sort((x, y) => x.s - y.s)
+          .forEach((m, k) => {
+            const no = String(++footnoteNo);
+            if (marks[k]) marks[k].dataset.n = no;
+            if (!page.notes) page.el.appendChild((page.notes = div('pfoot')));
+            const note = div('pfoot-note');
+            note.append(div('pfoot-n', `${no}`), div('pfoot-t', m.n!.text));
+            page.notes.appendChild(note);
+          });
         // An image paragraph (#359, D-177): the picture in its box (the lines the pagination counted), the caption under it.
         if (b.type === 'image') {
           // An empty caption keeps its line, as the pagination counts it.

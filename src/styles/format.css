@@ -155,3 +155,40 @@
     min-height: var(--touch);
   }
 }
+
+/* Footnotes (#359, D-177): the number stands right after its character, raised – drawn over the gap after it,
+   taking no width, so the lines wrap exactly as the pagination counts them. Numbered through the script; a
+   working note's own (never printed) only shows a star. The printed pages give the number (data-n). */
+.script {
+  counter-reset: fn;
+}
+.fm-fn {
+  position: relative;
+}
+.fm-fn::after {
+  position: absolute;
+  left: 100%;
+  top: -0.45em;
+  font-size: 0.7em;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.script .fm-fn::after {
+  counter-increment: fn;
+  content: counter(fn);
+  color: var(--accent, #2563eb);
+  font-weight: 700;
+}
+.script .fm-fn {
+  cursor: pointer;
+  text-decoration: underline dotted var(--accent, #2563eb);
+  text-underline-offset: 0.2em;
+}
+.script .el[data-type='note'] .fm-fn::after {
+  counter-increment: none;
+  content: '*';
+}
+.fm-fn[data-n]::after {
+  content: attr(data-n);
+}

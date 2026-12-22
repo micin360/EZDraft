@@ -1,0 +1,168 @@
+/**
+ * The bubble of a footnote in the script (#359, D-177): its number and text, „Smazat poznámku“. Opened when a
+ * footnote is inserted (palette, format bar, the script's menu) and by a click on its mark. The text is written
+ * into the script when the bubble closes (Enter, Esc, a click elsewhere) – one step of Zpět / Znovu; an empty
+ * new footnote is removed again (nothing left behind).
+ */
+import type { ScriptEditor } from './editor';
+import { FOOTNOTE_MAX } from './textmarks';
+import { FN_CLASS } from './formatdom';
+
+export interface FootnoteHost {
+  editor: ScriptEditor;
+  /** Whether the script can't be changed now (read-only, a dialog open). */
+  readOnly(): boolean;
+  notify(msg: string): void;
+  /** The script shown (when another workspace is) before a footnote goes in. */
+  showScript(): void;
+}
+
+/** Said when a footnote can't go where the caret is. */
+export const FOOTNOTE_NOT_HERE = 'Poznámku pod čarou vložte za slovo v textu scénáře (ne do pracovní poznámky).';
+
+export class FootnoteBubble {
+  readonly el: HTMLDivElement;
+  private label: HTMLSpanElement;
+  private input: HTMLTextAreaElement;
+  private removeBtn: HTMLButtonElement;
+  private cur: { id: string; text: string; fresh: boolean } | null = null;
+
+  constructor(private host: FootnoteHost) {
+    this.el = document.createElement('div');
+    this.el.className = 'fn-bubble';
+    this.el.hidden = true;
+    this.el.setAttribute('role', 'dialog');
+    this.el.setAttribute('aria-label', 'Poznámka pod čarou');
+    this.label = document.createElement('span');
+    this.label.className = 'fn-bubble-n';
+    this.input = document.createElement('textarea');
+    this.input.className = 'fn-bubble-text';
+    this.input.rows = 3;
+    this.input.maxLength = FOOTNOTE_MAX;
+    this.input.placeholder = 'Text poznámky pod čarou';
+    this.input.setAttribute('aria-label', 'Text poznámky pod čarou');
+    const done = document.createElement('button');
+    done.type = 'button';
+    done.className = 'btn';
+    done.textContent = 'Hotovo';
+    done.title = 'Uložit text poznámky (Enter)';
+    done.addEventListener('click', () => this.close(true));
+    this.removeBtn = document.createElement('button');
+    this.removeBtn.type = 'button';
+    this.removeBtn.className = 'btn danger';
+    this.removeBtn.textContent = 'Smazat poznámku';
+    this.removeBtn.addEventListener('click', () => this.remove());
+    const row = document.createElement('div');
+    row.className = 'fn-bubble-actions';
+    row.append(this.removeBtn, done);
+    const head = document.createElement('div');
+    head.className = 'fn-bubble-head';
+    head.append(this.label);
+    this.el.append(head, this.input, row);
+    this.input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        this.close(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.close(true);
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.cur || this.el.contains(e.target as Node)) return;
+      // A click on another mark opens that one (the script's click handler) – this one is closed first.
+      this.close(false);
+    }, true);
+    document.body.append(this.el);
+  }
+
+  get isOpen(): boolean {
+    return !!this.cur;
+  }
+
+  /** „Vložit poznámku pod čarou“: a footnote after the character before the caret, its bubble opened. */
+  insert(): boolean {
+    if (this.host.readOnly()) return false;
+    this.close(true);
+    this.host.showScript();
+    const n = this.host.editor.insertFootnote();
+    if (!n) {
+      this.host.notify(FOOTNOTE_NOT_HERE);
+      return false;
+    }
+    this.open(n.id, n.text, !n.text);
+    return true;
+  }
+
+  /** A click in the script: on a footnote's mark (its character) – its bubble. True = handled. */
+  click(target: EventTarget | null): boolean {
+    const n = this.host.editor.footnoteAt(target as Node | null);
+    if (!n) return false;
+    this.open(n.id, n.text, false);
+    return true;
+  }
+
+  /** Opens the bubble of a footnote by its id (next to its mark). */
+  open(id: string, text: string, fresh: boolean) {
+    this.close(true);
+    const mark = this.markOf(id);
+    if (!mark) return;
+    this.cur = { id, text, fresh };
+    const no = this.numberOf(id);
+    this.label.textContent = no ? `Poznámka pod čarou ${no}` : 'Poznámka pod čarou';
+    this.input.value = text;
+    const ro = this.host.readOnly();
+    this.input.readOnly = ro;
+    this.removeBtn.disabled = ro;
+    this.el.hidden = false;
+    const r = mark.getBoundingClientRect();
+    const w = Math.min(360, window.innerWidth - 16);
+    this.el.style.width = `${w}px`;
+    this.el.style.left = `${Math.max(8, Math.min(r.left - 16, window.innerWidth - w - 8))}px`;
+    const below = r.bottom + 8;
+    const h = this.el.offsetHeight || 140;
+    this.el.style.top = `${below + h > window.innerHeight - 8 ? Math.max(8, r.top - h - 8) : below}px`;
+    this.input.focus();
+    this.input.setSelectionRange(text.length, text.length);
+  }
+
+  /** Closes the bubble; `save`: its text written (a new footnote left empty is removed). */
+  close(save: boolean) {
+    const c = this.cur;
+    if (!c) return;
+    this.cur = null;
+    this.el.hidden = true;
+    const text = this.input.value.replace(/\s+/g, ' ').trim();
+    if (this.host.readOnly()) return;
+    // A new footnote and its text are one step of Zpět / Znovu; one left empty goes again (with that step).
+    if (!text && c.fresh) {
+      this.host.editor.removeFootnote(c.id, true);
+      this.host.editor.dropStep();
+    } else if (text !== c.text) this.host.editor.setFootnote(c.id, text, c.fresh);
+    if (save) this.host.editor.focusFootnote(c.id);
+  }
+
+  private remove() {
+    const c = this.cur;
+    if (!c || this.host.readOnly()) return;
+    this.cur = null;
+    this.el.hidden = true;
+    this.host.editor.removeFootnote(c.id);
+  }
+
+  private markOf(id: string): HTMLElement | null {
+    return this.host.editor.root.querySelector<HTMLElement>(`.${FN_CLASS}[data-fn="${CSS.escape(id)}"]`);
+  }
+
+  /** The footnote's number: its place among the marks of the script (working notes' own not counted). */
+  private numberOf(id: string): number {
+    let n = 0;
+    for (const m of Array.from(this.host.editor.root.querySelectorAll<HTMLElement>(`.${FN_CLASS}`))) {
+      if (m.closest('.el')?.getAttribute('data-type') === 'note') continue;
+      n++;
+      if (m.dataset.fn === id) return n;
+    }
+    return 0;
+  }
+}
