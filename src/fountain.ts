@@ -115,7 +115,7 @@ function cutOut(text: string, open: string, close: string, found?: (inner: strin
   return out.join('');
 }
 
-export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
+export function parseFountain(src: string, opts: { notes?: boolean; emphasis?: boolean } = {}): ParsedFountain {
   // NOTE_MARK marks a working note's line below: its control character never taken from the file.
   let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\u0001/g, '');
   text = cutOut(text, '/*', '*/'); // boneyard
@@ -287,8 +287,11 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   }
   // Emphasis (#353, D-175): out of the text into formatting, once every element is recognised as before.
   const marks = new Map<string, Span[]>();
-  for (const b of blocks) {
-    if (b.type === 'note') continue;
+  // Only where the export writes it (and escapes literal `*` / `_`): headings, cues, transitions, shots and act
+  // breaks keep their text as it is.
+  // `emphasis: false` (plain text, Markdown, Word – D-175): asterisks and underscores stay text.
+  for (const b of opts.emphasis === false ? [] : blocks) {
+    if (b.type !== 'action' && b.type !== 'general' && b.type !== 'dialogue' && b.type !== 'parenthetical') continue;
     const r = parseEmphasis(b.text);
     if (r.text === b.text && !r.spans.length) continue;
     b.text = r.text;
@@ -339,7 +342,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
     const spans = marks?.get(b.id);
-    const em = (t: string) => (spans?.length ? writeEmphasis(t, sliceSpans(spans as Span[], 0, t.length)) : t);
+    // Always through the writer: a literal `*` / `_` that would read as emphasis is escaped (never lost on import).
+    const em = (t: string) => writeEmphasis(t, spans?.length ? sliceSpans(spans as Span[], 0, t.length) : []);
     // A working note inside a speech stays in it (no blank line – that would end the speech).
     let next: ElementType | undefined;
     if (b.type === 'note' && speech(prev)) {
@@ -379,7 +383,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
         let p = text.replace(/\n/g, ' ').trim();
         // Emphasis only inside the brackets (they must stay the first and last character).
         const lead = text.length - text.replace(/^\s+/, '').length;
-        if (spans?.length && p.length === text.length - lead && p.startsWith('(') && p.endsWith(')')) p = `(${writeEmphasis(p.slice(1, -1), sliceSpans(spans as Span[], lead + 1, lead + p.length - 1))})`;
+        if (p.length === text.length - lead && p.startsWith('(') && p.endsWith(')')) p = `(${writeEmphasis(p.slice(1, -1), spans?.length ? sliceSpans(spans as Span[], lead + 1, lead + p.length - 1) : [])})`;
+        else p = writeEmphasis(p, []);
         if (!p.startsWith('(')) p = '(' + p;
         if (!p.endsWith(')')) p += ')';
         out.push(p);
@@ -396,7 +401,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
       // Fountain has no shot (#297, D-153): forced action in capitals, read back as action. Every paragraph
       // of it forced (G4: a capital line after an empty one would be read as a character).
       case 'shot':
-        out.push(...text.toUpperCase().split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
+        // Read back as action: literal `*` / `_` escaped like the action's.
+        out.push(...writeEmphasis(text.toUpperCase(), []).split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
         break;
       // An act break: centred text (read back as an act break when it names an act).
       case 'act':

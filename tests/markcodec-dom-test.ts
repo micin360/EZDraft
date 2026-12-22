@@ -9,6 +9,7 @@ const { parseFountain, toFountain } = await import('../src/fountain');
 const { parseFdx, toFdx } = await import('../src/fdx');
 const { groupMarks, tidy, toRuns } = await import('../src/textmarks');
 const { newProject } = await import('../src/types');
+const { parseImport } = await import('../src/scriptimport');
 import type { Span, TextMark } from '../src/textmarks';
 import type { Block } from '../src/types';
 
@@ -131,6 +132,21 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('I4 Fountain read back: the same text and the formatting Fountain can say', byPlace(fp.blocks, fp.textMarks), byPlace(blocks, fountainable));
   eq('I5 Fountain without formatting: no emphasis written', toFountain(meta, blocks).includes('*'), false);
   const cue = parseFountain('INT. DŮM - DEN\n\n*Petr* vchází.\n\nPETR\n**Ahoj.**\n');
+  // Literal asterisks and underscores in elements without formatting are never lost (G4).
+  const lit: Block[] = [
+    { id: 's', type: 'scene', text: 'INT. *TAJNÝ* SKLEP - NOC' },
+    { id: 'x', type: 'action', text: 'Nápis *VSTUP ZAKÁZÁN* a soubor moje_data_2.txt v C:\\_temp.' },
+    { id: 'c', type: 'character', text: 'PETR' },
+    { id: 'q', type: 'parenthetical', text: '(*šeptá*)' },
+    { id: 'd', type: 'dialogue', text: 'Řekl _nikdy_ a **dost**.' },
+  ];
+  const back = parseFountain(toFountain(meta, lit));
+  eq('I5b literal * and _ without formatting: the same text back, no formatting made up', byPlace(back.blocks, back.textMarks), byPlace(lit, []));
+  // Import (D-175): only a Fountain file reads emphasis; plain text keeps its asterisks as text.
+  const src = 'INT. DŮM - DEN\n\nNápis *VSTUP* na dveřích.\n';
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const imp = await Promise.all(['s.fountain', 's.txt'].map((name) => parseImport({ name, bytes: enc(src) }, 'fountain')));
+  eq('I5c import: Fountain formats, .txt keeps the text', imp.map((r) => [r.blocks[1]?.text, !!(r as { textMarks?: unknown[] }).textMarks?.length]), [['Nápis VSTUP na dveřích.', true], ['Nápis *VSTUP* na dveřích.', false]]);
   eq('I6 Fountain import: emphasis out of the text into formatting', byPlace(cue.blocks, cue.textMarks), ['scene:INT. DŮM - DEN:[]', `action:Petr vchází.:${JSON.stringify([it(0, 4)])}`, 'character:PETR:[]', `dialogue:Ahoj.:${JSON.stringify([b(0, 5)])}`]);
 }
 

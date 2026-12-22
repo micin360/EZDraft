@@ -60,6 +60,12 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('S7 replacing a selection takes the format of its first character', shift([b(0, 2)], 'abcdef', 'aXYZef'), [b(0, 4)]);
   eq('S8 replacing past the format end: the new text keeps its first character’s', shift([b(2, 4)], 'abcdef', 'abXYZ'), [b(2, 5)]);
   eq('S9 pending: Ctrl+B with no selection – the typed text is bold', shift([], 'ab', 'abcd', { bold: true }), [b(2, 4)]);
+  // Repeated characters: where the caret is decides which one was typed / deleted (G4).
+  eq('S9b Backspace after the bold „n“ of „Anna“: the bold one is gone', shift([b(1, 2)], 'Anna', 'Ana', null, 1), []);
+  eq('S9c … deleting the plain one keeps the bold', shift([b(1, 2)], 'Anna', 'Ana', null, 2), [b(1, 2)]);
+  eq('S9d typing „t“ right after bold „bold“ in „boldtext“: bold', shift([b(0, 4)], 'boldtext', 'boldttext', null, 5), [b(0, 5)]);
+  eq('S9e Ctrl+B at the start of „aa“: the first one typed is bold', shift([], 'aa', 'aaa', { bold: true }, 1), [b(0, 1)]);
+  eq('S9f a caret that doesn’t fit the edit is ignored (as without it, never a larger region)', shift([b(0, 3)], 'abc', 'abcd', null, 0), [b(0, 4)]);
   eq('S10 pending off: typing after bold stays plain', shift([b(0, 2)], 'ab', 'abcd', { bold: false }), [b(0, 2)]);
   eq('S11 pending highlight', shift([], 'ab', 'abc', { highlight: 'green' }), [hl(2, 3, 'green')]);
   eq('S12 the same text: only tidied', shift([b(0, 2), b(2, 3)], 'abc', 'abc'), [b(0, 3)]);

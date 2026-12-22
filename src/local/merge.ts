@@ -15,9 +15,9 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
+import { clearMarks, flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
@@ -584,6 +584,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const src = sides.find(([, t]) => t.has(m.id));
       const spans = src?.[0].get(m.id);
       if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
+    }
+    // Conflict markers themselves have no formatting (D-175).
+    for (const m of merged.blocks) {
+      const spans = fitted.get(m.id);
+      if (!spans || !/⟦|\{\{/.test(m.text)) continue;
+      fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
     }
     const marks = flatMarks(fitted, merged.blocks);
     if (marks.length) merged.textMarks = marks;

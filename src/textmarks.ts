@@ -60,14 +60,29 @@ export type Pending = Partial<Record<StyleKind, boolean>> & { highlight?: HlColo
 const isKind = (k: unknown): k is MarkKind => typeof k === 'string' && (MARK_KINDS as readonly string[]).includes(k);
 const sameKind = (a: Span, b: Span) => a.k === b.k && (a.k !== 'highlight' || a.c === b.c);
 
-/** The one changed region a -> b (common prefix and suffix). */
-export function diffText(a: string, b: string): { p: number; oldEnd: number; newEnd: number } {
+/**
+ * The one changed region a -> b (common prefix and suffix). With `caret` (where the caret is in b after the
+ * edit) a region that could as well sit earlier among repeated characters („Anna“ minus an „n“) is put where the
+ * edit ended at the caret – only ever the same region moved, never a larger one.
+ */
+export function diffText(a: string, b: string, caret?: number): { p: number; oldEnd: number; newEnd: number } {
   const max = Math.min(a.length, b.length);
   let p = 0;
   while (p < max && a.charCodeAt(p) === b.charCodeAt(p)) p++;
   let s = 0;
   while (s < max - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
-  return { p, oldEnd: a.length - s, newEnd: b.length - s };
+  const out = { p, oldEnd: a.length - s, newEnd: b.length - s };
+  if (caret === undefined || !Number.isInteger(caret)) return out;
+  // The region ends at the caret: what was typed ends there, a deletion sits right at it.
+  const want = Math.max(0, caret - Math.max(0, out.newEnd - out.p));
+  if (want >= p) return out;
+  const k = p - want;
+  // Moving it back by k needs the k characters before it to repeat at its end (in both texts).
+  if (a.length - s - k < 0 || b.length - s - k < 0) return out;
+  for (let i = 0; i < k; i++) {
+    if (a.charCodeAt(want + i) !== a.charCodeAt(out.oldEnd - k + i) || b.charCodeAt(want + i) !== b.charCodeAt(out.newEnd - k + i)) return out;
+  }
+  return { p: want, oldEnd: out.oldEnd - k, newEnd: out.newEnd - k };
 }
 
 /** Removes [s, e) from the spans of one kind (all kinds when `k` is absent), splitting where needed. */
@@ -130,9 +145,9 @@ export const spansKey = (spans: readonly Span[] | undefined): string => (spans ?
  * replaced selection its first character's) – `pending` (a format switched with no selection) then turns kinds
  * on or off for it.
  */
-export function shift(spans: readonly Span[], oldText: string, newText: string, pending?: Pending | null): Span[] {
+export function shift(spans: readonly Span[], oldText: string, newText: string, pending?: Pending | null, caret?: number): Span[] {
   if (oldText === newText) return tidy(spans, newText.length);
-  const { p, oldEnd, newEnd } = diffText(oldText, newText);
+  const { p, oldEnd, newEnd } = diffText(oldText, newText, caret);
   const delta = newText.length - oldText.length;
   const ins = newEnd > p;
   const anchor = oldEnd > p ? p : p > 0 ? p - 1 : 0;

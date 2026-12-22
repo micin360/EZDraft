@@ -256,6 +256,20 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   const opened = normalizeProject(saved);
   await load(opened.blocks, opened.textMarks);
   eq('R5 saved and opened again: the same formatting', fm(), { a: [{ s: 0, e: 4, k: 'underline' }], b: [it(0, 4)] });
+  // Taking an alternate version of the paragraph (#346): its plain text, not the old one's bold.
+  await load([B('a', 'Petr sedí.')], [{ blockId: 'a', start: 0, end: 4, kind: 'bold' }]);
+  ed.setBlock('a', 'action', 'Jana odchází.');
+  eq('R7 another version of the paragraph: no formatting taken over', [ed.getBlocks()[0].text, fm()], ['Jana odchází.', {}]);
+  ed.undo();
+  eq('R7b … Zpět brings the old text with its bold', [ed.getBlocks()[0].text, fm()], ['Petr sedí.', { a: [b(0, 4)] }]);
+  // Ctrl+B with no selection, then a collaborator edits another element: what I type next is still bold.
+  await load([B('a', 'Petr sedí.'), B('b', 'Jana.')]);
+  select('a', 10);
+  keydown('b', { ctrl: true });
+  ed.applyExternal([B('a', 'Petr sedí.'), B('b', 'Jana čte.')], true, []);
+  select('a', 10);
+  type('!');
+  eq('R6 a format switched at the caret survives a collaborator’s edit elsewhere', [ed.getBlocks().map((x) => x.text), fm()], [['Petr sedí.!', 'Jana čte.'], { a: [b(10, 11)] }]);
 }
 
 // ---- the format bar

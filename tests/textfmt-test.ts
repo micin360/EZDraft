@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
 import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
 import { merge3, sameShared, sameWork } from '../src/local/merge';
-import { withoutMarkers } from '../src/conflicts';
+import { findMarkers, withoutMarkers } from '../src/conflicts';
 import { workPrint } from '../src/cloud/ownersync';
 import { flatMarks, groupMarks, type Span, type TextMark } from '../src/textmarks';
 import { diffVersions } from '../src/versiondiff';
@@ -157,6 +157,13 @@ const shown = (e: SyncEngine, base: Project) => {
   const t = m2.blocks[0].text;
   const g = groupMarks(m2.textMarks).get('a') ?? [];
   eq('G3 with conflict markers: the bold still on „Petr“', g.map((x) => t.slice(x.s, x.e)), ['Petr']);
+  // The whole sentence bold on both sides: the markers merged into it stay unformatted (D-175).
+  const whole = (t: string) => ({ a: [b(0, t.length)] });
+  const m3 = merge3(proj([B('a', 'Petr sedí.')], whole('Petr sedí.')), proj([B('a', 'Petr sedí doma.')], whole('Petr sedí doma.')), proj([B('a', 'Petr sedí venku.')], whole('Petr sedí venku.'))).project;
+  const t3 = m3.blocks[0].text;
+  const g3 = groupMarks(m3.textMarks).get('a') ?? [];
+  const ms = findMarkers(t3);
+  eq('G3b markers in bold text: the markers have no formatting, the text keeps it', [ms.length > 0, ms.every((k) => g3.every((x) => x.e <= k.start || x.s >= k.end)), g3.some((x) => t3.slice(x.s, x.e).includes('Petr'))], [true, true, true]);
   const none = merge3(proj([B('a', 'x')]), proj([B('a', 'xy')]), proj([B('a', 'zx')])).project;
   eq('G4 no formatting anywhere: no section', 'textMarks' in none, false);
   // One side moves an element, the other formats it (G4 data-sync: the document re-inserts a moved element).

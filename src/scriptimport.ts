@@ -282,13 +282,14 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
         const r = layoutToScript(d.lines);
         return { format, meta: r.meta, ...finishMarked(r.blocks, undefined, d.runs), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
-      const f = parseFountain(d.text, { notes: true });
-      return { format, meta: f.meta, ...finishMarked(f.blocks, d.runs ? undefined : f.textMarks, d.runs), sceneLock: null, notes, layout, modes: true, revisions: null, scriptNotes: f.notes };
+      // Word's own formatting only (D-175): asterisks in its text stay text.
+      const f = parseFountain(d.text, { notes: true, emphasis: false });
+      return { format, meta: f.meta, ...finishMarked(f.blocks, undefined, d.runs), sceneLock: null, notes, layout, modes: true, revisions: null, scriptNotes: f.notes };
     }
     const text = decodeText(src.bytes);
     longLine(text);
     if (format === 'md') {
-      const f = parseFountain(markdownToFountain(text), { notes: true });
+      const f = parseFountain(markdownToFountain(text), { notes: true, emphasis: false });
       return { format, meta: f.meta, ...finishMarked(f.blocks, f.textMarks), sceneLock: null, notes, layout: false, modes: false, revisions: null, scriptNotes: f.notes };
     }
     if (format === 'txt') {
@@ -300,7 +301,8 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
         return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
     }
-    const f = parseFountain(text, { notes: true });
+    // Plain text without formatting (D-175); a Fountain file reads its emphasis.
+    const f = parseFountain(text, { notes: true, emphasis: format !== 'txt' });
     return { format, meta: f.meta, ...finishMarked(f.blocks, f.textMarks), sceneLock: null, notes, layout: false, modes: format === 'txt', revisions: null, scriptNotes: f.notes };
   } catch (e) {
     if (e instanceof ImportError) throw e;

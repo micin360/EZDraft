@@ -312,6 +312,9 @@ export class ScriptEditor {
     if (side) this.undoStack[this.undoStack.length - 1].side = side;
     el.dataset.type = type;
     this.setText(el, text);
+    // Another version of the paragraph (#346): its own plain text, never the old one's formatting (#353).
+    this.setFm(id, [], '');
+    if (this.pending?.id === id) this.pending = null;
     this.focusEl(el, text.length);
     this.changed();
     return true;
@@ -727,10 +730,12 @@ export class ScriptEditor {
   }
 
   /** The formatting becomes exactly `by` for the elements of `blocks` (their texts as given). */
-  private setAllMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>) {
+  private setAllMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>, keepPending = false) {
     this.fm = new Map();
     this.fmText = new Map();
-    this.pending = null;
+    // A format switched at the caret stays while its element's text is as it was (a collaborator's edit elsewhere).
+    const p = this.pending;
+    this.pending = keepPending && p && blocks.some((b) => b.id === p.id && b.text === p.text) ? p : null;
     for (const b of blocks) {
       const spans = by.get(b.id);
       if (spans?.length) this.setFm(b.id, tidy(spans as Span[], b.text.length), b.text);
@@ -756,10 +761,18 @@ export class ScriptEditor {
     const pend = this.pending?.id === id ? this.pending : null;
     const was = this.fmText.get(id) ?? pend?.text;
     if (was === undefined || was === text) return spans ?? [];
-    const next = shift(spans ?? [], was, text, pend?.p);
+    const next = shift(spans ?? [], was, text, pend?.p, this.caretIn(id));
     if (pend) this.pending = null;
     this.setFm(id, next, text);
     return next;
+  }
+
+  /** Where the caret is in an element's text (a collapsed selection in it), to place an edit among repeated characters. */
+  private caretIn(id: string): number | undefined {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return undefined;
+    const pt = this.pointFor(sel.focusNode, sel.focusOffset);
+    return pt && pt.el.dataset.id === id ? pt.offset : undefined;
   }
 
   /** The formatting of an element as it is now. */
@@ -1156,7 +1169,7 @@ export class ScriptEditor {
     });
     if (!root.children.length) root.appendChild(this.makeEl('scene', ''));
     // The formatting (#353): exactly theirs when given, else each element's own moved with its text.
-    if (incoming) this.setAllMarks(blocks, incoming);
+    if (incoming) this.setAllMarks(blocks, incoming, true);
     this.syncMarks(true);
     if (caretId && document.activeElement === root) {
       const el = this.blockEl(caretId);
