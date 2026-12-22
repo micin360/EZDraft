@@ -9,6 +9,8 @@
 #     gh workflow run gate.yml --ref <branch> -f typecheck=true       quick: only the type check (Linux)
 #     gh workflow run gate.yml --ref <branch> -f suites="a b c"       quick: only these suites (Linux)
 #       (both together: the type check alongside the suites; no build, no Rust)
+#     gh workflow run gate.yml --ref <branch> -f shape=true           the format fingerprint for a new FORMAT_LEVEL
+#       (D-185): artifact "format-shape" = tests/fixtures/format-shape.json to commit
 #     gh workflow run gate.yml --ref <branch> -F mutations=@m.json    G4 mutations (mutate.yml)
 #   Mutations are data of the run, never commits of the branch. (Browser checks: browser.yml.)
 # Nothing else (other pushes, pull requests, forks) triggers it.
@@ -34,6 +36,10 @@ on:
         description: 'Quick: only the type check of the app and the tests (with suites: alongside them)'
         type: boolean
         default: false
+      shape:
+        description: 'Write the format fingerprint for a new FORMAT_LEVEL (artifact format-shape, D-185)'
+        type: boolean
+        default: false
       suites:
         description: 'Quick: only these test suites, space separated (no build, no Rust)'
         type: string
@@ -49,15 +55,15 @@ permissions:
 # A newer run of the same kind on the same branch cancels the older one (full or quick, per runner);
 # mutation runs never (a set split into two runs must finish both).
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ (inputs.suites || inputs.typecheck) && 'q' || '' }}${{ inputs.mutations && format('m{0}', github.run_id) || '' }}
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'q' || '' }}${{ inputs.mutations && format('m{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   test:
     if: ${{ github.ref != 'refs/heads/main' && !inputs.mutations }}
-    name: ${{ (inputs.suites || inputs.typecheck) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
+    name: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
     runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }}
-    timeout-minutes: ${{ (inputs.suites || inputs.typecheck) && 10 || (startsWith(github.ref, 'refs/heads/gate/') && 30 || 20) }}
+    timeout-minutes: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 10 || (startsWith(github.ref, 'refs/heads/gate/') && 30 || 20) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,13 +101,25 @@ jobs:
             echo "- $name: $state" >> "$GITHUB_STEP_SUMMARY"
           done
           if [ $failed = 1 ]; then echo "::error::Rychlá kontrola selhala"; exit 1; fi
+      # The fingerprint of a new format number (D-185): written here, committed by the session from the artifact.
+      - name: Format fingerprint
+        if: inputs.shape
+        env:
+          FORMAT_SHAPE_WRITE: '1'
+        run: node tests/run.mjs format
+      - if: inputs.shape
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: format-shape
+          path: tests/fixtures/format-shape.json
+          if-no-files-found: error
       # Type check of the app first, so a type error fails in seconds, not after the suites.
-      - if: ${{ !inputs.suites && !inputs.typecheck }}
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape }}
         run: npm run typecheck
       # The suites (and the type check of the tests) exactly as package.json defines npm test.
-      - if: ${{ !inputs.suites && !inputs.typecheck }}
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape }}
         run: npm test
-      - if: ${{ !inputs.suites && !inputs.typecheck && startsWith(github.ref, 'refs/heads/gate/') }}
+      - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape && startsWith(github.ref, 'refs/heads/gate/') }}
         run: npm run build
 
   mutations:
@@ -112,7 +130,7 @@ jobs:
 
   # Decides on a cheap Linux runner whether the Windows Rust job is needed at all.
   changes:
-    if: ${{ !inputs.suites && !inputs.typecheck && !inputs.mutations }}
+    if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape && !inputs.mutations }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
