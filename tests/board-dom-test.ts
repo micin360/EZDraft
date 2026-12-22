@@ -100,9 +100,9 @@ eq('focus outside the board: kept there', [document.activeElement === other, (do
   await settle();
   eq('omitted scene: card class and tag', [card('s9').classList.contains('omitted'), card('s9').querySelector('.omit-tag')?.textContent], [true, 'vypuštěno · v odkladišti']);
   eq('…an ordinary card has neither', [card('s1').classList.contains('omitted'), !!card('s1').querySelector('.omit-tag')], [false, false]);
-  // A transition under it: no preview, cast nor heading change – only the omitted mark (the board must re-render).
+  // A transition under it: no preview, cast nor heading change – only the omitted mark (update must re-render).
   blocks = [...blocks, { id: 'x9', type: 'transition', text: 'STŘIH NA:' }];
-  draw();
+  board.update(getScenes(blocks), lines);
   await settle();
   eq('…text written under it: an ordinary scene again', [card('s9').classList.contains('omitted'), !!card('s9').querySelector('.omit-tag')], [false, false]);
 }
