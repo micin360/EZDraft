@@ -20,11 +20,13 @@ const env = await initializeTestEnvironment({
   projectId: 'demo-aidraft-rules',
   firestore: { rules: readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8') },
 });
+// context.firestore() connects to the emulator on every call, which fails once Firestore has started: once per context.
 await env.withSecurityRulesDisabled(async (c) => {
-  await setDoc(doc(c.firestore(), 'projects/p1'), { owner: 'owner', link: 'edit', visitors: [], stateVersion: 'v1', title: 'T' });
-  await setDoc(doc(c.firestore(), 'projects/p1/state/yp-old-0'), { y: 'part', group: 'old', part: 0, parts: 1, len: 1, data: Bytes.fromUint8Array(new Uint8Array(1)), by: 'ed' });
-  await setDoc(doc(c.firestore(), 'projects/p1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: Bytes.fromUint8Array(new Uint8Array(1)) });
-  await setDoc(doc(c.firestore(), 'projects/p2'), { owner: 'owner', link: 'view', visitors: [], stateVersion: 'v1', title: 'T' });
+  const db = c.firestore();
+  await setDoc(doc(db, 'projects/p1'), { owner: 'owner', link: 'edit', visitors: [], stateVersion: 'v1', title: 'T' });
+  await setDoc(doc(db, 'projects/p1/state/yp-old-0'), { y: 'part', group: 'old', part: 0, parts: 1, len: 1, data: Bytes.fromUint8Array(new Uint8Array(1)), by: 'ed' });
+  await setDoc(doc(db, 'projects/p1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: Bytes.fromUint8Array(new Uint8Array(1)) });
+  await setDoc(doc(db, 'projects/p2'), { owner: 'owner', link: 'view', visitors: [], stateVersion: 'v1', title: 'T' });
 });
 // Signed in = a verified e-mail (D-183): Google accounts and e-mail + password accounts after the link.
 const ctx = (uid, email = `${uid}@example.com`, verified = true) => env.authenticatedContext(uid, { email, email_verified: verified }).firestore();
