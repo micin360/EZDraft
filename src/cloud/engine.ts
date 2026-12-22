@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -51,7 +51,21 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', ...CONFLICT_COLLECTIONS] as const;
+
+/**
+ * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
+ * the value the field's JSON string) instead of the one value `f/meta`, so concurrent edits of different
+ * fields never overwrite each other (the same field: one wins, as any item). Files, merges and
+ * `projectEntries` keep `f/meta`; only the document has this layout. An empty optional field = no item.
+ */
+export function docEntries(e: Map<string, string>, m: object): Map<string, string> {
+  if (!e.has('f/meta')) return e;
+  const out = new Map(e);
+  out.delete('f/meta');
+  for (const [k, v] of Object.entries(m)) if (typeof v === 'string') out.set(`meta/${k}`, JSON.stringify(v));
+  return out;
+}
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -252,6 +266,8 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
   // Target page count and fitted layout (#281, D-148): one setting; none = no target, the standard.
   if (p.pageLayout) e.set('f/pageLayout', s(p.pageLayout));
+  // Locked pages (#345, D-169): one setting; none = unlocked.
+  if (p.pageLock) e.set('f/pageLock', s(p.pageLock));
   // Colours of the script (#278, D-147): a heading rule one item each (its place in `o` – two people adding
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
@@ -289,6 +305,10 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // Paragraph alternates (#346, D-172): one item each (its place among the paragraph's in `o`); switching
   // rewrites only the alternate taken in; unknown alternates write nothing.
   for (const a of p.alts ?? []) e.set(`alt/${a.id}`, s(a));
+  // Stash (#355, D-173): an item one record, each of its paragraphs one record (`s` = its item, `o` = its
+  // place) – two people editing different paragraphs of one item never overwrite each other; unknown writes nothing.
+  for (const x of p.stash?.items ?? []) e.set(`stash/${x.id}`, s(x));
+  for (const x of p.stash?.paras ?? []) e.set(`sblk/${x.id}`, s(x));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -423,6 +443,11 @@ export class SyncEngine {
    * it. They are written (with `f/rw` 5) only along with the first real edit of this session.
    */
   private joinOnly = new Map<string, string>();
+  /**
+   * #419: a document with the old one-value `f/meta` – the field items its conversion writes. Written (and
+   * `f/meta` deleted) in one transaction only along with the first real edit: opening writes nothing.
+   */
+  private metaJoin: Map<string, string> | null = null;
   /** Whether the user's script edits were written in this session (pushBlocks). */
   private edited = false;
 
@@ -439,7 +464,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       this.blocks.push(p.blocks.map(blockToMap));
-      for (const [k, v] of projectEntries(p)) {
+      for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
         const [col, key] = splitKey(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;
         this.map(col).set(key, v);
@@ -583,7 +608,10 @@ export class SyncEngine {
         format: 'aidraft',
         version: 1,
         blocks: blocks.length ? blocks : base.blocks,
-        meta: get('f/meta', base.meta),
+        // #419: the field items over the old one value (a document not converted yet has only `f/meta`).
+        meta: ((fields) => (fields.length ? { ...((x) => (isObj(x) ? x : {}))(get('f/meta', null)), ...Object.fromEntries(fields) } : get('f/meta', base.meta)))(
+          [...values].filter(([k, v]) => k.startsWith('meta/') && typeof v === 'string').map(([k, v]) => [k.slice(5), v]),
+        ),
         // Never the local project's (G4): the join must come out the same on every client – none = the defaults.
         plotLines: get('f/plotLines', []),
         pageSize: get('f/pageSize', base.pageSize),
@@ -618,6 +646,7 @@ export class SyncEngine {
         shots: ordered('shots'),
         shotOpts: get('f/shotOpts', undefined),
         pageLayout: get('f/pageLayout', undefined),
+        pageLock: get('f/pageLock', undefined),
         // Always known here (the document is the shared truth – D-147).
         scriptColors: {
           rules: ordered<{ id: string; o?: unknown }>('hrule'),
@@ -638,6 +667,8 @@ export class SyncEngine {
         },
         // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
         alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
+        // The stash (D-173): known here as alternates are; a project that never had one stays without it.
+        stash: ((it, pa) => (it.length || pa.length || base.stash ? { items: it, paras: pa } : undefined))(items('stash'), items('sblk')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -649,7 +680,7 @@ export class SyncEngine {
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
-      if (commit) entries = projectEntries(result, orderOf(values));
+      if (commit) entries = docEntries(projectEntries(result, orderOf(values)), result.meta);
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -682,6 +713,12 @@ export class SyncEngine {
     // really are old-format beats – a broken entry is still neither rewritten nor deleted.
     if (!hasActsOrLanes) {
       for (const [k, v] of values) if (k.startsWith('beats/') && isObj(v) && 'kind' in v) shadow.set(k, kv.get(k)!);
+    }
+    // #419: an old `f/meta` stays in the shadow (the conversion deletes it); the field items are its conversion.
+    this.metaJoin = null;
+    if (kv.has('f/meta')) {
+      shadow.set('f/meta', kv.get('f/meta')!);
+      this.metaJoin = new Map([...entries].filter(([k]) => k.startsWith('meta/') && !kv.has(k)));
     }
     this.shadowKV = shadow;
     this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
@@ -731,9 +768,11 @@ export class SyncEngine {
   differsFromRead(p: Project): boolean {
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
-    const cur = projectEntries(p, this.prevOrder());
-    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
-    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    // The conversion of an old `f/meta` (#419) is no edit of the user's.
+    const cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.metaJoin?.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k) && !(k === 'f/meta' && this.metaJoin)) return true;
+    for (const k of this.metaJoin?.keys() ?? []) if (!cur.has(k)) return true; // a field cleared
     return false;
   }
 
@@ -769,8 +808,9 @@ export class SyncEngine {
 
   /** Whether `cur` changes something beyond the join of lines not written yet (D-132). */
   private userChanged(cur: Map<string, string>): boolean {
-    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.joinOnly.get(k) !== v) return true;
-    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.joinOnly.get(k) !== v && this.metaJoin?.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k) && !(k === 'f/meta' && this.metaJoin)) return true;
+    for (const k of this.metaJoin?.keys() ?? []) if (!cur.has(k)) return true; // a field cleared
     return false;
   }
 
@@ -868,10 +908,23 @@ export class SyncEngine {
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
-    const cur = projectEntries(p, this.prevOrder());
+    let cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
+    // #419: the old `f/meta` is converted to field items only along with a real edit (opening, collaborators'
+    // updates and leaving write nothing); then all of it in this transaction.
+    const join = this.metaJoin;
+    const changed = this.userChanged(cur);
+    if (join && !changed) {
+      cur = new Map([...cur].filter(([k]) => !join.has(k)));
+      cur.set('f/meta', this.shadowKV.get('f/meta')!);
+    } else if (join && this.map('meta').size) {
+      // A collaborator converted it meanwhile: only the fields this user changed are written (a cleared one
+      // deleted), never the rest of an old state over theirs.
+      for (const k of join.keys()) if (!cur.has(k)) this.shadowKV.set(k, join.get(k)!);
+      cur = new Map([...cur].filter(([k, v]) => join.get(k) !== v));
+    }
     // D-132: merely having a document of an older app open (remote updates, leaving) never joins its
     // lines – that would make it read-only for the older app. The join goes with the first real edit.
-    if (this.writeLevel() < LINES_LEVEL && !this.edited && !this.userChanged(cur)) return;
+    if (this.writeLevel() < LINES_LEVEL && !this.edited && !changed) return;
     // A canvas section that is unknown (project last saved by an app version without the canvas,
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
     const canvas = p.beatBoard.canvas;
@@ -907,6 +960,11 @@ export class SyncEngine {
     }
     // Unknown alternates (an older file, D-172) delete nothing either.
     if (!p.alts || altsPartial.has(p)) keep.add('alt');
+    // An unknown stash (an older file, D-173) deletes nothing either.
+    if (!p.stash || stashPartial.has(p)) {
+      keep.add('stash');
+      keep.add('sblk');
+    }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -1008,6 +1066,8 @@ export class SyncEngine {
       // opening a project writes nothing). Conversion starts with the next push.
       if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);
     }, LOCAL_ORIGIN);
+    // #419: converted (the old `f/meta` deleted with this write) – from now on only field items.
+    if (!cur.has('f/meta')) this.metaJoin = null;
   }
 
   // ------------------------------------------------------------------ images (D-084)

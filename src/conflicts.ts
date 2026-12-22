@@ -258,6 +258,8 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
   for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.paras ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.items ?? []) if (has(x.heading)) x.heading = strip(x.heading!);
   // The intro pages (#344, D-168) merge as a longer text: printed without markers.
   const intro = (out.meta as { intro?: string }).intro;
   if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
@@ -294,6 +296,8 @@ const FIELD_NAMES: Record<string, string> = {
   synopsis: 'synopse',
   type: 'typ',
   color: 'barva',
+  // A dual dialogue mark of a joined / deleted element (#350): its record names it.
+  dual: 'dvojitý dialog',
   label: 'popisek',
   date: 'datum',
   callTime: 'čas srazu',
@@ -377,6 +381,8 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'wtask') root = byId(p.work?.tasks, item);
   else if (col === 'wst') root = byId(p.work?.statuses, item);
   else if (col === 'alt') root = byId(p.alts, item);
+  else if (col === 'stash') root = byId(p.stash?.items, item);
+  else if (col === 'sblk') root = byId(p.stash?.paras, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -477,6 +483,10 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;
     case 'alt':
       return `Alternativa odstavce · ${sub}`;
+    case 'stash':
+      return `Položka odkladiště · ${sub}`;
+    case 'sblk':
+      return `Odstavec v odkladišti · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':

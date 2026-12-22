@@ -21,7 +21,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
@@ -74,6 +74,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
   alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
+  // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -239,6 +243,8 @@ export interface NoticeDetail {
   lostBlocks?: number;
   /** Of those elements: only split here, not otherwise edited (MergeReport.splitBlocks, #32). */
   splitBlocks?: number;
+  /** Of the conflicts: a colour / dual mark of a joined or deleted element (MergeReport.lostFields). */
+  lostFields?: { here: number; there: number; records: number; color: boolean; dual: boolean };
   /** Of the conflicts: texts with the other version in a marker (MergeReport.marked). */
   marked?: number;
   /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
@@ -255,8 +261,12 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
   const copies = copySentence(d.copies ?? []);
   if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}`;
-  const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts);
-  const kept = conflicts - lost;
+  // A colour / dual mark of a joined or deleted element (#350): told on its own, never as a text kept.
+  const fRecs = Math.min(Math.max(d.lostFields?.records ?? 0, 0), conflicts);
+  const fHere = fRecs ? Math.max(d.lostFields?.here ?? 0, 0) : 0;
+  const fThere = fRecs ? Math.max(d.lostFields?.there ?? 0, 0) : 0;
+  const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts - fRecs);
+  const kept = conflicts - lost - fRecs;
   const parts: string[] = [head];
   if (kept) {
     const at = kept === 1 ? 'na 1 místě' : `na ${kept} místech`;
@@ -282,9 +292,15 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
           : `Text ${split} bloků, které jste rozdělili, druhá verze smazala: zůstal smazaný, najdete ho v seznamu konfliktů.`,
       );
   }
+  if (fHere || fThere) {
+    const what = d.lostFields?.color && d.lostFields?.dual ? 'barvu nebo dvojitý dialog' : d.lostFields?.dual ? 'dvojitý dialog' : 'barvu';
+    const rows = (n: number) => (n === 1 ? 'u 1 řádku' : `u ${n} řádků`);
+    if (fThere) parts.push(`Druhá verze změnila ${what} ${rows(fThere)}, ${fThere === 1 ? 'který jste ale mezitím spojili s jiným řádkem nebo smazali' : 'které jste ale mezitím spojili s jinými řádky nebo smazali'} – změna se nepřenesla, najdete ji v seznamu konfliktů.`);
+    if (fHere) parts.push(`Změnili jste ${what} ${rows(fHere)}, ${fHere === 1 ? 'který ale druhá verze mezitím spojila s jiným řádkem nebo smazala' : 'které ale druhá verze mezitím spojila s jinými řádky nebo smazala'} – změna se nepřenesla, najdete ji v seznamu konfliktů.`);
+  }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
-  else if (!copies && !d.hadCopies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  else if (!copies && !d.hadCopies && !fHere && !fThere) parts.push('Nic se neztratilo, ale zkontrolujte to.');
   return parts.join(' ');
 }
 
@@ -342,6 +358,13 @@ export interface MergeReport {
   lostBlocks: number;
   /** Of `lostBlocks`: elements only split here, not otherwise edited (#32). */
   splitBlocks?: number;
+  /**
+   * Of `found`: a colour or a dual dialogue mark set on an element the other side joined with another one
+   * or deleted (#350, the owner's decision 2026-12-22): the join / deletion wins, the change is told and
+   * kept as a record. `here` / `there` = elements set in this / the other version, `records` = their
+   * records (an element with both: two); never in `lostEdits`.
+   */
+  lostFields?: { here: number; there: number; records: number; color: boolean; dual: boolean };
   /** Of `found`: texts whose other version is in a marker. */
   marked: number;
 }
@@ -446,6 +469,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
       if (k === 'f/plotLines') continue;
+      // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
+      // start, not text: never merged anchor by anchor).
+      if (k === 'f/pageLock') {
+        a.doc.getMap<string>('f').set('pageLock', lv);
+        continue;
+      }
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -476,9 +505,26 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
       const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      // The metadata is one item per field in the document (#419): the merged fields written there.
+      if (k === 'f/meta') {
+        const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
+        const m = a.doc.getMap<string>('meta');
+        for (const [fk, fv] of fields) m.set(fk.slice(5), fv);
+        for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
+        continue;
+      }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
+
+  // Locked pages (#345): unlocked on one side while the other only moved anchors inside their elements (typing)
+  // – the unlock wins (a write would otherwise beat the delete).
+  const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
+  const bl = eb.get('f/pageLock');
+  const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+    a.doc.getMap<string>('f').delete('pageLock');
+  }
 
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
@@ -497,6 +543,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.work && !remote.work) delete merged.work;
   // Alternates neither side knows (both older files) stay unknown (D-172).
   if (!local.alts && !remote.alts) delete merged.alts;
+  // A stash neither side knows (both older files) stays unknown (D-173).
+  if (!local.stash && !remote.stash) delete merged.stash;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
@@ -561,7 +609,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const lostHere = new Set<string>();
   /** Of those: elements only split here (no other edit) – the message says so (#32). */
   const splitHere = new Set<string>();
-  const record = (id: string, field: 'text' | 'synopsis', v: string) => {
+  /** Colour / dual mark records of joined or deleted elements (#350): the side that set it. */
+  const fieldSide = new Map<string, 'local' | 'remote'>();
+  const record = (id: string, field: 'text' | 'synopsis' | 'color' | 'dual', v: string) => {
     const place = { col: 'blocks', item: id, field };
     if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
   };
@@ -579,6 +629,19 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const x = split.side === 'local' ? L.get(id) : R.get(id);
       if (x?.synopsis && x.synopsis !== (o.synopsis ?? '')) record(id, 'synopsis', x.synopsis);
       continue;
+    }
+    // Only a colour or a dual mark set on the side that kept it (#350 – the other side joined it with
+    // another element or deleted it): the join / deletion wins, the change is told and kept as a record.
+    for (const [x, side] of [[L.get(id), 'local'], [R.get(id), 'remote']] as const) {
+      if (!x) continue;
+      if (x.color && x.color !== (o.color ?? '')) {
+        record(id, 'color', x.color);
+        fieldSide.set(id, side);
+      }
+      if (x.type === 'character' && x.dual === 1 && o.dual !== 1) {
+        record(id, 'dual', 'ano');
+        fieldSide.set(id, side);
+      }
     }
     const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
     if (!edited) continue;
@@ -603,7 +666,13 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // Conflict copies another device made, new here (#29): in neither the base nor the local list.
   const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
   report.copies = (merged.mergeConflicts ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !had.has(c.id));
-  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item));
+  const fieldRec = (c: MergeConflict) => c.place?.col === 'blocks' && (c.place.field === 'color' || c.place.field === 'dual') && fieldSide.has(c.place.item);
+  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item) && !fieldRec(c));
+  const fieldRecs = report.found.filter(fieldRec);
+  if (fieldRecs.length) {
+    const items = (side: 'local' | 'remote') => new Set(fieldRecs.filter((c) => fieldSide.get(c.place!.item) === side).map((c) => c.place!.item)).size;
+    report.lostFields = { here: items('local'), there: items('remote'), records: fieldRecs.length, color: fieldRecs.some((c) => c.place!.field === 'color'), dual: fieldRecs.some((c) => c.place!.field === 'dual') };
+  }
   report.lostEdits = lostRecs.length;
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;

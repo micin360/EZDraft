@@ -5,8 +5,8 @@ description = "AIDraft – lightweight open-source screenwriting app"
 authors = ["AIDraft contributors"]
 license = "MIT"
 edition = "2021"
-# File::lock / try_lock (src/localfile.rs, D-075)
-rust-version = "1.89"
+# File::lock / try_lock (src/localfile.rs, D-075); 1.90 for tauri-plugin-updater (D-184)
+rust-version = "1.90"
 
 [lib]
 # staticlib/cdylib are required for the iOS / Android builds.
@@ -33,6 +33,8 @@ tauri-plugin-single-instance = "=2.5.5"
 # The aidraft:// scheme on Windows (the page of the e-mail links opens the app – D-183); the app reads
 # nothing from such a link (src/windows.rs `is_link`)
 tauri-plugin-deep-link = "2"
+# Updates: check, download, signature check and install (src/updates.rs, D-184); the version pinned
+tauri-plugin-updater = "=2.14.1"
 
 [dev-dependencies]
 # tauri::test::mock_app for the scope tests (lib.rs, D-164) – tests only

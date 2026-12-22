@@ -8,7 +8,7 @@
  * voices differ between devices), per project.
  */
 import type { Block, ElementType } from './types';
-import { characterName } from './scenes';
+import { characterName, isOmittedHeading } from './scenes';
 import { stripInvisible } from './shorttext';
 
 // ------------------------------------------------------------------ what is read
@@ -68,6 +68,8 @@ export function readItem(blocks: readonly Block[], index: number, o: ReadOptions
     case 'transition':
       return o.trans ? item(null) : null;
     case 'scene':
+      // An omitted scene's „OMITTED“ (#355) is no heading to read.
+      return o.heads && !isOmittedHeading(blocks[index]) ? item(null) : null;
     case 'act':
       return o.heads ? item(null) : null;
     default:

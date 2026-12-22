@@ -61,6 +61,13 @@
     "fs": {
       "requireLiteralLeadingDot": true,
       "scopeDroppedPaths": false
+    },
+    "updater": {
+      "pubkey": "",
+      "endpoints": [],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {
