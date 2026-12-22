@@ -3,7 +3,7 @@
 // (normalizeProject), the shared document and the merge of two devices, the schedule and the budget.
 import * as Y from 'yjs';
 import { getScenes } from '../src/scenes';
-import { newProject, normalizeProject, BD_MARKS_MAX, type Block, type Project } from '../src/types';
+import { newProject, normalizeProject, BD_MARKS_MAX, BUDGET_CATEGORIES, type Block, type Project } from '../src/types';
 import { stableStringify, SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { link, newEntity, removeEntity } from '../src/bible';
@@ -31,6 +31,7 @@ import {
   setCategory,
   stem,
   suggestMarks,
+  suggestionChecked,
   tagSpan,
   trimAnchor,
 } from '../src/breakdowntags';
@@ -154,6 +155,8 @@ const at = (p: Project, id: string, word: string) => {
   eq('a Bible item takes the word before the dictionary', s2.find((s) => s.quote === 'auto')?.entityId, golf.id);
   eq('the whole script', suggestMarks(p, scenes, null).length, s1.length + s2.length);
   eq('without the dictionary only the Bible', suggestMarks(p, scenes, null, false).map((s) => s.quote), ['auto', 'auto']);
+const both = suggestMarks(p, scenes, null);
+eq('checked in advance: only the Bible’s suggestions, never the dictionary’s (owner after G4)', [both.filter(suggestionChecked).every((s) => s.entityId === golf.id), both.filter(suggestionChecked).length, both.some((s) => !s.entityId && suggestionChecked(s))], [true, 2, false]);
   const all = suggestMarks(p, scenes, null);
   const n = acceptSuggestions(p.bible, all);
   eq('accepted: the marks, a new item per word once (both forms of „pistole“ – one item)', [n, p.bible.entities.filter((e) => e.bd === 'weapons').length], [all.length, 1]);
@@ -360,7 +363,9 @@ const at = (p: Project, id: string, word: string) => {
   eq('the budget has a line for a marked item with a day rate (equipment)', [!!line, line?.category], [true, 'equipment']);
   const coat = tagSpan(p.bible, at(p, 'a2', 'Výbuch'), 'wardrobe')!;
   coat.entity.dayRate = 200;
-  eq('… its budget category by the breakdown’s (Kostýmy → štáb), not by its kind', budgetLines(p, scenes).find((x) => x.id === 'auto:' + coat.entity.id)?.category, 'crew');
+  eq('… its budget category by the breakdown’s (Kostýmy → kostýmy a masky), not by its kind', budgetLines(p, scenes).find((x) => x.id === 'auto:' + coat.entity.id)?.category, 'wardrobe');
+  eq('… masks too, in the same own group, not the crew (owner after G4)', [catInfo('makeup', p.bible)?.budget, catInfo('wardrobe', p.bible)?.budget], ['wardrobe', 'wardrobe']);
+  eq('… the group is in the budget, after the crew', BUDGET_CATEGORIES.map((c) => c.id).indexOf('wardrobe') - BUDGET_CATEGORIES.map((c) => c.id).indexOf('crew'), 1);
   // A character marked in a scene without its cue joins the cast; an extra is listed with the items
   const q = clone(base);
   tagSpan(q.bible, at(q, 'a2', 'auto'), 'cast');
