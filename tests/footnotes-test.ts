@@ -154,7 +154,7 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   const f = toFountain(emptyMeta(), blocks, marks);
   eq('E1 Fountain: a note after the whole speech (never inside it)', /PETR\nAhoj\.\n\n\[\[Poznámka pod čarou 1: Pozdrav\.\]\]\n\nOdejde\./.test(f), true);
   eq('E2 … an empty footnote keeps its number but writes nothing; a working note\'s never', [f.includes('čarou 2'), f.includes('Ne.')], [false, false]);
-  eq('E3 FDX says footnotes are left out', /Poznámka pod čarou se do FDX nepřenáší/.test(fdxLeftOut(blocks, flatMarks(marks, blocks)) ?? ''), true);
+  eq('E3 FDX says footnotes are left out', /2 poznámky pod čarou se do FDX nepřenáší/.test(fdxLeftOut(blocks, flatMarks(marks, blocks)) ?? ''), true);
   eq('E4 … not those of a working note', fdxLeftOut([B('w', ' ', 'note')], flatMarks(new Map([['w', [fn(0, 'n', 'a')]]]), [B('w', 'ab', 'note')])), null);
   eq('E5 plain text: the number, then the text at the full width', [footnoteText(1, 'Poznámka.', 60), footnoteText(12, 'a b', 60)], [['1   Poznámka.'], ['12  a b']]);
   const sb = [B('a', 'Petr sedí.')];
