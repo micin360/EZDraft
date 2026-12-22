@@ -45,8 +45,11 @@ export function openColorPop(anchor: HTMLElement, current: string | undefined, o
   body.className = 'color-pop-body';
   const modes = document.createElement('div');
   modes.className = 'color-pop-modes';
-  const swatchesBtn = modeButton('Swatches');
-  const wheelBtn = modeButton('Color wheel');
+  // Czech like the rest of the app (#308), also for screen readers (the group named, each mode its label).
+  modes.setAttribute('role', 'group');
+  modes.setAttribute('aria-label', 'Způsob výběru barvy');
+  const swatchesBtn = modeButton('Vzorník');
+  const wheelBtn = modeButton('Barevné kolo');
   modes.append(swatchesBtn, wheelBtn);
   el.append(modes, body);
   (opts.container ?? document.body).append(el);
