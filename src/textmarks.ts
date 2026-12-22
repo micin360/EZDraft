@@ -582,11 +582,13 @@ export function keepNotes(spans: readonly Span[], from: readonly Span[], fromTex
   };
   const out = [...spans];
   for (const m of lost) {
-    // Its character with up to 7 before it.
-    const ctx = fromText.slice(Math.max(0, m.s - 7), m.s + 1);
+    // Its character with up to 7 before it; not found (the word before it changed): its own word.
+    const wide = fromText.slice(Math.max(0, m.s - 7), m.s + 1);
+    const word = /\S*$/.exec(fromText.slice(0, m.s + 1))?.[0] ?? '';
     let at = -1;
     let stretch = -1;
-    if (ctx.trim()) {
+    for (const ctx of [wide, word.length >= 3 && word !== wide ? word : '']) {
+      if (!ctx.trim() || at >= 0) continue;
       for (let i = text.indexOf(ctx); i >= 0 && at < 0; i = text.indexOf(ctx, i + 1)) {
         const j = i + ctx.length - 1;
         const k = inMarker(j);

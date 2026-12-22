@@ -11,7 +11,7 @@ import { merge3 } from '../src/local/merge';
 import { findMarkers } from '../src/conflicts';
 import { rebaseMarks } from '../src/undorebase';
 import { altsFor, applyAltStep, altEntries, cycleAlt, diffAlts, keepEdit, restoreOrphan, saveAsAlt, updateAltText } from '../src/alts';
-import { insertAt, itemBlocks, itemParas, knownVersions, marksOf, omitScene, returnItem, saveItemDoc, takeSelection, typedIntoStashed, unomitScene, versionKey, withMarks, type MBlock, type ScriptResult } from '../src/stash';
+import { cutRange, insertAt, itemBlocks, itemParas, knownVersions, marksOf, omitScene, returnItem, saveItemDoc, takeSelection, typedIntoStashed, unomitScene, versionKey, withMarks, type MBlock, type ScriptResult } from '../src/stash';
 import { cleanSpans, cleanTextMarks, flatMarks, groupMarks, keepNotes, noteIds, renewNotes, shiftMany, type Span } from '../src/textmarks';
 import { cleanAlt, cleanStashItem, cleanStashPara, newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -104,6 +104,10 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
 
   // Put back into the middle of a formatted paragraph: each part keeps its own formatting.
   const into = insertAt([{ ...B('x', 'Ahoj světe.'), fm: [bold(0, 4), bold(5, 10)] }], { id: 'x', offset: 5 }, [{ ...B('y', 'Vloženo.'), fm: [fn(6, 'f9', 'p')] }], nid);
+  const multi = cutRange([{ ...B('p', 'Jedna dvě.'), fm: [bold(0, 5)] }, { ...B('q', 'Tři čtyři.'), fm: [bold(0, 3), bold(4, 9)] }], { id: 'p', offset: 6 }, { id: 'q', offset: 4 }, nid);
+  eq('T13 a cut across paragraphs: each part and each rest with its own formatting', [multi?.taken.map((b) => [b.text, b.fm ?? []]), multi?.script.map((b) => [b.text, b.fm ?? []])], [[['dvě.', []], ['Tři ', [bold(0, 3)]]], [['Jedna ', [bold(0, 5)]], ['čtyři.', [bold(0, 5)]]]]);
+  const lead = insertAt([{ ...B('x', 'Ahoj   světe.'), fm: [bold(7, 12)] }], { id: 'x', offset: 5 }, [B('y', 'Mezi.')], nid);
+  eq('T14 split before spaces: the tail without them, its formatting moved', lead.script.map((b) => [b.text, b.fm ?? []]), [['Ahoj ', []], ['Mezi.', []], ['světe.', [bold(0, 5)]]]);
   eq('T7 split: the head, the inserted one and the tail each with theirs', into.script.map((b) => [b.text, b.fm ?? []]), [['Ahoj ', [bold(0, 4)]], ['Vloženo.', [fn(6, 'f9', 'p')]], ['světe.', [bold(0, 5)]]]);
 
   // An item's document: a change of the formatting only is a change.
@@ -237,6 +241,11 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   const m2 = merge3(clone(base), clone(local), clone(remote)).project;
   eq('G1 every paragraph once, its id kept', m1.blocks.map((x) => x.id).sort(), ['A', 'B', 'C', 'H']);
   eq('G2 the formatting and footnote of the moved paragraph kept', groupMarks(m1.textMarks).get('A'), [bold(0, 4), fn(3, 'fa', 'Petr.')]);
+  // One side changed the text at both ends, the other bolded a word in the middle: the bold stays on its word.
+  const b4 = proj([B('A', 'Petr sedí u okna a čte.')]);
+  const l4 = proj([B('A', 'Pavel sedí u okna a píše.')]);
+  const r4 = proj([B('A', 'Petr sedí u okna a čte.')], { A: [bold(12, 16)] });
+  eq('G4 formatting between two changed places stays on its word (merge)', groupMarks(merge3(b4, l4, r4).project.textMarks).get('A'), [bold(13, 17)]);
   eq('G3 the same result twice (deterministic)', JSON.stringify([m1.blocks, m1.textMarks]) === JSON.stringify([m2.blocks, m2.textMarks]), true);
 }
 }
@@ -279,6 +288,7 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   eq('K1 found again by its words', notesOf(keepNotes([], from, 'Petr sedí.', 'Nyní Petr sedí.', new Set())), ['n@8:x']);
   eq('K2 not found: dropped, unless `last`', [notesOf(keepNotes([], from, 'Petr sedí.', 'Jana stojí.', new Set())), notesOf(keepNotes([], from, 'Petr sedí. ', 'Jana stojí. ', new Set(), { last: true }))], [[], ['n@10:x']]);
   eq('K3 found only inside a marker: before it', notesOf(keepNotes([], from, 'Petr sedí.', 'Jana ⟦druhá verze: Petr⟧', new Set(), { markers: [{ start: 5, end: 23 }] })), ['n@3:x']);
+  eq('K5 the word before it changed: found by its own word', notesOf(keepNotes([], [fn(13, 'n', 'x')], 'Jana čte knihu.', 'Jana píše knihu.', new Set())), ['n@14:x']);
   eq('K4 skipped: there elsewhere or removed on purpose', notesOf(keepNotes([], from, 'Petr sedí.', 'Petr sedí.', new Set(['n']))), []);
 }
 
@@ -298,6 +308,8 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   const r3 = rebaseMarks(ms(T, old), ms(T, [...old, ...[bold(0, 4)]]), ms(gone, []), [B('a', gone)]);
   eq('R3 a footnote the step did not change, deleted with its text by the collaborator: stays gone', notesOf(r3?.get('a')), []);
   eq('R4 formatting between two changed places stays on its words (shiftMany)', shiftMany([bold(5, 9)], T, theirs), [bold(6, 10)]);
+  const r6 = rebaseMarks(ms(T, []), ms(T, [bold(5, 9)]), ms(theirs, []), [B('a', theirs)]);
+  eq('R6 the step\'s bold between two places the collaborator changed stays on its word', r6?.get('a'), [bold(6, 10)]);
   eq('R5 noteIds', [...noteIds([[fn(0, 'a', 'x')], [fn(1, 'b', 'y'), bold(0, 1)]])], ['a', 'b']);
 }
 

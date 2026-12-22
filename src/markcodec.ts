@@ -311,8 +311,25 @@ export function htmlRuns(html: string): Run[] | null {
   const runs: Run[] = [];
   let nodes = 0;
   let any = false;
+  // One footnote = one character (#359): a footnote's element over more text marks its first character only.
+  const fnSeen = new Set<string>();
   const push = (t: string, f: Format) => {
     if (!t) return;
+    if (f.fn) {
+      const { fn, ...rest } = f;
+      if (fnSeen.has(fn.id)) f = rest;
+      else {
+        fnSeen.add(fn.id);
+        if (t.length > 1) {
+          add(t[0], f);
+          t = t.slice(1);
+          f = rest;
+        }
+      }
+    }
+    add(t, f);
+  };
+  const add = (t: string, f: Format) => {
     const last = runs[runs.length - 1];
     if (last && STYLE_KINDS.every((k) => !!last.f[k] === !!f[k]) && last.f.highlight === f.highlight && last.f.fn?.id === f.fn?.id) last.t += t;
     else runs.push({ t, f });

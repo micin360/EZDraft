@@ -45,7 +45,9 @@ export const marksOf = (blocks: readonly MBlock[]): TextMark[] => flatMarks(new 
  * What a paragraph says – its text with its formatting and footnotes (#359) – for knowing whether text exists
  * somewhere already.
  */
-export const versionKey = (text: string, fm: readonly Span[] | undefined): string => `${text}\u0000${spansKey(tidy(fm ?? [], text.length))}`;
+export const versionKey = (text: string, fm: readonly Span[] | undefined): string =>
+  // A footnote by its text and place (its id may be renewed where the text went back).
+  `${text}\u0000${spansKey(tidy(fm ?? [], text.length).map((m) => (m.n ? { ...m, n: { id: 'x', text: m.n.text } } : m)))}`;
 
 /** The versions (versionKey) of the script's and the stash's paragraphs. */
 export function knownVersions(p: Pick<Project, 'blocks' | 'textMarks' | 'stash'>): Set<string> {

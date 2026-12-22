@@ -29,6 +29,8 @@ const bold = (s: number, e: number): Span => ({ s, e, k: 'bold' });
   eq('H3 HTML from elsewhere never makes a footnote', JSON.stringify(alignRuns(htmlRuns(foreign) ?? [], ['Petr <sedí>.'])).includes('footnote'), false);
   const bad = toHtml([{ text: 'ab', spans: [] }]).replace('<p>ab</p>', '<p>a<span data-fn="bad id" data-fn-text="x">b</span></p>');
   eq('H4 an invalid one is no footnote', htmlRuns(bad), null);
+  const wide = toHtml([{ text: 'abc', spans: [] }]).replace('<p>abc</p>', '<p><span data-fn="w" data-fn-text="t">abc</span></p>');
+  eq('H6 a footnote element over more text: on its first character only', alignRuns(htmlRuns(wide)!, ['abc']), [[fn(0, 'w', 't')]]);
   const two = toHtml([{ text: 'ab', spans: [fn(0, 'x', '1'), fn(1, 'y', '2')] }]);
   eq('H5 two footnotes next to each other stay two', alignRuns(htmlRuns(two)!, ['ab']), [[fn(0, 'x', '1'), fn(1, 'y', '2')]]);
 }
