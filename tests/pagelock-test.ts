@@ -206,6 +206,7 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('A-pages added: said (at most three named)', lockedPagesNotice(['1', '2', '3'], ['1', '1A', '2', '2A', '2B', '2C', '3'])?.includes('přibyly strany 1A, 2A, 2B …'), true);
   eq('a joined number added: said', lockedPagesNotice(['1', '2', '3'], ['1', '2–3'])?.includes('2–3'), true);
   eq('nothing new (fewer A-pages or the same): none', [lockedPagesNotice(['1', '1A', '2'], ['1', '2']), lockedPagesNotice(['1', '1A', '2'], ['1', '1A', '2'])], [null, null]);
+  eq('only plain numbers added at the end: none (they are not A-pages)', lockedPagesNotice(['1', '2'], ['1', '2', '3', '4']), null);
   eq('not locked (no labels): none', lockedPagesNotice(undefined, undefined), null);
 }
 

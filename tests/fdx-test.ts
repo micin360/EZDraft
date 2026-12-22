@@ -316,6 +316,7 @@ const xmlOf = (nums: string[]) =>
   const ra = back.blocks.find((b) => b.text === 'Petr čeká u okna.')!;
   const marks = back.revisions?.marks[ra.id]?.m.map(([s, e, r]) => [s, e, back.revisions!.list.find((x) => x.id === r)?.name]);
   eq('round trip: the sets, their colours by the Czech names and the marks', [names, back.revisions?.list.map((r) => r.color?.name), marks], [['Modrá', 'Růžová'], ['Modrá', 'Růžová'], [[0, 4, 'Modrá'], [11, 17, 'Růžová']]]);
+  eq('an earlier set current: it is the active one', /<Revisions ActiveSet="1"/.test(toFdx(emptyMeta(), blocks, undefined, { ...rs, current: 'r1' })), true);
   eq('no revisions: no sets, plain text', [/<Revisions/.test(toFdx(emptyMeta(), blocks)), /<Text RevisionID/.test(toFdx(emptyMeta(), blocks, undefined, { active: false, current: null, list: [], marks: {} }))], [false, false]);
 }
 
