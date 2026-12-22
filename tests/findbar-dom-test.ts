@@ -248,6 +248,11 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   await type(input(), 'x');
   eq('L1 more than 5000 matches: „5000+“', total(), 'z 5000+');
   ed.undo();
+  ed.replaceBlocks([...ed.getBlocks(), B('big', 'x '.repeat(5000))]);
+  await type(input(), 'xx');
+  await type(input(), 'x');
+  eq('L2 exactly 5000 matches: no „+“', total(), 'z 5000');
+  ed.undo();
   await type(input(), 'petr');
 }
 
