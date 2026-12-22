@@ -339,6 +339,21 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   set(bu, 'a1', 'Petr vtrhne do pokoje.');
   set(bu, 'a3', 'Leje.');
   eq('unrelated changes: no group', plan(b0, clone(b0), bu).items.map((x) => x.group), [undefined, undefined]);
+  // The previous paragraph had the deleted text already: no join, decided alone.
+  const m2 = clone(b0);
+  set(m2, 'd1', 'Je tu někdo? Nikdo neodpovídá.');
+  const b2 = clone(m2);
+  set(b2, 'd1', 'Je tu vůbec někdo? Nikdo neodpovídá.');
+  b2.blocks = b2.blocks.filter((x) => x.id !== 'a2');
+  eq('a deletion beside a change containing its text since before: no group', plan(m2, clone(m2), b2).items.map((x) => x.group), [undefined, undefined]);
+  // Split in the main version, the branch edited one part: one change, no group of one.
+  const m3 = clone(b0);
+  m3.blocks.splice(m3.blocks.findIndex((x) => x.id === 'd1'), 1, B('d1', 'dialogue', 'Je tu někdo?'), B('d9', 'dialogue', 'Haló, ozvěte se.'));
+  const b3 = clone(b0);
+  set(b3, 'd1', 'Je tu někdo? Haló, ozvěte se!');
+  const p3 = plan(b0, m3, b3);
+  eq('a group has two changes or more', p3.items.every((x) => !x.group || p3.items.filter((y) => y.group === x.group).length > 1), true);
+  eq('…here none', p3.items.map((x) => x.group ?? '-'), p3.items.map(() => '-'));
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
