@@ -123,7 +123,7 @@ export const NO_FOLDER_PICKER_MSG = 'Na tomto zařízení zatím nejde vybrat sl
 export function wideWarning(path: string, kind: WideKind, lasting = false): string {
   // A project library (D-164) is granted at every start until removed – said so, never "until closed".
   const how = lasting ? 'natrvalo (při každém spuštění, dokud ji v Nastavení neodeberete)' : 'do zavření';
-  return `Vybraná složka „${nameOf(path)}“ je ${WIDE_WHAT[kind]}. Přístup k ní by aplikaci ${how} všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\n${shownPath(path)}`;
+  return `Vybraná složka „${nameOf(path)}“ je ${WIDE_WHAT[kind]}. Přístup k ní by aplikaci ${how} zpřístupnil všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\n${shownPath(path)}`;
 }
 
 /** The warning's answer: only the "allow anyway" button allows; anything else (closed, Esc, unknown) never does. */
