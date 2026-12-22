@@ -218,9 +218,15 @@ for (const c of COLS) {
       const ra = a.read(start);
       const rb = b.read(project());
       eq(`${t}: deleted × moved: deleted on both sides, nothing to send`, [base(ra), base(rb), a.differsFromRead(ra), b.differsFromRead(rb)], [['ka:', 'kb:', 'kd:', 'ke:'], ['ka:', 'kb:', 'kd:', 'ke:'], false, false]);
+      // Opening (a push without an edit) writes nothing – not even the cleanup (it would raise the format number).
+      const idle = watch(a, 'pord');
+      a.pushData(ra);
+      eq(`${t}: …a push without an edit leaves the place left of it`, [idle, a.doc.getMap('pord').has(P('kc'))], [[], true]);
+      const rec = watch(a, c.col);
       edit(c, ra, 'ka', 'A – úprava');
       a.pushData(ra);
-      eq(`${t}: …the place left of it removed with the next edit`, a.doc.getMap('pord').has(P('kc')), false);
+      exchange(a, b);
+      eq(`${t}: …removed with the next edit (only the edited record written), both sides alike`, [a.doc.getMap('pord').has(P('kc')), b.doc.getMap('pord').has(P('kc')), [...new Set(rec)], base(b.read(project()))], [false, false, ['ka'], ['ka:', 'kb:', 'kd:', 'ke:']]);
     }
     // ---- an edit of an item while a collaborator deletes it: the edit keeps it, at its old place
     {
@@ -234,6 +240,63 @@ for (const c of COLS) {
       const rb = b.read(project());
       const exp = [`ka:${v0.ka}`, `kb:${v0.kb}`, 'kc:C – kolega', `kd:${v0.kd}`, `ke:${v0.ke}`];
       eq(`${t}: edited × deleted: kept with the edit, both sides alike, nothing to send`, [view(c, ra), view(c, rb), a.differsFromRead(ra), b.differsFromRead(rb)], [exp, exp, false, false]);
+    }
+    // ---- an item added by this version (a place of its own, no old one in the record): deleted while a
+    // collaborator edits it – kept with the edit, last (its place went), nothing to send, nothing rewritten
+    {
+      const { a, b, pa } = pair(start, first);
+      const l = c.list(pa);
+      c.set(pa, [...l.slice(0, 1), c.make('k0') as { id: string }, ...l.slice(1)]);
+      a.pushData(pa);
+      exchange(a, b);
+      const qa = a.read(start);
+      const qb = b.read(project());
+      eq(`${t}: added – a place of its own, no old one in the record`, [a.doc.getMap('pord').has(P('k0')), 'o' in (JSON.parse(a.doc.getMap<string>(c.col).get('k0')!) as object), base(qb)], [true, false, ['ka:', 'k0:', 'kb:', 'kc:', 'kd:', 'ke:']]);
+      const rec = watch(a, c.col);
+      const place = watch(a, 'pord');
+      c.set(qa, c.list(qa).filter((x) => x.id !== 'k0'));
+      edit(c, qb, 'k0', 'N – kolega');
+      a.pushData(qa);
+      eq(`${t}: …its deletion writes its record and its place, nothing else`, [[...new Set(rec)], [...new Set(place)]], [['k0'], [P('k0')]]);
+      b.pushData(qb);
+      exchange(a, b);
+      const ra = a.read(start);
+      const rb = b.read(project());
+      const exp = [`ka:${v0.ka}`, `kb:${v0.kb}`, `kc:${v0.kc}`, `kd:${v0.kd}`, `ke:${v0.ke}`, 'k0:N – kolega'];
+      eq(`${t}: …edited × deleted: kept with the edit, last, both sides alike, nothing to send`, [view(c, ra), view(c, rb), a.differsFromRead(ra), b.differsFromRead(rb), a.doc.getMap('pord').has(P('k0'))], [exp, exp, false, false, false]);
+      const rec2 = watch(b, c.col);
+      const place2 = watch(b, 'pord');
+      edit(c, rb, 'ka', 'A – znovu');
+      b.pushData(rb);
+      eq(`${t}: …the next edit writes only its record`, [[...new Set(rec2)], place2], [['ka'], []]);
+    }
+    // ---- both move one item at once (to the start and to the end): the same on both sides, no record written
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      const recA = watch(a, c.col);
+      const recB = watch(b, c.col);
+      reorder(c, pa, ['kd', 'ka', 'kb', 'kc', 'ke']);
+      reorder(c, pb, ['ka', 'kb', 'kc', 'ke', 'kd']);
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const [va, vb] = both(c, a, b, start);
+      eq(`${t}: both move one item: the same on both sides, one of the two places, no record written`, [va, [['kd:', 'ka:', 'kb:', 'kc:', 'ke:'], ['ka:', 'kb:', 'kc:', 'ke:', 'kd:']].some((x) => JSON.stringify(x) === JSON.stringify(base(a.read(start)))), recA, recB], [vb, true, [], []]);
+    }
+    // ---- both add an item at the same place: both kept, in one order on both sides (a tie by id)
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      const add = (p: Project, id: string) => {
+        const l = c.list(p);
+        c.set(p, [...l.slice(0, 2), c.make(id) as { id: string }, ...l.slice(2)]);
+      };
+      add(pa, 'kx');
+      add(pb, 'kw');
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const exp = ['ka:', 'kb:', 'kw:', 'kx:', 'kc:', 'kd:', 'ke:'];
+      eq(`${t}: both add at one place: both kept, the same order on both sides`, [base(a.read(start)), base(b.read(project()))], [exp, exp]);
     }
   }
 
@@ -250,6 +313,40 @@ for (const c of COLS) {
     reorder(c, got, ['ka', 'kc', 'kd', 'ke']);
     a.pushData(got);
     eq(`${c.col}: an old document – a deletion writes only the deletion`, [[...new Set(rec)], place], [['kb'], []]);
+  }
+
+  // ---- an old document with two equal places (an older app added two at once): a move between them numbers
+  // the places again – apart; no record rewritten, the same on both sides
+  {
+    const a = new SyncEngine('inline');
+    const b = new SyncEngine('inline');
+    a.seed(start);
+    const m = a.doc.getMap<string>(c.col);
+    m.set('kc', JSON.stringify({ ...(JSON.parse(m.get('kc')!) as object), o: 1 }));
+    exchange(a, b);
+    const pa = a.read(start);
+    eq(`${c.col}: equal old places – read by id`, base(pa), IDS.map((id) => `${id}:`));
+    const rec = watch(a, c.col);
+    reorder(c, pa, ['ka', 'kb', 'ke', 'kc', 'kd']);
+    a.pushData(pa);
+    exchange(a, b);
+    const exp = ['ka:', 'kb:', 'ke:', 'kc:', 'kd:'];
+    eq(`${c.col}: …a move between them: numbered again apart, no record written, both sides alike`, [base(a.read(start)), base(b.read(project())), rec], [exp, exp, []]);
+  }
+
+  // ---- an unknown list (a file of an app before shots / colours): its places are never deleted
+  if (c.col === 'shots' || c.col === 'hrule') {
+    const a = new SyncEngine('inline');
+    a.seed(start);
+    const pa = a.read(start);
+    reorder(c, pa, ['ke', 'ka', 'kb', 'kc', 'kd']);
+    a.pushData(pa);
+    const unknown = a.read(start);
+    if (c.col === 'shots') delete unknown.shots;
+    else delete unknown.scriptColors;
+    unknown.meta = { ...unknown.meta, title: 'Jiný název' };
+    a.pushData(unknown);
+    eq(`${c.col}: an unknown list keeps its places (an edit elsewhere)`, [a.doc.getMap('pord').has(P('ke')), base(a.read(start))], [true, ['ke:', 'ka:', 'kb:', 'kc:', 'kd:']]);
   }
 
   // ---- files: o = 0, 1, 2 … in the record, no places apart (the file's shape unchanged); a file merge keeps both sides
