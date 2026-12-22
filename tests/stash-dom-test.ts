@@ -1,0 +1,170 @@
+// The stash in a DOM (#355, D-173): the real ScriptEditor and the Odkladiště panel – move a selection into the
+// stash, edit an item's small document, return it at the caret, omit / restore a scene, rename and delete an
+// item; each one step of the script's Zpět / Znovu (the script and the stash together); read-only refused.
+// The app's modules are imported after the DOM is installed (never reordered before it).
+import { settle } from './dom-setup';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { StashView } = await import('../src/stashview');
+const { newProject } = await import('../src/types');
+const { itemBlocks, stashItems } = await import('../src/stash');
+type Project = import('../src/types').Project;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+let p: Project = newProject([
+  { id: 's1', type: 'scene', text: 'INT. BYT - NOC' },
+  { id: 'a1', type: 'action', text: 'Hana čte knihu.' },
+  { id: 'c1', type: 'character', text: 'HANA' },
+  { id: 'd1', type: 'dialogue', text: 'Kde jsi byl?' },
+  { id: 's2', type: 'scene', text: 'EXT. ULICE - NOC' },
+  { id: 'a2', type: 'action', text: 'Prší.' },
+]);
+const root = document.createElement('div');
+root.contentEditable = 'true';
+const panel = document.createElement('aside');
+panel.hidden = true;
+document.body.append(root, panel);
+const ed = new ScriptEditor(root, { change: () => {}, caret: () => {} });
+ed.load(p.blocks);
+await settle();
+
+let ro = false;
+const said: string[] = [];
+const view: InstanceType<typeof StashView> = new StashView(panel, {
+  editor: ed,
+  project: () => p,
+  refused: () => {
+    if (ro) said.push('jen pro čtení');
+    return ro;
+  },
+  readOnly: () => ro,
+  // As the app's refresh: the editor's script into the project.
+  sync: () => void (p.blocks = ed.getBlocks()),
+  // As the app's: saved and sent, the panel drawn again.
+  changed: () => {
+    p.blocks = ed.getBlocks();
+    view.refresh();
+  },
+  say: (t) => said.push(t),
+  showPanel: (open) => void (panel.hidden = !open),
+  restoreCaret: () => {},
+  showScript: () => {},
+});
+const texts = () => ed.getBlocks().map((b) => b.text);
+const undo = () => {
+  ed.undo();
+  p.blocks = ed.getBlocks();
+};
+const redo = () => {
+  ed.redo();
+  p.blocks = ed.getBlocks();
+};
+const before = texts();
+
+// ---- a selection across paragraphs into the stash: one step; undo / redo both together
+{
+  ed.selectRange('a1', 5, 15); // „čte knihu.“
+  // A selection over three paragraphs: from a1 offset 5 to d1 offset 3.
+  const sel = window.getSelection()!;
+  const r = document.createRange();
+  const a = ed.rangeFor('a1', 5, 5)!;
+  const b = ed.rangeFor('d1', 3, 3)!;
+  r.setStart(a.startContainer, a.startOffset);
+  r.setEnd(b.startContainer, b.startOffset);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  view.take();
+  await settle();
+  eq('moved: the script without the selection', texts(), ['INT. BYT - NOC', 'Hana ', ' jsi byl?', 'EXT. ULICE - NOC', 'Prší.']);
+  const it = stashItems(p)[0];
+  eq('…the stash has it (types kept, the cue its id)', itemBlocks(p, it.id).map((b) => [b.type, b.text]), [['action', 'čte knihu.'], ['character', 'HANA'], ['dialogue', 'Kde']]);
+  eq('…the panel opened and lists it', [panel.hidden, panel.querySelectorAll('.stash-item').length], [false, 1]);
+  undo();
+  eq('undo: the script and the stash as before', [texts(), stashItems(p).length], [before, 0]);
+  redo();
+  eq('redo: moved again', [texts().length, stashItems(p).length], [5, 1]);
+  undo();
+}
+
+// ---- a caret takes its paragraph; return at the caret (the item leaves the stash)
+{
+  ed.selectRange('d1', 2, 2);
+  view.take();
+  eq('a caret: its whole paragraph', [texts().includes('Kde jsi byl?'), itemBlocks(p, stashItems(p)[0].id).map((b) => b.id)], [false, ['d1']]);
+  ed.selectRange('a2', 5, 5);
+  const back = [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Vrátit do scénáře')!;
+  back.click();
+  await settle();
+  eq('returned after the caret’s paragraph (its id kept)', ed.getBlocks().slice(-2).map((b) => [b.id, b.text]), [['a2', 'Prší.'], ['d1', 'Kde jsi byl?']]);
+  eq('…the item left the stash', stashItems(p).length, 0);
+  undo();
+  eq('undo: back in the stash', [texts().includes('Kde jsi byl?'), stashItems(p).length], [false, 1]);
+  undo();
+  eq('undo again: the script as at first', texts(), before);
+}
+
+// ---- an item's small document: edited and saved, with its own history
+{
+  ed.selectRange('a2', 0, 0);
+  view.take();
+  const item = stashItems(p)[0];
+  const edit = [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Upravit')!;
+  edit.click();
+  await settle();
+  const doc = panel.querySelector<HTMLElement>('.stash-doc');
+  eq('the document opens with the item’s paragraphs', [!!doc, doc ? [...doc.querySelectorAll('.el')].map((e) => e.textContent) : []], [true, ['Prší.']]);
+  const el = doc!.querySelector<HTMLElement>('.el')!;
+  el.textContent = 'Leje jako z konve.';
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  view.endTyping();
+  eq('…an edit is saved into the item', itemBlocks(p, item.id).map((b) => b.text), ['Leje jako z konve.']);
+  const title = panel.querySelector<HTMLInputElement>('.stash-title')!;
+  title.value = 'Déšť';
+  title.dispatchEvent(new Event('change'));
+  eq('renamed (one step)', stashItems(p)[0].title, 'Déšť');
+  undo();
+  eq('undo: the old title', stashItems(p)[0].title, '');
+  const del = [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Smazat')!;
+  del.click();
+  eq('deleted', stashItems(p).length, 0);
+  undo();
+  eq('undo: the item is back with the edited text', itemBlocks(p, item.id).map((b) => b.text), ['Leje jako z konve.']);
+  undo();
+  eq('undo: back in the script (as it was moved)', texts(), before);
+  eq('…the item edited after the move stays in the stash too (nothing lost) and it is said', [itemBlocks(p, item.id).map((b) => b.text), said.includes('Část odkladiště se mezitím změnila – zůstala, jak je.')], [['Leje jako z konve.'], true]);
+}
+
+// ---- omit / restore a scene: the heading stays (its id), marked; one step each
+{
+  view.omit('s1');
+  eq('omitted: OMITTED, the content in the stash', texts(), ['OMITTED', 'EXT. ULICE - NOC', 'Prší.']);
+  eq('…the heading keeps its id and is marked', [ed.getBlocks()[0].id, ed.blockEl('s1')?.dataset.omitted], ['s1', '1']);
+  eq('…it is omitted', view.isOmitted('s1'), true);
+  view.unomit('s1');
+  eq('restored: the script as before', texts(), before);
+  eq('…no mark', ed.blockEl('s1')?.dataset.omitted, undefined);
+  undo();
+  eq('undo the restore: omitted again', texts()[0], 'OMITTED');
+  undo();
+  eq('undo the omission: as before', texts(), before);
+}
+
+// ---- read-only: nothing changes
+{
+  const count = stashItems(p).length;
+  ro = true;
+  ed.selectRange('a1', 0, 4);
+  view.take();
+  view.omit('s2');
+  eq('read-only: refused, the script and the stash as they are', [texts(), stashItems(p).length, said.filter((x) => x === 'jen pro čtení').length], [before, count, 2]);
+  ro = false;
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

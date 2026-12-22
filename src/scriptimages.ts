@@ -110,9 +110,9 @@ export function imageBox(img: BlockImage | undefined): ImageBox {
 export const isImageBlock = (b: Pick<Block, 'type'> | null | undefined): boolean => b?.type === 'image';
 
 /** Addresses of the pictures a script shows (in order, each once). */
-export function usedAddresses(blocks: readonly Block[]): string[] {
+export function usedAddresses(blocks: readonly Pick<Block, 'type' | 'img'>[]): string[] {
   const out = new Set<string>();
-  for (const b of blocks) if (b.type === 'image' && b.img) out.add(b.img.src);
+  for (const b of blocks) if (b.type === 'image' && b.img && isAddress(b.img.src)) out.add(b.img.src);
   return [...out];
 }
 
@@ -154,7 +154,7 @@ export const rememberedImage = (h: string): string | undefined => cache.get(h);
  * found is left out (its paragraph shows a placeholder and keeps its reference – it may come back from a
  * collaborator). Undefined = the script shows no picture (the section stays absent).
  */
-export function keptImages(blocks: readonly Block[], images: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
+export function keptImages(blocks: readonly Pick<Block, 'type' | 'img'>[], images: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
   const out: Record<string, string> = {};
   let n = 0;
   for (const h of usedAddresses(blocks)) {

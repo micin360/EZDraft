@@ -53,6 +53,16 @@ const TOPICS: HelpTopic[] = [
     ],
   },
   {
+    id: 'revisions',
+    title: 'Revize a zamčené strany',
+    keywords: 'revize barvy hvězdička revidované zamknout strany 12a produkce',
+    lines: [
+      'Tlačítko Revize otevře revizní režim, seznam revizí a pořadí barev (Bílá → Modrá → Růžová → Žlutá → Zelená → Zlatá → Béžová → Lososová → Třešňová).',
+      'Ctrl+Shift+U označí vybraný text (bez výběru celý řádek) jako revidovaný v aktuální revizi; Zrušit označení revize je v nabídce pravého tlačítka a v paletě Ctrl+K.',
+      'Soubor › Stránky › Zamknout strany zafixuje čísla stran: nový text přeteče na strany 12A, 12B …, vypuštěná strana se spojí s předchozí (11–12).',
+    ],
+  },
+  {
     id: 'saving',
     title: 'Ukládání a projekty',
     keywords: 'uložit otevřít nový projekt verze přejmenovat záloha',

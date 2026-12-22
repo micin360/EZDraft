@@ -13,6 +13,7 @@
 import type { Block } from './types';
 import { textDiff } from './revisions';
 import { imageFromKey, imageKey } from './scriptimages';
+import { shift, sameSpans, tidy, type Span } from './textmarks';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
@@ -183,4 +184,52 @@ export function rebaseStep(base: readonly Block[], mine: readonly Block[], their
     placed.add(id);
   }
   return order.map((id) => out.get(id)!);
+}
+
+/** The formatting of a script by element (#353, D-175) with the texts it fits. */
+export interface MarkedScript {
+  blocks: readonly Block[];
+  marks: ReadonlyMap<string, readonly Span[]>;
+}
+
+/** Whether two scripts' formatting is the same (element by element). */
+export function sameMarks(a: ReadonlyMap<string, readonly Span[]>, b: ReadonlyMap<string, readonly Span[]>): boolean {
+  for (const [id, s] of a) if (s.length && !sameSpans(s as Span[], (b.get(id) ?? []) as Span[])) return false;
+  for (const [id, s] of b) if (s.length && !a.get(id)?.length) return false;
+  return true;
+}
+
+/**
+ * The formatting of the script `result` (what rebaseStep made of the step `base` -> `mine` put onto `theirs`):
+ * an element's formatting the step changed goes with the step (moved with the text it has now), one only the
+ * collaborators changed stays theirs. Both changed the formatting of one element differently: null – the step
+ * is skipped whole (D-140), as with the text.
+ */
+export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: MarkedScript, result: readonly Block[]): Map<string, Span[]> | null {
+  const texts = (s: MarkedScript) => new Map(s.blocks.map((b) => [b.id, b.text]));
+  const B = texts(base);
+  const M = texts(mine);
+  const T = texts(theirs);
+  const of = (s: MarkedScript, id: string, text: string) => tidy((s.marks.get(id) ?? []) as Span[], text.length);
+  const out = new Map<string, Span[]>();
+  for (const r of result) {
+    const id = r.id;
+    const bt = B.get(id);
+    const mt = M.get(id);
+    const tt = T.get(id);
+    let spans: Span[];
+    if (mt === undefined) spans = tt === undefined ? [] : shift(of(theirs, id, tt), tt, r.text);
+    else if (bt === undefined || tt === undefined) spans = shift(of(mine, id, mt), mt, r.text);
+    else {
+      const bm = of(base, id, bt);
+      const mm = of(mine, id, mt);
+      const tm = of(theirs, id, tt);
+      const mineChanged = !sameSpans(shift(bm, bt, mt), mm);
+      const theirsChanged = !sameSpans(shift(bm, bt, tt), tm);
+      if (mineChanged && theirsChanged && !(mt === tt && sameSpans(mm, tm))) return null;
+      spans = mineChanged ? shift(mm, mt, r.text) : shift(tm, tt, r.text);
+    }
+    if (spans.length) out.set(id, spans);
+  }
+  return out;
 }

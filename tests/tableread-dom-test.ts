@@ -608,7 +608,7 @@ eq('and stops it', main.active, false);
   const src = readProjectFile('src/main.ts');
   eq('Ctrl/⌘+Shift+Space toggles where the script is on screen, not under a dialog or the hub', /e\.shiftKey && e\.code === 'Space'[\s\S]{0,400}!c\.hubOpen && !c\.modalOpen && scriptOnScreen\([^)]*\)\)\) tableRead\.toggle\(\)/.test(src), true);
   eq('menu: „Čtená zkouška“ with the key', /label: 'Čtená zkouška'[\s\S]{0,400}hint: TABLE_READ_KEY/.test(src), true);
-  eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks\);/.test(src), true);
+  eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks[,)]/.test(src), true);
   eq('the refresh puts the highlight back', /tableRead\.repaint\(\)/.test(src), true);
   // The dialog is titlepageview.ts since #344 (D-168): a step of only its fields over a copy of the metadata (titlepage-test checks pid stays).
   eq('the title page dialog changes only its own fields (meta.pid stays)', /applyMetaStep\(state\.project, s, 'redo'\)/.test(src) && /const meta: Meta = \{ \.\.\.p\.meta \};/.test(readProjectFile('src/titlepage.ts')), true);

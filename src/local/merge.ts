@@ -15,13 +15,14 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
+import { clearMarks, flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
@@ -75,6 +76,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
   alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
+  // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -423,9 +428,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   b.read(base);
 
-  a.pushBlocks(local.blocks);
+  // Formatting (#353) as the text: each side writes only its own changes against the base.
+  a.pushBlocks(local.blocks, groupMarks(local.textMarks));
   a.pushData(local);
-  b.pushBlocks(remote.blocks);
+  b.pushBlocks(remote.blocks, groupMarks(remote.textMarks));
   b.pushData(remote);
 
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
@@ -466,6 +472,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
       if (k === 'f/plotLines') continue;
+      // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
+      // start, not text: never merged anchor by anchor).
+      if (k === 'f/pageLock') {
+        a.doc.getMap<string>('f').set('pageLock', lv);
+        continue;
+      }
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -496,9 +508,26 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
       const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      // The metadata is one item per field in the document (#419): the merged fields written there.
+      if (k === 'f/meta') {
+        const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
+        const m = a.doc.getMap<string>('meta');
+        for (const [fk, fv] of fields) m.set(fk.slice(5), fv);
+        for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
+        continue;
+      }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
+
+  // Locked pages (#345): unlocked on one side while the other only moved anchors inside their elements (typing)
+  // – the unlock wins (a write would otherwise beat the delete).
+  const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
+  const bl = eb.get('f/pageLock');
+  const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+    a.doc.getMap<string>('f').delete('pageLock');
+  }
 
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
@@ -517,8 +546,13 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.work && !remote.work) delete merged.work;
   // Alternates neither side knows (both older files) stay unknown (D-172).
   if (!local.alts && !remote.alts) delete merged.alts;
+  // A stash neither side knows (both older files) stays unknown (D-173).
+  if (!local.stash && !remote.stash) delete merged.stash;
   a.doc.destroy();
   b.doc.destroy();
+  // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).
+  const fmtMerged = groupMarks(merged.textMarks);
+  const fmtText = new Map(merged.blocks.map((x) => [x.id, x.text]));
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
 
   // Split / joined elements (#32): the base and the other side cut at the same places, every part
@@ -585,6 +619,43 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         extraImages.push({ after: m.id, block: { id: `${m.id}.${r.img.src.slice(2, 10)}`, type: 'image', text: '', img: r.img } });
       }
     } else delete m.img;
+  }
+  // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
+  // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
+  {
+    const sides: [Map<string, Span[]>, Map<string, string>][] = [
+      [fmtMerged, fmtText],
+      [groupMarks(local.textMarks), new Map(local.blocks.map((x) => [x.id, x.text]))],
+      [groupMarks(remote.textMarks), new Map(remote.blocks.map((x) => [x.id, x.text]))],
+    ];
+    const fitted = new Map<string, Span[]>();
+    const fmtBase = groupMarks(base.textMarks);
+    for (const m of merged.blocks) {
+      // An element both sides have whose text at most one of them changed: the formatting merged per character
+      // against the base – also when it was moved (the document re-inserts a moved element with one side's).
+      // Both changed the text: the document's merge of it, which follows every edit.
+      const o = B.get(m.id);
+      const l = L.get(m.id);
+      const r = R.get(m.id);
+      if (!ap.views.has(m.id) && o && l && r && (l.text === o.text || r.text === o.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
+      const src = sides.find(([, t]) => t.has(m.id));
+      const spans = src?.[0].get(m.id);
+      if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
+    }
+    // Conflict markers themselves have no formatting (D-175).
+    for (const m of merged.blocks) {
+      const spans = fitted.get(m.id);
+      if (!spans || !/⟦|\{\{/.test(m.text)) continue;
+      fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
+    }
+    const marks = flatMarks(fitted, merged.blocks);
+    if (marks.length) merged.textMarks = marks;
+    else delete merged.textMarks;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -666,7 +737,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     merged.blocks.splice(at, 0, block);
   }
   // The pictures the merged script shows (#359, D-177): from either version (one address = one picture).
-  const pics = keptImages(merged.blocks, { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
+  const pics = keptImages([...merged.blocks, ...(merged.stash?.paras ?? [])], { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
   if (pics) merged.scriptImages = pics;
   else delete merged.scriptImages;
   const report = recordConflicts(merged, cands, opts, known);
@@ -763,7 +834,17 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(x.img ? [imageKey(x.img)] : [])]));
+  // The formatting (#353) and an image paragraph's picture (#359) of an element count only when it has some,
+  // so plain projects compare as before.
+  const blocks = (p: Project) => {
+    const fmt = groupMarks(p.textMarks);
+    return stableStringify(
+      p.blocks.map((x) => {
+        const fk = spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
+        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : []), ...(x.img ? [imageKey(x.img)] : [])];
+      }),
+    );
+  };
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);

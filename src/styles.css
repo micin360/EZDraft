@@ -36,6 +36,7 @@
 @import './styles/versions.css';
 @import './styles/scriptcheck.css';
 @import './styles/alts.css';
+@import './styles/stash.css';
 @import './styles/spell.css';
 @import './styles/palette.css';
 @import './styles/scriptcolors.css';
@@ -44,5 +45,6 @@
 @import './styles/work.css';
 @import './styles/findbar.css';
 @import './styles/tableread.css';
+@import './styles/format.css';
 @import './styles/focus.css';
 @import './styles/shell.css';

@@ -16,10 +16,11 @@ import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { FindBar } from './findbar';
+import { FormatBar, notifyFormat } from './formatbar';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -44,6 +45,7 @@ import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, move
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
+import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeHost } from './noticehost';
@@ -64,6 +66,8 @@ import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { CiteMarks, CITE_KEY } from './citeview';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
+import { StashView } from './stashview';
+import { STASH_KEYS } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -72,8 +76,11 @@ import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlineP
 import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentText, type TreatmentPrefs } from './treatment';
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
-import { applyEdit, Revisions } from './revisions';
-import { lockScenes } from './scenes';
+import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
+import { RevisionsView } from './revisionsview';
+import { revisionLook } from './revpalette';
+import { lastPageNumber, lockPages, pageLabel, pagesOf } from './pagelock';
+import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
 import { createExportDialog } from './exportdialog';
@@ -82,8 +89,7 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { revisionColor } from './types';
-import { metaWithPid, newPid, projectPid } from './types';
+import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -194,6 +200,9 @@ const editor = new ScriptEditor($('#script'), {
   lockEnded: (why) => focusView.lockEnded(why),
   // Pictures of image paragraphs (#359, D-177).
   imageUrl: (src: string): string | null => scriptImageUi.urlOf(src),
+  // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
+  format: () => notifyFormat(),
+  highlightColor: () => getSetting('formatColor'),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -257,6 +266,15 @@ const findBar = new FindBar({
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
 
+// Formátování textu (#353, D-175): the bar at the bottom of the script (or a bubble over the selection).
+new FormatBar({
+  editor,
+  mount: $('#editor-view'),
+  shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
+  canEdit: () => !isReadOnly(),
+  mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
+});
+
 const sidebar = new Sidebar($('#sidebar'), {
   workMenus: (id) => workApp?.sceneMenus(id) ?? [],
   workChips: (id) => workApp?.sceneChips(id) ?? null,
@@ -269,6 +287,7 @@ const sidebar = new Sidebar($('#sidebar'), {
   move: (from, to) => moveScenes(from, to),
   remove: (index) => void removeScene(index),
   insert: (index) => insertSceneAt(index),
+  stashMenu: (sid) => stashSceneMenu(sid),
   beatsOf: (sid) => {
     const board = state.project.beatBoard;
     return beatsOfScene(board, sid).map((b) => {
@@ -517,11 +536,81 @@ const revisions = new Revisions({
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
-  change: () => {
-    setDirty(true);
-    scheduleAutosave();
-    updateRevisionButton();
-  },
+  change: () => revChanged(),
+});
+
+/** The revisions or locked pages changed (#345): drawn, saved and sent. */
+function revChanged() {
+  setDirty(true);
+  scheduleAutosave();
+  refresh();
+  updateRevisionButton();
+}
+
+/**
+ * A change of the revisions or locked pages (#345, D-169): one step of the script's Zpět / Znovu (the
+ * script stays); changed meanwhile by a collaborator = skipped, said (D-140). `ids`: elements whose marks change.
+ */
+function revStepRun(ids: string[] | 'all', f: () => void): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const step = revStep(state.project, ids, f);
+  if (!step) return false;
+  const run = (dir: 'undo' | 'redo') => {
+    if (applyRevStep(state.project, step, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else revChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  revChanged();
+  return true;
+}
+
+/** „Označit jako revidované“ / „Zrušit označení revize“ (#345) on the selected text (a bare caret = its element). */
+function markRevised(on: boolean) {
+  if (refused()) return;
+  const spans = editor.selectionSpans();
+  if (!spans.length) {
+    showNotice('Nejdřív klikněte do řádku nebo označte text ve scénáři.', 0);
+    return;
+  }
+  const done = revStepRun(
+    spans.map((x) => x.blockId),
+    () => void revisions.markSpans(spans, on),
+  );
+  if (done && on) {
+    const cur = revisions.currentRevision();
+    showNotice(`Označeno jako revidované: ${revisionLook(state.project.revisions, cur).name}.`, 0);
+  }
+}
+
+/** Locks the pages as they are now (#345). */
+function lockPagesNow() {
+  if (!editor.getBlocks().some((b) => b.text.trim())) return void showNotice('Scénář je prázdný – zatím není co zamknout.', 0);
+  revStepRun([], () => {
+    const blocks = editor.getBlocks();
+    const lock = lockPages(blocks, pagesOf({ ...state.project, pageLock: undefined }, blocks));
+    if (lock) state.project.pageLock = lock;
+  });
+  if (state.project.pageLock) showNotice('Strany jsou zamčené – nový text přeteče na strany 12A, 12B …', 0);
+}
+
+/** Unlocks the pages after a confirmation (#345). */
+async function unlockPagesNow() {
+  if (!state.project.pageLock || refused()) return;
+  if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
+  revStepRun([], () => delete state.project.pageLock);
+}
+
+const MARK_REVISED_KEY = 'Ctrl+Shift+U';
+const revisionsView = new RevisionsView({
+  project: () => state.project,
+  revisions,
+  step: (f) => revStepRun('all', f),
+  readOnly: () => isReadOnly(),
+  lockPages: () => lockPagesNow(),
+  unlockPages: () => unlockPagesNow(),
+  markKeys: MARK_REVISED_KEY,
+  changed: () => updateRevisionButton(),
 });
 
 const isReadOnly = () => document.body.classList.contains('read-only');
@@ -699,11 +788,43 @@ const altsView: AltsView = new AltsView($('#alts-panel'), {
     if (open && scriptCheck.isOpen) scriptCheck.open(false);
     if (open && conflictPanel.isOpen) conflictPanel.open(false);
     if (open && spell.isOpen) spell.open(false);
+    if (open && stashView?.isOpen) stashView.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   restoreCaret: () => void (scriptOnScreen(layoutOf(state.view, state.split)) && editor.restoreCaret()),
   showScript: () => void (scriptOnScreen(layoutOf(state.view, state.split)) || showView('editor')),
 });
+
+// The stash and omitted scenes (#355, D-173): the Odkladiště panel; its moves are steps of the script's Zpět / Znovu.
+const stashView: StashView = new StashView($('#stash-panel'), {
+  editor,
+  project: () => state.project,
+  refused,
+  readOnly: isReadOnly,
+  sync: () => refresh(),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    stashView.refresh();
+  },
+  say: (t) => showNotice(t, 0),
+  showPanel: (open) => {
+    $('#stash-panel').hidden = !open;
+    $('#btn-stash').setAttribute('aria-pressed', String(open));
+    for (const x of [breakdown, scriptCheck, conflictPanel, spell, altsView]) if (open && x.isOpen) x.open(false);
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+  restoreCaret: () => void (scriptOnScreen(layoutOf(state.view, state.split)) && editor.restoreCaret()),
+  showScript: () => void (scriptOnScreen(layoutOf(state.view, state.split)) || showView('editor')),
+  smartTyping: () => smartTypingFor(state.project),
+});
+
+/** „Vypustit scénu“ / „Obnovit scénu“ for a scene heading (#355, D-173): the scene menu, the palette. */
+function stashSceneMenu(sceneId: string): MenuItem[] {
+  // Restored only while the heading still reads OMITTED (a heading rewritten meanwhile can be omitted again).
+  const omitted = stashView.isOmitted(sceneId) && state.project.blocks.some((b) => b.id === sceneId && isOmittedHeading(b));
+  return [{ label: omitted ? 'Obnovit scénu' : 'Vypustit scénu (OMITTED)', disabled: isReadOnly(), action: () => (omitted ? stashView.unomit(sceneId) : stashView.omit(sceneId)) }];
+}
 
 /** The project's citation style chosen outside the Rešerše (print dialog): a step of the script's history. */
 function setStyleFromScript(style: CiteStyle) {
@@ -972,6 +1093,9 @@ function pagesMenu(): MenuItem[] {
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
     { label: 'Šířka řádku', submenu: pageRulesMenu().width },
     { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
+    p.pageLock
+      ? { label: 'Odemknout strany…', disabled: isReadOnly(), action: () => void unlockPagesNow() }
+      : { label: 'Zamknout strany', disabled: isReadOnly(), action: () => lockPagesNow() },
     { label: 'Dvojitý dialog přes stranu', submenu: pageRulesMenu().duals },
   ];
 }
@@ -1010,7 +1134,9 @@ function scenesEdited() {
   knownScenes = now;
   // Zpět / Znovu bring their own side (the step's shots); a load or a collaborator's change isn't an edit.
   if (!before || editor.replaying) return;
-  const del = deleteGoneScenesShots(state.project, before, now);
+  // A scene moved into the stash (#355, D-173) is not deleted: its heading's id comes back with it.
+  const stashed = state.project.stash?.paras.map((x) => x.id) ?? [];
+  const del = deleteGoneScenesShots(state.project, before, stashed.length ? new Set([...now, ...stashed]) : now);
   if (!del) return;
   const { step, count } = del;
   const ok = editor.addSide({
@@ -1050,6 +1176,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
     if (open && altsView.isOpen) altsView.open(false);
+    if (open && stashView?.isOpen) stashView.open(false);
     if (open && spell?.isOpen) spell.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
@@ -1075,6 +1202,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     if (open && spell?.isOpen) spell.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && altsView.isOpen) altsView.open(false);
+    if (open && stashView?.isOpen) stashView.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   restoreCaret: () => {
@@ -1196,6 +1324,7 @@ const spell: SpellCheck = new SpellCheck({
     if (open && scriptCheck.isOpen) scriptCheck.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && altsView.isOpen) altsView.open(false);
+    if (open && stashView?.isOpen) stashView.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   restoreCaret: () => {
@@ -1259,6 +1388,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && scriptCheck.isOpen) scriptCheck.open(false);
     if (open && altsView.isOpen) altsView.open(false);
+    if (open && stashView?.isOpen) stashView.open(false);
     if (open && spell?.isOpen) spell.open(false);
     // The panel covers the bar's message – but not how to update (#127): that stays until closed.
     if (open && !notices.shown?.update) hideNotice();
@@ -1472,6 +1602,10 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     if (a && editor.blockEl(a.b)) editor.focusBlock(a.b);
     altsView.open(true, a && editor.blockEl(a.b) ? 'block' : 'all');
+  } else if (pl.col === 'stash' || pl.col === 'sblk') {
+    // The stash (#355, D-173): its panel.
+    showView('editor');
+    stashView.open(true);
   }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
@@ -1526,20 +1660,26 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // Paragraph alternates (a conflict of an alternate's text – D-172).
     altsView.endTyping();
     pr.alts = p.alts;
+    // The stash (a conflict of an item's text – D-173).
+    stashView.endTyping();
+    pr.stash = p.stash;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
+    pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
+    if (!pr.pageLock) delete pr.pageLock;
     beatBoard.refreshExternal();
     shotView.refresh();
     researchView.refresh();
     citeMarks.refresh();
     altsView.refresh();
+    stashView.refresh();
     updateRevisionButton();
     updateLockButton();
   }
   const now = editor.getBlocks();
   if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
-    // text, so Zpět gives them back as well (#193).
+    // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
     editor.replaceBlocks(p.blocks, focus, true);
     state.noRevision = !revision;
     try {
@@ -2337,7 +2477,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
-  editor.applyExternal(p.blocks, keepHistory);
+  editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
   if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages };
   editor.refreshImages();
@@ -2350,6 +2490,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   pr.notes = p.notes;
   pr.revisions = p.revisions;
   pr.sceneLock = p.sceneLock;
+  // Locked pages (#345): the shared ones.
+  if (p.pageLock) pr.pageLock = p.pageLock;
+  else delete pr.pageLock;
   // The shared document's write level (#140): kept in the stamp, saved with the file.
   pr.rev = withWriteLevel(pr.rev, writeLevelOf(p));
   // Beat Board content from collaborators (incl. canvas positions / types); the local view stays.
@@ -2382,6 +2525,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   altsView.endTyping();
   pr.alts = p.alts;
   altsPartial.delete(pr);
+  // The stash (D-173): the shared one; the local one is no longer partial.
+  stashView.endTyping();
+  pr.stash = p.stash;
+  stashPartial.delete(pr);
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
   colorsView.refresh();
@@ -2399,9 +2546,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
 function updateRevisionButton() {
   const rs = state.project.revisions;
   const cur = rs.list.find((r) => r.id === rs.current);
-  $('#rev-label').textContent = cur ? `Revize: ${cur.name}` : 'Revize';
-  $('#rev-dot').style.setProperty('--rev-color', cur ? revisionColor(cur).mark : 'transparent');
+  const look = revisionLook(rs, cur);
+  $('#rev-label').textContent = cur ? `Revize: ${look.name}` : 'Revize';
+  $('#rev-dot').style.setProperty('--rev-color', cur ? look.color.mark : 'transparent');
   $('#btn-rev').setAttribute('aria-pressed', String(rs.active));
+  revisionsView.refresh();
 }
 
 function updateLockButton() {
@@ -2439,14 +2588,21 @@ function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
   state.project.blocks = blocks;
-  if (state.localEdit) revisions.track(blocks, !state.noRevision);
-  else revisions.accept(blocks);
+  // The formatting (#353) goes with the text it belongs to, so collaboration and copies see the current one.
+  const marks = editor.getTextMarks(blocks);
+  if (marks.length) state.project.textMarks = marks;
+  else delete state.project.textMarks;
+  // Marks or a locked page's anchor moved by the typing (#345): sent now, not with the next edit.
+  if (state.localEdit) {
+    if (revisions.track(blocks, !state.noRevision)) cloud.changed();
+  } else revisions.accept(blocks);
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);
   // The width preset and the sentence rule (#298) too.
   const rules = pageRules(state.project);
-  const pag = paginate(blocks, state.project.pageSize, geo, rules);
+  // Locked pages (#345): every locked page starts where it did, the rest flows onto A-pages.
+  const pag = pagesOf(state.project, blocks, geo, rules);
   state.pagination = pag;
   state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
@@ -2475,7 +2631,8 @@ function refresh() {
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
-  pBtn.title = `${statusTargetLabel(pag.pageCount, target)} (Soubor › Stránky › Cílový počet stran…)`;
+  pBtn.title = `${statusTargetLabel(pag.pageCount, target)} (Soubor › Stránky › Cílový počet stran…)${state.project.pageLock ? ' · strany jsou zamčené (Soubor › Stránky › Odemknout strany…)' : ''}`;
+  pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
@@ -2497,6 +2654,7 @@ function refresh() {
   researchView.refresh();
   citeMarks.refresh();
   altsView.refresh();
+  stashView.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -2672,10 +2830,15 @@ function backupFile(id: string): Prepared | string {
 function currentProject(): Project {
   // The old list of plot lines is only ever written derived from the lines (D-132).
   const blocks = editor.getBlocks();
-  // Only the pictures the script shows (#359, D-177) – a removed one isn't saved (Zpět has the session's copy).
+  // Only the pictures the script (or its stash) shows (#359, D-177) – a removed one isn't saved (Zpět has the session's copy).
   const { scriptImages: _all, ...rest } = state.project;
-  const pics = keptImages(blocks, state.project.scriptImages);
-  return { ...rest, blocks, plotLines: plotMirror(state.project.beatBoard.lanes), ...(pics ? { scriptImages: pics } : {}) };
+  const pics = keptImages([...blocks, ...(state.project.stash?.paras ?? [])], state.project.scriptImages);
+  const out: Project = { ...rest, blocks, plotLines: plotMirror(state.project.beatBoard.lanes), ...(pics ? { scriptImages: pics } : {}) };
+  // The formatting of the text (#353, D-175) as the editor has it; none = no section.
+  const marks = editor.getTextMarks(blocks);
+  if (marks.length) out.textMarks = marks;
+  else delete out.textMarks;
+  return out;
 }
 
 function loadProject(p: Project) {
@@ -2716,15 +2879,17 @@ function loadProject(p: Project) {
   conflictPanel.discardPending();
   // Typing into an alternate belongs to the previous project (#346): ended before the project changes.
   altsView.endTyping();
+  stashView.endTyping();
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
-  editor.load(p.blocks);
+  editor.load(p.blocks, p.textMarks);
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard);
   shotView.load();
   researchView.load();
   altsView.load();
+  stashView.load();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -2787,8 +2952,8 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock);
-  return toFountain(out.meta, out.blocks);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks));
+  return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
 function suggestName(kind: FileKind): string {
@@ -2943,14 +3108,16 @@ async function importVersionFile(): Promise<string | null> {
       p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      if (parsed.textMarks) p.textMarks = parsed.textMarks;
       p = normalizeProject(JSON.parse(JSON.stringify(p)));
     } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
       p = normalizeProject(JSON.parse(f.content));
     } else {
-      const { meta, blocks } = parseFountain(f.content);
+      const { meta, blocks, textMarks } = parseFountain(f.content);
       p = newProject(blocks);
       p.meta = { ...p.meta, ...meta };
+      if (textMarks) p.textMarks = textMarks;
     }
   } catch (e) {
     if (e instanceof FdxError) return e.message;
@@ -2966,6 +3133,7 @@ const versionsDialog = new VersionsDialog({
   proj: () => versionProj(),
   list: (proj) => listVersions(currentAccount(), proj),
   blocks: () => editor.getBlocks(),
+  textMarks: () => editor.getTextMarks(),
   saveNamed: (name) => keepVersion('named', 'manual', name),
   importFile: () => importVersionFile(),
   read: (key) => readVersion(key, currentAccount()),
@@ -3338,6 +3506,15 @@ function fileMenu(): MenuItem[] {
         { label: 'Všechny alternativy a hledání', action: () => altsView.open(true, 'all') },
       ])(scriptOnScreen(layoutOf(state.view, state.split)), isReadOnly()),
     },
+    {
+      // The stash and omitted scenes (#355, D-173); where the script is on screen.
+      label: 'Odkladiště',
+      submenu: ((script, ro, scene) => [
+        { label: 'Přesunout výběr do odkladiště', hint: STASH_KEYS.take, disabled: !script || ro, action: () => stashView.take() },
+        ...(scene && script ? stashSceneMenu(scene).map((m) => ({ ...m, label: `${m.label} u kurzoru` })) : []),
+        { label: 'Odkladiště (panel)', action: () => stashView.open(true) },
+      ])(scriptOnScreen(layoutOf(state.view, state.split)), isReadOnly(), state.scenes.find((x) => x.index === sceneAt(state.caretIndex))?.id),
+    },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
@@ -3435,7 +3612,8 @@ const exportDialog = createExportDialog({
   pageCount: (size) => {
     refresh();
     const p = withoutMarkers(currentProject()); // as the export lays it out
-    return paginate(p.blocks, size, pageGeometry(p), pageRules(p)).pageCount;
+    // Locked pages (#345): the range is by their numbers – the last one.
+    return lastPageNumber(pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size));
   },
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
   prepare: (form) => {
@@ -3494,11 +3672,11 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock)
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks))
         : format === 'fountain'
-          ? toFountain(meta, out.blocks)
+          ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
-              { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])) },
+              { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])), lock: out.pageLock },
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
             );
     const saved = await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
@@ -3588,8 +3766,9 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)), new Set(chosen)).pages;
-  summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
+  const pag = pagesOf(p, p.blocks);
+  const pages = sidesLayout(p.blocks, pag, new Set(chosen)).pages;
+  summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages, (n) => pageLabel(pag, n))})`;
   go.disabled = false;
 }
 
@@ -3884,6 +4063,7 @@ function showView(v: View) {
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   if (v !== 'editor' && !split && altsView.isOpen) altsView.open(false);
+  if (v !== 'editor' && !split && stashView.isOpen) stashView.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
@@ -4253,6 +4433,7 @@ const actions: Record<string, () => void> = {
   viewResearch: () => switchWorkspace('research'),
   cite: () => citeMarks.insert(),
   alts: () => altsView.toggle(),
+  stash: () => stashView.toggle(),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
@@ -4265,11 +4446,7 @@ const actions: Record<string, () => void> = {
   notes: () => scriptNotes.toggle(),
   insertImage: () => void scriptImageUi.pick(),
   hub: () => hub.show(),
-  revisions: () =>
-    revisions.openDialog(() => {
-      updateRevisionButton();
-      refresh();
-    }),
+  revisions: () => revisionsView.open(),
   lockScenes: () => void toggleSceneLock(),
   sidebar: () => toggleScenePanel(),
   palette: () => openPalette(),
@@ -4323,6 +4500,10 @@ registerCommands([
   { id: 'image.remove', label: 'Obrázek: odstranit', group: 'Scénář', keywords: 'obrázek smazat', when: SCRIPT_EDIT, enabled: () => !!editor.imageAtCaret(), run: () => scriptImageUi.remove() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
+  { id: 'markRevised', label: 'Označit jako revidované', group: 'Scénář', keys: MARK_REVISED_KEY, keywords: 'revize hvězdička barva', when: SCRIPT_EDIT, run: () => markRevised(true) },
+  { id: 'unmarkRevised', label: 'Zrušit označení revize', group: 'Scénář', keywords: 'revize hvězdička odebrat', when: SCRIPT_EDIT, run: () => markRevised(false) },
+  { id: 'lockPages', label: 'Zamknout strany', group: 'Scénář', keywords: 'revize stránky čísla 12A produkce', when: SCRIPT_ONLY, enabled: () => !state.project.pageLock && !isReadOnly(), run: () => lockPagesNow() },
+  { id: 'unlockPages', label: 'Odemknout strany…', group: 'Scénář', keywords: 'revize stránky čísla produkce', when: SCRIPT_ONLY, enabled: () => !!state.project.pageLock && !isReadOnly(), run: () => void unlockPagesNow() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
   { id: 'introPages', label: 'Úvodní strany…', group: 'Soubor', keywords: 'titulní strana motto intro pages', run: () => openTitleDialog('intro') },
   { id: 'headerFooter', label: 'Záhlaví a zápatí…', group: 'Soubor', keywords: 'hlavička patička číslo strany header footer', run: () => openTitleDialog('hf') },
@@ -4542,6 +4723,16 @@ window.addEventListener('keydown', (e) => {
     else altsView.cycle(e.code === 'Period' ? 1 : -1);
     return;
   }
+  if (e.shiftKey && letter === 'e' && !e.repeat) {
+    // Ctrl/⌘+Shift+E – the selection into the stash (#355, D-173); where the script is on screen, not under a
+    // dialog, a menu or the hub, nor in a text field or an item's document.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (c.hubOpen || c.modalOpen || !scriptOnScreen(layoutOf(state.view, state.split))) return;
+    if ((e.target as HTMLElement).closest?.('input, textarea, select, .stash-doc')) return;
+    stashView.take();
+    return;
+  }
   if (e.shiftKey && letter === 'n' && desktopWindows) {
     // Ctrl/⌘+Shift+N – Nové okno (D-161), desktop only (in the browser the key is Nový projekt as before –
     // where the browser lets it through). Once per press: a held key opens no row of windows.
@@ -4553,6 +4744,13 @@ window.addEventListener('keydown', (e) => {
     // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
     e.preventDefault();
     if (!keyContext(document, null).modalOpen) void scriptImport.pick();
+    return;
+  }
+  if (e.shiftKey && letter === 'u') {
+    // Ctrl/⌘+Shift+U – „Označit jako revidované“ (#345); not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) markRevised(true);
     return;
   }
   if (e.shiftKey && letter === 'd') {
@@ -4618,7 +4816,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     e.preventDefault();
     // Esc / Tab put the caret back into the script (D-099); a chosen item shows another window.
     const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-    showContextMenu(e.clientX, e.clientY, revealMenu({ kind: 'scene', id: s.id }, ['editor', state.view]), {
+    showContextMenu(e.clientX, e.clientY, [...revealMenu({ kind: 'scene', id: s.id }, ['editor', state.view]), ...stashSceneMenu(s.id)], {
       label: `Scéna ${s.label}`,
       restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
     });
@@ -4641,7 +4839,10 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      { label: 'Označit jako revidované', hint: MARK_REVISED_KEY, disabled: isReadOnly(), action: () => markRevised(true) },
+      { label: 'Zrušit označení revize', disabled: isReadOnly(), action: () => markRevised(false) },
       { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: isReadOnly(), action: () => altsView.save() },
+      { label: 'Přesunout do odkladiště', hint: STASH_KEYS.take, disabled: isReadOnly(), action: () => (editor.restoreSelection(range), stashView.take()) },
       ...(dual ? [dual] : []),
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],

@@ -2,7 +2,7 @@
 #   gh workflow run gate.yml --ref <branch> -F mutations=@mutations.json
 # The mutations are data of the run – never commits; every job starts from a clean checkout of the branch
 # head. The web suites first run without any mutation (baseline); then one job per web mutation (its suites,
-# at most 6 at once), Rust mutations one after another on Windows (build cache of D-187, baseline first).
+# at most 4 at once, so two sessions' mutations leave most of the account's 20 concurrent jobs to the gate), Rust mutations one after another on Windows (build cache of D-187, baseline first).
 # Result: KILLED / SURVIVED / BAD PATTERN (/ INVALID) in the run's summary and the artifact "mutation-summary"
 # (summary.json, summary.md). At most 40 mutations per run; all inputs together at most 65 535 characters.
 name: Mutations
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   plan:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       web: ${{ steps.plan.outputs.web }}
@@ -38,22 +38,19 @@ jobs:
         with:
           name: result-plan
           path: out/result-plan.json
+          retention-days: 1
 
   # The suites without any mutation must pass, otherwise "killed" means nothing.
   baseline:
     needs: plan
     if: needs.plan.outputs.web != '[]'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/npm-ci
       - env:
           SUITES: ${{ needs.plan.outputs.suites }}
         run: node tests/run.mjs $SUITES
@@ -62,22 +59,18 @@ jobs:
     needs: plan
     if: needs.plan.outputs.web != '[]'
     name: mutant ${{ matrix.id }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 4
       matrix:
         id: ${{ fromJSON(needs.plan.outputs.web) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/npm-ci
       - env:
           MUTATIONS: ${{ inputs.mutations }}
           ID: ${{ matrix.id }}
@@ -86,16 +79,25 @@ jobs:
         with:
           name: result-${{ matrix.id }}
           path: out/result-*.json
+          retention-days: 1
 
   rust:
     needs: plan
     if: needs.plan.outputs.rust == 'true'
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 30
+    env:
+      # The same exact Rust as the gate's Rust job (gate.yml).
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          for i in 1 2 3; do rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update && break; [ "$i" = 3 ] && exit 1; sleep 20; done
+          rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
@@ -111,11 +113,12 @@ jobs:
         with:
           name: result-rust
           path: out/result-rust.json
+          retention-days: 1
 
   summary:
     needs: [plan, baseline, web, rust]
     if: always() && needs.plan.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,6 +140,7 @@ jobs:
           path: |
             out/summary.json
             out/summary.md
+          retention-days: 3
       # The web suites must pass without a mutation; a missing result means a job did not finish.
       - env:
           BASELINE: ${{ needs.baseline.result }}

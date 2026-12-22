@@ -11,6 +11,7 @@
  */
 import { parseHeading } from './scenes';
 import type { Block, ElementType } from './types';
+import { groupMarks, spansKey, tidy, type TextMark } from './textmarks';
 
 export type ChangeKind = 'add' | 'del' | 'chg' | 'move';
 
@@ -31,6 +32,8 @@ export interface Change {
   id?: string;
   /** 'chg' of a cue whose dual dialogue mark changed (#350, D-170): the mark now. */
   dual?: boolean;
+  /** 'chg' whose text formatting changed (#353, D-175). */
+  fmt?: boolean;
 }
 
 export interface SceneChanges {
@@ -60,7 +63,9 @@ const MAX_WORDS = 400;
 
 /** A cue's dual dialogue mark (#350, D-170) is part of what an element is: turned on or off = changed. */
 const markOf = (b: Block) => b.type === 'character' && b.dual === 1;
-const keyOf = (b: Block) => `${b.type}\u0000${b.text}${markOf(b) ? '\u0000^' : ''}`;
+/** The formatting of the elements compared (#353): set by `diffVersions` for every element of a comparison. */
+const FMT = new WeakMap<Block, string>();
+const keyOf = (b: Block) => `${b.type}\u0000${b.text}${markOf(b) ? '\u0000^' : ''}${FMT.get(b) ? '\u0000' + FMT.get(b) : ''}`;
 
 /** Myers' diff: pairs of matched indices (a[i] equals b[j]), or null when more than `max` edits are needed. */
 export function matchSequences(a: readonly string[], b: readonly string[], max = MAX_EDITS): [number, number][] | null {
@@ -272,7 +277,12 @@ function roughDiff(older: Block[], newer: Block[]): VersionDiff {
 }
 
 /** What changed from `older` to `newer`. Word parts of changed elements: `wordDiff` (on demand). */
-export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS): VersionDiff {
+export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS, marks?: { older?: readonly TextMark[]; newer?: readonly TextMark[] }): VersionDiff {
+  // Formatting (#353): an element whose formatting changed is a changed one (its text may be the same).
+  const fo = groupMarks(marks?.older);
+  const fn = groupMarks(marks?.newer);
+  for (const b of older) FMT.set(b, spansKey(tidy(fo.get(b.id) ?? [], b.text.length)));
+  for (const b of newer) FMT.set(b, spansKey(tidy(fn.get(b.id) ?? [], b.text.length)));
   const pairs = matchSequences(older.map(keyOf), newer.map(keyOf), max);
   if (!pairs) return roughDiff(older, newer);
   // The gaps between matched elements.
@@ -333,7 +343,7 @@ export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS): V
       cur.changes.push({ kind: 'del', type: s.a.type, text: s.a.text });
       diff.deleted++;
     } else {
-      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, id: s.b.id, ...(markOf(s.a) !== markOf(s.b) ? { dual: markOf(s.b) } : {}) });
+      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, id: s.b.id, ...(markOf(s.a) !== markOf(s.b) ? { dual: markOf(s.b) } : {}), ...(FMT.get(s.a) !== FMT.get(s.b) ? { fmt: true } : {}) });
       diff.changed++;
     }
   }

@@ -5,7 +5,7 @@
  * this device (`aidraft.check.ignored`), keyed by an id that changes when the checked text changes.
  */
 import { ELEMENT_LABELS, uid, type Block, type Project } from './types';
-import { characterName, parseHeading, SCENE_RE, sceneLabels } from './scenes';
+import { characterName, isOmittedHeading, parseHeading, SCENE_RE, sceneLabels } from './scenes';
 import { entityKeys } from './bible';
 import { iso, stripInvisible } from './shorttext';
 import { hash53 } from './conflicts';
@@ -347,6 +347,12 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
             text: `Číslo scény ${iso(label)} už má jiná scéna – zamčená čísla se opakují.`,
           });
         } else byLabel.set(label, b);
+      }
+      // An omitted scene (#355, D-173): OMITTED without content is the standard – nothing to report.
+      if (isOmittedHeading(b)) {
+        sceneHasContent = true;
+        prevKey = '';
+        continue;
       }
       const key = headingKey(b.text);
       if (key && prevKey === key && onlyBlankSince) add('dup-heading', b, where, `Záhlaví ${iso(text)} se opakuje hned po předchozí scéně.`);

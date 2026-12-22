@@ -1,5 +1,5 @@
 {
- "level": 18,
+ "level": 22,
  "shape": {
   "Project": [
    "alts",
@@ -13,6 +13,7 @@
    "noteTags",
    "notes",
    "pageLayout",
+   "pageLock",
    "pageSize",
    "plotLines",
    "research",
@@ -24,6 +25,8 @@
    "share",
    "shotOpts",
    "shots",
+   "stash",
+   "textMarks",
    "version",
    "work"
   ],
@@ -209,18 +212,30 @@
    "active",
    "current",
    "list",
-   "marks"
+   "marks",
+   "palette"
   ],
   "Project.revisions.list": [
+   "color",
    "colorIndex",
    "date",
    "id",
    "locked",
    "name"
   ],
+  "Project.revisions.list.color": [
+   "mark",
+   "name",
+   "paper"
+  ],
   "Project.revisions.marks[*]": [
    "l",
    "m"
+  ],
+  "Project.revisions.palette": [
+   "mark",
+   "name",
+   "paper"
   ],
   "Project.sceneLock": [
    "locked",
@@ -474,6 +489,36 @@
    "iso690",
    "mla"
   ],
+  "Project.pageLock": [
+   "pages"
+  ],
+  "Project.pageLock.pages": [
+   "b",
+   "o",
+   "p"
+  ],
+  "Project.textMarks": [
+   "blockId",
+   "color",
+   "end",
+   "kind",
+   "start"
+  ],
+  "Project.textMarks.kind=": [
+   "bold",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.textMarks.color=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
   "Project.work": [
    "marks",
    "statuses",
@@ -539,6 +584,40 @@
    "k",
    "l"
   ],
+  "Project.stash": [
+   "items",
+   "paras"
+  ],
+  "Project.stash.items": [
+   "at",
+   "heading",
+   "id",
+   "o",
+   "omit",
+   "title"
+  ],
+  "Project.stash.paras": [
+   "color",
+   "dual",
+   "id",
+   "o",
+   "s",
+   "synopsis",
+   "text",
+   "type"
+  ],
+  "Project.stash.paras.type=": [
+   "act",
+   "action",
+   "character",
+   "dialogue",
+   "general",
+   "note",
+   "parenthetical",
+   "scene",
+   "shot",
+   "transition"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -563,16 +642,19 @@
    "hrule",
    "laka",
    "lanes",
+   "meta",
    "notes",
    "rcite",
    "revmarks",
    "rnote",
    "rord",
    "rref",
+   "sblk",
    "scenenums",
    "sdays",
    "shotimg",
    "shots",
+   "stash",
    "strips",
    "wmark",
    "word",
@@ -585,6 +667,7 @@
    "meta",
    "noteTags",
    "pageLayout",
+   "pageLock",
    "pageSize",
    "plotLines",
    "rev",

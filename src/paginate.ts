@@ -260,6 +260,8 @@ export interface PageBreak {
   page: number;
   /** Unused lines left at the bottom of the previous page. */
   pad: number;
+  /** The page's label when the pages are locked (#345, D-169): „12A“, „11–12“; absent = its number. */
+  label?: string;
 }
 
 /**
@@ -313,6 +315,8 @@ export interface Pagination {
   lastUsed: number;
   /** Estimated runtime in minutes (1 page = 1 minute). */
   minutes: number;
+  /** Labels of the pages (index = page − 1) when the pages are locked (#345, `pagelock.ts`); absent = numbers. */
+  labels?: string[];
 }
 
 /**

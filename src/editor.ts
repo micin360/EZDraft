@@ -13,12 +13,15 @@ import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
-import { rebaseStep, sameBlocks } from './undorebase';
+import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
 import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
+import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
+import { domRuns, edgeText, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
+import { alignRuns, htmlRuns, toHtml } from './markcodec';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -113,6 +116,20 @@ interface Snapshot {
   after: Block[] | null;
   caret: Caret | null;
   side?: StepSide;
+  /** The formatting of `blocks` / of `after` (#353, D-175). */
+  marks: Marks;
+  afterMarks?: Marks | null;
+}
+/** Formatting of the script's elements by id (#353, D-175). */
+type Marks = Map<string, Span[]>;
+const copyMarks = (m: ReadonlyMap<string, readonly Span[]>): Marks => new Map([...m].filter(([, v]) => v.length).map(([k, v]) => [k, v.map((x) => ({ ...x }))]));
+
+/** What the format bar shows (#353): the kinds of the selection (or of the next typed text) and its highlight. */
+export interface FormatState {
+  on: Record<StyleKind, boolean>;
+  highlight: HlColor | null;
+  /** Something is selected (else the bar's choices apply to the next typed text). */
+  range: boolean;
 }
 
 export interface EditorEvents {
@@ -122,6 +139,10 @@ export interface EditorEvents {
   skipped?(): void;
   /** Smart typing now (#299): capitals and typographic quotes while typing; null / absent = off. */
   smartTyping?(): SmartOptions | null;
+  /** The format at the caret / selection may have changed (#353): the format bar shows it again. */
+  format?(): void;
+  /** The colour Ctrl/⌘+Shift+A highlights with (#353; the last used one). */
+  highlightColor?(): HlColor;
   /**
    * „Jen piš dál“ ended by itself (#343): the selection was put into the hidden text ('nav'), a panel changed
    * the locked text ('edit'), or a project was loaded ('load').
@@ -173,6 +194,13 @@ export class ScriptEditor {
   private burstTimer = 0;
   private lastCaret: Caret | null = null;
   private popup: SuggestPopup;
+  /** Formatting by element (#353, D-175) and the text of each element it fits (moved with later edits – `fit`). */
+  private fm: Marks = new Map();
+  private fmText = new Map<string, string>();
+  /** A format switched with no selection (Ctrl+B at the caret): for the text typed there next. */
+  private pending: { id: string; offset: number; text: string; p: Pending } | null = null;
+  /** Spans of formatted text were drawn (else an element without formatting needs no look). */
+  private drawn = false;
 
   constructor(readonly root: HTMLElement, private ev: EditorEvents) {
     this.popup = new SuggestPopup((target, value) => this.acceptSuggestion(target, value));
@@ -201,12 +229,13 @@ export class ScriptEditor {
 
   // ------------------------------------------------------------------ public API
 
-  load(blocks: Block[]) {
+  load(blocks: Block[], marks?: readonly TextMark[]) {
     this.meta.clear();
     for (const b of blocks) {
       const m = metaOfBlock(b);
       if (m) this.meta.set(b.id, m);
     }
+    this.setAllMarks(blocks, groupMarks(marks));
     this.render(blocks);
     this.undoStack = [];
     this.redoStack = [];
@@ -247,7 +276,7 @@ export class ScriptEditor {
    * (#193: the conflict panel; Zpět gives them back with the text). `side`: other data changed in the same
    * step (#245) – Zpět / Znovu undo / redo it with the text.
    */
-  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide) {
+  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide, marks?: readonly TextMark[]) {
     // „Jen piš dál“ (#343): a panel's change of the locked text (a scene deleted or moved, a fix) ends the lock.
     const lb = this.lockIndex();
     if (lb > 0) {
@@ -280,6 +309,8 @@ export class ScriptEditor {
         if (hasMeta(m)) this.meta.set(b.id, m);
         else this.meta.delete(b.id);
       }
+    // The formatting (#353): exactly the given one, else each element's own, moved with its new text.
+    if (marks) this.setAllMarks(blocks, groupMarks(marks));
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();
@@ -296,6 +327,9 @@ export class ScriptEditor {
     if (side) this.undoStack[this.undoStack.length - 1].side = side;
     el.dataset.type = type;
     this.setText(el, text);
+    // Another version of the paragraph (#346): its own plain text, never the old one's formatting (#353).
+    this.setFm(id, [], '');
+    if (this.pending?.id === id) this.pending = null;
     this.focusEl(el, text.length);
     this.changed();
     return true;
@@ -667,7 +701,7 @@ export class ScriptEditor {
     this.redoStack.push({ ...r.now, side: s.side });
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
-    this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
+    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
     this.lockToCaret();
   }
 
@@ -680,7 +714,7 @@ export class ScriptEditor {
     if (!r) return;
     this.undoStack.push({ ...r.now, side: s.side });
     s.side?.redo();
-    this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
+    this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
     this.lockToCaret();
   }
 
@@ -730,19 +764,23 @@ export class ScriptEditor {
    * the script to show and the step back (the script now, `after` = what is shown next). null = it can't
    * be applied (a collaborator changed the same place): the step is used up, nothing changes, it is said.
    */
-  private rebase(s: Snapshot): { blocks: Block[]; now: Snapshot } | null {
+  private rebase(s: Snapshot): { blocks: Block[]; marks: Marks; now: Snapshot } | null {
     const cur = this.getBlocks();
+    const curMarks = this.marksNow();
     let blocks: Block[] | null = null;
+    let marks: Marks | null = null;
     try {
       blocks = rebaseStep(s.after ?? cur, s.blocks, cur);
+      // The formatting goes with the step too (#353): a collaborator's formatting of the same element = skipped whole.
+      if (blocks) marks = rebaseMarks({ blocks: s.after ?? cur, marks: s.afterMarks ?? curMarks }, { blocks: s.blocks, marks: s.marks }, { blocks: cur, marks: curMarks }, blocks);
     } catch {
       blocks = null; // never a half-done step
     }
-    if (!blocks) {
+    if (!blocks || !marks) {
       this.ev.skipped?.();
       return null;
     }
-    return { blocks, now: { blocks: cur, after: blocks, caret: this.caretPos() } };
+    return { blocks, marks, now: { blocks: cur, after: blocks, caret: this.caretPos(), marks: curMarks, afterMarks: marks } };
   }
 
   hidePopup() {
@@ -765,6 +803,48 @@ export class ScriptEditor {
    * Colours of the script (#278, D-147): a block's colour by id (a heading by the rules, a character's
    * dialogue); `--hl` the tint behind it, `--hl-mark` the solid colour of its edge mark (paper.css).
    */
+  /**
+   * The selection as two places in the script (#355: moved into the stash) – paragraph ids and offsets, in the
+   * order they were made (anchor, focus); a caret is both. Null = no selection in the script.
+   */
+  selectionPoints(): { a: { id: string; offset: number }; b: { id: string; offset: number } } | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return null;
+    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+    const b = this.pointFor(sel.focusNode, sel.focusOffset);
+    if (!a || !b) return null;
+    for (const p of [a, b]) if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { a: { id: a.el.dataset.id!, offset: a.offset }, b: { id: b.el.dataset.id!, offset: b.offset } };
+  }
+
+  /** The place in the script under a point of the screen (#355: an item dropped into the script); null = none. */
+  pointAt(x: number, y: number): { id: string; offset: number } | null {
+    const d = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    let node: Node | null = null;
+    let off = 0;
+    const pos = d.caretPositionFromPoint?.(x, y);
+    if (pos) [node, off] = [pos.offsetNode, pos.offset];
+    else {
+      const r = document.caretRangeFromPoint?.(x, y);
+      if (r) [node, off] = [r.startContainer, r.startOffset];
+    }
+    const p = node && this.root.contains(node) ? this.pointFor(node, off) : null;
+    if (!p) return null;
+    if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { id: p.el.dataset.id, offset: p.offset };
+  }
+
+  /** Marks the headings of omitted scenes (#355, D-173) – their content is in the stash. */
+  applyOmitted(ids: ReadonlySet<string>) {
+    for (const el of this.els()) {
+      const on = el.dataset.type === 'scene' && ids.has(el.dataset.id ?? '');
+      if (on !== (el.dataset.omitted === '1')) {
+        if (on) el.dataset.omitted = '1';
+        else delete el.dataset.omitted;
+      }
+    }
+  }
+
   applyColors(colors: ReadonlyMap<string, string>) {
     this.colors = colors;
     for (const el of this.els()) this.paintEl(el);
@@ -805,7 +885,7 @@ export class ScriptEditor {
   /** A side-only step that turned out to change nothing (a colour picked back): out of the history when it is the last one. */
   dropSide(side: StepSide) {
     const top = this.undoStack[this.undoStack.length - 1];
-    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks())) this.undoStack.pop();
+    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks()) && sameMarks(top.marks, this.marksNow())) this.undoStack.pop();
   }
 
   /** Viewers of a shared project can read and comment but not type. */
@@ -813,6 +893,260 @@ export class ScriptEditor {
     this.root.contentEditable = ro ? 'false' : 'true';
     this.root.classList.toggle('read-only', ro);
     if (ro) this.popup.hide();
+  }
+
+  // ------------------------------------------------------------------ formatting (#353, D-175)
+
+  /** The formatting of the script as the project keeps it (`Project.textMarks`). */
+  getTextMarks(blocks: readonly Block[] = this.getBlocks()): TextMark[] {
+    this.syncMarks(false);
+    return flatMarks(this.fm, blocks);
+  }
+
+  /** The formatting by element (the shared document's texts, engine.ts). */
+  marksById(): Map<string, Span[]> {
+    return this.marksNow();
+  }
+
+  /** A copy of the formatting, fitting the text shown now. */
+  private marksNow(): Marks {
+    this.syncMarks(false);
+    return copyMarks(this.fm);
+  }
+
+  /** The formatting becomes exactly `by` for the elements of `blocks` (their texts as given). */
+  private setAllMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>, keepPending = false) {
+    this.fm = new Map();
+    this.fmText = new Map();
+    // A format switched at the caret stays while its element's text is as it was (a collaborator's edit elsewhere).
+    const p = this.pending;
+    this.pending = keepPending && p && blocks.some((b) => b.id === p.id && b.text === p.text) ? p : null;
+    for (const b of blocks) {
+      const spans = by.get(b.id);
+      if (spans?.length) this.setFm(b.id, tidy(spans as Span[], b.text.length), b.text);
+    }
+  }
+
+  private setFm(id: string, spans: Span[], text: string) {
+    if (spans.length) {
+      this.fm.set(id, spans);
+      this.fmText.set(id, text);
+    } else {
+      this.fm.delete(id);
+      this.fmText.delete(id);
+    }
+  }
+
+  /**
+   * An element's formatting moved to fit its text now (`text`): by the edit since it last fitted – text typed
+   * after formatted text takes its format, a format switched at the caret (`pending`) applies to what was typed.
+   */
+  private fit(id: string, text: string): Span[] {
+    const spans = this.fm.get(id);
+    const pend = this.pending?.id === id ? this.pending : null;
+    const was = this.fmText.get(id) ?? pend?.text;
+    if (was === undefined || was === text) return spans ?? [];
+    // Typing (the edit ends at the caret, or a format switched at the caret): one place, put by the caret among
+    // repeated characters; else (a panel's change, a replacement) every changed place on its own.
+    const caret = this.caretIn(id);
+    const typed = !!pend || (caret !== undefined && diffText(was, text, caret).newEnd === caret);
+    const next = typed ? shift(spans ?? [], was, text, pend?.p, caret) : shiftMany(spans ?? [], was, text);
+    if (pend) this.pending = null;
+    this.setFm(id, next, text);
+    return next;
+  }
+
+  /** Where the caret is in an element's text (a collapsed selection in it), to place an edit among repeated characters. */
+  private caretIn(id: string): number | undefined {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return undefined;
+    const pt = this.pointFor(sel.focusNode, sel.focusOffset);
+    return pt && pt.el.dataset.id === id ? pt.offset : undefined;
+  }
+
+  /** The formatting of an element as it is now. */
+  private spansOf(el: HTMLElement): Span[] {
+    if (!el.dataset.id) el.dataset.id = uid();
+    return this.fit(el.dataset.id, textOf(el));
+  }
+
+  /** Every element's formatting fitted to its text (and drawn with `paint`); that of elements gone is forgotten. */
+  private syncMarks(paint: boolean) {
+    if (!this.fm.size && !this.pending && (!paint || !this.drawn)) return;
+    const seen = new Set<string>();
+    for (const el of this.els()) {
+      const id = el.dataset.id;
+      if (!id) continue;
+      seen.add(id);
+      if (this.fm.has(id) || this.pending?.id === id) {
+        const text = textOf(el);
+        // Changed text: what is drawn is checked again (a character typed at a span's edge).
+        if (this.fmText.get(id) !== text) delete el.dataset.fmk;
+        this.fit(id, text);
+      }
+      if (paint) this.paintFormat(el);
+    }
+    for (const id of [...this.fm.keys()]) if (!seen.has(id)) this.setFm(id, [], '');
+    if (this.pending && !seen.has(this.pending.id)) this.pending = null;
+  }
+
+  /** Draws an element's formatting as spans – only when what is drawn differs (never while an input method composes in it). */
+  private paintFormat(el: HTMLElement) {
+    const spans = this.fm.get(el.dataset.id ?? '');
+    if (!spans?.length && el.dataset.fmk === undefined && !el.querySelector('.fm')) return;
+    const text = textOf(el);
+    const key = spans?.length ? `${text.length}:${spansKey(spans)}` : '';
+    if (key && el.dataset.fmk === key) return;
+    if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
+    const want = toRuns(text, spans ?? []);
+    const have = domRuns(el, isSplitMark);
+    if (!have || !sameRuns(have, want)) this.redrawRuns(el, want);
+    if (key) el.dataset.fmk = key;
+    else delete el.dataset.fmk;
+  }
+
+  /** An element drawn anew from its pieces of text; the marks of page breaks and the selection stay where they were. */
+  private redrawRuns(el: HTMLElement, runs: Run[]) {
+    const sel = window.getSelection();
+    let saved: { a: number; f: number } | null = null;
+    if (sel && sel.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) {
+      const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+      const f = this.pointFor(sel.focusNode, sel.focusOffset);
+      if (a && f && a.el === el && f.el === el) saved = { a: a.offset, f: f.offset };
+    }
+    const offsetOf = (m: HTMLElement) => {
+      const r = document.createRange();
+      r.setStart(el, 0);
+      r.setEndBefore(m);
+      return r.toString().length;
+    };
+    const marks = Array.from(el.children)
+      .filter(isSplitMark)
+      .map((m) => ({ m, at: offsetOf(m) }));
+    const text = runs.map((r) => r.t).join('');
+    el.replaceChildren(...runNodes(runs));
+    if (runs.some((r) => STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight)) this.drawn = true;
+    if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
+    for (const { m, at } of marks) this.insertAt(el, at, m);
+    if (saved) this.placeSelection(el, saved.a, el, saved.f);
+  }
+
+  /** The selected pieces of the elements (one collapsed piece = the caret); null = no selection in the script. */
+  private segments(): { el: HTMLElement; s: number; e: number }[] | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode)) return null;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return null;
+    const els = this.els();
+    const ia = els.indexOf(a.el);
+    const ib = els.indexOf(b.el);
+    if (ia < 0 || ib < ia) return null;
+    const out: { el: HTMLElement; s: number; e: number }[] = [];
+    for (let i = ia; i <= ib; i++) out.push({ el: els[i], s: i === ia ? a.offset : 0, e: i === ib ? b.offset : textOf(els[i]).length });
+    return out;
+  }
+
+  /** What the format bar shows; null = no caret in the script. */
+  formatState(): FormatState | null {
+    const segs = this.segments();
+    if (!segs) return null;
+    const real = segs.filter((x) => x.e > x.s);
+    const on = { bold: false, italic: false, underline: false, strike: false } as Record<StyleKind, boolean>;
+    if (!real.length) {
+      const { el, s } = segs[0];
+      const f = typingFormat(this.spansOf(el), textOf(el).length, s);
+      const p = this.pending && this.pending.id === el.dataset.id && this.pending.offset === s ? this.pending.p : {};
+      for (const k of STYLE_KINDS) on[k] = p[k] ?? !!f[k];
+      const hl = p.highlight === undefined ? f.highlight : p.highlight || undefined;
+      return { on, highlight: hl ?? null, range: false };
+    }
+    for (const k of STYLE_KINDS) on[k] = real.every((x) => covers(this.spansOf(x.el), x.s, x.e, k));
+    const first = formatAt(this.spansOf(real[0].el), real[0].s).highlight;
+    const hl = first && real.every((x) => covers(this.spansOf(x.el), x.s, x.e, 'highlight', first)) ? first : null;
+    return { on, highlight: hl, range: true };
+  }
+
+  /** Whether formatting can be changed here now (writable, not in text „Jen piš dál“ locks). */
+  private mayFormat(): boolean {
+    return this.root.contentEditable !== 'false' && this.mayEdit('other');
+  }
+
+  /** A format switched at the caret: for the text typed there next. */
+  private setPending(change: (p: Pending, f: ReturnType<typeof typingFormat>) => Pending): boolean {
+    const segs = this.segments();
+    const seg = segs?.[0];
+    if (!seg) return false;
+    const id = seg.el.dataset.id ?? '';
+    const text = textOf(seg.el);
+    const base = this.pending && this.pending.id === id && this.pending.offset === seg.s ? this.pending.p : {};
+    this.pending = { id, offset: seg.s, text, p: change({ ...base }, typingFormat(this.spansOf(seg.el), text.length, seg.s)) };
+    this.ev.format?.();
+    return true;
+  }
+
+  /** One step of Zpět / Znovu that changes the formatting of the selected pieces; false = nothing changed. */
+  private formatStep(change: (spans: Span[], len: number, s: number, e: number) => Span[]): boolean {
+    const segs = (this.segments() ?? []).filter((x) => x.e > x.s);
+    if (!segs.length) return false;
+    const next = segs.map((x) => {
+      const id = x.el.dataset.id!;
+      const text = textOf(x.el);
+      const cur = this.spansOf(x.el);
+      return { el: x.el, id, text, cur, spans: change(cur, text.length, x.s, x.e) };
+    });
+    if (next.every((n) => sameSpans(n.cur, n.spans))) return false;
+    const sel = window.getSelection();
+    const a = sel && sel.rangeCount ? this.pointFor(sel.anchorNode, sel.anchorOffset) : null;
+    const f = sel && sel.rangeCount ? this.pointFor(sel.focusNode, sel.focusOffset) : null;
+    this.record();
+    for (const n of next) {
+      this.setFm(n.id, n.spans, n.text);
+      this.paintFormat(n.el);
+    }
+    if (a && f) this.placeSelection(a.el, a.offset, f.el, f.offset);
+    this.changed();
+    return true;
+  }
+
+  /** Bold, italic, underline or strikethrough on / off for the selection (all of it has it: off). */
+  toggleFormat(k: StyleKind): boolean {
+    if (!this.mayFormat()) return false;
+    const segs = this.segments();
+    if (!segs) return false;
+    const real = segs.filter((x) => x.e > x.s);
+    if (!real.length) return this.setPending((p, f) => ({ ...p, [k]: !(p[k] ?? !!f[k]) }));
+    const all = real.every((x) => covers(this.spansOf(x.el), x.s, x.e, k));
+    return this.formatStep((spans, len, s, e) => (all ? removeMark(spans, len, s, e, k) : addMark(spans, len, s, e, k)));
+  }
+
+  /** Highlights the selection with a colour; null = removes the highlight. */
+  setHighlight(c: HlColor | null): boolean {
+    if (!this.mayFormat()) return false;
+    const segs = this.segments();
+    if (!segs) return false;
+    if (!segs.some((x) => x.e > x.s)) return this.setPending((p) => ({ ...p, highlight: c ?? false }));
+    return this.formatStep((spans, len, s, e) => (c ? addMark(spans, len, s, e, 'highlight', c) : removeMark(spans, len, s, e, 'highlight')));
+  }
+
+  /** Ctrl/⌘+Shift+A: highlighted all over = the highlight goes, else the colour `c`. */
+  toggleHighlight(c: HlColor): boolean {
+    const st = this.formatState();
+    if (!st) return false;
+    if (!st.range) return this.setHighlight(st.highlight ? null : c);
+    const segs = (this.segments() ?? []).filter((x) => x.e > x.s);
+    const all = segs.every((x) => covers(this.spansOf(x.el), x.s, x.e, 'highlight'));
+    return this.setHighlight(all ? null : c);
+  }
+
+  /** „Vymazat formátování“: no style and no highlight on the selection (at the caret: for the text typed next). */
+  clearFormat(): boolean {
+    if (!this.mayFormat()) return false;
+    const segs = this.segments();
+    if (!segs) return false;
+    if (!segs.some((x) => x.e > x.s)) return this.setPending(() => ({ bold: false, italic: false, underline: false, strike: false, highlight: false }));
+    return this.formatStep((spans, len, s, e) => clearMarks(spans, len, s, e));
   }
 
   // ------------------------------------------------------------------ „Jen piš dál“ (#343, D-167)
@@ -969,16 +1303,21 @@ export class ScriptEditor {
    * false (another history of the document is shown – opening a shared project, its own version back):
    * the history is cleared. The synopsis / colour become exactly the given ones (#249).
    */
-  applyExternal(blocks: Block[], keepHistory = false) {
+  applyExternal(blocks: Block[], keepHistory = false, marks?: readonly TextMark[]) {
+    const incoming = marks ? groupMarks(marks) : null;
     if (keepHistory) {
       const shown = this.getBlocks();
+      const shownMarks = this.marksNow();
       // The script itself unchanged (they changed the Bible, the Beat Board …): nothing to do – typing goes on
       // as the same step.
-      if (sameBlocks(shown, blocks)) return;
+      if (sameBlocks(shown, blocks) && (!incoming || sameMarks(shownMarks, incoming))) return;
       // The step on top ends here: the script right after it is what is shown now.
       const top = this.undoStack[this.undoStack.length - 1];
-      if (top && !top.after) top.after = shown;
-    }
+      if (top && !top.after) {
+        top.after = shown;
+        top.afterMarks = shownMarks;
+      }
+    } else this.syncMarks(false);
     const caret = this.getCaret();
     const caretId = caret?.el.dataset.id ?? null;
     let caretOffset = caret?.offset ?? 0;
@@ -998,6 +1337,8 @@ export class ScriptEditor {
             if (p < caretOffset) caretOffset = Math.max(p, caretOffset + (b.text.length - old.length));
           }
           this.setText(el, b.text);
+          // Their text: a format switched here at the caret is not for it.
+          if (this.pending?.id === b.id) this.pending = null;
         }
       } else {
         el = this.makeEl(b.type, b.text, b.id);
@@ -1017,6 +1358,9 @@ export class ScriptEditor {
       if (root.children[i] !== el) root.insertBefore(el, root.children[i] ?? null);
     });
     if (!root.children.length) root.appendChild(this.makeEl('scene', ''));
+    // The formatting (#353): exactly theirs when given, else each element's own moved with its text.
+    if (incoming) this.setAllMarks(blocks, incoming, true);
+    this.syncMarks(true);
     if (caretId && document.activeElement === root) {
       const el = this.blockEl(caretId);
       if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
@@ -1065,6 +1409,35 @@ export class ScriptEditor {
     }
     if (!a.el.dataset.id) a.el.dataset.id = uid();
     return { blockId: a.el.dataset.id, start, end, quote: text.slice(start, end) };
+  }
+
+  /**
+   * The selected text by elements (#345: „Označit jako revidované“): every element the selection touches with
+   * its selected part; a bare caret = its whole element. None = no caret in the script.
+   */
+  selectionSpans(): { blockId: string; start: number; end: number }[] {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode)) return [];
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return [];
+    const els = this.els();
+    const i = els.indexOf(a.el);
+    const j = els.indexOf(b.el);
+    if (i < 0 || j < i) return [];
+    const out: { blockId: string; start: number; end: number }[] = [];
+    for (let k = i; k <= j; k++) {
+      const el = els[k];
+      if (!el.dataset.id) el.dataset.id = uid();
+      const len = textOf(el).length;
+      out.push({ blockId: el.dataset.id, start: k === i ? a.offset : 0, end: k === j ? b.offset : len });
+    }
+    if (out.length === 1 && out[0].start === out[0].end) {
+      out[0].start = 0;
+      out[0].end = textOf(els[i]).length;
+    }
+    return out.filter((s) => s.end > s.start || out.length === 1);
   }
 
   /** Raw caret / selection (for collaborators' cursors); a multi-element selection is clamped to its first element. */
@@ -1128,7 +1501,9 @@ export class ScriptEditor {
     els.forEach((el, i) => {
       const br = p.breaks.get(i);
       if (br) {
-        if (el.dataset.break !== String(br.page)) el.dataset.break = String(br.page);
+        // A locked page's label (#345): „12A“.
+        const no = br.label ?? String(br.page);
+        if (el.dataset.break !== no) el.dataset.break = no;
         el.style.setProperty('--pad', `calc(var(--line) * ${br.pad})`);
       } else if (el.dataset.break) {
         delete el.dataset.break;
@@ -1200,7 +1575,7 @@ export class ScriptEditor {
     if (!have.length && !list?.length) return;
     // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
-    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
+    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.label ?? s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
     const offsetOf = (m: HTMLElement) => {
       const r = document.createRange();
       r.setStart(el, 0);
@@ -1225,25 +1600,33 @@ export class ScriptEditor {
       if (s.offset < 0 || (s.offset > 0 && s.offset >= len)) continue;
       this.insertAt(el, s.offset, this.splitMark(s, key, !!el.dataset.dual));
     }
-    if (saved && sel) {
-      const at = (off: number): [Node, number] => {
-        // At a mark's offset: after the mark – the caret stays at the start of the text on the next page.
-        let remaining = off;
-        for (const n of Array.from(el.childNodes)) {
-          if (n.nodeType !== Node.TEXT_NODE) continue;
-          const l = (n.nodeValue ?? '').length;
-          if (remaining < l || (remaining === l && !isSplitMark(n.nextSibling))) return [n, remaining];
-          remaining -= l;
-        }
-        return [el, el.childNodes.length - (el.lastChild?.nodeName === 'BR' ? 1 : 0)];
-      };
-      const [an, ao] = at(saved.a);
-      const [fn, fo] = at(saved.f);
-      try {
-        sel.setBaseAndExtent(an, ao, fn, fo);
-      } catch {
-        /* a selection that can't be put back stays as the browser left it */
-      }
+    if (saved && sel) this.placeSelection(el, saved.a, el, saved.f);
+  }
+
+  /**
+   * The DOM place of a text offset in an element (also inside spans of formatted text, #353). At a page break's
+   * offset: after its mark – the caret stays at the start of the text on the next page.
+   */
+  private nodeAt(el: HTMLElement, off: number): [Node, number] {
+    let remaining = off;
+    for (const n of textNodes(el)) {
+      const l = n.length;
+      if (remaining < l || (remaining === l && !isSplitMark(nextAfter(el, n)))) return [n, remaining];
+      remaining -= l;
+    }
+    return [el, el.childNodes.length - (el.lastChild?.nodeName === 'BR' ? 1 : 0)];
+  }
+
+  /** Puts the selection back by text offsets (anchor in `a`, focus in `f`). */
+  private placeSelection(a: HTMLElement, ao: number, f: HTMLElement, fo: number) {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const [an, aoff] = this.nodeAt(a, ao);
+    const [fnode, foff] = this.nodeAt(f, fo);
+    try {
+      sel.setBaseAndExtent(an, aoff, fnode, foff);
+    } catch {
+      /* a selection that can't be put back stays as the browser left it */
     }
   }
 
@@ -1267,7 +1650,7 @@ export class ScriptEditor {
       m.classList.add('more');
       part('pg-more', MORE_TEXT);
     }
-    part('pg-no', `${s.page}.`);
+    part('pg-no', `${s.label ?? s.page}.`);
     if (s.contd) {
       m.classList.add('contd');
       // A long cue takes more lines – as the pagination counts them.
@@ -1277,18 +1660,17 @@ export class ScriptEditor {
     return m;
   }
 
-  /** Puts `node` into an element at a text offset (splitting a text node there). */
+  /** Puts `node` into an element at a text offset (splitting a text node there – and its span of formatted text, #353). */
   private insertAt(el: HTMLElement, offset: number, node: Node) {
     let remaining = offset;
-    for (const n of Array.from(el.childNodes)) {
-      if (n.nodeType !== Node.TEXT_NODE) continue;
-      const l = (n.nodeValue ?? '').length;
+    for (const n of textNodes(el)) {
+      const l = n.length;
       if (remaining === 0) {
-        n.before(node);
+        topBefore(el, n).before(node);
         return;
       }
       if (remaining < l) {
-        (n as Text).splitText(remaining).before(node);
+        topBefore(el, n.splitText(remaining)).before(node);
         return;
       }
       remaining -= l;
@@ -1320,6 +1702,8 @@ export class ScriptEditor {
 
   private setText(el: HTMLElement, text: string) {
     el.textContent = text;
+    // Drawn plain now: the formatting (#353) is drawn again by the next paintFormat.
+    delete el.dataset.fmk;
     // A trailing <br> keeps empty elements (and a trailing soft line break) visible and focusable.
     if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
   }
@@ -1329,6 +1713,8 @@ export class ScriptEditor {
     for (const b of blocks) {
       const el = this.makeEl(b.type, b.text, b.id);
       this.paintEl(el);
+      this.fit(b.id, b.text);
+      this.paintFormat(el);
       this.paintImage(el);
       frag.appendChild(el);
     }
@@ -1421,13 +1807,16 @@ export class ScriptEditor {
   }
 
   private capture(): Snapshot {
-    return { blocks: this.getBlocks(), after: null, caret: this.caretPos() };
+    return { blocks: this.getBlocks(), after: null, caret: this.caretPos(), marks: this.marksNow() };
   }
 
   private pushUndo(s: Snapshot) {
     // The step before ends where this one starts (unless it ended already – a collaborator's change).
     const top = this.undoStack[this.undoStack.length - 1];
-    if (top && !top.after) top.after = s.blocks;
+    if (top && !top.after) {
+      top.after = s.blocks;
+      top.afterMarks = s.marks;
+    }
     this.undoStack.push(s);
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];
@@ -1465,6 +1854,8 @@ export class ScriptEditor {
       if (m) this.meta.set(b.id, m);
       else this.meta.delete(b.id);
     }
+    // And the formatting (#353): exactly the step's.
+    this.setAllMarks(s.blocks, s.marks);
     this.render(s.blocks);
     const els = this.els();
     if (s.caret && els.length) {
@@ -1479,7 +1870,10 @@ export class ScriptEditor {
 
   private changed() {
     if (this.lockFrom !== null) this.markLock();
+    // The formatting moved with the edit and drawn (#353) before anyone reads the script.
+    this.syncMarks(true);
     this.ev.change();
+    this.ev.format?.();
   }
 
   private afterEdit() {
@@ -1569,9 +1963,14 @@ export class ScriptEditor {
       before += after;
       after = '';
     }
+    // The formatting (#353) goes with each part of the text.
+    const spans = this.spansOf(el);
+    const rest = after.replace(/^ +/, '');
     this.setText(el, before);
+    this.setFm(el.dataset.id!, sliceSpans(spans, 0, before.length), before);
     const nextType = after.length ? type : ENTER_NEXT[type];
-    const nb = this.makeEl(nextType, after.replace(/^ +/, ''));
+    const nb = this.makeEl(nextType, rest);
+    this.setFm(nb.dataset.id!, sliceSpans(spans, text.length - rest.length, text.length), rest);
     el.after(nb);
     this.focusEl(nb, 0);
     this.afterEdit();
@@ -1585,11 +1984,14 @@ export class ScriptEditor {
     this.afterEdit();
   }
 
-  private insertText(text: string) {
+  /** `spans`: the inserted text's own formatting (a paste, #353); none = it takes the format where it goes. */
+  private insertText(text: string, spans?: Span[]) {
     const c = this.getCaret();
     if (!c) return;
     const t = textOf(c.el);
+    const cur = spans ? this.spansOf(c.el) : null;
     this.setText(c.el, t.slice(0, c.offset) + text + t.slice(c.offset));
+    if (cur && spans) this.setFm(c.el.dataset.id!, insertSpans(cur, t.length, c.offset, text.length, spans), textOf(c.el));
     this.setCaret(c.el, c.offset + text.length);
   }
 
@@ -1607,8 +2009,11 @@ export class ScriptEditor {
     const head = textOf(a.el).slice(0, a.offset);
     const tail = textOf(b.el).slice(b.offset);
     if (ia !== ib && (this.typeOf(a.el) === 'image' || this.typeOf(b.el) === 'image')) return this.deleteAcrossImage(a.el, b.el, head, tail, els.slice(ia + 1, ib));
+    // The formatting of what stays (#353): the start of the first element and the end of the last.
+    const spans = joinSpans(sliceSpans(this.spansOf(a.el), 0, a.offset), head.length, sliceSpans(this.spansOf(b.el), b.offset, textOf(b.el).length), tail.length);
     for (let i = ia + 1; i <= ib; i++) els[i].remove();
     this.setText(a.el, head + tail);
+    this.setFm(a.el.dataset.id!, spans, head + tail);
     this.focusEl(a.el, head.length, false);
     return true;
   }
@@ -1623,8 +2028,18 @@ export class ScriptEditor {
     for (const el of between) el.remove();
     const keepA = !(this.typeOf(a) === 'image' && head === '');
     const keepB = !(this.typeOf(b) === 'image' && tail === '');
-    if (keepA) this.setText(a, head);
-    if (keepB) this.setText(b, tail);
+    // The formatting (#353) of what stays of each.
+    const bt = textOf(b);
+    const fa = sliceSpans(this.spansOf(a), 0, head.length);
+    const fb = sliceSpans(this.spansOf(b), bt.length - tail.length, bt.length);
+    if (keepA) {
+      this.setText(a, head);
+      this.setFm(a.dataset.id!, fa, head);
+    }
+    if (keepB) {
+      this.setText(b, tail);
+      this.setFm(b.dataset.id!, fb, tail);
+    }
     let caret: [HTMLElement, number] | null = keepA ? [a, head.length] : keepB ? [b, 0] : null;
     if (!caret) {
       const blank = this.makeEl('action', '');
@@ -1665,7 +2080,9 @@ export class ScriptEditor {
       el.remove();
       this.focusEl(prev, pt.length);
     } else {
+      const spans = joinSpans(this.spansOf(prev), pt.length, this.spansOf(el), text.length);
       this.setText(prev, pt + text);
+      this.setFm(prev.dataset.id!, spans, pt + text);
       el.remove();
       this.focusEl(prev, pt.length);
     }
@@ -1694,7 +2111,10 @@ export class ScriptEditor {
       el.remove();
       this.focusEl(next, 0);
     } else {
-      this.setText(el, t + textOf(next));
+      const nt = textOf(next);
+      const spans = joinSpans(this.spansOf(el), t.length, this.spansOf(next), nt.length);
+      this.setText(el, t + nt);
+      this.setFm(el.dataset.id!, spans, t + nt);
       next.remove();
       this.focusEl(el, t.length);
     }
@@ -1734,7 +2154,8 @@ export class ScriptEditor {
       if (!el.dataset.id || seen.has(el.dataset.id)) el.dataset.id = uid();
       seen.add(el.dataset.id);
       if (!ELEMENT_TYPES.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
-      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR' && !isSplitMark(n));
+      // Spans of formatted text (#353) holding only text are the editor's own; anything else the browser put in.
+      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR' && !isSplitMark(n) && !(isFmSpan(n) && Array.from(n.childNodes).every((x) => x.nodeType === Node.TEXT_NODE)));
       if (hasForeign) {
         this.setText(el, flattenText(el));
         changed = true;
@@ -1788,6 +2209,22 @@ export class ScriptEditor {
       this.redo();
       return;
     }
+    // Formatting (#353, D-175): Ctrl/⌘+B / I / U, +Shift+X strikethrough, +Shift+A highlight – letters by the layout (D-134).
+    if (mod && !e.shiftKey && (letter === 'b' || letter === 'i' || letter === 'u')) {
+      e.preventDefault();
+      this.toggleFormat(letter === 'b' ? 'bold' : letter === 'i' ? 'italic' : 'underline');
+      return;
+    }
+    if (mod && e.shiftKey && letter === 'x') {
+      e.preventDefault();
+      this.toggleFormat('strike');
+      return;
+    }
+    if (mod && e.shiftKey && letter === 'a') {
+      e.preventDefault();
+      this.toggleHighlight(this.ev.highlightColor?.() ?? 'yellow');
+      return;
+    }
     if (e.key === 'Tab' && !mod) {
       e.preventDefault();
       if (this.mayEdit('other')) this.cycleType(e.shiftKey ? -1 : 1);
@@ -1837,6 +2274,9 @@ export class ScriptEditor {
     }
     if (t.startsWith('format') || t === 'insertFromDrop' || t === 'deleteByDrag') {
       e.preventDefault();
+      // The system's own B / I / U (iPad's menu, the WebView's context menu) as the editor's formatting (#353).
+      const k: StyleKind | null = t === 'formatBold' ? 'bold' : t === 'formatItalic' ? 'italic' : t === 'formatUnderline' ? 'underline' : t === 'formatStrikeThrough' ? 'strike' : null;
+      if (k) this.toggleFormat(k);
       return;
     }
 
@@ -1938,12 +2378,15 @@ export class ScriptEditor {
     if (!n) return false;
     const isText = n.nodeType === Node.TEXT_NODE;
     const len = isText ? (n.nodeValue ?? '').length : 0;
+    const host = this.blockOf(n);
+    if (!host) return false;
+    // Text inside a span of formatted text (#353): its neighbour beyond the span.
     const mark = back
-      ? isText ? (o === 0 ? n.previousSibling : null) : n.childNodes[o - 1]
-      : isText ? (o === len ? n.nextSibling : null) : n.childNodes[o];
+      ? isText ? (o === 0 ? prevBefore(host, n) : null) : n.childNodes[o - 1]
+      : isText ? (o === len ? nextAfter(host, n) : null) : n.childNodes[o];
     if (!isSplitMark(mark)) return false;
-    const target = back ? mark.previousSibling : mark.nextSibling;
-    if (!target || target.nodeType !== Node.TEXT_NODE || !target.nodeValue) return false;
+    const target = edgeText(back ? mark.previousSibling : mark.nextSibling, back);
+    if (!target || !target.nodeValue) return false;
     const v = target.nodeValue;
     const word = inputType.includes('Word');
     let cut: number;
@@ -1994,6 +2437,9 @@ export class ScriptEditor {
   private pasteText(e: ClipboardEvent) {
     const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
     if (!text) return;
+    // Formatting from the clipboard's HTML (#353, Q3): only read (markcodec.ts), put onto the pasted text.
+    const runs = htmlRuns(e.clipboardData?.getData('text/html') ?? '');
+    const formatOf = (texts: string[]): Span[][] => (runs ? alignRuns(runs, texts) : texts.map(() => []));
     this.record();
     const sel = window.getSelection();
     // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
@@ -2001,6 +2447,8 @@ export class ScriptEditor {
     const selected = !!sel && !sel.isCollapsed;
     if (selected) this.deleteSelection();
 
+    const fountain = text.includes('\n') ? parseFountain(text) : null;
+    let parsed = fountain?.blocks ?? [];
     const at = this.getCaret();
     // Into an image paragraph's caption (#359, D-177): one line of text – never new paragraphs inside it.
     if (at && this.typeOf(at.el) === 'image') {
@@ -2008,7 +2456,6 @@ export class ScriptEditor {
       this.afterEdit();
       return;
     }
-    let parsed = text.includes('\n') ? parseFountain(text).blocks : [];
     // One line „[[…]]“ (a copied working note, D-165) at the start of an element is a note, as typing „[[“
     // there makes one (into a note: its text); anywhere else, or with more on the line (ScriptNotes in
     // Fountain), it is text.
@@ -2018,15 +2465,21 @@ export class ScriptEditor {
     }
     // Plain paragraphs (or notes) pasted into a working note stay in it, with their lines – never script text.
     if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action' || b.type === 'note')) {
-      this.insertText(parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n'));
+      const t = parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n');
+      this.insertText(t, runs ? formatOf([t])[0] : undefined);
       this.afterEdit();
       return;
     }
     if (!parsed.length) {
-      this.insertText(text.replace(/\n+/g, ' '));
+      const t = text.replace(/\n+/g, ' ');
+      this.insertText(t, runs ? formatOf([t])[0] : undefined);
       this.afterEdit();
       return;
     }
+    // The pasted elements' formatting: Fountain emphasis in the text and the clipboard's HTML.
+    const own = groupMarks(fountain?.textMarks);
+    const html = formatOf(parsed.map((b) => b.text));
+    const pastedSpans = (i: number) => tidy([...(own.get(parsed[i].id) ?? []), ...html[i]], parsed[i].text.length);
     const c = this.getCaret();
     if (!c) return;
     const type = this.typeOf(c.el);
@@ -2036,8 +2489,10 @@ export class ScriptEditor {
     // The element pasted into stays itself – its id, which shots, beats, notes, citations and the scene
     // lock point to (#305); only the pasted text gets new elements (and the rest of a split one, like Enter).
     const reuse = !selected && before.trim() === '' && after.trim() === '' && parsed[0].type === type;
-    const nodes = parsed.slice(reuse ? 1 : 0).map((b) => {
+    const cur = this.spansOf(c.el);
+    const nodes = parsed.slice(reuse ? 1 : 0).map((b, k) => {
       const el = this.makeEl(b.type, b.text);
+      this.setFm(el.dataset.id!, pastedSpans(k + (reuse ? 1 : 0)), b.text);
       // A pasted dual dialogue (#350, Fountain „^“) stays side by side.
       if (b.dual === 1) this.meta.set(el.dataset.id!, { dual: 1 });
       return el;
@@ -2046,6 +2501,7 @@ export class ScriptEditor {
     if (reuse) {
       // An empty element of the same type: the first pasted element is it.
       this.setText(c.el, parsed[0].text);
+      this.setFm(c.el.dataset.id!, pastedSpans(0), parsed[0].text);
       if (parsed[0].dual === 1 && c.el.dataset.id) this.meta.set(c.el.dataset.id, { ...this.meta.get(c.el.dataset.id), dual: 1 });
       c.el.after(...nodes);
       last = nodes[nodes.length - 1] ?? c.el;
@@ -2053,14 +2509,23 @@ export class ScriptEditor {
       // In front of the text (or into an empty element of another type): the paste goes above it.
       c.el.before(...nodes);
       if (after.trim()) {
-        if (before) this.setText(c.el, after);
+        if (before) {
+          this.setText(c.el, after);
+          this.setFm(c.el.dataset.id!, sliceSpans(cur, before.length, t.length), after);
+        }
       } else c.el.remove();
       last = nodes[nodes.length - 1];
     } else {
       this.setText(c.el, before);
+      this.setFm(c.el.dataset.id!, sliceSpans(cur, 0, before.length), before);
       c.el.after(...nodes);
       last = nodes[nodes.length - 1];
-      if (after.trim()) last.after(this.makeEl(type, after.replace(/^ +/, '')));
+      if (after.trim()) {
+        const rest = after.replace(/^ +/, '');
+        const tail = this.makeEl(type, rest);
+        this.setFm(tail.dataset.id!, sliceSpans(cur, t.length - rest.length, t.length), rest);
+        last.after(tail);
+      }
     }
     this.focusEl(last, textOf(last).length);
     this.afterEdit();
@@ -2079,6 +2544,10 @@ export class ScriptEditor {
       e.preventDefault();
       return;
     }
+    if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyFormatted(sel, e.clipboardData, cut)) {
+      e.preventDefault();
+      return;
+    }
     if (!sel || sel.isCollapsed || !this.selectionSpansBlocks(sel) || !e.clipboardData) return;
     const r = sel.getRangeAt(0);
     const a = this.pointFor(r.startContainer, r.startOffset);
@@ -2088,17 +2557,21 @@ export class ScriptEditor {
     const ia = els.indexOf(a.el);
     const ib = els.indexOf(b.el);
     const blocks: Block[] = [];
+    const marks = new Map<string, Span[]>();
     for (let i = ia; i <= ib; i++) {
-      let t = textOf(els[i]);
-      if (i === ib) t = t.slice(0, b.offset);
-      if (i === ia) t = t.slice(a.offset);
-      const blk: Block = { id: '', type: this.typeOf(els[i]), text: t };
+      const full = textOf(els[i]);
+      const s = i === ia ? a.offset : 0;
+      const x = i === ib ? b.offset : full.length;
+      const blk: Block = { id: `c${i}`, type: this.typeOf(els[i]), text: full.slice(s, x) };
       // Dual dialogue (#350): „^“ when both speeches are copied.
       if (blk.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) blk.dual = 1;
       blocks.push(blk);
+      // Formatting (#353): Fountain emphasis in the text, all of it in the HTML.
+      marks.set(blk.id, sliceSpans(this.spansOf(els[i]), s, x));
     }
     e.preventDefault();
-    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks).trim());
+    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks, marks).trim());
+    if ([...marks.values()].some((m) => m.length)) e.clipboardData.setData('text/html', toHtml(blocks.map((x) => ({ text: x.text, spans: marks.get(x.id) ?? [] }))));
     if (cut) {
       this.record();
       this.deleteSelection();
@@ -2140,6 +2613,32 @@ export class ScriptEditor {
     const t = textOf(a.el);
     const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
     data.setData('text/plain', t.slice(s, x));
+    const spans = sliceSpans(this.spansOf(a.el), s, x);
+    if (spans.length) data.setData('text/html', toHtml([{ text: t.slice(s, x), spans }]));
+    if (cut) {
+      this.record();
+      this.setText(a.el, t.slice(0, s) + t.slice(x));
+      this.setCaret(a.el, s);
+      this.afterEdit();
+    }
+    return true;
+  }
+
+  /**
+   * Formatted text inside one element copied (#353): the text as it is and the HTML with its formatting (Word,
+   * Docs and this app take it). False = nothing formatted in it (the browser copies).
+   */
+  private copyFormatted(sel: Selection, data: DataTransfer, cut: boolean): boolean {
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b || a.el !== b.el) return false;
+    const t = textOf(a.el);
+    const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
+    const spans = sliceSpans(this.spansOf(a.el), s, x);
+    if (!spans.length || x <= s) return false;
+    data.setData('text/plain', t.slice(s, x));
+    data.setData('text/html', toHtml([{ text: t.slice(s, x), spans }]));
     if (cut) {
       this.record();
       this.setText(a.el, t.slice(0, s) + t.slice(x));
@@ -2154,6 +2653,9 @@ export class ScriptEditor {
     if (s && this.checkLock(s)) return;
     const c = this.getCaret();
     if (!c) return;
+    // A format switched at the caret (#353) is only for typing right there.
+    if (this.pending && (this.pending.id !== c.el.dataset.id || this.pending.offset !== c.offset)) this.pending = null;
+    this.ev.format?.();
     const index = this.els().indexOf(c.el);
     if (this.lastCaret && this.lastCaret.index !== index) this.endBurst();
     if (this.popup.open && (this.popup.target !== c.el || c.offset !== textOf(c.el).length)) this.popup.hide();

@@ -5,6 +5,7 @@
  * record: the later state wins, content comes from whichever side has it. This is what keeps a
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
+import { flatMarks, groupMarks, shift as shiftMarks } from './textmarks';
 import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
@@ -222,6 +223,8 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   const has = (t: string | undefined) => !!t && /⟦|\{\{/.test(t) && findMarkers(t).length > 0;
   const out = JSON.parse(JSON.stringify(p)) as Project;
   const strip = (t: string) => stripMarkers(t);
+  // The formatting of the text (#353) moves with each removed span too.
+  const fm = out.textMarks ? groupMarks(out.textMarks) : null;
   for (const b of out.blocks) {
     if (has(b.text)) {
       // One marker at a time, so the revision marks move with each removed span.
@@ -234,11 +237,18 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
           if (moved) out.revisions.marks[b.id] = moved as never;
           else delete out.revisions.marks[b.id];
         }
+        const spans = fm?.get(b.id);
+        if (spans) fm!.set(b.id, shiftMarks(spans, text, next));
         text = next;
       }
       b.text = text;
     }
     if (has(b.synopsis)) b.synopsis = strip(b.synopsis!);
+  }
+  if (fm) {
+    const marks = flatMarks(fm, out.blocks);
+    if (marks.length) out.textMarks = marks;
+    else delete out.textMarks;
   }
   for (const k of out.beatBoard.beats) {
     if (has(k.text)) k.text = strip(k.text);
@@ -258,6 +268,8 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
   for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.paras ?? []) if (has(x.text)) x.text = strip(x.text);
+  for (const x of out.stash?.items ?? []) if (has(x.heading)) x.heading = strip(x.heading!);
   // The intro pages (#344, D-168) merge as a longer text: printed without markers.
   const intro = (out.meta as { intro?: string }).intro;
   if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
@@ -379,6 +391,8 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'wtask') root = byId(p.work?.tasks, item);
   else if (col === 'wst') root = byId(p.work?.statuses, item);
   else if (col === 'alt') root = byId(p.alts, item);
+  else if (col === 'stash') root = byId(p.stash?.items, item);
+  else if (col === 'sblk') root = byId(p.stash?.paras, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -479,6 +493,10 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;
     case 'alt':
       return `Alternativa odstavce · ${sub}`;
+    case 'stash':
+      return `Položka odkladiště · ${sub}`;
+    case 'sblk':
+      return `Odstavec v odkladišti · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':

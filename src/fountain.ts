@@ -10,6 +10,8 @@
 import { Block, ElementType, TitleMeta, uid } from './types';
 import { FOUNTAIN_SCENE_RE, SCENE_RE } from './scenes';
 import { dualPairs } from './dual';
+import { flatMarks, sliceSpans, type Span, type TextMark } from './textmarks';
+import { parseEmphasis, writeEmphasis } from './markcodec';
 
 const TITLE_KEYS: Record<string, keyof TitleMeta> = {
   title: 'title',
@@ -43,6 +45,8 @@ export interface ParsedFountain {
   blocks: Block[];
   /** Notes `[[ ]]` with the element they were in (or after) – only with `{ notes: true }` (#301). */
   notes: { blockId: string; text: string }[];
+  /** Emphasis of the elements' text (`**bold**`, `*italic*`, `_underline_` – #353, D-175); none = undefined. */
+  textMarks?: TextMark[];
 }
 
 /** Parts of a TV episode that are acts of their own – only as the whole centred line (no false acts). */
@@ -111,7 +115,7 @@ function cutOut(text: string, open: string, close: string, found?: (inner: strin
   return out.join('');
 }
 
-export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
+export function parseFountain(src: string, opts: { notes?: boolean; emphasis?: boolean } = {}): ParsedFountain {
   // NOTE_MARK marks a working note's line below: its control character never taken from the file.
   let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\u0001/g, '');
   text = cutOut(text, '/*', '*/'); // boneyard
@@ -281,7 +285,20 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
     const b = blocks[Math.max(0, (upTo[n.line] ?? blocks.length) - 1)];
     if (b) notes.push({ blockId: b.id, text: n.text });
   }
-  return { meta, blocks, notes };
+  // Emphasis (#353, D-175): out of the text into formatting, once every element is recognised as before.
+  const marks = new Map<string, Span[]>();
+  // Only where the export writes it (and escapes literal `*` / `_`): headings, cues, transitions, shots and act
+  // breaks keep their text as it is.
+  // `emphasis: false` (plain text, Markdown, Word – D-175): asterisks and underscores stay text.
+  for (const b of opts.emphasis === false ? [] : blocks) {
+    if (b.type !== 'action' && b.type !== 'general' && b.type !== 'dialogue' && b.type !== 'parenthetical') continue;
+    const r = parseEmphasis(b.text);
+    if (r.text === b.text && !r.spans.length) continue;
+    b.text = r.text;
+    if (r.spans.length) marks.set(b.id, r.spans);
+  }
+  const textMarks = marks.size ? flatMarks(marks, blocks) : undefined;
+  return { meta, blocks, notes, ...(textMarks ? { textMarks } : {}) };
 }
 
 export function hasTitlePage(meta: TitleMeta): boolean {
@@ -291,7 +308,11 @@ export function hasTitlePage(meta: TitleMeta): boolean {
 /** The word an image paragraph is written as in Fountain (#359, D-177): „[[Obrázek: caption]]“. */
 export const FOUNTAIN_IMAGE = 'Obrázek';
 
-export function toFountain(meta: TitleMeta, blocks: Block[]): string {
+/**
+ * `marks`: the formatting of the elements by id (#353, D-175) – bold, italic and underline as Fountain emphasis
+ * in action, general text, dialogue and parentheticals (elsewhere it would hide what the element is).
+ */
+export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>): string {
   const out: string[] = [];
 
   if (hasTitlePage(meta)) {
@@ -333,6 +354,9 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
     }
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
+    const spans = marks?.get(b.id);
+    // Always through the writer: a literal `*` / `_` that would read as emphasis is escaped (never lost on import).
+    const em = (t: string) => writeEmphasis(t, spans?.length ? sliceSpans(spans as Span[], 0, t.length) : []);
     // A working note inside a speech stays in it (no blank line – that would end the speech).
     let next: ElementType | undefined;
     if (b.type === 'note' && speech(prev)) {
@@ -356,7 +380,7 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
       }
       case 'action':
       case 'general': {
-        const ls = text.split('\n');
+        const ls = em(text).split('\n');
         const f = ls[0].trim();
         if (SCENE_RE.test(f) || isAllCaps(f) || /^[!@#~.>=[]/.test(f)) ls[0] = '!' + ls[0];
         out.push(...ls);
@@ -370,13 +394,17 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
       }
       case 'parenthetical': {
         let p = text.replace(/\n/g, ' ').trim();
+        // Emphasis only inside the brackets (they must stay the first and last character).
+        const lead = text.length - text.replace(/^\s+/, '').length;
+        if (p.length === text.length - lead && p.startsWith('(') && p.endsWith(')')) p = `(${writeEmphasis(p.slice(1, -1), spans?.length ? sliceSpans(spans as Span[], lead + 1, lead + p.length - 1) : [])})`;
+        else p = writeEmphasis(p, []);
         if (!p.startsWith('(')) p = '(' + p;
         if (!p.endsWith(')')) p += ')';
         out.push(p);
         break;
       }
       case 'dialogue':
-        out.push(...text.split('\n').map((l) => (l.trim() === '' ? '  ' : l)));
+        out.push(...em(text).split('\n').map((l) => (l.trim() === '' ? '  ' : l)));
         break;
       case 'transition': {
         const up = text.toUpperCase().replace(/\n/g, ' ').trim();
@@ -386,7 +414,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
       // Fountain has no shot (#297, D-153): forced action in capitals, read back as action. Every paragraph
       // of it forced (G4: a capital line after an empty one would be read as a character).
       case 'shot':
-        out.push(...text.toUpperCase().split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
+        // Read back as action: literal `*` / `_` escaped like the action's.
+        out.push(...writeEmphasis(text.toUpperCase(), []).split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
         break;
       // An act break: centred text (read back as an act break when it names an act).
       case 'act':

@@ -80,6 +80,7 @@
           <button class="btn" id="btn-colors" data-tool="colors" data-action="colorsMenu" aria-haspopup="menu" aria-expanded="false" data-icon="palette" data-icon-end="chevron-down" aria-label="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)" title="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)">Barvy</button>
           <button class="btn" id="btn-cite" data-tool="cite" data-action="cite" data-keep-focus data-icon="quote" aria-label="Vložit citaci k označenému textu (Ctrl+Shift+K)" title="Vložit citaci k označenému textu (Ctrl+Shift+K)">Citace</button>
           <button class="btn" id="btn-alts" data-tool="alts" data-action="alts" data-keep-focus aria-pressed="false" data-icon="swap" aria-label="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit" title="Alternativy odstavců – uložit (Ctrl+Shift+L), přepnout (Ctrl+Shift+. / Ctrl+Shift+,), upravit">Alternativy</button>
+          <button class="btn" id="btn-stash" data-tool="stash" data-action="stash" data-keep-focus aria-pressed="false" data-icon="archive" aria-label="Odkladiště – odložený text a vypuštěné scény (přesunout výběr: Ctrl+Shift+E)" title="Odkladiště – odložený text a vypuštěné scény (přesunout výběr: Ctrl+Shift+E)">Odkladiště</button>
           <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
@@ -144,6 +145,7 @@
         <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
         <aside id="check-panel" class="side-panel" aria-label="Kontrola scénáře" hidden></aside>
         <aside id="alts-panel" class="side-panel" aria-label="Alternativy odstavců" hidden></aside>
+        <aside id="stash-panel" class="side-panel" aria-label="Odkladiště" hidden></aside>
         <aside id="spell-panel" class="side-panel" aria-label="Pravopis" hidden></aside>
         <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
       </div>
@@ -231,6 +233,7 @@
           <label class="check"><input type="checkbox" name="onlyRevised" /> Tisknout jen stránky změněné v aktuální revizi</label>
         </fieldset>
         <label class="check" data-formats="pdf"><input type="checkbox" name="colors" /> Barvy záhlaví scén a postav (jak je ukazuje editor – postavy jen se zapnutým Zvýraznit postavy)</label>
+        <label class="check" data-formats="pdf"><input type="checkbox" name="highlight" /> Zvýraznění textu (barevné zvýraznění ze scénáře; tučné, kurzíva, podtržení a přeškrtnutí se tisknou vždy)</label>
         <label class="check" data-formats="pdf"><input type="checkbox" name="inlineNotes" /> Pracovní poznámky na okraj stránky (počet a čísla stran se nemění; co se nevejde, je celé na konci)</label>
         <div class="print-sources-row" data-formats="pdf">
           <label class="check"><input type="checkbox" name="sources" /> Připojit stránku Zdroje (citace ve scénáři a seznam citovaných zdrojů)</label>
