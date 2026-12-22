@@ -28,6 +28,8 @@ serde_json = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-oauth = "2"
+# One running instance, more windows (src/windows.rs, D-161); the version pinned
+tauri-plugin-single-instance = "=2.5.5"
 
 [profile.release]
 codegen-units = 1

@@ -86,6 +86,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
+import { afterRestore, openNewWindow, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -3023,6 +3024,39 @@ function accessErr(e: unknown): string {
   return e instanceof FileForbidden && !access ? FORBIDDEN_NO_GATE_MSG : errMsg(e);
 }
 
+/** More windows of the one desktop app (D-161); not iPadOS / Android, not the browser (tabs there). */
+const desktopWindows = isTauri() && !mobileApp;
+const NEW_WINDOW_KEY = 'Ctrl+Shift+N';
+/** Nové okno (Ctrl+Shift+N): a further window with the Hub. */
+async function cmdNewWindow() {
+  try {
+    await openNewWindow();
+  } catch (e) {
+    void notify(`Nové okno se nepodařilo otevřít.\n${errMsg(e)}`);
+  }
+}
+
+/**
+ * A file the window was started with (D-161): as from Otevřít… – what fails is told there. `newWindow`: in a
+ * further window (this one keeps its project); a window that can't be made – here.
+ */
+async function openLaunched(o: NonNullable<StartPlan['open']>, newWindow = false) {
+  if (newWindow) {
+    try {
+      await openNewWindow(undefined, o.path);
+      return;
+    } catch {
+      /* here then */
+    }
+  }
+  try {
+    if (o.how === 'import') await scriptImport.fromPath(o.path);
+    else await openFromPath(o.path);
+  } catch {
+    /* told already */
+  }
+}
+
 /** Contents of the "Soubor" menu. */
 function fileMenu(): MenuItem[] {
   const guest = cloud.isGuest;
@@ -3030,6 +3064,7 @@ function fileMenu(): MenuItem[] {
   return [
     { label: 'Nový projekt…', hint: 'Ctrl+N', action: () => cmdNew() },
     { label: 'Otevřít…', hint: 'Ctrl+O', action: () => void cmdOpen() },
+    ...(desktopWindows ? [{ label: 'Nové okno', hint: NEW_WINDOW_KEY, action: () => void cmdNewWindow() }] : []),
     { label: 'Importovat scénář…', hint: IMPORT_KEY, action: () => void scriptImport.pick() },
     { label: 'Projekty', action: () => hub.show() },
     sep,
@@ -4254,6 +4289,13 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) citeMarks.insert();
     return;
   }
+  if (e.shiftKey && letter === 'n' && desktopWindows) {
+    // Ctrl/⌘+Shift+N – Nové okno (D-161), desktop only (in the browser the key is Nový projekt as before –
+    // where the browser lets it through). Once per press: a held key opens no row of windows.
+    e.preventDefault();
+    if (!e.repeat) void cmdNewWindow();
+    return;
+  }
   if (e.shiftKey && letter === 'o') {
     // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
     e.preventDefault();
@@ -4372,7 +4414,8 @@ if (isTauri()) {
         e.preventDefault();
         return;
       }
-      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete aplikaci zavřít?'))) e.preventDefault();
+      // One of more windows (D-161): only this window closes (the app with its last one).
+      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) e.preventDefault();
     }),
   );
 }
@@ -4407,7 +4450,13 @@ updateTypeIndicator('scene');
 sprintView.init();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
-  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount());
+  // What this window was opened for (D-161): a further window restores only its own project after a
+  // reload; a file it was started with is opened after the restore.
+  // Asked alongside: the restore holds the writer from its first step (a project opened meanwhile is never
+  // replaced by the backup) and takes the answer when it needs it.
+  const planned = takeLaunch(desktopWindows).then((l) => startPlan(l, IMPORT_ONLY));
+  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
@@ -4420,13 +4469,17 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  if (restored === 'stale' && !writer.showingSample) return;
-  // Start page (not in the two-window collaboration test mode)
-  if (!new URLSearchParams(location.search).has('collab')) hub.show();
-  else {
-    editor.focusStart();
-    showRestoredNote();
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: new URLSearchParams(location.search).has('collab'), keep: state.dirty || restoredNote !== null });
+  if (restored !== 'stale' || writer.showingSample) {
+    // Start page (not in the two-window collaboration test mode)
+    if (next.hub) hub.show();
+    else {
+      editor.focusStart();
+      showRestoredNote();
+    }
   }
+  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
+  if (next.open) await openLaunched(next.open, next.newWindow);
 })();
 
 // Debug handle for development builds only (npm run dev).
