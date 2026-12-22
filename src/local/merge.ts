@@ -478,7 +478,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
       // The metadata is one item per field in the document (#419): the merged fields written there.
       if (k === 'f/meta') {
-        const fields = docEntries(new Map([[k, stableStringify(merged)]]));
+        const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
         const m = a.doc.getMap<string>('meta');
         for (const [fk, fv] of fields) m.set(fk.slice(5), fv);
         for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);

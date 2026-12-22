@@ -33,7 +33,7 @@ const hasOld = (e: SyncEngine) => e.doc.getMap('f').has('meta');
 
 // ---- the layout
 {
-  const e = docEntries(projectEntries(project()));
+  const e = docEntries(projectEntries(project()), project().meta);
   eq('no f/meta in the document entries', e.has('f/meta'), false);
   eq('one item per field, the value its JSON string', [e.get('meta/title'), e.get('meta/intro'), e.get('meta/pid')], ['"Film"', '"Motto"', '"p-1"']);
   eq('an empty optional field has no item', e.has('meta/subtitle'), false);

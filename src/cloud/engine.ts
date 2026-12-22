@@ -59,16 +59,8 @@ export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', '
  * fields never overwrite each other (the same field: one wins, as any item). Files, merges and
  * `projectEntries` keep `f/meta`; only the document has this layout. An empty optional field = no item.
  */
-export function docEntries(e: Map<string, string>): Map<string, string> {
-  const raw = e.get('f/meta');
-  if (raw === undefined) return e;
-  let m: unknown;
-  try {
-    m = JSON.parse(raw);
-  } catch {
-    return e;
-  }
-  if (!isObj(m)) return e;
+export function docEntries(e: Map<string, string>, m: object): Map<string, string> {
+  if (!e.has('f/meta')) return e;
   const out = new Map(e);
   out.delete('f/meta');
   for (const [k, v] of Object.entries(m)) if (typeof v === 'string') out.set(`meta/${k}`, JSON.stringify(v));
@@ -466,7 +458,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       this.blocks.push(p.blocks.map(blockToMap));
-      for (const [k, v] of docEntries(projectEntries(p))) {
+      for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
         const [col, key] = splitKey(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;
         this.map(col).set(key, v);
@@ -679,7 +671,7 @@ export class SyncEngine {
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
-      if (commit) entries = docEntries(projectEntries(result, orderOf(values)));
+      if (commit) entries = docEntries(projectEntries(result, orderOf(values)), result.meta);
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -768,7 +760,7 @@ export class SyncEngine {
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     // The conversion of an old `f/meta` (#419) is no edit of the user's.
-    const cur = docEntries(projectEntries(p, this.prevOrder()));
+    const cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
     for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.metaJoin?.get(k) !== v) return true;
     for (const k of this.shadowKV.keys()) if (!cur.has(k) && !(k === 'f/meta' && this.metaJoin)) return true;
     for (const k of this.metaJoin?.keys() ?? []) if (!cur.has(k)) return true; // a field cleared
@@ -907,7 +899,7 @@ export class SyncEngine {
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
-    let cur = docEntries(projectEntries(p, this.prevOrder()));
+    let cur = docEntries(projectEntries(p, this.prevOrder()), p.meta);
     // #419: the old `f/meta` is converted to field items only along with a real edit (opening, collaborators'
     // updates and leaving write nothing); then all of it in this transaction.
     const join = this.metaJoin;
