@@ -39,6 +39,7 @@
             <button class="btn ws" id="btn-view-export" data-tool="workspaces" data-workspace="export" data-action="viewExport" data-icon="export" aria-pressed="false" aria-keyshortcuts="Alt+7" title="Export (Alt+7)"><span class="ws-label">Export</span></button>
             <button class="btn ws" id="btn-view-shots" data-tool="workspaces" data-workspace="shots" data-action="viewShots" data-icon="camera" aria-pressed="false" aria-keyshortcuts="Alt+8" title="Záběry – shot list a storyboard (Alt+8)"><span class="ws-label">Záběry</span></button>
             <button class="btn ws" id="btn-view-research" data-tool="workspaces" data-workspace="research" data-action="viewResearch" data-icon="quote" aria-pressed="false" aria-keyshortcuts="Alt+9" title="Rešerše – poznámky, zdroje a citace (Alt+9)"><span class="ws-label">Rešerše</span></button>
+            <button class="btn ws" id="btn-view-translation" data-tool="workspaces" data-workspace="translation" data-action="viewTranslation" data-icon="translate" aria-pressed="false" aria-keyshortcuts="Alt+0" title="Překlad – originál a překlad vedle sebe (Alt+0)"><span class="ws-label">Překlad</span></button>
           </nav>
           <div class="group bar-end">
             <button class="btn icon-only" data-tool="history" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
@@ -56,6 +57,7 @@
           <div id="ctx-budget" class="ctx-slot" data-tool="budgetTools" role="group" aria-label="Nástroje rozpočtu" hidden></div>
           <div id="ctx-shots" class="ctx-slot" data-tool="shotTools" role="group" aria-label="Nástroje záběrů" hidden></div>
           <div id="ctx-research" class="ctx-slot" data-tool="researchTools" role="group" aria-label="Nástroje rešerše" hidden></div>
+          <div id="ctx-translation" class="ctx-slot" data-tool="translationTools" role="group" aria-label="Nástroje překladu" hidden></div>
           <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
             ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
           </button>
@@ -118,6 +120,7 @@
           <div id="budget-view" hidden></div>
           <div id="shots-view" hidden></div>
           <div id="research-view" hidden></div>
+          <div id="translation-view" hidden></div>
           <div id="export-view" class="scroll" hidden>
             <div class="export-wrap">
               <div class="export-card">
@@ -208,6 +211,7 @@
           <label class="check"><input type="radio" name="format" value="fountain" /> Fountain (.fountain)</label>
           <label class="check"><input type="radio" name="format" value="txt" /> Prostý text (.txt)</label>
         </fieldset>
+        <label class="export-text" hidden>Text scénáře <select name="textLang" class="bible-input" aria-label="Text scénáře: originál nebo překlad"></select> <span class="muted">nepřeložené odstavce zůstanou v originále</span></label>
         <label class="check"><input type="checkbox" name="titlePage" /> Titulní strana</label>
         <label class="check" data-formats="pdf"><input type="checkbox" name="intro" /> Úvodní strany (jsou-li v projektu)</label>
         <label class="check" data-formats="pdf txt"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>

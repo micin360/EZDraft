@@ -23,6 +23,7 @@ import {
   toolState,
   undoKey,
   workspaceForKey,
+  altDigit,
   workspaceLabel,
   workspaceSwitcher,
   WORKSPACES,
@@ -280,7 +281,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   });
   eq(
     'Alt+Digit1–7 → the workspaces in order',
-    WORKSPACES.map((w) => workspaceForKey(key(`Digit${w.key}`))),
+    WORKSPACES.map((w) => workspaceForKey(key(`Digit${altDigit(w)}`))),
     WORKSPACES.map((w) => w.id),
   );
   // Czech layout: the digit row gives "+ěščřž" – the physical key decides.
@@ -291,7 +292,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('with Shift / ⌘', [workspaceForKey(key('Digit1', { shiftKey: true })), workspaceForKey(key('Digit1', { metaKey: true }))], [null, null]);
   eq('Ctrl+digit without Alt stays the element type', workspaceForKey(key('Digit1', { altKey: false, ctrlKey: true })), null);
   eq('a digit without Alt', workspaceForKey(key('Digit1', { altKey: false })), null);
-  eq('outside the workspaces', ['Digit0', `Digit${WORKSPACES.length + 1}`, 'Numpad9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
+  eq('outside the workspaces', ['Numpad9', 'Numpad0', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null]);
+  // The tenth workspace (#360, D-181) is on Alt+0.
+  eq('Alt+0 → Překlad, the tenth', [workspaceForKey(key('Digit0')), altDigit(WORKSPACES.find((w) => w.id === 'translation')!)], ['translation', 0]);
   eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
   eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
   eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');
@@ -386,14 +389,14 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   for (const [i, w] of WORKSPACES.entries()) {
     const tag = sw[i]?.[0] ?? '';
     eq(
-      `switcher "${w.id}": action, Alt+${w.key}, label, id`,
+      `switcher "${w.id}": action, Alt+${altDigit(w)}, label, id`,
       [
         /data-action="(\w+)"/.exec(tag)?.[1],
         /aria-keyshortcuts="([^"]+)"/.exec(tag)?.[1],
         (sw[i]?.[2] ?? '').replace(/<[^>]+>/g, '').trim(),
         /\bid="([\w-]+)"/.exec(tag)?.[1],
       ],
-      [w.action, `Alt+${w.key}`, w.label, `btn-view-${w.id}`],
+      [w.action, `Alt+${altDigit(w)}`, w.label, `btn-view-${w.id}`],
     );
     eq(`main.ts switches to "${w.id}" from its action`, main.includes(`  ${w.action}: () => switchWorkspace('${w.id}'),`), true);
   }

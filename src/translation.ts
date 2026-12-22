@@ -14,6 +14,7 @@
 import { isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, translationsPartial, type Block, type Project, type Translation } from './types';
 import { stableStringify } from './cloud/engine';
 import { stripInvisible } from './shorttext';
+import { shortcutLetter } from './keys';
 
 /** Shortcuts (tooltips, the File menu, the palette). */
 export const TR_KEYS = {
@@ -197,6 +198,9 @@ export function markCurrent(p: Project, l: string, block: Pick<Block, 'id' | 'te
   return true;
 }
 
+/** The record ids of every translation into a language. */
+export const langIds = (p: Pick<Project, 'translations'>, l: string): string[] => translationsOf(p).filter((t) => t.l === l).map((t) => t.id);
+
 /** Every translation into a language removed (also those of deleted paragraphs); how many. */
 export function deleteLang(p: Project, l: string): number {
   const list = p.translations;
@@ -226,6 +230,33 @@ export function translatedProject(p: Project, l: string): Project {
   return out;
 }
 
+// ------------------------------------------------------------------ keys and the language shown
+
+export type TrCommand = 'next' | 'done' | 'undo' | 'redo' | 'editor' | 'export';
+
+/** Which command of the workspace a key press is (null = not ours). Pure: tested in Node. */
+export function trKey(e: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean }): TrCommand | null {
+  if (e.isComposing) return null;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey) {
+    // Z / Y by the letter the layout types (D-134); never with Alt / AltGr.
+    const l = shortcutLetter({ key: e.key, code: e.code ?? '' });
+    if (l === 'z') return e.shiftKey ? 'redo' : 'undo';
+    if (l === 'y' && !e.shiftKey) return 'redo';
+    if (e.key === 'Enter') return e.shiftKey ? 'done' : 'next';
+  }
+  if (e.altKey && !mod && !e.shiftKey && e.key === 'Enter') return 'editor';
+  return null;
+}
+
+/** The language a project's view starts in: the remembered one, else one with translations, else English (Czech for an English script). */
+export function startLang(p: Pick<Project, 'translations'>, source: string, remembered: string | null): string {
+  if (remembered && TR_LANGS.some((l) => l.id === remembered) && remembered !== source) return remembered;
+  const had = langsOf(p).find((l) => l !== source);
+  if (had) return had;
+  return source === 'en' ? 'cs' : 'en';
+}
+
 // ------------------------------------------------------------------ history (Zpět / Znovu)
 
 /** key -> value: `tr:<id>` (JSON). */
@@ -236,9 +267,11 @@ export interface TrStep {
   after: Change;
 }
 
-export function trEntries(p: Pick<Project, 'translations'>): TrEntries {
+/** The entries of the translations (all, or only those with the given record ids – one edit's, fast while typing). */
+export function trEntries(p: Pick<Project, 'translations'>, ids?: Iterable<string>): TrEntries {
   const e: TrEntries = new Map();
-  for (const t of translationsOf(p)) e.set(`tr:${t.id}`, stableStringify(t));
+  const only = ids ? new Set(ids) : null;
+  for (const t of translationsOf(p)) if (!only || only.has(t.id)) e.set(`tr:${t.id}`, stableStringify(t));
   return e;
 }
 
@@ -260,7 +293,7 @@ export function diffTr(a: TrEntries, b: TrEntries): TrStep | null {
 export function applyTrStep(p: Project, step: TrStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
-  const cur = trEntries(p);
+  const cur = trEntries(p, [...from.keys()].map((k) => k.slice(3)));
   for (const [k, v] of from) if (cur.get(k) !== v) return false;
   const list = ensureTranslations(p);
   const index = new Map<string, number>(list.map((t, i) => [`tr:${t.id}`, i]));
@@ -303,9 +336,12 @@ export class TrHistory {
     return this.redoStack.length > 0;
   }
 
-  /** After an edit: `before` = the entries before it. `group`: typing into one field that may join the last step. */
-  record(before: TrEntries, p: Project, group?: string): TrStep | null {
-    const d = diffTr(before, trEntries(p));
+  /**
+   * After an edit: `before` / `after` = the entries of the records it touched, before and after it (trEntries with
+   * the same ids). `group`: typing into one field that may join the last step.
+   */
+  record(before: TrEntries, after: TrEntries, group?: string): TrStep | null {
+    const d = diffTr(before, after);
     if (!d) return null;
     const now = this.clock();
     const top = this.undoStack[this.undoStack.length - 1];
