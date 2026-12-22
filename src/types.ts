@@ -44,6 +44,8 @@ export interface Block {
   synopsis?: string;
   /** Plot line id (only meaningful on scene headings). */
   color?: string;
+  /** 1 = this cue's speech stands in the right column next to the speech before it (dual dialogue, #350, D-170). */
+  dual?: 1;
 }
 
 export interface TitleMeta {
@@ -621,6 +623,8 @@ export interface PageLayout extends PageGeometry {
   width?: 61;
   /** Paragraphs may break between any two lines (#298); absent = only at the end of a sentence. */
   breakAnywhere?: true;
+  /** A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); absent = kept whole. */
+  splitDual?: true;
 }
 
 const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
@@ -642,7 +646,8 @@ export function cleanPageLayout(raw: unknown): PageLayout | undefined {
   if (raw.std === true) out.std = true;
   if (raw.width === 61) out.width = 61;
   if (raw.breakAnywhere === true) out.breakAnywhere = true;
-  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && isStandardGeometry(out) ? undefined : out;
+  if (raw.splitDual === true) out.splitDual = true;
+  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && !out.splitDual && isStandardGeometry(out) ? undefined : out;
 }
 
 export const isStandardGeometry = (g: PageGeometry): boolean =>
@@ -2020,6 +2025,8 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     };
     if (str(b.synopsis)) block.synopsis = str(b.synopsis);
     if (str(b.color)) block.color = str(b.color);
+    // Dual dialogue (#350, D-170): only on a cue.
+    if (b.dual === 1 && block.type === 'character') block.dual = 1;
     blocks.push(block);
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])

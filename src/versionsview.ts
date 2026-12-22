@@ -650,6 +650,7 @@ export class VersionsDialog {
             }
           }
         } else text.textContent = c.text || '(prázdný řádek)';
+        if (c.dual !== undefined) text.append(h('span', 'ver-dual', c.dual ? ' · dvojitý dialog' : ' · už ne dvojitý dialog'));
         li.append(text);
         if (c.id && c.kind !== 'del') {
           const go = button('Ukázat', 'btn ver-go');

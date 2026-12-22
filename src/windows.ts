@@ -10,24 +10,30 @@
  *
  * No DOM here – testable in Node; main.ts wires it.
  */
+import { ID_RE, LEGACY_ID } from './local/backup';
 
 /** What this window was opened for (`take_launch`). */
 export interface Launch {
   /** A file to open (absolute path), or none. */
   readonly file: string | null;
+  /** A window of the last run to restore (#369): the id of its backup (D-073), or none. */
+  readonly backup: string | null;
   /** A further window: it never restores another window's project (only its own after a reload). */
   readonly fresh: boolean;
 }
 
 /** The first window of a start without a file (the browser, iPadOS, an older app): as before. */
-export const PLAIN_LAUNCH: Launch = { file: null, fresh: false };
+export const PLAIN_LAUNCH: Launch = { file: null, backup: null, fresh: false };
+
 
 /** The command's answer as a launch; anything unexpected = as before (never a failed start). */
 export function parseLaunch(v: unknown): Launch {
   if (!v || typeof v !== 'object') return PLAIN_LAUNCH;
-  const o = v as { file?: unknown; fresh?: unknown };
+  const o = v as { file?: unknown; backup?: unknown; fresh?: unknown };
   const file = typeof o.file === 'string' && o.file.length > 0 ? o.file : null;
-  return { file, fresh: o.fresh === true };
+  // Never both: a file wins (the app never sends both).
+  const backup = !file && typeof o.backup === 'string' && ID_RE.test(o.backup) && o.backup !== LEGACY_ID ? o.backup : null;
+  return { file, backup, fresh: o.fresh === true };
 }
 
 export type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -52,10 +58,41 @@ export async function openNewWindow(invoke: Invoke = tauriInvoke, file: string |
   await invoke<void>('new_window', { file });
 }
 
+/** At most this many windows of the last run are restored, the first one included (#369 – the rest wait in the Hub). */
+export const RESTORE_WINDOWS = 4;
+
+/**
+ * How many other windows of the last run may open (#369): RESTORE_WINDOWS with the first one – and with the window
+ * for the file the app was started with, when that opens in a new one.
+ */
+export function reopenRoom(fileWindow: boolean): number {
+  return RESTORE_WINDOWS - 1 - (fileWindow ? 1 : 0);
+}
+
+/**
+ * The other windows of the last run (#369): a new window for each backup, best first, at most `room` (the rest
+ * wait in the Hub). One that fails to open stays in the Hub; the next ones are still tried. How many were opened.
+ */
+export async function reopenWindows(backups: readonly string[], invoke: Invoke = tauriInvoke, room = reopenRoom(false)): Promise<number> {
+  let opened = 0;
+  for (const backup of backups.slice(0, Math.max(0, room))) {
+    try {
+      await invoke<void>('new_window', { file: null, backup });
+      opened++;
+    } catch {
+      /* stays in the Hub */
+    }
+  }
+  return opened;
+}
+
 /** What the start of a window does, in this order. */
 export interface StartPlan {
-  /** Restore a project from a backup: the first window – the last project (D-073); a further one – only its own after a reload. */
-  readonly restore: { readonly abandoned: boolean };
+  /**
+   * Restore a project from a backup: the first window – the last project (D-073), or the best of the windows open
+   * at the end of the last run (#369); a further one – only its own after a reload; a window of the last run – `only` its backup.
+   */
+  readonly restore: { readonly abandoned: boolean; readonly only?: string };
   /** Then this file (opened or imported), or none. */
   readonly open: { readonly path: string; readonly how: 'open' | 'import' } | null;
 }
@@ -89,7 +126,8 @@ export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; 
  */
 export function startPlan(l: Launch, importOnly: RegExp): StartPlan {
   return {
-    restore: { abandoned: !l.fresh },
+    // A window of the last run (#369): exactly its backup.
+    restore: l.backup ? { abandoned: false, only: l.backup } : { abandoned: !l.fresh },
     open: l.file ? { path: l.file, how: importOnly.test(l.file) ? 'import' : 'open' } : null,
   };
 }
