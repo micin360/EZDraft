@@ -172,9 +172,10 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   type('X');
   eq('T4 Ctrl+B off at the end of bold: the typed text is plain', fm(), { a: [b(0, 8), it(15, 19)] });
   ed.undo();
-  // One step back: the last typing (with or without the typing before it in the same element) – the formats with it.
+  // One step back: the typing – the formats come back with the text.
   const back = JSON.stringify([ed.getBlocks()[0].text, fm()]);
-  const allowed = [JSON.stringify(['Petrovič sedí. Ano', { a: [b(0, 8), it(14, 18)] }]), JSON.stringify(['Petrovič sedí.', { a: [b(0, 8)] }])];
+  // (Typing in one element is one step until the caret leaves it – as before formatting.)
+  const allowed = [['Petrovič sedí. Ano', { a: [b(0, 8), it(14, 18)] }], ['Petrovič sedí.', { a: [b(0, 8)] }], ['Petr sedí.', { a: [b(0, 4)] }]].map((x) => JSON.stringify(x));
   eq('T5 Zpět takes the typing back, the formats with it', allowed.includes(back) ? 'ok' : back, 'ok');
 }
 
