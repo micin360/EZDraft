@@ -1,0 +1,125 @@
+/* ------------------------------------------------------------------ Režim soustředění (#343, D-167)
+   focusview.ts puts .focus-mode on #app: the bars, the status bar with the scene panel and the open side
+   panels (.focus-tucked) leave the layout – fixed over the page, hidden until the pointer comes to their
+   edge (.peek-top / -bottom / -left / -right). Only the listed parts hide: anything else in the header (the
+   find bar) and the messages (#notice, #lock-banner) stay in sight. */
+#app.focus-mode #toolbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: transparent;
+  border-bottom: 0;
+  pointer-events: none;
+}
+#app.focus-mode #toolbar > * {
+  pointer-events: auto;
+}
+#app.focus-mode:not(.peek-top) #global-bar,
+#app.focus-mode:not(.peek-top) #context-bar {
+  display: none;
+}
+#app.focus-mode.peek-top #toolbar {
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--sh-2);
+}
+
+#app.focus-mode #statusbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+}
+#app.focus-mode #sidebar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--focus-st-h, 0px);
+  z-index: 39;
+  max-height: 45vh;
+  box-shadow: var(--sh-up);
+}
+#app.focus-mode:not(.peek-bottom) #statusbar,
+#app.focus-mode:not(.peek-bottom) #sidebar {
+  visibility: hidden;
+}
+
+/* Between the revealed bars, never under them (the panel's header and close button stay reachable). */
+#app.focus-mode .focus-tucked {
+  position: fixed;
+  top: max(var(--focus-tb-h, 0px), var(--focus-lb-h, 0px));
+  bottom: var(--focus-bt-h, 0px);
+  z-index: 39;
+  visibility: hidden;
+}
+#app.focus-mode .focus-tucked[data-focus-edge='left'] {
+  left: 0;
+  box-shadow: var(--sh-panel-l);
+}
+#app.focus-mode .focus-tucked[data-focus-edge='right'] {
+  right: 0;
+  box-shadow: var(--sh-panel-r);
+}
+#app.focus-mode.peek-left .focus-tucked[data-focus-edge='left'],
+#app.focus-mode.peek-right .focus-tucked[data-focus-edge='right'] {
+  visibility: visible;
+}
+
+/* The corner's buttons: Jen piš dál, Lišty and Ukončit; quiet while typing. Below a revealed top bar and
+   left of a revealed right panel (focusview.ts measures them). */
+.focus-float {
+  position: fixed;
+  top: calc(max(8px, env(safe-area-inset-top)) + max(var(--focus-tb-h, 0px), var(--focus-lb-h, 0px)));
+  right: calc(max(12px, env(safe-area-inset-right)) + var(--focus-rp-w, 0px));
+  z-index: 41;
+  display: flex;
+  gap: 6px;
+  transition: opacity 0.3s;
+}
+.focus-float[hidden] {
+  display: none;
+}
+.focus-float .btn {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--sh-1);
+}
+.focus-float .btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+.focus-float.quiet:not(:hover):not(:focus-within) {
+  opacity: 0.35;
+}
+@media (any-pointer: coarse) {
+  .focus-float .btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .focus-float {
+    transition: none;
+  }
+}
+
+/* „Jen piš dál“ (editor.ts): the elements above the writable one are hidden, the last of them dimmed. */
+.script.kw > .el:not(.kw-prev):not(.kw-from):not(.kw-from ~ .el) {
+  display: none;
+}
+/* The marks beside the page (ScriptNotes, citations, revisions, colleagues' cursors) are drawn by the
+   elements' boxes – the hidden ones have none: away while writing forward (their layers follow #script in #paper-wrap). */
+.script.kw ~ :is(.sn-flags, .cite-marks, .rev-layer, .peer-layer) {
+  display: none;
+}
+.script.kw > .el.kw-prev {
+  /* Dimmed but readable: #111 ink at 0.6 ≈ #707070 on the white page, 4.9 : 1. */
+  opacity: 0.6;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
