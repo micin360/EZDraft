@@ -25,6 +25,7 @@ import {
   sceneItems,
   setCategory,
   suggestMarks,
+  suggestionChecked,
   type SceneItem,
   type Suggestion,
 } from './breakdowntags';
@@ -152,7 +153,7 @@ export class SceneBreakdown {
     if (!list.length) {
       this.sugg = null;
       this.host.say(scope ? 'V této scéně nic dalšího k označení nenacházím.' : 'Ve scénáři nic dalšího k označení nenacházím.');
-    } else this.sugg = { project, scope, list, on: list.map(() => true) };
+    } else this.sugg = { project, scope, list, on: list.map(suggestionChecked) };
     this.refresh(true);
   }
 
@@ -444,6 +445,7 @@ export class SceneBreakdown {
     const box = h('section', 'bd-section bd-sugg');
     box.append(h('h3', '', s.scope ? `Návrhy značek ve scéně (${s.list.length})` : `Návrhy značek v celém scénáři (${s.list.length})`));
     const sceneLabel = new Map(this.host.scenes().map((x) => [x.id, x.label] as const));
+    if (s.list.some((x) => !suggestionChecked(x))) box.append(h('p', 'small bd-sugg-hint', 'Návrhy ze slovníku nejsou předem zaškrtnuté – zaškrtněte jen ty, které sedí.'));
     const list = h('ul', 'bd-sugg-list');
     s.list.forEach((x, i) => {
       const li = h('li');

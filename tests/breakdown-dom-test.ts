@@ -187,11 +187,22 @@ bd.refresh(true);
 [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Navrhnout značky ve scéně')!.click();
 const rows = [...panel.querySelectorAll('.bd-sugg-list li')].map((li) => li.textContent);
 eq('suggestions listed (the car first, by the text), nothing marked yet', [rows[0]?.includes('„auto“'), rows.some((r) => r?.includes('„pistole“')), p.bible.marks], [true, true, undefined]);
-panel.querySelector<HTMLInputElement>('.bd-sugg-list input')!.click(); // uncheck the first
+const boxes = [...panel.querySelectorAll<HTMLInputElement>('.bd-sugg-list input')];
+eq('dictionary suggestions start unchecked, with a hint (owner after G4)', [boxes.some((b) => b.checked), !!panel.querySelector('.bd-sugg-hint')], [false, true]);
+[...panel.querySelectorAll('.bd-sugg-list li')].find((li) => li.textContent?.includes('„pistole“'))!.querySelector('input')!.click(); // check the pistol only
 [...panel.querySelectorAll<HTMLButtonElement>('.bd-sugg-row button')][0].click();
 eq('only the checked ones are marked, one step', [p.bible.marks?.some((m) => m.quote === 'pistole'), p.bible.marks?.some((m) => m.quote === 'auto')], [true, false]);
 ed.undo();
 eq('… undone at once', p.bible.marks, undefined);
+// A Bible item's suggestion starts checked, no hint when there is no dictionary one
+p.bible.entities.push(newEntity('prop', 'Pistole', { bd: 'weapons' }));
+bd.refresh(true);
+[...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Navrhnout značky ve scéně')!.click();
+const state = [...panel.querySelectorAll('.bd-sugg-list li')].map((li) => [li.textContent?.includes('„pistole“'), li.querySelector('input')!.checked]);
+eq('a Bible item’s suggestion checked, a dictionary one not', [state.some(([pi, c]) => pi && c), state.some(([pi, c]) => !pi && c)], [true, false]);
+[...panel.querySelectorAll<HTMLButtonElement>('.bd-sugg-row button')][1].click(); // Zrušit
+p.bible.entities.pop();
+bd.refresh(true);
 // Duplicates
 p.bible.entities.push(newEntity('prop', 'Auto', { bd: 'vehicles' }), newEntity('prop', 'auta', { bd: 'vehicles' }));
 bd.refresh(true);
