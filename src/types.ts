@@ -364,8 +364,18 @@ export const DEFAULT_NOTE_TAGS: NoteTag[] = [
 
 // ------------------------------------------------------------------ revisions (colored pages)
 
-/** Industry order of revision colours: White → Blue → Yellow → Green → Pink → Gold → Salmon. */
-export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = [
+/** A revision colour: its name, the paper of its pages and the mark (asterisks, underline) in the text. */
+export interface RevColor {
+  name: string;
+  paper: string;
+  mark: string;
+}
+
+/**
+ * The order of revision colours before D-169 (White → Blue → Yellow → Green → Pink → Gold → Salmon): only
+ * for a revision whose colour was chosen by its name (an FDX import, #301) and never stored – its colour stays.
+ */
+export const LEGACY_REVISION_COLORS: RevColor[] = [
   { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
   { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
   { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
@@ -375,15 +385,36 @@ export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = 
   { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
 ];
 
+/**
+ * The industry (WGA) order of revision colours (D-169): White (the original draft) → Blue → Pink → Yellow →
+ * Green → Goldenrod → Buff → Salmon → Cherry, then „Bílá 2“ … The default of a project's colour list.
+ */
+export const REVISION_COLORS: RevColor[] = [
+  { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
+  { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
+  { name: 'Růžová', paper: '#ffe0ef', mark: '#d6409f' },
+  { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
+  { name: 'Zelená', paper: '#dcf5dc', mark: '#30a46c' },
+  { name: 'Zlatá', paper: '#f9e3a6', mark: '#b8860b' },
+  { name: 'Béžová', paper: '#f3e6cc', mark: '#a0784a' },
+  { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
+  { name: 'Třešňová', paper: '#ffccd5', mark: '#c9183f' },
+];
+
 export interface Revision {
   id: string;
-  /** Index into REVISION_COLORS (wraps around for "double" colours). */
+  /** Place in the colour order when it was started (1 = the first revision; wraps around for „Modrá 2“). */
   colorIndex: number;
   /** e.g. "Modrá" or "Modrá 2" */
   name: string;
   /** ISO date when the revision was started */
   date: string;
   locked: boolean;
+  /**
+   * Its own colour (D-169): set when it is started or the revisions are changed. Absent (a revision of an
+   * app before D-169) = by its place in the project's colour list (`revisions.ts` revisionLook).
+   */
+  color?: RevColor;
 }
 
 /** Revised text in one element: [start, end, revisionId] ranges, plus a whole-line mark for deletions. */
@@ -398,14 +429,70 @@ export interface RevisionState {
   current: string | null;
   list: Revision[];
   marks: Record<string, BlockRevision>;
+  /** The project's ordered colour list (D-169); absent = REVISION_COLORS. The first is the original draft. */
+  palette?: RevColor[];
 }
 
 export function emptyRevisions(): RevisionState {
   return { active: false, current: null, list: [], marks: {} };
 }
 
-export function revisionColor(r: Revision | undefined) {
-  return REVISION_COLORS[(r?.colorIndex ?? 0) % REVISION_COLORS.length];
+/** At most this many colours in a project's list (D-169). */
+export const REV_PALETTE_MAX = 20;
+/** A colour's name: at most this many characters. */
+export const REV_COLOR_NAME_MAX = 40;
+
+/** A valid revision colour or null (also from collaborators). Idempotent. */
+export function cleanRevColor(v: unknown): RevColor | null {
+  if (!isObj(v)) return null;
+  const paper = cleanColor(v.paper);
+  const mark = cleanColor(v.mark);
+  const name = cleanShortText(txt(v.name), REV_COLOR_NAME_MAX);
+  return paper && mark && name ? { name, paper, mark } : null;
+}
+
+/** A valid colour list (at least 2 colours, at most REV_PALETTE_MAX) or undefined = the default. */
+export function cleanRevPalette(v: unknown): RevColor[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out = v.map(cleanRevColor).filter((c): c is RevColor => !!c).slice(0, REV_PALETTE_MAX);
+  return out.length >= 2 ? out : undefined;
+}
+
+// ------------------------------------------------------------------ locked pages (D-169)
+
+/**
+ * Where a locked page starts (D-169): the element (`b`) and the offset in it (`o`, > 0 when the page starts
+ * inside a paragraph or a speech's dialogue), with the page's number then (`p`).
+ */
+export interface PageAnchor {
+  b: string;
+  o: number;
+  p: number;
+}
+
+/** Locked pages: their numbers stay, new material makes A-pages (12A), removed pages join (11–12). */
+export interface PageLock {
+  pages: PageAnchor[];
+}
+
+/** At most this many locked pages (a hostile file never makes pagination slow). */
+export const PAGE_LOCK_MAX = 5000;
+
+/** A valid page lock or undefined (unlocked). Pages in increasing order of their numbers. Idempotent. */
+export function cleanPageLock(v: unknown): PageLock | undefined {
+  if (!isObj(v) || !Array.isArray(v.pages)) return undefined;
+  const pages: PageAnchor[] = [];
+  let last = 0;
+  for (const a of v.pages.slice(0, PAGE_LOCK_MAX)) {
+    if (!isObj(a)) continue;
+    const b = str(a.b);
+    const p = a.p;
+    const o = a.o;
+    if (!b || typeof p !== 'number' || !Number.isInteger(p) || p <= last) continue;
+    pages.push({ b, o: typeof o === 'number' && Number.isInteger(o) && o > 0 ? o : 0, p });
+    last = p;
+  }
+  return pages.length ? { pages } : undefined;
 }
 
 // ------------------------------------------------------------------ script lock (scene numbers)
@@ -621,6 +708,8 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /** Locked pages (#345, D-169). Absent = unlocked. Synchronised as `f/pageLock`. */
+  pageLock?: PageLock;
   /**
    * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
    * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
@@ -632,6 +721,11 @@ export interface Project {
    * deletes anything (sync, merge). Synchronised as `alt`.
    */
   alts?: Alt[];
+  /**
+   * The stash of discarded material and omitted scenes (#355, D-173). Absent = unknown (an older file): its
+   * absence never deletes anything (sync, merge). Synchronised as `stash` (items) and `sblk` (paragraphs).
+   */
+  stash?: ProjectStash;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1201,6 +1295,91 @@ export function cleanAlts(raw: unknown): Alt[] | undefined {
  */
 export const altsPartial = new WeakSet<object>();
 
+// ------------------------------------------------------------------ stash and omitted scenes (#355, D-173; see stash.ts)
+
+/**
+ * An item of the stash (#355, D-173): discarded material with an optional title, its paragraphs apart
+ * (`StashPara.s`). `omit` = the id of the heading of an omitted scene (it stays in the script as OMITTED –
+ * its number and every link to it stay), `heading` = that heading's text before it was omitted.
+ */
+export interface StashItem {
+  id: string;
+  title: string;
+  /** Created (Unix ms). */
+  at: number;
+  /** Place among the items. */
+  o: number;
+  omit?: string;
+  heading?: string;
+}
+/** A paragraph of a stash item: as a script paragraph (its id kept from the script), `s` = its item, `o` = its place. */
+export interface StashPara {
+  id: string;
+  s: string;
+  type: ElementType;
+  text: string;
+  o: number;
+  synopsis?: string;
+  color?: string;
+  dual?: 1;
+}
+export interface ProjectStash {
+  items: StashItem[];
+  paras: StashPara[];
+}
+/** Limits (D-173): no new item / paragraph past them (refused, said – never cut); reading cuts only past twice as many. */
+export const STASH_ITEMS_MAX = 2_000;
+export const STASH_PARAS_MAX = 50_000;
+export const STASH_TITLE_MAX = 200;
+
+export function cleanStashItem(v: unknown): StashItem | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const out: StashItem = { id, title: shortOpt(v.title, STASH_TITLE_MAX) ?? '', at: Math.max(0, num(v.at, 0)), o: num(v.o, 0) };
+  const omit = okId(v.omit);
+  if (omit) {
+    out.omit = omit;
+    out.heading = str(v.heading);
+  }
+  return out;
+}
+
+export function cleanStashPara(v: unknown): StashPara | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const s = okId(v.s);
+  if (!id || !s || typeof v.text !== 'string') return null;
+  const out: StashPara = { id, s, type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action', text: v.text, o: num(v.o, 0) };
+  if (str(v.synopsis)) out.synopsis = str(v.synopsis);
+  if (str(v.color)) out.color = str(v.color);
+  if (v.dual === 1 && out.type === 'character') out.dual = 1;
+  return out;
+}
+
+/** The stash of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanStash(raw: unknown): ProjectStash | undefined {
+  if (!isObj(raw)) return undefined;
+  const items = cleanList(raw.items, cleanStashItem, 2 * STASH_ITEMS_MAX);
+  const paras = cleanList(raw.paras, cleanStashPara, 2 * STASH_PARAS_MAX);
+  // Paragraphs whose item is gone (deleted on one device, edited on another – the edit wins): their item again,
+  // untitled, at the top – never text nobody can see.
+  const have = new Set(items.map((x) => x.id));
+  const top = items.reduce((m, x) => Math.min(m, x.o), 0);
+  for (const x of paras) {
+    if (have.has(x.s)) continue;
+    have.add(x.s);
+    items.push({ id: x.s, title: '', at: 0, o: top - 1 });
+  }
+  return { items, paras };
+}
+
+/**
+ * Projects whose stash was unknown (an older file) and got its first item before the shared document's stash
+ * was applied (as researchPartial): their pushes write, never delete, the stash.
+ */
+export const stashPartial = new WeakSet<object>();
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1428,6 +1607,7 @@ function normalizeRevisions(raw: unknown): RevisionState {
           name: txt(x.name),
           date: str(x.date),
           locked: !!x.locked,
+          ...((c) => (c ? { color: c } : {}))(cleanRevColor(x.color)),
         }))
     : [];
   const ids = new Set(list.map((x) => x.id));
@@ -1442,7 +1622,8 @@ function normalizeRevisions(raw: unknown): RevisionState {
     }
   }
   const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;
-  return { active: !!r.active && !!current, current, list, marks };
+  const palette = cleanRevPalette(r.palette);
+  return { active: !!r.active && !!current, current, list, marks, ...(palette ? { palette } : {}) };
 }
 
 function normalizeLock(raw: unknown): SceneLock {
@@ -2200,7 +2381,9 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { pageLock: x } : {}))(cleanPageLock(p.pageLock)),
     ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
     ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
+    ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
   };
 }

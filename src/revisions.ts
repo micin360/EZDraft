@@ -4,14 +4,16 @@
  * While a revision is open and the mode is on, every edit is diffed against the previous text of
  * the element and the inserted characters are attributed to the current revision ([start, end, rev]
  * ranges per element). Deletions mark the whole line. Marks shift with later edits, so text keeps
- * the colour of the revision that wrote it. Revisions are locked in order
- * (White → Blue → Yellow → Green → Pink → Gold → Salmon) and the print module uses the marks for
- * asterisks in the margin and coloured page stripes.
+ * the colour of the revision that wrote it. Revisions are locked in order of the project's colour list
+ * (D-169, `revpalette.ts`: White → Blue → Pink → Yellow → Green → Goldenrod → Buff → Salmon → Cherry) and
+ * the print module uses the marks for asterisks in the margin and coloured pages. Text can be marked as
+ * revised by hand (#345) and every change of the revisions is a step of Zpět / Znovu (`revStep`).
  */
-import { Block, BlockRevision, Project, Revision, REVISION_COLORS, revisionColor, uid } from './types';
+import { Block, BlockRevision, PageLock, Project, Revision } from './types';
 import type { ScriptEditor } from './editor';
-import { formatDate, nowIso } from './identity';
 import { ask } from './fileio';
+import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
+import { carryAnchors, shiftAnchors } from './pagelock';
 
 // ------------------------------------------------------------------ pure logic
 
@@ -85,11 +87,124 @@ export function blockRevision(br: BlockRevision | undefined, order: Map<string, 
   return best;
 }
 
-export function nextRevision(list: Revision[]): Revision {
-  const colorIndex = list.length + 1; // White is the original draft, the first revision is Blue
-  const round = Math.floor(colorIndex / REVISION_COLORS.length);
-  const base = REVISION_COLORS[colorIndex % REVISION_COLORS.length].name;
-  return { id: 'r' + uid(), colorIndex, name: round ? `${base} ${round + 1}` : base, date: nowIso(), locked: false };
+/** Marks [s, e) of an element as revised by `rev` (#345); an empty span of an empty element flags its line. */
+export function markRange(br: BlockRevision | undefined, s: number, e: number, rev: string): BlockRevision | undefined {
+  if (e <= s) return { m: br?.m ?? [], l: rev };
+  const marks = tidy([...subtract(br?.m ?? [], s, e), [s, e, rev]]);
+  return br?.l ? { m: marks, l: br.l } : { m: marks };
+}
+
+/** Takes every revision's marks off [s, e) of an element (#345); `whole`: the line's flag too. */
+export function unmarkRange(br: BlockRevision | undefined, s: number, e: number, whole: boolean): BlockRevision | undefined {
+  if (!br) return undefined;
+  const marks = tidy(subtract(br.m, s, e));
+  const l = whole ? undefined : br.l;
+  if (!marks.length && !l) return undefined;
+  return l ? { m: marks, l } : { m: marks };
+}
+
+// ------------------------------------------------------------------ Zpět / Znovu (#345)
+
+/** The revisions' data a step may change: the list and settings, the locked pages, the marks of some elements. */
+export interface RevSnap {
+  meta: string;
+  lock: string;
+  marks: Record<string, string>;
+}
+export interface RevStep {
+  before: RevSnap;
+  after: RevSnap;
+}
+
+export function revSnap(p: Project, ids: Iterable<string>): RevSnap {
+  const { marks, ...meta } = p.revisions;
+  const m: Record<string, string> = {};
+  for (const id of ids) m[id] = JSON.stringify(marks[id] ?? null);
+  return { meta: JSON.stringify(meta), lock: JSON.stringify(p.pageLock ?? null), marks: m };
+}
+
+/**
+ * A change of the revisions as a step (`f` changes the project; `ids` = the elements whose marks it may change,
+ * 'all' = any – „Vymazat revize“); nothing changed = null.
+ */
+export function revStep(p: Project, ids: string[] | 'all', f: () => void): RevStep | null {
+  const keys = ids === 'all' ? Object.keys(p.revisions.marks) : ids;
+  const before = revSnap(p, keys);
+  f();
+  const all = ids === 'all' ? [...new Set([...keys, ...Object.keys(p.revisions.marks)])] : keys;
+  for (const id of all) before.marks[id] ??= 'null';
+  const after = revSnap(p, all);
+  if (JSON.stringify(before) === JSON.stringify(after)) return null;
+  return { before, after };
+}
+
+/**
+ * Undoes / redoes a step: only the parts it changed, and only when they are still as it left them (a
+ * collaborator or a later edit changed them meanwhile = skipped, nothing changed – D-140).
+ */
+export function applyRevStep(p: Project, s: RevStep, dir: 'undo' | 'redo'): 'applied' | 'skipped' {
+  const from = dir === 'undo' ? s.after : s.before;
+  const to = dir === 'undo' ? s.before : s.after;
+  const now = revSnap(p, Object.keys(from.marks));
+  const ids = Object.keys(from.marks).filter((id) => from.marks[id] !== to.marks[id]);
+  // The locked pages compared by their pages and elements: typing moves an anchor inside its element (shiftAnchors).
+  const lockKey = (l: string) => JSON.stringify((JSON.parse(l) as PageLock | null)?.pages.map((a) => [a.b, a.p]) ?? null);
+  if ((from.meta !== to.meta && now.meta !== from.meta) || (from.lock !== to.lock && lockKey(now.lock) !== lockKey(from.lock)) || ids.some((id) => now.marks[id] !== from.marks[id])) return 'skipped';
+  // A revision the step would take away that other text is marked with meanwhile (a collaborator writing in
+  // it): skipped – its marks would be dropped with it.
+  if (from.meta !== to.meta) {
+    const kept = new Set((JSON.parse(to.meta) as { list: Revision[] }).list.map((r) => r.id));
+    const gone = new Set((JSON.parse(now.meta) as { list: Revision[] }).list.map((r) => r.id).filter((id) => !kept.has(id)));
+    const uses = (br: BlockRevision) => (br.l !== undefined && gone.has(br.l)) || br.m.some((x) => gone.has(x[2]));
+    if (gone.size && Object.entries(p.revisions.marks).some(([id, br]) => !(id in to.marks) && uses(br))) return 'skipped';
+  }
+  if (from.meta !== to.meta) p.revisions = { ...(JSON.parse(to.meta) as Omit<Project['revisions'], 'marks'>), marks: p.revisions.marks };
+  if (from.lock !== to.lock) {
+    const l = JSON.parse(to.lock) as PageLock | null;
+    if (l) p.pageLock = l;
+    else delete p.pageLock;
+  }
+  for (const id of ids) {
+    const v = JSON.parse(to.marks[id]) as BlockRevision | null;
+    if (v) p.revisions.marks[id] = v;
+    else delete p.revisions.marks[id];
+  }
+  return 'applied';
+}
+
+/**
+ * „Označit jako revidované“ / „Zrušit označení revize“ on spans (pure – `Revisions.markSpans`): marked by the
+ * current revision (started when none is open), or every revision's marks taken off. `lengthOf` = an element's
+ * text length (a span to its end = the whole element: its line flag goes too). Returns whether anything changed.
+ */
+export function markSpansIn(p: Project, spans: { blockId: string; start: number; end: number }[], on: boolean, lengthOf: (id: string) => number | undefined): boolean {
+  const rs = p.revisions;
+  // A working note is no part of the script (#341, D-165): never marked as revised.
+  const notes = new Set(p.blocks.filter((b) => b.type === 'note').map((b) => b.id));
+  if (on) spans = spans.filter((s) => !notes.has(s.blockId));
+  if (on && !spans.length) return false;
+  if (on && !rs.current) startRevision(p);
+  let changed = false;
+  for (const s of spans) {
+    const len = lengthOf(s.blockId) ?? s.end;
+    const whole = s.start === 0 && s.end >= len;
+    const next = on ? markRange(rs.marks[s.blockId], s.start, s.end, rs.current!) : unmarkRange(rs.marks[s.blockId], s.start, s.end, whole);
+    if (JSON.stringify(next) === JSON.stringify(rs.marks[s.blockId])) continue;
+    if (next) rs.marks[s.blockId] = next;
+    else delete rs.marks[s.blockId];
+    changed = true;
+  }
+  return changed;
+}
+
+/** Starts the next revision (the revisions' colours settled first) and makes it the current one. */
+export function startRevision(p: Project): Revision {
+  const rs = p.revisions;
+  settleColors(rs);
+  const r = nextRevision(rs);
+  rs.list.push(r);
+  rs.current = r.id;
+  return r;
 }
 
 // ------------------------------------------------------------------ UI / editor integration
@@ -121,16 +236,12 @@ export class Revisions {
   private layer: HTMLElement;
   private styleEl: HTMLStyleElement;
   private names = new Set<string>();
-  private dlg: HTMLDialogElement;
 
   constructor(private host: RevisionsHost) {
     this.layer = h('div', 'rev-layer');
     host.paperWrap.append(this.layer);
     this.styleEl = h('style');
     document.head.append(this.styleEl);
-    this.dlg = h('dialog', 'rev-dialog');
-    this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
-    document.body.append(this.dlg);
   }
 
   /** Accepts the current text as the baseline (after load or remote changes) without marking anything. */
@@ -145,10 +256,14 @@ export class Revisions {
   track(blocks: Block[], attribute = true): boolean {
     const rs = this.host.project().revisions;
     const rev = attribute && rs.active && rs.current ? rs.current : null;
-    let changed = false;
+    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements.
+    const lock = this.host.project().pageLock;
+    let changed = carryAnchors(lock, this.last, blocks, 'split');
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
       if (old === b.text) continue;
+      // An anchor inside the element moves with the text (a change to send); a new element has none to move.
+      if (this.last.has(b.id) && shiftAnchors(lock, b.id, old, b.text)) changed = true;
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
       const next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
@@ -157,6 +272,7 @@ export class Revisions {
         changed = true;
       }
     }
+    if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
     this.accept(blocks);
     return changed;
   }
@@ -175,7 +291,10 @@ export class Revisions {
     const p = this.host.project();
     const rs = p.revisions;
     this.styleEl.textContent = rs.list
-      .map((r) => `::highlight(rev-${safe(r.id)}) { background-color: ${revisionColor(r).paper}; text-decoration: underline 1px ${revisionColor(r).mark}; }`)
+      .map((r) => {
+        const c = revisionColorOf(rs, r.id);
+        return `::highlight(rev-${safe(r.id)}) { background-color: ${c.paper}; text-decoration: underline 1px ${c.mark}; }`;
+      })
       .join('\n');
 
     const reg = registry();
@@ -226,115 +345,46 @@ export class Revisions {
       const star = h('span', 'rev-star', '*');
       star.style.top = `${(first.top - wr.top) / zoom}px`;
       star.style.left = `${left}px`;
-      star.style.color = revisionColor(r).mark;
-      star.title = `${r.name} revize`;
+      star.style.color = revisionColorOf(rs, r.id).mark;
+      star.title = `${revisionLook(rs, r).name} revize`;
       this.layer.append(star);
     }
   }
 
-  // ------------------------------------------------------------------ commands
+  // ------------------------------------------------------------------ commands (the caller records them as steps)
 
+  /** Revisions Mode on / off (on without an open revision starts the next one). */
   setActive(on: boolean) {
-    const rs = this.host.project().revisions;
-    if (on && !rs.current) {
-      const r = nextRevision(rs.list);
-      rs.list.push(r);
-      rs.current = r.id;
-    }
-    rs.active = on && !!rs.current;
-    this.host.change();
+    const p = this.host.project();
+    if (on && !p.revisions.current) startRevision(p);
+    p.revisions.active = on && !!p.revisions.current;
   }
 
+  /** Locks the current revision and starts the next one (Revisions Mode on). */
   lockAndNext() {
-    const rs = this.host.project().revisions;
+    const p = this.host.project();
+    settleColors(p.revisions);
     const cur = this.currentRevision();
     if (cur) cur.locked = true;
-    const r = nextRevision(rs.list);
-    rs.list.push(r);
-    rs.current = r.id;
-    rs.active = true;
-    this.host.change();
+    startRevision(p);
+    p.revisions.active = true;
   }
 
-  async clearAll(): Promise<boolean> {
-    if (!(await ask('Vymazat všechny revize a jejich barevné značky? Text scénáře zůstane beze změny.'))) return false;
+  /**
+   * Marks the spans as revised by the current revision (started when none is open – the mode stays as it
+   * is), or takes every revision's marks off them (`on` false). Returns whether anything changed.
+   */
+  markSpans(spans: { blockId: string; start: number; end: number }[], on: boolean): boolean {
+    return markSpansIn(this.host.project(), spans, on, (id) => this.last.get(id)?.length);
+  }
+
+  /** Asks, then empties the revisions (the script's text stays). */
+  async confirmClear(): Promise<boolean> {
+    return ask('Vymazat všechny revize a jejich barevné značky? Text scénáře zůstane beze změny.');
+  }
+
+  clearAll() {
     const p = this.host.project();
-    p.revisions = { active: false, current: null, list: [], marks: {} };
-    this.host.change();
-    return true;
-  }
-
-  /** Dialog with the revision list, mode switch and lock button. */
-  openDialog(onDone: () => void) {
-    const rs = this.host.project().revisions;
-    const d = this.dlg;
-    const cur = this.currentRevision();
-    const next = nextRevision(rs.list);
-    const form = h('form');
-    form.method = 'dialog';
-    form.append(h('h2', '', 'Revize (barevné stránky)'));
-    form.append(
-      h(
-        'p',
-        'muted small',
-        'Se zapnutým revizním režimem se veškerý nově psaný nebo upravený text označí barvou aktuální revize a v okraji dostane hvězdičku. Pořadí barev: Bílá → Modrá → Žlutá → Zelená → Růžová → Zlatá → Lososová.',
-      ),
-    );
-
-    const toggle = h('label', 'rev-toggle');
-    const cb = h('input');
-    cb.type = 'checkbox';
-    cb.checked = rs.active;
-    toggle.append(cb, h('span', '', cur ? `Revizní režim – píšete do revize: ${cur.name}` : `Revizní režim (začne revize ${next.name})`));
-    cb.addEventListener('change', () => {
-      this.setActive(cb.checked);
-      this.openDialog(onDone);
-      onDone();
-    });
-    form.append(toggle);
-
-    const list = h('div', 'rev-list');
-    const white = h('div', 'rev-item');
-    white.append(h('span', 'rev-chip'), h('strong', '', 'Bílá'), h('span', 'muted small', 'původní verze'));
-    (white.firstChild as HTMLElement).style.background = REVISION_COLORS[0].paper;
-    list.append(white);
-    const counts = new Map<string, number>();
-    const notes = new Set(this.host.project().blocks.filter((b) => b.type === 'note').map((b) => b.id));
-    for (const [id, br] of Object.entries(rs.marks)) if (!notes.has(id)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
-    for (const r of rs.list) {
-      const row = h('div', 'rev-item' + (r.id === rs.current ? ' current' : ''));
-      const chip = h('span', 'rev-chip');
-      chip.style.background = revisionColor(r).paper;
-      chip.style.borderColor = revisionColor(r).mark;
-      const state = r.locked ? '🔒 uzamčená' : r.id === rs.current ? (rs.active ? '✏️ právě se píše' : 'otevřená (režim vypnutý)') : '';
-      row.append(chip, h('strong', '', r.name), h('span', 'muted small', `${formatDate(r.date)} · ${counts.get(r.id) ?? 0} úprav · ${state}`));
-      list.append(row);
-    }
-    form.append(list);
-
-    const actions = h('div', 'dlg-actions');
-    const lock = h('button', 'btn', cur ? `Zamknout „${cur.name}“ a začít „${next.name}“` : `Začít revizi „${next.name}“`);
-    lock.type = 'button';
-    lock.addEventListener('click', () => {
-      if (cur) this.lockAndNext();
-      else this.setActive(true);
-      this.openDialog(onDone);
-      onDone();
-    });
-    const clear = h('button', 'btn danger', 'Vymazat revize');
-    clear.type = 'button';
-    clear.disabled = !rs.list.length;
-    clear.addEventListener('click', async () => {
-      if (await this.clearAll()) {
-        this.openDialog(onDone);
-        onDone();
-      }
-    });
-    const close = h('button', 'btn primary', 'Hotovo');
-    close.value = 'close';
-    actions.append(clear, h('span', 'spacer'), lock, close);
-    form.append(actions);
-    d.replaceChildren(form);
-    if (!d.open) d.showModal();
+    p.revisions = { active: false, current: null, list: [], marks: {}, ...(p.revisions.palette ? { palette: p.revisions.palette } : {}) };
   }
 }

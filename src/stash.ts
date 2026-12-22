@@ -1,0 +1,444 @@
+/**
+ * The stash of discarded material and omitted scenes (#355, D-173). Pure logic (no DOM), testable in Node.
+ *
+ * Any selection of the script – part of a paragraph up to whole scenes – can be moved into the stash as an item
+ * with an optional title; an item is a small document of its own (paragraphs with their types) and goes back
+ * into the script at the caret (or where it is dropped), leaving the stash. „Vypustit scénu“ moves a scene's
+ * content into the stash and leaves its heading in the script as OMITTED: the heading keeps its id, so its
+ * number (also a locked one), its Beat Board cards, shots, strips, breakdown and notes stay with it (D-173 Q1 a);
+ * „Obnovit scénu“ puts the heading's text and the content back.
+ *
+ * Whole paragraphs moved into the stash keep their ids (marks anchored to them – ScriptNotes, citations,
+ * revisions, formatting – are back when they are); a paragraph that is back in the script meanwhile (a
+ * merge kept both) gets a new id when it returns – never two paragraphs with one id.
+ *
+ * A missing section is UNKNOWN (an older file): nothing is deleted on its behalf; the first item creates it
+ * and marks it partial (stashPartial) until the shared document's stash is applied.
+ *
+ * History (as alternates', D-172): the stash is flattened into entries, a step remembers only the ones it
+ * changed; undo / redo never loses anything – an entry a collaborator changed meanwhile stays as it is (`kept`).
+ */
+import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
+import { stableOrder, stableStringify } from './cloud/engine';
+import { getScenes, isOmittedHeading, OMITTED } from './scenes';
+import { cleanShortText } from './shorttext';
+
+/** Shortcuts (tooltips, menus, the palette). */
+export const STASH_KEYS = { take: 'Ctrl+Shift+E' } as const;
+
+/** A place in the script: a paragraph and a character offset in it. */
+export interface Point {
+  id: string;
+  offset: number;
+}
+
+const EMPTY: ProjectStash = Object.freeze({ items: Object.freeze([]) as unknown as StashItem[], paras: Object.freeze([]) as unknown as StashPara[] });
+
+/** The project's stash; an empty one (read-only) when unknown. */
+export const stashOf = (p: Pick<Project, 'stash'>): ProjectStash => p.stash ?? EMPTY;
+
+/** The project's stash, made known when it was unknown (an older file). */
+export function ensureStash(p: Project): ProjectStash {
+  if (!p.stash) {
+    p.stash = { items: [], paras: [] };
+    stashPartial.add(p);
+  }
+  return p.stash;
+}
+
+const byOrder = <T extends { o: number; id: string }>(a: T, b: T) => a.o - b.o || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The items in their order (the newest first – a new item goes on top). */
+export const stashItems = (p: Pick<Project, 'stash'>): StashItem[] => [...stashOf(p).items].sort(byOrder);
+
+/** The paragraphs of an item in their order. */
+export const itemParas = (p: Pick<Project, 'stash'>, itemId: string): StashPara[] => stashOf(p).paras.filter((x) => x.s === itemId).sort(byOrder);
+
+/** The paragraphs of an item as script paragraphs. */
+export function itemBlocks(p: Pick<Project, 'stash'>, itemId: string): Block[] {
+  return itemParas(p, itemId).map(toBlock);
+}
+
+function toBlock(x: StashPara): Block {
+  const b: Block = { id: x.id, type: x.type, text: x.text };
+  if (x.synopsis) b.synopsis = x.synopsis;
+  if (x.color) b.color = x.color;
+  if (x.dual === 1) b.dual = 1;
+  return b;
+}
+
+function toPara(b: Block, item: string, o: number): StashPara {
+  const x: StashPara = { id: b.id, s: item, type: b.type, text: b.text, o };
+  if (b.synopsis) x.synopsis = b.synopsis;
+  if (b.color) x.color = b.color;
+  if (b.dual === 1 && b.type === 'character') x.dual = 1;
+  return x;
+}
+
+/** The heading ids of omitted scenes -> their items. */
+export function omittedScenes(p: Pick<Project, 'stash'>): Map<string, StashItem> {
+  const out = new Map<string, StashItem>();
+  for (const it of stashOf(p).items) if (it.omit) out.set(it.omit, it);
+  return out;
+}
+
+/** Lower case without diacritics – for the filter. */
+const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
+
+/** What an item is called in the list: its title, the omitted scene's heading, or its first words. */
+export function itemLabel(p: Pick<Project, 'stash'>, it: StashItem): string {
+  if (it.title) return it.title;
+  if (it.omit) return `Vypuštěná scéna: ${it.heading?.trim() || '(bez záhlaví)'}`;
+  const first = itemParas(p, it.id).find((x) => x.text.trim());
+  const t = (first?.text ?? '').replace(/\s+/g, ' ').trim();
+  return t ? (t.length > 60 ? `${t.slice(0, 59)}…` : t) : '(prázdná položka)';
+}
+
+/** Items whose title, heading or text contains the query (without regard to case and diacritics); empty = all. */
+export function searchStash(p: Pick<Project, 'stash'>, query: string): StashItem[] {
+  const q = fold(query.trim());
+  const list = stashItems(p);
+  if (!q) return list;
+  return list.filter((it) => fold([it.title, it.heading ?? '', ...itemParas(p, it.id).map((x) => x.text)].join('\n')).includes(q));
+}
+
+function newOrder(p: Pick<Project, 'stash'>): number {
+  const items = stashOf(p).items;
+  return items.length ? Math.min(...items.map((x) => x.o)) - 1 : 0;
+}
+
+function roomFor(p: Pick<Project, 'stash'>, paras: number): string | null {
+  const s = stashOf(p);
+  if (s.items.length >= STASH_ITEMS_MAX) return `Odkladiště má už ${STASH_ITEMS_MAX.toLocaleString('cs')} položek – nějaké nejdřív smažte.`;
+  if (s.paras.length + paras > STASH_PARAS_MAX) return `Odkladiště má příliš mnoho odstavců (nejvýš ${STASH_PARAS_MAX.toLocaleString('cs')}) – nějaké položky nejdřív smažte.`;
+  return null;
+}
+
+/** A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed). */
+export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid()): { item: StashItem } | { error: string } {
+  const err = roomFor(p, blocks.length);
+  if (err) return { error: err };
+  const s = ensureStash(p);
+  const item: StashItem = { id, title: cleanShortText(title, STASH_TITLE_MAX), at: now, o: newOrder(p) };
+  s.items.push(item);
+  // An id the stash has already (a paragraph moved again after an undo kept its edited copy, a merge) or twice
+  // among these: a new one – two paragraphs with one id would be one record (one of them lost).
+  const used = new Set(s.paras.map((x) => x.id));
+  blocks.forEach((b, i) => {
+    const x = toPara(b, id, i);
+    if (used.has(x.id)) x.id = uid();
+    used.add(x.id);
+    s.paras.push(x);
+  });
+  return { item };
+}
+
+/**
+ * An item's small document saved over what the project has meanwhile (a collaborator, a merge): only what was
+ * changed since `base` (the document as loaded / last saved) is written – a paragraph edited, added or removed
+ * here; a paragraph a collaborator changed and nobody here stays theirs, one they added stays (after these).
+ * False = no such item or nothing changed.
+ */
+export function saveItemDoc(p: Project, itemId: string, base: readonly Block[], mine: readonly Block[]): boolean {
+  const s = p.stash;
+  if (!s || !s.items.some((x) => x.id === itemId)) return false;
+  const was = new Map(base.map((b) => [b.id, stableStringify(toPara(b, itemId, 0))]));
+  const now = new Map(itemParas(p, itemId).map((x) => [x.id, x]));
+  const mineIds = new Set(mine.map((b) => b.id));
+  const out: Block[] = [];
+  for (const b of mine) {
+    const theirs = now.get(b.id);
+    // Unchanged here but changed there: theirs. Removed there, unchanged here: stays removed.
+    const same = was.get(b.id) === stableStringify(toPara(b, itemId, 0));
+    if (same && theirs) out.push(toBlock(theirs));
+    else if (same && was.has(b.id)) continue;
+    else out.push(b);
+  }
+  // Added there (not in the base): kept, after these; removed here (in the base, not mine) and unchanged there: removed.
+  for (const x of itemParas(p, itemId)) {
+    if (mineIds.has(x.id)) continue;
+    const old = was.get(x.id);
+    if (old === undefined || old !== stableStringify({ ...x, o: 0 })) out.push(toBlock(x));
+  }
+  return setItemBlocks(p, itemId, out);
+}
+
+/** An item and its paragraphs removed; false = no such item. */
+export function removeItem(p: Project, itemId: string): boolean {
+  const s = p.stash;
+  if (!s || !s.items.some((x) => x.id === itemId)) return false;
+  s.items = s.items.filter((x) => x.id !== itemId);
+  s.paras = s.paras.filter((x) => x.s !== itemId);
+  return true;
+}
+
+/** An item renamed; false = no such item or the same title. */
+export function renameItem(p: Project, itemId: string, title: string): boolean {
+  const it = p.stash?.items.find((x) => x.id === itemId);
+  const t = cleanShortText(title, STASH_TITLE_MAX);
+  if (!it || it.title === t) return false;
+  it.title = t;
+  return true;
+}
+
+/**
+ * An item's paragraphs become exactly these (its small document edited): ids kept, places 0, 1, 2 … Paragraphs
+ * of other items are never touched. False = no such item or nothing changed.
+ */
+export function setItemBlocks(p: Project, itemId: string, blocks: readonly Block[]): boolean {
+  const s = p.stash;
+  if (!s || !s.items.some((x) => x.id === itemId)) return false;
+  // An id another item has (never by the editor – by a paste of the same id) or twice here: a new one.
+  const used = new Set(s.paras.filter((x) => x.s !== itemId).map((x) => x.id));
+  const list = blocks.map((b) => {
+    const out = used.has(b.id) ? { ...b, id: uid() } : b;
+    used.add(out.id);
+    return out;
+  });
+  // Places kept where they can be (a paragraph added or moved gets one between its neighbours): a record whose
+  // content did not change is never rewritten – a collaborator's edit of it stays (D-173, as research D-149).
+  const now = itemParas(p, itemId);
+  const prev = new Map(now.map((x) => [`sblk/${x.id}`, x.o]));
+  const o = stableOrder('sblk', list.map((b) => b.id), prev);
+  const next = list.map((b, i) => toPara(b, itemId, o[i]));
+  if (stableStringify(now) === stableStringify(next)) return false;
+  s.paras = [...s.paras.filter((x) => x.s !== itemId), ...next];
+  return true;
+}
+
+// ------------------------------------------------------------------ the script (pure: blocks in, blocks out)
+
+/** Blocks to go into the script: an id already there (or twice among them) gets a new one. */
+function freshIds(blocks: readonly Block[], script: readonly Block[], newId: () => string): Block[] {
+  const used = new Set(script.map((b) => b.id));
+  return blocks.map((b) => {
+    const out = { ...b };
+    if (!out.id || used.has(out.id)) out.id = newId();
+    used.add(out.id);
+    return out;
+  });
+}
+
+/**
+ * Cuts a selection out of the script: from `a` to `b` (either order). A collapsed selection takes its whole
+ * paragraph. Paragraphs selected whole leave the script with their ids; a part of a paragraph leaves as a new
+ * paragraph of its type (the rest stays in the paragraph). A selection ending at the very start of a
+ * paragraph does not take it. Null = nothing but blank text selected.
+ */
+export function cutRange(script: readonly Block[], a: Point, b: Point, newId: () => string = uid): { script: Block[]; taken: Block[]; focus: Point } | null {
+  let ia = script.findIndex((x) => x.id === a.id);
+  let ib = script.findIndex((x) => x.id === b.id);
+  if (ia < 0 || ib < 0) return null;
+  let sa = a.offset;
+  let sb = b.offset;
+  if (ia > ib || (ia === ib && sa > sb)) [ia, ib, sa, sb] = [ib, ia, sb, sa];
+  if (ia === ib && sa === sb) {
+    sa = 0;
+    sb = script[ia].text.length;
+  }
+  if (ib > ia && sb === 0) {
+    ib--;
+    sb = script[ib].text.length;
+  }
+  const out: Block[] = script.slice(0, ia).map((x) => ({ ...x }));
+  const taken: Block[] = [];
+  let focus: Point | null = null;
+  for (let i = ia; i <= ib; i++) {
+    const x = script[i];
+    const s = i === ia ? Math.max(0, Math.min(sa, x.text.length)) : 0;
+    const e = i === ib ? Math.max(s, Math.min(sb, x.text.length)) : x.text.length;
+    if (s === 0 && e === x.text.length) {
+      taken.push({ ...x });
+      continue;
+    }
+    if (e > s) taken.push({ id: newId(), type: x.type, text: x.text.slice(s, e) });
+    const rest = { ...x, text: x.text.slice(0, s) + x.text.slice(e) };
+    out.push(rest);
+    focus ??= { id: rest.id, offset: s };
+  }
+  out.push(...script.slice(ib + 1).map((x) => ({ ...x })));
+  if (!taken.some((x) => x.text.trim())) return null;
+  if (!out.length) out.push({ id: newId(), type: 'action', text: '' });
+  if (!focus) {
+    const next = out[Math.min(ia, out.length - 1)];
+    focus = { id: next.id, offset: 0 };
+  }
+  return { script: out, taken, focus };
+}
+
+/**
+ * Paragraphs put into the script at a place: in front of the paragraph when the place is at its start, after
+ * it at its end, else the paragraph is split there (its rest after them, as Enter does). An empty paragraph at
+ * the place is replaced. Ids already in the script are renewed. The caret goes to the end of the last one.
+ */
+export function insertAt(script: readonly Block[], at: Point, blocks: readonly Block[], newId: () => string = uid): { script: Block[]; focus: Point } {
+  const out = script.map((x) => ({ ...x }));
+  let i = out.findIndex((x) => x.id === at.id);
+  if (i < 0) i = out.length - 1;
+  const x = out[i];
+  const fresh = freshIds(blocks, out, newId);
+  if (!fresh.length) return { script: out, focus: { id: x.id, offset: Math.min(at.offset, x.text.length) } };
+  const off = Math.max(0, Math.min(at.offset, x.text.length));
+  const before = x.text.slice(0, off);
+  const after = x.text.slice(off);
+  if (!x.text.trim() && !isOmittedHeading(x)) out.splice(i, 1, ...fresh);
+  else if (!before.trim()) out.splice(i, 0, ...fresh);
+  else if (!after.trim()) out.splice(i + 1, 0, ...fresh);
+  else {
+    x.text = before;
+    out.splice(i + 1, 0, ...fresh, { id: newId(), type: x.type, text: after.replace(/^ +/, '') });
+  }
+  const last = fresh[fresh.length - 1];
+  return { script: out, focus: { id: last.id, offset: last.text.length } };
+}
+
+export type ScriptResult = { script: Block[]; focus: Point } | { error: string };
+
+/** The selection moved into a new item of the stash. */
+export function takeSelection(p: Project, script: readonly Block[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {
+  const cut = cutRange(script, a, b, newId);
+  if (!cut) return { error: 'Není co odložit – označte text ve scénáři.' };
+  const r = addItem(p, cut.taken, title, now, newId());
+  if ('error' in r) return r;
+  return { script: cut.script, focus: cut.focus, item: r.item };
+}
+
+/**
+ * A scene omitted: its content (up to the next heading or act break) becomes a new item of the stash; its
+ * heading stays with its id and reads OMITTED.
+ */
+export function omitScene(p: Project, script: readonly Block[], headingId: string, now = Date.now(), newId: () => string = uid): ScriptResult & { item?: StashItem } {
+  const s = getScenes([...script]).find((x) => x.id === headingId);
+  if (!s) return { error: 'Scéna už ve scénáři není.' };
+  const head = script[s.start];
+  if (isOmittedHeading(head)) return { error: 'Scéna už je vypuštěná.' };
+  if (p.stash?.items.some((x) => x.omit === headingId)) return { error: 'Scéna už je vypuštěná.' };
+  const body = script.slice(s.start + 1, s.end).map((x) => ({ ...x }));
+  const r = addItem(p, body, '', now, newId());
+  if ('error' in r) return r;
+  r.item.omit = headingId;
+  r.item.heading = head.text;
+  const out = [...script.slice(0, s.start).map((x) => ({ ...x })), { ...head, text: OMITTED }, ...script.slice(s.end).map((x) => ({ ...x }))];
+  return { script: out, focus: { id: headingId, offset: OMITTED.length }, item: r.item };
+}
+
+/**
+ * An item back into the script, leaving the stash (D-173 Q3 a). An omitted scene whose heading is in the
+ * script is restored there (its heading's text and its content after it – „Obnovit scénu“); else the item goes
+ * to `at` (an omitted scene with its heading first, the heading's id when it is free).
+ */
+export function returnItem(p: Project, script: readonly Block[], itemId: string, at: Point | null, newId: () => string = uid): ScriptResult {
+  const it = p.stash?.items.find((x) => x.id === itemId);
+  if (!it) return { error: 'Položka už v odkladišti není.' };
+  const blocks = itemBlocks(p, itemId);
+  if (it.omit) {
+    const i = script.findIndex((x) => x.id === it.omit);
+    // Restored in place only while the heading reads OMITTED – a heading rewritten meanwhile is never overwritten
+    // (the scene goes to the place with its old heading as a new one, freshIds).
+    if (i >= 0 && isOmittedHeading(script[i])) {
+      const out = script.map((x) => ({ ...x }));
+      out[i].text = it.heading ?? out[i].text;
+      const fresh = freshIds(blocks, out, newId);
+      out.splice(i + 1, 0, ...fresh);
+      removeItem(p, itemId);
+      const last = fresh[fresh.length - 1] ?? out[i];
+      return { script: out, focus: { id: last.id, offset: last.text.length } };
+    }
+    blocks.unshift({ id: it.omit, type: 'scene', text: it.heading ?? '' });
+  }
+  if (!at) return { error: 'Klikněte do scénáře na místo, kam se má položka vrátit.' };
+  if (!blocks.length) {
+    removeItem(p, itemId);
+    return { script: script.map((x) => ({ ...x })), focus: at };
+  }
+  const r = insertAt(script, at, blocks, newId);
+  removeItem(p, itemId);
+  return r;
+}
+
+/** The omitted scene restored: its item returned (its heading must be in the script). */
+export function unomitScene(p: Project, script: readonly Block[], headingId: string, newId: () => string = uid): ScriptResult {
+  const it = p.stash?.items.find((x) => x.omit === headingId);
+  if (!it) return { error: 'Obsah vypuštěné scény v odkladišti není – záhlaví OMITTED můžete přepsat ručně.' };
+  return returnItem(p, script, it.id, null, newId);
+}
+
+// ------------------------------------------------------------------ history (Zpět / Znovu)
+
+/** key -> value: `i:<id>` an item, `p:<id>` a paragraph (JSON). */
+export type StashEntries = Map<string, string>;
+type Change = Map<string, string | undefined>;
+export interface StashStep {
+  before: Change;
+  after: Change;
+}
+
+export function stashEntries(p: Pick<Project, 'stash'>): StashEntries {
+  const e: StashEntries = new Map();
+  const s = stashOf(p);
+  for (const x of s.items) e.set(`i:${x.id}`, stableStringify(x));
+  for (const x of s.paras) e.set(`p:${x.id}`, stableStringify(x));
+  return e;
+}
+
+export function diffStash(a: StashEntries, b: StashEntries): StashStep | null {
+  const before: Change = new Map();
+  const after: Change = new Map();
+  for (const k of new Set([...a.keys(), ...b.keys()])) {
+    if (a.get(k) === b.get(k)) continue;
+    before.set(k, a.get(k));
+    after.set(k, b.get(k));
+  }
+  return before.size ? { before, after } : null;
+}
+
+function parse(k: string, v: string): StashItem | StashPara | null {
+  try {
+    const raw = JSON.parse(v) as unknown;
+    return k.startsWith('i:') ? cleanStashItem(raw) : cleanStashPara(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Undoes / redoes a step on the stash as it is now. Never loses anything: an entry changed meanwhile (a
+ * collaborator, a merge) stays as it is – the step leaves it out (`kept`). 'applied' = exactly the step.
+ */
+export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'): 'applied' | 'kept' {
+  const from = dir === 'undo' ? step.after : step.before;
+  const to = dir === 'undo' ? step.before : step.after;
+  const s = ensureStash(p);
+  const cur = stashEntries(p);
+  let kept = false;
+  const remove = new Set<string>();
+  const put = new Map<string, StashItem | StashPara>();
+  for (const [k, want] of to) {
+    const now = cur.get(k);
+    if (now === want) continue;
+    if (now !== from.get(k)) {
+      kept = true;
+      continue;
+    }
+    if (want === undefined) remove.add(k);
+    else {
+      const x = parse(k, want);
+      if (x) put.set(k, x);
+    }
+  }
+  const apply = <T extends { id: string }>(list: T[], pre: string): T[] => {
+    const out = list.filter((x) => !remove.has(pre + x.id)).map((x) => (put.get(pre + x.id) as unknown as T | undefined) ?? x);
+    for (const [k, x] of put) if (k.startsWith(pre) && !list.some((y) => pre + y.id === k)) out.push(x as unknown as T);
+    return out;
+  };
+  s.items = apply(s.items, 'i:');
+  s.paras = apply(s.paras, 'p:');
+  // Paragraphs kept (changed meanwhile) whose item the step removed: the item stays – never hidden text.
+  for (const id of new Set(s.paras.map((x) => x.s))) {
+    if (s.items.some((x) => x.id === id)) continue;
+    const was = [from.get(`i:${id}`), to.get(`i:${id}`)].map((v) => (v ? parse(`i:${id}`, v) : null)).find(Boolean) as StashItem | undefined;
+    s.items.push(was ?? { id, title: '', at: Date.now(), o: newOrder(p) });
+    kept = true;
+  }
+  return kept ? 'kept' : 'applied';
+}

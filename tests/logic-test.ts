@@ -1,7 +1,8 @@
 import { parseFountain, toFountain } from '../src/fountain';
 import { paginate } from '../src/paginate';
 import { getScenes, moveScene, characterStats, deleteScene, sceneLabels, lockScenes } from '../src/scenes';
-import { applyEdit, blockRevision, nextRevision } from '../src/revisions';
+import { applyEdit, blockRevision } from '../src/revisions';
+import { nextRevision } from '../src/revpalette';
 import { suggestions } from '../src/autocomplete';
 import { sampleBlocks } from '../src/sample';
 import { emptyMeta, normalizeProject } from '../src/types';
@@ -202,9 +203,10 @@ eq('report: no open conflicts -> no conflict section (#45)', report.includes('ko
   eq('rev mode off insert stays plain', applyEdit({ m: [[0, 3, 'B']] }, 'abc', 'aXbc', null), { m: [[0, 1, 'B'], [2, 4, 'B']] });
   eq('rev no-op', applyEdit(undefined, 'x', 'x', 'B'), undefined);
   eq('blockRevision latest', blockRevision({ m: [[0, 1, 'B'], [2, 3, 'Y']] }, new Map([['B', 0], ['Y', 1]])), 'Y');
-  const r1 = nextRevision([]);
-  const r2 = nextRevision([r1]);
-  eq('revision colours', [r1.name, r2.name, nextRevision(Array(6).fill(r1)).name], ['Modrá', 'Žlutá', 'Bílá 2']);
+  // The industry order (D-169): White → Blue → Pink …, the tenth revision White 2.
+  const r1 = nextRevision({ list: [] });
+  const r2 = nextRevision({ list: [r1] });
+  eq('revision colours', [r1.name, r2.name, nextRevision({ list: Array(8).fill(r1) }).name], ['Modrá', 'Růžová', 'Bílá 2']);
 }
 
 // script lock

@@ -5,7 +5,7 @@
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
 import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules } from './paginate';
 import { dualPairs, dualWidth } from './dual';
-import { parseHeading, SceneInfo } from './scenes';
+import { isOmittedScene, parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
 import { catInfo, sceneItems } from './breakdowntags';
 
@@ -26,6 +26,8 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
  * D-148) – the schedule's eighths; none = standard pages (runtime, the Beat Board's minutes).
  */
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
+  // An omitted scene (#355, D-173 Q2 a): a strip with 0 pages – nothing of it is shot.
+  if (isOmittedScene(blocks, scene)) return 0;
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
   // Working notes (#341, D-165) take no room on the page.
@@ -224,7 +226,12 @@ export interface SceneFacts {
   cast: string[];
   /** Further items of the scene breakdown (D-171), by category in its order: „Rekvizity: pistole, kufr“. */
   items?: { cat: string; label: string; names: string[] }[];
+  /** An omitted scene (#355, D-173): 0 pages whatever was set by hand, no cast nor place – its links stay in the data. */
+  omitted?: true;
 }
+
+/** A strip's length: its manual one, else the scene's; an omitted scene's always 0 (#355). */
+export const stripEighths = (it: { pageCountEighths?: number } | null | undefined, f: SceneFacts): number => (f.omitted ? 0 : (it?.pageCountEighths ?? f.eighths));
 
 /** Display name of a location / character: from the Bible when known, else from the script. */
 function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: string): string {
@@ -233,6 +240,7 @@ function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: st
 
 /** Length, location and cast of a scene (script cues + characters assigned in the Scene Breakdown). */
 export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number, g?: PageGeometry, rules?: PageRules): SceneFacts {
+  if (isOmittedScene(blocks, scene)) return { eighths: 0, location: '', cast: [], omitted: true };
   const cast: string[] = [];
   const add = (n: string) => {
     if (n && !cast.includes(n)) cast.push(n);
