@@ -153,7 +153,6 @@ for (const c of COLS) {
       eq(`${t}: both edits kept, the deletion and the move too`, view(c, ra), [`ka:${v0.ka}`, 'kc:C – kolegyně', `ke:${v0.ke}`, 'kd:D – kolegyně']);
       eq(`${t}: both sides the same`, view(c, rb), view(c, ra));
       eq(`${t}: A's push – of the records only the deletion, of the places only the moved item's`, [[...new Set(recA)], [...new Set(placeA)]], [['kb'], [P('ke')]]);
-      eq(`${t}: the format number raised by the write (an older app opens it read-only)`, a.doc.getMap('f').get('rw'), JSON.stringify(APP_LEVEL));
       eq(`${t}: nothing more to send on either side`, [a.differsFromRead(ra), b.differsFromRead(rb)], [false, false]);
       // After reading (the moved item's place is between two others): the next edit writes only its record.
       const recB = watch(b, c.col);
@@ -227,6 +226,61 @@ for (const c of COLS) {
       a.pushData(ra);
       exchange(a, b);
       eq(`${t}: …removed with the next edit (only the edited record written), both sides alike`, [a.doc.getMap('pord').has(P('kc')), b.doc.getMap('pord').has(P('kc')), [...new Set(rec)], base(b.read(project()))], [false, false, ['ka'], ['ka:', 'kb:', 'kd:', 'ke:']]);
+    }
+    // ---- a deletion while a collaborator moves the item, and an edit pushed before the next read: the place
+    // is neither written again nor deleted (a read is to come); after it, the next edit removes it
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      reorder(c, pa, ['ka', 'kb', 'kd', 'ke']);
+      reorder(c, pb, ['ka', 'kb', 'kd', 'ke', 'kc']);
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      // B has not read yet: its project still has kc (deleted by A).
+      const place = watch(b, 'pord');
+      edit(c, pb, 'ka', 'A – před čtením');
+      b.pushData(pb);
+      b.pushData(pb);
+      eq(`${t}: an edit pushed before reading leaves the place of the deleted item alone`, [place, b.doc.getMap('pord').has(P('kc'))], [[], true]);
+      const rb = b.read(project());
+      eq(`${t}: …after reading: deleted, nothing to send`, [base(rb), b.differsFromRead(rb)], [['ka:', 'kb:', 'kd:', 'ke:'], false]);
+      edit(c, rb, 'kb', 'B – po čtení');
+      b.pushData(rb);
+      eq(`${t}: …the next edit removes the place`, b.doc.getMap('pord').has(P('kc')), false);
+    }
+    // ---- three clients: B (an older app, before the format number was raised) adds an item with its place in the
+    // record, C moves it (its first place apart); A gets C's move before B's record – an edit of A's keeps the
+    // place (the record is still on its way), so the item lands where C put it on every side
+    {
+      const a = new SyncEngine('inline');
+      const b = new SyncEngine('inline');
+      const cc = new SyncEngine('inline');
+      a.doc.clientID = first === 'a' ? 3 : 1;
+      b.doc.clientID = 2;
+      cc.doc.clientID = first === 'a' ? 1 : 3;
+      a.seed(start);
+      exchange(a, b);
+      exchange(a, cc);
+      const pa = a.read(start);
+      b.doc.getMap<string>(c.col).set('k0', JSON.stringify({ ...c.make('k0'), o: 5 }));
+      Y.applyUpdate(cc.doc, Y.encodeStateAsUpdate(b.doc), REMOTE_ORIGIN);
+      const pc = cc.read(project());
+      const fromC: Uint8Array[] = [];
+      cc.doc.on('update', (u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && fromC.push(u));
+      reorder(c, pc, ['ka', 'k0', 'kb', 'kc', 'kd', 'ke']);
+      cc.pushData(pc);
+      for (const u of fromC) Y.applyUpdate(a.doc, u, REMOTE_ORIGIN);
+      eq(`${t}: C's place arrived before B's record`, [a.doc.getMap('pord').has(P('k0')), a.doc.getMap(c.col).has('k0')], [true, false]);
+      edit(c, pa, 'ka', 'A – úprava');
+      a.pushData(pa);
+      a.read(start);
+      edit(c, pa, 'kb', 'B – úprava');
+      a.pushData(pa);
+      exchange(a, b);
+      exchange(a, cc);
+      exchange(b, cc);
+      const exp = ['ka:', 'k0:', 'kb:', 'kc:', 'kd:', 'ke:'];
+      eq(`${t}: …the place kept: where C put it, on every side`, [base(a.read(start)), base(b.read(project())), base(cc.read(project()))], [exp, exp, exp]);
     }
     // ---- an edit of an item while a collaborator deletes it: the edit keeps it, at its old place
     {
@@ -313,6 +367,20 @@ for (const c of COLS) {
     reorder(c, got, ['ka', 'kc', 'kd', 'ke']);
     a.pushData(got);
     eq(`${c.col}: an old document – a deletion writes only the deletion`, [[...new Set(rec)], place], [['kb'], []]);
+  }
+
+  // ---- the format number (D-185): a document of the format before – opening writes nothing and raises nothing;
+  // the first write of a place raises it, so an app of the format before opens the project read-only
+  {
+    const a = new SyncEngine('inline');
+    a.seed(start);
+    a.doc.getMap('f').set('rw', JSON.stringify(APP_LEVEL - 1));
+    const got = a.read(start);
+    a.pushData(got);
+    eq(`${c.col}: a document of the format before – opening raises nothing`, [a.writeLevel(), a.doc.getMap('pord').size], [APP_LEVEL - 1, 0]);
+    reorder(c, got, ['ke', 'ka', 'kb', 'kc', 'kd']);
+    a.pushData(got);
+    eq(`${c.col}: …a move writes its place and raises the format number`, [a.doc.getMap('pord').has(P('ke')), a.writeLevel()], [true, APP_LEVEL]);
   }
 
   // ---- an old document with two equal places (an older app added two at once): a move between them numbers

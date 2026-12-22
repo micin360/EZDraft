@@ -516,6 +516,11 @@ export class SyncEngine {
   private shadowKV = new Map<string, string>();
   /** Places of the stable-order items in the shadow (parsed once per changed entry). */
   private shadowO = new Map<string, { raw: string; o: number | undefined }>();
+  /**
+   * Records of the stable lists this session has seen in the document (#287, D-192): only the place of one of them
+   * can be left over from a deletion – a record not seen yet may still be on its way (its place came first).
+   */
+  private seenRec = new Set<string>();
   /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
   private parsed = new Map<string, { raw: string; value: unknown }>();
   /**
@@ -625,6 +630,7 @@ export class SyncEngine {
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
+    let places = new Map<string, number>();
     let entries = new Map<string, string>();
     let level = 1;
     try {
@@ -786,7 +792,7 @@ export class SyncEngine {
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
-      if (commit) entries = docEntries(projectEntries(result, orderOf(values)), result.meta);
+      if (commit) entries = docEntries(projectEntries(result, (places = orderOf(values))), result.meta);
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -835,6 +841,12 @@ export class SyncEngine {
       this.metaJoin = new Map([...entries].filter(([k]) => k.startsWith('meta/') && !kv.has(k)));
     }
     this.shadowKV = shadow;
+    // The places in the records as just parsed (#287, D-192): the next push parses no record again.
+    for (const [k, raw] of shadow) {
+      const col = k.slice(0, k.indexOf('/'));
+      if (isRecordOrder(col)) this.shadowO.set(k, { raw, o: places.get(k) });
+    }
+    for (const k of kv.keys()) if (isRecordOrder(k.slice(0, k.indexOf('/')))) this.seenRec.add(k);
     this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
     return result;
   }
@@ -1232,11 +1244,14 @@ export class SyncEngine {
           this.img.unresolved.delete(k);
         }
       }
-      // A place whose item is gone (moved while a collaborator deleted it, #287 D-192): removed with a real edit.
+      // A place whose item is gone (moved while a collaborator deleted it, #287 D-192): removed with a real edit –
+      // only of a record this session saw deleted (not one still on its way) and not of an item this project
+      // still has (a read is to come; removing it now would only be written again by the next push).
       if (changed) {
         for (const key of [...this.map('pord').keys()]) {
           const at = key.indexOf(':');
-          if (at > 0 && isRecordOrder(key.slice(0, at)) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
+          const rec = `${key.slice(0, at)}/${key.slice(at + 1)}`;
+          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
             this.map('pord').delete(key);
             this.shadowKV.delete(`pord/${key}`);
           }
