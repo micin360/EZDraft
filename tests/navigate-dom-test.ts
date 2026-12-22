@@ -202,7 +202,7 @@ await settle();
   const panel = document.createElement('div');
   document.body.append(panel);
   let cur = 1;
-  const bd = new SceneBreakdown(panel, { project: () => project, scenes: () => scenes, currentScene: () => cur, change: () => {}, openInBible: () => {}, showPanel: () => {}, readOnly: () => true });
+  const bd = new SceneBreakdown(panel, { project: () => project, scenes: () => scenes, currentScene: () => cur, step: () => false, say: () => {}, modeActive: () => false, toggleMode: () => {}, tag: () => {}, exportSheet: () => {}, prompt: async () => null, openInBible: () => {}, showPanel: () => {}, readOnly: () => true });
   const went: unknown[] = [];
   setRevealer((t, place) => went.push([t, place]));
   bd.open(true);

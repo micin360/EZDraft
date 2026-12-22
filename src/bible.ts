@@ -9,7 +9,8 @@ import { stripInvisible } from './shorttext';
 export const BIBLE_LABELS: Record<BibleKind, { plural: string; one: string; add: string }> = {
   character: { plural: 'Postavy', one: 'Postava', add: 'Nová postava' },
   location: { plural: 'Lokace', one: 'Lokace', add: 'Nová lokace' },
-  prop: { plural: 'Rekvizity', one: 'Rekvizita', add: 'Nová rekvizita' },
+  // Props and every other item of the scene breakdown (D-171: wardrobe, vehicles, effects …).
+  prop: { plural: 'Produkční položky', one: 'Produkční položka', add: 'Nová položka' },
 };
 
 export const BIBLE_CATEGORIES: Record<BibleKind, string[]> = {
@@ -93,6 +94,11 @@ export function unlink(bible: ProjectBible, sceneId: string, entityId: string) {
 export function removeEntity(bible: ProjectBible, id: string) {
   bible.entities = bible.entities.filter((e) => e.id !== id);
   bible.links = bible.links.filter((l) => l.entityId !== id);
+  // Its marks in the script go too (D-171); the text stays.
+  if (bible.marks) {
+    bible.marks = bible.marks.filter((m) => m.entityId !== id);
+    if (!bible.marks.length) delete bible.marks;
+  }
 }
 
 /** Scenes an entity appears in: assigned in the breakdown, and/or detected in the script. */

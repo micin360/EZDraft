@@ -6,10 +6,11 @@
  * Items marked "× natáčecí dny" take the number of shooting days as their quantity. Everything is
  * derived on the fly, so the budget follows every change of the schedule or the Bible.
  */
-import { BibleEntity, BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUnit, Currency, Project, uid } from './types';
+import { BibleEntity, BibleKind, BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUnit, Currency, Project, uid } from './types';
 import { toCsv } from './csv';
 import type { SceneInfo } from './scenes';
 import { entityKeys, matchKey } from './bible';
+import { catInfo, catOf, markedScenes } from './breakdowntags';
 
 export interface BudgetLine {
   /** Item id, or "auto:<entityId>" for a line from the Bible. */
@@ -23,17 +24,21 @@ export interface BudgetLine {
   note: string;
   perShootDay: boolean;
   /** Automatic line: the Bible entity and the shooting days (1-based numbers) it appears in. */
-  auto?: { entityId: string; kind: 'character' | 'location'; days: number[] };
+  auto?: { entityId: string; kind: BibleKind; days: number[] };
 }
 
 /** Number of shooting days in the plan. */
 export const shootingDayCount = (p: Project) => p.schedule.days.length;
 
-/** Shooting days (1-based) in which a character / location appears: script cues, scene headings and Scene Breakdown links. */
-export function entityDays(e: BibleEntity, p: Project, scenes: SceneInfo[]): number[] {
+/**
+ * Shooting days (1-based) in which an item appears: script cues, scene headings, Scene Breakdown links and its
+ * marks in the script (D-171). `marked` – markedScenes, worked out once for many items.
+ */
+export function entityDays(e: BibleEntity, p: Project, scenes: SceneInfo[], marked = markedScenes(p, scenes)): number[] {
   const byId = new Map(scenes.map((s) => [s.id, s]));
   const keys = entityKeys(e);
   const linked = new Set(p.bible.links.filter((l) => l.entityId === e.id).map((l) => l.sceneId));
+  for (const s of marked.get(e.id) ?? []) linked.add(s);
   const inScene = (s: SceneInfo) =>
     linked.has(s.id) ||
     (e.kind === 'character' ? s.characters.some((c) => keys.has(matchKey(c))) : e.kind === 'location' ? !!s.location && keys.has(matchKey(s.location)) : false);
@@ -50,12 +55,14 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export function budgetLines(p: Project, scenes: SceneInfo[]): BudgetLine[] {
   const days = shootingDayCount(p);
   const auto: BudgetLine[] = [];
+  const marked = markedScenes(p, scenes);
+  // Every item with a day rate (D-171): its category of the breakdown says where it goes.
   for (const e of p.bible.entities) {
-    if ((e.kind !== 'character' && e.kind !== 'location') || !e.dayRate) continue;
-    const d = entityDays(e, p, scenes);
+    if (!e.dayRate) continue;
+    const d = entityDays(e, p, scenes, marked);
     auto.push({
       id: 'auto:' + e.id,
-      category: e.kind === 'character' ? 'cast' : 'locations',
+      category: catInfo(catOf(e, p.bible), p.bible)?.budget ?? 'equipment',
       description: e.name || 'Bez jména',
       unit: 'day',
       quantity: d.length,
