@@ -84,6 +84,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
     check('onlyRevised').checked = o.onlyRevised;
     check('colors').checked = o.colors;
     check('sources').checked = o.sources;
+    check('inlineNotes').checked = o.inlineNotes;
     check('paginated').checked = o.paginated;
     radios('revisions').value = o.revisions;
     radios('notes').value = o.notes;
@@ -103,6 +104,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
       notes: radios('notes').value,
       colors: check('colors').checked,
       sources: check('sources').checked,
+      inlineNotes: check('inlineNotes').checked,
       watermark: field<HTMLInputElement>('watermark').value,
       pages: pagesInput.value,
       paper: paperSel.value,

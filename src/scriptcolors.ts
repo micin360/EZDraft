@@ -234,7 +234,7 @@ export function colorMap(blocks: readonly Block[], colors: ScriptColors | undefi
       if (cur) out.set(b.id, cur);
     } else if (b.type === 'parenthetical' || b.type === 'dialogue') {
       if (cur) out.set(b.id, cur);
-    } else cur = undefined;
+    } else if (b.type !== 'note') cur = undefined; // a speech goes on past a working note (D-165)
   }
   return out;
 }

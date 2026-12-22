@@ -307,6 +307,11 @@ export interface ImportPick {
  */
 export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: { blockId: string; text: string }[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
   if (pick.revisions && extra.revisions) p.revisions = extra.revisions;
+  // Notes left out: the working notes too (Fountain [[ ]] alone on a line, #341, D-165) – never the whole script.
+  if (!pick.notes && p.blocks.some((b) => b.type === 'note')) {
+    const kept = p.blocks.filter((b) => b.type !== 'note');
+    p.blocks = kept.length ? kept : [{ id: uid(), type: 'action', text: '' }];
+  }
   if (pick.notes && extra.scriptNotes.length) {
     const text = new Map(p.blocks.map((b) => [b.id, b.text]));
     const created = new Date().toISOString();

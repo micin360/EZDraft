@@ -98,6 +98,8 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
 
   const pag = opts.paginated ? paginate(input.blocks, input.size, input.geometry, rules) : null;
   input.blocks.forEach((b, i) => {
+    // A working note is no part of the script's text (#341, D-165): left out, the pages skip it too.
+    if (b.type === 'note') return;
     const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
     const space = SPACE_BEFORE[b.type] ?? 1;
     if (!pag) {

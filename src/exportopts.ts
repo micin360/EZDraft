@@ -13,7 +13,9 @@ export type ExportFormat = 'pdf' | 'fdx' | 'fountain' | 'txt';
 /** The paper of this export only (D-162 Q1): the project's own size is never changed. */
 export type PaperChoice = 'project' | 'a4' | 'letter';
 
-export interface ExportOptions extends Omit<PrintOptions, 'watermark' | 'range' | 'paper'> {
+export interface ExportOptions extends Omit<PrintOptions, 'watermark' | 'range' | 'paper' | 'inlineNotes'> {
+  /** Working notes in the page margin of the PDF (#341, D-165). */
+  inlineNotes: boolean;
   format: ExportFormat;
   /** Text of the watermark on every printed page ('' = none). */
   watermark: string;
@@ -41,6 +43,7 @@ export const DEFAULT_EXPORT: Readonly<ExportOptions> = {
   notes: 'hide',
   colors: false,
   sources: false,
+  inlineNotes: false,
   watermark: '',
   pages: '',
   paper: 'project',
@@ -81,6 +84,7 @@ export function cleanExportOptions(raw: unknown): ExportOptions {
     notes: pick(r.notes, ['hide', 'appendix', 'only'] as const, d.notes),
     colors: bool(r.colors, d.colors),
     sources: bool(r.sources, d.sources),
+    inlineNotes: bool(r.inlineNotes, d.inlineNotes),
     watermark: cleanLine(r.watermark, WATERMARK_MAX),
     pages: cleanLine(r.pages, PAGES_MAX),
     paper: pick(r.paper, ['project', 'a4', 'letter'] as const, d.paper),

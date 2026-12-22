@@ -1,6 +1,7 @@
 // V1 + N3: validation of synchronised data (SyncEngine.read) and of project metadata (normalizeProject).
 import * as Y from 'yjs';
 import { SyncEngine, SyncReadError, stableStringify } from '../src/cloud/engine';
+import { APP_LEVEL } from '../src/caps';
 import { newProject, normalizeBoard, normalizeProject, Block, Project } from '../src/types';
 import { normalizeBoard as normalizeBoardV1, normalizeProject as normalizeProjectV1 } from './fixtures/types-v1';
 
@@ -70,9 +71,9 @@ function richProject(): Project {
   const e = new SyncEngine();
   e.seed(p);
   const r = e.read(clone(p));
-  // D-132: the seed writes the level of one list of lines – the stamp of what is read gets it, nothing else differs.
+  // D-185: the seed writes the format number – the stamp of what is read gets it, nothing else differs.
   const { rev: rRev, ...rRest } = r;
-  eq('valid project unchanged by sync read', [stableStringify(rRest), rRev?.rw], [stableStringify(p), 5]);
+  eq('valid project unchanged by sync read', [stableStringify(rRest), rRev?.rw], [stableStringify(p), APP_LEVEL]);
   const before = dump(e);
   eq('valid project: pushData writes nothing', updatesDuring(e, () => e.pushData(r)), 0);
   eq('valid project: document unchanged', dump(e), before);

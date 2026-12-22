@@ -244,14 +244,14 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
 // ---- write level (D-114, D-144)
 {
   const p = project();
-  eq('no shot: no content level', contentLevel(p), 0);
+  eq('no shot: the format number anyway (D-185)', contentLevel(p), APP_LEVEL);
   p.shots = [shot('a', 's1')];
-  eq('a shot: level 8 = this app', [contentLevel(p), SHOTS_LEVEL, APP_LEVEL >= SHOTS_LEVEL], [SHOTS_LEVEL, 8, true]);
-  eq('saved with rw 8 (an older app opens it read-only)', nextRev(p).rw, SHOTS_LEVEL);
-  eq('a copy too', copyRev(p)?.rw, SHOTS_LEVEL);
+  eq('a shot: the format number (shots were level 8)', [contentLevel(p), SHOTS_LEVEL, APP_LEVEL >= SHOTS_LEVEL], [APP_LEVEL, 8, true]);
+  eq('saved at the format number (an older app opens it read-only)', nextRev(p).rw, APP_LEVEL);
+  eq('a copy too', copyRev(p)?.rw, APP_LEVEL);
   const opt = project();
   setOrphanMode(opt, 'delete');
-  eq('the option alone raises it too', contentLevel(opt), SHOTS_LEVEL);
+  eq('the option alone: the format number as any project', contentLevel(opt), APP_LEVEL);
   const base = JSON.stringify(p);
   const older = JSON.stringify({ ...JSON.parse(base), shots: undefined });
   eq('an older app’s save without shots: named as missing', droppedParts(base, older).includes('shots'), true);
@@ -266,7 +266,7 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   const a = new SyncEngine('inline');
   a.seed(p);
   eq('entries: one per shot, its position in o', [...projectEntries(p).keys()].filter((k) => k.startsWith('shots/')), ['shots/a', 'shots/b']);
-  eq('the document gets write level 8', a.doc.getMap('f').get('rw'), '8');
+  eq('the document gets the format number', a.doc.getMap('f').get('rw'), String(APP_LEVEL));
   const b = new SyncEngine('inline');
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const r = b.read(project());

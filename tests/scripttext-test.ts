@@ -133,5 +133,13 @@ const input = (blocks: Block[], meta = emptyMeta()) => ({ meta, blocks, size: 'a
   eq('the act on the page the pagination gives it', [pageOf('DRUHÉ DĚJSTVÍ'), pageOf('Akce.')], [pag.blockPage[3], pag.blockPage[4]]);
 }
 
+
+// ---- working notes (#341, D-165): never in the text, the pages as without them
+{
+  const withNotes: Block[] = [...short.slice(0, 2), { id: 'n1', type: 'note', text: 'Pracovní poznámka: přepsat' }, ...short.slice(2, 4), { id: 'n2', type: 'note', text: 'Druhá poznámka' }, ...short.slice(4)];
+  eq('working notes left out, the rest as without them', scriptText(input(withNotes), opts()), scriptText(input(short), opts()));
+  eq('continuous text without notes too', scriptText(input(withNotes), opts({ paginated: false })).includes('poznámka'), false);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

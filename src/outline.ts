@@ -132,7 +132,7 @@ export function beatSynopsis(board: BeatBoardData, beat: Beat, blocks: readonly 
 export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: OutlineOptions = DEFAULT_OUTLINE): Outline {
   const board = p.beatBoard;
   const blocks: Block[] = p.blocks;
-  const hasText = blocks.some((b) => b.text.trim());
+  const hasText = blocks.some((b) => b.type !== 'note' && b.text.trim()); // working notes are no text (D-165)
   // Always paginated (an empty heading still starts on page 1); the page count says 0 for an empty script.
   const pag = paginate(blocks, p.pageSize, pageGeometry(p), pageRules(p));
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
