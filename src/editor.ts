@@ -1342,11 +1342,18 @@ export class ScriptEditor {
     const selected = !!sel && !sel.isCollapsed;
     if (selected) this.deleteSelection();
 
-    const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
-    // Plain paragraphs pasted into a working note (D-165) stay in it, with their lines – never script text.
+    let parsed = text.includes('\n') ? parseFountain(text).blocks : [];
     const at = this.getCaret();
-    if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action')) {
-      this.insertText(text.replace(/\n{3,}/g, '\n\n'));
+    // One line „[[…]]“ (a copied working note, D-165) at the start of an element is a note, as typing „[[“
+    // there makes one (into a note: its text); anywhere else, or with more on the line (ScriptNotes in
+    // Fountain), it is text.
+    if (!parsed.length && at && /^\s*\[\[/.test(text) && (this.typeOf(at.el) === 'note' || !textOf(at.el).slice(0, at.offset).trim())) {
+      const one = parseFountain(text).blocks;
+      if (one.length === 1 && one[0].type === 'note') parsed = one;
+    }
+    // Plain paragraphs (or notes) pasted into a working note stay in it, with their lines – never script text.
+    if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action' || b.type === 'note')) {
+      this.insertText(parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n'));
       this.afterEdit();
       return;
     }
@@ -1395,6 +1402,10 @@ export class ScriptEditor {
       e.preventDefault();
       return;
     }
+    if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyWholeNote(sel, e.clipboardData, cut)) {
+      e.preventDefault();
+      return;
+    }
     if (!sel || sel.isCollapsed || !this.selectionSpansBlocks(sel) || !e.clipboardData) return;
     const r = sel.getRangeAt(0);
     const a = this.pointFor(r.startContainer, r.startOffset);
@@ -1417,6 +1428,28 @@ export class ScriptEditor {
       this.deleteSelection();
       this.afterEdit();
     }
+  }
+
+  /**
+   * The whole text of one working note (D-165) copied: as Fountain „[[…]]“, so pasting it at the start of an
+   * element makes a note again. A part of a note is plain text.
+   */
+  private copyWholeNote(sel: Selection, data: DataTransfer, cut: boolean): boolean {
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b || a.el !== b.el || this.typeOf(a.el) !== 'note') return false;
+    const t = textOf(a.el);
+    const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
+    if (t.slice(0, s).trim() || t.slice(x).trim() || !t.trim()) return false;
+    data.setData('text/plain', toFountain(emptyMeta(), [{ id: '', type: 'note', text: t }]).trim());
+    if (cut) {
+      this.record();
+      this.setText(a.el, '');
+      this.setCaret(a.el, 0);
+      this.afterEdit();
+    }
+    return true;
   }
 
   /**
