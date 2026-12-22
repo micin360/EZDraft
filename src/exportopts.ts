@@ -24,6 +24,8 @@ export interface ExportOptions extends Omit<PrintOptions, 'watermark' | 'range' 
   paper: PaperChoice;
   /** Plain text: pages with numbers and (MORE) / (CONT'D) like the PDF; false = one continuous text. */
   paginated: boolean;
+  /** Highlights of the text in the PDF (#353, D-175); off by default. */
+  highlight: boolean;
 }
 
 export const FORMATS: { id: ExportFormat; label: string; ext: string }[] = [
@@ -48,6 +50,7 @@ export const DEFAULT_EXPORT: Readonly<ExportOptions> = {
   pages: '',
   paper: 'project',
   paginated: true,
+  highlight: false,
 };
 
 /** Limits of what the writer types (a watermark is a short word or name; a preset name a label). */
@@ -89,6 +92,7 @@ export function cleanExportOptions(raw: unknown): ExportOptions {
     pages: cleanLine(r.pages, PAGES_MAX),
     paper: pick(r.paper, ['project', 'a4', 'letter'] as const, d.paper),
     paginated: bool(r.paginated, d.paginated),
+    highlight: bool(r.highlight, d.highlight),
   };
 }
 

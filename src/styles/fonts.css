@@ -22,6 +22,13 @@
   font-style: italic;
   font-display: swap;
 }
+@font-face {
+  font-family: 'Courier Prime';
+  src: local('Courier Prime Bold Italic'), local('CourierPrime-BoldItalic'), url('/fonts/CourierPrime-BoldItalic.ttf') format('truetype');
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
 
 
 /* Inter (SIL OFL 1.1, public/fonts/OFL-Inter.txt) – the UI font, bundled so every platform looks the

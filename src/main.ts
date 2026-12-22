@@ -14,6 +14,7 @@ import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { FindBar } from './findbar';
+import { FormatBar, notifyFormat } from './formatbar';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
@@ -182,6 +183,9 @@ const editor = new ScriptEditor($('#script'), {
   // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
   smartTyping: () => smartTypingFor(state.project),
   lockEnded: (why) => focusView.lockEnded(why),
+  // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
+  format: () => notifyFormat(),
+  highlightColor: () => getSetting('formatColor'),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -213,6 +217,15 @@ const findBar = new FindBar({
   replaced: () => {
     if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
   },
+  canEdit: () => !isReadOnly(),
+  mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
+});
+
+// Formátování textu (#353, D-175): the bar at the bottom of the script (or a bubble over the selection).
+new FormatBar({
+  editor,
+  mount: $('#editor-view'),
+  shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
   canEdit: () => !isReadOnly(),
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
@@ -2826,6 +2839,7 @@ const versionsDialog = new VersionsDialog({
   proj: () => versionProj(),
   list: (proj) => listVersions(currentAccount(), proj),
   blocks: () => editor.getBlocks(),
+  textMarks: () => editor.getTextMarks(),
   saveNamed: (name) => keepVersion('named', 'manual', name),
   importFile: () => importVersionFile(),
   read: (key) => readVersion(key, currentAccount()),

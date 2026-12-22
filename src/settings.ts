@@ -8,6 +8,7 @@ import { parseZoom } from './contentzoom';
 import { parseRecent } from './commands';
 import { DEFAULT_FIND_OPTIONS, parseFindOptions, writeFindOptions, type FindOptions } from './findreplace';
 import { defaultPrefs, parsePrefs, writePrefs, type TableReadPrefs } from './tableread';
+import { isHlColor, type HlColor } from './textmarks';
 
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
@@ -80,6 +81,9 @@ const DEFS = {
   recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   // „Čtená zkouška“ (#336, D-163): rate, what is read and the voices chosen by hand per project – this device only.
   tableRead: { key: 'aidraft.tableread', def: defaultPrefs(), parse: parsePrefs, write: writePrefs } as Def<TableReadPrefs>,
+  // The formatting bar (#353, D-175): at the bottom, a bubble over the selection, or hidden; the last highlight colour.
+  formatBar: { key: 'aidraft.format.bar', def: 'bottom', parse: oneOf<'bottom' | 'bubble' | 'off'>('bottom', 'bubble', 'off'), write: (v: 'bottom' | 'bubble' | 'off') => v } as Def<'bottom' | 'bubble' | 'off'>,
+  formatColor: { key: 'aidraft.format.color', def: 'yellow', parse: (r: string) => (isHlColor(r) ? r : undefined), write: (v: HlColor) => v } as Def<HlColor>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
