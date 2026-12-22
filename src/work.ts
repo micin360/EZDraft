@@ -202,6 +202,15 @@ export function addStatus(w: ProjectWork, name: string, color: string): string {
   return s.id;
 }
 
+/**
+ * Adds the suggested statuses (in their order) to a project without any; false = none added. A menu or the
+ * dialog opened before a collaborator added statuses adds nothing (never the suggestions twice).
+ */
+export function addSuggestedStatuses(w: ProjectWork): boolean {
+  if (w.statuses.length) return false;
+  return SUGGESTED_STATUSES.map((s) => addStatus(w, s.name, s.color)).some(Boolean);
+}
+
 /** A status picked in a menu: an existing id ('' = none), or a suggested one to add first. */
 export type StatusChoice = string | { name: string; color: string };
 

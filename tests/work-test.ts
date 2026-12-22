@@ -5,6 +5,7 @@
 import * as Y from 'yjs';
 import {
   addStatus,
+  addSuggestedStatuses,
   addTask,
   applyWorkStep,
   boardMark,
@@ -32,6 +33,7 @@ import {
   setWorkMark,
   statusUses,
   workOf,
+  type WorkStep,
 } from '../src/work';
 import { actKey, cardKey, cleanDue, cleanMark, cleanPerson, cleanTask, cleanWork, sceneKey, seqKey, WORK_NAME_MAX, WORK_STATUSES_MAX, WORK_TASKS_MAX, workPartial } from '../src/workdata';
 import { BoardHistory, boardEntries } from '../src/boardhistory';
@@ -39,6 +41,8 @@ import { beatsWithWork, highlightSet } from '../src/beatscenes';
 import { LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel } from '../src/conflicts';
+import { statusItems, type WorkUi } from '../src/workmenus';
+import type { MenuItem } from '../src/contextmenu';
 import { HUB_STATUS_MAX, hubStatusNames, parseHubStatus, withHubStatus } from '../src/hubstatus';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -227,6 +231,61 @@ const PETR = { n: 'Petr' };
   setBoardMark(b, cardKey('b2'), { s: 'st' });
   h.commit(boardEntries(b));
   eq('a frozen canvas refuses undoing a mark', h.undo(b, (k) => /^(pos|type|link|scn|chr|seq|tag|wrk):/.test(k))?.refused, true);
+}
+
+// ---- Beat Board without statuses: „Přidat navržené stavy“ (editor's step), then the pick (canvas' step) – two
+// actions, each one Zpět (owner's decision 2026-12-22, variant b)
+{
+  const p = project();
+  delete p.work;
+  const b = p.beatBoard;
+  const editorSteps: WorkStep[] = []; // the editor's history (its side steps)
+  const ui: WorkUi = {
+    work: () => workOf(p),
+    me: () => null,
+    people: () => [],
+    askName: () => Promise.resolve(null),
+    setMyName: () => {},
+    addSuggested: () => {
+      const st = editWork(p, (w) => addSuggestedStatuses(w));
+      if (st) editorSteps.push(st);
+      return !!st;
+    },
+    manageStatuses: () => {},
+  };
+  const picked: unknown[] = [];
+  const labels = (items: MenuItem[]) => items.filter((i) => !i.separator).map((i) => i.label);
+  const first = statusItems(ui, undefined, (c) => picked.push(c), true);
+  eq('board menu without statuses: one item adds the suggested ones, none to pick yet', labels(first), ['Přidat navržené stavy (Rozpracováno, K revizi, Hotovo)', '✓ Bez stavu', 'Upravit stavy…']);
+  first[0].action!();
+  eq('… it adds them (one editor step), picks nothing', [workOf(p).statuses.map((s) => s.name), editorSteps.length, picked, b.canvas.work], [['Rozpracováno', 'K revizi', 'Hotovo'], 1, [], {}]);
+  // The menu now offers them; picking one is a step of the canvas' history.
+  const h = new BoardHistory();
+  h.reset(boardEntries(b));
+  const second = statusItems(ui, undefined, (c) => {
+    h.record();
+    setBoardMark(b, cardKey('b1'), { s: c as string });
+    h.commit(boardEntries(b));
+  }, true);
+  eq('then the statuses to pick', labels(second).slice(0, 3), ['Rozpracováno', 'K revizi', 'Hotovo']);
+  second[1].action!();
+  const kRevizi = workOf(p).statuses[1].id;
+  eq('the pick marks the card', boardMark(b, cardKey('b1')), { s: kRevizi });
+  h.undo(b);
+  eq('Zpět on the board: the mark goes, the statuses stay', [boardMark(b, cardKey('b1')), workOf(p).statuses.length], [undefined, 3]);
+  h.redo(b);
+  eq('Znovu on the board: the mark is back', boardMark(b, cardKey('b1')), { s: kRevizi });
+  h.undo(b);
+  eq('Zpět in the editor: the added statuses go (one step)', [applyWorkStep(p, editorSteps[0], 'undo'), workOf(p).statuses.length], ['applied', 0]);
+  eq('Znovu in the editor: they are back', [applyWorkStep(p, editorSteps[0], 'redo'), workOf(p).statuses.map((s) => s.id)[1]], ['applied', kRevizi]);
+  // Elsewhere (the section's own marks) a suggested status is still picked directly – one step with its mark.
+  const direct: unknown[] = [];
+  const q = project();
+  delete q.work;
+  const ui2: WorkUi = { ...ui, work: () => workOf(q) };
+  const items = statusItems(ui2, undefined, (c) => direct.push(c));
+  items[2].action!();
+  eq('outside the board: the suggestions themselves to pick', [labels(items).slice(0, 3), direct], [['Rozpracováno (navržený)', 'K revizi (navržený)', 'Hotovo (navržený)'], [{ name: 'Hotovo', color: '#2fbf71' }]]);
 }
 
 // ---- Zpět of adding a sequence (or an act) a collaborator has assigned meanwhile: kept with its mark (G4, D-057)
