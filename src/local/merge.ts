@@ -83,6 +83,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
   stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
   sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
+  // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
+  brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -551,6 +553,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.alts && !remote.alts) delete merged.alts;
   // A stash neither side knows (both older files) stays unknown (D-173).
   if (!local.stash && !remote.stash) delete merged.stash;
+  // Branches neither side knows stay unknown (D-179).
+  if (!local.branches && !remote.branches) delete merged.branches;
   a.doc.destroy();
   b.doc.destroy();
   // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).

@@ -21,7 +21,7 @@ import { FootnoteBubble } from './footnoteview';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -39,7 +39,7 @@ import { authorTag } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
-import { currentAccount, onAccountChange } from './local/db';
+import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -68,6 +68,8 @@ import { CiteMarks, CITE_KEY } from './citeview';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
+import { BranchView } from './branchview';
+import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
@@ -80,7 +82,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { revisionLook } from './revpalette';
-import { lastPageNumber, lockedPagesNotice, lockPages, pageLabel, pagesOf } from './pagelock';
+import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
@@ -88,7 +90,7 @@ import { createExportDialog } from './exportdialog';
 import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } from './exportopts';
 import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
-import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
+import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
@@ -96,7 +98,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
+import { DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
@@ -901,6 +903,51 @@ const stashView: StashView = new StashView($('#stash-panel'), {
   smartTyping: () => smartTypingFor(state.project),
 });
 
+// Branches and their merge (#358, D-179): the dialog Větve and the merge preview (branchview.ts); glue only here.
+const branchView: BranchView = new BranchView({
+  project: () => (refresh(), state.project),
+  name: () => projectName(),
+  locKey: () => (cloud.isGuest ? null : store.locKey),
+  refused,
+  guest: () => cloud.isGuest,
+  openAsNew: (p, title, near) => openBranchAsNew(p, title, near),
+  openKey: (key) => openByKey(key),
+  readKey: (key) => readByKey(key),
+  pickFile: async () => {
+    const f = await openScript().catch(() => null);
+    if (!f) return null;
+    return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
+  },
+  keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
+  // This window's own change (as a version chosen in the conflict panel): the script one step of Zpět.
+  applyMerged: (merged, side) =>
+    applyFromPanel(
+      (p) => {
+        // Exactly the merge (a part it has none of goes too), this window's own stamp, sharing and link kept.
+        const own = { rev: p.rev, share: p.share, branch: p.branch };
+        const o = p as unknown as Record<string, unknown>;
+        for (const k of Object.keys(o)) delete o[k];
+        Object.assign(o, JSON.parse(JSON.stringify(merged)) as unknown, own);
+        for (const k of Object.keys(own) as (keyof typeof own)[]) if (own[k] === undefined) delete o[k];
+        return null;
+      },
+      false,
+      undefined,
+      side,
+    ),
+  keepImages: (report) => storeDeviceOnly(report, { ...(store.locKey ? { loc: store.locKey } : {}), title: projectName() }),
+  recordSide: (side) => editor.recordSide(side),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    updateBranchStatus();
+  },
+  author: () => authorTag() ?? '',
+  say: (t) => showNotice(t, 0),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
+  confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
+});
+
 /** „Vypustit scénu“ / „Obnovit scénu“ for a scene heading (#355, D-173): the scene menu, the palette. */
 function stashSceneMenu(sceneId: string): MenuItem[] {
   // Restored only while the heading still reads OMITTED (a heading rewritten meanwhile can be omitted again).
@@ -1045,20 +1092,20 @@ registerProjectSettings({
   keepStandard: () => keepsStandard(state.project),
   setKeepStandard: (keep) => {
     const s = keepStandardStep(state.project, keep);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   pageRules: () => pageRules(state.project),
   setPageWidth: (w) => {
     const s = widthStep(state.project, w);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   setBreakAnywhere: (any) => {
     const s = breakStep(state.project, any);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   setSplitDual: (split) => {
     const s = dualSplitStep(state.project, split);
-    if (s) pageLayoutStep(s);
+    return s ? pageLayoutStep(s) : undefined;
   },
   readOnly: isReadOnly,
 });
@@ -1075,11 +1122,30 @@ function layoutChanged() {
   refresh();
 }
 
-/** A change of the target / layout: applied now and recorded as one step of Zpět / Znovu (the script stays). */
-function pageLayoutStep(s: LayoutStep): boolean {
+/**
+ * A change of the target / layout: applied now and recorded as one step of Zpět / Znovu (the script stays).
+ * Adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
+ */
+function pageLayoutStep(s: LayoutStep): boolean | Promise<boolean> {
   if (layoutLocked()) return false;
   refresh(); // typing not yet tracked goes into its own step first
-  const before = state.pagination?.labels;
+  const q = lockedQuestion((t) => applyLayoutStep(t, s, 'redo'));
+  if (!q) return layoutStepNow(s);
+  return askLocked(q).then((ok) => ok && !layoutLocked() && (refresh(), layoutStepNow(s)));
+}
+
+/** Locked pages (#345, D-169): the question before a change of the paper or layout that adds A-pages; null = ask nothing. */
+function lockedQuestion(change: (trial: Project) => unknown): string | null {
+  const p = state.project;
+  if (!p.pageLock) return null;
+  const trial: Project = { ...p };
+  change(trial);
+  return lockedPagesQuestion(state.pagination?.labels, pagesOf(trial, p.blocks).labels);
+}
+
+const askLocked = (q: string) => ask(q, { ok: 'Změnit', cancel: 'Zrušit' }).catch(() => false);
+
+function layoutStepNow(s: LayoutStep): boolean {
   if (applyLayoutStep(state.project, s, 'redo') !== 'applied') return false;
   // Zpět / Znovu change only the fields the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
@@ -1091,19 +1157,7 @@ function pageLayoutStep(s: LayoutStep): boolean {
   // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
   pageTarget.recorded();
   layoutChanged();
-  sayLockedPages(before);
   return true;
-}
-
-/** The latest notice of a paper / layout change with locked pages (#345) – the target dialog adds it to its own message. */
-let lockedNote: string | null = null;
-/** After a change of the paper or the layout with locked pages: the A-pages it added said (D-169, #345). */
-function sayLockedPages(before: readonly string[] | undefined) {
-  lockedNote = state.project.pageLock ? lockedPagesNotice(before, state.pagination?.labels) : null;
-  if (!lockedNote) return;
-  showNotice(lockedNote, 0);
-  // Only for a message said right after this change (in the same task), never a later one.
-  queueMicrotask(() => (lockedNote = null));
 }
 
 const pageTarget = new PageTargetView({
@@ -1111,11 +1165,7 @@ const pageTarget = new PageTargetView({
   pages: () => state.pagination?.pageCount ?? 1,
   locked: layoutLocked,
   step: (s) => pageLayoutStep(s),
-  // The A-pages a change just added (#345) stay said next to the dialog's own message.
-  say: (t) => {
-    showNotice(lockedNote ? `${t}\n${lockedNote}` : t, 0);
-    lockedNote = null;
-  },
+  say: (t) => showNotice(t, 0),
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
   undo: () => editor.undo(),
@@ -1721,7 +1771,7 @@ function goToConflict(c: MergeConflict) {
  * undoable step, the other parts (Bible, Beat Board, budget, title page …) directly. `revision`: whether
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
-function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
+function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string, side?: StepSide): string | null {
   if (isReadOnly()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
@@ -1766,6 +1816,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // The stash (a conflict of an item's text – D-173).
     stashView.endTyping();
     pr.stash = p.stash;
+    pr.branches = p.branches; // a branch's name (D-179)
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
@@ -1781,10 +1832,12 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     updateLockButton();
   }
   const now = editor.getBlocks();
-  if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
+  // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
+  const marksDiffer = side !== undefined && JSON.stringify(p.textMarks ?? []) !== JSON.stringify(editor.getTextMarks(now));
+  if (JSON.stringify(p.blocks) !== JSON.stringify(now) || marksDiffer) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
     // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
-    editor.replaceBlocks(p.blocks, focus, true);
+    editor.replaceBlocks(p.blocks, focus, true, side, side ? (p.textMarks ?? []) : undefined);
     state.noRevision = !revision;
     try {
       refresh();
@@ -1792,6 +1845,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
       state.noRevision = false;
     }
   } else {
+    if (side) editor.recordSide(side);
     setDirty(true);
     refresh();
   }
@@ -2641,6 +2695,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   stashView.endTyping();
   pr.stash = p.stash;
   stashPartial.delete(pr);
+  // Branches of the project (D-179): the shared records; the local list is no longer partial.
+  pr.branches = p.branches;
+  branchesPartial.delete(pr);
+  branchView.refresh();
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
   colorsView.refresh();
@@ -2779,6 +2837,7 @@ function refresh() {
   bdMode.refresh();
   altsView.refresh();
   stashView.refresh();
+  updateBranchStatus();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -3321,6 +3380,115 @@ const versionsDialog = new VersionsDialog({
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
 });
 
+/** A location key's local path (`local:<dir>/<file>`). */
+const pathOfKey = (key: string) => key.slice('local:'.length);
+async function localKeyOf(path: string): Promise<string> {
+  const { basename, dirname } = await import('@tauri-apps/api/path');
+  return locKeyOf({ kind: 'local', dir: await dirname(path), file: await basename(path) })!;
+}
+
+/** Opens the project at a location key (a branch, a main version – D-179); whether the window shows it now. */
+async function openByKey(key: string): Promise<boolean> {
+  const before = state.project;
+  if (key.startsWith('drive:')) await opener.openDrive({ id: key.slice('drive:'.length), name: 'Projekt.aidraft.json' });
+  else if (isTauri()) await opener.openPath(pathOfKey(key)).catch(() => undefined);
+  else {
+    showNotice('Projekt na lokálním disku jde otevřít jen v desktopové aplikaci.', 0);
+    return false;
+  }
+  if (state.project === before) return false;
+  if (store.locKey !== key) {
+    showNotice('Otevřel se jiný soubor, než kde je projekt podle tohoto zařízení – nic dalšího se neprovedlo.', 0);
+    return false;
+  }
+  return true;
+}
+
+/** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */
+async function readByKey(key: string): Promise<string> {
+  if (key.startsWith('drive:')) {
+    const id = key.slice('drive:'.length);
+    const uid = currentAccount();
+    const cached = uid ? (await getDoc(driveCacheKey(uid, id)))?.content : undefined;
+    const at = (c: string | undefined) => {
+      try {
+        return c ? (normalizeProject(JSON.parse(c)).rev?.updatedAt ?? 0) : -1;
+      } catch {
+        return -1;
+      }
+    };
+    let remote: string | undefined;
+    try {
+      remote = await readDriveContent(id);
+    } catch (e) {
+      if (!cached) throw e;
+    }
+    return remote === undefined || at(cached) > at(remote) ? cached! : remote;
+  }
+  if (!isTauri()) throw new Error('soubor na lokálním disku jde přečíst jen v desktopové aplikaci.');
+  let path = pathOfKey(key);
+  if (access) {
+    const a = await access.file(path, { auto: false });
+    if (a.kind === 'cancel') throw new Error('přístup k souboru nebyl povolen.');
+    if (a.kind === 'other') path = a.path;
+  }
+  return store.peekLocal(path);
+}
+
+/**
+ * A new branch shown as an unsaved project and saved next to its main version (D-179): a local project's folder
+ * beside the main version's folder, a Drive project on Drive. null = the user kept the open project.
+ */
+async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
+  const before = state.project;
+  const why = await openAsUnsaved(JSON.stringify(p), title);
+  if (why) return { error: why };
+  if (state.project === before) return null;
+  const fromKey = versionProj();
+  const still = attempts.stillFn();
+  try {
+    if (near.startsWith('drive:')) {
+      if (!cloud.hasDrive) return { error: 'Google Disk teď není dostupný (přihlaste se).' };
+      await store.createDrive(title, still);
+    } else {
+      const { dirname } = await import('@tauri-apps/api/path');
+      const parent = await dirname(await dirname(pathOfKey(near)));
+      try {
+        await store.createLocal(title, parent, still);
+      } catch (e) {
+        // The folder outside the permitted ones (#115): access confirmed, then tried once more.
+        if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle projektu uložit větev' }))) throw e;
+        await store.createLocal(title, parent, still);
+      }
+    }
+  } catch (e) {
+    return { error: accessErr(e) };
+  }
+  if (!still() || !store.locKey) return { error: 'Okno mezitím otevřelo jiný projekt.' };
+  setDirty(false);
+  scheduleAutosave();
+  void moveVersions(fromKey, store.locKey);
+  return { key: store.locKey };
+}
+
+/** The status bar's „Větev: …“ (D-179); the places of an open branch / main version remembered on this device. */
+function updateBranchStatus() {
+  const link = state.project.branch;
+  const el = document.getElementById('st-branch');
+  if (el) {
+    el.hidden = !link;
+    el.textContent = link ? `Větev: ${link.name}` : '';
+    el.title = link ? `Větev „${link.name}“ projektu „${link.of}“ – Soubor › Větve (sloučit do hlavní verze)` : '';
+  }
+  const key = cloud.isGuest ? null : store.locKey;
+  const seen = `${key}|${link?.id ?? ''}|${state.project.branches?.length ?? 0}`;
+  const last = updateBranchStatus as { seen?: string };
+  if (!key || seen === last.seen) return;
+  last.seen = seen;
+  if (link) void rememberPlaces(link.id, { branch: key });
+  for (const r of state.project.branches ?? []) if (r.state === 'active') void branchPlaces(r.id).then((x) => (x.main ? undefined : rememberPlaces(r.id, { main: key })));
+}
+
 /** Ctrl+N: the Hub has the "new project" card (name, template, where). */
 function cmdNew() {
   hub.show();
@@ -3570,6 +3738,15 @@ function fileMenu(): MenuItem[] {
     },
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
     { label: 'Verze projektu…', action: () => void versionsDialog.open() },
+    {
+      // Branches (#358, D-179).
+      label: 'Větve',
+      submenu: [
+        { label: 'Větve projektu…', action: () => void branchView.open() },
+        { label: 'Vytvořit větev…', disabled: guest, action: () => void branchView.create() },
+        ...(state.project.branch ? [{ label: 'Sloučit do hlavní verze…', action: () => void branchView.mergeIntoMain() }] : []),
+      ],
+    },
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
     { label: 'Kontrola scénáře', action: () => void checkFromAnywhere(() => scriptCheck.open(true)) },
     { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(1)) },
@@ -4329,7 +4506,11 @@ const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
   project: () => state.project,
   locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
   // The script's language (#303) is a setting outside the step, stored only when changed (as before).
-  save: (next, size, lang) => titleStep(next, size) && (setProjectLang(lang), true),
+  save: (next, size, lang) => {
+    const done = (ok: boolean) => (ok && setProjectLang(lang), ok);
+    const r = titleStep(next, size);
+    return typeof r === 'boolean' ? done(r) : r.then(done);
+  },
   revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
   pages: () => state.pagination?.pageCount ?? 1,
 });
@@ -4345,22 +4526,28 @@ function titleChanged() {
   refresh();
 }
 
-/** Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). */
-function titleStep(next: MetaValues, size: PageSize): boolean {
+/**
+ * Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). Another
+ * paper adding A-pages to locked pages (#345, D-169) is asked first: then the answer (a Promise), false = declined.
+ */
+function titleStep(next: MetaValues, size: PageSize): boolean | Promise<boolean> {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
-  const before = state.pagination?.labels;
-  applyMetaStep(state.project, s, 'redo');
+  const q = lockedQuestion((t) => applyMetaStep(t, s, 'redo'));
+  if (!q) return titleStepNow(s);
+  return askLocked(q).then((ok) => ok && !refused() && (refresh(), titleStepNow(s)));
+}
+
+function titleStepNow(s: MetaStep): boolean {
+  if (applyMetaStep(state.project, s, 'redo') !== 'applied') return false;
   const run = (dir: 'undo' | 'redo') => {
     if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
     else titleChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
   titleChanged();
-  // The paper changed with locked pages (#345): the A-pages it added said.
-  sayLockedPages(before);
   return true;
 }
 
@@ -4566,6 +4753,7 @@ const actions: Record<string, () => void> = {
   cite: () => citeMarks.insert(),
   alts: () => altsView.toggle(),
   stash: () => stashView.toggle(),
+  branches: () => void branchView.open(),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),

@@ -491,7 +491,8 @@ eq('scrollEdges: start, middle, end, nothing to scroll', [scrollEdges(0, 300, 60
 {
   const main = readProjectFile('src/main.ts');
   const body = main.slice(main.indexOf('function applyFromPanel('), main.indexOf('\n}\n', main.indexOf('function applyFromPanel(')));
-  eq('applyFromPanel: the meta exactly, in the step (replaceBlocks exactMeta), no setMeta before it', [/editor\.replaceBlocks\(p\.blocks, focus, true\)/.test(body), /editor\.setMeta\(/.test(body)], [true, false]);
+  // exactMeta = true (a step's side and the formatting may follow, #358).
+  eq('applyFromPanel: the meta exactly, in the step (replaceBlocks exactMeta), no setMeta before it', [/editor\.replaceBlocks\(p\.blocks, focus, true[,)]/.test(body), /editor\.setMeta\(/.test(body)], [true, false]);
 }
 
 // #193: a story line shown from another window – the Beat Board's lane, the Nástěnka's legend, gone said.
