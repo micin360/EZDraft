@@ -53,6 +53,8 @@ let strictParents = false;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+/** The Fetch standard's forbidden request header names: the web view drops them (#295). */
+const FETCH_FORBIDDEN = new Set(['accept-charset', 'accept-encoding', 'access-control-request-headers', 'access-control-request-method', 'connection', 'content-length', 'cookie', 'cookie2', 'date', 'dnt', 'expect', 'host', 'keep-alive', 'origin', 'referer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade', 'via']);
 type Args = Record<string, unknown> & { path?: string; paths?: string[]; message?: string };
 (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
   async invoke(cmd: string, args: Args, options?: { headers?: Record<string, string> }) {
@@ -94,11 +96,15 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         // The app's command (src-tauri/src/localfile.rs): one OS lock per file shared by every "app
         // instance" of the test, the expected state checked under it, the file replaced whole.
         if (!nativeFs) return { kind: 'unsupported' };
-        const h = options!.headers!;
-        const dir = norm(decodeURIComponent(h.dir));
-        const target = norm(`${dir}/${decodeURIComponent(h.file)}`);
+        // As WebView2 / Chromium: a forbidden header name of the Fetch standard never reaches the command (#295).
+        const h = Object.fromEntries(Object.entries(options!.headers!).filter(([k]) => !FETCH_FORBIDDEN.has(k.toLowerCase()) && !/^(proxy|sec)-/i.test(k)));
+        // As the command: a value that isn't visible ASCII (HeaderValue::to_str) counts as missing.
+        const ok = (v: string | undefined) => typeof v === 'string' && /^[\x20-\x7e]+$/.test(v);
+        if (!ok(h['ezd-dir']) || !ok(h['ezd-file']) || !ok(h['ezd-expect'])) throw new Error('neplatný požadavek na uložení');
+        const dir = norm(decodeURIComponent(h['ezd-dir']));
+        const target = norm(`${dir}/${decodeURIComponent(h['ezd-file'])}`);
         const text = dec.decode(args as unknown as Uint8Array);
-        const expect = String(h.expect);
+        const expect = decodeURIComponent(h['ezd-expect']);
         return osLock(target, async () => {
           if (forceOutcome) {
             const o = forceOutcome;
