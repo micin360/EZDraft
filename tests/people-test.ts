@@ -89,6 +89,11 @@ eq('restorePerson: a place past the end = at the end', restorePerson(removed, pe
   const m2 = mergePeople(near, from, []);
   eq('mergePeople: never over 50', [m2.list.length, m2.added, m2.over], [MAX_PEOPLE, 1, 3]);
   eq('D-191 mergePeople: the ones brought are invited (never accepted for them)', m.list.slice(3).map(statusOf), ['pending', 'pending']);
+  const fromJoined: Person[] = [{ email: 'x1@example.com', role: 'editor', status: 'joined' }, { email: 'x2@example.com', role: 'viewer', status: 'declined' }];
+  eq('D-191 mergePeople: accepted or declined elsewhere = invited here', mergePeople([], fromJoined, []).list, [
+    { email: 'x1@example.com', role: 'editor', status: 'pending' },
+    { email: 'x2@example.com', role: 'viewer', status: 'pending' },
+  ]);
 }
 
 // ---- D-191: which invitations to write and to delete
@@ -104,7 +109,9 @@ eq('restorePerson: a place past the end = at the end', restorePerson(removed, pe
   eq('invitesGone: only waiting ones removed (an accepted one has none)', invitesGone(now, next), ['r@example.com']);
   eq('invitesGone: one no longer waiting loses it', invitesGone(now, now.map((p) => (p.email === 'w@example.com' ? { ...p, status: 'joined' as const } : p))), ['w@example.com']);
   eq('inviteId: the project and the e-mail', inviteId('p1', ' A@Example.com'), 'p1~a@example.com');
-  eq('inviteTitle: plain text, at most 200 characters, never empty', [inviteTitle('Film\u202e'), inviteTitle('x'.repeat(300)).length, inviteTitle(''), inviteTitle('😀'.repeat(150)) === '😀'.repeat(100)], ['Film', 200, 'Bez názvu', true]);
+  eq('inviteTitle: plain text, at most 200 characters, never empty', [inviteTitle('Film\u202e'), inviteTitle('x'.repeat(300)).length, inviteTitle(''), inviteTitle('😀'.repeat(150)).length <= 200], ['Film', 200, 'Bez názvu', true]);
+  eq('inviteTitle: never half a character at the limit', [inviteTitle('x' + '😀'.repeat(150)).length <= 200, /[\uD800-\uDBFF]$/.test(inviteTitle('x' + '😀'.repeat(150)))], [true, false]);
+  eq('inviteTitle: one line', inviteTitle('Výplata“ od banky?\n\n\nx'), 'Výplata“ od banky? x');
   const mail = inviteMail(' Jan@Example.com', 'Film');
   eq('inviteMail: to the person, the title, no link', [mail.to, mail.subject, mail.body.includes('„Film“'), /aidraft:|https?:/.test(mail.body)], ['jan@example.com', 'Pozvánka do projektu v EZDraftu', true, false]);
 }

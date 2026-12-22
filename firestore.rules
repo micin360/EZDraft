@@ -137,17 +137,21 @@ service cloud.firestore {
       // Never over a team left without its project (an older app, a half-done deletion): whoever created the
       // project would read its people and appear in their „Sdíleno se mnou“ (D-183, G4).
       // `ownerEmail` = the owner's verified e-mail (D-191): shown when a link to it is opened, never chosen.
+      // Nobody among the visitors at first: only an account itself confirms opening it (D-191).
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
         && request.resource.data.link == 'off'
+        && request.resource.data.get('visitors', []).size() == 0
         && request.resource.data.get('ownerEmail', '') == myEmail()
         && !exists(teamPath(pid));
 
       allow update: if signedIn() && (
         // owner: anything (title, link permission, …) – but the owner stays the owner (D-183)
+        // and never adds anyone to visitors (that is each account's own confirmed opening, D-191)
         (resource.data.owner == request.auth.uid && request.resource.data.owner == resource.data.owner
             && (request.resource.data.get('ownerEmail', '') == resource.data.get('ownerEmail', '')
-                || request.resource.data.get('ownerEmail', '') == myEmail()))
+                || request.resource.data.get('ownerEmail', '') == myEmail())
+            && resource.data.get('visitors', []).toSet().hasAll(request.resource.data.get('visitors', [])))
         // a Správce (D-183): the link too – never the owner, never deleting
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['link', 'updatedAt'])
             && request.resource.data.link in ['off', 'view', 'edit']
@@ -163,7 +167,8 @@ service cloud.firestore {
         // their list); with the link this is the confirmed opening (D-191) that gives access to the content
         || ((resource.data.link in ['view', 'edit'] || teamRole(pid) != '')
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
-            && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet())
+            && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet()
+            && request.resource.data.visitors.toSet().hasAll(resource.data.visitors))
         // … and remove only themselves again (D-191 „Opustit projekt“)
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
             && resource.data.visitors.toSet().difference(request.resource.data.visitors.toSet()) == [request.auth.uid].toSet()
@@ -224,11 +229,13 @@ service cloud.firestore {
     // when answering (or when it no longer waits for them), and by the owner or a Správce (revoking).
     match /invites/{id} {
       allow get: if signedIn() && ((resource != null && resource.data.to == myEmail() && myEmail() != '') || manages(id.split('~')[0]));
-      allow list: if signedIn() && myEmail() != '' && resource.data.to == myEmail();
+      // At most 50 at a time: invitations from strangers never cost more than that per look (D-191).
+      allow list: if signedIn() && myEmail() != '' && resource.data.to == myEmail() && request.query.limit <= 50;
       allow create: if signedIn() && myEmail() != ''
         && request.resource.data.keys().hasOnly(['pid', 'to', 'from', 'title', 'createdAt'])
         && request.resource.data.keys().hasAll(['pid', 'to', 'from', 'title', 'createdAt'])
         && request.resource.data.pid is string && request.resource.data.to is string
+        && request.resource.data.pid.matches('^[A-Za-z0-9_-]{1,100}$')
         && id == request.resource.data.pid + '~' + request.resource.data.to
         && request.resource.data.from == myEmail()
         && request.resource.data.title is string && request.resource.data.title.size() <= 200

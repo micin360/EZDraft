@@ -215,11 +215,13 @@ export async function readTeam(pid: string): Promise<Record<string, unknown>> {
  * The link and the account's place among the people (verified e-mail, D-183) – the higher one counts; a
  * Správce edits like an editor (managing people is `canManage`, people.ts).
  */
-export function roleOf(d: { owner?: unknown; link?: unknown; people?: unknown; roles?: unknown; joined?: unknown; declined?: unknown }, user: { uid: string; email?: string; verified?: boolean }): Role | null {
+export function roleOf(d: { owner?: unknown; link?: unknown; visitors?: unknown; people?: unknown; roles?: unknown; joined?: unknown; declined?: unknown }, user: { uid: string; email?: string; verified?: boolean }): Role | null {
   if (d.owner === user.uid) return 'owner';
   const member = memberRole(d, user);
-  if (d.link === 'edit' || member === 'admin' || member === 'editor') return 'editor';
-  if (d.link === 'view' || member === 'viewer') return 'viewer';
+  // The link counts only for an account that confirmed opening it – it is among the visitors (D-191, as the rules).
+  const link = Array.isArray(d.visitors) && d.visitors.includes(user.uid) ? d.link : 'off';
+  if (link === 'edit' || member === 'admin' || member === 'editor') return 'editor';
+  if (link === 'view' || member === 'viewer') return 'viewer';
   return null;
 }
 
@@ -299,23 +301,26 @@ export async function joinCloudProject(user: CloudUser, pid: string, confirm?: (
   const x = snap.data();
   const team = await readTeam(pid);
   const info = infoOf(pid, x, user, team);
-  const role = roleOf({ ...x, ...team }, user);
-  if (!role) throw new NoAccessError();
   const visited = Array.isArray(x.visitors) && x.visitors.includes(user.uid);
+  // The people only from the team (never fields the owner wrote into the project document); the link counts
+  // for a visitor, and for one who is asked below as it will once confirmed – never for an accepted person
+  // who never confirmed it (the rules would refuse its writes).
+  const role = roleOf({ owner: x.owner, link: x.link, visitors: visited || !info.member ? [user.uid] : [], ...team }, user);
+  if (!role) throw new NoAccessError();
   if (role === 'owner') {
     // The owner's verified e-mail shown to link holders (D-191): written once, or after the address changed.
     const email = verifiedEmail(user);
-    if (email && info.ownerEmail !== email) await F.updateDoc(ref, { ownerEmail: email }).catch(() => undefined);
+    // Not waited for: offline the write would wait for the connection (persistent cache) and hold the opening.
+    if (email && info.ownerEmail !== email) void F.updateDoc(ref, { ownerEmail: email }).catch(() => undefined);
   } else if (!info.member && !visited) {
     // Only the link: asked first (D-191) – the rules give the content only after this account added itself.
     if (!info.ownerEmail) throw new NoAccessError('Projekt z odkazu teď otevřít nejde: chybí ověřený e-mail jeho vlastníka. Požádejte vlastníka, aby projekt jednou otevřel v aktuální verzi EZDraftu.');
     if (!confirm) throw new NoAccessError('Projekt z odkazu jde otevřít jen po potvrzení – otevřete odkaz přes Soubor → „Otevřít sdílený odkaz…“.');
     if (!(await confirm({ title: info.title, ownerEmail: info.ownerEmail }))) throw new OpenCancelledError();
     await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) });
-  } else if (!visited) {
-    // Remember the project in "my projects" of the visitor.
-    await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) }).catch(() => undefined);
   }
+  // An accepted person is never added to the visitors (D-191): „Sdíleno se mnou“ finds it through the team, and
+  // once removed from the people it has no access left through a link it never confirmed.
   return { info, role };
 }
 
@@ -344,12 +349,20 @@ export async function deleteCloudProject(pid: string) {
   const { db, F } = await firebase();
   let accessEnded = false;
   try {
+    // Gone already (an earlier run finished, its answer lost): nothing left to do. From the server only.
+    const now = await F.getDocFromServer(F.doc(db, 'projects', pid)).catch((e: unknown) => {
+      if (errCode(e) === 'permission-denied') return null; // earlier rules deny a project that does not exist
+      throw e;
+    });
+    if (!now?.exists()) return;
     // The link off: nobody opens it through the link any more (a project already gone is fine).
     await F.updateDoc(F.doc(db, 'projects', pid), { link: 'off' }).catch((e: unknown) => {
       if (errCode(e) !== 'not-found') throw e;
     });
     // The waiting invitations (D-191): their rules ask the project and the team who may remove them.
     const team = await readTeam(pid);
+    // No team any more (an earlier run removed it) and the link off: nobody has access already.
+    if (!Object.keys(team).length) accessEnded = true;
     const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
     for (let i = 0; i < waiting.length; i += 400) {
       const batch = F.writeBatch(db);
@@ -362,7 +375,8 @@ export async function deleteCloudProject(pid: string) {
     });
     accessEnded = true;
     for (const sub of ['updates', 'state', 'presence']) {
-      const docs = (await F.getDocs(F.collection(db, 'projects', pid, sub))).docs;
+      // From the server: the device's cache may hold only some (the rest would be left behind for good).
+      const docs = (await F.getDocsFromServer(F.collection(db, 'projects', pid, sub))).docs;
       for (let i = 0; i < docs.length; i += 400) {
         const batch = F.writeBatch(db);
         for (const d of docs.slice(i, i + 400)) batch.delete(d.ref);
@@ -429,7 +443,7 @@ export interface Invitation {
 /** The invitation was revoked, or the sharing ended, before the answer reached the server. */
 export class InviteGoneError extends Error {
   constructor() {
-    super('Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.');
+    super('Pozvánka už neplatí – vlastník ji mezitím odvolal nebo ukončil sdílení, nebo jste na ni už odpověděli jinde.');
     this.name = 'InviteGoneError';
   }
 }
@@ -441,7 +455,8 @@ export async function listInvites(user: CloudUser): Promise<Invitation[]> {
   const { db, F } = await firebase();
   let docs;
   try {
-    docs = (await F.getDocs(F.query(F.collection(db, 'invites'), F.where('to', '==', email)))).docs;
+    // At most 50 (the rules ask for it): invitations from strangers never cost more per look.
+    docs = (await F.getDocs(F.query(F.collection(db, 'invites'), F.where('to', '==', email), F.limit(INVITES_MAX)))).docs;
   } catch (e) {
     if (errCode(e) === 'permission-denied') return [];
     throw e;
@@ -456,6 +471,9 @@ export async function listInvites(user: CloudUser): Promise<Invitation[]> {
   }
   return out.sort((a, b) => b.at - a.at);
 }
+
+/** The most invitations read at once (the rules allow no more). */
+const INVITES_MAX = 50;
 
 /** A shared project's id (a Firestore auto id). */
 const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -490,6 +508,11 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
   if (!email) throw new Error('Projekt opustí jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
   const ref = F.doc(db, 'teams', pid);
+  // First out of the visited projects (an accepted person who opened it was added there): if the rest fails,
+  // nothing is left half done that keeps access – it is in „Sdíleno se mnou“ through the team only.
+  await F.updateDoc(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) }).catch((e: unknown) => {
+    if (errCode(e) !== 'not-found' && errCode(e) !== 'permission-denied') throw e;
+  });
   await F.runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) return;
@@ -498,11 +521,6 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
     const f = peopleFields(list.filter((p) => p.email !== email));
     // Only the own e-mail goes (the rules check it): people, roles and joined – `declined` untouched.
     tx.update(ref, { people: f.people, roles: f.roles, joined: f.joined, updatedAt: F.serverTimestamp() });
-  });
-  // Nor among the visited projects any more (an accepted person who opened it was added there): it leaves
-  // „Sdíleno se mnou“; with the link on it opens again only after the link's question.
-  await F.updateDoc(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) }).catch((e: unknown) => {
-    if (errCode(e) !== 'not-found' && errCode(e) !== 'permission-denied') throw e;
   });
 }
 
@@ -580,7 +598,9 @@ export class FirestoreTransport implements Transport {
     if (this.owner && pd.owner !== this.owner) throw new SharedGoneError();
     const version = String(pd.stateVersion ?? '');
     // The role as the server has it now (the owner may have changed the link since it was cached).
-    const roleNow = roleOf({ ...pd, ...(await readTeam(this.pid)) }, this.user) ?? 'viewer';
+    // None (removed, left, or only a link never confirmed – D-191): no access, said as such (not „offline“).
+    const roleNow = roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...(await readTeam(this.pid)) }, this.user);
+    if (!roleNow) throw new NoAccessError();
     h.role?.(roleNow);
 
     // 1. compacted snapshot

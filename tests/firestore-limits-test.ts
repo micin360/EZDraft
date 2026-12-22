@@ -633,10 +633,11 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   const u = (email: string, verified = true) => ({ uid: 'u1', email, verified });
   eq('L17c roleOf: Správce / Editor / Čtenář / not listed', [roleOf(d, u('A@Example.com')), roleOf(d, u('e@example.com')), roleOf(d, u('v@example.com')), roleOf(d, u('x@example.com'))], ['editor', 'editor', 'viewer', null]);
   eq('L17c roleOf: unverified e-mail = no role', roleOf(d, u('a@example.com', false)), null);
-  eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit' }, u('v@example.com')), roleOf({ ...d, link: 'view' }, u('e@example.com'))], ['editor', 'editor']);
+  eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit', visitors: ['u1'] }, u('v@example.com')), roleOf({ ...d, link: 'view', visitors: ['u1'] }, u('e@example.com'))], ['editor', 'editor']);
+  eq('D-191 roleOf: the link counts only for a visitor (a confirmed opening)', [roleOf({ owner: 'u2', link: 'edit', visitors: [] }, u('x@example.com')), roleOf({ owner: 'u2', link: 'edit', visitors: ['u1'] }, u('x@example.com')), roleOf({ ...d, link: 'edit' }, u('v@example.com'))], [null, 'editor', 'viewer']);
   eq('L17c roleOf: the owner stays the owner', roleOf(d, { uid: 'u2', email: 'v@example.com', verified: true }), 'owner');
   eq('D-191 roleOf: invited or declined, not accepted = no role', [roleOf({ ...d, joined: ['a@example.com'], declined: ['v@example.com'] }, u('e@example.com')), roleOf({ ...d, joined: ['a@example.com'], declined: ['v@example.com'] }, u('v@example.com'))], [null, null]);
-  eq('D-191 roleOf: the link still counts for an invited person', roleOf({ ...d, joined: [], link: 'view' }, u('e@example.com')), 'viewer');
+  eq('D-191 roleOf: the link still counts for an invited person who confirmed it', roleOf({ ...d, joined: [], link: 'view', visitors: ['u1'] }, u('e@example.com')), 'viewer');
   store.set('projects/pL17cP', { title: 'P', owner: 'u1', link: 'off', visitors: [], stateVersion: 'v1', createdAt: 1, updatedAt: 1 });
   const written = await updatePeople('pL17cP', (l) => [...l, { email: 'n@example.com', role: 'editor' }], 'u1@example.com');
   const t = store.get('teams/pL17cP')!;
@@ -698,12 +699,25 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   store.delete('invites/pI1~eva@example.com');
   await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
   eq('D-191 sent again: the invitation is back', has('eva@example.com'), true);
-  const before = JSON.stringify(store.get('invites/pI1~eva@example.com'));
+  store.set('invites/pI1~eva@example.com', { ...store.get('invites/pI1~eva@example.com')!, createdAt: 1 });
   await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
-  eq('D-191 sent again while waiting: unchanged', JSON.stringify(store.get('invites/pI1~eva@example.com')), before);
+  eq('D-191 sent again while waiting: never written over', store.get('invites/pI1~eva@example.com')!.createdAt, 1);
+  await updatePeople('pI1', (l) => withRole(l, 'eva@example.com', 'viewer'), 'ota@example.com');
+  eq('D-191 a waiting person’s role changed: the invitation untouched', store.get('invites/pI1~eva@example.com')!.createdAt, 1);
   // Leaving.
   fakeAuth.email = 'eva@example.com';
   await answerInvite(eva, 'pI1', 'joined');
+  // „Poslat znovu“ in a race with the answer: nothing for someone who accepted (the rules would refuse it all).
+  fakeAuth.email = '';
+  await updatePeople('pI1', (l) => l, 'ota@example.com', ['eva@example.com']);
+  eq('D-191 sent again after accepting: no invitation', has('eva@example.com'), false);
+  // An accepted person opens it: never asked, never added to the visitors (D-191).
+  fakeAuth.email = 'eva@example.com';
+  store.set('projects/pI1', { ...store.get('projects/pI1')!, link: 'edit' });
+  const askedA: unknown[] = [];
+  const opened = await joinCloudProject(eva, 'pI1', async (q) => (askedA.push(q), false));
+  eq('D-191 accepted: opened without the question, not among the visitors', [opened.role, askedA.length, store.get('projects/pI1')!.visitors], ['viewer', 0, []]);
+  store.set('projects/pI1', { ...store.get('projects/pI1')!, link: 'off' });
   store.set('projects/pI1', { ...store.get('projects/pI1')!, visitors: ['u1', 'u9'] });
   await leaveProject(eva, 'pI1');
   eq('D-191 left: out of people, roles, joined and visitors (others kept)', [team().people, team().roles, team().joined, store.get('projects/pI1')!.visitors], [[], {}, [], ['u9']]);

@@ -23,6 +23,7 @@ import { passwordStrength } from './password';
 import { peopleSection } from './peopleview';
 import { inviteMail, readPeople, verifiedEmail, type Person, type PersonRole } from './people';
 import { openMail } from '../mailopen';
+import { cleanShortText, iso } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -619,8 +620,10 @@ export class CloudController {
    * verified e-mail, „Otevřít“ / „Zrušit“. Nothing in a link decides anything before this.
    */
   private confirmLink(q: LinkQuestion): Promise<boolean> {
+    // Who first, then the title – one line, isolated: a crafted title can't push the e-mail out of view or
+    // pretend to be another sender (D-120).
     return ask(
-      `Otevřít projekt „${q.title}“ od ${q.ownerEmail}?\n\nProjekt vám někdo poslal odkazem. Otevřete ho, jen když odesílatele znáte – po otevření se objeví mezi sdílenými projekty.`,
+      `Projekt od ${iso(q.ownerEmail)}:\n„${iso(cleanShortText(q.title, 120) || 'Bez názvu')}“\n\nOtevřít ho? Poslali vám ho odkazem – otevřete ho, jen když odesílatele znáte. Po otevření se objeví mezi sdílenými projekty.`,
       { ok: 'Otevřít', cancel: 'Zrušit' },
     ).catch(() => false);
   }
@@ -638,11 +641,26 @@ export class CloudController {
     await answerInvite(this.user, pid, answer);
   }
 
-  /** „Opustit projekt“ (D-191): an accepted person leaves a colleague's project. */
+  /** Changes of a colleague's project not sent yet from this device (asked before leaving it, D-191). */
+  async unsentFor(pid: string): Promise<number> {
+    const uid = this.user?.uid;
+    if (!uid) return 0;
+    const rows = await db.sync_queue.where('key').equals(pid).toArray().catch(() => [] as QueueItem[]);
+    return rows.filter((i) => i.kind === 'yjs' && itemForAccount(i, uid)).length;
+  }
+
+  /**
+   * „Opustit projekt“ (D-191): an accepted person leaves a colleague's project. Open now: its session ends
+   * first (nothing more is sent into it; the shown content stays as it is).
+   */
   async leaveShared(pid: string): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.online) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
+    const uid = this.user.uid;
+    if (this.isGuest && this.info?.pid === pid) await this.leave();
     await leaveProject(this.user, pid);
+    // Not listed offline any more (the device's copy of the content stays, like after sharing ended).
+    await deleteDocs(shareKey(uid, pid));
   }
 
   /** Projects colleagues shared with me – from the server, or (offline) the ones kept locally. */
@@ -968,6 +986,8 @@ export class CloudController {
     const user = this.user;
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
+    // A colleague's project open now: joined again if the link's question is declined (D-191).
+    const wasGuest = this.isGuest && this.info?.pid && this.info.pid !== pid ? this.info.pid : null;
     await this.leave();
     if (this.requests !== req) return false; // a later click is being opened – never take its turn
     const op = ++this.openSeq;
@@ -1134,8 +1154,14 @@ export class CloudController {
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
-      // Declined in the question (D-191): nothing to tell.
-      else if (!(e instanceof OpenCancelledError)) void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      // Declined in the question (D-191): nothing to tell – the colleague's project open before is joined again
+      // (its content is still shown), unless something else was loaded meanwhile.
+      else if (e instanceof OpenCancelledError) {
+        if (wasGuest && this.loads === loads && this.requests === req) {
+          this.pendingShared = wasGuest;
+          void this.reconnect();
+        }
+      } else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
     }
   }
@@ -1469,13 +1495,16 @@ export class CloudController {
     // a failure leaves everything as it was (#60).
     if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
     await this.leave();
-    // Run again on request after a part failed (D-191): it finishes what is left.
+    // Run again on request after a part failed (D-191): it finishes what is left. Once the access ended, it
+    // stays ended whatever a later attempt reports.
+    let ended = false;
     for (;;) {
       try {
         await deleteCloudProject(pid);
         break;
       } catch (e) {
-        if (!(e instanceof StopSharingError) || !e.accessEnded) {
+        ended ||= e instanceof StopSharingError && e.accessEnded;
+        if (!ended) {
           void notify(`Sdílení se nepodařilo ukončit – kolegové mají k projektu přístup dál. Zkontrolujte připojení k internetu a zkuste to znovu.\n${errMsg(e)}`);
           void this.reconnect();
           return;
@@ -1484,6 +1513,7 @@ export class CloudController {
           'Přístup kolegů k projektu skončil, ale sdílenou kopii se nepodařilo úplně smazat z Firebase (třeba kvůli připojení).\n\nZopakovat úklid teď? Jinak ho dokončíte později znovu volbou „Ukončit sdílení“.',
           { ok: 'Zopakovat', cancel: 'Později' },
         ).catch(() => false);
+        if (again && !connectivity.online) void notify('Jste offline – úklid dokončíte po připojení k internetu znovu volbou „Ukončit sdílení“.');
         if (!again || !connectivity.online) {
           void this.reconnect();
           return;

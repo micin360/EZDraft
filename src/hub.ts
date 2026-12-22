@@ -27,7 +27,7 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
 };
 import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
-import { stripInvisible } from './shorttext';
+import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { getSetting } from './settings';
 import { hubStatusNames } from './hubstatus';
 
@@ -1550,7 +1550,9 @@ export class ProjectsHub {
   /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */
   private leaveMenu(card: HTMLElement, p: CloudProjectInfo) {
     const leave = async () => {
-      if (!(await ask(`Opustit projekt „${p.title}“? Zmizí vám ze seznamu a otevřít ho půjde jen s novou pozvánkou (nebo odkazem, je-li zapnutý).`, { ok: 'Opustit', cancel: 'Zrušit' }))) return;
+      const unsent = await this.host.cloud.unsentFor(p.id).catch(() => 0);
+      const warn = unsent ? '\n\nMáte u něj úpravy, které se kolegům ještě neodeslaly – po opuštění se už neodešlou (zůstanou jen v tomto zařízení). Počkejte s opuštěním, až budete připojení a úpravy se odešlou.' : '';
+      if (!(await ask(`Opustit projekt „${iso(cleanShortText(p.title, 120) || 'Bez názvu')}“? Zmizí vám ze seznamu a otevřít ho půjde jen s novou pozvánkou (nebo odkazem, je-li zapnutý).${warn}`, { ok: 'Opustit', cancel: 'Zrušit' }))) return;
       try {
         await this.host.cloud.leaveShared(p.id);
       } catch (e) {

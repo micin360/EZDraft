@@ -12,7 +12,7 @@
  *   declined: string[]                 who declined it (D-191)
  * Everybody else in `people` is invited and has not answered yet: their invitation is `invites/{pid}~{email}`.
  */
-import { stripInvisible } from '../shorttext';
+import { cleanShortText, stripInvisible } from '../shorttext';
 
 export type PersonRole = 'admin' | 'editor' | 'viewer';
 
@@ -202,7 +202,8 @@ export const INVITE_TITLE_MAX = 200;
 
 /** A project's title as an invitation carries it: plain text without invisible characters, at most 200 characters. */
 export function inviteTitle(title: unknown): string {
-  const t = stripInvisible(String(title ?? '')).trim() || 'Bez názvu';
+  // One line (no line breaks to push text around in a question or an e-mail), without invisible characters.
+  const t = cleanShortText(String(title ?? ''), INVITE_TITLE_MAX) || 'Bez názvu';
   // At most 200 UTF-16 units (never more characters, however the rules count), never half a character.
   let out = '';
   for (const ch of t) {

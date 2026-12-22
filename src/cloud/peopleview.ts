@@ -8,6 +8,7 @@
  * declined („Odmítl(a) pozvánku“, „Pozvat znovu“); a waiting invitation is revoked („Odvolat“), sent again,
  * and „Napsat e-mail“ opens the inviter's mail program (nothing is sent by the app).
  */
+import { stripInvisible } from '../shorttext';
 import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
 
 export interface PeopleCalls {
@@ -33,10 +34,11 @@ export interface PeopleOpts {
   changed?(list: Person[]): void;
 }
 
+// E-mails come from the team document a Správce wrote: shown without invisible characters (D-120).
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) e.textContent = stripInvisible(text);
   return e;
 }
 

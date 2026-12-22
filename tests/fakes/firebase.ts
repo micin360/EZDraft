@@ -172,7 +172,8 @@ const F = {
   doc: (a: unknown, ...p: string[]): Ref => ref(p.length ? p.join('/') : `${(a as Col).col}/auto${++auto}`),
   documentId: () => '__name__',
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
-  query: (c: Col, w: Where): Col => ({ col: c.col, where: w }),
+  query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),
+  limit: (n: number) => ({ limit: n }),
   getDoc: async (r: Ref) => {
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
@@ -191,6 +192,8 @@ const F = {
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
     if (oldRules.on && (q.where?.f === 'joined' || q.col === 'invites')) throw fail('permission-denied', 'Missing or insufficient permissions.');
+    // firestore.rules (D-191): the teams are listed only by the account's accepted e-mail.
+    if (q.col === 'teams' && !(q.where?.f === 'joined' && q.where.op === 'array-contains' && q.where.v === auth.email)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },

@@ -4,7 +4,7 @@
 // D-191: invitations accepted first, a link opened only after confirming (in `visitors`).
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { arrayRemove, arrayUnion, Bytes, collection, deleteDoc, doc, getDoc, getDocs, query, FieldPath, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
+import { arrayRemove, arrayUnion, Bytes, collection, deleteDoc, deleteField, doc, getDoc, getDocs, limit, query, FieldPath, serverTimestamp, setDoc, Timestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 
 let fails = 0;
 const check = async (name, p, ok) => {
@@ -192,6 +192,8 @@ const noinv = ctx('noinv', 'noinv@example.com');
 const twice = ctx('twice', 'twice@example.com');
 const gone = ctx('gone', 'gone@example.com');
 const fakeInv = ctx('fakeinv', 'inv@example.com', false);
+let lnkDb = null;
+const lnkV = () => (lnkDb ??= ctx('lnk', 'lnk@example.com'));
 const answer = (db, pid, email, field, more = (_b) => undefined) => {
   const bt = writeBatch(db);
   bt.update(doc(db, `teams/${pid}`), { [field]: arrayUnion(email) });
@@ -210,8 +212,11 @@ await check('D-191 invited: may not add itself to visitors', updateDoc(doc(inv, 
 await check('D-191 invited: no presence', setDoc(doc(inv, 'projects/i1/presence/c1'), { uid: 'inv' }), false);
 await check('D-191 invited: not found by the people query', getDocs(query(collection(inv, 'teams'), where('people', 'array-contains', 'inv@example.com'))), false);
 await check('D-191 invited: reads its invitation', getDoc(doc(inv, 'invites/i1~inv@example.com')), true);
-await check('D-191 invited: lists its invitations', getDocs(query(collection(inv, 'invites'), where('to', '==', 'inv@example.com'))), true);
-await check('D-191 invited: never another’s invitations', getDocs(query(collection(inv, 'invites'), where('to', '==', 'dec@example.com'))), false);
+await check('D-191 invited: lists its invitations (at most 50 at a time)', getDocs(query(collection(inv, 'invites'), where('to', '==', 'inv@example.com'), limit(50))), true);
+await check('D-191 invited: never more than 50 at a time', getDocs(query(collection(inv, 'invites'), where('to', '==', 'inv@example.com'), limit(51))), false);
+await check('D-191 invited: never without a limit', getDocs(query(collection(inv, 'invites'), where('to', '==', 'inv@example.com'))), false);
+await check('D-191 invited: never another’s invitations', getDocs(query(collection(inv, 'invites'), where('to', '==', 'dec@example.com'), limit(50))), false);
+await check('D-191 invited: never deletes another’s invitation', deleteDoc(doc(inv, 'invites/i1~dec@example.com')), false);
 await check('D-191 invited: never all invitations', getDocs(collection(inv, 'invites')), false);
 await check('D-191 unverified: never the invitation of its address', getDocs(query(collection(fakeInv, 'invites'), where('to', '==', 'inv@example.com'))), false);
 await check('D-191 a stranger: reads no invitation', getDoc(doc(stranger, 'invites/i1~inv@example.com')), false);
@@ -265,6 +270,7 @@ await check('D-191 invite: an id not of its person is refused', addAndInvite(adm
 await check('D-191 invite: nothing else in it', addAndInvite(adm2, 'n1@example.com', invite('i1', 'n1@example.com', 'adm2@example.com', { role: 'admin' })), false);
 await check('D-191 invite: a time of its own choosing is refused', addAndInvite(adm2, 'n1@example.com', invite('i1', 'n1@example.com', 'adm2@example.com', { createdAt: Timestamp.fromMillis(1) })), false);
 await check('D-191 invite: a title over 200 characters is refused', addAndInvite(adm2, 'n1@example.com', invite('i1', 'n1@example.com', 'adm2@example.com', { title: 'x'.repeat(201) })), false);
+await check('D-191 invite: never for someone who accepted already', setDoc(doc(own, 'invites/i1~acc@example.com'), invite('i1', 'acc@example.com', 'owner@example.com')), false);
 await check('D-191 invite: never for someone not listed', setDoc(doc(adm2, 'invites/i1~n2@example.com'), invite('i1', 'n2@example.com', 'adm2@example.com')), false);
 await check('D-191 invite: a stranger invites to nobody’s project', setDoc(doc(stranger, 'invites/i1~inv2@example.com'), invite('i1', 'inv2@example.com', 'str@example.com')), false);
 await check('D-191 invite: a Správce not accepted yet invites nobody', addAndInvite(padm, 'n3@example.com', invite('i1', 'n3@example.com', 'padm@example.com')), false);
@@ -330,6 +336,46 @@ await check('D-191 left: reads no project', getDoc(doc(acc, 'projects/i1/state/v
 await check('D-191 left: may not remove someone else from visitors', updateDoc(doc(acc, 'projects/i1'), { visitors: [] }), false);
 await check('D-191 left: removes itself from visitors', updateDoc(doc(acc, 'projects/i1'), { visitors: arrayRemove('acc') }), true);
 
+// A Správce invites again a person who declined (with the invitation), never moves them to joined.
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'projects/i4'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'view', visitors: [], stateVersion: 'v1', title: 'S' });
+  await setDoc(doc(db, 'projects/i4/state/v1_0'), { v: 'v1', i: 0, n: 1, data: b(1) });
+  await setDoc(doc(db, 'teams/i4'), { ...P([['adm2@example.com', 'admin'], ['dec@example.com', 'viewer'], ['inv@example.com', 'editor']]), joined: ['adm2@example.com'], declined: ['dec@example.com'] });
+  await setDoc(doc(db, 'invites/i4~inv@example.com'), { ...invite('i4', 'inv@example.com'), createdAt: Timestamp.now() });
+  await setDoc(doc(db, 'invites/i4~gh~x@example.com'), { ...invite('i4', 'gh~x@example.com'), createdAt: Timestamp.now() });
+});
+await check('D-191 a Správce may not move a declined person to joined', updateDoc(doc(adm2, 'teams/i4'), { declined: [], joined: ['adm2@example.com', 'dec@example.com'] }), false);
+await check('D-191 a declined person is invited again only out of declined', setDoc(doc(adm2, 'invites/i4~dec@example.com'), invite('i4', 'dec@example.com', 'adm2@example.com')), false);
+await check('D-191 a Správce invites a declined person again', (() => {
+  const bt = writeBatch(adm2);
+  bt.update(doc(adm2, 'teams/i4'), { declined: arrayRemove('dec@example.com') });
+  bt.set(doc(adm2, 'invites/i4~dec@example.com'), invite('i4', 'dec@example.com', 'adm2@example.com'));
+  return bt.commit();
+})(), true);
+// Invited, and the link is on: the document for the question, the content only after confirming.
+await check('D-191 invited + link: the document (the question)', getDoc(doc(inv, 'projects/i4')), true);
+await check('D-191 invited + link: no snapshot before confirming', getDoc(doc(inv, 'projects/i4/state/v1_0')), false);
+await check('D-191 invited + link: the team stays hidden', getDoc(doc(inv, 'teams/i4')), false);
+// A project id with the separator: an invitation's id must name exactly one project and one person.
+await check('D-191 invite: never for a project id with „~“', setDoc(doc(own, 'invites/i4~gh~y@example.com'), invite('i4~gh', 'y@example.com', 'owner@example.com')), false);
+// The owner never removes its verified e-mail.
+await check('D-191 owner e-mail: never removed', updateDoc(doc(own, 'projects/i4'), { ownerEmail: deleteField() }), false);
+await check('D-191 owner e-mail: never emptied', updateDoc(doc(own, 'projects/i4'), { ownerEmail: '' }), false);
+// A Správce not accepted yet: not even an editor's rename.
+await check('D-191 a Správce not accepted yet: no rename', updateDoc(doc(padm, 'projects/i1'), { title: 'X' }), false);
+
+// visitors: only each account itself (D-191) – the owner never adds anyone, a link holder never removes others.
+await env.withSecurityRulesDisabled(async (c) => {
+  await setDoc(doc(c.firestore(), 'projects/v1'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'edit', visitors: ['a', 'b'], stateVersion: 'v1', title: 'V' });
+});
+await check('D-191 visitors: a new project never with anyone in them', setDoc(doc(own, 'projects/v2'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'off', visitors: ['victim'], stateVersion: '', title: 'N' }), false);
+await check('D-191 visitors: the owner never adds anyone', updateDoc(doc(own, 'projects/v1'), { visitors: arrayUnion('victim') }), false);
+await check('D-191 visitors: …not with another change either', updateDoc(doc(own, 'projects/v1'), { visitors: ['a', 'b', 'victim'], title: 'Smlouva' }), false);
+await check('D-191 visitors: the owner removes someone', updateDoc(doc(own, 'projects/v1'), { visitors: ['a', 'b'].filter((x) => x !== 'b') }), true);
+await check('D-191 visitors: a link holder never removes the others while adding itself', updateDoc(doc(lnkV(), 'projects/v1'), { visitors: ['lnk'] }), false);
+await check('D-191 visitors: a link holder adds itself, the others kept', updateDoc(doc(lnkV(), 'projects/v1'), { visitors: arrayUnion('lnk') }), true);
+
 // ---------------------------------------------------------------- D-191: a link opened only after confirming
 // The project document (title, the owner's verified e-mail) is read for the question; the content only
 // once the account added itself to `visitors` (the confirmed opening).
@@ -338,7 +384,7 @@ await env.withSecurityRulesDisabled(async (c) => {
   await setDoc(doc(db, 'projects/l1'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'edit', visitors: [], stateVersion: 'v1', title: 'Odkaz' });
   await setDoc(doc(db, 'projects/l1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: b(1) });
 });
-const lnk = ctx('lnk', 'lnk@example.com');
+const lnk = lnkV();
 await check('D-191 the owner: a new team never with anyone accepted', setDoc(doc(own, 'teams/l1'), { ...P([['a@example.com', 'viewer']]), joined: ['a@example.com'] }), false);
 await check('D-191 the owner: …nor declined', setDoc(doc(own, 'teams/l1'), { ...P([['a@example.com', 'viewer']]), declined: ['a@example.com'] }), false);
 await check('D-191 link: the document is read for the question', getDoc(doc(lnk, 'projects/l1')), true);

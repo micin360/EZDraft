@@ -372,6 +372,13 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: declined after asking', [answered.at(-1), card()], ['pInv2:declined', null]);
   waiting = [];
   c.listInvites = async () => [];
+  // „Opustit projekt…“ only on a project the account accepted (not one opened through a link).
+  const sh = (id: string, member: string | null) => ({ id, title: `L ${id}`, owner: 'u2', ownerName: 'Kolega', ownerEmail: 'k@example.com', link: 'view', updatedAt: 1, people: [], member });
+  (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [sh('lm1', 'editor'), sh('lm2', null)];
+  await hub.show();
+  const more = (id: string) => [...document.querySelectorAll<HTMLElement>('.hub-card.shared')].find((x) => x.querySelector('.hub-title')!.textContent === `L ${id}`)?.querySelector('.hub-more')?.getAttribute('aria-label');
+  eq('D-191 Hub: „⋯“ (Opustit projekt) only on an accepted project', [more('lm1'), more('lm2')], ['Další akce – L lm1', undefined]);
+  (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
