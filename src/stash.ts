@@ -379,8 +379,8 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
     }
   }
   const apply = <T extends { id: string }>(list: T[], pre: string): T[] => {
-    const out = list.filter((x) => !remove.has(pre + x.id)).map((x) => (put.get(pre + x.id) as T | undefined) ?? x);
-    for (const [k, x] of put) if (k.startsWith(pre) && !list.some((y) => pre + y.id === k)) out.push(x as T);
+    const out = list.filter((x) => !remove.has(pre + x.id)).map((x) => (put.get(pre + x.id) as unknown as T | undefined) ?? x);
+    for (const [k, x] of put) if (k.startsWith(pre) && !list.some((y) => pre + y.id === k)) out.push(x as unknown as T);
     return out;
   };
   s.items = apply(s.items, 'i:');
