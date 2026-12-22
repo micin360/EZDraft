@@ -106,7 +106,7 @@ for (const [what, obj, kinds] of checks) {
   eq(`${what}: every text field cleaned, its text kept (${fields.join(', ')})`, got, fields.map((k) => `${tag}.${k} Žluťoučký`));
   n += fields.length;
 }
-eq('… all 30 text fields checked (a plot line twice: mirrored and as a line, D-132)', n, 30);
+eq('… all 39 text fields checked (a plot line twice: mirrored and as a line, D-132; 9 optional title page fields #344)', n, 39);
 eq('Bible aliases and scene numbers cleaned', [p.bible.entities[0]?.aliases, p.sceneLock.numbers.s1], [['JANA'], '12A']);
 // The script's own text stays as written (the editor, the notes' anchors and revision marks count on it).
 eq('the script and a note quote are NOT changed', [p.blocks.map((b) => b.text), p.notes[0]?.quote], [['INT. BYT\u200B - DEN', 'Text\u202E scénáře.'], 'Text\u202E']);
