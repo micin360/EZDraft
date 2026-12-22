@@ -11,8 +11,9 @@ import { parseFountain, toFountain } from '../src/fountain';
 import { layoutToScript, type LayoutLine } from '../src/layoutimport';
 import { merge3 } from '../src/local/merge';
 import { applyLayoutStep, dualSplitStep } from '../src/pagelayout';
-import { blockHeights, contdCue, pageRules, paginateLines, textLines, type PageRules } from '../src/paginate';
+import { blockHeights, contdCue, pageRules, paginate, paginateLines, textLines, type PageRules } from '../src/paginate';
 import { sceneEighths } from '../src/schedule';
+import { scriptText } from '../src/scripttext';
 import { rebaseStep, sameBlocks } from '../src/undorebase';
 import { cleanPageLayout, emptyMeta, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
 import { declMap, readStyle, rules } from './css-util';
@@ -221,6 +222,29 @@ eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lp
     ['dialogue', 'Konečně. Já taky.', 0],
     ['action', 'Odcházejí.', 0],
   ]);
+}
+
+// ---- the text export (#335): two columns side by side, broken per column as the pages say
+{
+  const txt = (blocks: Block[], paginated: boolean, rules?: PageRules) => scriptText({ meta: emptyMeta(), blocks, size: 'a4', labels: new Map(), ...(rules ? { rules } : {}) }, { titlePage: false, sceneNumbers: false, paginated, range: null }).split('\r\n');
+  const pair = bl([['character', 'Anna'], ['dialogue', 'Ahoj.'], ['note', 'n'], ['character', 'Bob', 1], ['parenthetical', '(tiše)'], ['dialogue', 'Čau.']]);
+  const t = txt([...bl([['action', 'Začátek.']]), ...pair, ...bl([['action', 'Konec.']])], false);
+  eq('text: the cues on one row (left 9 in, right at 3.1" + 9)', t[2], ' '.repeat(9) + 'ANNA' + ' '.repeat(31 - 13 + 9) + 'BOB');
+  eq('… then the speeches side by side, the note left out, the action after it', [t[3], t[4], t[5], t[6]], ['Ahoj.' + ' '.repeat(31 - 5 + 3) + '(tiše)', ' '.repeat(31) + 'Čau.', '', 'Konec.']);
+  // Pushed to the bottom of a page, both columns broken (splitDual): (MORE) twice, both cues (CONT'D) on page 2.
+  const fill = (k: number) => bl(Array.from({ length: k }, (_, j): Row => ['action', `Řádek ${j}.`]));
+  const cols2 = bl([['character', 'LEFT'], ['dialogue', lines(10, 'L')], ['character', 'RIGHT', 1], ['dialogue', lines(10, 'R')]]);
+  let found: string[] | null = null;
+  for (let k = 10; k < 40 && !found; k++) {
+    const s = [...fill(k), ...cols2];
+    const p = paginate(s, 'a4', undefined, RS);
+    if ((p.splits.get(k + 1)?.length ?? 0) && (p.splits.get(k + 3)?.length ?? 0)) found = txt(s, true, RS);
+  }
+  const rows = found ?? [];
+  const more = rows.filter((l) => l.trim().startsWith('(MORE)'));
+  const contd = rows.filter((l) => l.includes('LEFT (CONT') && l.includes('RIGHT (CONT'));
+  eq('text, split: (MORE) under both columns on one row, both cues (CONT’D) on one row of the next page', [more.length, more[0]?.indexOf('(MORE)', 12), contd.length], [1, 31 + 9, 1]);
+  eq('… every line of both columns written once', ['L1', 'L10', 'R1', 'R10'].map((w) => rows.filter((l) => new RegExp(`\\b${w}\\b`).test(l)).length), [1, 1, 1, 1]);
 }
 
 // ---- Fountain „^“
