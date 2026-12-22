@@ -2,7 +2,7 @@
 // new material before the first page makes A1, a page whose text is gone joins its number with the page
 // before (11–12), a shortened page stays short, anchors inside a paragraph / speech move with local edits,
 // anchors that no longer fit are skipped, and speed on a long script.
-import { carryAnchors, inLabelRange, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
+import { carryAnchors, inLabelRange, lockedPagesNotice, lockToSend, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
 import { paginateLines, STANDARD_RULES, type Pagination } from '../src/paginate';
 import { normalizeProject, type Block, type ElementType, type PageLock } from '../src/types';
 import { cpuMs } from './cputime';
@@ -184,6 +184,30 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('a valid lock kept', read({ pages: [{ b: 'a', o: 0, p: 1 }, { b: 'a', o: 3, p: 2 }] }), { pages: [{ b: 'a', o: 0, p: 1 }, { b: 'a', o: 3, p: 2 }] });
   eq('pages out of order, bad offsets and junk dropped or zeroed', read({ pages: [{ b: 'a', o: -2, p: 2 }, { b: 'a', o: 1, p: 1 }, 'x', { b: '', p: 3 }, { b: 'a', o: 1.5, p: 4 }] }), { pages: [{ b: 'a', o: 0, p: 2 }, { b: 'a', o: 0, p: 4 }] });
   eq('not a lock / empty: none (an older file – nothing to unlock)', [read('x'), read({ pages: [] }), 'pageLock' in normalizeProject(raw)], [undefined, undefined, false]);
+}
+
+// Sending the lock to the shared document (#345): typing never undoes a colleague's unlock nor their anchors.
+{
+  const L = (...o: number[]) => JSON.stringify({ pages: o.map((x, i) => ({ b: `e${i}`, o: x, p: i + 1 })) });
+  const base = L(0, 5, 0);
+  eq('nothing changed there: this window’s value', lockToSend(base, L(0, 9, 0), base), L(0, 9, 0));
+  eq('a new lock (nothing seen before): sent', lockToSend(undefined, L(0, 5), undefined), L(0, 5));
+  eq('unlocked there, only an anchor moved here: stays unlocked (nothing sent)', lockToSend(base, L(0, 9, 0), undefined), null);
+  eq('unlocked there, locked anew here: sent (the last one wins)', lockToSend(base, L(0, 5), undefined), L(0, 5));
+  eq('anchors moved on both sides: theirs kept, mine onto them', lockToSend(base, L(0, 9, 0), L(0, 5, 4)), L(0, 9, 4));
+  eq('the same anchor moved on both: theirs', lockToSend(base, L(0, 9, 0), L(0, 7, 0)), L(0, 7, 0));
+  const relocked = JSON.stringify({ pages: [{ b: 'x', o: 0, p: 1 }] });
+  eq('locked anew there, an anchor moved here: their lock (my anchor isn’t in it)', lockToSend(base, L(0, 9, 0), relocked), relocked);
+  eq('unreadable values: this window’s', [lockToSend('x', L(0), 'y'), lockToSend(base, L(0, 9, 0), 'nonsense')], [L(0), L(0, 9, 0)]);
+}
+
+// A change of the paper / layout with locked pages: the A-pages and joined numbers it added are said.
+{
+  eq('A-pages added: said (at most three named)', lockedPagesNotice(['1', '2', '3'], ['1', '1A', '2', '2A', '2B', '2C', '3'])?.includes('přibyly strany 1A, 2A, 2B …'), true);
+  eq('a joined number added: said', lockedPagesNotice(['1', '2', '3'], ['1', '2–3'])?.includes('2–3'), true);
+  eq('nothing new (fewer A-pages or the same): none', [lockedPagesNotice(['1', '1A', '2'], ['1', '2']), lockedPagesNotice(['1', '1A', '2'], ['1', '1A', '2'])], [null, null]);
+  eq('only plain numbers added at the end: none (they are not A-pages)', lockedPagesNotice(['1', '2'], ['1', '2', '3', '4']), null);
+  eq('not locked (no labels): none', lockedPagesNotice(undefined, undefined), null);
 }
 
 // The export's page range with locked pages (#335): by their numbers.
