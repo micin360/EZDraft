@@ -35,12 +35,7 @@ import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
-import { keyContext, type KeyContext } from './workspaces';
-
-/** A key of the workspace pressed outside it may act (#304): not in a field, under a dialog, a menu or the hub. */
-export function pageKeyFree(c: KeyContext, editable: boolean): boolean {
-  return !c.inField && !editable && !c.hubOpen && !c.modalOpen;
-}
+import { pageKeyFree } from './workspaces';
 
 export interface ShotViewHost {
   project(): Project;
@@ -361,7 +356,7 @@ export class ShotView {
     const k = shotKey(e);
     // Zpět / Znovu outside the workspace: the page's (the toolbar's ↶ / ↷ route them here, D-144).
     if (!k || k === 'undo' || k === 'redo') return;
-    if (!pageKeyFree(keyContext(document, t), !!(t instanceof HTMLElement && t.isContentEditable))) return;
+    if (!pageKeyFree(document, t as (Element & { isContentEditable?: boolean }) | null)) return;
     e.preventDefault();
     this.run(k);
   }
