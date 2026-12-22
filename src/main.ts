@@ -33,7 +33,7 @@ import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
-import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
@@ -78,6 +78,8 @@ import { linkSummary, linkTotal, moreScenesOf, relinkScene, revertRelink, sceneL
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
+import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
+import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
@@ -1788,6 +1790,7 @@ const hub = new ProjectsHub({
   },
   newProject: (t, title, where) => newFromTemplate(t, title, where),
   openFile: () => cmdOpen(),
+  importFile: () => scriptImport.pick(),
   openLocal: async (p) => {
     const { join } = await import('@tauri-apps/api/path');
     // Reported by the opener already; the Hub doesn't wait for it (never an unhandled rejection, G4 #229).
@@ -2226,6 +2229,13 @@ const opener: ProjectOpener = new ProjectOpener({
   errMsg: (e) => errMsg(e),
   access: access ?? undefined,
 });
+// Script import (#301): Soubor → Importovat scénář…, Otevřít… with PDF / Word / Markdown, a dropped file.
+const scriptImport = createScriptImport({
+  opener,
+  notify: (msg) => void notify(msg),
+  openProjectFile: (f) => void opener.openChosen(() => openChosenFile(f)).catch(() => undefined),
+});
+installFileDrop({ accepts: () => !keyContext(document, null).modalOpen, dropped: (f, n) => void scriptImport.fromFile(f, n) });
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 function scheduleAutosave() {
   writer.schedule();
@@ -2668,6 +2678,12 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
   }
 }
 
+/** A file picked in the browser for Otevřít…, asked about above 200 MB (#219) like openScript. */
+async function openChosenFile(f: File) {
+  await confirmOpenSize(f.name, f.size);
+  return { path: null, name: f.name, content: await f.text() };
+}
+
 /** Soubor → Otevřít… (a project .json, or a .fountain / .cau screenplay to import). */
 async function cmdOpen() {
   try {
@@ -2683,11 +2699,18 @@ async function cmdOpen() {
         multiple: false,
         directory: false,
         defaultPath,
-        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain, Final Draft, Causality)', extensions: ['json', 'fountain', 'fdx', 'txt', 'cau'] }],
+        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain, Final Draft, text, Markdown, Word, PDF, Causality)', extensions: ['json', 'fountain', 'fdx', 'txt', 'md', 'markdown', 'docx', 'pdf', 'cau'] }],
       });
       if (!path || typeof path !== 'string') return;
-      await openFromPath(path);
-    } else await opener.openChosen(() => openScript());
+      // PDF, Word and Markdown are imports with a preview (#301).
+      if (IMPORT_ONLY.test(path)) await scriptImport.fromPath(path);
+      else await openFromPath(path);
+    } else {
+      const f = await scriptImport.chooseFile('.fountain,.json,.fdx,.txt,.cau,.md,.markdown,.docx,.pdf,text/plain,application/json');
+      if (!f) return;
+      if (IMPORT_ONLY.test(f.name)) await scriptImport.fromFile(f);
+      else await opener.openChosen(() => openChosenFile(f));
+    }
   } catch {
     /* reported */
   }
@@ -2818,6 +2841,7 @@ function fileMenu(): MenuItem[] {
   return [
     { label: 'Nový projekt…', hint: 'Ctrl+N', action: () => cmdNew() },
     { label: 'Otevřít…', hint: 'Ctrl+O', action: () => void cmdOpen() },
+    { label: 'Importovat scénář…', hint: IMPORT_KEY, action: () => void scriptImport.pick() },
     { label: 'Projekty', action: () => hub.show() },
     sep,
     { label: 'Uložit', hint: 'Ctrl+S', disabled: guest, action: () => void cmdSave() },
@@ -3780,7 +3804,7 @@ for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]
 }
 
 // ------------------------------------------------------------------ commands and the palette (#302)
-// The registry (commands.ts, D-150): commands that are no menu item; Soubor ▾ and the workspaces' own bars come in
+// The registry (commands.ts, D-151): commands that are no menu item; Soubor ▾ and the workspaces' own bars come in
 // as sources (their items, hints and disabled states as they are). Another module adds its command with
 // one registerCommand({ … }) call.
 const SCRIPT_ONLY = { script: true } as const;
@@ -3957,6 +3981,12 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const c = keyContext(document, null);
     if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) citeMarks.insert();
+    return;
+  }
+  if (e.shiftKey && letter === 'o') {
+    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
+    e.preventDefault();
+    if (!keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
   if (e.shiftKey && letter === 'm') {
