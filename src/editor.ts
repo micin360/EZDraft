@@ -1554,10 +1554,10 @@ export class ScriptEditor {
       let t = textOf(els[i]);
       if (i === ib) t = t.slice(0, b.offset);
       if (i === ia) t = t.slice(a.offset);
-      const b: Block = { id: '', type: this.typeOf(els[i]), text: t };
+      const blk: Block = { id: '', type: this.typeOf(els[i]), text: t };
       // Dual dialogue (#350): „^“ when both speeches are copied.
-      if (b.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) b.dual = 1;
-      blocks.push(b);
+      if (blk.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) blk.dual = 1;
+      blocks.push(blk);
     }
     e.preventDefault();
     e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks).trim());

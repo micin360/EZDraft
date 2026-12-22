@@ -3,7 +3,7 @@
  * smallest change of the vertical margins and line spacing (within LAYOUT_LIMITS) that meets it, the
  * steps of Zpět / Znovu and the words shown for them. Pure logic – the dialog is in pagetargetview.ts.
  */
-import { blockLines, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
+import { blockHeights, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
 import {
   cleanPageLayout,
   isStandardGeometry,

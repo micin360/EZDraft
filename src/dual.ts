@@ -64,7 +64,7 @@ export function dualPairs(blocks: readonly Pick<Block, 'type' | 'dual'>[]): Dual
       continue;
     }
     const end = speechEnd(blocks, i);
-    const right = blocks[i].dual === 1 && !!prev && prev.end === i && !prev.right;
+    const right: boolean = blocks[i].dual === 1 && !!prev && prev.end === i && !prev.right;
     if (right) out.push({ start: prev!.start, mid: i, end });
     prev = { start: i, end, right };
     i = end;

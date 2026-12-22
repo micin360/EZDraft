@@ -71,7 +71,8 @@ export const STANDARD_RULES: Readonly<PageRules> = { width: 60, anywhere: false 
 /** The rules of a project's pages (read through the validation – a stray value never breaks the pages). */
 export function pageRules(p: Pick<Project, 'pageLayout'>): PageRules {
   const l = cleanPageLayout(p.pageLayout);
-  return { width: l?.width === 61 ? 61 : 60, anywhere: l?.breakAnywhere === true, splitDual: l?.splitDual === true };
+  // splitDual only when on: the rules of a project without it read as before.
+  return { width: l?.width === 61 ? 61 : 60, anywhere: l?.breakAnywhere === true, ...(l?.splitDual ? { splitDual: true } : {}) };
 }
 
 /** A full-width element (no indent, the whole 6" column): its width follows the width preset. */

@@ -68,7 +68,7 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
 // ---- shared document: the mark goes to a collaborator and comes back from them
 {
   const p = { ...newProject(), blocks: bl([['character', 'ANNA'], ['dialogue', 'a'], ['character', 'BOB'], ['dialogue', 'b']]) };
-  const a = new SyncEngine('dual');
+  const a = new SyncEngine();
   a.seed(p);
   const b = new Y.Doc();
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a.doc));
@@ -111,12 +111,12 @@ const R: PageRules = { width: 60, anywhere: false };
 const RS: PageRules = { ...R, splitDual: true };
 {
   const long = 'Slovo '.repeat(30).trim();
-  const s = bl([['character', 'ANNA'], ['dialogue', 'Ahoj.'], ['character', 'BOB', 1], ['dialogue', long]]);
+  const s = bl([['character', 'ANNA'], ['dialogue', lines(4, 'A')], ['character', 'BOB', 1], ['dialogue', long]]);
   const h = blockHeights(s, R);
-  eq('heights at the widths of the columns', h, [1, 1, 1, textLines(long, 28)]);
+  eq('heights at the widths of the columns', h, [1, 4, 1, textLines(long, 28)]);
   const p = paginateLines(s, 54, undefined, R);
-  eq('a pair is as tall as its taller column', p.lastUsed, Math.max(2, 1 + textLines(long, 28)));
-  eq('… its columns for the editor', p.duals, [{ start: 0, mid: 2, end: 4, cols: [{ lines: 2, pads: 0, marks: 0 }, { lines: 1 + textLines(long, 28), pads: 0, marks: 0 }] }]);
+  eq('a pair is as tall as its taller column', p.lastUsed, Math.max(5, 1 + textLines(long, 28)));
+  eq('… its columns for the editor', p.duals, [{ start: 0, mid: 2, end: 4, cols: [{ lines: 5, pads: 0, marks: 0 }, { lines: 1 + textLines(long, 28), pads: 0, marks: 0 }] }]);
   const plain = paginateLines(s.map((b) => ({ ...b, dual: undefined })), 54, undefined, R);
   eq('… shorter than the two speeches one after another', p.lastUsed < plain.lastUsed, true);
   eq('… the right cue on the line of the left one', [p.blockLine?.[0], p.blockLine?.[2], p.blockLine?.[3]], [0, 0, 1]);
@@ -146,7 +146,7 @@ const RS: PageRules = { ...R, splitDual: true };
   eq('with working notes: the pair in the whole script', p.duals?.map(({ start, mid, end }) => ({ start, mid, end })), dualPairs(s));
   eq('… and the pages as without them', p.lastUsed, paginateLines(s.filter((b) => b.type !== 'note'), 54, undefined, R).lastUsed);
 }
-eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } }).splitDual, pageRules({}).splitDual], [true, false]);
+eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } }).splitDual, pageRules({}).splitDual], [true, undefined]);
 {
   const p = { ...newProject() };
   const s = dualSplitStep(p, true)!;
