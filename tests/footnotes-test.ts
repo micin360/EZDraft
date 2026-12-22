@@ -7,8 +7,9 @@ import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
 import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
 import { merge3 } from '../src/local/merge';
-import { cleanFootNote, cleanTextMarks, flatMarks, formatAt, fromRuns, FOOTNOTE_MAX, groupMarks, mergeSpans, shift, sliceSpans, joinSpans, spansKey, tidy, toRuns, typingFormat, type Span } from '../src/textmarks';
-import { blockLines, footnoteLines, footnoteReserve, paginate, pageRules } from '../src/paginate';
+import { clearMarks, cleanFootNote, cleanTextMarks, flatMarks, formatAt, fromRuns, FOOTNOTE_MAX, groupMarks, mergeSpans, shift, sliceSpans, joinSpans, spansKey, tidy, toRuns, typingFormat, type Span } from '../src/textmarks';
+import { blockHeights, blockLines, footnoteLines, footnoteReserve, paginate, pageRules, runtimeMinutes } from '../src/paginate';
+import { sceneEighths } from '../src/schedule';
 import { emptyMeta, newProject, normalizeProject, type Block, type Project } from '../src/types';
 import { toFountain } from '../src/fountain';
 import { fdxLeftOut } from '../src/fdx';
@@ -41,6 +42,8 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   eq('F6 two footnotes side by side never join', tidy([fn(2, 'a', 'x'), fn(3, 'b', 'y')], 5), [fn(2, 'a', 'x'), fn(3, 'b', 'y')]);
   eq('F7 an invalid footnote is dropped', tidy([{ s: 0, e: 1, k: 'footnote' }, { s: 1, e: 2, k: 'footnote', n: { id: '', text: '' } }], 3), []);
   eq('F8 with other formatting: both kept', tidy([bold(0, 4), fn(3, 'n', 't')], 5), [bold(0, 4), fn(3, 'n', 't')]);
+  eq('F10 two on one character: the same one stays in any order (every device agrees)', tidy([fn(2, 'b', 'y'), fn(2, 'a', 'x')], 5), [fn(2, 'a', 'x')]);
+  eq('F11 „Vymazat formátování“ keeps footnotes', clearMarks([bold(0, 4), fn(3, 'n', 't')], 5, 0, 5), [fn(3, 'n', 't')]);
   eq('F9 the key differs by the text of the note', spansKey([fn(1, 'n', 'a')]) !== spansKey([fn(1, 'n', 'b')]), true);
 }
 
@@ -100,6 +103,21 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   pushFormat(yt, [bold(0, 4), fn(3, 'n', 'Jiná.')], [bold(0, 4)], 'Petr sedí.');
   eq('Y4 removed', readSpans(yt), [bold(0, 4)]);
 
+  // Two people typed next to a footnote at once: its attribute spread to their text (and split by its bold).
+  const z = new Y.Text();
+  d.getArray('x').push([z]);
+  z.insert(0, 'Petrabc sedí.');
+  z.format(3, 4, { fn: { id: 'X', text: 't' } });
+  z.format(4, 3, { b: true });
+  eq('Y9 a footnote spread over several pieces: once, on its own character', readSpans(z), [bold(4, 7), fn(3, 'X', 't')]);
+  pushFormat(z, [bold(4, 7), fn(3, 'X', 't')], [bold(4, 7)], 'Petrabc sedí.');
+  eq('Y10 … removed: from every character that had it (it never comes back)', [readSpans(z), (z.toDelta() as { attributes?: Record<string, unknown> }[]).some((o) => o.attributes?.fn)], [[bold(4, 7)], false]);
+  // A collaborator changed both ends of the element meanwhile (their change spans the footnote's character).
+  const w = newText('XPetr sedí.Y', [fn(4, 'n', 'a')]);
+  d.getArray('x').push([w]);
+  pushFormat(w, [fn(3, 'n', 'a')], [fn(3, 'n', 'b')], 'Petr sedí.');
+  eq('Y11 its text edited even so: written where the shared text has it', readSpans(w), [fn(4, 'n', 'b')]);
+
   const p = proj([B('a', 'Petr sedí.')]);
   const a = new SyncEngine();
   a.seed(p);
@@ -141,6 +159,19 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   const one = A('Krátká věta.');
   const big = paginate([...fill, one], 'letter', undefined, pageRules({ pageLayout: undefined, textMarks: flatMarks(new Map([[one.id, [fn(3, 'g', 'slovo '.repeat(60))]]]), [one]) }));
   eq('P7 a footnote with no room left on the page: its element goes to the next one', big.blockPage[25], 2);
+  const tall = A(sentence.repeat(70).trim());
+  const tallRules = pageRules({ pageLayout: undefined, textMarks: flatMarks(new Map([[tall.id, [fn(3, 't', 'Pozn.')]]]), [tall]) });
+  eq('P8 an element taller than a page breaks even with a footnote', paginate([tall], 'letter', undefined, tallRules).splits.has(0), true);
+  const fnRules = pageRules({ pageLayout: undefined, textMarks: flatMarks(new Map([[long.id, [fn(3, 'f', 'slovo '.repeat(100))]]]), [long]) });
+  eq('P9 footnotes are no screen time: the runtime as without them', runtimeMinutes([...fill, long], 'letter', withFn, undefined, fnRules), paginate([...fill, long], 'letter').minutes);
+  const scene: Block = { id: 'sc', type: 'scene', text: 'INT. BYT - DEN' };
+  eq('P10 … nor the eighths of a scene', sceneEighths([scene, long], { start: 0, end: 2 }, 'letter', undefined, fnRules), sceneEighths([scene, long], { start: 0, end: 2 }, 'letter'));
+  // A dual dialogue: the footnotes of both columns at the bottom of the page.
+  const duo: Block[] = [B('c1', 'ANNA', 'character'), B('d1', 'Ahoj.', 'dialogue'), { ...B('c2', 'BOB', 'character'), dual: 1 }, B('d2', 'Čau.', 'dialogue')];
+  const duoRules = pageRules({ pageLayout: undefined, textMarks: flatMarks(new Map([['d1', [fn(4, 'a', 'Jedna.')]], ['d2', [fn(3, 'b', 'Dvě.')]]]), duo) });
+  const hs = blockHeights(duo, duoRules);
+  const hp = blockHeights(duo);
+  eq('P11 a dual dialogue: both columns reserve the footnotes of both', [hs[0] - hp[0], hs[2] - hp[2], hs[1] - hp[1], hs[3] - hp[3]], [4, 4, 0, 0]);
 }
 
 // ---- exports
@@ -157,6 +188,13 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   eq('E3 FDX says footnotes are left out', /2 poznámky pod čarou se do FDX nepřenáší/.test(fdxLeftOut(blocks, flatMarks(marks, blocks)) ?? ''), true);
   eq('E4 … not those of a working note', fdxLeftOut([B('w', ' ', 'note')], flatMarks(new Map([['w', [fn(0, 'n', 'a')]]]), [B('w', 'ab', 'note')])), null);
   eq('E5 plain text: the number, then the text at the full width', [footnoteText(1, 'Poznámka.', 60), footnoteText(12, 'a b', 60)], [['1   Poznámka.'], ['12  a b']]);
+  const duo: Block[] = [B('c1', 'ANNA', 'character'), B('d1', 'Ahoj.', 'dialogue'), { ...B('c2', 'BOB', 'character'), dual: 1 }, B('d2', 'Čau.', 'dialogue')];
+  const fd = toFountain(emptyMeta(), duo, new Map([['d1', [fn(4, 'a', 'Viz [1]')]]]));
+  eq('E8 Fountain: a dual dialogue stays whole – the note after both speeches; a „]“ at its end can\'t close it', /Ahoj\.\n\nBOB \^\nČau\.\n\n\[\[Poznámka pod čarou 1: Viz \[1\] \]\]/.test(fd), true);
+  const sp = [B('c', 'PETR', 'character'), B('d', 'Ahoj.', 'dialogue'), B('x', 'Odejde.')];
+  const spm = new Map([['c', [fn(3, 'p', 'Postava.')]], ['x', [fn(6, 'q', 'Akce.')]]]);
+  const st = scriptText({ meta: emptyMeta(), blocks: sp, size: 'letter', labels: new Map(), marks: spm }, { titlePage: false, sceneNumbers: false, paginated: false, range: null }).split('\r\n').map((l) => l.trim());
+  eq('E9 continuous plain text: after the whole speech, numbered through', st.filter(Boolean), ['PETR', 'Ahoj.', '1   Postava.', 'Odejde.', '2   Akce.']);
   const sb = [B('a', 'Petr sedí.')];
   const sm = new Map([['a', [fn(3, 'n', 'Vysvětlivka.')]]]);
   const paged = scriptText({ meta: emptyMeta(), blocks: sb, size: 'letter', labels: new Map(), rules: pageRules({ pageLayout: undefined, textMarks: flatMarks(sm, sb) }), marks: sm }, { titlePage: false, sceneNumbers: false, paginated: true, range: null });

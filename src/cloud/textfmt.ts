@@ -62,12 +62,65 @@ export function readSpans(yt: unknown): Span[] {
   if (!(yt instanceof Y.Text)) return [];
   const runs: Run[] = [];
   let len = 0;
+  // One id = one footnote (#359): a footnote's attribute split into several pieces (text typed next to it at the
+  // same time by two people) counts on its first piece only.
+  const seen = new Set<string>();
   for (const op of yt.toDelta() as { insert?: unknown; attributes?: unknown }[]) {
     if (typeof op.insert !== 'string' || !op.insert) continue;
-    runs.push({ t: op.insert, f: attrsFormat(op.attributes) });
+    const f = attrsFormat(op.attributes);
+    if (f.fn && seen.has(f.fn.id)) delete f.fn;
+    else if (f.fn) seen.add(f.fn.id);
+    runs.push({ t: op.insert, f });
     len += op.insert.length;
   }
   return tidy(fromRuns(runs), len);
+}
+
+/**
+ * The footnotes changed by the local user (#359) written by their id: each where its character is in the shared
+ * text (where the text around it changed meanwhile: where the shared text has it), its attribute removed from any
+ * other character still carrying it; a removed one from every character. Unchanged ones stay as they are shared.
+ */
+function pushNotes(yt: Y.Text, base: readonly Span[], local: readonly Span[], at: (i: number) => number): boolean {
+  const notes = (spans: readonly Span[]) => new Map(spans.filter((m) => m.k === 'footnote' && m.n).map((m) => [m.n!.id, { pos: m.s, n: m.n! }]));
+  const was = notes(base);
+  const now = notes(local);
+  if (!was.size && !now.size) return false;
+  // Where the shared text has each footnote now.
+  const shared = new Map<string, { pos: number; n: FootNote }[]>();
+  let p = 0;
+  for (const op of yt.toDelta() as { insert?: unknown; attributes?: unknown }[]) {
+    const len = typeof op.insert === 'string' ? op.insert.length : 1;
+    const n = typeof op.insert === 'string' ? attrsFormat(op.attributes).fn : undefined;
+    if (n) {
+      const l = shared.get(n.id) ?? [];
+      for (let i = 0; i < len; i++) l.push({ pos: p + i, n });
+      shared.set(n.id, l);
+    }
+    p += len;
+  }
+  let wrote = false;
+  for (const id of new Set([...was.keys(), ...now.keys()])) {
+    const b = was.get(id);
+    const l = now.get(id);
+    if (b && l && b.pos === l.pos && b.n.text === l.n.text) continue; // not changed here
+    const there = shared.get(id) ?? [];
+    let j = -1;
+    if (l) {
+      j = at(l.pos);
+      if (j < 0) j = there[0]?.pos ?? -1;
+      if (j >= 0 && !there.some((x) => x.pos === j && x.n.text === l.n.text)) {
+        yt.format(j, 1, { [FN_ATTR]: { id, text: l.n.text } });
+        wrote = true;
+      }
+    }
+    for (const x of there) {
+      if (x.pos === j) continue;
+      yt.format(x.pos, 1, { [FN_ATTR]: null });
+      wrote = true;
+    }
+  }
+  return wrote;
 }
 
 /** The format of every character of `text`. */
@@ -94,8 +147,9 @@ export function pushFormat(yt: Y.Text, base: readonly Span[], local: readonly Sp
   const at = (i: number) => (!D || i < D.p ? i : i >= D.oldEnd ? i + (D.newEnd - D.oldEnd) : -1);
   const was = perChar(text, base);
   const now = perChar(text, local);
-  let wrote = false;
+  let wrote = pushNotes(yt, base, local, at);
   for (const k of KEYS) {
+    if (k === 'footnote') continue;
     let start = -1;
     let last = -1;
     let val: true | HlColor | FootNote | null = null;

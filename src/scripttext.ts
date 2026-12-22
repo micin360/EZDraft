@@ -181,7 +181,8 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
       .sort((x, y) => x.e - y.e)
       .map((m) => footnoteText(++fnNo, m.n!.text, width));
   input.blocks.forEach((b, i) => {
-    if (!columns) putAfter();
+    // After the whole speech (and the whole dual dialogue): never between its cue and its lines.
+    if (!columns && b.type !== 'dialogue' && b.type !== 'parenthetical' && b.type !== 'note') putAfter();
     const d = pairAt.get(i);
     // A working note is no part of the script's text (#341, D-165): left out, the pages skip it too.
     if (b.type === 'note') {

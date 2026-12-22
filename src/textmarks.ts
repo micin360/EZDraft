@@ -124,6 +124,9 @@ function cut(spans: readonly Span[], s: number, e: number, k?: MarkKind): Span[]
   return out;
 }
 
+/** Plain order of code units (the same on every device – never by locale). */
+const byCode = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /**
  * The spans in one canonical form: inside the text, not empty, same kinds joined where they touch, sorted by
  * kind and start. Highlights never overlap – a later one wins over an earlier one where they meet.
@@ -150,7 +153,7 @@ export function tidy(spans: readonly Span[], len: number): Span[] {
       hl.push({ s, e, k: 'highlight', c: raw.c });
     } else style.push({ s, e, k: raw.k });
   }
-  const all = [...style, ...hl].sort((a, b) => MARK_KINDS.indexOf(a.k) - MARK_KINDS.indexOf(b.k) || a.s - b.s || (a.c ?? '').localeCompare(b.c ?? '') || (a.n?.id ?? '').localeCompare(b.n?.id ?? ''));
+  const all = [...style, ...hl].sort((a, b) => MARK_KINDS.indexOf(a.k) - MARK_KINDS.indexOf(b.k) || a.s - b.s || (a.c ?? '').localeCompare(b.c ?? '') || byCode(a.n?.id ?? '', b.n?.id ?? ''));
   const out: Span[] = [];
   for (const m of all) {
     const last = out[out.length - 1];
@@ -171,7 +174,7 @@ export function sameSpans(a: readonly Span[] | undefined, b: readonly Span[] | u
 }
 
 /** A short text of the spans (for comparing and remembering what is drawn). */
-export const spansKey = (spans: readonly Span[] | undefined): string => (spans ?? []).map((m) => `${m.k[0]}${m.c ?? ''}${m.n ? `${m.n.id}:${m.n.text.length}:${textHash(m.n.text)}` : ''}${m.s}-${m.e}`).join(',');
+export const spansKey = (spans: readonly Span[] | undefined): string => (spans ?? []).map((m) => `${m.k[0]}${m.c ?? ''}${m.n ? `${m.n.id}:${m.n.text.length}:${textHash(m.n.text)}|` : ''}${m.s}-${m.e}`).join(',');
 
 /** A short hash of a text (a footnote's, in `spansKey`). */
 function textHash(t: string): string {
@@ -389,7 +392,9 @@ export function fromRuns(runs: readonly Run[]): Span[] {
     if (e > at) {
       for (const k of STYLE_KINDS) if (r.f[k]) out.push({ s: at, e, k });
       if (r.f.highlight && isHlColor(r.f.highlight)) out.push({ s: at, e, k: 'highlight', c: r.f.highlight });
-      if (r.f.fn) out.push({ s: e - 1, e, k: 'footnote', n: r.f.fn });
+      // A footnote on the first character of its piece (a collaborator's text typed right after it may share
+      // its attribute in the shared document – the footnote stays on its own character).
+      if (r.f.fn) out.push({ s: at, e: at + 1, k: 'footnote', n: r.f.fn });
     }
     at = e;
   }

@@ -102,6 +102,9 @@ bubble.close(false);
 const id = groupMarks(ed.getTextMarks()).get('a')!.find((m) => m.k === 'footnote')!.n!.id;
 eq('E1 a click on the mark opens its bubble', [bubble.click(el('a').querySelector('.fm-fn')), bubble.isOpen, input.value], [true, true, 'Petr Novák, soused.']);
 eq('E2 a click elsewhere: nothing', bubble.click(el('b')), false);
+bubble.close(true);
+eq('E2b a click on the character itself (left of its number): only the caret', bubble.click(el('a').querySelector('.fm-fn'), -10), false);
+eq('E2c … on its number: the bubble', bubble.click(el('a').querySelector('.fm-fn'), 10), true);
 input.value = 'Jiný text.';
 enter();
 eq('E3 the text edited', notes(), ['a@3:Jiný text.']);
@@ -126,6 +129,48 @@ caret('b', 3);
 eq('R1 read-only: nothing inserted, removed or edited', [bubble.insert(), ed.insertFootnote(), ed.removeFootnote(id), ed.setFootnote(id, 'X'), notes()], [false, null, false, false, ['a@3:Jiný text.']]);
 ro = false;
 root.contentEditable = 'true';
+
+// ---- more of the bubble
+{
+  await settle();
+  eq('N1 the number drawn after the mark (data-n), through the script', [...root.querySelectorAll<HTMLElement>('.fm-fn')].map((m) => m.dataset.n), ['1']);
+  // An existing footnote with no text (from a file): opened by „insert“ at it, left empty – removed as a step of
+  // its own; the step before it stays.
+  ed.load([B('s', 'INT. DŮM - DEN', 'scene'), B('a', 'Petr sedí.'), B('b', 'Jana čte.')], [{ blockId: 'a', start: 3, end: 4, kind: 'footnote', note: { id: 'e1', text: '' } }]);
+  await settle();
+  caret('b', 4);
+  ed.insertFootnote();
+  ed.setFootnote(groupMarks(ed.getTextMarks()).get('b')!.find((m) => m.k === 'footnote')!.n!.id, 'Jiná.', true);
+  caret('a', 4);
+  bubble.insert();
+  input.value = '';
+  enter();
+  eq('N2 an empty existing footnote left empty: removed', notes(), ['b@3:Jiná.']);
+  ed.undo();
+  eq('N3 … Zpět gives it back (the other footnote\'s step stays)', notes(), ['a@3:', 'b@3:Jiná.']);
+  // A dialog opened over the bubble (read-only for the bubble): its text is still written.
+  bubble.open('e1', '', false);
+  input.value = 'Text.';
+  ro = true;
+  enter();
+  ro = false;
+  eq('N4 closed while a dialog is open: the text written anyway', notes(), ['a@3:Text.', 'b@3:Jiná.']);
+  // A selection ending at the start of the next element (a triple click): after its last character with text.
+  const r = document.createRange();
+  r.setStart(...point('a', 0));
+  r.setEnd(...point('b', 0));
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+  eq('N5 a selection ending at the start of the next element: at the end of the selected text', [ed.insertFootnote() !== null, notes().length, notes().some((x) => x.startsWith('a@9:'))], [true, 3, true]);
+  // The footnote of an open bubble removed by someone else: the bubble closes.
+  bubble.open('e1', 'Text.', false);
+  ed.applyExternal([B('s', 'INT. DŮM - DEN', 'scene'), B('a', 'Petr sedí.')], true, []);
+  bubble.refresh();
+  eq('N6 its footnote gone (a collaborator): the bubble closes', bubble.isOpen, false);
+  ed.load(START.map((b) => ({ ...b })), [{ blockId: 'a', start: 3, end: 4, kind: 'footnote', note: { id, text: 'Jiný text.' } }]);
+  await settle();
+}
 
 // ---- the command and the bar
 {

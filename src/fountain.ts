@@ -355,7 +355,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
   };
   const footnotesOf = (id: string) => {
     for (const m of (marks?.get(id) ?? []).filter((x) => x.k === 'footnote').sort((x, y) => x.e - y.e)) {
-      const t = (m.n?.text ?? '').replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
+      // „]]“ in it can't close the note, nor a „]“ at its end.
+      const t = (m.n?.text ?? '').replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]').replace(/\]$/, '] ');
       fnNo++;
       if (t) fnPending.push(`[[${FOUNTAIN_FOOTNOTE} ${fnNo}: ${t}]]`);
     }
@@ -385,7 +386,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
     const inSpeech = b.type === 'note' && speech(prev) && (next === 'dialogue' || next === 'parenthetical');
     if (b.type !== 'note') prev = b.type;
     const spaced = b.type !== 'dialogue' && b.type !== 'parenthetical' && !inSpeech;
-    if (spaced) flushNotes();
+    // Not between the two speeches of a dual dialogue either (its right cue „^“ follows the left speech).
+    if (spaced && !right.has(k)) flushNotes();
     if (spaced && out.length && out[out.length - 1] !== '') out.push('');
     if (b.type !== 'note') footnotesOf(b.id);
 

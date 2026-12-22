@@ -88,6 +88,16 @@ export function pageRules(p: Pick<Project, 'pageLayout'> & { textMarks?: Project
   return out;
 }
 
+/**
+ * The rules for the length of the script on screen (#359): the runtime and the eighths of scenes count no
+ * footnotes (they take room on the printed page, not time).
+ */
+export function withoutNotes(rules: PageRules | undefined): PageRules | undefined {
+  if (!rules?.notes) return rules;
+  const { notes: _notes, ...rest } = rules;
+  return rest;
+}
+
 /** Characters before a footnote's text at the bottom of the page (its number and a space). */
 export const FOOTNOTE_INDENT = 4;
 /** Lines a footnote takes at the bottom of its page: its text after its number, at the full width, and the line above it. */
@@ -188,7 +198,26 @@ export function blockLines(b: Block, rules: PageRules = STANDARD_RULES): number 
  * Its column = `dualSides` (given when known).
  */
 export function blockHeights(blocks: Block[], rules: PageRules = STANDARD_RULES, sides = dualSides(blocks)): number[] {
-  return blocks.map((b, i) => (sides[i] && b.type !== 'note' ? wrap(b.text, dualWidth(b.type)) + (rules.notes?.get(b.id) ?? 0) : blockLines(b, rules)));
+  const h = blocks.map((b, i) => (sides[i] && b.type !== 'note' ? wrap(b.text, dualWidth(b.type)) : blockLines(b, rules)));
+  // Footnotes of a dual dialogue (#359): the page holds those of both columns – all of them on each column's
+  // cue (the pair is as tall as its taller column).
+  const notes = rules.notes;
+  if (notes?.size) {
+    for (let i = 0; i < blocks.length; i++) {
+      if (sides[i] !== 'l' || sides[i - 1] === 'l') continue;
+      let mid = i;
+      while (sides[mid] === 'l') mid++;
+      let end = mid;
+      while (sides[end] === 'r') end++;
+      let n = 0;
+      for (let k = i; k < end; k++) n += notes.get(blocks[k].id) ?? 0;
+      if (n && mid < end) {
+        h[i] += n;
+        h[mid] += n;
+      }
+    }
+  }
+  return h;
 }
 
 /** Lines of `text` at `width` characters. */
@@ -409,6 +438,8 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
   const pairAt = new Map(pairs.map((d) => [d.start, d]));
   const duals: DualPlace[] = [];
   const h = heights ?? blockHeights(blocks, rules, sides);
+  /** An element with footnotes stays on one page with them (#359) – unless it is taller than a page. */
+  const whole = (i: number) => !!rules.notes?.has(blocks[i].id) && h[i] <= LPP;
   /** Characters on a line of block `i` (in its column when it is in a dual dialogue). */
   const widthOf = (i: number) => (sides[i] ? dualWidth(blocks[i].type) : lineWidth(blocks[i].type, rules));
   const breaks = new Map<number, PageBreak>();
@@ -509,7 +540,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       // One taller than a page breaks between lines here rather than leave the rest of the page empty.
       // So does one under a heading on top of the page (moving it would leave the heading alone).
       const force = h[i] > LPP || underTopHeading(i);
-      const sp = SPLITS.has(t) && !rules.notes?.has(blocks[i].id) ? (findSplit(blocks[i].text, 0, w, room, anywhere) ?? (force ? findSplit(blocks[i].text, 0, w, room, true) : null)) : null;
+      const sp = SPLITS.has(t) && !whole(i) ? (findSplit(blocks[i].text, 0, w, room, anywhere) ?? (force ? findSplit(blocks[i].text, 0, w, room, true) : null)) : null;
       if (sp) {
         used += sb;
         blockPage[i] = page;
@@ -526,7 +557,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     used += used === 0 ? 0 : SPACE_BEFORE[t];
     blockPage[i] = page;
     blockLine[i] = used;
-    if (SPLITS.has(t) && !rules.notes?.has(blocks[i].id)) flow(i, 0);
+    if (SPLITS.has(t) && !whole(i)) flow(i, 0);
     else {
       used += h[i];
       while (used > LPP) {
@@ -552,7 +583,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
         for (let k = j; k < end; k++) after += h[k];
         if (after >= MIN_SPLIT_LINES) best = { j, at: 0, lines: before };
       }
-      if (blocks[j].type === 'dialogue' && before < room && !rules.notes?.has(blocks[j].id)) {
+      if (blocks[j].type === 'dialogue' && before < room && !whole(j)) {
         const sp = findSplit(blocks[j].text, j === start ? from : 0, widthOf(j), room - before, anywhereNow);
         if (sp) best = { j, at: sp.at, lines: before + sp.lines };
       }
@@ -783,7 +814,8 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
  * changes the page count, not the film's length (D-148).
  */
 export function runtimeMinutes(blocks: Block[], size: PageSize, pag?: Pagination, g?: PageGeometry, rules?: PageRules): number {
-  return pag && !g ? pag.minutes : paginate(blocks, size, undefined, rules).minutes;
+  // Footnotes (#359) are no screen time: the pages counted without them.
+  return pag && !g && !rules?.notes ? pag.minutes : paginate(blocks, size, undefined, withoutNotes(rules)).minutes;
 }
 
 export function formatRuntime(minutes: number): string {

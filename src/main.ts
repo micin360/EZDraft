@@ -283,7 +283,7 @@ const footnotes = new FootnoteBubble({
   },
 });
 $('#script').addEventListener('click', (e) => {
-  if (!e.shiftKey && !e.ctrlKey && !e.metaKey) footnotes.click(e.target);
+  if (!e.shiftKey && !e.ctrlKey && !e.metaKey) footnotes.click(e.target, e.clientX);
 });
 
 // Formátování textu (#353, D-175): the bar at the bottom of the script (or a bubble over the selection).
@@ -2644,6 +2644,8 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
+  // A footnote whose bubble is open removed by a collaborator (#359): the bubble goes too.
+  footnotes.refresh();
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
   if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages };
   editor.refreshImages();
@@ -3063,6 +3065,8 @@ function loadProject(p: Project) {
   // Typing into an alternate belongs to the previous project (#346): ended before the project changes.
   altsView.endTyping();
   stashView.endTyping();
+  // A footnote's text being written belongs to the previous project (#359): written there first.
+  footnotes.close(true);
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();

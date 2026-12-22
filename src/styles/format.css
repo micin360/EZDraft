@@ -157,11 +157,8 @@
 }
 
 /* Footnotes (#359, D-177): the number stands right after its character, raised – drawn over the gap after it,
-   taking no width, so the lines wrap exactly as the pagination counts them. Numbered through the script; a
-   working note's own (never printed) only shows a star. The printed pages give the number (data-n). */
-.script {
-  counter-reset: fn;
-}
+   taking no width, so the lines wrap exactly as the pagination counts them. Numbered through the script as
+   printed (data-n – editor.ts / print.ts); a working note's own (never printed) only shows a star. */
 .fm-fn {
   position: relative;
 }
@@ -172,25 +169,19 @@
   font-size: 0.7em;
   line-height: 1;
   white-space: nowrap;
-  pointer-events: none;
+  content: attr(data-n);
 }
 .script .fm-fn::after {
-  counter-increment: fn;
-  content: counter(fn);
   color: var(--accent);
   font-weight: 700;
+  cursor: pointer;
 }
 .script .fm-fn {
-  cursor: pointer;
   text-decoration: underline dotted var(--accent);
   text-underline-offset: 0.2em;
 }
 .script .el[data-type='note'] .fm-fn::after {
-  counter-increment: none;
   content: '*';
-}
-.fm-fn[data-n]::after {
-  content: attr(data-n);
 }
 
 /* A footnote's bubble (footnoteview.ts): placed next to its mark (window coordinates). */

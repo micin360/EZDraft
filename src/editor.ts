@@ -1006,7 +1006,10 @@ export class ScriptEditor {
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
     const want = toRuns(text, spans ?? []);
     const have = domRuns(el, isSplitMark);
-    if (!have || !sameRuns(have, want)) this.redrawRuns(el, want);
+    if (!have || !sameRuns(have, want)) {
+      this.redrawRuns(el, want);
+      if (want.some((r) => r.f.fn) || (have ?? []).some((r) => r.f.fn)) this.numberFootnotes();
+    }
     if (key) el.dataset.fmk = key;
     else delete el.dataset.fmk;
   }
@@ -1172,10 +1175,11 @@ export class ScriptEditor {
    * character before the caret. One there already: that one. Null = not here (no character before the caret,
    * a working note, read-only, the locked part of „Jen piš dál“).
    */
-  insertFootnote(): { blockId: string; id: string; text: string } | null {
+  insertFootnote(): { blockId: string; id: string; text: string; fresh: boolean } | null {
     if (!this.mayFormat()) return null;
     const segs = this.segments();
-    const seg = segs?.[segs.length - 1];
+    // A selection ending at the start of the next element (a triple click): its last element with text in it.
+    const seg = segs?.filter((x) => x.e > x.s).pop() ?? segs?.[segs.length - 1];
     if (!seg || !seg.el.dataset.id) return null;
     const pos = seg.e;
     const type = this.typeOf(seg.el);
@@ -1183,14 +1187,15 @@ export class ScriptEditor {
     const text = textOf(seg.el);
     const cur = this.spansOf(seg.el);
     const had = cur.find((m) => m.k === 'footnote' && m.e === pos);
-    if (had?.n) return { blockId: seg.el.dataset.id, id: had.n.id, text: had.n.text };
+    if (had?.n) return { blockId: seg.el.dataset.id, id: had.n.id, text: had.n.text, fresh: false };
     const n = { id: uid(), text: '' };
     this.record();
+    this.fnStep = this.undoStack[this.undoStack.length - 1] ?? null;
     this.setFm(seg.el.dataset.id, tidy([...cur, { s: pos - 1, e: pos, k: 'footnote', n }], text.length), text);
     this.paintFormat(seg.el);
     this.focusEl(seg.el, pos, false);
     this.changed();
-    return { blockId: seg.el.dataset.id, id: n.id, text: '' };
+    return { blockId: seg.el.dataset.id, id: n.id, text: '', fresh: true };
   }
 
   /**
@@ -1214,9 +1219,38 @@ export class ScriptEditor {
     return this.footnoteStep(id, () => null, sameStep);
   }
 
-  /** The last step of Zpět forgotten (a new footnote left empty and removed again: as if never inserted). */
+  /** The step that inserted the last new footnote (`dropStep` forgets only that one). */
+  private fnStep: unknown = null;
+
+  /**
+   * The step of Zpět that inserted the last new footnote forgotten (left empty and removed again: as if never
+   * inserted) – only while it is still the last step.
+   */
   dropStep() {
-    this.undoStack.pop();
+    if (this.fnStep && this.undoStack[this.undoStack.length - 1] === this.fnStep) this.undoStack.pop();
+    this.fnStep = null;
+  }
+
+  private fnQueued = false;
+  /**
+   * The footnotes' numbers (#359): through the script as printed (`data-n`, drawn after the mark) – the ones
+   * hidden by „Jen piš dál“ counted too; a working note's own get none (a star).
+   */
+  private numberFootnotes() {
+    if (this.fnQueued) return;
+    this.fnQueued = true;
+    queueMicrotask(() => {
+      this.fnQueued = false;
+      let n = 0;
+      for (const m of Array.from(this.root.querySelectorAll<HTMLElement>(`.${FN_CLASS}`))) {
+        if (m.closest('.el')?.getAttribute('data-type') === 'note') {
+          delete m.dataset.n;
+          continue;
+        }
+        const v = String(++n);
+        if (m.dataset.n !== v) m.dataset.n = v;
+      }
+    });
   }
 
   private footnoteStep(id: string, change: (m: Span) => Span | null, sameStep = false): boolean {
@@ -1395,6 +1429,7 @@ export class ScriptEditor {
    * the history is cleared. The synopsis / colour become exactly the given ones (#249).
    */
   applyExternal(blocks: Block[], keepHistory = false, marks?: readonly TextMark[]) {
+    this.numberFootnotes();
     const incoming = marks ? groupMarks(marks) : null;
     if (keepHistory) {
       const shown = this.getBlocks();
@@ -1800,6 +1835,7 @@ export class ScriptEditor {
   }
 
   private render(blocks: Block[]) {
+    this.numberFootnotes();
     const frag = document.createDocumentFragment();
     for (const b of blocks) {
       const el = this.makeEl(b.type, b.text, b.id);
@@ -1960,6 +1996,7 @@ export class ScriptEditor {
   // ------------------------------------------------------------------ editing ops
 
   private changed() {
+    this.numberFootnotes();
     if (this.lockFrom !== null) this.markLock();
     // The formatting moved with the edit and drawn (#353) before anyone reads the script.
     this.syncMarks(true);
@@ -2658,7 +2695,8 @@ export class ScriptEditor {
       if (blk.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) blk.dual = 1;
       blocks.push(blk);
       // Formatting (#353): Fountain emphasis in the text, all of it in the HTML.
-      marks.set(blk.id, sliceSpans(this.spansOf(els[i]), s, x));
+      // Footnotes (#359) not: Fountain would carry them as working notes („[[…]]“) into the pasted script.
+      marks.set(blk.id, sliceSpans(this.spansOf(els[i]), s, x).filter((m) => m.k !== 'footnote'));
     }
     e.preventDefault();
     e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks, marks).trim());

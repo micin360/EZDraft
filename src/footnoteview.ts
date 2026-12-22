@@ -91,16 +91,30 @@ export class FootnoteBubble {
       this.host.notify(FOOTNOTE_NOT_HERE);
       return false;
     }
-    this.open(n.id, n.text, !n.text);
+    this.open(n.id, n.text, n.fresh);
     return true;
   }
 
-  /** A click in the script: on a footnote's mark (its character) – its bubble. True = handled. */
-  click(target: EventTarget | null): boolean {
+  /**
+   * A click in the script on a footnote's number (`x`: right of its character – a click on the character itself
+   * only puts the caret there) – its bubble. True = handled.
+   */
+  click(target: EventTarget | null, x?: number): boolean {
     const n = this.host.editor.footnoteAt(target as Node | null);
     if (!n) return false;
+    const t = target as Node | null;
+    const span = (t instanceof HTMLElement ? t : t?.parentElement)?.closest<HTMLElement>(`.${FN_CLASS}`);
+    if (x !== undefined && span && x < span.getBoundingClientRect().right - 1) return false;
     this.open(n.id, n.text, false);
     return true;
+  }
+
+  /** The script changed by someone else: a bubble whose footnote is gone closes (nothing to write it to). */
+  refresh() {
+    if (this.cur && !this.markOf(this.cur.id)) {
+      this.cur = null;
+      this.el.hidden = true;
+    }
   }
 
   /** Opens the bubble of a footnote by its id (next to its mark). */
@@ -134,7 +148,7 @@ export class FootnoteBubble {
     this.cur = null;
     this.el.hidden = true;
     const text = this.input.value.replace(/\s+/g, ' ').trim();
-    if (this.host.readOnly()) return;
+    // Read-only now (a dialog opened over the bubble): the editor itself refuses when the script can't change.
     // A new footnote and its text are one step of Zpět / Znovu; one left empty goes again (a new one with its
     // step – as if never inserted; an emptied one as a step of its own).
     if (!text) {
