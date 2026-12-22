@@ -1,4 +1,5 @@
 import { cleanShortText, stripInvisible } from './shorttext';
+import { cleanTextMarks, type TextMark } from './textmarks';
 
 export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
@@ -576,6 +577,12 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /**
+   * Formatting of the script's text (#353, D-175): bold, italic, underline, strikethrough and highlights as
+   * ranges of an element's text – the text itself stays plain. Absent = none. Synchronised as formatting of
+   * the elements' shared texts (engine.ts).
+   */
+  textMarks?: TextMark[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -2024,13 +2031,14 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   const lanesBefore = beatBoard.lanes;
   beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
   if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
+  const script: Block[] = blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }];
   return {
     format: 'aidraft',
     version: 1,
     meta: normalizeMeta(p.meta),
     plotLines: plotMirror(beatBoard.lanes),
     pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
-    blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
+    blocks: script,
     beatBoard,
     noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
     notes: normalizeNotes(p.notes),
@@ -2047,5 +2055,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { textMarks: x } : {}))(cleanTextMarks(p.textMarks, script)),
   };
 }
