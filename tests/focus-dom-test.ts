@@ -247,6 +247,23 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   ed.replaceText('a1', 0, 4, 'Petr', 'Pavel');
   eq('K21 … fixing locked text: the lock ends (said), the fix done', [ed.writeLocked, ends, ed.getBlocks().find((b) => b.id === 'a1')?.text], [false, ['edit'], 'Pavel sedí u okna.']);
 
+  // Working notes (D-165) are elements of the script like any other: above the boundary hidden and locked,
+  // in the writable part written as usual – „[[“ still turns an empty element into one.
+  ed.load([B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('n0', 'Ověřit jméno kavárny.', 'note'), B('a1', 'Petr sedí.'), B('e1', '')]);
+  select('e1', 0);
+  ed.setWriteLock(true);
+  eq('K22 a note two elements above: hidden (neither dimmed nor writable)', marks(), [true, 'a1', 'e1']);
+  extend('e1', 0, 'n0', 3);
+  eq('K22 typing over a selection reaching the note: refused', input('insertText', 'x'), true);
+  select('e1', 0);
+  root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '[', bubbles: true, cancelable: true }));
+  elOf('e1').textContent = '[';
+  select('e1', 1);
+  const nb = new InputEvent('beforeinput', { inputType: 'insertText', data: '[', bubbles: true, cancelable: true });
+  root.dispatchEvent(nb);
+  eq('K22 „[[“ in the writable element: a working note', [nb.defaultPrevented, ed.getBlocks().find((b) => b.id === 'e1')?.type], [true, 'note']);
+  eq('K22 … the note is the writable element', marks()[2], 'e1');
+
   // A collaborator deletes the writable element: the caret's element takes over, nothing breaks.
   ed.load(START);
   select('d1', 2);
