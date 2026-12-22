@@ -2063,7 +2063,10 @@ const cloud = new CloudController({
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
+    // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
+    const typed = isReadOnly() ? [] : typedIntoStashed(editor.getBlocks(), state.project, p);
     applyRemoteProject(p, live);
+    keepTyped(typed);
   },
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
@@ -2444,8 +2447,6 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6): kept below.
-  const typed = isReadOnly() ? [] : typedIntoStashed(editor.getBlocks(), pr, p);
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory);
@@ -2505,19 +2506,22 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
   state.localEdit = false;
-  // Never lost (Z6): the text typed here goes into the stash as a new item (fresh ids), nothing is overwritten.
-  if (typed.length) {
-    const r = addItem(pr, typed, TYPED_TITLE);
-    if ('item' in r) {
-      setDirty(true);
-      scheduleAutosave();
-    }
-    showNotice('item' in r ? TYPED_MSG : `${TYPED_MSG.split(' – ')[0]} – vaše znění se do odkladiště nevešlo: ${r.error}`, 0);
-  }
   refresh();
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+/** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
+function keepTyped(typed: Block[]) {
+  if (!typed.length) return;
+  const r = addItem(state.project, typed, TYPED_TITLE);
+  if ('item' in r) {
+    setDirty(true);
+    scheduleAutosave();
+    stashView.refresh();
+  }
+  showNotice('item' in r ? TYPED_MSG : `${TYPED_MSG.split(' – ')[0]} – vaše znění se do odkladiště nevešlo: ${r.error}`, 0);
 }
 
 function updateRevisionButton() {
