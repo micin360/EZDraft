@@ -1,5 +1,5 @@
 {
- "level": 19,
+ "level": 20,
  "shape": {
   "Project": [
    "alts",
@@ -25,6 +25,7 @@
    "share",
    "shotOpts",
    "shots",
+   "stash",
    "version",
    "work"
   ],
@@ -560,6 +561,40 @@
    "k",
    "l"
   ],
+  "Project.stash": [
+   "items",
+   "paras"
+  ],
+  "Project.stash.items": [
+   "at",
+   "heading",
+   "id",
+   "o",
+   "omit",
+   "title"
+  ],
+  "Project.stash.paras": [
+   "color",
+   "dual",
+   "id",
+   "o",
+   "s",
+   "synopsis",
+   "text",
+   "type"
+  ],
+  "Project.stash.paras.type=": [
+   "act",
+   "action",
+   "character",
+   "dialogue",
+   "general",
+   "note",
+   "parenthetical",
+   "scene",
+   "shot",
+   "transition"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -590,10 +625,12 @@
    "rnote",
    "rord",
    "rref",
+   "sblk",
    "scenenums",
    "sdays",
    "shotimg",
    "shots",
+   "stash",
    "strips",
    "wmark",
    "word",
