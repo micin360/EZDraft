@@ -6,6 +6,9 @@
 // never a title page field, not in a new project or an import).
 import {
   autoVoices,
+  nameHash,
+  withMovedKey,
+  withoutLocation,
   charactersOf,
   chunks,
   CHUNK_MAX,
@@ -14,7 +17,6 @@ import {
   indexAfter,
   nextItem,
   parsePrefs,
-  PITCHES,
   platformOf,
   PROJECTS_MAX,
   readItem,
@@ -124,14 +126,28 @@ eq('no Czech device voice: every device voice, missingLang', [en.pool.map((v) =>
 eq('only online voices: onlineOnly, empty pool', [voicePool([google], 'cs').onlineOnly, voicePool([google], 'cs').pool.length], [true, 0]);
 eq('no voices at all', [voicePool([], 'cs').onlineOnly, voicePool([], 'cs').missingLang], [false, false]);
 
+const key = (p?: { voiceURI: string; pitch: number }) => (p ? `${p.voiceURI.slice(4)}@${p.pitch}` : '-');
 const one = autoVoices([jakub], ['A', 'B', 'C']);
 eq('one voice: the narrator at its own pitch', one.narrator, { voiceURI: 'uri:Microsoft Jakub', pitch: 1 });
-eq('one voice: the characters told apart by pitch', [...one.chars.values()].map((p) => p.pitch), [PITCHES[1], PITCHES[2], PITCHES[3]]);
-const two = autoVoices([jakub, zuzana], ['A', 'B', 'C', 'D']);
-eq('two voices: the other voice first, then pitches of both', [...two.chars.values()].map((p) => `${p.voiceURI.slice(4)}@${p.pitch}`), ['Zuzana@1', 'Microsoft Jakub@0.8', 'Zuzana@0.8', 'Microsoft Jakub@1.25']);
+eq('one voice: the characters told apart by pitch, never the narrator\'s', [new Set([...one.chars.values()].map((p) => p.pitch)).size, [...one.chars.values()].some((p) => p.pitch === 1)], [3, false]);
+const six = ['PETR', 'JANA', 'MÁMA', 'TÁTA', 'POLICISTA', 'ČÍŠNÍK'];
+eq('one voice, six characters: six pitches – all told apart while the pairs last', new Set([...autoVoices([jakub], six).chars.values()].map(key)).size, 6);
+const two = autoVoices([jakub, zuzana], six);
+eq('two voices: every character its own pair', new Set([...two.chars.values()].map(key)).size, 6);
+const order = (names: string[]) => names.map((n) => key(autoVoices([jakub, zuzana], names).chars.get(n)));
+eq('by the name, never by the place in the script: a moved character changes nothing', order(six), (() => {
+  const r = autoVoices([jakub, zuzana], [...six].reverse());
+  return six.map((n) => key(r.chars.get(n)));
+})());
+const before = autoVoices([jakub], six);
+const added = autoVoices([jakub], ['AAA', ...six], before.chars);
+eq('an added character (the open project keeps the given pairs): no other voice changes', six.map((n) => key(added.chars.get(n))), six.map((n) => key(before.chars.get(n))));
+eq('…and the added one gets a pair of its own', !!added.chars.get('AAA'), true);
 const many = autoVoices([jakub], Array.from({ length: 20 }, (_, i) => `C${i}`));
-eq('more characters than pairs: round again (never none)', [...many.chars.values()].every((p) => !!p.voiceURI), true);
-eq('the same names in the same order: the same voices (no guess from a name)', JSON.stringify([...autoVoices([jakub, zuzana], ['JANA', 'PETR']).chars.values()]), JSON.stringify([...autoVoices([jakub, zuzana], ['PETR', 'JANA']).chars.values()]));
+const uses = [...many.chars.values()].reduce((m, p) => m.set(key(p), (m.get(key(p)) ?? 0) + 1), new Map<string, number>());
+eq('more characters than pairs: spread evenly (never none)', [[...many.chars.values()].every((p) => !!p.voiceURI), Math.max(...uses.values()) - Math.min(...uses.values()) <= 1, uses.size], [true, true, 6]);
+eq('the same name: the same pair on every device (FNV-1a – a fixed value, never per device)', [nameHash('a'), nameHash('PETR') === nameHash('JANA')], [0xe40c292c, false]);
+eq('a kept pair the voices no longer have: given anew', key(autoVoices([zuzana], ['PETR'], new Map([['PETR', { voiceURI: 'uri:Gone', pitch: 1 }]])).chars.get('PETR')) !== 'Gone@1', true);
 eq('no voices: nobody gets one', [autoVoices([], ['A']).narrator, autoVoices([], ['A']).chars.size], [null, 0]);
 
 eq('a hand-chosen voice the device has: kept', resolvePick({ voiceURI: 'uri:Zuzana', pitch: 0.8 }, { voiceURI: 'uri:Microsoft Jakub', pitch: 1 }, [jakub, zuzana]), { voiceURI: 'uri:Zuzana', pitch: 0.8 });
@@ -188,6 +204,20 @@ eq('„Obnovit automatické“: the project is forgotten', withoutProject(prefs,
 let lots = defaultPrefs();
 for (let i = 0; i < PROJECTS_MAX + 5; i++) lots = withVoice(lots, `p${i}`, { char: 'A' }, { voiceURI: 'u', pitch: 1 }, i);
 eq('at most PROJECTS_MAX projects, the newest kept', [Object.keys(lots.projects).length, !!lots.projects[`p${PROJECTS_MAX + 4}`], !!lots.projects.p0], [PROJECTS_MAX, true, false]);
+
+{
+  // A changed project id: the hand-chosen voices go over (when the new key has none); a deletion at a place forgets them.
+  let pr = withVoice(defaultPrefs(), 'old-pid-1', { char: 'PETR' }, { voiceURI: 'u1', pitch: 0.8 }, 10, 'drive:F1');
+  const moved = withMovedKey(pr, 'old-pid-1', 'new-pid-1', 20);
+  eq('a changed id: the voices go over, the old entry stays (a copy may use it)', [moved.projects['new-pid-1']?.chars.PETR, !!moved.projects['old-pid-1'], moved.projects['new-pid-1']?.t], [{ voiceURI: 'u1', pitch: 0.8 }, true, 20]);
+  pr = withVoice(moved, 'new-pid-1', { char: 'JANA' }, { voiceURI: 'u2', pitch: 1 }, 30);
+  eq('the new key has its own: nothing goes over', withMovedKey(pr, 'old-pid-1', 'new-pid-1', 40), pr);
+  eq('the place is remembered with the voices', pr.projects['new-pid-1'].l, 'drive:F1');
+  eq('stored and read back with its place', parsePrefs(writePrefs(pr)), pr);
+  const other = withVoice(pr, 'p-other-1', { char: 'A' }, { voiceURI: 'u', pitch: 1 }, 50, 'local:C:/x.aidraft');
+  eq('deleted at a place: only the projects there forgotten', Object.keys(withoutLocation(other, 'drive:F1').projects), ['p-other-1']);
+  eq('nothing there: the same object', withoutLocation(other, 'drive:none'), other);
+}
 
 // ---- the project's id (meta.pid)
 const p = newProject();

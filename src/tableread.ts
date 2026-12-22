@@ -212,19 +212,53 @@ export function voicePool<V extends VoiceInfo>(voices: readonly V[], lang: strin
   return { pool, all, missingLang: all.length > 0 && !inLang.length, onlineOnly: !all.length && voices.length > 0 };
 }
 
+/** A stable number of a name (FNV-1a, 32 bits): the same name, the same number, on every device. */
+export function nameHash(name: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
 /**
- * The automatic voices: the narrator gets the first voice of the pool at its own pitch; the characters
- * (in order of their first cue) go round the remaining voice/pitch pairs – every voice at its own pitch
- * first, then every voice at the next pitch… So two characters sound alike only when the pairs run out.
- * Never by a guess of the gender from a name.
+ * The automatic voices (D-163): the narrator gets the first voice of the pool at its own pitch; every
+ * character a voice/pitch pair of the rest by its name – never by its place in the script (moving a
+ * character changes nothing) and never by a guess of the gender from a name. A name starts at the pair
+ * its hash points to and takes the first one used least so far, the names in alphabetical order – so two
+ * characters sound alike only when the pairs run out. `keep` = the pairs given while the project is open:
+ * kept, so a character added meanwhile never changes another one's voice.
  */
-export function autoVoices(pool: readonly VoiceInfo[], characters: readonly string[]): { narrator: VoicePick | null; chars: Map<string, VoicePick> } {
+export function autoVoices(
+  pool: readonly VoiceInfo[],
+  characters: readonly string[],
+  keep?: ReadonlyMap<string, VoicePick>,
+): { narrator: VoicePick | null; chars: Map<string, VoicePick> } {
   const chars = new Map<string, VoicePick>();
   if (!pool.length) return { narrator: null, chars };
   const narrator = { voiceURI: pool[0].voiceURI, pitch: 1 };
   const pairs: VoicePick[] = [];
   for (const pitch of PITCHES) for (const v of pool) if (!(v.voiceURI === narrator.voiceURI && pitch === 1)) pairs.push({ voiceURI: v.voiceURI, pitch });
-  characters.forEach((c, i) => chars.set(c, { ...pairs[i % pairs.length] }));
+  const slot = (p: VoicePick) => pairs.findIndex((x) => x.voiceURI === p.voiceURI && x.pitch === p.pitch);
+  const used = pairs.map(() => 0);
+  const rest: string[] = [];
+  for (const c of new Set(characters)) {
+    const k = keep?.get(c);
+    const i = k ? slot(k) : -1;
+    if (i >= 0) {
+      chars.set(c, { ...pairs[i] });
+      used[i]++;
+    } else rest.push(c);
+  }
+  for (const c of rest.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const least = Math.min(...used);
+    const start = nameHash(c) % pairs.length;
+    let i = start;
+    for (let n = 0; n < pairs.length; n++, i = (i + 1) % pairs.length) if (used[i] === least) break;
+    chars.set(c, { ...pairs[i] });
+    used[i]++;
+  }
   return { narrator, chars };
 }
 
@@ -241,6 +275,8 @@ export function resolvePick(own: VoicePick | undefined, auto: VoicePick | null, 
 export interface ProjectVoices {
   /** When last used (ms) – the oldest are forgotten past PROJECTS_MAX. */
   t: number;
+  /** Where the project was when last used (`locKeyOf`: „drive:<id>“, „local:<path>“): its voices go with it when the app deletes it. */
+  l?: string;
   narrator?: VoicePick;
   chars: Record<string, VoicePick>;
 }
@@ -312,7 +348,8 @@ export function parsePrefs(raw: string): TableReadPrefs | undefined {
         }
       }
       const narrator = parsePick(p.narrator);
-      out.projects[k] = { t: typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : 0, ...(narrator ? { narrator } : {}), chars };
+      const l = typeof p.l === 'string' && p.l.length > 0 && p.l.length <= 2000 ? p.l : undefined;
+      out.projects[k] = { t: typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : 0, ...(l ? { l } : {}), ...(narrator ? { narrator } : {}), chars };
     }
     out.projects = trimProjects(out.projects);
   }
@@ -322,7 +359,7 @@ export function parsePrefs(raw: string): TableReadPrefs | undefined {
 export const writePrefs = (p: TableReadPrefs): string => JSON.stringify({ ...p, projects: trimProjects(p.projects) });
 
 /** The preferences with one project's voices changed (a copy; `pick` undefined = automatic again). */
-export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: true } | { char: string }, pick: VoicePick | undefined, now: number): TableReadPrefs {
+export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: true } | { char: string }, pick: VoicePick | undefined, now: number, loc?: string | null): TableReadPrefs {
   if (!safeKey(key)) return prefs;
   const cur = own(prefs.projects, key) ?? { t: now, chars: {} };
   const chars = { ...cur.chars };
@@ -334,12 +371,33 @@ export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: t
     chars[who.char] = pick;
   }
   else delete chars[who.char];
-  // The same shape as parsePrefs makes (t, narrator, chars).
-  const next: ProjectVoices = { t: now, ...(narrator ? { narrator } : {}), chars };
+  // The same shape as parsePrefs makes (t, l, narrator, chars).
+  const l = loc ?? cur.l;
+  const next: ProjectVoices = { t: now, ...(l ? { l } : {}), ...(narrator ? { narrator } : {}), chars };
   const projects = { ...prefs.projects };
   if (!narrator && !Object.keys(chars).length) delete projects[key];
   else projects[key] = next;
   return { ...prefs, projects: trimProjects(projects) };
+}
+
+/**
+ * The project's id changed under the open project (a colleague's change, a version without one, the id
+ * made after its sharing ended): its hand-chosen voices go over to the new key – only when it has none
+ * of its own (a copy). The old key keeps its entry (another copy may still use it). Unchanged = the same object.
+ */
+export function withMovedKey(prefs: TableReadPrefs, from: string, to: string, now: number): TableReadPrefs {
+  const old = own(prefs.projects, from);
+  if (from === to || !old || own(prefs.projects, to) || !safeKey(to)) return prefs;
+  return { ...prefs, projects: trimProjects({ ...prefs.projects, [to]: { ...old, t: now } }) };
+}
+
+/** The preferences without the voices of the projects that were at a place (the app deleted it there). */
+export function withoutLocation(prefs: TableReadPrefs, loc: string): TableReadPrefs {
+  const gone = Object.keys(prefs.projects).filter((k) => prefs.projects[k].l === loc);
+  if (!gone.length) return prefs;
+  const projects = { ...prefs.projects };
+  for (const k of gone) delete projects[k];
+  return { ...prefs, projects };
 }
 
 /** The preferences without one project's voices (all automatic again). */

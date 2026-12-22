@@ -27,6 +27,8 @@ import {
   voiceLabel,
   voiceMessage,
   voicePool,
+  withMovedKey,
+  withoutLocation,
   withoutProject,
   withVoice,
   type ProjectVoices,
@@ -85,6 +87,8 @@ export interface TableReadHost {
   say(msg: string): void;
   /** Whether the script is on screen (reading follows it; elsewhere it stops). */
   scriptOnScreen(): boolean;
+  /** Where the project is (`locKeyOf`, null = not saved anywhere): its voices go with it when the app deletes it there. */
+  location?(): string | null;
   /** The script's language (#303, „cs“ / „en“): the voices of that language are used. */
   lang?(): string;
 }
@@ -97,6 +101,13 @@ export interface SpeechApi {
   touchPoints?: number;
   /** How long a piece may take to start (START_TIMEOUT_MS; shorter in the tests). */
   startTimeoutMs?: number;
+}
+
+/** The app deleted the project at a place (moved to the Drive trash): its voices on this device go too (D-163). */
+export function forgetVoicesAt(loc: string): void {
+  const prefs = getSetting('tableRead');
+  const next = withoutLocation(prefs, loc);
+  if (next !== prefs) setSetting('tableRead', next);
 }
 
 function browserSpeech(): SpeechApi | null {
@@ -134,19 +145,26 @@ export class TableReadView {
   private starting: Promise<void> | null = null;
   /** Bumped by stop / another project: a start still waiting for the voices doesn't begin. */
   private startGen = 0;
+  /** The automatic voices given while this project is open: kept (D-163 – an added character changes no other one). */
+  private autoMem = new Map<string, VoicePick>();
+  /** The project key last seen while this project is open (its voices follow a changed id). */
+  private prevKey: string | null = null;
   private statusEl: HTMLElement;
-  private warnEl: HTMLElement;
+  private warnEl: HTMLButtonElement;
   private playBtn: HTMLButtonElement;
   private rateSel: HTMLSelectElement;
 
   constructor(
     private host: TableReadHost,
     speech: SpeechApi | null = browserSpeech(),
+    /** Where the player goes: the status bar (after the sprint, its place in the layout – it never covers
+     *  the script, the panels or the messages); none = the end of the page (tests). */
+    mount: HTMLElement | null = null,
   ) {
     this.speech = speech;
-    // ---- the player bar
-    const bar = el('div', 'tr-bar');
-    bar.setAttribute('role', 'region');
+    // ---- the player (a group of the status bar)
+    const bar = el('span', 'tr-bar');
+    bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', 'Čtená zkouška');
     bar.hidden = true;
     const btn = (act: string, label: string, title: string, keys?: string) => {
@@ -175,11 +193,12 @@ export class TableReadView {
     voices.setAttribute('aria-label', 'Hlasy čtené zkoušky…');
     this.statusEl = el('span', 'tr-now-text');
     this.statusEl.setAttribute('aria-live', 'polite');
-    this.warnEl = el('p', 'tr-warn');
+    // Reading with a voice of another language: a mark whose tooltip (and click) says why – never a long
+    // text in the status bar.
+    this.warnEl = btn('warn', '⚠', '');
+    this.warnEl.classList.add('tr-warn');
     this.warnEl.hidden = true;
-    const row = el('div', 'tr-row');
-    row.append(this.playBtn, prev, next, stop, rateLabel, voices, this.statusEl);
-    bar.append(row, this.warnEl);
+    bar.append(this.playBtn, prev, next, stop, rateLabel, voices, this.warnEl, this.statusEl);
     bar.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act;
       if (act === 'toggle') this.toggle();
@@ -187,10 +206,13 @@ export class TableReadView {
       else if (act === 'next') this.step(1);
       else if (act === 'stop') this.stop();
       else if (act === 'voices') this.openVoices();
+      else if (act === 'warn' && this.warnEl.title) this.host.say(this.warnEl.title);
     });
     this.rateSel.addEventListener('change', () => this.setPrefs({ ...this.prefs(), rate: Number(this.rateSel.value) }));
     this.bar = bar;
-    document.body.append(bar);
+    const after = mount?.querySelector('#st-sprint');
+    if (after) after.after(bar);
+    else (mount ?? document.body).append(bar);
 
     // ---- the voices dialog (static markup; names and voices go in through textContent / value)
     const d = document.createElement('dialog');
@@ -299,7 +321,8 @@ export class TableReadView {
       this.toldMissing = true;
       this.host.say(msg.text);
     }
-    this.warnEl.textContent = msg?.text ?? '';
+    this.warnEl.title = msg?.text ?? '';
+    this.warnEl.setAttribute('aria-label', msg?.text ?? '');
     this.warnEl.hidden = !msg;
     const blocks = this.host.blocks();
     const item = nextItem(blocks, this.host.caretIndex() ?? 0, this.prefs());
@@ -316,10 +339,10 @@ export class TableReadView {
 
   /** The project's hand-chosen voices were used now (the oldest are forgotten past PROJECTS_MAX). */
   private touchProject() {
-    const key = this.host.projectKey();
+    const key = this.keyNow();
     const prefs = this.prefs();
     const p = key ? ownEntry(prefs.projects, key) : undefined;
-    if (key && p) setSetting('tableRead', { ...prefs, projects: { ...prefs.projects, [key]: { ...p, t: Date.now() } } });
+    if (key && p) setSetting('tableRead', { ...prefs, projects: { ...prefs.projects, [key]: { ...p, t: Date.now(), ...this.locOf() } } });
   }
 
   pause(): void {
@@ -377,12 +400,15 @@ export class TableReadView {
     // The script left the screen (another workspace): reading stops now, not at the end of the element.
     if (this.state !== 'idle' && !this.host.scriptOnScreen()) return this.stop();
     if (this.cur) this.light(this.host.blockEl(this.cur.item.blockId));
+    this.keyNow(); // follows a changed project id (a colleague's change, a restored version)
   }
 
   /** Another project was opened, or the script left the screen: reading stops; hand choices without an id are forgotten. */
   projectChanged(): void {
     this.stop();
     this.session = { t: 0, chars: {} };
+    this.autoMem.clear();
+    this.prevKey = null;
     if (this.dlg.open) this.dlg.close();
   }
 
@@ -437,15 +463,41 @@ export class TableReadView {
 
   /** The voices chosen by hand in the open project. */
   private own(): ProjectVoices {
-    const key = this.host.projectKey();
+    const key = this.keyNow();
     return key ? (ownEntry(this.prefs().projects, key) ?? { t: 0, chars: {} }) : this.session;
+  }
+
+  /**
+   * The project's key now. When it changed under the open project (a colleague's change, a version without
+   * an id, the id made after its sharing), the voices chosen by hand go over to it – only when it has none
+   * of its own; the voices chosen in a read-only project without a key go over when it gets one.
+   */
+  private keyNow(): string | null {
+    const key = this.host.projectKey();
+    if (!key) return null;
+    let prefs = this.prefs();
+    if (this.prevKey && this.prevKey !== key) prefs = withMovedKey(prefs, this.prevKey, key, Date.now());
+    const sess = this.session;
+    if ((sess.narrator || Object.keys(sess.chars).length) && !ownEntry(prefs.projects, key)) {
+      prefs = { ...prefs, projects: { ...prefs.projects, [key]: { t: Date.now(), ...this.locOf(), ...(sess.narrator ? { narrator: sess.narrator } : {}), chars: { ...sess.chars } } } };
+    }
+    this.session = { t: 0, chars: {} };
+    if (prefs !== this.prefs()) setSetting('tableRead', prefs);
+    this.prevKey = key;
+    return key;
+  }
+
+  private locOf(): { l?: string } {
+    const l = this.host.location?.() ?? null;
+    return l ? { l } : {};
   }
 
   /** Who reads with what now: the automatic voices with the hand-chosen ones over them. */
   private cast(blocks: readonly Block[] = this.host.blocks()) {
     const pool = voicePool(this.voices(), this.lang());
     const chars = charactersOf(blocks);
-    const auto = autoVoices(pool.pool, chars);
+    const auto = autoVoices(pool.pool, chars, this.autoMem);
+    for (const [c, p] of auto.chars) this.autoMem.set(c, p);
     return { pool, chars, auto, own: this.own() };
   }
 
@@ -453,7 +505,7 @@ export class TableReadView {
     const { pool, auto, own } = this.cast(blocks);
     if (speaker === null) return resolvePick(own.narrator, auto.narrator, pool.all);
     // A speaker without a cue among the characters (dialogue at the very top): the next automatic voice.
-    const a = auto.chars.get(speaker) ?? autoVoices(pool.pool, [...auto.chars.keys(), speaker]).chars.get(speaker) ?? auto.narrator;
+    const a = auto.chars.get(speaker) ?? autoVoices(pool.pool, [...auto.chars.keys(), speaker], this.autoMem).chars.get(speaker) ?? auto.narrator;
     return resolvePick(ownEntry(own.chars, speaker), a, pool.all);
   }
 
@@ -673,7 +725,8 @@ export class TableReadView {
   }
 
   private storeVoice(who: Who, pick: VoicePick | undefined) {
-    const key = this.host.projectKey() ?? (pick ? this.host.ensureProjectKey() : null);
+    let key = this.keyNow();
+    if (!key && pick && this.host.ensureProjectKey()) key = this.keyNow(); // the session's choices go over first
     if (!key) {
       if ('narrator' in who) {
         if (pick) this.session.narrator = pick;
@@ -682,11 +735,11 @@ export class TableReadView {
       else delete this.session.chars[who.char];
       return;
     }
-    this.setPrefs(withVoice(this.prefs(), key, who, pick, Date.now()));
+    this.setPrefs(withVoice(this.prefs(), key, who, pick, Date.now(), this.host.location?.() ?? null));
   }
 
   private resetVoices() {
-    const key = this.host.projectKey();
+    const key = this.keyNow();
     this.session = { t: 0, chars: {} };
     if (key) this.setPrefs(withoutProject(this.prefs(), key));
     this.fillVoices();

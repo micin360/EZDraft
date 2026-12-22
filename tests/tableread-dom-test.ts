@@ -144,7 +144,7 @@ eq('the player is shown with „Pozastavit“ and its key', [view.bar.hidden, vi
 eq('who reads is told', view.bar.querySelector('.tr-now-text')?.textContent, 'Vypravěč · Microsoft Jakub');
 eq('never an online voice', spoken.some((u) => u.voice?.name === 'Google čeština'), false);
 finish();
-eq('then the dialogue, sentence by sentence, by the character (another voice than the narrator)', [last()?.text, last()?.voice?.name], [S1, 'Zuzana']);
+eq('then the dialogue, sentence by sentence, by the character (not the narrator\'s voice and pitch)', [last()?.text, `${last()?.voice?.name}@${last()?.pitch}` !== 'Microsoft Jakub@1'], [S1, true]);
 eq('the highlight moved', lit(), ['d1']);
 finish();
 eq('the next sentence of the same element', [last()?.text, lit()], [S2, ['d1']]);
@@ -346,7 +346,7 @@ none.bar.remove();
 none.dlg.remove();
 voices = [jakub, zuzana, google];
 // The commands belong to the last view set up: the main one again.
-const main = new TableReadView(host, speech({ startTimeoutMs: 200 }));
+let main = new TableReadView(host, speech({ startTimeoutMs: 200 }));
 view.bar.remove();
 view.dlg.remove();
 
@@ -431,6 +431,52 @@ eq('the palette starts reading', [main.active, c('tableread.stop').enabled!(), s
 c('tableread.stop').run();
 eq('and stops it', main.active, false);
 
+// ---- the player's place: the status bar, right after the sprint
+{
+  const sb = document.createElement('footer');
+  sb.id = 'statusbar-test';
+  sb.innerHTML = '<span class="st">Stran</span><button id="st-sprint" class="st st-sprint">Sprint</button><span class="st">Scén</span>';
+  document.body.append(sb);
+  const placed = new TableReadView(host, speech({ startTimeoutMs: 200 }), sb);
+  eq('in the status bar right after the sprint', [placed.bar.parentElement === sb, placed.bar.previousElementSibling?.id], [true, 'st-sprint']);
+  placed.bar.remove();
+  placed.dlg.remove();
+  sb.remove();
+  // The last view set up owns the commands: the main one again.
+  main = new TableReadView(host, speech({ startTimeoutMs: 200 }));
+}
+
+// ---- the project's id changes under the open project: the hand-chosen voices go over
+{
+  main.projectChanged();
+  pid = 'pid-before-1';
+  writable = true;
+  main.repaint(); // the refresh sees the key
+  main.openVoices();
+  const sel = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="PETR"] select[name="pitch"]')!;
+  sel.value = '0.7';
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  main.dlg.close();
+  pid = 'pid-after-11'; // a colleague's change / a restored version
+  main.repaint();
+  eq('a changed id: the voices went over to the new key', getSetting('tableRead').projects['pid-after-11']?.chars.PETR?.pitch, 0.7);
+  // A read-only project without an id: its choices go over when it gets a key.
+  main.projectChanged();
+  pid = null;
+  writable = false;
+  main.openVoices();
+  const sel2 = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="JANA"] select[name="pitch"]')!;
+  sel2.value = '1.35';
+  sel2.dispatchEvent(new Event('change', { bubbles: true }));
+  main.dlg.close();
+  pid = 'pid-shared-1';
+  main.repaint();
+  eq('the choices of a project without a key go over when it gets one', getSetting('tableRead').projects['pid-shared-1']?.chars.JANA?.pitch, 1.35);
+  writable = true;
+  pid = null;
+  main.projectChanged();
+}
+
 // ---- the app's wiring
 {
   const src = readProjectFile('src/main.ts');
@@ -439,7 +485,11 @@ eq('and stops it', main.active, false);
   eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks\);/.test(src), true);
   eq('the refresh puts the highlight back', /tableRead\.repaint\(\)/.test(src), true);
   eq('the title page dialog changes only its own fields (meta.pid stays)', /if \(key !== \('lang' as string\) && form\.elements\.namedItem\(key\)\) meta\[key\] = stripInvisible/.test(src), true);
-  eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),\n\}\);/.test(src), true);
+  eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),/.test(src), true);
+  eq('the player in the status bar; the project\'s place known', /location: \(\) => locKeyOf\(store\.loc\),\n\}, undefined, \$\('#statusbar'\)\);/.test(src), true);
+  eq('a project moved to the Drive trash: its voices on the device forgotten', /await trashDriveProject\([^;]*;\n[^\n]*\n    forgetVoicesAt\(locKeyOf\(\{ kind: 'drive', fileId: f\.id/.test(src), true);
+  const css2 = readStyle('tableread.css');
+  eq('the player is never a floating layer (no fixed / absolute position)', /\.tr-bar \{[^}]*position:/.test(css2), false);
   const css = readStyle('tableread.css');
   eq('styles: the highlight with paper tokens only, the bar not printed', [/\.el\.tr-now \{[^}]*var\(--paper-reading-bg\)/.test(css), /var\(--(bg-|text-|accent)[^)]*\)/.test(css.split('.tr-bar {')[0]), /@media print \{\s*\.tr-bar \{\s*display: none/.test(css)], [true, false, true]);
 }

@@ -10,7 +10,7 @@ import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } 
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
-import { TableReadView, TABLE_READ_KEY } from './tablereadview';
+import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
@@ -73,7 +73,7 @@ import { metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -798,7 +798,9 @@ const tableRead = new TableReadView({
   say: (msg) => showNotice(msg, 0),
   scriptOnScreen: () => scriptOnScreen(layoutOf(state.view, state.split)),
   lang: () => scriptLang(state.project),
-});
+  // Its voices go with the project when the app deletes it there (the Drive trash, D-163).
+  location: () => locKeyOf(store.loc),
+}, undefined, $('#statusbar'));
 
 function sprintRemote() {
   sprintView.remote(() => {
@@ -2856,6 +2858,8 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
     const root = await rootFolderId();
     const parent = f.parents?.[0];
     await trashDriveProject(f.id, parent && parent !== root ? parent : null);
+    // The voices of its table read on this device go too (D-163).
+    forgetVoicesAt(locKeyOf({ kind: 'drive', fileId: f.id, folderId: null })!);
     return true;
   } catch (e) {
     void notify(`Projekt se nepodařilo smazat.\n${errMsg(e)}`);

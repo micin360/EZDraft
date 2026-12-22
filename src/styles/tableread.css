@@ -10,53 +10,55 @@
     8px 0 0 0 var(--paper-reading-bg);
 }
 
-/* The player: over the status bar, never covering the whole width of a narrow window. */
+/* The player: a group of the status bar right after the sprint (its own row of the layout – it never
+   covers the script, the panels, the sprint or the messages); a narrow window wraps the status bar, as
+   it does for the other items. Compact buttons like the sprint's. */
 .tr-bar {
-  position: fixed;
-  left: 50%;
-  bottom: calc(40px + env(safe-area-inset-bottom));
-  transform: translateX(-50%);
-  z-index: 40;
-  max-width: calc(100vw - 16px);
-  padding: var(--sp-2) var(--sp-3);
-  background: var(--bg-elevated);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-1);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--sp-1);
   border: 1px solid var(--border-ctl);
-  border-radius: var(--r-4);
-  box-shadow: var(--bb-shadow);
+  border-radius: var(--r-2);
   color: var(--text-1);
-  font-size: var(--fs-sm);
 }
 .tr-bar[hidden] {
   display: none;
 }
-.tr-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-2);
+/* While reading, the key hint makes room for the player (one row on a wide window). */
+body.table-reading #statusbar [data-tool='hint'] {
+  display: none;
 }
-.tr-btn {
-  min-width: 36px;
+.tr-bar .tr-btn {
+  min-width: 26px;
+  min-height: 22px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-mini);
 }
 .tr-rate {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
 }
+.tr-rate select {
+  min-height: 22px;
+  font-size: var(--fs-mini);
+}
 .tr-k {
   color: var(--text-2);
 }
 .tr-now-text {
-  min-width: 10em;
-  max-width: 28em;
+  min-width: 0;
+  max-width: 22em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
 }
-.tr-warn {
-  max-width: 60em;
-  margin: var(--sp-2) 0 0;
+.tr-bar .tr-warn {
   color: var(--warning);
 }
 .tr-warn[hidden] {
@@ -69,6 +71,7 @@
 }
 .tr-dialog .tr-warn {
   margin: 0 0 var(--sp-3);
+  color: var(--warning);
 }
 .tr-table-wrap {
   max-height: min(50dvh, 420px);
