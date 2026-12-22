@@ -107,7 +107,7 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   await flush();
   const pre = d.querySelector('.crashlog-text')!.textContent ?? '';
   eq('the report: version, newest first, the panic and the error', [pre.startsWith(`EZDraft ${APP_VERSION} · desktop`), pre.indexOf('pád aplikace') < pre.indexOf('TypeError: x'), /boom/.test(pre)], [true, true, true]);
-  eq('what it says about the data', /jen v tomto zařízení/.test(d.textContent ?? '') && /ne text vašich projektů/.test(d.textContent ?? ''), true);
+  eq('what it says about the data', /jen v tomto zařízení/.test(d.textContent ?? '') && /ne text scénářů/.test(d.textContent ?? ''), true);
   const byText = (t: string) => Array.from(d.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === t)!;
   byText('Odeslat e-mailem…').click();
   await flush();
