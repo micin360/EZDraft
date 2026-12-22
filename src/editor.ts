@@ -238,6 +238,11 @@ export class ScriptEditor {
     if (!el) return false;
     const t = textOf(el);
     if (start < 0 || end > t.length || t.slice(start, end) !== expect) return false;
+    // „Jen piš dál“ (#343): a fix of the locked text from the spelling panel ends the lock, as a panel's change.
+    if (this.lockFrom !== null && this.els().indexOf(el) < this.lockIndex()) {
+      this.setWriteLock(false);
+      this.ev.lockEnded?.('edit');
+    }
     this.record();
     this.setText(el, t.slice(0, start) + text + t.slice(end));
     // Replaced from the script itself (its right-click menu): the caret after the new word.

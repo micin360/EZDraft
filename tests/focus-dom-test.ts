@@ -239,6 +239,13 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('K20 a panel adding after the boundary: the lock stays', [ed.writeLocked, ends], [true, []]);
   ed.replaceBlocks(ed.getBlocks().filter((b) => b.id !== 's1'));
   eq('K20 a panel deleting a locked scene: the lock ends (said)', [ed.writeLocked, ends], [false, ['edit']]);
+  select('d1', 2);
+  ed.setWriteLock(true);
+  ends.length = 0;
+  ed.replaceText('d1', 0, 4, 'Ahoj', 'Čau');
+  eq('K21 the spelling panel fixing the writable element: the lock stays', [ed.writeLocked, ends], [true, []]);
+  ed.replaceText('a1', 0, 4, 'Petr', 'Pavel');
+  eq('K21 … fixing locked text: the lock ends (said), the fix done', [ed.writeLocked, ends, ed.getBlocks().find((b) => b.id === 'a1')?.text], [false, ['edit'], 'Pavel sedí u okna.']);
 
   // A collaborator deletes the writable element: the caret's element takes over, nothing breaks.
   ed.load(START);
