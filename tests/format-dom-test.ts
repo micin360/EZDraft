@@ -341,6 +341,18 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   eq('PR3 highlights left out by default (Q1)', pr.querySelectorAll('.fm[data-hl]').length, 0);
   printProject(p, { ...DEFAULT_PRINT, titlePage: false, highlight: true }, ctx);
   eq('PR4 … printed with „Zvýraznění textu“', [...pr.querySelectorAll('.fm[data-hl]')].map((s) => `${(s as HTMLElement).dataset.hl}:${s.textContent}`), ['yellow:Odejdou']);
+  // A paragraph broken across pages: the formatting of each piece on its own words (#298).
+  const long = Array.from({ length: 300 }, (_, i) => `Věta číslo ${i + 1} jde dál.`).join(' ') + ' Pak KONEC.';
+  const q = newProject([B('s', 'INT. BYT - DEN', 'scene'), B('a', long)]);
+  const at = long.indexOf('KONEC');
+  q.textMarks = [
+    { blockId: 'a', start: 0, end: 4, kind: 'italic' },
+    { blockId: 'a', start: at, end: at + 5, kind: 'bold' },
+  ];
+  const qs = getScenes(q.blocks);
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false }, { labels: new Map(qs.map((s) => [s.id, s.label])), scenes: qs, blockOrder: new Map(q.blocks.map((x, i) => [x.id, i])) });
+  const pieces = pr.querySelectorAll('.el[data-type="action"]').length;
+  eq('PR5 a paragraph over several pages: each piece formatted on its own words', [pieces > 1, [...pr.querySelectorAll('.fm-b')].map((x) => x.textContent), [...pr.querySelectorAll('.fm-i')].map((x) => x.textContent)], [true, ['KONEC'], ['Věta']]);
 }
 
 await settle();
