@@ -26,7 +26,8 @@ root.contentEditable = 'true';
 const mount = document.createElement('div');
 mount.append(root);
 document.body.append(mount);
-const ed = new ScriptEditor(root, { change: () => changes++, caret: () => {} });
+const lockEnds: string[] = [];
+const ed = new ScriptEditor(root, { change: () => changes++, caret: () => {}, lockEnded: (why) => lockEnds.push(why) });
 const start = [B('s1', 'INT. KAVÁRNA – DEN', 'scene', 'Petr čeká.'), B('a1', 'Petr sedí. PETR vstane, petrklíč.'), B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue')];
 const texts = () => ed.getBlocks().map((b) => `${b.id}:${b.text}${b.synopsis ? `|${b.synopsis}` : ''}`);
 ed.load(start.map((b) => ({ ...b })));
@@ -80,6 +81,19 @@ const startTexts = texts();
   eq('E4 nothing to replace = no step (Zpět then does nothing more)', ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Nic', text: 'x' }]), 0);
   ed.undo();
   eq('E4 … the script as at the start', texts(), startTexts);
+  // „Jen piš dál“ (#343, D-167): replacing in the writable part keeps the lock; in the locked text above ends it (said).
+  ed.selectRange('d1', 0, 0);
+  ed.setWriteLock(true);
+  ed.replaceSpans([{ blockId: 'd1', field: 'text', start: 0, end: 4, expect: 'Ahoj', text: 'Čau' }]);
+  eq('E4b writable part: replaced, the lock stays', [texts()[3], ed.writeLocked, lockEnds], ['d1:Čau.', true, []]);
+  ed.replaceSpans([{ blockId: 's1', field: 'synopsis', start: 0, end: 4, expect: 'Petr', text: 'Jan' }]);
+  eq('E4c a synopsis is not the locked text: the lock stays', [ed.writeLocked, lockEnds], [true, []]);
+  ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Petr', text: 'Jan' }]);
+  eq('E4d the locked text above: replaced, the lock ends with a reason', [texts()[1], ed.writeLocked, lockEnds], ['a1:Jan sedí. PETR vstane, petrklíč.', false, ['edit']]);
+  ed.undo();
+  ed.undo();
+  ed.undo();
+  eq('E4e three Zpět = the start', texts(), startTexts);
   root.contentEditable = 'false';
   eq('E5 read-only: nothing replaced', ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Petr', text: 'Jan' }]), 0);
   root.contentEditable = 'true';
@@ -271,7 +285,13 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
 {
   toFirst();
   key('F3'); // a1 „Petr“
+  // Esc in the bar is the bar's: handled and never on to the window (where Esc ends the focus mode, #343).
+  let reached = 0;
+  const seeEsc = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && reached++;
+  window.addEventListener('keydown', seeEsc);
   key('Escape', {}, input());
+  window.removeEventListener('keydown', seeEsc);
+  eq('C0 Esc in the bar never reaches the focus mode', reached, 0);
   eq('C1 Esc closes the bar', bar.isOpen, false);
   eq('C1 … and selects the current match in the script', window.getSelection()?.toString(), 'Petr');
   // A selection inside one element becomes the query; one across elements does not.

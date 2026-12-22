@@ -144,6 +144,8 @@ export const TOOLS = [
   { id: 'spell', bar: 'context', show: SCRIPT },
   { id: 'colors', bar: 'context', show: SCRIPT },
   { id: 'cite', bar: 'context', show: SCRIPT },
+  // Režim soustředění (#343, D-167): the Editor's only.
+  { id: 'focus', bar: 'context', show: ['editor'] },
   // The views' own bars, drawn by their modules into slots of the context bar (D-088).
   { id: 'beatTools', bar: 'context', show: ['beats', 'beats+script'] },
   { id: 'bibleTools', bar: 'context', show: ['bible'] },
