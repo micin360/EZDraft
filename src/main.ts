@@ -822,8 +822,10 @@ const branchView: BranchView = new BranchView({
   keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
   applyMerged: (p, side) => {
     // Everything but the script as merged (as a merge from another device), the script as one step of Zpět.
-    applyRemoteProject({ ...p, blocks: editor.getBlocks() }, true);
-    editor.replaceBlocks(p.blocks, undefined, false, side);
+    // (The script's text and its formatting stay the editor's until the step below.)
+    const blocks = editor.getBlocks();
+    applyRemoteProject({ ...p, blocks, textMarks: editor.getTextMarks(blocks) }, true);
+    editor.replaceBlocks(p.blocks, undefined, false, side, p.textMarks ?? []);
     setDirty(true);
     scheduleAutosave();
     refresh();

@@ -188,5 +188,26 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('rejected: none (the main version had none)', pick(pl, { 'chg:a1': 'reject' }).revisions.marks.a1, undefined);
 }
 
+// ---- the formatting of the text (#353) follows the paragraph's version
+{
+  const b0 = base();
+  const main = clone(b0);
+  main.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'italic' }];
+  const br = clone(b0);
+  set(br, 'a1', 'Petr vtrhne do pokoje a rozhlédne se.');
+  br.textMarks = [{ blockId: 'a1', start: 5, end: 12, kind: 'bold' }];
+  const pl = plan(b0, main, br);
+  const acc = pick(pl, {});
+  eq('accepted: the branch’s formatting of the paragraph', acc.textMarks?.filter((m) => m.blockId === 'a1').map((m) => m.kind), ['bold']);
+  eq('rejected: the main version’s', pick(pl, { 'chg:a1': 'reject' }).textMarks?.map((m) => `${m.blockId}:${m.kind}`), ['a1:italic']);
+  const m2 = clone(main);
+  set(m2, 'a1', 'Petr opatrně vejde do pokoje a rozhlédne se.');
+  const b2 = clone(br);
+  set(b2, 'a1', 'Petr vtrhne do pokoje a hned se rozhlédne.');
+  const pl2 = plan(b0, m2, b2);
+  eq('a conflict kept both: the main version’s formatting', [kinds(pl2), pick(pl2, {}).textMarks?.map((m) => m.kind)], [['conflict/both:a1'], ['italic']]);
+  eq('…from the branch: the branch’s', pick(pl2, { 'conflict:a1': 'branch' }).textMarks?.map((m) => m.kind), ['bold']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

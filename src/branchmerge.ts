@@ -54,6 +54,19 @@ export interface PlanOptions {
 }
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+
+/**
+ * The formatting of the text (#353, D-175) of the paragraphs given taken from `from` (the version their text
+ * now comes from), the rest kept; marks of paragraphs not in the script dropped.
+ */
+function marksFrom(p: Project, ids: ReadonlySet<string>, from: Project): void {
+  if (!ids.size && !p.textMarks) return;
+  const inScript = new Set(p.blocks.map((x) => x.id));
+  const out = (p.textMarks ?? []).filter((m) => !ids.has(m.blockId) && inScript.has(m.blockId));
+  for (const m of from.textMarks ?? []) if (ids.has(m.blockId) && inScript.has(m.blockId)) out.push(clone(m));
+  if (out.length) p.textMarks = out;
+  else delete p.textMarks;
+}
 const sameBlock = (a: Block, b: Block) => a.type === b.type && a.text === b.text && (a.synopsis ?? '') === (b.synopsis ?? '') && (a.color ?? '') === (b.color ?? '') && (a.dual ?? 0) === (b.dual ?? 0);
 
 /** The parts of a project besides the script, as the merge preview names them. */
@@ -164,6 +177,8 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     if (main.revisions.marks[id]) marks[id] = clone(main.revisions.marks[id]);
     else delete marks[id];
   }
+  // Their formatting too: the main version's.
+  marksFrom(merged, new Set([...conflicts.keys()]), main);
 
   // Changes from the main version to the merge, by paragraph.
   const R = merged.blocks;
@@ -236,9 +251,14 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   const branchOrder = plan.branch.blocks.map((x) => x.id);
   const alts: Alt[] = p.alts ? p.alts : [];
   const choice = (it: MergeItem) => choices.get(it.key) ?? defaultChoice(it);
+  // Paragraphs whose text now comes from the main version / the branch: their formatting follows (#353).
+  const fromMain = new Set<string>();
+  const fromBranch = new Set<string>();
   const setMarks = (id: string, from: Project) => {
     if (from.revisions.marks[id]) marks[id] = clone(from.revisions.marks[id]);
     else delete marks[id];
+    (from === plan.branch ? fromBranch : fromMain).add(id);
+    (from === plan.branch ? fromMain : fromBranch).delete(id);
   };
   const replace = (b: Block) => {
     const i = out.findIndex((x) => x.id === b.id);
@@ -296,6 +316,8 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   // Marks only of paragraphs in the script.
   const ids = new Set(out.map((x) => x.id));
   for (const id of Object.keys(marks)) if (!ids.has(id)) delete marks[id];
+  marksFrom(p, fromMain, plan.main);
+  marksFrom(p, fromBranch, plan.branch);
   if (alts.length || p.alts) p.alts = alts;
   return p;
 }
