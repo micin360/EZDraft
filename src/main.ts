@@ -36,7 +36,7 @@ import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, copyRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -1849,7 +1849,8 @@ const hub = new ProjectsHub({
   },
   deleteDropped: (d) => store.deleteDropped(d.key, d.at),
   deviceCopies: () => listDeviceCopies(currentAccount()),
-  readDeviceCopy: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+  // A project copy downloaded with its stamp raised (#297 G4); an image (data URL) stays as it is.
+  readDeviceCopy: async (key) => ((c) => (c === null ? null : withContentLevelJson(c)))((await readDeviceCopy(key, currentAccount()))?.content ?? null),
   openDeviceCopy: (key) => openDeviceCopy(key),
   deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
   confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
@@ -1905,7 +1906,8 @@ async function openAsUnsaved(content: string, title: string): Promise<string | n
 
 /** A project's content as a file to save (Hub „Stáhnout“, two steps – #115). */
 function projectFile(content: string, title: string): Prepared {
-  return { name: `${sanitizeName(title)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
+  // The stamp raised to what the content needs (#297 G4): an older app opens such a copy read-only.
+  return { name: `${sanitizeName(title)}.aidraft.json`, content: withContentLevelJson(content), filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
 }
 
 const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> = {

@@ -62,6 +62,61 @@ ed.load([{ id: 'x', type: 'act', text: 'AKT 2' }, { id: 'y', type: 'general', te
 await settle();
 eq('load keeps the new types', ed.getBlocks().map((b) => b.type), ['act', 'general']);
 
+// Tab / Shift+Tab and Enter in the real editor (G4).
+const key = (k: string, o: KeyboardEventInit = {}) => root.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true, ...o }));
+const atEnd = (id: string) => {
+  ed.focusBlock(id);
+  const el = root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  const t = el.firstChild ?? el;
+  window.getSelection()!.collapse(t, t.textContent?.length ?? 0);
+};
+for (const t of NEW_ELEMENTS) {
+  ed.load([{ id: 'p', type: t, text: 'Text' }]);
+  await settle();
+  ed.focusBlock('p');
+  key('Tab');
+  const tab = ed.getBlocks()[0].type;
+  ed.load([{ id: 'p', type: t, text: 'Text' }]);
+  await settle();
+  ed.focusBlock('p');
+  key('Tab', { shiftKey: true });
+  const back = ed.getBlocks()[0].type;
+  eq(`${t}: Tab and Shift+Tab → action`, [tab, back], ['action', 'action']);
+  ed.load([{ id: 'p', type: t, text: 'Text' }]);
+  await settle();
+  atEnd('p');
+  key('Enter');
+  eq(`${t}: Enter at the end → a new element of the next type`, ed.getBlocks().map((b) => [b.type, b.text]), [[t, 'Text'], [ENTER_NEXT[t], '']]);
+  ed.load([{ id: 'p', type: t, text: '' }]);
+  await settle();
+  ed.focusBlock('p');
+  key('Enter');
+  eq(`${t}: Enter in an empty one changes its type`, ed.getBlocks().map((b) => b.type), [t === 'act' ? 'scene' : 'action']);
+}
+
+// The type bar (elementbar.ts): „Další ▾“ pressed while the caret's type is folded in it.
+{
+  const { elementBar } = await import('../src/elementbar');
+  const bar = document.createElement('div');
+  const group = document.createElement('div');
+  bar.append(group);
+  document.body.append(bar);
+  const picked: string[] = [];
+  const eb = elementBar(group, bar, (t) => picked.push(t), () => {});
+  const btn = (t: string) => group.querySelector<HTMLElement>(`[data-type="${t}"]`)!;
+  const more = group.querySelector<HTMLElement>('.el-more')!;
+  eq('nine buttons with the shortcut in the tooltip', [group.querySelectorAll('[data-type]').length >= 9, btn('act').title], [true, 'Nový akt (Ctrl/⌘+9)']);
+  btn('act').hidden = true;
+  more.hidden = false;
+  eb.setCurrent('act');
+  eq('the type at the caret folded: „Další ▾“ pressed, its own button not', [more.getAttribute('aria-pressed'), btn('act').getAttribute('aria-pressed')], ['true', 'true']);
+  eb.setCurrent('scene');
+  eq('a shown type: „Další ▾“ not pressed', [more.getAttribute('aria-pressed'), btn('scene').getAttribute('aria-pressed')], ['false', 'true']);
+  btn('shot').click();
+  eq('a button sets its type', picked, ['shot']);
+  bar.remove();
+}
+
 const next = (t: ElementType) => ENTER_NEXT[t];
 eq('Enter after: shot → action, general → general, act break → scene', NEW_ELEMENTS.map(next), ['action', 'general', 'scene']);
 

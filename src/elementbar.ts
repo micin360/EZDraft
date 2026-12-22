@@ -107,6 +107,9 @@ export function elementBar(group: HTMLElement, bar: HTMLElement, pick: (t: Eleme
     if (records.some((r) => r.target === group || !group.contains(r.target))) later();
   }).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(later).observe(bar);
+  // The read-only mode hides the buttons by a class of the body (revisions.css); the font changes widths.
+  new MutationObserver(later).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  void document.fonts?.ready.then(later);
   later();
 
   return {

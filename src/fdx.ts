@@ -8,6 +8,7 @@
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
 import { lockScenes, sceneLabels } from './scenes';
+import { ACT_END_RE } from './paginate';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
@@ -353,9 +354,10 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
       out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
     } else {
-      // Cues and transitions in capitals, as the editor shows them (other programs may not set AllCaps).
-      const text = b.type === 'character' || b.type === 'transition' ? b.text.toUpperCase() : b.text;
-      out.push(para(FDX_TYPE[b.type] ?? 'Action', text));
+      // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
+      const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
+      // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text));
     }
   }
   out.push('  </Content>');

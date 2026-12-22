@@ -27,7 +27,7 @@
  * level 12 (an older app drops such an element with its text when it reads the project, so it opens it
  * read-only – as shots).
  */
-import { ELEMENTS_LEVEL, hasNewElements, NEW_ELEMENTS, type ElementType, hasResearch, hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, RESEARCH_LEVEL, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
+import { ELEMENTS_LEVEL, hasNewElements, NEW_ELEMENTS, normalizeProject, type ElementType, hasResearch, hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, RESEARCH_LEVEL, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
 export const APP_LEVEL = 12;
@@ -64,6 +64,25 @@ export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] 
  */
 export function copyRev(p: Project): Project['rev'] {
   return withWriteLevel(p.rev, contentLevel(p));
+}
+
+/**
+ * A project's JSON downloaded as it is (a backup, unsent or discarded changes, a device copy) with its stamp
+ * raised to the level its content needs, as copyRev (G4 of #297: an older app opens it read-only instead of
+ * dropping the new elements with their text). Anything else – not a project, nothing to raise – unchanged.
+ */
+export function withContentLevelJson(json: string): string {
+  try {
+    const raw = JSON.parse(json) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return json;
+    const p = normalizeProject(JSON.parse(json));
+    const rev = copyRev(p);
+    if (!rev || rev === p.rev) return json;
+    const r = raw.rev && typeof raw.rev === 'object' && !Array.isArray(raw.rev) ? (raw.rev as Record<string, unknown>) : { updatedAt: rev.updatedAt, version: rev.version };
+    return JSON.stringify({ ...raw, rev: { ...r, rw: rev.rw } }, null, 2);
+  } catch {
+    return json;
+  }
 }
 
 /** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
@@ -180,6 +199,10 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   const o = canvas(other) ?? {};
   // The layout (D-148) is left out by this app too when it is the standard without a target: missing only
   // counts in a version written by an app before layouts (G4 – never a false „older app“ notice).
-  const knowsLayout = levelOf(stampOf(other)) >= LAYOUT_LEVEL;
-  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout));
+  const lv = levelOf(stampOf(other));
+  const knowsLayout = lv >= LAYOUT_LEVEL;
+  // The new element types (D-150) are missing too when the user changed the last one to another type:
+  // only an app before them drops them (G4 – never a false „older app“ notice).
+  const knowsElements = lv >= ELEMENTS_LEVEL;
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout) && !(k === 'elements' && knowsElements));
 }

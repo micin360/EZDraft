@@ -1,13 +1,15 @@
 // Element types shot, general text and act break (#297, D-150): data, write level, the D-114 notice,
 // pagination, autocomplete, FDX and Fountain both ways, the script check, statistics and the type bar's folding.
-import { APP_LEVEL, contentLevel, copyRev, droppedParts, nextRev } from '../src/caps';
+import * as Y from 'yjs';
+import { docWriteLevel, SyncEngine } from '../src/cloud/engine';
+import { APP_LEVEL, contentLevel, copyRev, droppedParts, nextRev, withContentLevelJson } from '../src/caps';
 import { suggestions } from '../src/autocomplete';
 import { foldFrom, typeShortcut } from '../src/elementbar';
 import { inParens, parseFdx, toFdx } from '../src/fdx';
 import { isActText, parseFountain, toFountain } from '../src/fountain';
 import { breaksPage, GEOMETRY, paginateLines, SPACE_BEFORE } from '../src/paginate';
 import { applyFix, checkScript } from '../src/scriptcheck';
-import { scriptStats } from '../src/scriptstats';
+import { scriptStats, statsCsv } from '../src/scriptstats';
 import { getScenes } from '../src/scenes';
 import { olderNoticeText } from '../src/notices';
 import { ELEMENT_LABELS, ELEMENT_ORDER, ELEMENTS_LEVEL, emptyMeta, hasNewElements, NEW_ELEMENTS, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
@@ -47,6 +49,45 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   eq('an empty act break counts too (its type is lost by older apps)', contentLevel({ blocks: bl([['act', '']]) }), 12);
 }
 
+// ---- a JSON downloaded as it is (backup, unsent, discarded, device copy): the stamp raised (G4)
+{
+  const j = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 3, version: 4, lv: 12, rw: 5 }, extra: 1 });
+  const out = JSON.parse(withContentLevelJson(j)) as { rev: unknown; blocks: unknown; extra: unknown };
+  eq('withContentLevelJson: rw raised, the rest kept', [out.rev, out.blocks, out.extra], [{ updatedAt: 3, version: 4, lv: 12, rw: 12 }, [{ id: 'a', type: 'shot', text: 'DETAIL' }], 1]);
+  const plain = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'x' }], rev: { updatedAt: 3, version: 4, rw: 5 } });
+  eq('withContentLevelJson: nothing to raise – the same text', withContentLevelJson(plain), plain);
+  eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, 12);
+  eq('withContentLevelJson: not a project / an image – unchanged', ['{', 'data:image/png;base64,AAAA', '[]', JSON.stringify({ a: 1 })].map((x) => withContentLevelJson(x) === x), [true, true, true, true]);
+  eq('withContentLevelJson: a newer app\'s level never lowered', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: '' }], rev: { updatedAt: 1, version: 1, rw: 40 } }))) as { rev: { rw: number } }).rev.rw, 40);
+}
+
+// ---- shared document: the level comes in the same update as the new type (G4)
+{
+  const p = { ...newProject(), blocks: bl([['scene', 'INT. BYT - DEN'], ['action', 'detail']]) };
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  eq('a shared plain project: level 5 (one list of lines)', docWriteLevel(a.doc), 5);
+  const b = new Y.Doc();
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a.doc));
+  const updates: Uint8Array[] = [];
+  a.doc.on('update', (u: Uint8Array) => updates.push(u));
+  const blocks = a.read(p).blocks.map((x) => ({ ...x }));
+  blocks[1].type = 'shot';
+  a.pushBlocks(blocks);
+  eq('Ctrl+7 in the session: one update', updates.length, 1);
+  Y.applyUpdate(b, updates[0]);
+  const types = b.getArray<Y.Map<unknown>>('blocks').toArray().map((m) => m.get('type'));
+  eq('… with the type and level 12 together (an older client is read-only before it sees the type)', [types[1], docWriteLevel(b)], ['shot', 12]);
+  updates.length = 0;
+  blocks[1].type = 'action';
+  a.pushBlocks(blocks);
+  eq('back to action: the level stays (never lowered)', docWriteLevel(a.doc), 12);
+  const c = new SyncEngine('inline');
+  c.seed(p);
+  c.pushBlocks(c.read(p).blocks.map((x) => ({ ...x, text: x.text + '!' })));
+  eq('an edit without a new type: the level unchanged', docWriteLevel(c.doc), 5);
+}
+
 // ---- the D-114 notice: an app without levels dropped the elements
 {
   const base = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 1, version: 1, lv: 12, rw: 12 } });
@@ -55,12 +96,17 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   eq('droppedParts: elements gone', droppedParts(base, older), ['elements']);
   eq('droppedParts: still there', droppedParts(base, kept), []);
   eq('droppedParts: base without them – nothing', droppedParts(older, older), []);
+  const mine = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'DETAIL' }], rev: { updatedAt: 2, version: 2, lv: 12, rw: 12 } });
+  eq('droppedParts: the user changed the last one on this level – no false notice (G4)', droppedParts(base, mine), []);
+  const lv11 = JSON.stringify({ blocks: [{ id: 'b', type: 'action', text: 'x' }], rev: { updatedAt: 2, version: 2, lv: 11, rw: 11 } });
+  eq('droppedParts: an app of level 11 – they are missing', droppedParts(base, lv11), ['elements']);
   eq('the notice names them', olderNoticeText('local:x', ['elements']).includes('záběry, obecný text a nové akty'), true);
 }
 
 // ---- geometry and pagination
 eq('geometry: full width, one line before', NEW_ELEMENTS.map((t) => [GEOMETRY[t], SPACE_BEFORE[t]]), NEW_ELEMENTS.map(() => [{ indent: 0, width: 6 }, 1]));
-eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act']);
+eq('only an act break starts a page', ELEMENT_ORDER.filter((t) => breaksPage({ type: t, text: 'AKT 2' })), ['act']);
+eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT ONE', '  end of act', 'AKT 2', ''].map((text) => breaksPage({ type: 'act', text })), [false, false, false, false, true, true]);
 {
   const b = bl([['scene', 'INT. A - DEN'], ['action', 'x'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN']]);
   const pag = paginateLines(b, 50);
@@ -69,6 +115,8 @@ eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act'])
   eq('first element: no empty page before it', paginateLines(first, 50).blockPage, [1, 1]);
   const pg = paginateLines(bl([['act', 'AKT 1'], ['act', 'AKT 2']]), 50);
   eq('each act its own page', [pg.pageCount, pg.blockPage], [2, [1, 2]]);
+  const end = paginateLines(bl([['scene', 'INT. A - DEN'], ['action', 'x'], ['act', 'END OF ACT ONE'], ['act', 'ACT TWO'], ['scene', 'INT. B - DEN']]), 50);
+  eq('the end of an act stays on its page, the next act starts one (no near-empty page)', end.blockPage, [1, 1, 1, 2, 2]);
 }
 
 // ---- autocomplete: shots like transitions
@@ -96,6 +144,7 @@ eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act'])
   const out = toFdx(emptyMeta(), p.blocks);
   eq('FDX export: Shot, General, New Act', ['Type="Shot"', 'Type="General"', 'Type="New Act"'].map((t) => out.includes(t)), [true, true, true]);
   eq('FDX round trip keeps the types', shape(parseFdx(out).blocks).map((x) => x[0]), shape(p.blocks).map((x) => x[0]));
+  eq('FDX export: the end of an act as End of Act, shots and acts in capitals (G4)', [out.includes('Type="End of Act"'), toFdx(emptyMeta(), bl([['shot', 'detail'], ['act', 'akt 2']])).match(/<Text>[^<]*<\/Text>/g)], [true, ['<Text>DETAIL</Text>', '<Text>AKT 2</Text>']]);
   eq('inParens', [inParens('tiše'), inParens('(tiše)'), inParens('(tiše'), inParens('tiše)'), inParens(''), inParens('  ')], ['(tiše)', '(tiše)', '(tiše)', '(tiše)', '', '  ']);
 }
 
@@ -107,6 +156,9 @@ eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act'])
   eq('Fountain round trip: the act back, shot and general as action (Fountain has neither)', shape(parseFountain(f).blocks), [['act', 'AKT 2'], ['scene', 'INT. BYT - DEN'], ['action', 'DETAIL RUKY'], ['action', 'INT. jako text'], ['action', 'Petr sedí.']]);
   eq('isActText', ['AKT 2', '1. AKT', 'KONEC AKTU', 'ACT ONE', 'END OF ACT TWO', 'THE END', 'AKTOVKA', 'KONEC'].map(isActText), [true, true, true, true, true, false, false, false]);
   eq('other centred text stays action', shape(parseFountain('>THE END<\n').blocks), [['action', 'THE END']]);
+  eq('isActText: no match inside a word', ['CONTACT', 'REACT', 'AKTA', 'FAKT'].map(isActText), [false, false, false, false]);
+  const multi = toFountain(emptyMeta(), bl([['shot', 'detail\n\npetr\nsedí']]));
+  eq('a shot of several paragraphs: each forced – no character read from it (G4)', shape(parseFountain(multi).blocks).map((x) => x[0]), ['action', 'action']);
 }
 
 // ---- script check
@@ -129,6 +181,10 @@ eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act'])
   const s = scriptStats(b, getScenes(b), 'a4', { pageCount: 1, minutes: 1 });
   eq('shots and acts counted (with text), description words = action + shots + general', [s.shots, s.acts, s.actionWords, s.dialogueWords], [1, 1, 5, 2]);
   eq('scene words include shots and general', s.sceneRows[0].words, 7);
+  const e = bl([['scene', 'INT. A - DEN'], ['act', ''], ['shot', '']]);
+  const es = scriptStats(e, getScenes(e), 'a4', { pageCount: 1, minutes: 1 });
+  eq('empty shots and acts not counted', [es.shots, es.acts], [0, 0]);
+  eq('CSV rows only when there are some', [statsCsv(es, 'x').includes('Záběrů'), statsCsv(s, 'x').includes('Záběrů'), statsCsv(s, 'x').includes('Aktů')], [false, true, true]);
 }
 
 // ---- the type bar folds from the end

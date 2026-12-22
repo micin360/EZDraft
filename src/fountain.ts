@@ -237,9 +237,10 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         out.push(/TO:$/.test(up) ? up : '> ' + up);
         break;
       }
-      // Fountain has no shot (#297, D-150): forced action in capitals, read back as action.
+      // Fountain has no shot (#297, D-150): forced action in capitals, read back as action. Every paragraph
+      // of it forced (G4: a capital line after an empty one would be read as a character).
       case 'shot':
-        out.push(...text.toUpperCase().split('\n').map((l, i) => (i ? l : '!' + l)));
+        out.push(...text.toUpperCase().split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));
         break;
       // An act break: centred text (read back as an act break when it names an act).
       case 'act':
