@@ -177,12 +177,12 @@
 .script .fm-fn::after {
   counter-increment: fn;
   content: counter(fn);
-  color: var(--accent, #2563eb);
+  color: var(--accent);
   font-weight: 700;
 }
 .script .fm-fn {
   cursor: pointer;
-  text-decoration: underline dotted var(--accent, #2563eb);
+  text-decoration: underline dotted var(--accent);
   text-underline-offset: 0.2em;
 }
 .script .el[data-type='note'] .fm-fn::after {
@@ -211,7 +211,7 @@
 }
 .fn-bubble-n {
   font-weight: 600;
-  font-size: var(--fs-sm, 0.875rem);
+  font-size: var(--fs-sm);
 }
 .fn-bubble-text {
   width: 100%;
