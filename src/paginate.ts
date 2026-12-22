@@ -1,4 +1,4 @@
-import { Block, ElementType, PageGeometry, PageSize } from './types';
+import { Block, cleanPageLayout, ElementType, PageGeometry, PageSize, Project } from './types';
 
 /**
  * Page geometry (inches), Hollywood standard: Courier 12pt = 10 characters per inch,
@@ -26,6 +26,45 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
 
 const CPI = 10;
 
+// ------------------------------------------------------------------ rules (#298)
+
+/**
+ * The words of a split speech (#298): „(MORE)“ at the bottom of the page, „JMÉNO (CONT'D)“ at the top of
+ * the next one. The only place they are written – the language of the script may choose others later.
+ */
+export const MORE_TEXT = '(MORE)';
+export const CONTD_TEXT = "(CONT'D)";
+/** A cue that already says it continues (any common spelling) gets no second „(CONT'D)“. */
+const CONTD_RE = /\(\s*(?:cont['’]?d\.?|cont\.|continued|pokrač\.?|pokračuje)\s*\)/i;
+
+/**
+ * How a project's pages break (#298): the width of a full-width line (action, scene heading, transition)
+ * in characters – Standard 60 or Modern 61 – and whether a paragraph may break between any two lines
+ * (`anywhere`) or only at the end of a sentence (the default).
+ */
+export interface PageRules {
+  width: 60 | 61;
+  anywhere: boolean;
+}
+
+export const STANDARD_RULES: Readonly<PageRules> = { width: 60, anywhere: false };
+
+/** The rules of a project's pages (read through the validation – a stray value never breaks the pages). */
+export function pageRules(p: Pick<Project, 'pageLayout'>): PageRules {
+  const l = cleanPageLayout(p.pageLayout);
+  return { width: l?.width === 61 ? 61 : 60, anywhere: l?.breakAnywhere === true };
+}
+
+/** A full-width element (no indent, the whole 6" column): its width follows the width preset. */
+const isFull = (t: ElementType): boolean => GEOMETRY[t].indent === 0 && GEOMETRY[t].width === 6;
+
+/** Characters on a line of an element. */
+export function lineWidth(t: ElementType, rules: PageRules = STANDARD_RULES): number {
+  return isFull(t) ? rules.width : Math.floor(GEOMETRY[t].width * CPI);
+}
+
+// ------------------------------------------------------------------ lines
+
 /** Page height in inches. */
 export const PAGE_HEIGHT: Record<PageSize, number> = { letter: 11, a4: 11.69 };
 
@@ -40,30 +79,145 @@ export function linesPerPage(size: PageSize, g?: PageGeometry): number {
   return Math.max(1, Math.floor(Math.round((PAGE_HEIGHT[size] - g.top - g.bottom) * g.lpi * 1e6) / 1e6) || 1);
 }
 
-function wrapPara(p: string, width: number): number {
-  if (!p.length) return 1;
-  let lines = 1;
-  let cur = 0;
-  for (let w of p.split(' ')) {
-    const need = cur === 0 ? w.length : cur + 1 + w.length;
-    if (need <= width) {
-      cur = need;
-      continue;
+/**
+ * Greedy word wrap of `text` (soft line breaks `\n` included) at `width` characters, as the browser
+ * wraps the pre-wrap Courier column: words are separated by single spaces, a word longer than a line
+ * is cut. `starts` (when given) receives the offset at which every line begins. Returns the line count.
+ */
+function wrap(text: string, width: number, starts?: number[]): number {
+  let lines = 0;
+  let i = 0;
+  const n = text.length;
+  for (;;) {
+    // One paragraph: text[i, end).
+    let end = text.indexOf('\n', i);
+    if (end < 0) end = n;
+    lines++;
+    starts?.push(i);
+    let cur = 0;
+    let w = i;
+    for (;;) {
+      let we = text.indexOf(' ', w);
+      if (we < 0 || we > end) we = end;
+      let len = we - w;
+      const need = cur === 0 ? len : cur + 1 + len;
+      if (need <= width) cur = need;
+      else {
+        if (cur > 0) {
+          lines++;
+          starts?.push(w);
+        }
+        let ws = w;
+        while (len > width) {
+          len -= width;
+          ws += width;
+          lines++;
+          starts?.push(ws);
+        }
+        cur = len;
+      }
+      if (we >= end) break;
+      w = we + 1;
     }
-    if (cur > 0) lines++;
-    while (w.length > width) {
-      w = w.slice(width);
-      lines++;
-    }
-    cur = w.length;
+    if (end >= n) break;
+    i = end + 1;
   }
   return lines;
 }
 
-export function blockLines(b: Block): number {
-  const width = Math.floor(GEOMETRY[b.type].width * CPI);
-  return b.text.split('\n').reduce((sum, p) => sum + wrapPara(p, width), 0);
+export function blockLines(b: Block, rules: PageRules = STANDARD_RULES): number {
+  return wrap(b.text, lineWidth(b.type, rules));
 }
+
+/** Lines of `text` at `width` characters. */
+export const textLines = (text: string, width: number): number => wrap(text, width);
+
+/** Offsets at which the lines of `text` begin (the first is 0). */
+export function lineStarts(text: string, width: number): number[] {
+  const out: number[] = [];
+  wrap(text, width, out);
+  return out;
+}
+
+/** Ends of a sentence: a terminator, optionally closing quotes / brackets, then a space or a line break. */
+const SENTENCE_END = /[.!?…]["'“”‘’«»)\]]*(?=[ \n])/g;
+/** A sentence begins with a capital, a digit, an opening quote / bracket or a dash. */
+const SENTENCE_START = /[\p{Lu}\d"'„“‘‚«»(\[–—-]/u;
+/**
+ * A full stop after one of these is no end of a sentence: a number („5. května“), a single letter (an
+ * initial) and common abbreviations (Czech and English, lower case).
+ */
+const NOT_AN_END = /(?:^|[\s(„“"'])(?:\d+|\p{L}|např|tzv|atd|apod|resp|tj|tzn|mj|cca|str|č|sv|ul|nám|tel|odst|ing|mgr|doc|prof|dr|mr|mrs|ms|st|jr|sr|vs|etc|viz)\.$/iu;
+
+/**
+ * Offsets in `text` where a sentence (or a paragraph after a soft line break) begins, after the first
+ * character – the places a paragraph may break at when it breaks only at the end of a sentence.
+ */
+export function sentenceStarts(text: string): number[] {
+  const out: number[] = [];
+  const add = (at: number) => {
+    // Skip the spaces / line breaks: the next page begins with the sentence itself.
+    while (at < text.length && (text[at] === ' ' || text[at] === '\n')) at++;
+    if (at > 0 && at < text.length && out[out.length - 1] !== at) out.push(at);
+  };
+  SENTENCE_END.lastIndex = 0;
+  for (let m: RegExpExecArray | null; (m = SENTENCE_END.exec(text)); ) {
+    const end = m.index + m[0].length;
+    let next = end;
+    while (next < text.length && text[next] === ' ') next++;
+    // „Já… nevím“, „"Hello." he said“: the text goes on in lower case – the same sentence.
+    if (next < text.length && text[next] !== '\n' && !SENTENCE_START.test(text[next])) continue;
+    if (text[m.index] === '.' && NOT_AN_END.test(text.slice(Math.max(0, m.index - 12), m.index + 1))) continue;
+    add(end);
+  }
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) add(i + 1);
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+/** The least lines of a broken paragraph on either page. */
+export const MIN_SPLIT_LINES = 2;
+
+/**
+ * Where to break `text` from `from` on when only `room` lines are left on the page: the latest place that
+ * leaves at least MIN_SPLIT_LINES lines on both pages (`lines` = those on this page). Only at the start of
+ * a sentence unless `anywhere`. None fits = null.
+ */
+export function findSplit(text: string, from: number, width: number, room: number, anywhere: boolean): { at: number; lines: number } | null {
+  if (room < MIN_SPLIT_LINES) return null;
+  const rest = text.slice(from);
+  const starts = lineStarts(rest, width);
+  const total = starts.length;
+  if (total < MIN_SPLIT_LINES * 2) return null;
+  if (anywhere) {
+    const k = Math.min(room, total - MIN_SPLIT_LINES);
+    return k >= MIN_SPLIT_LINES ? { at: from + starts[k], lines: k } : null;
+  }
+  const cands = sentenceStarts(rest);
+  for (let c = cands.length - 1; c >= 0; c--) {
+    const s = cands[c];
+    // Lines before the break: the wrap of a prefix is that of the whole up to its end. Trailing spaces hang
+    // and the last line break ends the line – an empty line before it (a blank line between paragraphs)
+    // stays on this page, as the editor and the PDF show it.
+    let e = s;
+    while (e > 0 && rest[e - 1] === ' ') e--;
+    if (e > 0 && rest[e - 1] === '\n') e--;
+    let lines = 0;
+    while (lines < total && starts[lines] < e) lines++;
+    if (e > 0 && rest[e - 1] === '\n') lines++;
+    if (lines > room) continue;
+    if (lines < MIN_SPLIT_LINES) return null;
+    if (wrap(rest.slice(s), width) >= MIN_SPLIT_LINES) return { at: from + s, lines };
+  }
+  return null;
+}
+
+/** The repeated cue on the next page: „JMÉNO (CONT'D)“ (one that already says so stays as it is). */
+export function contdCue(cue: string): string {
+  const t = cue.replace(/\s+/g, ' ').trim();
+  return CONTD_RE.test(t) ? t : `${t} ${CONTD_TEXT}`.trim();
+}
+
+// ------------------------------------------------------------------ pagination
 
 export interface PageBreak {
   /** Number of the page that starts at this block. */
@@ -72,11 +226,27 @@ export interface PageBreak {
   pad: number;
 }
 
+/**
+ * A page break inside a block or between the blocks of a speech (#298): the text from `offset` on is on
+ * page `page`. `more`: „(MORE)“ ends the previous page (its line is not part of `pad`); `contd`: the cue
+ * repeated at the top of the new page (one line).
+ */
+export interface PageSplit extends PageBreak {
+  offset: number;
+  more?: true;
+  contd?: string;
+}
+
 export interface Pagination {
   pageCount: number;
   linesPerPage: number;
-  /** Block index -> break info (block starts a new page). */
+  /** Block index -> break info (the whole block starts a new page). */
   breaks: Map<number, PageBreak>;
+  /**
+   * Block index -> the page breaks inside it, by offset (#298). Offset 0 = the block starts a new page
+   * inside a speech, with „(MORE)“ / „(CONT'D)“ (such a block is not in `breaks`).
+   */
+  splits: Map<number, PageSplit[]>;
   /** Page (1-based) on which each block starts. */
   blockPage: number[];
   /** Lines used on the last page. */
@@ -85,49 +255,224 @@ export interface Pagination {
   minutes: number;
 }
 
-/** `g`: the page geometry of a fitted layout (#281, D-148); none = the standard. */
-export function paginate(blocks: Block[], size: PageSize, g?: PageGeometry): Pagination {
-  return paginateLines(blocks, linesPerPage(size, g));
+/**
+ * `g`: the page geometry of a fitted layout (#281, D-148); none = the standard. `rules`: the width preset
+ * and the sentence rule (#298); none = the standard.
+ */
+export function paginate(blocks: Block[], size: PageSize, g?: PageGeometry, rules?: PageRules): Pagination {
+  return paginateLines(blocks, linesPerPage(size, g), undefined, rules);
 }
 
+/** Blocks broken across pages (#298): a paragraph of action and a speech's dialogue. */
+const SPLITS: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'dialogue']);
+
 /** Pagination with a given number of lines per page (the fitting tries several). */
-export function paginateLines(blocks: Block[], LPP: number, heights?: number[]): Pagination {
-  const h = heights ?? blocks.map(blockLines);
+export function paginateLines(blocks: Block[], LPP: number, heights?: number[], rules: PageRules = STANDARD_RULES): Pagination {
+  const h = heights ?? blocks.map((b) => blockLines(b, rules));
   const breaks = new Map<number, PageBreak>();
+  const splits = new Map<number, PageSplit[]>();
   const blockPage: number[] = [];
+  const anywhere = rules.anywhere;
   let page = 1;
   let used = 0;
 
+  const addSplit = (i: number, s: PageSplit) => {
+    const list = splits.get(i);
+    if (list) list.push(s);
+    else splits.set(i, [s]);
+  };
+  /** The last scene heading placed and the lines used on its page before it. */
+  let sceneAt = -1;
+  let sceneUsed = 0;
+  /**
+   * The whole block `i` starts the next page – with the scene heading right before it, when that is on
+   * this page below other text: a heading never stays alone at the bottom of a page.
+   */
+  const breakBefore = (i: number) => {
+    if (i > 0 && sceneAt === i - 1 && blockPage[i - 1] === page && sceneUsed > 0) {
+      breaks.set(i - 1, { page: page + 1, pad: Math.max(0, LPP - sceneUsed) });
+      page++;
+      blockPage[i - 1] = page;
+      used = h[i - 1];
+      sceneUsed = 0;
+      return;
+    }
+    breaks.set(i, { page: page + 1, pad: Math.max(0, LPP - used) });
+    page++;
+    used = 0;
+  };
+  /** Block `i` follows a scene heading that tops this page: moving it would leave the heading alone. */
+  const underTopHeading = (i: number) => i > 0 && sceneAt === i - 1 && blockPage[i - 1] === page && sceneUsed === 0;
+  /** Lines of block `i` from `from` on. */
+  const linesFrom = (i: number, from: number) => (from ? wrap(blocks[i].text.slice(from), lineWidth(blocks[i].type, rules)) : h[i]);
+
+  /**
+   * Places block `i` (already on this page – `blockPage` set) from `from` on, broken across as many pages
+   * as it needs: at the end of a sentence (or any line), at least MIN_SPLIT_LINES lines on each page; a
+   * paragraph that can't break overflows as before.
+   */
+  const flow = (i: number, from: number) => {
+    let rest = linesFrom(i, from);
+    const w = lineWidth(blocks[i].type, rules);
+    while (used + rest > LPP) {
+      const room = LPP - used;
+      let sp = findSplit(blocks[i].text, from, w, room, anywhere);
+      // A paragraph that doesn't fit even on a page of its own breaks between lines when no sentence ends fit.
+      // So does one under a heading on top of the page (it can't move on without leaving the heading alone).
+      if (!sp && !anywhere && (used === 0 || rest > LPP || (from === 0 && underTopHeading(i)))) sp = findSplit(blocks[i].text, from, w, room, true);
+      if (!sp) break;
+      used += sp.lines;
+      addSplit(i, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used) });
+      page++;
+      used = 0;
+      from = sp.at;
+      rest = linesFrom(i, from);
+    }
+    used += rest;
+    // A paragraph that can't break simply overflows onto further pages.
+    while (used > LPP) {
+      used -= LPP;
+      page++;
+    }
+  };
+
   for (let i = 0; i < blocks.length; i++) {
     const t = blocks[i].type;
-    let need = (used === 0 ? 0 : SPACE_BEFORE[t]) + h[i];
 
+    if (t === 'character') {
+      i = speech(i) - 1;
+      continue;
+    }
+
+    let need = (used === 0 ? 0 : SPACE_BEFORE[t]) + h[i];
     // Keep-with-next rules.
     if (t === 'scene' && i + 1 < blocks.length) {
       need += SPACE_BEFORE[blocks[i + 1].type] + Math.min(h[i + 1], 2);
-    } else if (t === 'character') {
-      // Character cue + all following parentheticals / dialogue stay together.
-      for (let j = i + 1; j < blocks.length; j++) {
-        const tj = blocks[j].type;
-        if (tj !== 'parenthetical' && tj !== 'dialogue') break;
-        need += h[j];
-      }
     } else if (t === 'parenthetical' && i + 1 < blocks.length && blocks[i + 1].type === 'dialogue') {
       need += Math.min(h[i + 1], 2);
     }
 
     if (used > 0 && used + Math.min(need, LPP) > LPP) {
-      breaks.set(i, { page: page + 1, pad: Math.max(0, LPP - used) });
+      // A paragraph breaks at the end of a sentence rather than move whole to the next page.
+      const sb = SPACE_BEFORE[t];
+      const room = LPP - used - sb;
+      const w = lineWidth(t, rules);
+      // One taller than a page breaks between lines here rather than leave the rest of the page empty.
+      // So does one under a heading on top of the page (moving it would leave the heading alone).
+      const force = h[i] > LPP || underTopHeading(i);
+      const sp = SPLITS.has(t) ? (findSplit(blocks[i].text, 0, w, room, anywhere) ?? (force ? findSplit(blocks[i].text, 0, w, room, true) : null)) : null;
+      if (sp) {
+        used += sb;
+        blockPage[i] = page;
+        flow(i, 0);
+        continue;
+      }
+      breakBefore(i);
+    }
+    if (t === 'scene') {
+      sceneAt = i;
+      sceneUsed = used;
+    }
+    used += used === 0 ? 0 : SPACE_BEFORE[t];
+    blockPage[i] = page;
+    if (SPLITS.has(t)) flow(i, 0);
+    else {
+      used += h[i];
+      while (used > LPP) {
+        used -= LPP;
+        page++;
+      }
+    }
+  }
+
+  /**
+   * A speech: the cue at `c` and the parentheticals / dialogue after it. Kept together when it fits; else
+   * broken (#298) – between its blocks or inside a dialogue, never after the cue or a parenthetical, with
+   * at least MIN_SPLIT_LINES lines of it on each page: „(MORE)“ at the bottom, „JMÉNO (CONT'D)“ on top of
+   * the next page. Returns the index after the speech.
+   */
+  function speech(c: number): number {
+    let end = c + 1;
+    while (end < blocks.length && (blocks[end].type === 'parenthetical' || blocks[end].type === 'dialogue')) end++;
+    const contd = contdCue(blocks[c].text);
+    const contdLines = wrap(contd, lineWidth('character', rules));
+    /**
+     * The latest place to break the speech from block `start` / offset `from` on when `room` lines are left
+     * for it on this page (the cue and „(MORE)“ already taken off): `j` the block the next page starts in,
+     * `at` the offset in it (0 = between blocks), `lines` the speech's lines left on this page.
+     */
+    const breakAt = (room: number, start: number, from: number, anywhereNow: boolean): { j: number; at: number; lines: number } | null => {
+      let best: { j: number; at: number; lines: number } | null = null;
+      let before = 0;
+      for (let j = start; j < end && before <= room; j++) {
+        const lj = j === start ? linesFrom(j, from) : h[j];
+        // Between blocks: only after a dialogue, at least MIN_SPLIT_LINES lines on each page.
+        if (j > start && blocks[j - 1].type === 'dialogue' && before >= MIN_SPLIT_LINES) {
+          let after = 0;
+          for (let k = j; k < end; k++) after += h[k];
+          if (after >= MIN_SPLIT_LINES) best = { j, at: 0, lines: before };
+        }
+        if (blocks[j].type === 'dialogue' && before < room) {
+          const sp = findSplit(blocks[j].text, j === start ? from : 0, lineWidth('dialogue', rules), room - before, anywhereNow);
+          if (sp) best = { j, at: sp.at, lines: before + sp.lines };
+        }
+        before += lj;
+      }
+      return best;
+    };
+
+    let j = c + 1;
+    let from = 0;
+    let cueLines = h[c];
+    let cont = false; // on a page the speech continues on („(CONT'D)“)
+    const restLines = () => {
+      let n = 0;
+      for (let k = j; k < end; k++) n += k === j ? linesFrom(k, from) : h[k];
+      return n;
+    };
+    for (;;) {
+      const sb = !cont && used > 0 ? SPACE_BEFORE.character : 0;
+      if (used + sb + cueLines + restLines() <= LPP) break;
+      // On top of the page – or under a heading that is: moving on would leave the heading alone.
+      const top = used === 0 || (!cont && underTopHeading(c));
+      const room = LPP - used - sb - cueLines - 1;
+      let sp = breakAt(room, j, from, anywhere);
+      // On top of a page the speech can't move on: it breaks between lines when no sentence ends fit.
+      if (!sp && top && !anywhere) sp = breakAt(room, j, from, true);
+      if (!sp) {
+        if (!top && !cont) {
+          breakBefore(c);
+          continue;
+        }
+        break; // can't break at all: it overflows
+      }
+      used += sb;
+      if (!cont) blockPage[c] = page;
+      for (let k = j; k < sp.j; k++) if (!(k === j && from > 0)) blockPage[k] = page;
+      if (sp.at > 0 && !(sp.j === j && from > 0)) blockPage[sp.j] = page;
+      used += cueLines + sp.lines;
+      addSplit(sp.j, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used - 1), more: true, contd });
       page++;
       used = 0;
+      if (sp.at === 0) blockPage[sp.j] = page;
+      j = sp.j;
+      from = sp.at;
+      cueLines = contdLines;
+      cont = true;
     }
-    used += (used === 0 ? 0 : SPACE_BEFORE[t]) + h[i];
-    blockPage[i] = page;
-    // A single element longer than a page simply overflows onto further pages.
+    // The (rest of the) speech on this page.
+    used += !cont && used > 0 ? SPACE_BEFORE.character : 0;
+    if (!cont) blockPage[c] = page;
+    used += cueLines;
+    for (let k = j; k < end; k++) {
+      if (!(k === j && from > 0)) blockPage[k] = page;
+      used += k === j ? linesFrom(k, from) : h[k];
+    }
     while (used > LPP) {
       used -= LPP;
       page++;
     }
+    return end;
   }
 
   const pageCount = Math.max(1, page);
@@ -135,6 +480,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[]):
     pageCount,
     linesPerPage: LPP,
     breaks,
+    splits,
     blockPage,
     lastUsed: used,
     minutes: blocks.length ? pageCount - 1 + used / LPP : 0,
@@ -145,8 +491,8 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[]):
  * The estimated runtime in minutes (1 page = 1 minute) – always of standard pages: a fitted layout
  * changes the page count, not the film's length (D-148).
  */
-export function runtimeMinutes(blocks: Block[], size: PageSize, pag?: Pagination, g?: PageGeometry): number {
-  return pag && !g ? pag.minutes : paginate(blocks, size).minutes;
+export function runtimeMinutes(blocks: Block[], size: PageSize, pag?: Pagination, g?: PageGeometry, rules?: PageRules): number {
+  return pag && !g ? pag.minutes : paginate(blocks, size, undefined, rules).minutes;
 }
 
 export function formatRuntime(minutes: number): string {

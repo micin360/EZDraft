@@ -2,15 +2,15 @@
 /* Misspelled words: a wavy underline drawn over the text (CSS Custom Highlight – the editor's DOM untouched). */
 ::highlight(spell) {
   text-decoration: underline wavy;
-  text-decoration-color: var(--danger);
+  text-decoration-color: var(--paper-spell-line);
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 /* The word the panel is at. */
 ::highlight(spell-current) {
-  background-color: rgba(255, 196, 0, 0.55);
+  background-color: var(--paper-spell-current-bg);
   text-decoration: underline wavy;
-  text-decoration-color: var(--danger);
+  text-decoration-color: var(--paper-spell-line);
 }
 @media (forced-colors: active) {
   ::highlight(spell),
@@ -53,7 +53,13 @@
   padding: var(--sp-2) var(--sp-3) var(--sp-4);
   display: grid;
   align-content: start;
+  /* Rows as tall as their content: the scrolling lists (návrhy, licence) never collapse when the panel overflows. */
+  grid-auto-rows: max-content;
   gap: var(--sp-2);
+}
+/* Long words, URLs and licence lines wrap inside the panel instead of widening its column. */
+.sp-body > * {
+  min-width: 0;
 }
 .sp-lang,
 .sp-repl {
@@ -71,7 +77,7 @@
   margin: 0;
   padding: var(--sp-2);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-size: var(--fs-sm);
   white-space: pre-wrap;
@@ -81,7 +87,7 @@
   display: none;
 }
 .sp-context mark {
-  background: rgba(255, 196, 0, 0.55);
+  background: var(--notice-weak);
   color: inherit;
   text-decoration: underline wavy var(--danger);
 }
@@ -92,7 +98,7 @@
   max-height: 12em;
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
 }
 .sp-sugg:empty {
   display: none;
@@ -103,7 +109,7 @@
 }
 .sp-sugg li[aria-selected='true'] {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-ink);
 }
 .sp-sugg li.sp-wait,
 .sp-sugg li.sp-none,
@@ -160,10 +166,11 @@
 .sp-license {
   max-height: 16em;
   overflow: auto;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
   padding: var(--sp-2);
 }
 .sp-license:empty {

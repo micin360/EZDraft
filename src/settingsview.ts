@@ -5,6 +5,8 @@
  */
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { getAuthor, setAuthor } from './identity';
+import type { PageRules } from './paginate';
+import { BREAKS, WIDTHS } from './pagerules';
 
 let dlg: HTMLDialogElement | null = null;
 
@@ -15,6 +17,10 @@ export interface ProjectSettings {
   /** The project keeps the standard page layout (#281, D-148). */
   keepStandard(): boolean;
   setKeepStandard(keep: boolean): void;
+  /** The width preset and the sentence rule of the pages (#298). */
+  pageRules(): PageRules;
+  setPageWidth(width: 60 | 61): void;
+  setBreakAnywhere(anywhere: boolean): void;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -124,6 +130,20 @@ function build(): HTMLDialogElement {
                 `<label class="set-radio"><input type="radio" name="pageLayout" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
             ).join('')}
           </fieldset>
+          <fieldset class="set-radios">
+            <legend>Šířka řádku akce</legend>
+            ${WIDTHS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="pageWidth" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
+          <fieldset class="set-radios">
+            <legend>Dělení akce a dialogu přes stranu</legend>
+            ${BREAKS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="pageBreak" value="${v ? 'any' : 'sentence'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
           <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
         </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
@@ -172,6 +192,16 @@ function build(): HTMLDialogElement {
       if (r.checked) projectSettings?.setKeepStandard(r.value === 'std');
     });
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setPageWidth(r.value === '61' ? 61 : 60);
+    });
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
+    });
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -202,6 +232,15 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   const std = projectSettings?.keepStandard() ? 'std' : 'fit';
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
     r.checked = r.value === std;
+    r.disabled = ro;
+  }
+  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false };
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
+    r.checked = r.value === String(rules.width);
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
+    r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
     r.disabled = ro;
   }
   d.showModal();

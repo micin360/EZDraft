@@ -34,7 +34,7 @@ import { addSequence, freeGap, groupBySequence, removeSequence, renameSequence, 
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, signed, summary, valueArc, valueCells, valueSummary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
-import { addMoreScene, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
+import { addMoreScene, bibleCharacterOf, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import { clipGraphemes, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { beatParagraph, buildTreatment } from './treatment';
@@ -206,6 +206,13 @@ export class BeatBoard {
   private laneFilter = '';
   /** The filter's select in the bar and what its options show (rebuilt when lanes change, #195). */
   private laneFilterEl: HTMLSelectElement | null = null;
+  /**
+   * Tools of the toolbar that may go into „Další ▾“ when the bar is too narrow (#291), in the order they go
+   * (the least used first); `items` = the same actions in the menu.
+   */
+  private overflow: { el: HTMLElement; items: () => MenuItem[] }[] = [];
+  private moreBtn: HTMLButtonElement | null = null;
+  private fitObserver: ResizeObserver | null = null;
   private laneFilterSig = '';
   /**
    * One highlight at a time (#165 / #166): a character or the chain of a card; the other cards are
@@ -1011,13 +1018,13 @@ export class BeatBoard {
     const marks = [...el.querySelectorAll<HTMLElement>('.bb-pace, .tl-jump, .ab-jump, .tl-chrono-label, .ab-chrono-label')].map((m) => m.getAttribute('aria-label') ?? m.textContent ?? '');
     if (el.classList.contains('pace-notch')) marks.push(this.paceMark(b)?.title ?? '');
     if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
-    marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu');
+    marks.push(this.readOnly ? 'Šipky: další kartička, Ctrl+Enter: menu' : 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu, Ctrl+Enter: menu');
     el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
   }
 
   /** The keys of a card, for its tooltip (#195; screen readers hear them in its description). */
   private keysHint(): string {
-    return this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu';
+    return this.readOnly ? 'Šipky: další kartička · Ctrl+Enter: menu' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu · Ctrl+Enter (Shift+F10): menu';
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */
@@ -1217,15 +1224,17 @@ export class BeatBoard {
     cov.addEventListener('click', () => this.showCoverage(cov));
     t.append(cov);
     if (this.mode === 'timeline' && !this.byStory) t.append(this.layerSelect());
+    let clear: HTMLElement | null = null;
     if (this.byStory && !this.readOnly) {
-      const clear = btn('btn bb-chrono-clear', 'Zrušit pořadí děje', 'Vrátit pořadí děje všech kartiček podle scénáře (i se štítky)');
+      clear = btn('btn bb-chrono-clear', 'Zrušit pořadí děje', 'Vrátit pořadí děje všech kartiček podle scénáře (i se štítky)');
       clear.addEventListener('click', () => void this.clearChronoAsk());
       t.append(clear);
     }
     this.renderClear();
     t.append(h('span', 'spacer'));
+    let zoom: HTMLElement | null = null;
     if (this.mode === 'timeline' && !this.byStory) {
-      const z = h('div', 'group');
+      const z = (zoom = h('div', 'group'));
       const out = btn('btn', '−', 'Oddálit (Ctrl+kolečko)');
       out.addEventListener('click', () => this.zoomBy(1 / 1.3));
       const inn = btn('btn', '+', 'Přiblížit (Ctrl+kolečko)');
@@ -1244,8 +1253,10 @@ export class BeatBoard {
     const exp = btn('btn', 'Export pro tým', 'Uložit podklady s komentáři pro tým (.md)');
     exp.addEventListener('click', () => this.ev.exportTeam());
     team.append(split, exp);
+    let outline: HTMLElement | null = null;
+    let tr: HTMLElement | null = null;
     if (this.ev.exportOutline) {
-      const outline = btn(
+      outline = btn(
         'btn',
         'Osnova',
         `Exportovat osnovu – akty, sekvence, beaty, synopse a strany scénáře do PDF nebo textu${this.mode === 'treatment' ? '' : ' (Ctrl+P = PDF)'}`,
@@ -1254,7 +1265,7 @@ export class BeatBoard {
       team.append(outline);
     }
     if (this.ev.exportTreatment) {
-      const tr = btn(
+      tr = btn(
         'btn bb-treat-export',
         'Treatment a bible',
         `Exportovat treatment a bibli příběhu – beaty jako próza, postavy, místa, dějové linky a jejich barvy do PDF nebo textu${this.mode === 'treatment' ? ' (Ctrl+P = PDF)' : ''}`,
@@ -1263,6 +1274,105 @@ export class BeatBoard {
       team.append(tr);
     }
     t.append(team);
+
+    // „Další ▾“ (#291): the tools that do not fit the bar – the least used go first. Each keeps its name,
+    // its shortcut (as the menu's hint) and its action; the bar still scrolls when even that is not enough.
+    const item = (el: HTMLElement | null, items: () => MenuItem[]) => (el ? [{ el, items }] : []);
+    const one = (label: string, run: () => void, hint?: string, disabled = false): MenuItem => ({ label, hint, disabled, action: run });
+    const ro = this.readOnly;
+    this.overflow = [
+      ...item(tr, () => [one('Treatment a bible…', () => this.ev.exportTreatment?.(), this.mode === 'treatment' ? 'Ctrl+P' : undefined)]),
+      ...item(outline, () => [one('Osnova…', () => this.ev.exportOutline?.(), this.mode === 'treatment' ? undefined : 'Ctrl+P')]),
+      ...item(exp, () => [one('Export pro tým…', () => this.ev.exportTeam())]),
+      ...item(split, () => [one(`${split.getAttribute('aria-pressed') === 'true' ? '✓ ' : ''}Scénář vedle`, () => this.ev.toggleSplit())]),
+      ...item(zoom, () => [
+        one('Oddálit', () => this.zoomBy(1 / 1.3), 'Ctrl+kolečko'),
+        one('Přiblížit', () => this.zoomBy(1.3), 'Ctrl+kolečko'),
+        one('Celý příběh na šířku okna', () => {
+          this.setZoomPref(0);
+          this.renderMain();
+        }),
+      ]),
+      ...item(clear, () => [one('Zrušit pořadí děje…', () => void this.clearChronoAsk(), undefined, this.readOnly)]),
+      ...item(cov, () => [{ label: 'Pokrytí scénáře', submenu: this.coverageItems() }]),
+      ...item(tpl, () => [{ label: 'Struktura', disabled: ro, submenu: ro ? undefined : this.templateItems() }]),
+      ...item(addActBtn, () => [one('+ Akt', () => addActBtn.click(), undefined, ro)]),
+      ...item(addLaneBtn, () => [one('+ Linka', () => this.addLaneUI(), undefined, ro)]),
+    ];
+    const more = menuButton(btn('btn bb-more', 'Další ▾', 'Nástroje, které se do lišty nevešly'));
+    more.addEventListener('click', () => {
+      const r = more.getBoundingClientRect();
+      showContextMenu(r.left, r.bottom + 4, this.moreItems(), { opener: more, label: 'Další nástroje' });
+    });
+    t.append(more);
+    this.moreBtn = more;
+    this.fitToolbar();
+    // The bar's width (window, split view) and the tools' own (a highlight's chip, „Volné konce“) change.
+    if (!this.fitObserver && typeof ResizeObserver !== 'undefined') {
+      this.fitObserver = new ResizeObserver(() => this.fitToolbar());
+      this.fitObserver.observe(t);
+      const bar = t.closest<HTMLElement>('.bar-ctx');
+      if (bar) this.fitObserver.observe(bar);
+    }
+  }
+
+  /**
+   * Hides the tools that do not fit the context bar into „Další ▾“ (#291), the least used first; all are
+   * shown again when they fit. Only where the bar scrolls (the context bar) – the board's own bar wraps.
+   */
+  private fitToolbar() {
+    const more = this.moreBtn;
+    if (!more) return;
+    const bar = this.toolbar.closest<HTMLElement>('.bar-ctx');
+    // Read before anything is hidden (a hidden element may lose the focus at once).
+    const active = document.activeElement;
+    // Its own mark (never `hidden`: „Zrušit pořadí děje“ and „Volné konce“ hide themselves when there is
+    // nothing to do – such a tool is neither shown nor offered in the menu).
+    for (const o of this.overflow) o.el.removeAttribute('data-overflow');
+    more.hidden = true;
+    // Not shown (another workspace): measured when it is shown again (the observer).
+    if (!bar || !bar.clientWidth || !this.toolbar.getClientRects().length) return;
+    const over = () => bar.scrollWidth > bar.clientWidth + 1;
+    if (over()) {
+      more.hidden = false;
+      for (const o of this.overflow) {
+        if (o.el.hidden) continue;
+        o.el.setAttribute('data-overflow', '');
+        if (!over()) break;
+      }
+    }
+    // A focused tool that went into the menu: the focus to „Další ▾“ (never lost on the page); a focused
+    // „Další ▾“ no longer needed: the focus to the last tool it held, now back in the bar.
+    if (this.overflow.some((o) => o.el.hasAttribute('data-overflow') && o.el.contains(active))) more.focus({ preventScroll: true });
+    // „Další ▾“ hidden only while measured: it keeps the focus (a browser may drop it from a hidden element).
+    else if (active === more && !more.hidden) {
+      if (document.activeElement !== more) more.focus({ preventScroll: true });
+    } else if (active === more && more.hidden) {
+      const back = this.overflow.find((o) => !o.el.hidden && !o.el.hasAttribute('data-overflow'));
+      (back?.el.matches('button') ? back.el : back?.el.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+    }
+  }
+
+  /** The tools in „Další ▾“ as menu items – the command palette offers them like the bar's buttons (#302). */
+  overflowItems(): MenuItem[] {
+    return this.moreItems();
+  }
+
+  /** A card whose menu Ctrl+Enter would open (selected and shown in this view) – for the command palette. */
+  canCardMenu(): boolean {
+    return this.mode !== 'treatment' && this.sel?.kind === 'beat';
+  }
+
+  /** The selected card's menu (Ctrl+Enter, Shift+F10) – from the command palette; false = no card shown. */
+  cardMenu(): boolean {
+    return this.openCardMenuByKey();
+  }
+
+  /** „Další ▾“: the tools moved there, in the bar's order (one hidden on its own is not offered). */
+  private moreItems(): MenuItem[] {
+    const hidden = this.overflow.filter((o) => o.el.hasAttribute('data-overflow') && !o.el.hidden);
+    hidden.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    return hidden.flatMap((o) => o.items());
   }
 
   // ------------------------------------------------------------------ timeline view
@@ -1498,7 +1608,7 @@ export class BeatBoard {
           'tl-hint',
           ro
             ? 'Beat Board je prázdný.'
-            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra). Z klávesnice: Tab na kartičky, šipky mezi nimi, Alt+šipky posun, Enter úprava, H / Shift+H hodnota příběhu.',
+            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra). Z klávesnice: Tab na kartičky, šipky mezi nimi, Alt+šipky posun, Enter úprava, H / Shift+H hodnota příběhu, Ctrl+Enter (Shift+F10) menu kartičky.',
         ),
       );
     }
@@ -2324,19 +2434,19 @@ export class BeatBoard {
   /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-099). */
   private showTemplateMenu(anchor: HTMLElement, fallback?: HTMLElement) {
     const r = anchor.getBoundingClientRect();
-    showContextMenu(
-      r.left,
-      r.bottom + 4,
-      STRUCTURE_TEMPLATES.map(
-        (x): MenuItem => ({
-          label: x.name,
-          hint: `${x.acts.length} akty`,
-          // From the empty canvas the button is gone once a template is used: the focus goes to
-          // the canvas then (never lost on the page, D-099).
-          action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
-        }),
-      ),
-      { fallbackFocus: fallback, opener: anchor },
+    showContextMenu(r.left, r.bottom + 4, this.templateItems(fallback), { fallbackFocus: fallback, opener: anchor });
+  }
+
+  private templateItems(fallback?: HTMLElement): MenuItem[] {
+    return STRUCTURE_TEMPLATES.map(
+      (x): MenuItem => ({
+        label: x.name,
+        hint: `${x.acts.length} akty`,
+        disabled: this.readOnly,
+        // From the empty canvas the button is gone once a template is used: the focus goes to
+        // the canvas then (never lost on the page, D-099).
+        action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
+      }),
     );
   }
 
@@ -2380,12 +2490,33 @@ export class BeatBoard {
       this.redo();
       return;
     }
+    // Ctrl+Enter: the card's menu (#294) – for keyboards without the menu key, where F10 needs Fn. On a card,
+    // on the board / canvas with a card selected, or on a button of the inspector; never in a text field.
+    if (e.key === 'Enter' && mod && !e.altKey && !e.shiftKey && this.mode !== 'treatment') {
+      const card = t.closest<HTMLElement>('.tl-beat, .ab-card, .cv-card');
+      const where = card || t === this.host || t === this.canvas.el || (this.inspector.contains(t) && !!t.closest('button'));
+      if (where) {
+        // Never Enter's own action instead (the canvas would open the inspector) – no card shown: nothing.
+        e.preventDefault();
+        e.stopPropagation();
+        this.openCardMenuByKey(card);
+        return;
+      }
+    }
     // Enter / Space on a card of the timeline / acts (a tab stop, #195): its inspector.
     if ((e.key === 'Enter' || e.key === ' ') && !mod && t.matches('.tl-beat, .ab-card')) {
       e.preventDefault();
       const id = t.dataset.beat ?? t.dataset.id;
       if (id && !(this.sel?.kind === 'beat' && this.sel.id === id)) this.select({ kind: 'beat', id });
       this.focusInspector();
+      return;
+    }
+    // H / Shift+H on a button of the inspector's tags (after adding a character …, #293): the story value of the
+    // cards it shows, in every view – the focus stays on that button (the role select keeps H for its letters).
+    if (!mod && !e.altKey && shortcutLetter(e) === 'h' && this.inspector.contains(t) && t.closest('.bb-tags-sec button') && this.sel?.kind === 'beat') {
+      e.preventDefault();
+      const ids = [...this.selectedBeats()];
+      if (ids.length && !this.readOnly) this.cycleValue(ids, e.shiftKey ? -1 : 1, t.closest<HTMLElement>('[data-tag-key]')?.dataset.tagKey);
       return;
     }
     // Canvas: its own keys (only while it has the focus); nothing of the timeline's keys below.
@@ -2401,6 +2532,8 @@ export class BeatBoard {
     }
     if (e.key === 'Escape' && this.sel) {
       this.select(null);
+      // On a sequence's block (#292): the focus stays on its redrawn block.
+      if (t.matches('.tl-seq') && t.dataset.seq) this.focusSeq(t.dataset.seq);
       return;
     }
     // Esc: the selection first, then the highlight (#165).
@@ -3118,6 +3251,11 @@ export class BeatBoard {
 
   /** „Pokrytí ▾“ (D-112): „Scéna“ cards without a scene, scenes without a card, creating the missing scenes. */
   private showCoverage(anchor: HTMLElement) {
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, this.coverageItems(), { opener: anchor, label: 'Pokrytí scénáře' });
+  }
+
+  private coverageItems(): MenuItem[] {
     const cov = coverage(this.data, this.ctx.scenes);
     const items: MenuItem[] = [];
     items.push({ label: `Kartičky typu Scéna bez scény (${cov.cards.length})`, disabled: !cov.cards.length, submenu: cov.cards.length ? cov.cards.map((b) => ({ label: b.title || 'Bez názvu', action: () => this.jumpToBeat(b.id) })) : undefined });
@@ -3126,8 +3264,7 @@ export class BeatBoard {
     // Not while the canvas is locked (D-090 (4)): the card types and scenes shown may be incomplete.
     items.push({ label: `Vytvořit chybějící scény (${cov.cards.length})`, disabled: this.readOnly || !!this.canvasLock || !cov.cards.length, hint: this.canvasLock ? 'zamčeno' : undefined, action: () => void this.createMissingScenes() });
     items.push({ label: `Vytvořit kartičky pro scény (${cov.scenes.length})`, disabled: this.readOnly || !!this.canvasLock || !cov.scenes.length, hint: this.canvasLock ? 'zamčeno' : undefined, action: () => void this.createMissingCards() });
-    const r = anchor.getBoundingClientRect();
-    showContextMenu(r.left, r.bottom + 4, items, { opener: anchor, label: 'Pokrytí scénáře' });
+    return items;
   }
 
   /**
@@ -3261,9 +3398,10 @@ export class BeatBoard {
   }
 
   private computeHighlight(): HighlightSet | null {
+    this.liveCharHl();
     const x = this.hl;
     if (!x) return null;
-    const set = highlightSet(this.data, this.ctx.scenes, x);
+    const set = highlightSet(this.data, this.ctx.scenes, x, this.entities());
     // The chain's card is gone (also deleted by a colleague): the highlight ends – and is told.
     if (!set) {
       this.hl = null;
@@ -3302,8 +3440,10 @@ export class BeatBoard {
   /** A highlight in words: `what` for the chip and screen readers, `short` for a narrow toolbar. */
   private hlWhat(x: Highlight): { what: string; short: string } {
     switch (x.kind) {
-      case 'character':
-        return { what: `postava ${x.name}`, short: x.name };
+      case 'character': {
+        const n = this.charName(x);
+        return { what: `postava ${n}`, short: n };
+      }
       case 'chain': {
         const n = this.beat(x.id)?.title || 'Bez názvu';
         return { what: `řetěz „${n}“`, short: `řetěz ${n}` };
@@ -3325,11 +3465,15 @@ export class BeatBoard {
   /** Why a card is dimmed (the tooltip, and what a screen reader hears), or '' when it is not. */
   private dimNote(b: Beat): string {
     const why = dimReason(this.data, this.ctx.scenes, this.hl, this.highlight(), b);
-    const name = this.hl?.kind === 'character' ? this.hl.name : '';
+    const name = this.hl?.kind === 'character' ? this.charName(this.hl) : '';
+    // A Bible character lights its tagged cards too (#296): a dimmed card has neither.
+    const tag = this.hl?.kind === 'character' && this.hl.id ? ' a kartička nemá její štítek' : '';
     return why === 'not-speaking'
-      ? `Mimo zvýraznění: ${name} v jejích scénách nemluví.`
+      ? `Mimo zvýraznění: ${name} v jejích scénách nemluví${tag}.`
       : why === 'no-scene'
-        ? 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.'
+        ? tag
+          ? `Mimo zvýraznění: kartička nemá scénu ve scénáři ani štítek postavy ${name}.`
+          : 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.'
         : why === 'not-in-chain'
           ? 'Mimo zvýraznění: kartička není v řetězu.'
           : why === 'no-tag' && this.hl && this.hl.kind !== 'character' && this.hl.kind !== 'chain'
@@ -3345,52 +3489,53 @@ export class BeatBoard {
 
   /** The character select and the chip „Zvýrazněno: … ×“ in the toolbar (all three views). */
   private renderHighlight() {
+    this.liveCharHl();
     const box = this.hlBox;
     const focused = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.hl : undefined;
     const x = this.hl;
-    const chars = characters(this.ctx.scenes);
-    const cur = x?.kind === 'character' ? x.name : '';
-    if (cur && !chars.includes(cur)) chars.push(cur); // gone from the script meanwhile: still shown (0 cards)
     const sel = h('select', 'bb-field bb-char-filter');
     sel.dataset.hl = 'select';
-    // The tags of cards (#257): Bible characters and places, story values and lines – each its own group.
+    // Characters (#296): each once – who speaks in the scenes (as the script names them) and the Bible
+    // characters on cards; a speaker who is a Bible character (its name or an alias) is that character.
     const tags = tagHighlightChoices(this.data, this.entities());
+    const people: { key: string; label: string; hl: Highlight }[] = [];
+    const person = (hl: Highlight & { kind: 'character' }) => {
+      const key = this.charKey(hl);
+      if (!people.some((p) => p.key === key)) people.push({ key, label: `Zvýraznit postavu: ${this.charName(hl)}`, hl });
+    };
+    for (const c of characters(this.ctx.scenes)) person(this.charHl(c));
+    for (const e of tags.characters) person({ kind: 'character', name: '', id: e.id });
+    // The tags of cards (#257): Bible places, story values and lines – each its own group.
     const tagOpts: { group: string; items: { key: string; label: string; hl: Highlight }[] }[] = [
-      { group: 'Postavy ze štítků', items: tags.characters.map((e) => ({ key: `e:${e.id}`, label: `Zvýraznit postavu (štítek): ${e.name || 'Bez názvu'}`, hl: { kind: 'entity', id: e.id } as Highlight })) },
+      { group: 'Postavy', items: people },
       { group: 'Místa ze štítků', items: tags.places.map((e) => ({ key: `e:${e.id}`, label: `Zvýraznit místo: ${e.name || 'Bez názvu'}`, hl: { kind: 'entity', id: e.id } as Highlight })) },
       { group: 'Hodnota příběhu', items: tags.values.map((v) => ({ key: `v:${v}`, label: `Zvýraznit hodnotu: ${valueSign(v)} ${valueName(v).toLowerCase()}`, hl: { kind: 'value', v } as Highlight })) },
       { group: 'Linky (i další)', items: tags.lines.map((l) => ({ key: `l:${l.id}`, label: `Zvýraznit linku: ${l.name || 'Linka'}`, hl: { kind: 'line', id: l.id } as Highlight })) },
     ].filter((g) => g.items.length);
-    const curKey = !x ? '' : x.kind === 'entity' ? `e:${x.id}` : x.kind === 'value' ? `v:${x.v}` : x.kind === 'line' ? `l:${x.id}` : '';
-    const any = chars.length > 0 || tagOpts.length > 0;
+    const curKey = !x ? '' : x.kind === 'character' ? this.charKey(x) : x.kind === 'entity' ? `e:${x.id}` : x.kind === 'value' ? `v:${x.v}` : x.kind === 'line' ? `l:${x.id}` : '';
+    const any = tagOpts.length > 0;
     sel.setAttribute('aria-label', 'Zvýraznit – ostatní kartičky se ztlumí');
-    sel.title = any ? 'Zvýraznit kartičky s postavou ze scén, štítkem, hodnotou nebo linkou (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava a kartičky nemají štítky';
-    sel.append(new Option(any ? 'Zvýraznit: nic' : 'Zvýraznit: není co', '', false, !cur && !curKey));
+    sel.title = any ? 'Zvýraznit kartičky s postavou (ve scéně nebo ve štítku), místem, hodnotou nebo linkou (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava a kartičky nemají štítky';
+    sel.append(new Option(any ? 'Zvýraznit: nic' : 'Zvýraznit: není co', '', false, !curKey));
     const byKey = new Map<string, Highlight>();
-    const charGroup = tagOpts.length ? h('optgroup') : null;
-    if (charGroup) charGroup.label = 'Postavy ve scénách';
-    for (const c of chars) {
-      const o = new Option(`Zvýraznit postavu: ${c}`, `c:${c}`, false, c === cur);
-      byKey.set(`c:${c}`, { kind: 'character', name: c });
-      (charGroup ?? sel).append(o);
-    }
-    if (charGroup?.childElementCount) sel.append(charGroup);
+    // With characters only, no group around them (as before the tags, #165).
+    const flat = tagOpts.length === 1 && tagOpts[0].items === people;
     for (const g of tagOpts) {
-      const og = h('optgroup');
-      og.label = g.group;
+      const og = flat ? sel : h('optgroup');
+      if (og instanceof HTMLOptGroupElement) og.label = g.group;
       for (const it of g.items) {
         og.append(new Option(it.label, it.key, false, it.key === curKey));
         byKey.set(it.key, it.hl);
       }
-      sel.append(og);
+      if (og !== sel) sel.append(og);
     }
-    // A highlighted tag no longer offered (its last card lost it): kept selected, 0 cards.
+    // A highlight no longer offered (gone from the script, its last card lost the tag): kept selected, 0 cards.
     if (curKey && x && !byKey.has(curKey)) {
       sel.append(new Option(`Zvýraznit: ${this.hlWhat(x).what}`, curKey, false, true));
       byKey.set(curKey, x);
     }
     // Set once all options are in (an option preselected inside an optgroup is not picked up everywhere).
-    sel.value = curKey || (cur ? `c:${cur}` : '');
+    sel.value = curKey;
     sel.disabled = !any && !curKey;
     sel.addEventListener('change', () => {
       const to = byKey.get(sel.value);
@@ -3414,6 +3559,37 @@ export class BeatBoard {
     if (focused) (box.querySelector<HTMLElement>(`[data-hl="${focused}"]`) ?? sel).focus();
   }
 
+  /**
+   * The highlighted character as the Bible has it now (#296): a name of the script that has become – or is no
+   * longer – a Bible character's (added, renamed, an alias, deleted; also by a colleague) is that one character,
+   * so the select, the chips and the lit cards agree. A Bible character known only from tags keeps its id.
+   */
+  private liveCharHl() {
+    const x = this.hl;
+    if (x?.kind !== 'character' || !x.name) return;
+    const id = bibleCharacterOf(x.name, this.entities())?.id;
+    if (id === x.id) return;
+    this.hl = id ? { kind: 'character', name: x.name, id } : { kind: 'character', name: x.name };
+    this.hlCache = undefined;
+  }
+
+  /** The highlight of a character of the script: its Bible character when it is one (#296). */
+  private charHl(name: string): Highlight & { kind: 'character' } {
+    const e = bibleCharacterOf(name, this.entities());
+    return e ? { kind: 'character', name, id: e.id } : { kind: 'character', name };
+  }
+
+  /** One key per character (#296): the Bible character, else the name of the script. */
+  private charKey(x: { name: string; id?: string }): string {
+    return x.id ? `p:${x.id}` : `c:${x.name}`;
+  }
+
+  /** A highlighted character's name: as the Bible has it, else as the script. */
+  private charName(x: { name: string; id?: string }): string {
+    const e = x.id ? this.entities().find((y) => y.id === x.id) : undefined;
+    return e?.name || x.name || 'Bez názvu';
+  }
+
   /** „Postavy“ of a card: who speaks in its scenes; a name highlights that character (#165). */
   private charactersRow(b: Beat): HTMLElement {
     const row = h('div', 'bb-row bb-chars');
@@ -3425,12 +3601,14 @@ export class BeatBoard {
       return row;
     }
     const list = h('div', 'bb-chips');
+    this.liveCharHl();
     for (const n of names) {
-      const on = this.hl?.kind === 'character' && this.hl.name === n;
+      const hl = this.charHl(n);
+      const on = this.hl?.kind === 'character' && this.charKey(this.hl) === this.charKey(hl);
       const c = btn('btn small-btn bb-char', n, on ? 'Zrušit zvýraznění postavy' : `Zvýraznit kartičky s postavou ${n}`);
       c.setAttribute('aria-pressed', String(on));
       c.dataset.hlKey = `char:${n}`;
-      c.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'character', name: n }));
+      c.addEventListener('click', () => this.setHighlight(on ? null : hl));
       list.append(c);
     }
     row.append(list);
@@ -3485,9 +3663,10 @@ export class BeatBoard {
   /**
    * Every change of a card's tags goes through here (D-143): one step of the Beat Board's history; never while
    * the canvas is locked (the shared section may hold more – D-090). `focus` = the inspector's control to
-   * give the focus back to after the redraw (its `data-tag-key`), `say` = what screen readers hear.
+   * give the focus back to after the redraw (its `data-tag-key`; of several the first one enabled – a full
+   * „+ Postava ▾“ is disabled), `say` = what screen readers hear.
    */
-  private tagEdit(fn: (d: BeatBoardData) => boolean, say = '', focus = ''): boolean {
+  private tagEdit(fn: (d: BeatBoardData) => boolean, say = '', focus: string | string[] = ''): boolean {
     if (this.readOnly) return false;
     if (this.canvasLock) {
       this.lockedAttempt();
@@ -3495,22 +3674,28 @@ export class BeatBoard {
     }
     this.record();
     if (!fn(this.data)) return false;
-    const back = focus && this.inspector.contains(document.activeElement);
+    const keys = (Array.isArray(focus) ? focus : [focus]).filter(Boolean);
+    const back = keys.length > 0 && this.inspector.contains(document.activeElement);
     this.changed();
-    if (back) (this.insBody.querySelector<HTMLElement>(`[data-tag-key="${CSS.escape(focus)}"]`) ?? this.insBody.querySelector<HTMLElement>('[data-tag-key]'))?.focus();
+    if (back) {
+      const usable = (el: HTMLElement | null | undefined): el is HTMLElement => !!el && !(el as HTMLButtonElement).disabled;
+      const to = keys.map((k) => this.insBody.querySelector<HTMLElement>(`[data-tag-key="${CSS.escape(k)}"]`)).find(usable) ?? [...this.insBody.querySelectorAll<HTMLElement>('[data-tag-key]')].find(usable);
+      to?.focus();
+    }
     if (say) this.phLive.textContent = say;
     return true;
   }
 
   /** H / Shift+H (and the card menu): the next / previous story value of the cards – one step (#256). */
-  private cycleValue(ids: string[], dir: 1 | -1) {
+  /** `stay` = the inspector's control (its `data-tag-key`) that keeps the focus (H pressed on it, #293). */
+  private cycleValue(ids: string[], dir: 1 | -1, stay?: string) {
     const first = ids.map((id) => this.beat(id)).find((b): b is Beat => !!b);
     if (!first) return;
-    this.setValues(ids, nextValue(tagsOf(this.data, first.id)?.v, dir));
+    this.setValues(ids, nextValue(tagsOf(this.data, first.id)?.v, dir), stay);
   }
 
-  private setValues(ids: string[], v: StoryValue | '') {
-    this.tagEdit((d) => ids.map((id) => setValue(d, id, v)).some(Boolean), `Hodnota příběhu: ${valueName(v).toLowerCase()}${v ? ` (${valueSign(v)})` : ''}.`, `v:${v}`);
+  private setValues(ids: string[], v: StoryValue | '', stay?: string) {
+    this.tagEdit((d) => ids.map((id) => setValue(d, id, v)).some(Boolean), `Hodnota příběhu: ${valueName(v).toLowerCase()}${v ? ` (${valueSign(v)})` : ''}.`, stay ? [stay, `v:${v}`] : `v:${v}`);
   }
 
   /** The cards' tags in a card menu (#256): further lines, story value, role, characters and places. */
@@ -3629,7 +3814,7 @@ export class BeatBoard {
     if (!ro)
       lineChips.append(
         addBtn('+ Linka ▾', 'Kartička patří i do další dějové linky', 'add-line', () =>
-          free.map((l) => ({ label: l.name || 'Linka', action: () => this.tagEdit((d) => setExtraLine(d, beatId, l.id, true), `Přidána linka ${l.name || 'Linka'}.`, `l:${l.id}`) })), !free.length),
+          free.map((l) => ({ label: l.name || 'Linka', action: () => this.tagEdit((d) => setExtraLine(d, beatId, l.id, true), `Přidána linka ${l.name || 'Linka'}.`, ['add-line', `l:${l.id}`]) })), !free.length),
       );
     else if (!lineChips.childElementCount) lineChips.append(h('span', 'muted small', 'žádné'));
     linesRow.append(lineChips);
@@ -3687,7 +3872,7 @@ export class BeatBoard {
     const pick = (kind: 'character' | 'location') => ents.filter((x) => x.kind === kind && !has.has(x.id));
     if (!ro) {
       const menu = (kind: 'character' | 'location') => () =>
-        pick(kind).map((x) => ({ label: x.name || 'Bez názvu', action: () => this.tagEdit((d) => setEntity(d, beatId, x.id, true), `Přidáno: ${x.name || 'Bez názvu'}.`, `e:${x.id}`) }));
+        pick(kind).map((x) => ({ label: x.name || 'Bez názvu', action: () => this.tagEdit((d) => setEntity(d, beatId, x.id, true), `Přidáno: ${x.name || 'Bez názvu'}.`, [kind === 'character' ? 'add-char' : 'add-place', `e:${x.id}`]) }));
       entChips.append(
         addBtn('+ Postava ▾', 'Označit kartičku postavou z Bible', 'add-char', menu('character'), !pick('character').length),
         addBtn('+ Místo ▾', 'Označit kartičku místem z Bible', 'add-place', menu('location'), !pick('location').length),
@@ -3927,15 +4112,22 @@ export class BeatBoard {
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.altKey && !e.ctrlKey && !e.metaKey) {
       handled();
       this.deleteSeq(id);
+      // The block is gone: the focus to the board (never lost on the page, #292).
+      if (!this.timelineHost.contains(document.activeElement)) this.host.focus({ preventScroll: true });
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       handled();
       const d = e.key === 'ArrowLeft' ? -0.5 : 0.5;
       if (e.shiftKey) this.setSeq(id, q.s, q.l + d, `seq-len:${id}`);
       else this.setSeq(id, q.s + d, q.l, `seq-move:${id}`);
-      this.timelineHost.querySelector<HTMLElement>(`.tl-seq[data-seq="${CSS.escape(id)}"]`)?.focus();
+      this.focusSeq(id);
     }
     // The menu key / Shift+F10 come as the system's contextmenu event (as for cards, #195) – not here, or the
     // menu would open twice.
+  }
+
+  /** Focuses a sequence's block on the timeline (after a redraw replaced it); never scrolls the view. */
+  private focusSeq(id: string) {
+    this.timelineHost.querySelector<HTMLElement>(`.tl-seq[data-seq="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   }
 
   /** The sequences row of the timeline: one block per sequence of its act, „+“ to add one at the playhead. */
@@ -3966,7 +4158,12 @@ export class BeatBoard {
       el.title = `${name} · ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? '\n⚠ Překrývá se s jinou sekvencí (vzniklo souběžnou úpravou) – upravte začátek nebo délku.' : ''}\n${keys}`;
       el.setAttribute('aria-keyshortcuts', 'Enter Delete Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
       const id = r.id;
-      el.addEventListener('click', () => this.select({ kind: 'seq', id }));
+      // The click selects the block and the focus stays on it (#292): the redraw replaces the element, so its
+      // successor gets the focus – Alt+arrows and Delete act at once; only Enter goes to the inspector.
+      el.addEventListener('click', () => {
+        this.select({ kind: 'seq', id });
+        this.focusSeq(id);
+      });
       el.addEventListener('keydown', (e) => this.seqKey(e, id, el));
       el.addEventListener('contextmenu', (e) => {
         e.preventDefault();
@@ -4027,6 +4224,8 @@ export class BeatBoard {
         // Always drawn anew: clipped to the free gap, or the preview put back when nothing was applied.
         if (this.pendingExternal) this.refreshExternal(); // colleagues' changes waited for the release
         else if (moved) this.renderMain();
+        // The block dragged keeps the focus across the redraw (#292).
+        if (moved) this.focusSeq(id);
       };
       const up = () => end(true);
       const cancel = () => end(false);
@@ -4252,9 +4451,40 @@ export class BeatBoard {
     this.press = { id: pid, stop };
   }
 
+  /**
+   * The menu of a card from the keyboard without the menu key or F10 (#294): `card` = the focused card, else
+   * the selected one in the view shown. The view's own contextmenu (timeline, acts, canvas) opens it at the
+   * card, as for the menu key – one menu, the same items. False = no card shown (none selected, the
+   * treatment, hidden by the lane filter).
+   */
+  private openCardMenuByKey(card?: HTMLElement | null): boolean {
+    let el = card ?? null;
+    if (!el && this.sel?.kind === 'beat') {
+      const id = CSS.escape(this.sel.id);
+      el =
+        this.mode === 'timeline'
+          ? this.timelineHost.querySelector<HTMLElement>(`.tl-beat[data-beat="${id}"]`)
+          : this.mode === 'acts'
+            ? this.actsHost.querySelector<HTMLElement>(`.ab-card[data-id="${id}"]`)
+            : this.mode === 'canvas'
+              ? this.canvas.el.querySelector<HTMLElement>(`.cv-card[data-id="${id}"]`)
+              : null;
+    }
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, clientX: r.left + 8, clientY: r.bottom - 4 }));
+    return true;
+  }
+
   /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
   private onViewMenu(e: MouseEvent) {
     const t = e.target as HTMLElement;
+    // The menu key / Shift+F10 on a button of the inspector (#294): the menu of the card it shows – a right
+    // click (button 2) and a long press there keep the system's menu; text fields keep theirs.
+    if (e.button !== 2 && !e.ctrlKey && performance.now() - this.keyAt < 1000 && this.inspector.contains(t) && t.closest('button')) {
+      if (this.openCardMenuByKey()) e.preventDefault();
+      return;
+    }
 
     // The canvas has its own menu (D-102); the bar and the inspector keep the system one.
     if (e.defaultPrevented || this.mode === 'canvas' || this.mode === 'treatment') return;
