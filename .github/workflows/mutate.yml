@@ -1,8 +1,10 @@
 # G4 mutations on GitHub Actions (D-188), called from gate.yml (input "mutations" of a manual run):
 #   gh workflow run gate.yml --ref <branch> -F mutations=@mutations.json
 # The mutations are data of the run – never commits; every job starts from a clean checkout of the branch
-# head. One job per web mutation (its suites), Rust mutations one after another on Windows (build cache
-# of D-187). Result: artifact "mutation-summary" (summary.json, summary.md) and the run's summary.
+# head. The web suites first run without any mutation (baseline); then one job per web mutation (its suites,
+# at most 6 at once), Rust mutations one after another on Windows (build cache of D-187, baseline first).
+# Result: KILLED / SURVIVED / BAD PATTERN (/ INVALID) in the run's summary and the artifact "mutation-summary"
+# (summary.json, summary.md). At most 40 mutations per run; all inputs together at most 65 535 characters.
 name: Mutations
 
 on:
@@ -23,6 +25,7 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       rust: ${{ steps.plan.outputs.rust }}
       suites: ${{ steps.plan.outputs.suites }}
+      total: ${{ steps.plan.outputs.total }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,8 +126,12 @@ jobs:
           pattern: result-*
           path: results
           merge-multiple: true
-      - run: node scripts/ci-mutation.mjs summary results >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Fails when a mutation has no result (its job did not finish); the table is written either way.
+      - env:
+          TOTAL: ${{ needs.plan.outputs.total }}
+        run: node scripts/ci-mutation.mjs summary results >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-summary
           path: |

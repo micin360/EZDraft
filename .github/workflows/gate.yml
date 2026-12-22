@@ -6,7 +6,9 @@
 #   writes the build cache that gate/** and check/** branches read (a branch reads its own caches
 #   and main's, never another branch's).
 # - Manual run on a session branch (D-188), only by people with write access, on its exact head:
-#     gh workflow run gate.yml --ref <branch> -f suites="a b c"       only these suites (Linux)
+#     gh workflow run gate.yml --ref <branch> -f typecheck=true       quick: only the type check (Linux)
+#     gh workflow run gate.yml --ref <branch> -f suites="a b c"       quick: only these suites (Linux)
+#       (both together: the type check alongside the suites; no build, no Rust)
 #     gh workflow run gate.yml --ref <branch> -F mutations=@m.json    G4 mutations (mutate.yml)
 #   Mutations are data of the run, never commits of the branch. (Browser checks: browser.yml.)
 # Nothing else (other pushes, pull requests, forks) triggers it.
@@ -28,8 +30,12 @@ on:
         description: Run the Rust tests even without a change in src-tauri
         type: boolean
         default: false
+      typecheck:
+        description: 'Quick: only the type check of the app and the tests (with suites: alongside them)'
+        type: boolean
+        default: false
       suites:
-        description: Only these test suites, space separated (no type check, no Rust)
+        description: 'Quick: only these test suites, space separated (no build, no Rust)'
         type: string
         default: ''
       mutations:
@@ -40,17 +46,18 @@ on:
 permissions:
   contents: read
 
-# A newer run of the same kind on the same branch cancels the older one.
+# A newer run of the same kind on the same branch cancels the older one (full or quick, per runner);
+# mutation runs never (a set split into two runs must finish both).
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ inputs.suites && 's' || '' }}${{ inputs.mutations && 'm' || '' }}
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ (inputs.suites || inputs.typecheck) && 'q' || '' }}${{ inputs.mutations && format('m{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   test:
     if: ${{ github.ref != 'refs/heads/main' && !inputs.mutations }}
-    name: Test${{ startsWith(github.ref, 'refs/heads/gate/') && ' and build' || '' }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
+    name: ${{ (inputs.suites || inputs.typecheck) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
     runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }}
-    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/gate/') && 30 || 20 }}
+    timeout-minutes: ${{ (inputs.suites || inputs.typecheck) && 10 || (startsWith(github.ref, 'refs/heads/gate/') && 30 || 20) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,22 +67,41 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
-      # Manual run with chosen suites: only them (names checked, passed through the environment).
-      - name: Chosen suites
-        if: inputs.suites
+      # Quick manual run (D-188): the type check of the app and of the tests and/or the chosen suites, all
+      # at once; each part's output is printed whole when it ends. Inputs only through the environment.
+      - name: Quick check
+        if: inputs.suites || inputs.typecheck
         shell: bash
         env:
           SUITES: ${{ inputs.suites }}
+          TYPECHECK: ${{ inputs.typecheck }}
         run: |
-          [[ "$SUITES" =~ ^[A-Za-z0-9_\ -]+$ ]] || { echo "::error::suites: jen názvy sad oddělené mezerou"; exit 1; }
-          node tests/run.mjs $SUITES
+          if [ -n "$SUITES" ] && ! [[ "$SUITES" =~ ^[A-Za-z0-9_\ -]+$ ]]; then
+            echo "::error::suites: jen názvy sad oddělené mezerou"; exit 1
+          fi
+          log="$RUNNER_TEMP/quick"; mkdir -p "$log"; parts=()
+          if [ "$TYPECHECK" = true ]; then
+            npx tsc --noEmit > "$log/tsc-app.log" 2>&1 & parts+=("tsc-app:$!")
+            npx tsc -p tests > "$log/tsc-tests.log" 2>&1 & parts+=("tsc-tests:$!")
+          fi
+          if [ -n "$SUITES" ]; then
+            node tests/run.mjs $SUITES > "$log/suites.log" 2>&1 & parts+=("suites:$!")
+          fi
+          failed=0
+          for p in "${parts[@]}"; do
+            name=${p%%:*}
+            if wait "${p#*:}"; then state=OK; else state=FAILED; failed=1; fi
+            echo "::group::$name: $state"; cat "$log/$name.log"; echo "::endgroup::"
+            echo "- $name: $state" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ $failed = 1 ]; then echo "::error::Rychlá kontrola selhala"; exit 1; fi
       # Type check of the app first, so a type error fails in seconds, not after the suites.
-      - if: ${{ !inputs.suites }}
+      - if: ${{ !inputs.suites && !inputs.typecheck }}
         run: npm run typecheck
       # The suites (and the type check of the tests) exactly as package.json defines npm test.
-      - if: ${{ !inputs.suites }}
+      - if: ${{ !inputs.suites && !inputs.typecheck }}
         run: npm test
-      - if: ${{ !inputs.suites && startsWith(github.ref, 'refs/heads/gate/') }}
+      - if: ${{ !inputs.suites && !inputs.typecheck && startsWith(github.ref, 'refs/heads/gate/') }}
         run: npm run build
 
   mutations:
@@ -86,7 +112,7 @@ jobs:
 
   # Decides on a cheap Linux runner whether the Windows Rust job is needed at all.
   changes:
-    if: ${{ !inputs.suites && !inputs.mutations }}
+    if: ${{ !inputs.suites && !inputs.typecheck && !inputs.mutations }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

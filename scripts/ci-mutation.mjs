@@ -10,7 +10,8 @@
  *   node scripts/ci-mutation.mjs summary <dir> merge result-*.json from <dir> into out/summary.json and a Markdown table
  *
  * KILLED = a test failed (it caught the mutation); SURVIVED = all passed (a gap or an equivalent mutation);
- * INVALID = the text to replace is missing or not unique, or the entry is malformed.
+ * BAD PATTERN = the text to replace is missing or not unique, or the entry is malformed (it never ran);
+ * INVALID = the Rust tests fail even without the mutation, so the mutation says nothing.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -78,11 +79,12 @@ if (cmd === 'plan') {
   const all = load();
   const web = all.filter((m) => !m.invalid && !isRust(m));
   const rust = all.filter((m) => !m.invalid && isRust(m));
-  save('result-plan.json', all.filter((m) => m.invalid).map((m) => ({ id: m.id, file: m.file, result: 'INVALID', fails: [m.invalid] })));
+  save('result-plan.json', all.filter((m) => m.invalid).map((m) => ({ id: m.id, file: m.file, result: 'BAD PATTERN', fails: [m.invalid] })));
   const suites = [...new Set(web.flatMap((m) => m.suites))].join(' ');
   console.log(`web=${JSON.stringify(web.map((m) => m.id))}`);
   console.log(`rust=${rust.length ? 'true' : 'false'}`);
   console.log(`suites=${suites}`);
+  console.log(`total=${all.length}`);
 } else if (cmd === 'run') {
   const m = load().find((x) => x.id === arg && !x.invalid && !isRust(x));
   if (!m) throw new Error(`no valid web mutation ${arg}`);
@@ -101,11 +103,14 @@ if (cmd === 'plan') {
     .filter((f) => /^result-.*\.json$/.test(f))
     .flatMap((f) => JSON.parse(readFileSync(join(arg, f), 'utf8')));
   const count = (r) => rows.filter((x) => x.result === r).length;
-  const totals = { KILLED: count('KILLED'), SURVIVED: count('SURVIVED'), INVALID: count('INVALID') };
+  const totals = { KILLED: count('KILLED'), SURVIVED: count('SURVIVED'), 'BAD PATTERN': count('BAD PATTERN'), INVALID: count('INVALID') };
+  // A job that did not finish (cancelled, timed out, npm ci failed) leaves no result: the run must not look complete.
+  const missing = Number(process.env.TOTAL) - rows.length;
   save('summary.json', { totals, mutations: rows });
   const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').slice(0, 200);
   const md = [
-    `### Mutace: ${totals.KILLED} zabito, ${totals.SURVIVED} přežilo, ${totals.INVALID} neplatných`,
+    `### Mutace: ${totals.KILLED} zabito, ${totals.SURVIVED} přežilo, ${totals['BAD PATTERN']} chybný vzor, ${totals.INVALID} neplatných` +
+      (missing ? `, **${missing} bez výsledku**` : ''),
     '',
     '| id | výsledek | soubor | sady | s | první chyby |',
     '|---|---|---|---|---|---|',
@@ -113,6 +118,10 @@ if (cmd === 'plan') {
   ].join('\n');
   writeFileSync(join(out, 'summary.md'), md + '\n');
   console.log(md);
+  if (missing) {
+    console.error(`::error::${missing} mutací nemá výsledek (job nedoběhl) – sada není úplná.`);
+    process.exit(1);
+  }
 } else {
   console.error('usage: node scripts/ci-mutation.mjs plan | run <id> | rust | summary <dir>');
   process.exit(2);
