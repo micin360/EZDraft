@@ -39,6 +39,7 @@ export interface WorkAppHost {
 }
 
 export const STATUSES_FULL = `Stavů je nejvíc, kolik projekt unese (${WORK_STATUSES_MAX}) – nejdřív nějaký smažte.`;
+export const SUGGESTED_HAD = 'Projekt už stavy má (mezitím je přidal kolega) – vyberte stav v nabídce Stav.';
 export const UNDO_SKIPPED = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
 
 export class WorkApp {
@@ -126,11 +127,13 @@ export class WorkApp {
 
   /** „Přidat navržené stavy“ (Beat Board): one step of the editor's history; then the menus offer them. */
   addSuggested(): boolean {
-    let full = false;
+    let had = false;
     const ok = this.edit((w) => {
-      full = !addSuggestedStatuses(w);
-    }, `Přidány navržené stavy ${SUGGESTED_STATUSES.map((s) => s.name).join(', ')} – stav teď vyberte v nabídce Stav. (Vrátí je Zpět ve scénáři.)`);
-    if (full && workOf(this.host.project()).statuses.length >= WORK_STATUSES_MAX) this.host.notice(STATUSES_FULL);
+      had = w.statuses.length > 0;
+      addSuggestedStatuses(w);
+    }, `Přidány navržené stavy ${SUGGESTED_STATUSES.map((s) => s.name).join(', ')} – stav teď vyberte v nabídce Stav. (Vrátí je Zpět v Editoru, ne na plátně.)`);
+    // The menu was older than the project's statuses (a collaborator added some meanwhile): nothing added.
+    if (had) this.host.notice(SUGGESTED_HAD);
     return ok;
   }
 

@@ -12,10 +12,11 @@ import 'fake-indexeddb/auto';
   return o;
 };
 const { BeatBoard } = await import('../src/beatboard');
-const { WorkApp } = await import('../src/workapp');
+const { SUGGESTED_HAD, WorkApp } = await import('../src/workapp');
+const { statusItems } = await import('../src/workmenus');
 const { newProject } = await import('../src/types');
 const { newBeat } = await import('../src/story');
-const { boardMark, workOf } = await import('../src/work');
+const { addStatus, boardMark, ensureWork, workOf } = await import('../src/work');
 const { cardKey } = await import('../src/workdata');
 type MenuItem = import('../src/contextmenu').MenuItem;
 type StepSide = import('../src/editor').StepSide;
@@ -54,6 +55,7 @@ document.body.append(bar, host);
 board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, workUi: () => app.ui }, bar);
 const data = p.beatBoard;
 const A = newBeat(data, 'lane1', 2, { title: 'Setkání', length: 6 });
+const B = newBeat(data, 'lane2', 10, { title: 'Zrada', length: 5 });
 board.load(data);
 board.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
 board.setVisible(true);
@@ -68,6 +70,8 @@ const SUG = 'Přidat navržené stavy (Rozpracováno, K revizi, Hotovo)';
 
 // The card's menu: one item adds the suggested statuses, none of them is offered to pick yet.
 eq('card menu „Stav“ without statuses: the item to add them, no suggestion to pick', labels(statusMenu()), [SUG, 'Bez stavu', 'Upravit stavy…']);
+const both = (board['tagMenus']([A.id, B.id]) as MenuItem[]).find((m) => m.label === 'Stav')!;
+eq('… the same for two selected cards', [both.disabled, labels(both.submenu!)], [false, [SUG, 'Bez stavu', 'Upravit stavy…']]);
 
 // The inspector's „Stav ▾“: the same menu, a real menu of the page (keyboard, screen reader).
 board['select']({ kind: 'beat', id: A.id });
@@ -85,7 +89,7 @@ eq('inspector: a menu button, its menu named by it, the item a menu item', [stat
 add!.click();
 await settle();
 eq('added: the three statuses, one editor step, no mark, nothing in the canvas\' history', [names(), side.length, mark(), board['history'].canUndo], [['Rozpracováno', 'K revizi', 'Hotovo'], 1, undefined, false]);
-eq('… said, with where to pick and how to undo', notices.at(-1), 'Přidány navržené stavy Rozpracováno, K revizi, Hotovo – stav teď vyberte v nabídce Stav. (Vrátí je Zpět ve scénáři.)');
+eq('… said, with where to pick and how to undo', notices.at(-1), 'Přidány navržené stavy Rozpracováno, K revizi, Hotovo – stav teď vyberte v nabídce Stav. (Vrátí je Zpět v Editoru, ne na plátně.)');
 eq('… the focus back on „Stav ▾“ (the inspector kept), the menu closed', [document.activeElement === statBtn(), menuEl(), statBtn().getAttribute('aria-expanded')], [true, null, 'false']);
 
 // Zpět after action 1 (the editor's): the statuses go; Znovu brings them.
@@ -120,6 +124,50 @@ eq('the card\'s menu: picked, one more board step', mark(), { s: workOf(p).statu
 board.undo();
 await settle();
 eq('… Zpět: the previous status', mark(), { s: kRevizi });
+
+// Zpět in the editor while a card has one of the added statuses: the card shows none; Znovu shows it again.
+(document.activeElement as HTMLElement | null)?.blur();
+side[0].undo();
+await settle();
+eq('Zpět in the editor with a card marked: no statuses, the card says „Bez stavu“ (its mark kept)', [names(), statBtn().textContent, mark()], [[], 'Bez stavu ▾', { s: kRevizi }]);
+side[0].redo();
+await settle();
+eq('… Znovu: the card has „K revizi“ again', [names().length, statBtn().textContent], [3, 'K revizi ▾']);
+
+// A menu older than the statuses (a collaborator added some while it was open): its item adds nothing, says so.
+{
+  const r = newProject();
+  delete r.work;
+  const stale = new WorkApp({ ...app['host'], project: () => r });
+  const item = statusItems(stale.ui, undefined, () => {}, true)[0];
+  addStatus(ensureWork(r), 'Od kolegy', '#123456');
+  const before = side.length;
+  item.action!();
+  eq('stale menu: nothing added (no suggestions twice), no step, said', [workOf(r).statuses.map((s) => s.name), side.length - before, notices.at(-1)], [['Od kolegy'], 0, SUGGESTED_HAD]);
+}
+
+// The dialog's „Přidat navržené stavy“ (Úkoly a stavy › Stavy): the same addition, one editor step.
+{
+  const r = newProject();
+  delete r.work;
+  const dlgApp = new WorkApp({ ...app['host'], project: () => r });
+  dlgApp.view.open('statuses');
+  await settle();
+  const sug = () => dlgApp.view['dlg'].querySelector<HTMLButtonElement>('[data-key="add-suggested"]');
+  const before = side.length;
+  sug()!.click();
+  await settle();
+  eq('dialog: the suggested statuses added, one step, the button gone', [workOf(r).statuses.map((s) => s.name), side.length - before, sug()], [['Rozpracováno', 'K revizi', 'Hotovo'], 1, null]);
+  side.pop()!.undo();
+  await settle();
+  eq('… Zpět: none again, the button back', [workOf(r).statuses.length, !!sug()], [0, true]);
+  // Opened before a collaborator added a status: the button adds nothing.
+  addStatus(ensureWork(r), 'Od kolegy', '#123456');
+  sug()!.click();
+  await settle();
+  eq('… a collaborator\'s status meanwhile: nothing added, no step', [workOf(r).statuses.map((s) => s.name), side.length - before], [['Od kolegy'], 0]);
+  dlgApp.view['dlg'].close();
+}
 
 // Read-only: the item adds nothing (the menu itself is disabled on a read-only board).
 const q = newProject();
