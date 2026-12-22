@@ -220,6 +220,144 @@
 .research.read-only .rs-detail input {
   background: transparent;
 }
+/* Linked notes (#352, D-176): kinds, two notes side by side, [[ suggestion, links of the text, README. */
+.rs-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.rs-kind-btn {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text-1);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+.rs-kind-btn:hover {
+  background: var(--bg-hover);
+}
+.rs-kind-btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.rs-item.rs-beside {
+  border-color: var(--border-ctl);
+  border-style: dashed;
+}
+.rs-split-btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.rs-layout.rs-split {
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr) minmax(0, 1fr);
+}
+.rs-main2 {
+  position: relative;
+  border-left: 1px solid var(--border);
+}
+.rs-close2 {
+  position: sticky;
+  top: 0;
+  float: right;
+  z-index: 1;
+}
+.rs-meta {
+  align-items: flex-end;
+}
+.rs-meta > .rs-field {
+  flex: 0 1 200px;
+}
+.rs-readme {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--ctl-h);
+  cursor: pointer;
+}
+.rs-readme input {
+  width: 18px;
+  height: 18px;
+}
+.rs-tpl-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--ctl-h);
+}
+.rs-detail .rs-field {
+  position: relative;
+}
+.rs-suggest {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  width: min(420px, 100%);
+  max-height: 280px;
+  overflow: auto;
+  margin-top: 2px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-panel);
+  box-shadow: var(--sh-2);
+}
+.rs-suggest-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: var(--r-2);
+  cursor: pointer;
+}
+.rs-suggest-item:hover,
+.rs-suggest-item[aria-selected='true'] {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.rs-suggest-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rs-suggest-sub {
+  flex: none;
+  color: var(--text-2);
+  font-size: 0.85em;
+}
+.rs-textlinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rs-textlink {
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.rs-textlink.rs-missing {
+  border-style: dashed;
+  color: var(--text-2);
+}
+.rs-readme-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.rs-readme-dialog h2 {
+  margin: 4px 0 8px;
+}
+.rs-readme-text {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 720px) {
   .rs-layout {
     grid-template-columns: 1fr;
@@ -231,6 +369,14 @@
   }
   .rs-grid .rs-field.wide {
     grid-column: auto;
+  }
+  .rs-layout.rs-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(160px, 30%) 1fr 1fr;
+  }
+  .rs-main2 {
+    border-left: 0;
+    border-top: 1px solid var(--border);
   }
 }
 

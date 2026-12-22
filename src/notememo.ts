@@ -18,7 +18,9 @@ type Store = Record<string, NoteMemo & { at: number }>;
 function read(): Store {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) ?? '{}') as unknown;
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Store) : {};
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+    // Only well-formed entries (a damaged one never blocks writing the others).
+    return Object.fromEntries(Object.entries(v).filter(([, m]) => m && typeof m === 'object' && !Array.isArray(m))) as Store;
   } catch {
     return {};
   }
