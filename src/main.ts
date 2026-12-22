@@ -41,6 +41,7 @@ import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, move
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
+import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeHost } from './noticehost';
@@ -1392,7 +1393,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   const now = editor.getBlocks();
   if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
-    // text, so Zpět gives them back as well (#193).
+    // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
     editor.replaceBlocks(p.blocks, focus, true);
     state.noRevision = !revision;
     try {
@@ -2189,7 +2190,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
-  editor.applyExternal(p.blocks, keepHistory);
+  editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
   pr.meta = p.meta;
@@ -2507,7 +2508,13 @@ function backupFile(id: string): Prepared | string {
 
 function currentProject(): Project {
   // The old list of plot lines is only ever written derived from the lines (D-132).
-  return { ...state.project, blocks: editor.getBlocks(), plotLines: plotMirror(state.project.beatBoard.lanes) };
+  const blocks = editor.getBlocks();
+  const out: Project = { ...state.project, blocks, plotLines: plotMirror(state.project.beatBoard.lanes) };
+  // The formatting of the text (#353, D-175) as the editor has it; none = no section.
+  const marks = editor.getTextMarks(blocks);
+  if (marks.length) out.textMarks = marks;
+  else delete out.textMarks;
+  return out;
 }
 
 function loadProject(p: Project) {
@@ -2549,7 +2556,7 @@ function loadProject(p: Project) {
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
-  editor.load(p.blocks);
+  editor.load(p.blocks, p.textMarks);
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard);
   shotView.load();
@@ -2616,8 +2623,8 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock);
-  return toFountain(out.meta, out.blocks);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks));
+  return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
 function suggestName(kind: FileKind): string {
@@ -2772,14 +2779,16 @@ async function importVersionFile(): Promise<string | null> {
       p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      if (parsed.textMarks) p.textMarks = parsed.textMarks;
       p = normalizeProject(JSON.parse(JSON.stringify(p)));
     } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
       p = normalizeProject(JSON.parse(f.content));
     } else {
-      const { meta, blocks } = parseFountain(f.content);
+      const { meta, blocks, textMarks } = parseFountain(f.content);
       p = newProject(blocks);
       p.meta = { ...p.meta, ...meta };
+      if (textMarks) p.textMarks = textMarks;
     }
   } catch (e) {
     if (e instanceof FdxError) return e.message;
@@ -3296,9 +3305,9 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock)
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks))
         : format === 'fountain'
-          ? toFountain(meta, out.blocks)
+          ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
               { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])) },
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
