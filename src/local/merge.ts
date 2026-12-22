@@ -23,6 +23,7 @@ import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, next
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
 
@@ -568,6 +569,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const R = byId(remote);
   const M = byId(merged);
   const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check, seen, narrow });
+  /** Image paragraphs added by the merge (#359, D-177): put in after the loop, under `after`. */
+  const extraImages: { after: string | null; block: Project['blocks'][number] }[] = [];
   for (const m of merged.blocks) {
     const v = ap.views.get(m.id);
     const l = v ? v.local : L.get(m.id);
@@ -609,6 +612,16 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
     if (dual === 1 && m.type === 'character') m.dual = 1;
     else delete m.dual;
+    // An image paragraph's picture (#359, D-177): the picture (address and size in pixels) and its width
+    // each from the side that changed it. Both replacing it with different pictures: the local one here,
+    // the other in an image paragraph of its own right under it – no picture is lost.
+    const img = mergeImage(o?.img, l.img, r.img);
+    if (img && m.type === 'image') {
+      m.img = img;
+      if (l.img && r.img && o?.img && l.img.src !== o.img.src && r.img.src !== o.img.src && l.img.src !== r.img.src) {
+        extraImages.push({ after: m.id, block: { id: `${m.id}.${r.img.src.slice(2, 10)}`, type: 'image', text: '', img: r.img } });
+      }
+    } else delete m.img;
   }
   // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
   // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
@@ -688,6 +701,20 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         fieldSide.set(id, side);
       }
     }
+    // An image paragraph deleted on one side whose picture the other side replaced (#359, D-177): no record
+    // can hold a picture – the paragraph stays (with the other side's picture), deleting it again is one step.
+    const kept = [L.get(id), R.get(id)].find((x) => x?.type === 'image' && x.img && o.type === 'image' && x.img.src !== o.img?.src);
+    if (kept) {
+      const order = (kept === L.get(id) ? local : remote).blocks;
+      const at = order.findIndex((x) => x.id === id);
+      let after: string | null = null;
+      for (let k = at - 1; k >= 0; k--) if (M.has(order[k].id)) {
+        after = order[k].id;
+        break;
+      }
+      extraImages.push({ after, block: { ...kept } });
+      continue;
+    }
     const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
     if (!edited) continue;
     if (edited === L.get(id)) lostHere.add(id);
@@ -707,6 +734,15 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     record(g.id, 'text', g.other);
   }
 
+  for (const { after, block } of extraImages) {
+    if (merged.blocks.some((x) => x.id === block.id)) continue;
+    const at = after === null ? 0 : merged.blocks.findIndex((x) => x.id === after) + 1;
+    merged.blocks.splice(at, 0, block);
+  }
+  // The pictures the merged script shows (#359, D-177): from either version (one address = one picture).
+  const pics = keptImages([...merged.blocks, ...(merged.stash?.paras ?? [])], { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
+  if (pics) merged.scriptImages = pics;
+  else delete merged.scriptImages;
   const report = recordConflicts(merged, cands, opts, known);
   // Conflict copies another device made, new here (#29): in neither the base nor the local list.
   const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
@@ -801,13 +837,14 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  // The formatting (#353) of an element counts only when it has some, so plain projects compare as before.
+  // The formatting (#353) and an image paragraph's picture (#359) of an element count only when it has some,
+  // so plain projects compare as before.
   const blocks = (p: Project) => {
     const fmt = groupMarks(p.textMarks);
     return stableStringify(
       p.blocks.map((x) => {
         const fk = spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
-        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : [])];
+        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : []), ...(x.img ? [imageKey(x.img)] : [])];
       }),
     );
   };
@@ -832,4 +869,15 @@ export function sameWork(a: Project, b: Project): boolean {
 export function bumpRev(p: Project): Project {
   p.rev = nextRev(p);
   return p;
+}
+
+/**
+ * An image paragraph's reference merged (#359, D-177): the picture (address, size in pixels) and the width
+ * each from the side that changed it against the base (both: the local one).
+ */
+function mergeImage(o: BlockImage | undefined, l: BlockImage | undefined, r: BlockImage | undefined): BlockImage | undefined {
+  if (!l || !r) return sameImage(l, o) ? r : l;
+  const pic = o && l.src === o.src && l.w === o.w && l.h === o.h ? r : l;
+  const size = (l.size ?? 100) !== (o?.size ?? 100) ? l.size : r.size;
+  return { src: pic.src, w: pic.w, h: pic.h, ...(size ? { size } : {}) };
 }

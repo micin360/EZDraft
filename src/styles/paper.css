@@ -309,3 +309,44 @@ body.scenes-locked .script .el[data-type='scene']::after {
   right: calc(var(--page-w) - 7.5in);
 }
 
+
+/* An image paragraph (#359, D-177): the picture in a box --img-w wide and --img-lines lines tall (scriptimages.ts
+   imageBox – the lines the pagination counts), centred, its proportions kept; the caption under it. The editor
+   draws the picture as the element's ::before (no node, so the caption stays the element's only text); the
+   print has an <img class="pimg"> (print.ts imageEl). */
+.el[data-type='image'] {
+  text-align: center;
+}
+.script .el[data-type='image']::before {
+  content: '';
+  display: block;
+  width: var(--img-w, 6in);
+  height: calc(var(--line) * var(--img-lines, 3));
+  margin: 0 auto;
+  background: var(--img, none) center / contain no-repeat;
+}
+.script .el[data-type='image'][data-img-missing]::before,
+.el[data-type='image'] > div.pimg {
+  content: 'Obrázek není k dispozici';
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 1px dashed var(--paper-note-line);
+  color: var(--paper-note-ink);
+  font-size: 9pt;
+}
+.el[data-type='image'] > .pimg {
+  box-sizing: border-box;
+  width: var(--img-w, 6in);
+  height: calc(var(--line) * var(--img-lines, 3));
+  margin: 0 auto;
+  object-fit: contain;
+}
+.el[data-type='image'] > img.pimg {
+  display: block;
+}
+/* Where pictures dragged over the script go (#359): under the outlined paragraph (scriptimageview.ts). */
+.script .el.img-drop {
+  box-shadow: 0 3px 0 0 var(--paper-note-line);
+}

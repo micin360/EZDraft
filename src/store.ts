@@ -49,6 +49,7 @@ import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickF
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
+import { imageKey } from './scriptimages';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -1124,7 +1125,7 @@ const BASES_MAX = 4;
  */
 export function distance(a: Project, b: Project): number {
   // A cue's dual dialogue mark (#350, D-170) makes another block.
-  const key = (x: Project['blocks'][number]) => `${x.id}\u0000${x.type}\u0000${x.text}${x.dual === 1 ? '\u0000^' : ''}`;
+  const key = (x: Project['blocks'][number]) => `${x.id}\u0000${x.type}\u0000${x.text}${x.dual === 1 ? '\u0000^' : ''}${x.img ? `\u0000${imageKey(x.img)}` : ''}`;
   const ka = new Set(a.blocks.map(key));
   const kb = new Set(b.blocks.map(key));
   let d = 0;
