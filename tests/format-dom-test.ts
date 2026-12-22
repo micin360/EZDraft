@@ -79,18 +79,19 @@ function type(text: string) {
     const sel = window.getSelection()!;
     const node = sel.focusNode!;
     const at = sel.focusOffset;
-    let tn: Node = node;
-    let end = at + 1;
+    // The caret by its element and offset there: drawing the formats anew replaces the text nodes.
+    const host = (node.nodeType === 3 ? node.parentElement : (node as Element))!.closest<HTMLElement>('[data-id]')!;
+    const r0 = document.createRange();
+    r0.selectNodeContents(host);
+    r0.setEnd(node, at);
+    const off = r0.toString().length;
     // insertData keeps the caret where it was (a rewrite of nodeValue would move it to the node's start).
     if (node.nodeType === 3) (node as Text).insertData(at, ch);
-    else {
-      tn = document.createTextNode(ch);
-      node.insertBefore(tn, node.childNodes[at] ?? null);
-      end = 1;
-    }
+    else node.insertBefore(document.createTextNode(ch), node.childNodes[at] ?? null);
     root.dispatchEvent(new Event('input', { bubbles: true }));
+    const [n2, o2] = point(host.dataset.id!, off + 1);
     const r = document.createRange();
-    r.setStart(tn, Math.min(end, (tn.nodeValue ?? '').length));
+    r.setStart(n2, o2);
     r.collapse(true);
     sel.removeAllRanges();
     sel.addRange(r);

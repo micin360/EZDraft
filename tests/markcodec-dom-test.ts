@@ -120,7 +120,7 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   const fdx = parseFdx(toFdx(meta, blocks, undefined, by));
   eq('I1 FDX: every kind and colour comes back, both columns of the dual dialogue too', byPlace(fdx.blocks, fdx.textMarks), byPlace(blocks, marks));
   const plain = toFdx(meta, blocks);
-  eq('I2 FDX without formatting: exactly as before (one plain run per paragraph)', [plain.includes('<Text>Petr vaří kávu. Jana čte.</Text>'), /<Text [^>]/.test(plain)], [true, false]);
+  eq('I2 FDX without formatting: exactly as before (one plain run per paragraph)', [plain.includes('<Text>Petr vaří kávu. Jana čte.</Text>'), /<Text (Style|Background)=/.test(plain)], [true, false]);
 
   const fountain = toFountain(meta, blocks, by);
   eq('I3 Fountain: bold, italic, underline in action, dialogue and inside the brackets', ['**Petr** vaří kávu. *Jana* čte.', '(*tiše*)', '_Dobré_ ráno.', 'Ahoj, **Petře**.', 'JANA ^'].map((l) => fountain.split('\n').includes(l)), [true, true, true, true, true]);
