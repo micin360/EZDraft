@@ -17,6 +17,7 @@ import {
   targetStep,
   type LayoutStep,
 } from './pagelayout';
+import { shortcutLetter } from './keys';
 import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
 
@@ -26,13 +27,16 @@ export interface PageTargetHost {
   pages(): number;
   /** Why the layout can't be changed now (read-only), or null. */
   locked(): string | null;
-  /** Applies and records a step (one Zpět); false = refused. */
+  /** Applies and records a step (one Zpět) and then tells recorded(); false = refused. */
   step(s: LayoutStep): boolean;
   /** A short message (the status line of the app). */
   say(msg: string): void;
   openSettings(): void;
   /** Takes typing not yet tracked into the project (before the script is measured). */
   flush(): void;
+  /** Zpět / Znovu of the app's history (the dialog calls them only for its own steps). */
+  undo(): void;
+  redo(): void;
 }
 
 /** The status bar's „/ 90 (+4)“ – empty without a target. */
@@ -54,6 +58,9 @@ export class PageTargetView {
   private now: HTMLElement;
   private layout: HTMLElement;
   private err: HTMLElement;
+  /** Layout steps made while the dialog is open (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
+  private done = 0;
+  private undone = 0;
 
   constructor(private host: PageTargetHost) {
     const d = document.createElement('dialog');
@@ -101,6 +108,32 @@ export class PageTargetView {
       this.commit();
     });
     this.input.addEventListener('change', () => this.commit());
+    // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside the number field: Zpět / Znovu of the changes made in this
+    // dialog only (#338, as the colours' #306); the field keeps its own. On the dialog itself, not only its
+    // form: a key let through would be the browser's own undo – never the script's typing from before.
+    d.addEventListener('keydown', (e) => {
+      const t = e.target as HTMLElement;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || t.tagName === 'INPUT') return;
+      const k = shortcutLetter(e);
+      if (k !== 'z' && k !== 'y') return;
+      e.preventDefault();
+      if (k === 'y' || e.shiftKey) {
+        if (!this.undone) return;
+        this.undone--;
+        this.done++;
+        this.host.redo();
+      } else {
+        if (!this.done) return;
+        this.done--;
+        this.undone++;
+        this.host.undo();
+      }
+      this.refresh();
+    });
+    d.addEventListener('close', () => {
+      this.done = 0;
+      this.undone = 0;
+    });
     document.body.append(d);
   }
 
@@ -136,6 +169,16 @@ export class PageTargetView {
     q('fit').title = std ? 'Projekt zachovává standardní rozvržení (Soubor › Nastavení…).' : f.target === undefined ? 'Nejdřív nastavte cíl.' : 'Mírně upraví okraje a řádkování, aby scénář měl cílový počet stran.';
     q('reset').disabled = !!locked || !hasFitted(p);
     if (locked) this.layout.textContent += ` ${locked}`;
+  }
+
+  /**
+   * A layout step was recorded in the app's history (the host calls it for every one): made while the dialog is
+   * open – here or in Nastavení opened from it – it is one its Ctrl+Z reaches; a new step clears Znovu.
+   */
+  recorded() {
+    if (!this.dlg.open) return;
+    this.done++;
+    this.undone = 0;
   }
 
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
