@@ -6,12 +6,19 @@ import type { MenuItem } from './contextmenu';
 import { registerCommand } from './commands';
 import { getSetting, setSetting } from './settings';
 import type { ScriptLang, SmartOptions } from './smarttype';
+import { scriptLang } from './scriptlang';
+import type { Project } from './types';
 
 /** What the editor applies to the next typed character; null = both off. */
 export function smartTypingOptions(lang: ScriptLang): SmartOptions | null {
   const capitalize = getSetting('autoCapitalize') === 'on';
   const punctuation = getSetting('smartPunctuation') === 'on';
   return capitalize || punctuation ? { capitalize, punctuation, lang } : null;
+}
+
+/** The options for a project: the quotes and the dash by the script's language (`meta.lang`, #303, D-154). */
+export function smartTypingFor(project: Pick<Project, 'meta'>): SmartOptions | null {
+  return smartTypingOptions(scriptLang(project));
 }
 
 const TOGGLES = [
