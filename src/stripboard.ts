@@ -428,8 +428,8 @@ export class Stripboard {
     // The scene's plot line (#195): a stripe on the strip's edge, in the tooltip and found by the search.
     const line = scenePlotLine(s, this.host.project().plotLines);
     const lineName = line ? line.name || 'Dějová linka' : '';
-    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName].join(' ').toLocaleLowerCase('cs');
-    el.title = [s.heading, lineName && `Dějová linka: ${lineName}`, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
+    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName, ...(f.items ?? []).flatMap((g) => g.names)].join(' ').toLocaleLowerCase('cs');
+    el.title = [s.heading, lineName && `Dějová linka: ${lineName}`, s.synopsis || s.preview, ...(f.items ?? []).map((g) => `${g.label}: ${g.names.join(', ')}`)].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
     const { ie, dn } = stripCodes(s.heading);
     const pages = h('span', 'strip-pages' + (item?.pageCountEighths ? ' manual' : ''), formatEighths(eighths));
     if (item?.pageCountEighths) pages.title = `Ručně nastavená délka (ze scénáře ${formatEighths(f.eighths)})`;
