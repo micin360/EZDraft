@@ -11,7 +11,7 @@ import type { ScriptEditor } from '../editor';
 import { SCRIPT_LANGS, isScriptLang, scriptLangLabel, type ScriptLang } from '../scriptlang';
 import type { MenuItem } from '../contextmenu';
 import { SpellClient, type WorkerLike } from './client';
-import { DICTS, SPELL_WASM } from './dicts';
+import { DICTS, SPELL_NOTICES, SPELL_WASM } from './dicts';
 import {
   checkForm,
   findMisses,
@@ -20,6 +20,8 @@ import {
   matchCase,
   saveLearned,
   stepMiss,
+  ignoreKey,
+  nearestMiss,
   tokenize,
   withLearned,
   withoutLearned,
@@ -164,7 +166,10 @@ export class SpellCheck {
     this.refresh(true);
   }
 
-  /** `lang` of the script; the WebView's own spell check only where ours does not run. */
+  /**
+   * `lang` of the script; the WebView's own spell check only where ours does not run (no dictionary, no
+   * Highlight API, the worker failed). Switched off = no underline at all.
+   */
   private applyAttrs() {
     const lang = this.host.lang();
     if (this.host.script.lang !== lang) this.host.script.lang = lang;
@@ -370,8 +375,28 @@ export class SpellCheck {
     this.onBox.addEventListener('change', () => this.setEnabled(this.onBox.checked));
     onRow.append(this.onBox, document.createTextNode(' Podtrhávat chyby ve scénáři'));
 
+    // What the check is made of, its licences and the dictionary's own licence text (read from the app).
+    const about = h('details', 'sp-about');
+    about.append(h('summary', '', 'O slovníku a licencích'));
+    const notes = h('ul', 'sp-notices');
+    for (const n of SPELL_NOTICES) notes.append(h('li', '', n));
+    const text = h('pre', 'sp-license');
+    about.append(notes, text);
+    about.addEventListener('toggle', () => {
+      if (!about.open) return;
+      const files = DICTS[this.host.lang()];
+      text.textContent = files ? 'Načítám licenci slovníku…' : '';
+      if (files)
+        void files
+          .license()
+          .then(
+            (t) => (text.textContent = t),
+            () => (text.textContent = 'Text licence se nepodařilo načíst.'),
+          );
+    });
+
     const body = h('div', 'sp-body');
-    body.append(langRow, this.status, this.context, replRow, this.list, acts, this.learnedBox, onRow);
+    body.append(langRow, this.status, this.context, replRow, this.list, acts, this.learnedBox, onRow, about);
     p.replaceChildren(head, body);
 
     p.addEventListener('keydown', (e) => this.onKey(e));
@@ -438,6 +463,8 @@ export class SpellCheck {
       registry()?.delete('spell-current');
       return;
     }
+    // The checker starts with the panel at the latest (a script with no word to check never asks).
+    if (this.active()) this.client(this.host.lang())?.warm();
     this.refresh(true);
     this.render();
   }
@@ -504,10 +531,7 @@ export class SpellCheck {
     if (!reg || !HL) return;
     const c = this.current;
     // Still there with the same word (an edit elsewhere may have moved it: found again by its word).
-    if (c) {
-      const same = this.misses.find((m) => m.blockId === c.blockId && m.word === c.word && Math.abs(m.start - c.start) < 64) ?? null;
-      this.current = same;
-    }
+    if (c) this.current = nearestMiss(this.misses, c);
     const r = this.current ? this.host.editor.rangeFor(this.current.blockId, this.current.start, this.current.end) : null;
     if (r) reg.set('spell-current', new HL(r));
     else reg.delete('spell-current');
@@ -588,7 +612,8 @@ export class SpellCheck {
       rm.setAttribute('aria-label', `Zapomenout slovo ${w}`);
       rm.addEventListener('click', () => {
         this.setLearned(withoutLearned(this.learned, w));
-        this.repaintNow();
+        // The word was known, never checked: asked about now.
+        this.refresh(true);
         this.render();
         box.querySelector<HTMLElement>('.sp-learned-list button')?.focus();
       });
@@ -643,7 +668,7 @@ export class SpellCheck {
     const lang = this.host.lang();
     let set = this.ignored.get(lang);
     if (!set) this.ignored.set(lang, (set = new Set()));
-    set.add(checkForm(m.word));
+    set.add(ignoreKey(m.word));
     if (m === this.current) this.go(1, { index: m.index, offset: m.start });
     else this.repaintNow();
   }
@@ -712,6 +737,7 @@ export class SpellCheck {
   projectChanged() {
     this.ignored.clear();
     this.current = null;
+    this.pendingGo = null;
     this.refresh(true);
   }
 }

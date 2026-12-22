@@ -25,16 +25,13 @@ const cargoHome = process.env.CARGO_HOME || join(homedir(), '.cargo');
 const verify = process.argv.includes('--verify');
 
 const sha = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
-const rustc = execFileSync('rustc', ['--version'], { encoding: 'utf8' }).trim();
+const rustc = execFileSync('rustc', ['--version'], { cwd: crate, encoding: 'utf8' }).trim();
 
-execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--manifest-path', join(crate, 'Cargo.toml')], {
-  stdio: 'inherit',
-  env: {
-    ...process.env,
-    CARGO_TARGET_DIR: target,
-    RUSTFLAGS: `--remap-path-prefix=${crate}=/spell-wasm --remap-path-prefix=${cargoHome}=/cargo`,
-  },
-});
+// Run in the crate's folder: its rust-toolchain.toml pins the compiler. The flags separated by \x1f
+// (CARGO_ENCODED_RUSTFLAGS), so a path with a space is still remapped.
+const env = { ...process.env, CARGO_TARGET_DIR: target, CARGO_ENCODED_RUSTFLAGS: [`--remap-path-prefix=${crate}=/spell-wasm`, `--remap-path-prefix=${cargoHome}=/cargo`].join('\x1f') };
+delete env.RUSTFLAGS;
+execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown'], { cwd: crate, stdio: 'inherit', env });
 const built = join(target, 'wasm32-unknown-unknown', 'release', 'spell_wasm.wasm');
 const now = sha(built);
 

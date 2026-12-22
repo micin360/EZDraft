@@ -104,6 +104,11 @@ export class SpellClient {
     });
   }
 
+  /** Starts the worker (loads the dictionary) without asking anything yet. */
+  warm() {
+    this.start();
+  }
+
   /** Asks about the words not known yet; resolves when their verdicts are in (true = something new). */
   async check(words: Iterable<string>): Promise<boolean> {
     const todo = [...new Set(words)].filter((w) => !this.verdicts.has(w) && !this.inFlight.has(w));

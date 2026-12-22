@@ -27,7 +27,7 @@ export const MAX_WORD = 48;
 const WORD = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu;
 /** Addresses and e-mails are not words of the script. */
 const SKIP = /(?:https?:\/\/|www\.)\S+|\S+@\S+\.\S+/giu;
-/** A letter run glued to a digit, an underscore or a slash-path is a code (B12, scene_3, a/b/c), not a word. */
+/** A letter run glued to a digit, an underscore or an at sign is a code (B12, MP3, scene_3, a@b), not a word. */
 const GLUE = /[\p{N}_@]/u;
 
 /** The words of a text with their offsets (UTF-16, as the editor's ranges). */
@@ -86,7 +86,9 @@ export class KnownWords {
     for (const t of tokenize(text)) {
       const w = lower(t.word, this.lang);
       this.words.add(w);
-      if (name && this.lang === 'cs' && w.length >= 3) this.stems.add(w.replace(CS_END, ''));
+      // A stem of at least 3 letters: a shorter one (Eva → „ev“) would accept many misspelled words.
+      const stem = w.replace(CS_END, '');
+      if (name && this.lang === 'cs' && stem.length >= 3) this.stems.add(stem);
     }
   }
 
@@ -94,7 +96,7 @@ export class KnownWords {
     const w = lower(word, this.lang);
     if (this.words.has(w)) return true;
     if (!this.stems.size || !/^\p{Lu}/u.test(word)) return false;
-    for (let k = w.length - 1; k >= Math.max(2, w.length - CS_SUFFIX); k--) if (this.stems.has(w.slice(0, k))) return true;
+    for (let k = w.length - 1; k >= Math.max(3, w.length - CS_SUFFIX); k--) if (this.stems.has(w.slice(0, k))) return true;
     return false;
   }
 
@@ -119,10 +121,10 @@ export function knownWords(blocks: readonly Pick<Block, 'type' | 'text'>[], bibl
   return k;
 }
 
-/** The distinct words of the script the dictionary is asked about (not the known ones), in checker form. */
 /** The words of a block: tokenize(), or a cached result of it (the app keeps one per element). */
 export type Tokens<B> = (b: B) => readonly Token[];
 
+/** The distinct words of the script the dictionary is asked about (not the known ones), in checker form. */
 export function wordsToCheck<B extends Pick<Block, 'text'>>(blocks: readonly B[], known: KnownWords, tok: Tokens<B> = (b) => tokenize(b.text)): string[] {
   const out = new Set<string>();
   for (const b of blocks) for (const t of tok(b)) if (!known.has(t.word)) out.add(checkForm(t.word));
@@ -143,7 +145,7 @@ export function findMisses<B extends Pick<Block, 'id' | 'text'>>(
   const out: Miss[] = [];
   blocks.forEach((b, index) => {
     for (const t of tok(b)) {
-      if (known.has(t.word) || ignored.has(checkForm(t.word))) continue;
+      if (known.has(t.word) || ignored.has(ignoreKey(t.word))) continue;
       if (verdict(checkForm(t.word)) === false) out.push({ ...t, blockId: b.id, index });
     }
   });
@@ -172,6 +174,24 @@ export function stepMiss(misses: readonly Miss[], from: Place, dir: 1 | -1): num
   return misses.length - 1;
 }
 
+/** The key of an ignored word: letter case ignored, as with the learned words. */
+export function ignoreKey(word: string): string {
+  return checkForm(word).toLowerCase();
+}
+
+/**
+ * The misspelling the panel is at, found again after the script changed: the same word in the same element
+ * nearest to where it was (never an earlier occurrence the user skipped), null = gone.
+ */
+export function nearestMiss(misses: readonly Miss[], cur: Pick<Miss, 'blockId' | 'word' | 'start'>): Miss | null {
+  let best: Miss | null = null;
+  for (const m of misses) {
+    if (m.blockId !== cur.blockId || m.word !== cur.word || Math.abs(m.start - cur.start) >= 64) continue;
+    if (!best || Math.abs(m.start - cur.start) < Math.abs(best.start - cur.start)) best = m;
+  }
+  return best;
+}
+
 /**
  * The replacement keeps the case pattern of the misspelled word: an all-caps word (a scene heading, a cue)
  * stays all caps, a capitalised one capitalised.
@@ -196,7 +216,7 @@ type Store = Pick<Storage, 'getItem' | 'setItem'>;
 export function loadLearned(storage: Store | null): string[] {
   try {
     const v: unknown = JSON.parse(storage?.getItem(LEARNED_KEY) ?? '[]');
-    return Array.isArray(v) ? [...new Set(v.filter((w): w is string => typeof w === 'string' && w.length > 0 && w.length <= MAX_WORD))] : [];
+    return Array.isArray(v) ? [...new Set(v.filter((w): w is string => typeof w === 'string' && w.length > 0 && w.length <= MAX_WORD))].slice(-LEARNED_MAX) : [];
   } catch {
     return [];
   }

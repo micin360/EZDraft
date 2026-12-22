@@ -67,5 +67,15 @@ eq('collaborator: then my replacement', ed.replaceText('a1', 19, 23, 'pije', 'p�
 ed.undo();
 eq('collaborator: Zpět undoes only my replacement, theirs stays', texts(ed.getBlocks()), ['s1:INT. HOSPODA - NOC', 'a1:Petr sedí u okna a pije.', 'd1:Ahoj, Jano.']);
 
-console.log(fails ? `\n${fails} FAILED` : '\nall passed');
+// A collaborator's change after my replacement: Zpět undoes mine on the text as it is now, theirs stays.
+ed.redo();
+eq('collaborator after: my replacement again', ed.getBlocks()[1].text, 'Petr sedí u okna a píše.');
+ed.applyExternal(
+  ed.getBlocks().map((b) => (b.id === 'a1' ? { ...b, text: 'Petr sedí u okna a píše dopis.' } : b)),
+  true,
+);
+ed.undo();
+eq('collaborator after: Zpět undoes my word, their added words stay', ed.getBlocks()[1].text, 'Petr sedí u okna a pije dopis.');
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

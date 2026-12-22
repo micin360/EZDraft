@@ -15,7 +15,9 @@ import {
   checkForm,
   cueName,
   findMisses,
+  ignoreKey,
   knownWords,
+  nearestMiss,
   loadLearned,
   matchCase,
   saveLearned,
@@ -25,7 +27,7 @@ import {
   withoutLearned,
   wordsToCheck,
 } from '../src/spell/words';
-import { SpellCore } from '../src/spell/core';
+import { SpellCore, answer, ownUrl } from '../src/spell/core';
 import { SpellClient, type WorkerLike } from '../src/spell/client';
 import type { SpellRequest, SpellResponse } from '../src/spell/protocol';
 
@@ -46,6 +48,7 @@ eq('tokenize: words with offsets, Czech letters, inner apostrophe', tokenize('K�
   ['stop', 17, 21],
 ]);
 eq('tokenize: no single letters, codes glued to digits / underscores, addresses, e-mails', tokenize('a B12 scene_3 www.ezdraft.cz petr@ex.com ok').map((t) => t.word), ['ok']);
+eq('tokenize: letters glued to digits are codes, not words (AB12, MP3, 20letý)', tokenize('AB12 MP3 20letý 3D ok').map((t) => t.word), ['ok']);
 eq('tokenize: hyphenated parts are words of their own', tokenize('česko-slovenský').map((t) => t.word), ['česko', 'slovenský']);
 eq('tokenize: an over-long run is no word', tokenize('x'.repeat(60) + ' slovo').map((t) => t.word), ['slovo']);
 eq('checkForm: typographic apostrophe as the dictionaries write it', checkForm('don’t'), "don't");
@@ -70,6 +73,9 @@ eq('cueName: without the extension', [cueName('PETR (V.O.)'), cueName('JANA (POK
   eq('known: Czech declined names (capitalised, a short ending)', [k.has('Kubo'), k.has('Kubovi'), k.has('Petrovi'), k.has('PETROVI')], [true, true, true, true]);
   eq('known: not a lower-case word or a long ending, not props declined', [k.has('kubovi'), k.has('Kubovicovitz'), k.has('Zippem')], [false, false, false]);
   const en = knownWords(blocks, bible, [], 'en');
+  eq('known: a declined name – at most 4 letters added to the stem', [k.has('Kubxxxx'), k.has('Kubxxxxx')], [true, false]);
+  const short = knownWords([B('c', 'EVA', 'character')], undefined, [], 'cs');
+  eq('known: a 3-letter name is no stem (Eva would accept „Evropa“, „Evxx“)', [short.has('Eva'), short.has('EVA'), short.has('Evxx'), short.has('Evropa')], [true, true, false, false]);
   eq('known (en): names, no Czech declension', [en.has('Kuba'), en.has('Kubovi')], [true, false]);
   eq('wordsToCheck: distinct unknown words in checker form', wordsToCheck([B('a', 'Kuba šel šel do hospody. Don’t.')], k), ['šel', 'do', 'hospody', "Don't"]);
 }
@@ -88,6 +94,9 @@ eq('cueName: without the extension', [cueName('PETR (V.O.)'), cueName('JANA (POK
     [2, 0, 'Posledni'],
   ]);
   eq('findMisses: ignored words are not misses', findMisses(blocks, k, verdict, new Set(['chiba'])).map((m) => m.word), ['dalsi', 'Posledni']);
+  eq('findMisses: ignoring is letter case blind (as learning)', findMisses(blocks, k, verdict, new Set([ignoreKey('CHIBA'), ignoreKey('posledni')])).map((m) => m.word), ['dalsi']);
+  eq('nearestMiss: found again after an edit – the nearest occurrence, not a skipped earlier one', [nearestMiss(misses, { blockId: 'a', word: 'chiba', start: 25 })?.start, nearestMiss(misses, { blockId: 'a', word: 'chiba', start: 8 })?.start], [23, 9]);
+  eq('nearestMiss: gone (another element, another word, far away)', [nearestMiss(misses, { blockId: 'b', word: 'chiba', start: 9 }), nearestMiss(misses, { blockId: 'a', word: 'jiné', start: 9 }), nearestMiss(misses, { blockId: 'a', word: 'chiba', start: 200 })], [null, null, null]);
   eq('findMisses: a word not checked yet is never marked', findMisses([B('x', 'neznámé')], k, verdict), []);
   eq('stepMiss: next from a place (one starting there counts)', [stepMiss(misses, { index: 0, offset: 0 }, 1), stepMiss(misses, { index: 0, offset: 9 }, 1), stepMiss(misses, { index: 0, offset: 10 }, 1), stepMiss(misses, { index: 1, offset: 0 }, 1)], [0, 0, 1, 3]);
   eq('stepMiss: next round the end', stepMiss(misses, { index: 2, offset: 1 }, 1), 0);
@@ -143,7 +152,12 @@ eq('matchCase: all caps, capitalised, lower', [matchCase('HOSPDA', 'hospoda', 'c
   eq('spellbook.wasm: imports nothing (no access to anything outside its memory)', WebAssembly.Module.imports(mod), []);
   eq('spellbook.wasm: exports the checker API', WebAssembly.Module.exports(mod).map((e) => e.name).filter((n) => n !== 'memory').sort(), ['alloc', 'check', 'dealloc', 'init', 'out_ptr', 'suggest']);
   const dicts = read('src', 'spell', 'dicts.ts').toString('utf8');
+  const lock = read('spell-wasm', 'Cargo.lock').toString('utf8');
+  const crates = [...lock.matchAll(/name = "([^"]+)"\r?\nversion = "([^"]+)"/g)].filter((m) => m[1] !== 'spell-wasm').map((m) => `${m[1]} ${m[2]}`);
+  eq('licences: every crate inside spellbook.wasm and both dictionaries are named in the notices (dicts.ts)', [crates.length > 0, crates.every((c) => dicts.includes(c)), /GNU GPL 2\.0/.test(dicts), /dictionaries\/en/.test(dicts)], [true, true, true, true]);
   eq('dictionaries: emitted as separate files (?url&no-inline), never inlined into the bundle', [...dicts.matchAll(/from '([^']+)'/g)].map((m) => m[1]).filter((s) => /\.(aff|dic|wasm)|license/.test(s)).every((s) => s.endsWith('?url&no-inline')), true);
+  // Licence texts: only lazy chunks (a dynamic import), never a static import that would put them in the bundle.
+  eq('dictionary licences: loaded on demand (dynamic import), one per dictionary', [[...dicts.matchAll(/import\('([^']+license\?raw)'\)/g)].length, /from '[^']*license/.test(dicts)], [2, false]);
 }
 
 // ---------------------------------------------------------------- the real checker
@@ -164,12 +178,20 @@ eq('matchCase: all caps, capitalised, lower', [matchCase('HOSPDA', 'hospoda', 'c
   eq('cs: suggestions', cs.suggest('prijdu').includes('přijdu'), true);
   eq('cs: an empty or odd word never breaks the checker', [typeof cs.check(''), cs.check('x'.repeat(200)), Array.isArray(cs.suggest('')), cs.check('kůň')], ['boolean', false, true, true]);
   console.log(`     (load: en ${Math.round(enMs)} ms, cs ${Math.round(csMs)} ms)`);
+  eq('answer: a check / suggest request', [answer(cs, { type: 'check', id: 1, words: ['kůň', 'prijdu'] }), answer(cs, { type: 'suggest', id: 2, word: 'prijdu' }).type], [{ type: 'checked', id: 1, wrong: ['prijdu'] }, 'suggested']);
+  const trap = { check: () => { throw new Error('unreachable'); }, suggest: () => { throw new Error('unreachable'); } };
+  eq('answer: a trap of the module is a failed answer (never no answer)', [answer(trap, { type: 'check', id: 3, words: ['x'] }).type, answer(trap, { type: 'suggest', id: 4, word: 'x' }).type], ['failed', 'failed']);
   const bad = await SpellCore.create(wasm, '', '').then(
     () => 'loaded',
     (e: Error) => e.message,
   );
   eq('an unusable dictionary is refused, not half loaded', typeof bad === 'string', true);
 }
+
+// ---------------------------------------------------------------- only the app's own files
+eq('ownUrl: the app\'s files (relative, same host) – web and the Tauri scheme', [ownUrl('/assets/cs.dic', 'http://localhost:5175/assets/w.js'), ownUrl('x.dic', 'tauri://localhost/assets/w.js')], ['http://localhost:5175/assets/cs.dic', 'tauri://localhost/assets/x.dic']);
+const refused = (u: string, b: string) => { try { ownUrl(u, b); return false; } catch { return true; } };
+eq('ownUrl: another host, scheme or port is refused', [refused('https://evil.example/cs.dic', 'http://localhost:5175/w.js'), refused('http://localhost:9999/cs.dic', 'http://localhost:5175/w.js'), refused('https://localhost:5175/cs.dic', 'http://localhost:5175/w.js'), refused('foo://localhost/x', 'tauri://localhost/w.js')], [true, true, true, true]);
 
 // ---------------------------------------------------------------- the worker client (a fake worker)
 {
@@ -217,8 +239,13 @@ eq('matchCase: all caps, capitalised, lower', [matchCase('HOSPDA', 'hospoda', 'c
   await new Promise((r) => setTimeout(r, 0));
   eq('client: a failed worker = state failed with the reason, no verdicts', [f.state, f.error, f.verdict('něco')], ['failed', 'Nelze', undefined]);
   eq('client: after failing, requests answer at once', await f.suggest('něco'), []);
+  eq('client: after failing, a check asks nothing and says so', [await f.check(['jiné']), f.busy], [false, false]);
+  const w = new SpellClient({ wasm: 'w', aff: 'a', dic: 'd' }, () => (spawned++, fake));
+  const was = spawned;
+  w.warm();
+  eq('client: warm() starts the worker (the panel opened) without a request', [spawned - was, w.state], [1, 'loading']);
   eq('client: state changes reported', states >= 2, true);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nall passed');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

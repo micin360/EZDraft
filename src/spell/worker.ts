@@ -3,7 +3,7 @@
  * script is first checked) and answers check / suggest requests in order. Reads only the app's own files
  * it is given (same origin); nothing is ever sent anywhere.
  */
-import { SpellCore } from './core';
+import { SpellCore, answer, ownUrl } from './core';
 import type { SpellRequest, SpellResponse } from './protocol';
 
 let core: Promise<SpellCore> | null = null;
@@ -11,7 +11,7 @@ let core: Promise<SpellCore> | null = null;
 const post = (r: SpellResponse) => (self as unknown as { postMessage(m: SpellResponse): void }).postMessage(r);
 
 async function load(url: string, what: 'text' | 'bytes'): Promise<string | ArrayBuffer> {
-  const res = await fetch(url, { credentials: 'same-origin' });
+  const res = await fetch(ownUrl(url, self.location.href), { credentials: 'same-origin' });
   if (!res.ok) throw new Error(`${res.status} ${url}`);
   return what === 'text' ? res.text() : res.arrayBuffer();
 }
@@ -30,8 +30,10 @@ self.addEventListener('message', (e: MessageEvent<SpellRequest>) => {
   if (!core) return;
   void core.then(
     (c) => {
-      if (m.type === 'check') post({ type: 'checked', id: m.id, wrong: m.words.filter((w) => !c.check(w)) });
-      else if (m.type === 'suggest') post({ type: 'suggested', id: m.id, words: c.suggest(m.word) });
+      const r = answer(c, m);
+      // A broken checker is never used again (its memory may be inconsistent after a trap).
+      if (r.type === 'failed') core = Promise.reject(new Error(r.message));
+      post(r);
     },
     () => undefined,
   );

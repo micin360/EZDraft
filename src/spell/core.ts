@@ -3,6 +3,7 @@
  * dictionary. Runs in the spelling worker (worker.ts), and in Node in the tests. The module imports
  * nothing – it gets only the bytes it is given.
  */
+import type { SpellRequest, SpellResponse } from './protocol';
 
 interface Exports {
   memory: WebAssembly.Memory;
@@ -13,6 +14,7 @@ interface Exports {
   suggest(p: number, n: number): number;
   out_ptr(): number;
 }
+
 
 /** Suggestions offered for a word (the checker may find more). */
 export const MAX_SUGGESTIONS = 8;
@@ -53,4 +55,29 @@ export class SpellCore {
     const text = this.dec.decode(new Uint8Array(this.x.memory.buffer, this.x.out_ptr(), len));
     return text.split('\n').filter(Boolean).slice(0, MAX_SUGGESTIONS);
   }
+}
+
+/**
+ * The worker's answer to a check / suggest request. A trap of the module (a panic, memory exhausted) is a
+ * `failed` answer: the worker drops the checker and the app falls back to the system spell check – the
+ * request is never left without an answer.
+ */
+export function answer(c: Pick<SpellCore, 'check' | 'suggest'>, m: Exclude<SpellRequest, { type: 'init' }>): SpellResponse {
+  try {
+    if (m.type === 'check') return { type: 'checked', id: m.id, wrong: m.words.filter((w) => !c.check(w)) };
+    return { type: 'suggested', id: m.id, words: c.suggest(m.word) };
+  } catch (e) {
+    return { type: 'failed', message: `Kontrola pravopisu selhala (${e instanceof Error ? e.message : String(e)}).` };
+  }
+}
+
+/**
+ * Only the app's own files are ever loaded: the scheme and host of the worker's own address (also for the
+ * app's custom scheme in Tauri, whose origin is opaque).
+ */
+export function ownUrl(url: string, base: string): string {
+  const u = new URL(url, base);
+  const b = new URL(base);
+  if (u.protocol !== b.protocol || u.host !== b.host) throw new Error(`Soubor kontroly pravopisu mimo aplikaci: ${u.protocol}//${u.host}`);
+  return u.href;
 }

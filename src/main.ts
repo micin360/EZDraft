@@ -3605,8 +3605,9 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   // Only the dialog's own fields: other keys of the metadata (the script's language #303, a newer app's) stay.
   for (const key of Object.keys(meta) as (keyof TitleMeta)[]) if (key !== ('lang' as string) && form.elements.namedItem(key)) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
   state.project.meta = meta;
+  // Stored only when changed (an unchanged dialog never writes the default over a colleague's choice).
   const lang = data.get('lang');
-  if (isScriptLang(lang)) setScriptLang(state.project, lang);
+  if (isScriptLang(lang) && lang !== scriptLang(state.project)) setScriptLang(state.project, lang);
   state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
   document.body.dataset.pageSize = state.project.pageSize;
   setDirty(true);
