@@ -388,6 +388,8 @@ function project(): Project {
   eq('…a scene titled OMITTED with text is an ordinary one', getScenes([B('h', 'scene', OMITTED), B('x', 'action', 'Text.')])[0].omitted, undefined);
   eq('the export says the stash stays out', stashExportNote(p), 'Odkladiště (1 položka) se neexportuje – zůstává jen v projektu. Vypuštěné scény mají ve výstupu jen řádek s číslem a „OMITTED“.');
   eq('…nothing to say without a stash', stashExportNote(project()), '');
+  eq('…an OMITTED heading without a stash: only the line about it', stashExportNote({ blocks: [B('h', 'scene', OMITTED)] }), 'Vypuštěné scény mají ve výstupu jen řádek s číslem a „OMITTED“.');
+  eq('…a heading typed as OMITTED by hand (nothing in the stash): deleting it deletes all of it', deleteSceneNote({ blocks: [B('h', 'scene', OMITTED), B('x', 'action', 'Text.')] }, 'h').startsWith('Smaže se záhlaví i celý obsah scény'), true);
   eq('deleting an omitted scene: its content stays in the stash', deleteSceneNote(p, 's2').startsWith('Smaže se jen záhlaví OMITTED. Obsah scény zůstane v odkladišti'), true);
   eq('…an ordinary scene: all of it, nothing into the stash', deleteSceneNote(p, 's1').startsWith('Smaže se záhlaví i celý obsah scény (do odkladiště se nepřesune'), true);
 }

@@ -658,8 +658,14 @@ export class ScriptEditor {
     for (const el of this.els()) {
       const on = el.dataset.type === 'scene' && ids.has(el.dataset.id ?? '');
       if (on !== (el.dataset.omitted === '1')) {
-        if (on) el.dataset.omitted = '1';
-        else delete el.dataset.omitted;
+        // The scene number (::after) stays; the tooltip says where the content is (#355).
+        if (on) {
+          el.dataset.omitted = '1';
+          el.title = 'Vypuštěná scéna – obsah je v odkladišti';
+        } else {
+          delete el.dataset.omitted;
+          el.removeAttribute('title');
+        }
       }
     }
   }
