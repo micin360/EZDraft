@@ -19,7 +19,7 @@
  * changed; undo / redo never loses anything – an entry a collaborator changed meanwhile stays as it is (`kept`).
  */
 import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
-import { stableStringify } from './cloud/engine';
+import { stableOrder, stableStringify } from './cloud/engine';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText } from './shorttext';
 
@@ -121,8 +121,46 @@ export function addItem(p: Project, blocks: readonly Block[], title = '', now = 
   const s = ensureStash(p);
   const item: StashItem = { id, title: cleanShortText(title, STASH_TITLE_MAX), at: now, o: newOrder(p) };
   s.items.push(item);
-  blocks.forEach((b, i) => s.paras.push(toPara(b, id, i)));
+  // An id the stash has already (a paragraph moved again after an undo kept its edited copy, a merge) or twice
+  // among these: a new one – two paragraphs with one id would be one record (one of them lost).
+  const used = new Set(s.paras.map((x) => x.id));
+  blocks.forEach((b, i) => {
+    const x = toPara(b, id, i);
+    if (used.has(x.id)) x.id = uid();
+    used.add(x.id);
+    s.paras.push(x);
+  });
   return { item };
+}
+
+/**
+ * An item's small document saved over what the project has meanwhile (a collaborator, a merge): only what was
+ * changed since `base` (the document as loaded / last saved) is written – a paragraph edited, added or removed
+ * here; a paragraph a collaborator changed and nobody here stays theirs, one they added stays (after these).
+ * False = no such item or nothing changed.
+ */
+export function saveItemDoc(p: Project, itemId: string, base: readonly Block[], mine: readonly Block[]): boolean {
+  const s = p.stash;
+  if (!s || !s.items.some((x) => x.id === itemId)) return false;
+  const was = new Map(base.map((b) => [b.id, stableStringify(toPara(b, itemId, 0))]));
+  const now = new Map(itemParas(p, itemId).map((x) => [x.id, x]));
+  const mineIds = new Set(mine.map((b) => b.id));
+  const out: Block[] = [];
+  for (const b of mine) {
+    const theirs = now.get(b.id);
+    // Unchanged here but changed there: theirs. Removed there, unchanged here: stays removed.
+    const same = was.get(b.id) === stableStringify(toPara(b, itemId, 0));
+    if (same && theirs) out.push(toBlock(theirs));
+    else if (same && was.has(b.id)) continue;
+    else out.push(b);
+  }
+  // Added there (not in the base): kept, after these; removed here (in the base, not mine) and unchanged there: removed.
+  for (const x of itemParas(p, itemId)) {
+    if (mineIds.has(x.id)) continue;
+    const old = was.get(x.id);
+    if (old === undefined || old !== stableStringify({ ...x, o: 0 })) out.push(toBlock(x));
+  }
+  return setItemBlocks(p, itemId, out);
 }
 
 /** An item and its paragraphs removed; false = no such item. */
@@ -150,12 +188,20 @@ export function renameItem(p: Project, itemId: string, title: string): boolean {
 export function setItemBlocks(p: Project, itemId: string, blocks: readonly Block[]): boolean {
   const s = p.stash;
   if (!s || !s.items.some((x) => x.id === itemId)) return false;
-  const next = blocks.map((b, i) => toPara(b, itemId, i));
+  // An id another item has (never by the editor – by a paste of the same id) or twice here: a new one.
+  const used = new Set(s.paras.filter((x) => x.s !== itemId).map((x) => x.id));
+  const list = blocks.map((b) => {
+    const out = used.has(b.id) ? { ...b, id: uid() } : b;
+    used.add(out.id);
+    return out;
+  });
+  // Places kept where they can be (a paragraph added or moved gets one between its neighbours): a record whose
+  // content did not change is never rewritten – a collaborator's edit of it stays (D-173, as research D-149).
   const now = itemParas(p, itemId);
+  const prev = new Map(now.map((x) => [`sblk/${x.id}`, x.o]));
+  const o = stableOrder('sblk', list.map((b) => b.id), prev);
+  const next = list.map((b, i) => toPara(b, itemId, o[i]));
   if (stableStringify(now) === stableStringify(next)) return false;
-  // An id another item has (never by the editor – by a paste of the same id): a new one.
-  const other = new Set(s.paras.filter((x) => x.s !== itemId).map((x) => x.id));
-  for (const x of next) if (other.has(x.id)) x.id = uid();
   s.paras = [...s.paras.filter((x) => x.s !== itemId), ...next];
   return true;
 }
@@ -287,7 +333,9 @@ export function returnItem(p: Project, script: readonly Block[], itemId: string,
   const blocks = itemBlocks(p, itemId);
   if (it.omit) {
     const i = script.findIndex((x) => x.id === it.omit);
-    if (i >= 0) {
+    // Restored in place only while the heading reads OMITTED – a heading rewritten meanwhile is never overwritten
+    // (the scene goes to the place with its old heading as a new one, freshIds).
+    if (i >= 0 && isOmittedHeading(script[i])) {
       const out = script.map((x) => ({ ...x }));
       out[i].text = it.heading ?? out[i].text;
       const fresh = freshIds(blocks, out, newId);

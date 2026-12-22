@@ -11,6 +11,7 @@ import { uid, type Project } from './types';
 import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
+import { stableStringify } from './cloud/engine';
 import { isOmittedHeading } from './scenes';
 import {
   addItem,
@@ -24,8 +25,8 @@ import {
   removeItem,
   renameItem,
   returnItem,
+  saveItemDoc,
   searchStash,
-  setItemBlocks,
   stashEntries,
   stashOf,
   STASH_KEYS,
@@ -60,8 +61,6 @@ export const STASH_DRAG = 'application/x-ezdraft-stash';
 export const STASH_KEPT_MSG = 'Část odkladiště se mezitím změnila – zůstala, jak je.';
 /** Said when an item being edited was returned or deleted meanwhile (by a collaborator). */
 export const STASH_GONE_MSG = 'Položka, kterou upravujete, se mezitím vrátila do scénáře nebo smazala – upravený text zůstal v odkladišti jako nová položka.';
-/** Edits of an item's small document are saved after this pause. */
-const SAVE_MS = 600;
 /** Items listed at once (the panel stays quick with very many). */
 const LIST_MAX = 200;
 
@@ -92,7 +91,9 @@ export class StashView {
   isOpen = false;
   private query = '';
   /** The item open as a small document, its editor and the pending save. */
-  private doc: { id: string; editor: ScriptEditor; root: HTMLElement; timer: number } | null = null;
+  private doc: { id: string; editor: ScriptEditor; root: HTMLElement; base: Project['blocks'] } | null = null;
+  /** The document is being shown again from the project (no edit of its own). */
+  private saving = false;
   /** The one editor of the small documents (made once – an item opened loads into it). */
   private docEditor: { editor: ScriptEditor; root: HTMLElement } | null = null;
 
@@ -147,6 +148,7 @@ export class StashView {
     // that is gone keeps its text as a new item.
     const active = document.activeElement;
     if (this.doc && !stashOf(this.host.project()).items.some((x) => x.id === this.doc!.id)) this.keepGoneDoc();
+    else this.syncDoc();
     if (active && this.panel.contains(active) && active !== this.panel) return;
     this.render();
   }
@@ -190,7 +192,10 @@ export class StashView {
   private side(step: StashStep) {
     const run = (dir: 'undo' | 'redo') => {
       this.saveDoc();
-      if (applyStashStep(this.host.project(), step, dir) === 'kept') this.host.say(STASH_KEPT_MSG);
+      const p = this.host.project();
+      if (applyStashStep(p, step, dir) === 'kept') this.host.say(STASH_KEPT_MSG);
+      // The step removed the open item (undone move, redone return): its text is where the step put it.
+      if (this.doc && !stashOf(p).items.some((x) => x.id === this.doc!.id)) this.doc = null;
       this.host.changed();
     };
     return { undo: () => run('undo'), redo: () => run('redo') };
@@ -253,38 +258,53 @@ export class StashView {
     if (!this.docEditor) {
       const root = this.newDocRoot();
       const editor = new ScriptEditor(root, {
-        change: () => this.docChanged(),
+        change: () => this.saveDoc(),
         caret: () => {},
         smartTyping: () => this.host.smartTyping?.() ?? null,
       });
       this.docEditor = { editor, root };
     }
     const { editor, root } = this.docEditor;
-    editor.load(itemBlocks(this.host.project(), id));
+    const base = itemBlocks(this.host.project(), id);
+    this.doc = null; // loading is no edit
+    editor.load(base);
     editor.setReadOnly(this.host.readOnly());
-    this.doc = { id, editor, root, timer: 0 };
+    this.doc = { id, editor, root, base };
   }
 
-  private docChanged() {
-    const d = this.doc;
-    if (!d) return;
-    clearTimeout(d.timer);
-    d.timer = window.setTimeout(() => this.saveDoc(), SAVE_MS);
-  }
-
-  /** The open document's edits into the project (not a step of the script's history – it has its own). */
+  /**
+   * The open document's edits into the project at once (as alternates' – nothing waits to be lost when a
+   * collaborator's change comes); not a step of the script's history (the document has its own). Only what was
+   * changed here since it was loaded is written (saveItemDoc): a collaborator's edit of another paragraph stays
+   * and is shown in the document.
+   */
   private saveDoc() {
     const d = this.doc;
-    if (!d) return;
-    clearTimeout(d.timer);
-    d.timer = 0;
-    if (this.host.readOnly()) return;
+    if (!d || this.saving || this.host.readOnly()) return;
     const p = this.host.project();
     if (!stashOf(p).items.some((x) => x.id === d.id)) {
       this.keepGoneDoc();
       return;
     }
-    if (setItemBlocks(p, d.id, d.editor.getBlocks())) this.host.changed();
+    const mine = d.editor.getBlocks();
+    const changed = saveItemDoc(p, d.id, d.base, mine);
+    this.syncDoc(mine);
+    if (changed) this.host.changed();
+  }
+
+  /** The document shows the item as the project has it (a collaborator's change); its base is that. */
+  private syncDoc(shown = this.doc?.editor.getBlocks()) {
+    const d = this.doc;
+    if (!d || !shown) return;
+    const now = itemBlocks(this.host.project(), d.id);
+    d.base = now;
+    if (stableStringify(now) === stableStringify(shown)) return;
+    this.saving = true;
+    try {
+      d.editor.applyExternal(now, true);
+    } finally {
+      this.saving = false;
+    }
   }
 
   /** The document of an item that is gone (returned or deleted by a collaborator): its text stays as a new item. */
@@ -292,22 +312,23 @@ export class StashView {
     const d = this.doc;
     if (!d) return;
     this.doc = null;
-    clearTimeout(d.timer);
     const blocks = d.editor.getBlocks().filter((b) => b.text.trim());
     if (!blocks.length || this.host.readOnly()) return;
     const p = this.host.project();
     // Only when something of it is nowhere else (a returned item's text is in the script).
     const known = new Set([...p.blocks.map((b) => b.text), ...stashOf(p).paras.map((x) => x.text)]);
     if (blocks.every((b) => known.has(b.text))) return;
-    if ('item' in addItem(p, blocks.map((b) => ({ ...b, id: uid() })))) {
-      this.host.say(STASH_GONE_MSG);
-      this.host.changed();
+    const r = addItem(p, blocks.map((b) => ({ ...b, id: uid() })));
+    if ('error' in r) {
+      this.host.say(`${r.error} Text položky, kterou jste upravovali, je jen v otevřeném okně – zkopírujte si ho.`);
+      return;
     }
+    this.host.say(STASH_GONE_MSG);
+    this.host.changed();
   }
 
   private closeDoc(save = true) {
     if (save) this.saveDoc();
-    if (this.doc) clearTimeout(this.doc.timer);
     this.doc = null;
   }
 
@@ -373,13 +394,16 @@ export class StashView {
       list.append(h('li', 'stash-empty', 'Nic neodpovídá hledání.'));
       return;
     }
-    const inScript = new Set(p.blocks.map((b) => b.id));
     for (const it of items.slice(0, LIST_MAX)) {
       const li = h('li', 'stash-item');
       li.dataset.id = it.id;
-      li.draggable = !ro;
-      li.addEventListener('dragstart', (e) => {
-        if (!e.dataTransfer || (e.target as HTMLElement).closest('input, .stash-doc')) return;
+      // Dragged onto the script by its grip (the item's title and document stay selectable with the mouse).
+      const grip = h('span', 'stash-grip', '⠿');
+      grip.draggable = !ro;
+      grip.title = 'Přetáhněte do scénáře – položka se vloží tam, kam ji pustíte';
+      grip.setAttribute('aria-hidden', 'true');
+      grip.addEventListener('dragstart', (e) => {
+        if (!e.dataTransfer) return;
         e.dataTransfer.setData(STASH_DRAG, it.id);
         e.dataTransfer.setData('text/plain', itemLabel(p, it));
         e.dataTransfer.effectAllowed = 'move';
@@ -402,7 +426,8 @@ export class StashView {
       const isOpen = openId === it.id;
       const toggle = btn('btn', isOpen ? 'Zavřít' : 'Upravit', isOpen ? 'Zavřít text položky' : 'Otevřít text položky k úpravám');
       toggle.setAttribute('aria-expanded', String(isOpen));
-      const restore = !!it.omit && inScript.has(it.omit);
+      // Restored in place only while its heading reads OMITTED (a rewritten heading is never overwritten).
+      const restore = !!it.omit && p.blocks.some((b) => b.id === it.omit && isOmittedHeading(b));
       const back = btn('btn', restore ? 'Obnovit scénu' : 'Vrátit do scénáře', restore ? 'Vrátit obsah scény na její místo s původním záhlavím' : 'Vložit položku do scénáře na místo kurzoru (nebo ji přetáhněte do textu)');
       back.disabled = ro;
       back.addEventListener('mousedown', (e) => e.preventDefault()); // the caret in the script stays
@@ -411,13 +436,12 @@ export class StashView {
       del.disabled = ro;
       del.addEventListener('click', () => this.remove(it.id));
       acts.append(toggle, back, del);
-      li.append(title, meta);
+      const top = h('div', 'stash-top');
+      top.append(grip, title);
+      li.append(top, meta);
       if (!isOpen) li.append(prev);
       li.append(acts);
-      if (isOpen && docRoot) {
-        li.append(docRoot);
-        if (!docRoot.contains(document.activeElement)) this.reloadDoc();
-      }
+      if (isOpen && docRoot) li.append(docRoot);
       toggle.addEventListener('click', () => {
         if (this.doc?.id === it.id) this.closeDoc();
         else this.openDoc(it.id);
@@ -437,15 +461,5 @@ export class StashView {
     root.setAttribute('aria-multiline', 'true');
     root.setAttribute('aria-label', 'Text položky odkladiště');
     return root;
-  }
-
-  /** The open document again from the project (a collaborator's change) – only when it is not being typed into. */
-  private reloadDoc() {
-    const d = this.doc;
-    if (!d || d.timer) return;
-    const want = itemBlocks(this.host.project(), d.id);
-    const have = d.editor.getBlocks();
-    if (JSON.stringify(want) !== JSON.stringify(have)) d.editor.applyExternal(want, true);
-    d.editor.setReadOnly(this.host.readOnly());
   }
 }

@@ -73,7 +73,7 @@ import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmen
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, Revisions } from './revisions';
-import { lockScenes } from './scenes';
+import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
 import { createExportDialog } from './exportdialog';
@@ -691,7 +691,8 @@ const stashView: StashView = new StashView($('#stash-panel'), {
 
 /** „Vypustit scénu“ / „Obnovit scénu“ for a scene heading (#355, D-173): the scene menu, the palette. */
 function stashSceneMenu(sceneId: string): MenuItem[] {
-  const omitted = stashView.isOmitted(sceneId);
+  // Restored only while the heading still reads OMITTED (a heading rewritten meanwhile can be omitted again).
+  const omitted = stashView.isOmitted(sceneId) && state.project.blocks.some((b) => b.id === sceneId && isOmittedHeading(b));
   return [{ label: omitted ? 'Obnovit scénu' : 'Vypustit scénu (OMITTED)', disabled: isReadOnly(), action: () => (omitted ? stashView.unomit(sceneId) : stashView.omit(sceneId)) }];
 }
 
@@ -961,7 +962,9 @@ function scenesEdited() {
   knownScenes = now;
   // Zpět / Znovu bring their own side (the step's shots); a load or a collaborator's change isn't an edit.
   if (!before || editor.replaying) return;
-  const del = deleteGoneScenesShots(state.project, before, now);
+  // A scene moved into the stash (#355, D-173) is not deleted: its heading's id comes back with it.
+  const stashed = state.project.stash?.paras.map((x) => x.id) ?? [];
+  const del = deleteGoneScenesShots(state.project, before, stashed.length ? new Set([...now, ...stashed]) : now);
   if (!del) return;
   const { step, count } = del;
   const ok = editor.addSide({
@@ -1427,6 +1430,10 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     if (a && editor.blockEl(a.b)) editor.focusBlock(a.b);
     altsView.open(true, a && editor.blockEl(a.b) ? 'block' : 'all');
+  } else if (pl.col === 'stash' || pl.col === 'sblk') {
+    // The stash (#355, D-173): its panel.
+    showView('editor');
+    stashView.open(true);
   }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
@@ -4486,7 +4493,7 @@ window.addEventListener('keydown', (e) => {
     else altsView.cycle(e.code === 'Period' ? 1 : -1);
     return;
   }
-  if (e.shiftKey && letter === 'e') {
+  if (e.shiftKey && letter === 'e' && !e.repeat) {
     // Ctrl/⌘+Shift+E – the selection into the stash (#355, D-173); where the script is on screen, not under a
     // dialog, a menu or the hub, nor in a text field or an item's document.
     e.preventDefault();

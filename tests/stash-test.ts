@@ -17,6 +17,7 @@ import {
   removeItem,
   renameItem,
   returnItem,
+  saveItemDoc,
   searchStash,
   setItemBlocks,
   stashEntries,
@@ -28,8 +29,8 @@ import {
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel, withoutMarkers } from '../src/conflicts';
-import { getScenes, isOmittedHeading, lockScenes, OMITTED, sceneLabels } from '../src/scenes';
-import { sceneEighths } from '../src/schedule';
+import { getScenes, isOmittedHeading, isOmittedScene, lockScenes, OMITTED, sceneLabels } from '../src/scenes';
+import { sceneEighths, sceneFacts, stripEighths } from '../src/schedule';
 import { checkScript } from '../src/scriptcheck';
 import { toFdx } from '../src/fdx';
 import { cleanStash, cleanStashItem, cleanStashPara, newProject, normalizeProject, STASH_ITEMS_MAX, stashPartial, type Block, type Project } from '../src/types';
@@ -308,6 +309,62 @@ function project(): Project {
   eq('a paragraph without its item gets one when read (never hidden)', cleanStash({ items: [], paras: [{ id: 'p', s: 'gone', text: 'x' }] })!.items.map((x) => x.id), ['gone']);
   const noBase = project();
   eq('neither side knows the stash: stays unknown', merge3(noBase, clone(noBase), clone(noBase)).project.stash, undefined);
+}
+
+// ---- G4 fixes: ids never twice in the stash; a document saved over a collaborator's change; stable places;
+// a rewritten heading is never overwritten; the schedule ignores a manual length and links of an omitted scene
+{
+  const p = project();
+  const e0 = stashEntries(p);
+  p.blocks = ok(takeSelection(p, p.blocks, { id: 'a2', offset: 0 }, { id: 'a2', offset: 0 }, '', 1, nid)).script;
+  const step = diffStash(e0, stashEntries(p));
+  const it1 = stashItems(p)[0].id;
+  setItemBlocks(p, it1, [B('a2', 'action', 'Tma, upraveno.')]);
+  applyStashStep(p, step!, 'undo');
+  p.blocks = project().blocks; // the script's undo puts a2 back
+  p.blocks = ok(takeSelection(p, p.blocks, { id: 'a2', offset: 0 }, { id: 'a2', offset: 0 }, '', 2, nid)).script;
+  const all = p.stash!.paras;
+  eq('moved again after an undo kept its edited copy: ids never twice in the stash', new Set(all.map((x) => x.id)).size, all.length);
+  const back = normalizeProject(JSON.parse(JSON.stringify(p)));
+  eq('…both texts survive a restart', back.stash!.paras.map((x) => x.text).sort(), ['Tma, upraveno.', 'Tma.']);
+}
+{
+  const p = project();
+  addItem(p, [B('x', 'action', 'Jedna.'), B('y', 'action', 'Dvě.')], '', 1, 'i1');
+  const base = itemBlocks(p, 'i1');
+  // A collaborator edits y and adds z meanwhile; here x is edited in the open document.
+  setItemBlocks(p, 'i1', [B('x', 'action', 'Jedna.'), B('y', 'action', 'Dvě – kolega.'), B('z', 'action', 'Tři.')]);
+  eq('the document saved: only my paragraph written, the collaborator’s edit and paragraph kept', [saveItemDoc(p, 'i1', base, [B('x', 'action', 'Jedna – já.'), B('y', 'action', 'Dvě.')]), texts(itemBlocks(p, 'i1'))], [true, ['Jedna – já.', 'Dvě – kolega.', 'Tři.']]);
+  const b2 = itemBlocks(p, 'i1');
+  eq('…a paragraph removed here (unchanged there) is removed', (saveItemDoc(p, 'i1', b2, b2.filter((b) => b.id !== 'z')), ids(itemBlocks(p, 'i1'))), ['x', 'y']);
+  const before = new Map(p.stash!.paras.map((x) => [x.id, x.o]));
+  setItemBlocks(p, 'i1', [B('w', 'action', 'Nula.'), ...itemBlocks(p, 'i1')]);
+  eq('a paragraph added on top: the others keep their places (their records unchanged)', p.stash!.paras.filter((x) => x.id !== 'w').every((x) => before.get(x.id) === x.o), true);
+  eq('…the order is right', texts(itemBlocks(p, 'i1')), ['Nula.', 'Jedna – já.', 'Dvě – kolega.']);
+}
+{
+  const p = project();
+  p.blocks = ok(omitScene(p, p.blocks, 's2', 1, nid)).script;
+  p.blocks = p.blocks.map((b) => (b.id === 's2' ? { ...b, text: 'EXT. NOVÉ - DEN' } : b));
+  eq('a rewritten heading is never overwritten by a restore (said)', ['error' in unomitScene(p, p.blocks, 's2'), p.blocks.find((b) => b.id === 's2')!.text], [true, 'EXT. NOVÉ - DEN']);
+  const it = omittedScenes(p).get('s2')!;
+  const r = ok(returnItem(p, p.blocks, it.id, { id: 'a3', offset: 6 }, nid));
+  eq('…returned at a place: the old heading as a new scene (a new id), the rewritten one stays', [r.script.find((b) => b.id === 's2')!.text, r.script.slice(-2).map((b) => b.text), r.script.slice(-2)[0].id !== 's2'], ['EXT. NOVÉ - DEN', ['EXT. LES - NOC', 'Tma.'], true]);
+}
+{
+  const p = project();
+  p.blocks = ok(omitScene(p, p.blocks, 's2', 1, nid)).script;
+  const sc = getScenes(p.blocks).find((s) => s.id === 's2')!;
+  p.bible.entities.push({ id: 'e1', kind: 'character', name: 'Jana' } as never);
+  p.bible.links.push({ id: 'l1', entityId: 'e1', sceneId: 's2' } as never);
+  const f = sceneFacts(sc, p.blocks, 'a4', p.bible, 12);
+  eq('an omitted scene’s facts: 0 pages whatever was set, no cast nor place (its links stay in the data)', [f.eighths, f.cast, f.location, f.omitted, p.bible.links.length], [0, [], '', true, 1]);
+  eq('…a strip with a manual length: 0', stripEighths({ pageCountEighths: 9 }, f), 0);
+  eq('…an ordinary strip keeps its manual length', stripEighths({ pageCountEighths: 9 }, sceneFacts(getScenes(p.blocks)[0], p.blocks, 'a4', p.bible)), 9);
+  const at = p.blocks.findIndex((b) => b.id === 's2') + 1;
+  const typed = [...p.blocks.slice(0, at), B('t', 'action', 'Někdo sem psal.'), ...p.blocks.slice(at)];
+  const s2 = getScenes(typed).find((s) => s.id === 's2')!;
+  eq('a scene titled OMITTED with text in it is an ordinary scene (its pages count)', [isOmittedScene(typed, s2), sceneEighths(typed, s2, 'a4') >= 1], [false, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

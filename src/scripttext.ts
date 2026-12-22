@@ -12,6 +12,7 @@ import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, paginate, SPACE_BEFORE, typ
 import { hasTitlePage } from './fountain';
 import { inPageRange, type PageRange } from './exportopts';
 import { DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualWidth } from './dual';
+import { isOmittedHeading } from './scenes';
 
 export interface ScriptTextOptions {
   titlePage: boolean;
@@ -154,7 +155,8 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
       if (i === d.end - 1) flushColumns();
       return;
     }
-    const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
+    // An omitted scene is always numbered – „12 OMITTED 12“ as in PDF and FDX (#355, D-173).
+    const label = b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b)) ? input.labels.get(b.id) ?? '' : undefined;
     const space = SPACE_BEFORE[b.type] ?? 1;
     if (!pag) {
       put(1, blockText(b.type, b.text, rules), space, label || undefined);

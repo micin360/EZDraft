@@ -22,6 +22,16 @@ export const OMITTED = 'OMITTED';
 /** Whether a scene heading is an omitted scene's („OMITTED“, whatever the case and spaces). */
 export const isOmittedHeading = (b: Pick<Block, 'type' | 'text'>): boolean => b.type === 'scene' && stripInvisible(b.text).trim().toUpperCase() === OMITTED;
 
+/**
+ * An omitted scene (#355): its heading reads OMITTED and nothing but blank paragraphs follow it. A scene someone
+ * titled „OMITTED“ and wrote into stays an ordinary scene (its pages are counted).
+ */
+export function isOmittedScene(blocks: readonly Pick<Block, 'type' | 'text'>[], s: { start: number; end: number }): boolean {
+  if (!blocks[s.start] || !isOmittedHeading(blocks[s.start])) return false;
+  for (let i = s.start + 1; i < s.end; i++) if (blocks[i].type !== 'note' && stripInvisible(blocks[i].text).trim()) return false;
+  return true;
+}
+
 export interface HeadingParts {
   prefix: string;
   location: string;
