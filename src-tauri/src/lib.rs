@@ -1,5 +1,7 @@
+mod crashlog;
 mod libraries;
 mod localfile;
+mod updates;
 mod windows;
 
 use tauri::Manager;
@@ -19,13 +21,21 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove]);
+        .manage(updates::Updates::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_oauth::init());
+    // Updates (D-184): off until tauri.conf.json has the owner's public key and address (updates.rs).
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     let builder = builder.setup(|app| {
+        // A panic is written down on this device (D-184); the page takes it in at the next start.
+        if let Ok(dir) = app.path().app_local_data_dir() {
+            crashlog::install_hook(dir.join(crashlog::DIR), app.package_info().version.to_string());
+        }
         // Unusable patterns (e.g. an odd folder name): nothing allowed but picked paths – never a failed start.
         let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
             .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
@@ -53,8 +63,14 @@ pub fn run() {
     });
 
     builder
-        .run(tauri::generate_context!())
-        .expect("error while running AIDraft");
+        .build(tauri::generate_context!())
+        .expect("error while running AIDraft")
+        // Every window closed: a downloaded update is installed now (D-184).
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                updates::on_exit(app);
+            }
+        });
 }
 
 /// Keeps the window inside the monitor's work area (screen minus taskbar / dock),
@@ -365,6 +381,62 @@ async fn library_remove<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: Strin
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ------------------------------------------------------------------ updates and the error log (D-184, #362)
+
+/// The state of updates (src/updater.ts).
+#[tauri::command]
+fn update_status<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> serde_json::Value {
+    updates::status(&app)
+}
+
+/// Starts a check and the download of a newer version in the background; the state now.
+#[tauri::command]
+fn update_check<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> serde_json::Value {
+    updates::check(&app)
+}
+
+/// „Restartovat a nainstalovat“: closes every window (each saves first), then installs and starts again.
+#[tauri::command]
+fn update_install<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    updates::install(&app)
+}
+
+/// The panics written down since the page last took them (crashlog.rs).
+#[tauri::command]
+async fn crash_take<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<serde_json::Value, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(crashlog::DIR);
+    tauri::async_runtime::spawn_blocking(move || serde_json::Value::Array(crashlog::take(&dir))).await.map_err(|e| e.to_string())
+}
+
+/// A window refused to close after „Restartovat“: the update stays for the next close, without a restart.
+#[tauri::command]
+fn update_restart_cancel<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    app.state::<updates::Updates>().cancel_restart();
+}
+
+/// „Odeslat e-mailem“ of the error log: the mail program with the report (crashlog.rs `mailto`).
+#[tauri::command]
+fn open_mail<R: tauri::Runtime>(app: tauri::AppHandle<R>, to: String, subject: String, body: String) -> Result<(), String> {
+    let url = crashlog::mailto(&to, &subject, &body)?;
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, url);
+        Err("tady nejde".into())
+    }
+}
+
+/// Removes the panic records the page has kept in its log.
+#[tauri::command]
+async fn crash_clear<R: tauri::Runtime>(app: tauri::AppHandle<R>, names: Vec<String>) -> Result<(), String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(crashlog::DIR);
+    tauri::async_runtime::spawn_blocking(move || crashlog::clear(&dir, &names)).await.map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------ windows (D-161)

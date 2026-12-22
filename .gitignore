@@ -6,3 +6,5 @@ src-tauri/gen/
 .env.local
 .env.*.local
 .DS_Store
+# Signing keys of releases (docs/releasing.md) never in the repository
+*.key
