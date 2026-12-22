@@ -95,6 +95,23 @@ const P = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa
   eq('the width changed: one small update, read back', [size.bytes < 1000, r.blocks[1].img?.size], [true, 50]);
 }
 
+// ---- a collaborator's width never undone by a caption edited here (only what this user changed is written)
+{
+  const a = new SyncEngine('split');
+  a.seed(P);
+  const b = new SyncEngine('split');
+  sync(a, b);
+  const base = a.read(P);
+  const theirs = b.read(P);
+  b.pushBlocks(theirs.blocks.map((x) => (x.id === 'i' ? { ...x, img: ref(H1, 50) } : x)));
+  sync(a, b);
+  // Here: the caption edited with the reference as last read (the width not shown here yet).
+  a.pushBlocks(base.blocks.map((x) => (x.id === 'i' ? { ...x, text: 'Mapa okolí' } : x)));
+  sync(a, b);
+  const r = b.read(P).blocks.find((x) => x.id === 'i');
+  eq('a collaborator\'s width and the caption edited here: both stay', [r?.text, r?.img?.size], ['Mapa okolí', 50]);
+}
+
 // ---- the picture in the same update as the paragraph (the session's copy, D-084 order)
 {
   const a = new SyncEngine('split');

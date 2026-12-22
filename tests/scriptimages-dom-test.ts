@@ -7,7 +7,9 @@ import type { Block } from '../src/types';
 import type { BlockImage } from '../src/scriptimages';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
-const { imageEl } = await import('../src/print');
+const { imageEl, printProject, DEFAULT_PRINT } = await import('../src/print');
+const { getScenes } = await import('../src/scenes');
+const { newProject } = await import('../src/types');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -166,7 +168,13 @@ await settle();
 root.focus();
 ed.focusBlockEnd('j');
 root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '[', bubbles: true, cancelable: true }));
-eq('„[[“ in a caption never turns the image paragraph into a working note', [ed.getBlocks()[1].type, ed.getBlocks()[1].img?.src], ['image', H2]);
+eq('„[[“ in a caption never turns the image paragraph into a working note (nor empties it)', [ed.getBlocks()[1].type, ed.getBlocks()[1].img?.src, ed.getBlocks()[1].text], ['image', H2, '[']);
+ed.load([B('j', '', 'image', IMG(H2)), B('a', 'Text')]);
+await settle();
+root.focus();
+ed.focusBlock('j');
+input('deleteContentForward');
+eq('Delete in an empty caption before a paragraph: nothing removed, the caret moves on', [rows(ed.getBlocks()), caretId()], [['image||b100', 'action|Text'], 'a']);
 await load();
 eq('a drop target gone meanwhile: nothing inserted elsewhere', [ed.insertImages([IMG()], 'gone'), ed.getBlocks().length], [false, 5]);
 
@@ -180,6 +188,20 @@ const p1 = imageEl(IMG(H1, 25), { [H1]: 'data:image/png;base64,AAAA' });
 eq('print: the picture at its width and height', [p1.tagName, (p1 as HTMLImageElement).src.startsWith('data:image/png'), p1.style.getPropertyValue('--img-w'), p1.className], ['IMG', true, '1.5in', 'pimg']);
 const p2 = imageEl(IMG('1.' + 'c'.repeat(32)), undefined);
 eq('print: a picture not at hand – the placeholder', [p2.tagName, p2.textContent], ['DIV', 'Obrázek není k dispozici']);
+
+{
+  // The printed page (print.ts): the picture inside its paragraph, an empty caption keeps its line.
+  (window as unknown as { print: () => void }).print = () => {};
+  const proot = document.createElement('div');
+  proot.id = 'print-root';
+  document.body.append(proot);
+  const p = newProject([B('s', 'INT. DŮM - DEN', 'scene'), B('i', 'Mapa', 'image', IMG()), B('j', '', 'image', IMG('1.' + 'c'.repeat(32)))]);
+  p.scriptImages = { [H1]: 'data:image/png;base64,AAAA' };
+  const scenes = getScenes(p.blocks);
+  printProject(p, { ...DEFAULT_PRINT, titlePage: false }, { labels: new Map(scenes.map((s) => [s.id, s.label])), scenes, blockOrder: new Map(p.blocks.map((b, i) => [b.id, i])) });
+  const els = [...proot.querySelectorAll<HTMLElement>('.el[data-type="image"]')];
+  eq('print: each image paragraph with its picture first, then its caption', els.map((e) => [e.firstElementChild?.className, e.firstElementChild?.tagName, e.textContent?.endsWith('Mapa') || e.textContent?.endsWith('\u00a0')]), [['pimg', 'IMG', true], ['pimg', 'DIV', true]]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

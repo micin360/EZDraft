@@ -154,6 +154,9 @@ function project(blocks: Block[], images?: Record<string, string>): Project {
   const m4 = merge3(base, l3, r2).project;
   eq('… both replaced it with different pictures: the local one, the other in a paragraph right under it – none lost', [m4.blocks.map((b) => [b.type, b.img?.src]), Object.keys(m4.scriptImages ?? {}).sort()], [[['image', H3], ['image', H2]], [H2, H3].sort()]);
   eq('… the same merged again gives the same', merge3(base, l3, r2).project.blocks.map((b) => b.id), m4.blocks.map((b) => b.id));
+  const wide = project([blk('i', 'image', 'Mapa', ref(H1, 1600, 900, 75))], { [H1]: P1 });
+  const m5 = merge3(base, r2, wide).project;
+  eq('… replaced here, the width changed there: both', [m5.blocks[0].img?.src, m5.blocks[0].img?.size], [H2, 75]);
   const m3 = merge3(base, base, r2).project;
   eq('… only the other side replaced it: theirs, with its data', [m3.blocks[0].img?.src, Object.keys(m3.scriptImages ?? {})], [H2, [H2]]);
   eq('same shared content tells another picture apart', [sameShared(local, local), sameShared(local, remote), sameShared(base, local)], [true, false, false]);
@@ -174,6 +177,11 @@ function project(blocks: Block[], images?: Record<string, string>): Project {
   const p = normalizeProject(JSON.parse(JSON.stringify({ ...newProject([blk('a', 'action', 'Text')]), scriptImages: { [H1]: P1 }, stash: { items: [{ id: 's1', title: '', at: 1, o: 0 }], paras: [{ id: 'i', s: 's1', type: 'image', text: 'Mapa', o: 0, img: ref(H1) }] } })));
   eq('stash: the image paragraph and its reference read back', [p.stash?.paras[0].type, p.stash?.paras[0].img?.src], ['image', H1]);
   eq('… its picture kept with the project', Object.keys(keptImages([...p.blocks, ...(p.stash?.paras ?? [])], p.scriptImages) ?? {}), [H1]);
+  const edited = normalizeProject(JSON.parse(JSON.stringify({ ...p, blocks: [blk('a', 'action', 'Text kolegy')] })));
+  eq('… and in a merge of two versions', Object.keys(merge3(p, p, edited).project.scriptImages ?? {}), [H1]);
+  const P9 = pic();
+  rememberImage(imageAddress(P9).replace(/.$/, (c) => (c === '0' ? '1' : '0')), P9);
+  eq('the session never keeps a picture under an address its content does not give', rememberedImage(imageAddress(P9).replace(/.$/, (c) => (c === '0' ? '1' : '0'))), undefined);
 }
 
 // ---- exports, words, the format check
