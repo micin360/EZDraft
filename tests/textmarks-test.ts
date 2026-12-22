@@ -42,6 +42,7 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('T2 overlapping ones too', tidy([b(0, 3), b(1, 5)], 10), [b(0, 5)]);
   eq('T3 clipped to the text, empty ones dropped', tidy([b(3, 20), b(5, 5), b(-2, 1)], 8), [b(0, 1), b(3, 8)]);
   eq('T4 a later highlight wins over an earlier one where they meet', tidy([hl(0, 6), hl(3, 9, 'green')], 10), [hl(0, 3), hl(3, 9, 'green')]);
+  eq('T4b one inside an earlier one, then one after it (still inside the first): no overlap', tidy([hl(0, 10), hl(2, 4, 'green'), hl(5, 6, 'green')], 10), [hl(0, 2), hl(2, 4, 'green'), hl(4, 5), hl(5, 6, 'green'), hl(6, 10)]);
   eq('T5 unknown kinds and colours dropped', tidy([{ s: 0, e: 2, k: 'blink' as never }, { s: 0, e: 2, k: 'highlight', c: 'red' as never }], 5), []);
   eq('T6 kinds in their order (bold, italic, …, highlight)', tidy([hl(0, 1), it(0, 1), b(0, 1)], 3), [b(0, 1), it(0, 1), hl(0, 1)]);
 }

@@ -15,7 +15,7 @@ export const isFmSpan = (n: Node | null | undefined): n is HTMLElement => !!n &&
 export function fmSpan(t: string, f: Format): HTMLSpanElement {
   const s = document.createElement('span');
   s.className = [FM_CLASS, ...STYLE_KINDS.filter((k) => f[k]).map((k) => CLS[k])].join(' ');
-  if (f.highlight) s.dataset.hl = f.highlight;
+  if (isHlColor(f.highlight)) s.dataset.hl = f.highlight;
   s.textContent = t;
   return s;
 }

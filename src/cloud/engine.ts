@@ -675,7 +675,9 @@ export class SyncEngine {
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
-    this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: fmt.get(b.id) ?? [] }]));
+    // The VALIDATED formatting (what the editor gets): over the limits the rest stays in the document untouched.
+    const kept = groupMarks(result.textMarks);
+    this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [] }]));
     this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');

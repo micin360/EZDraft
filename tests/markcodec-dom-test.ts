@@ -3,6 +3,7 @@
 // input never runs, loads or lands in the page) – and the formatting of another reading put onto the elements.
 // Import and export of whole scripts with dual dialogue (#350) keep the formatting of both columns.
 import { blockedRequests } from './dom-setup';
+import { cpuMs } from './cputime';
 const { alignRuns, fdxColor, fdxFormat, fdxRunAttrs, htmlRuns, HTML_LIMITS, parseEmphasis, toHtml, writeEmphasis } = await import('../src/markcodec');
 const { parseFountain, toFountain } = await import('../src/fountain');
 const { parseFdx, toFdx } = await import('../src/fdx');
@@ -135,7 +136,7 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
 
 // ---- HTML on the clipboard: written for other apps, read back here
 {
-  eq('H1 written', toHtml([{ text: 'a b', spans: [b(0, 1)] }, { text: '', spans: [] }]), '<meta charset="utf-8"><p><b>a</b> b</p><p><br></p>');
+  eq('H1 written', toHtml([{ text: 'a b', spans: [b(0, 1)] }, { text: '', spans: [] }]), '<meta charset="utf-8"><meta name="aidraft-marks" content="1"><p><b>a</b> b</p><p><br></p>');
   const html = toHtml([{ text: 'Petr <vaří> & čte', spans: [b(0, 4), un(5, 11), hl(14, 17, 'green')] }]);
   eq('H2 escaped text', [html.includes('&lt;vaří&gt;'), html.includes(' &amp; ')], [true, true]);
   eq('H3 read back onto the same text', alignRuns(htmlRuns(html)!, ['Petr <vaří> & čte']), [[b(0, 4), un(5, 11), hl(14, 17, 'green')]]);
@@ -144,7 +145,9 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('H4 Google Docs: only what its spans say', alignRuns(htmlRuns(docs)!, ['Tučné a kurzíva']), [[b(0, 5), it(8, 15), un(8, 15), st(8, 15)]]);
   eq('H5 Word: <strong>, <em>, <u>, <del>', alignRuns(htmlRuns('<p><strong>a</strong><em>b</em><u>c</u><del>d</del></p>')!, ['abcd']), [[b(0, 1), it(1, 2), un(2, 3), st(3, 4)]]);
   eq('H6 a colour from elsewhere is no highlight (only bold, italic, underline, strikethrough – Q3)', htmlRuns('<span style="background-color:yellow">x</span><mark>y</mark><mark data-hl="red">z</mark>'), null);
-  eq('H7 this app’s own highlight is kept', alignRuns(htmlRuns('<mark data-hl="green">zelená</mark>')!, ['zelená']), [[hl(0, 6, 'green')]]);
+  eq('H7 this app’s own highlight is kept', alignRuns(htmlRuns(toHtml([{ text: 'zelená', spans: [hl(0, 6, 'green')] }]))!, ['zelená']), [[hl(0, 6, 'green')]]);
+  eq('H7b the same mark from another app or page is no highlight (Q3)', htmlRuns('<mark data-hl="green">zelená</mark>'), null);
+  eq('H7c an unknown colour is never written', toHtml([{ text: 'x', spans: [{ s: 0, e: 1, k: 'highlight', c: 'red' as 'yellow' }] }]).includes('mark'), false);
   eq('H8 nothing formatted = null (the plain text is pasted as before)', htmlRuns('<p>jen text</p>'), null);
 }
 
@@ -173,6 +176,24 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('M7 too many nodes: not read', htmlRuns('<i>a</i>'.repeat(HTML_LIMITS.nodes / 2 + 10)), null);
   eq('M8 a huge style attribute is cut, never a problem', alignRuns(htmlRuns(`<span style="${'color:red;'.repeat(50_000)}font-weight:700">x</span><b>y</b>`)!, ['xy']), [[b(1, 2)]]);
   eq('M9 not HTML at all', [htmlRuns(''), htmlRuns('\u0000\u0001<<<>>>')], [null, null]);
+  const t0 = cpuMs();
+  eq('M10 far too many tags: not even parsed', htmlRuns('<b>'.repeat(HTML_LIMITS.nodes * 2 + 1) + 'x'), null);
+  eq('M10b … and that is quick', cpuMs() - t0 < 1000, true);
+}
+
+// ---- Nothing polynomial on long lines (G4): Fountain emphasis and runs of alternating formatting
+{
+  // Each italic match used to search the whole rest again for an underline that never comes.
+  const line = '*x* '.repeat(1250) + '_a '.repeat(1666);
+  let t0 = cpuMs();
+  const r = parseEmphasis(line);
+  eq('Q1 a long line of many marks and an unclosed kind: read', [r.spans.length, r.text.length], [1250, line.length - 2500]);
+  eq('Q1b … quickly', cpuMs() - t0 < 1500, true);
+  const runs = Array.from({ length: 50_000 }, (_, i) => ({ t: 'ab', f: i % 2 ? { highlight: 'green' as const } : { highlight: 'yellow' as const, bold: true as const } }));
+  t0 = cpuMs();
+  const spans = tidy(alignRuns(runs, ['ab'.repeat(50_000)])[0], 100_000);
+  eq('Q2 100 000 characters of alternating highlights and bold: all kept', spans.length, 75_000);
+  eq('Q2b … quickly', cpuMs() - t0 < 3000, true);
 }
 
 // ---- alignRuns: formatting of another reading onto the texts made from it

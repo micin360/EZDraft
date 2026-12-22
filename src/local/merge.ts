@@ -15,7 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { flatMarks, groupMarks, shift as shiftMarks, Span } from '../textmarks';
+import { flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
@@ -567,7 +567,20 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       [groupMarks(remote.textMarks), new Map(remote.blocks.map((x) => [x.id, x.text]))],
     ];
     const fitted = new Map<string, Span[]>();
+    const fmtBase = groupMarks(base.textMarks);
     for (const m of merged.blocks) {
+      // An element both sides have whose text at most one of them changed: the formatting merged per character
+      // against the base – also when it was moved (the document re-inserts a moved element with one side's).
+      // Both changed the text: the document's merge of it, which follows every edit.
+      const o = B.get(m.id);
+      const l = L.get(m.id);
+      const r = R.get(m.id);
+      if (!ap.views.has(m.id) && o && l && r && (l.text === o.text || r.text === o.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
       const src = sides.find(([, t]) => t.has(m.id));
       const spans = src?.[0].get(m.id);
       if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
@@ -709,7 +722,16 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0]));
+  // The formatting (#353) of an element counts only when it has some, so plain projects compare as before.
+  const blocks = (p: Project) => {
+    const fmt = groupMarks(p.textMarks);
+    return stableStringify(
+      p.blocks.map((x) => {
+        const fk = spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
+        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : [])];
+      }),
+    );
+  };
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);

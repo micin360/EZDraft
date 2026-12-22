@@ -227,7 +227,6 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   const fm = out.textMarks ? groupMarks(out.textMarks) : null;
   for (const b of out.blocks) {
     if (has(b.text)) {
-      const was = b.text;
       // One marker at a time, so the revision marks move with each removed span.
       let text = b.text;
       for (let m = findMarkers(text)[0]; m; m = findMarkers(text)[0]) {
@@ -238,11 +237,11 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
           if (moved) out.revisions.marks[b.id] = moved as never;
           else delete out.revisions.marks[b.id];
         }
+        const spans = fm?.get(b.id);
+        if (spans) fm!.set(b.id, shiftMarks(spans, text, next));
         text = next;
       }
       b.text = text;
-      const spans = fm?.get(b.id);
-      if (spans) fm!.set(b.id, shiftMarks(spans, was, text));
     }
     if (has(b.synopsis)) b.synopsis = strip(b.synopsis!);
   }

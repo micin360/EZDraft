@@ -2417,6 +2417,10 @@ function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
   state.project.blocks = blocks;
+  // The formatting (#353) goes with the text it belongs to, so collaboration and copies see the current one.
+  const marks = editor.getTextMarks(blocks);
+  if (marks.length) state.project.textMarks = marks;
+  else delete state.project.textMarks;
   if (state.localEdit) revisions.track(blocks, !state.noRevision);
   else revisions.accept(blocks);
   state.localEdit = false;

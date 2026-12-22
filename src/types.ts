@@ -589,6 +589,7 @@ export interface Project {
    * the elements' shared texts (engine.ts).
    */
   textMarks?: TextMark[];
+  /**
    * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
    * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
    * `wst`, `wmark`, `wtask` and their places `word`.

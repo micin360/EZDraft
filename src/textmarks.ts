@@ -89,6 +89,7 @@ function cut(spans: readonly Span[], s: number, e: number, k?: MarkKind): Span[]
  */
 export function tidy(spans: readonly Span[], len: number): Span[] {
   let hl: Span[] = [];
+  let hlEnd = 0;
   const style: Span[] = [];
   for (const raw of spans) {
     const s = Math.max(0, Math.min(raw.s, len));
@@ -96,7 +97,9 @@ export function tidy(spans: readonly Span[], len: number): Span[] {
     if (!(e > s) || !isKind(raw.k)) continue;
     if (raw.k === 'highlight') {
       if (!isHlColor(raw.c)) continue;
-      hl = cut(hl, s, e);
+      // Past every earlier one (what runs give, in order) needs no cutting – keeps long lists linear.
+      if (s < hlEnd) hl = cut(hl, s, e);
+      hlEnd = Math.max(hlEnd, e);
       hl.push({ s, e, k: 'highlight', c: raw.c });
     } else style.push({ s, e, k: raw.k });
   }
@@ -278,6 +281,30 @@ export function fromRuns(runs: readonly Run[]): Span[] {
     at = e;
   }
   return tidy(out, at);
+}
+
+/**
+ * Three-way merge of the formatting of one text (all three already fitted to it): per character and kind, the
+ * local side's where it changed it against the base, else the remote side's.
+ */
+export function mergeSpans(base: readonly Span[], local: readonly Span[], remote: readonly Span[], text: string): Span[] {
+  const each = (spans: readonly Span[]): Format[] => {
+    const out: Format[] = [];
+    for (const r of toRuns(text, tidy(spans, text.length))) for (let i = 0; i < r.t.length; i++) out.push(r.f);
+    return out;
+  };
+  const b = each(base);
+  const l = each(local);
+  const r = each(remote);
+  const runs: Run[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const f: Format = {};
+    for (const k of STYLE_KINDS) if (!!l[i][k] !== !!b[i][k] ? l[i][k] : r[i][k]) f[k] = true;
+    const h = (l[i].highlight ?? '') !== (b[i].highlight ?? '') ? l[i].highlight : r[i].highlight;
+    if (h) f.highlight = h;
+    runs.push({ t: text[i], f });
+  }
+  return fromRuns(runs);
 }
 
 /** Whether a text has any style or highlight. */

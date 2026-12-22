@@ -5,7 +5,8 @@
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
 import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
-import { merge3 } from '../src/local/merge';
+import { merge3, sameShared, sameWork } from '../src/local/merge';
+import { withoutMarkers } from '../src/conflicts';
 import { workPrint } from '../src/cloud/ownersync';
 import { flatMarks, groupMarks, type Span, type TextMark } from '../src/textmarks';
 import { diffVersions } from '../src/versiondiff';
@@ -158,6 +159,52 @@ const shown = (e: SyncEngine, base: Project) => {
   eq('G3 with conflict markers: the bold still on „Petr“', g.map((x) => t.slice(x.s, x.e)), ['Petr']);
   const none = merge3(proj([B('a', 'x')]), proj([B('a', 'xy')]), proj([B('a', 'zx')])).project;
   eq('G4 no formatting anywhere: no section', 'textMarks' in none, false);
+  // One side moves an element, the other formats it (G4 data-sync: the document re-inserts a moved element).
+  const b5 = proj([B('a', 'První.'), B('b', 'Druhý.'), B('c', 'Třetí.')], { a: [b(0, 5)] });
+  const l5 = proj([B('c', 'Třetí.'), B('a', 'První.'), B('b', 'Druhý.')], { a: [b(0, 5)] });
+  const r5 = proj([B('a', 'První.'), B('b', 'Druhý.'), B('c', 'Třetí.')], { a: [b(0, 5)], c: [it(0, 5)] });
+  const m5 = merge3(b5, l5, r5).project;
+  eq('G5 moved here, formatted there: both kept', [m5.blocks.map((x) => x.id), marksOf(m5)], [['c', 'a', 'b'], { c: [it(0, 5)], a: [b(0, 5)] }]);
+  const m5b = merge3(b5, r5, l5).project;
+  eq('G5b … the other way round too', marksOf(m5b), { c: [it(0, 5)], a: [b(0, 5)] });
+  // The mover also edits the text; the other side removes a bold and highlights.
+  const l6 = proj([B('c', 'Třetí.'), B('a', 'První. Ano.'), B('b', 'Druhý.')], { a: [b(0, 5)] });
+  const r6 = proj([B('a', 'První.'), B('b', 'Druhý.'), B('c', 'Třetí.')], { b: [hl(0, 5)] });
+  const m6 = merge3(b5, l6, r6).project;
+  eq('G6 moved and edited here, formatting changed there: the text of one, the formatting of both', [m6.blocks.map((x) => x.text), marksOf(m6)], [['Třetí.', 'První. Ano.', 'Druhý.'], { b: [hl(0, 5)] }]);
+}
+
+// ---- same / different versions: a change of formatting alone is a change (saving merges, never overwrites)
+{
+  const p = proj([B('a', 'Petr sedí.')]);
+  const q = proj([B('a', 'Petr sedí.')], { a: [b(0, 4)] });
+  eq('C1 formatting alone: not the same shared content', [sameShared(p, q), sameWork(p, q)], [false, false]);
+  eq('C2 the same formatting: same', sameShared(q, proj([B('a', 'Petr sedí.')], { a: [b(0, 2), b(2, 4)] })), true);
+  eq('C3 no formatting vs an empty list: same (old projects compare as before)', sameShared(p, { ...p, textMarks: [] }), true);
+}
+
+// ---- conflict markers removed for print / export: the formatting moves with each one (G4)
+{
+  const text = 'Petr ⟦druhá verze: Pavel⟧ sedí ⟦druhá verze: stojí⟧ a čte.';
+  const p = proj([B('a', text)], { a: [b(text.indexOf('sedí'), text.indexOf('sedí') + 4), it(text.indexOf('čte'), text.indexOf('čte') + 3)] });
+  const out = withoutMarkers(p);
+  const t = out.blocks[0].text;
+  eq('X1 two markers: the formatting still on its words', [t, (groupMarks(out.textMarks).get('a') ?? []).map((x) => t.slice(x.s, x.e))], ['Petr sedí a čte.', ['sedí', 'čte']]);
+}
+
+// ---- over the limits: validation never rewrites the shared document (G4)
+{
+  const text = 'x'.repeat(5000);
+  const many = Array.from({ length: 2500 }, (_, i) => b(i * 2, i * 2 + 1));
+  const p = proj([B('a', text)], { a: many });
+  const e = new SyncEngine();
+  e.seed(p);
+  const delta = () => JSON.stringify((e.blocks.get(0).get('text') as Y.Text).toDelta());
+  const before = delta();
+  const r = e.read(p);
+  eq('Z1 read: only the limit of marks kept locally', (groupMarks(r.textMarks).get('a') ?? []).length, 2000);
+  e.pushBlocks(r.blocks, groupMarks(r.textMarks));
+  eq('Z2 a push of what was read leaves the marks over the limit in the document', [delta() === before, before.split('"b":true').length - 1], [true, 2500]);
 }
 
 // ---- the owner's file and the shared copy (ownersync): a file changed only in formatting is no „same“

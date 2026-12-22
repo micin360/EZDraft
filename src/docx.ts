@@ -137,7 +137,8 @@ function runFormat(rPr: XNode | undefined): Format {
   const u = kid(rPr, 'w:u');
   if (u && !/^none$/i.test(attr(u, 'val') ?? 'single')) f.underline = true;
   if (onOff(kid(rPr, 'w:strike')) || onOff(kid(rPr, 'w:dstrike'))) f.strike = true;
-  const hl = DOCX_HL[attr(kid(rPr, 'w:highlight'), 'val') ?? ''];
+  const hv = attr(kid(rPr, 'w:highlight'), 'val') ?? '';
+  const hl = Object.prototype.hasOwnProperty.call(DOCX_HL, hv) ? DOCX_HL[hv] : undefined;
   if (hl) f.highlight = hl;
   return f;
 }

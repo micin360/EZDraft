@@ -34,26 +34,41 @@ const PATTERNS: Pattern[] = [
 function parseInline(s: string, depth: number): { text: string; spans: Span[] } {
   let text = '';
   const spans: Span[] = [];
-  let rest = s;
-  while (rest) {
+  let pos = 0;
+  // Each pattern's next match from `pos`, searched again only once `pos` passed it – a pattern that never
+  // matches costs one search, not one per match of another (G4: no polynomial blow-up on long lines). The
+  // patterns look behind only at a delimiter just matched, so searching the whole line equals searching its rest.
+  const next = PATTERNS.map(() => ({ at: -1, m: null as RegExpExecArray | null }));
+  const find = (i: number): RegExpExecArray | null => {
+    const c = next[i];
+    if (c.at >= 0 && (!c.m || c.m.index >= pos)) return c.m;
+    const re = new RegExp(PATTERNS[i].re.source, PATTERNS[i].re.flags + 'g');
+    re.lastIndex = pos;
+    c.m = re.exec(s);
+    c.at = pos;
+    return c.m;
+  };
+  const marked = depth < 6 && /[*_]/.test(s);
+  while (pos < s.length) {
     let best: { i: number; end: number; inner: string; kinds: StyleKind[] } | null = null;
-    if (depth < 6 && /[*_]/.test(rest)) {
-      for (const p of PATTERNS) {
-        const m = p.re.exec(rest);
+    if (marked) {
+      PATTERNS.forEach((p, i) => {
+        const m = find(i);
         if (m && (!best || m.index < best.i)) best = { i: m.index, end: m.index + m[0].length, inner: m[1], kinds: p.kinds };
-      }
+      });
     }
-    if (!best) {
-      text += rest;
+    const hit = best as { i: number; end: number; inner: string; kinds: StyleKind[] } | null;
+    if (!hit) {
+      text += s.slice(pos);
       break;
     }
-    text += rest.slice(0, best.i);
-    const inner = parseInline(best.inner, depth + 1);
+    text += s.slice(pos, hit.i);
+    const inner = parseInline(hit.inner, depth + 1);
     const at = text.length;
     for (const sp of inner.spans) spans.push({ ...sp, s: sp.s + at, e: sp.e + at });
-    if (inner.text) for (const k of best.kinds) spans.push({ s: at, e: at + inner.text.length, k });
+    if (inner.text) for (const k of hit.kinds) spans.push({ s: at, e: at + inner.text.length, k });
     text += inner.text;
-    rest = rest.slice(best.end);
+    pos = hit.end;
   }
   return { text, spans };
 }
@@ -190,8 +205,9 @@ export function fdxFormat(attrs: Record<string, string>): Format {
 export function fdxRunAttrs(f: Format): string {
   const style = [f.bold && 'Bold', f.italic && 'Italic', f.underline && 'Underline', f.strike && 'Strikeout'].filter(Boolean).join('+');
   let out = style ? ` Style="${style}"` : '';
-  if (f.highlight) {
-    const c = HL_COLORS.find((x) => x.id === f.highlight)!.rgb;
+  // Only a palette colour (an unknown value writes nothing).
+  const c = HL_COLORS.find((x) => x.id === f.highlight)?.rgb;
+  if (c) {
     const w = (i: number) => c.slice(i, i + 2).toUpperCase().repeat(2);
     out += ` Background="#${w(1)}${w(3)}${w(5)}"`;
   }
@@ -213,22 +229,26 @@ export function toHtml(paras: readonly { text: string; spans: readonly Span[] }[
           if (r.f.underline) h = `<u>${h}</u>`;
           if (r.f.italic) h = `<i>${h}</i>`;
           if (r.f.bold) h = `<b>${h}</b>`;
-          if (r.f.highlight) h = `<mark data-hl="${r.f.highlight}" style="background-color:${HL_COLORS.find((c) => c.id === r.f.highlight)!.rgb}">${h}</mark>`;
+          // Only a palette colour ever gets into the attributes (never a value from elsewhere).
+          const hl = HL_COLORS.find((c) => c.id === r.f.highlight);
+          if (hl) h = `<mark data-hl="${hl.id}" style="background-color:${hl.rgb}">${h}</mark>`;
           return h;
         })
         .join('');
       return `<p>${inner || '<br>'}</p>`;
     })
     .join('');
-  return `<meta charset="utf-8">${body}`;
+  return `<meta charset="utf-8"><meta name="${OWN_HTML}" content="1">${body}`;
 }
 
 export const HTML_LIMITS = { chars: 2_000_000, nodes: 100_000, depth: 64 } as const;
+/** The mark of this app's own clipboard HTML: only from it a highlight is taken (Q3 – from elsewhere B/I/U/S). */
+const OWN_HTML = 'aidraft-marks';
 const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'TITLE', 'HEAD', 'XML', 'OBJECT', 'IFRAME', 'SVG', 'MATH', 'SELECT', 'TEXTAREA']);
 const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'BLOCKQUOTE', 'PRE', 'TABLE', 'UL', 'OL', 'SECTION', 'ARTICLE']);
 
 /** The few marks of one element (tag, then its inline style – Google Docs wraps all in `<b style="font-weight:normal">`). */
-function elementFormat(el: Element, f: Format): Format {
+function elementFormat(el: Element, f: Format, own: boolean): Format {
   const out: Format = { ...f };
   const tag = el.tagName.toUpperCase();
   if (tag === 'B' || tag === 'STRONG') out.bold = true;
@@ -236,7 +256,7 @@ function elementFormat(el: Element, f: Format): Format {
   if (tag === 'U' || tag === 'INS') out.underline = true;
   if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') out.strike = true;
   // Only this app's own highlight (its colour id), never a colour from elsewhere.
-  if (tag === 'MARK') {
+  if (tag === 'MARK' && own) {
     const c = el.getAttribute('data-hl');
     if (isHlColor(c)) out.highlight = c;
   }
@@ -271,12 +291,16 @@ function elementFormat(el: Element, f: Format): Format {
  */
 export function htmlRuns(html: string): Run[] | null {
   if (!html || html.length > HTML_LIMITS.chars || typeof DOMParser === 'undefined') return null;
+  // Far more tags than the walk would take = not parsed at all (the parser builds the whole tree first).
+  let tags = 0;
+  for (let i = html.indexOf('<'); i >= 0; i = html.indexOf('<', i + 1)) if (++tags > HTML_LIMITS.nodes * 2) return null;
   let doc: Document;
   try {
     doc = new DOMParser().parseFromString(html, 'text/html');
   } catch {
     return null;
   }
+  const own = !!doc.querySelector(`meta[name="${OWN_HTML}"]`);
   const runs: Run[] = [];
   let nodes = 0;
   let any = false;
@@ -301,7 +325,7 @@ export function htmlRuns(html: string): Run[] | null {
         }
         const block = BLOCK_TAGS.has(tag);
         if (block) push('\n', {});
-        if (depth >= HTML_LIMITS.depth || !walk(el, elementFormat(el, f), depth + 1)) return false;
+        if (depth >= HTML_LIMITS.depth || !walk(el, elementFormat(el, f, own), depth + 1)) return false;
         if (block) push('\n', {});
       }
     }
@@ -361,8 +385,9 @@ export function alignRuns(source: readonly Run[], texts: readonly string[]): Spa
     if (!r) {
       // Found again by its start (the text before it was left out – a title page, a note).
       const head = t.replace(/^\s+/, '').slice(0, 24);
-      const at = head ? src.indexOf(head, j) : -1;
-      if (at >= 0 && at - j < 200_000) r = tryAt(t, at);
+      // Only within a window ahead (never the whole rest again for every text not found).
+      const i = head ? src.slice(j, j + 200_000 + head.length).indexOf(head) : -1;
+      if (i >= 0) r = tryAt(t, j + i);
     }
     if (!r) return [];
     j = r.end;
