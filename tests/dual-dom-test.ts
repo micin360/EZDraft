@@ -82,10 +82,36 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
   const pag = paginateLines(ed.getBlocks(), 54);
   ed.applyPagination(pag);
   eq('the columns of the elements', ['s', 'c1', 'd1', 'c2', 'p2', 'd2', 'a'].map((id) => el(id).dataset.dual ?? ''), ['', 'l', 'l', 'r', 'r', 'r', '']);
-  eq('the right cue moves up by the left column (2 lines)', el('c2').style.getPropertyValue('--dual-up'), 'calc(-1 * (var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0))');
-  eq('… the element after it: the left column is not taller', [el('a').dataset.dualAfter, el('a').style.getPropertyValue('--dual-after')], ['', 'max(0px, (var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0) - (var(--line) * 4 + (var(--mb) + var(--gap) + var(--mt)) * 0))']);
+  eq('the right cue moves up by the left column (2 lines)', el('c2').style.getPropertyValue('--dual-up'), 'calc(-1 * ((var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0)))');
+  eq('… the element after it: the left column is not taller', [el('a').dataset.dualAfter, el('a').style.getPropertyValue('--dual-after')], ['', 'max(0px, ((var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0)) - ((var(--line) * 4 + (var(--mb) + var(--gap) + var(--mt)) * 0)))']);
   ed.applyPagination(paginateLines(ed.getBlocks().map((b) => ({ ...b, dual: undefined })), 54));
   eq('a pair gone: no column, no shift left behind', [el('c2').dataset.dual, el('c2').style.getPropertyValue('--dual-up'), el('a').dataset.dualAfter], [undefined, '', undefined]);
+}
+
+// ---- G4: a working note in a column takes room on screen the pages never count – measured into the shift;
+// a pair at the end of the script: what the left column is taller goes to the rest of the last page
+{
+  const ed2Root = document.createElement('div');
+  ed2Root.contentEditable = 'true';
+  ed2Root.className = 'script';
+  document.body.append(ed2Root);
+  const ed2 = new ScriptEditor(ed2Root, { change: () => {}, caret: () => {} });
+  ed2.load([
+    { id: 'x1', type: 'character', text: 'ANNA' },
+    { id: 'x2', type: 'dialogue', text: 'Ahoj.\nJak se máš?\nDobře.' },
+    { id: 'xn', type: 'note', text: 'Zkrátit.' },
+    { id: 'x3', type: 'character', text: 'BOB', dual: 1 },
+    { id: 'x4', type: 'dialogue', text: 'Čau.' },
+  ]);
+  await settle();
+  const e2 = (id: string) => ed2Root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  e2('xn').getBoundingClientRect = () => ({ height: 30, width: 0, top: 0, left: 0, right: 0, bottom: 30, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+  ed2.applyPagination(paginateLines(ed2.getBlocks(), 54));
+  const L = '(var(--line) * 4 + (var(--mb) + var(--gap) + var(--mt)) * 0)';
+  const R = '(var(--line) * 2 + (var(--mb) + var(--gap) + var(--mt)) * 0)';
+  eq('the note in the left column: in its column, the right cue up by it as well', [e2('xn').dataset.dual, e2('x3').style.getPropertyValue('--dual-up')], ['l', `calc(-1 * (${L} + 30px))`]);
+  eq('a pair at the end: the left column taller → the rest of the last page', ed2Root.style.getPropertyValue('--tail').includes(`max(0px, (${L} + 30px) - (${R}))`), true);
+  ed2Root.remove();
 }
 
 // ---- a page break inside a column (splitDual): the mark there, the twin without the page number

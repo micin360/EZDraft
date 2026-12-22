@@ -9,6 +9,7 @@
  * from a paragraph style that names them (Word).
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
+import { CONTD_RE } from './paginate';
 import { SCENE_RE } from './scenes';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
@@ -222,12 +223,19 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     for (const side of ['left', 'right'] as const) {
       let p: ElementType | null = null;
       let open = false;
+      let name = '';
       for (const c of flushDual.filter((d) => d.line.dual === side)) {
+        // "PETR (CONT'D)" on top of the next page: the column split there goes on – no new line (#350, D-170).
+        if (p !== null && c.text.length <= SHORT && CONTD_RE.test(c.text) && cueName(c.text).toUpperCase() === name) {
+          open = false;
+          continue;
+        }
         const type: ElementType = p === null ? 'character' : open || c.text.startsWith('(') ? 'parenthetical' : 'dialogue';
         emit(type, type === 'character' ? c.text.replace(/\s+/g, ' ') : c.text, c.line, type === p && !c.line.blank && (type === 'dialogue' || open));
         // The right column's cue: side by side again (#350, D-170).
         const cue = last as Block | null;
         if (type === 'character' && side === 'right' && cue) cue.dual = 1;
+        if (type === 'character') name = cueName(c.text).toUpperCase();
         open = type === 'parenthetical' && !/\)\s*$/.test(c.text);
         p = type;
       }

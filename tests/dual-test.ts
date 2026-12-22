@@ -8,6 +8,7 @@ import { workPrint } from '../src/cloud/ownersync';
 import { DUAL_COL, DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualSides, dualToggle, dualWidth } from '../src/dual';
 import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
+import { layoutToScript, type LayoutLine } from '../src/layoutimport';
 import { merge3 } from '../src/local/merge';
 import { applyLayoutStep, dualSplitStep } from '../src/pagelayout';
 import { blockHeights, contdCue, pageRules, paginateLines, textLines, type PageRules } from '../src/paginate';
@@ -55,6 +56,8 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   const three = bl([['character', 'A'], ['dialogue', 'a'], ['character', 'B', 1], ['dialogue', 'b'], ['character', 'C'], ['dialogue', 'c']]);
   eq('a speech after a pair: not a third column', dualToggle(three, 5), null);
   eq('a selection from a pair on: breaks that pair', dualToggle(three, 3, 5), { cue: 2, make: false });
+  const before = bl([['action', 'x'], ['character', 'A'], ['dialogue', 'a'], ['character', 'B'], ['dialogue', 'b'], ['character', 'C', 1], ['dialogue', 'c']]);
+  eq('a speech alone right before a pair: nothing (never a third column)', dualToggle(before, 2), null);
 }
 
 // ---- the data
@@ -115,6 +118,8 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   const base = [{ id: 'c', type: 'character' as const, text: 'BOB' }];
   const r = rebaseStep(base, [{ ...base[0], dual: 1 }], [{ ...base[0], type: 'action' }]);
   eq('Zpět / Znovu of a mark on a cue a collaborator made action: no hidden mark', r, [{ id: 'c', type: 'action', text: 'BOB' }]);
+  const r2 = rebaseStep([{ ...base[0], dual: 1 }], base, [{ ...base[0], type: 'action' }]);
+  eq('… Znovu of making the mark there: no hidden mark either', r2, [{ id: 'c', type: 'action', text: 'BOB' }]);
   const a = new SyncEngine();
   a.seed(q);
   const m = a.doc.getArray<Y.Map<unknown>>('blocks').get(2);
@@ -165,6 +170,20 @@ const RS: PageRules = { ...R, splitDual: true };
   eq('with working notes: the pair in the whole script', p.duals?.map(({ start, mid, end }) => ({ start, mid, end })), dualPairs(s));
   eq('… and the pages as without them', p.lastUsed, paginateLines(s.filter((b) => b.type !== 'note'), 54, undefined, R).lastUsed);
 }
+{
+  // Only the right column breaks: its mark is no twin (the page number is drawn there).
+  const s = bl([['shot', lines(3, 'X')], ['character', 'LEFT'], ['dialogue', lines(2, 'L')], ['character', 'RIGHT', 1], ['dialogue', lines(8, 'R')]]);
+  const p = paginateLines(s, 10, undefined, RS);
+  eq('only the right column breaks: no twin', [...p.splits].map(([i, l]) => [i, l.map((x) => [x.page, !!x.twin])]), [[4, [[2, false]]]]);
+  // Sentences of several wrapped lines at the column's width: the break at a sentence's end leaves room below.
+  const sent = 'Tohle je dost dlouhá věta, která se v úzkém sloupci zalomí.';
+  const w = bl([['shot', 'X'], ['character', 'LEFT'], ['dialogue', [sent, sent, sent, sent].join(' ')], ['character', 'RIGHT', 1], ['dialogue', 'Ne.']]);
+  const pw = paginateLines(w, 8, undefined, RS);
+  const sp = pw.splits.get(2)?.[0];
+  eq('a break at a sentence end in a column: the room left is padded (the editor moves the right cue by it)', [!!sp && sp.pad > 0, pw.duals?.[0].cols[0].pads, sp && w[2].text.slice(0, sp.offset).trim().endsWith('.')], [true, sp?.pad, true]);
+  const cut = sp?.offset ?? 0;
+  eq('… the lines at the column width (28): cue, both parts, (MORE), (CONT’D)', pw.duals?.[0].cols[0].lines, 1 + textLines(w[2].text.slice(0, cut).trim(), 28) + textLines(w[2].text.slice(cut).trim(), 28) + 2);
+}
 eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lpi: 6, splitDual: true } }).splitDual, pageRules({}).splitDual], [true, undefined]);
 {
   const p = { ...newProject() };
@@ -175,7 +194,33 @@ eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lp
 {
   const s = bl([['scene', 'INT. A - DEN'], ['character', 'A'], ['dialogue', lines(8, 'A')], ['character', 'B', 1], ['dialogue', lines(8, 'B')]]);
   const plain = s.map((b) => ({ ...b, dual: undefined }));
+  const tall = bl([['scene', 'INT. A - DEN'], ['character', 'A'], ['dialogue', lines(20, 'A')], ['character', 'B', 1], ['dialogue', lines(2, 'B')]]);
+  eq('the schedule: a pair counts its taller column', sceneEighths(tall, { start: 0, end: tall.length }, 'letter'), sceneEighths(tall.slice(0, 3), { start: 0, end: 3 }, 'letter'));
   eq('the schedule: a pair is 1/8 shorter', sceneEighths(s, { start: 0, end: s.length }, 'letter') < sceneEighths(plain, { start: 0, end: s.length }, 'letter'), true);
+}
+
+// ---- PDF / text layout: the right column marked; a column broken over a page (MORE / CONT'D) read as one
+{
+  const L = (text: string, indent: number, x: Partial<LayoutLine> = {}): LayoutLine => ({ text, indent, ...x });
+  const s = layoutToScript([
+    L('INT. KAVÁRNA - DEN', 15),
+    L('Petr čeká.', 15, { blank: true }),
+    L('JANA', 25, { dual: 'left', blank: true }), L('PETR', 55, { dual: 'right', blank: true }),
+    L('Tady jsem.', 18, { dual: 'left' }), L('Konečně.', 48, { dual: 'right' }),
+    L('(MORE)', 25, { dual: 'left' }), L('(MORE)', 55, { dual: 'right' }),
+    L("JANA (CONT'D)", 25, { dual: 'left' }), L("PETR (CONT'D)", 55, { dual: 'right' }),
+    L('A ty?', 18, { dual: 'left' }), L('Já taky.', 48, { dual: 'right' }),
+    L('Odcházejí.', 15, { blank: true }),
+  ]);
+  eq('PDF: the right cue marked, a broken pair read as one', s.blocks.map((b) => [b.type, b.text, b.dual ?? 0]), [
+    ['scene', 'INT. KAVÁRNA - DEN', 0],
+    ['action', 'Petr čeká.', 0],
+    ['character', 'JANA', 0],
+    ['dialogue', 'Tady jsem. A ty?', 0],
+    ['character', 'PETR', 1],
+    ['dialogue', 'Konečně. Já taky.', 0],
+    ['action', 'Odcházejí.', 0],
+  ]);
 }
 
 // ---- Fountain „^“

@@ -52,7 +52,7 @@ const CPI = 10;
 export const MORE_TEXT = '(MORE)';
 export const CONTD_TEXT = "(CONT'D)";
 /** A cue that already says it continues (any common spelling) gets no second „(CONT'D)“. */
-const CONTD_RE = /\(\s*(?:cont['’]?d\.?|cont\.|continued|pokrač\.?|pokračuje)\s*\)/i;
+export const CONTD_RE = /\(\s*(?:cont['’]?d\.?|cont\.|continued|pokrač\.?|pokračuje)\s*\)/i;
 
 /**
  * How a project's pages break (#298): the width of a full-width line (action, scene heading, transition)

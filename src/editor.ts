@@ -738,11 +738,30 @@ export class ScriptEditor {
     const up = new Map<HTMLElement, string>();
     const after = new Map<HTMLElement, string>();
     let tail = '';
+    // The columns first: a note is measured at its column's width.
+    for (const d of p.duals ?? []) for (let i = d.start; i < d.end && i < els.length; i++) side.set(els[i], i < d.mid ? 'l' : 'r');
+    for (const el of els) {
+      const s = side.get(el);
+      if (s) {
+        if (el.dataset.dual !== s) el.dataset.dual = s;
+      } else if (el.dataset.dual) delete el.dataset.dual;
+    }
     for (const d of p.duals ?? []) {
       const height = (c: { lines: number; pads: number; marks: number }) => `(var(--line) * ${c.lines + c.pads} + (var(--mb) + var(--gap) + var(--mt)) * ${c.marks})`;
-      for (let i = d.start; i < d.end && i < els.length; i++) side.set(els[i], i < d.mid ? 'l' : 'r');
-      if (els[d.mid]) up.set(els[d.mid], `calc(-1 * ${height(d.cols[0])})`);
-      const extra = `max(0px, ${height(d.cols[0])} - ${height(d.cols[1])})`;
+      // Working notes in a column (D-165) take room on screen the pages never count: measured here.
+      const notes = (a: number, b: number) => {
+        let px = 0;
+        for (let i = a; i < b && i < els.length; i++) {
+          const el = els[i];
+          if (el.dataset.type !== 'note') continue;
+          px += el.getBoundingClientRect().height + (parseFloat(getComputedStyle(el).marginTop) || 0);
+        }
+        return px ? ` + ${Math.round(px * 100) / 100}px` : '';
+      };
+      const left = `(${height(d.cols[0])}${notes(d.start, d.mid)})`;
+      const right = `(${height(d.cols[1])}${notes(d.mid, d.end)})`;
+      if (els[d.mid]) up.set(els[d.mid], `calc(-1 * ${left})`);
+      const extra = `max(0px, ${left} - ${right})`;
       if (els[d.end]) after.set(els[d.end], extra);
       else tail = extra;
     }
@@ -757,10 +776,6 @@ export class ScriptEditor {
       }
     };
     for (const el of els) {
-      const s = side.get(el);
-      if (s) {
-        if (el.dataset.dual !== s) el.dataset.dual = s;
-      } else if (el.dataset.dual) delete el.dataset.dual;
       prop(el, 'dualUp', '--dual-up', up.get(el));
       prop(el, 'dualAfter', '--dual-after', after.get(el));
     }
