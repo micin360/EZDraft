@@ -18,27 +18,28 @@
   text-decoration-line: underline line-through;
 }
 .fm[data-hl] {
+  background-color: var(--fm-hl, transparent);
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
   border-radius: 2px;
 }
 .fm[data-hl='yellow'] {
-  background-color: #ffe066;
+  --fm-hl: #ffe066;
 }
 .fm[data-hl='green'] {
-  background-color: #a6e3a1;
+  --fm-hl: #a6e3a1;
 }
 .fm[data-hl='blue'] {
-  background-color: #a5d8ff;
+  --fm-hl: #a5d8ff;
 }
 .fm[data-hl='pink'] {
-  background-color: #fcc2d7;
+  --fm-hl: #fcc2d7;
 }
 .fm[data-hl='orange'] {
-  background-color: #ffc078;
+  --fm-hl: #ffc078;
 }
 .fm[data-hl='violet'] {
-  background-color: #d0bfff;
+  --fm-hl: #d0bfff;
 }
 
 /* ------------------------------------------------------------------ the bar */
@@ -112,7 +113,7 @@
   bottom: 3px;
   height: 3px;
   border-radius: 2px;
-  background: var(--sw, #ffe066);
+  background: var(--sw, transparent);
 }
 .fmt-hl-more {
   min-width: 0;

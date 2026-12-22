@@ -1,0 +1,179 @@
+// Formátování textu (#353, D-175) in and out of other formats: Fountain emphasis (never losing text), Final
+// Draft runs, the clipboard's HTML – written for other apps, read only through the safe reader (Q3: malicious
+// input never runs, loads or lands in the page) – and the formatting of another reading put onto the elements.
+// Import and export of whole scripts with dual dialogue (#350) keep the formatting of both columns.
+import { blockedRequests } from './dom-setup';
+const { alignRuns, fdxColor, fdxFormat, fdxRunAttrs, htmlRuns, HTML_LIMITS, parseEmphasis, toHtml, writeEmphasis } = await import('../src/markcodec');
+const { parseFountain, toFountain } = await import('../src/fountain');
+const { parseFdx, toFdx } = await import('../src/fdx');
+const { groupMarks, toRuns } = await import('../src/textmarks');
+const { newProject } = await import('../src/types');
+import type { Span, TextMark } from '../src/textmarks';
+import type { Block } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const b = (s: number, e: number): Span => ({ s, e, k: 'bold' });
+const it = (s: number, e: number): Span => ({ s, e, k: 'italic' });
+const un = (s: number, e: number): Span => ({ s, e, k: 'underline' });
+const st = (s: number, e: number): Span => ({ s, e, k: 'strike' });
+const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ s, e, k: 'highlight', c });
+
+// ---- Fountain: reading
+{
+  eq('F1 *italic*', parseEmphasis('Ten *velký* pes'), { text: 'Ten velký pes', spans: [it(4, 9)] });
+  eq('F2 **bold**', parseEmphasis('**tučné**'), { text: 'tučné', spans: [b(0, 5)] });
+  eq('F3 ***both***', parseEmphasis('***obojí***'), { text: 'obojí', spans: [b(0, 5), it(0, 5)] });
+  eq('F4 _underline_', parseEmphasis('_podtržení_ text'), { text: 'podtržení text', spans: [un(0, 9)] });
+  eq('F5 an underscore inside a word is a character', parseEmphasis('soubor file_name_x'), { text: 'soubor file_name_x', spans: [] });
+  eq('F6 \\* and \\_ are the characters', parseEmphasis('\\*hvězda\\* a \\_čára\\_'), { text: '*hvězda* a _čára_', spans: [] });
+  eq('F7 a star with spaces around is no emphasis', parseEmphasis('2 * 3 * 4'), { text: '2 * 3 * 4', spans: [] });
+  eq('F8 per line', parseEmphasis('a *b*\n*c* d'), { text: 'a b\nc d', spans: [it(2, 3), it(4, 5)] });
+  eq('F9 nested', parseEmphasis('**tučně *obojí* tučně**'), { text: 'tučně obojí tučně', spans: [b(0, 17), it(6, 11)] });
+  eq('F10 an unclosed marker stays text', parseEmphasis('*jen začátek'), { text: '*jen začátek', spans: [] });
+}
+
+// ---- Fountain: writing – read back the same, never losing text
+{
+  eq('W1 italic', writeEmphasis('Ten velký pes', [it(4, 9)]), 'Ten *velký* pes');
+  eq('W2 bold and italic over the same text', writeEmphasis('obojí', [b(0, 5), it(0, 5)]), '***obojí***');
+  eq('W3 spaces at the ends of a span stay outside', writeEmphasis('a b c', [b(1, 4)]), 'a **b** c');
+  eq('W4 strikethrough and highlights have no Fountain form', writeEmphasis('abc', [st(0, 3), hl(0, 3)]), 'abc');
+  eq('W5 literal stars that would read as emphasis are escaped', writeEmphasis('2*3*4', []), '2\\*3\\*4');
+  eq('W6 … and read back as the characters', parseEmphasis(writeEmphasis('2*3*4', [])), { text: '2*3*4', spans: [] });
+  eq('W7 overlapping kinds nest properly and read back', parseEmphasis(writeEmphasis('abcdef', [b(0, 4), it(2, 6)])), { text: 'abcdef', spans: [b(0, 4), it(2, 6)] });
+  // Property: any text with any spans – the text always comes back exactly.
+  let seed = 7;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const alphabet = ['a', 'b', ' ', '*', '_', '\\', 'ř', '\n'];
+  let lost = 0;
+  let wrong = 0;
+  for (let n = 0; n < 1500; n++) {
+    const len = 1 + rnd(14);
+    let t = '';
+    for (let i = 0; i < len; i++) t += alphabet[rnd(alphabet.length)];
+    const spans: Span[] = [];
+    for (let i = rnd(3); i > 0; i--) {
+      const s = rnd(len);
+      const e = s + 1 + rnd(len - s);
+      spans.push({ s, e, k: (['bold', 'italic', 'underline'] as const)[rnd(3)] });
+    }
+    const back = parseEmphasis(writeEmphasis(t, spans));
+    if (back.text !== t) lost++;
+    // What comes back is never formatting that wasn't there.
+    for (const m of back.spans) if (!spans.some((x) => x.k === m.k && x.s <= m.s && m.e <= x.e)) wrong++;
+  }
+  eq('W8 1 500 random texts: the text always comes back', lost, 0);
+  eq('W9 … and never with formatting it didn’t have', wrong, 0);
+}
+
+// ---- Final Draft runs
+{
+  eq('X1 a 16-bit colour to the nearest of the palette', [fdxColor('#FFFFE0E06666'), fdxColor('#A6E3A1'), fdxColor('#FFFFFFFFFFFF'), fdxColor('rgb(1,2,3)'), fdxColor(undefined)], ['yellow', 'green', undefined, undefined, undefined]);
+  eq('X2 Style and Background', fdxFormat({ Style: 'Bold+Italic+Underline+Strikeout', Background: '#FFFFE0E06666' }), { bold: true, italic: true, underline: true, strike: true, highlight: 'yellow' });
+  eq('X3 AllCaps and others are no formatting', fdxFormat({ Style: 'AllCaps' }), {});
+  eq('X4 written attributes', fdxRunAttrs({ bold: true, strike: true, highlight: 'yellow' }), ' Style="Bold+Strikeout" Background="#FFFFE0E06666"');
+  eq('X5 plain run: no attributes', fdxRunAttrs({}), '');
+}
+
+// ---- whole scripts, with dual dialogue (#350): export and import keep the formatting by element
+{
+  const meta = newProject().meta;
+  const blocks: Block[] = [
+    { id: 'h', type: 'scene', text: 'INT. KUCHYNĚ - DEN' },
+    { id: 'a', type: 'action', text: 'Petr vaří kávu. Jana čte.' },
+    { id: 'c1', type: 'character', text: 'PETR' },
+    { id: 'p1', type: 'parenthetical', text: '(tiše)' },
+    { id: 'd1', type: 'dialogue', text: 'Dobré ráno.' },
+    { id: 'c2', type: 'character', text: 'JANA', dual: 1 },
+    { id: 'd2', type: 'dialogue', text: 'Ahoj, Petře.' },
+  ];
+  const marks: TextMark[] = [
+    { blockId: 'a', start: 0, end: 4, kind: 'bold' },
+    { blockId: 'a', start: 16, end: 20, kind: 'italic' },
+    { blockId: 'a', start: 5, end: 9, kind: 'highlight', color: 'green' },
+    { blockId: 'p1', start: 1, end: 5, kind: 'italic' },
+    { blockId: 'd1', start: 0, end: 5, kind: 'underline' },
+    { blockId: 'd1', start: 6, end: 10, kind: 'strike' },
+    { blockId: 'd2', start: 6, end: 11, kind: 'bold' },
+  ];
+  const by = groupMarks(marks);
+  /** The marks by the element's place (imports make new ids). */
+  const byPlace = (bs: Block[], ms: TextMark[] | undefined) => {
+    const g = groupMarks(ms);
+    return bs.map((x) => `${x.type}${x.dual ? '^' : ''}:${x.text}:${JSON.stringify(g.get(x.id) ?? [])}`);
+  };
+
+  const fdx = parseFdx(toFdx(meta, blocks, undefined, by));
+  eq('I1 FDX: every kind and colour comes back, both columns of the dual dialogue too', byPlace(fdx.blocks, fdx.textMarks), byPlace(blocks, marks));
+  const plain = toFdx(meta, blocks);
+  eq('I2 FDX without formatting: exactly as before (one plain run per paragraph)', [plain.includes('<Text>Petr vaří kávu. Jana čte.</Text>'), /Style=|Background=/.test(plain)], [true, false]);
+
+  const fountain = toFountain(meta, blocks, by);
+  eq('I3 Fountain: bold, italic, underline in action, dialogue and inside the brackets', ['**Petr** vaří kávu. *Jana* čte.', '(*tiše*)', '_Dobré_ ráno.', 'Ahoj, **Petře**.', 'JANA ^'].map((l) => fountain.split('\n').includes(l)), [true, true, true, true, true]);
+  const fp = parseFountain(fountain);
+  // Fountain has no strikethrough or highlight: those are left out, the rest comes back.
+  const fountainable = marks.filter((m) => m.kind !== 'strike' && m.kind !== 'highlight');
+  eq('I4 Fountain read back: the same text and the formatting Fountain can say', byPlace(fp.blocks, fp.textMarks), byPlace(blocks, fountainable));
+  eq('I5 Fountain without formatting: no emphasis written', toFountain(meta, blocks).includes('*'), false);
+  const cue = parseFountain('INT. DŮM - DEN\n\n*Petr* vchází.\n\nPETR\n**Ahoj.**\n');
+  eq('I6 Fountain import: emphasis out of the text into formatting', byPlace(cue.blocks, cue.textMarks), ['scene:INT. DŮM - DEN:[]', `action:Petr vchází.:${JSON.stringify([it(0, 4)])}`, 'character:PETR:[]', `dialogue:Ahoj.:${JSON.stringify([b(0, 5)])}`]);
+}
+
+// ---- HTML on the clipboard: written for other apps, read back here
+{
+  eq('H1 written', toHtml([{ text: 'a b', spans: [b(0, 1)] }, { text: '', spans: [] }]), '<meta charset="utf-8"><p><b>a</b> b</p><p><br></p>');
+  const html = toHtml([{ text: 'Petr <vaří> & čte', spans: [b(0, 4), un(5, 11), hl(14, 17, 'green')] }]);
+  eq('H2 escaped text', [html.includes('&lt;vaří&gt;'), html.includes(' &amp; ')], [true, true]);
+  eq('H3 read back onto the same text', alignRuns(htmlRuns(html)!, ['Petr <vaří> & čte']), [[b(0, 4), un(5, 11), hl(14, 17, 'green')]]);
+  // Google Docs wraps everything in <b style="font-weight:normal">.
+  const docs = '<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-1"><span style="font-weight:700">Tučné</span><span style="font-weight:400"> a </span><span style="font-style:italic;text-decoration:underline line-through">kurzíva</span></b>';
+  eq('H4 Google Docs: only what its spans say', alignRuns(htmlRuns(docs)!, ['Tučné a kurzíva']), [[b(0, 5), it(8, 15), un(8, 15), st(8, 15)]]);
+  eq('H5 Word: <strong>, <em>, <u>, <del>', alignRuns(htmlRuns('<p><strong>a</strong><em>b</em><u>c</u><del>d</del></p>')!, ['abcd']), [[b(0, 1), it(1, 2), un(2, 3), st(3, 4)]]);
+  eq('H6 a colour from elsewhere is no highlight (only bold, italic, underline, strikethrough – Q3)', htmlRuns('<span style="background-color:yellow">x</span><mark>y</mark><mark data-hl="red">z</mark>'), null);
+  eq('H7 this app’s own highlight is kept', alignRuns(htmlRuns('<mark data-hl="green">zelená</mark>')!, ['zelená']), [[hl(0, 6, 'green')]]);
+  eq('H8 nothing formatted = null (the plain text is pasted as before)', htmlRuns('<p>jen text</p>'), null);
+}
+
+// ---- HTML on the clipboard: malicious input (Q3) – nothing runs, loads or gets into the page
+{
+  const g = globalThis as unknown as Record<string, unknown>;
+  const before = document.body.innerHTML;
+  const requests = blockedRequests.length;
+  const evil =
+    '<script>globalThis.__fmtPwned = 1</script>' +
+    '<img src="http://evil.example/x.png" onerror="globalThis.__fmtPwned = 2">' +
+    '<svg onload="globalThis.__fmtPwned = 3"><b>v svg</b></svg>' +
+    '<iframe src="http://evil.example/"></iframe>' +
+    '<link rel="stylesheet" href="http://evil.example/x.css"><style>body{display:none}</style>' +
+    '<a href="javascript:globalThis.__fmtPwned = 4"><b>klik</b></a>' +
+    '<b onmouseover="globalThis.__fmtPwned = 5" style="font-weight:bold;background:url(http://evil.example/bg.png)">tučně</b>' +
+    '<template><b>skryté</b></template><textarea><b>ne</b></textarea>';
+  const runs = htmlRuns(evil);
+  eq('M1 only text and bold come out – no script, image, svg, frame, style, template or form text', runs, [{ t: 'kliktučně', f: { bold: true } }]);
+  await new Promise((r) => setTimeout(r, 20));
+  eq('M2 nothing ran', g.__fmtPwned, undefined);
+  eq('M3 nothing was requested (images, frames, styles, links)', blockedRequests.length, requests);
+  eq('M4 nothing of it got into the page', document.body.innerHTML, before);
+  eq('M5 too large: not read at all', htmlRuns(`<b>${'x'.repeat(HTML_LIMITS.chars)}</b>`), null);
+  eq('M6 too deep: not read', htmlRuns('<span>'.repeat(HTML_LIMITS.depth + 5) + '<b>x</b>'), null);
+  eq('M7 too many nodes: not read', htmlRuns('<i>a</i>'.repeat(HTML_LIMITS.nodes / 2 + 10)), null);
+  eq('M8 a huge style attribute is cut, never a problem', alignRuns(htmlRuns(`<span style="${'color:red;'.repeat(50_000)}font-weight:700">x</span><b>y</b>`)!, ['xy']), [[b(1, 2)]]);
+  eq('M9 not HTML at all', [htmlRuns(''), htmlRuns('\u0000\u0001<<<>>>')], [null, null]);
+}
+
+// ---- alignRuns: formatting of another reading onto the texts made from it
+{
+  const src = toRuns('INT. DŮM - DEN\nPetr vchází.\n\nPETR\nAhoj.', [b(15, 19), it(34, 39)]);
+  eq('L1 element by element, spaces and blank lines between them skipped', alignRuns(src, ['INT. DŮM - DEN', 'Petr vchází.', 'PETR', 'Ahoj.']), [[], [b(0, 4)], [], [it(0, 5)]]);
+  eq('L2 letter case may differ (a heading in capitals)', alignRuns(toRuns('int. dům', [b(0, 3)]), ['INT. DŮM']), [[b(0, 3)]]);
+  eq('L3 a text not in the source keeps no formatting, the next ones are still found', alignRuns(toRuns('Titulní strana\nPetr.', [b(15, 19)]), ['Úplně jiný', 'Petr.']), [[], [b(0, 4)]]);
+  eq('L4 an empty text: none', alignRuns(src, ['']), [[]]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nAll markcodec tests passed.');
+if (fails) process.exit(1);
