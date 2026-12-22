@@ -24,6 +24,12 @@ export interface CloudUser {
   name: string;
   email: string;
   photo: string | null;
+  /** The e-mail is verified (Google accounts always; e-mail + password after the link in the e-mail – D-183). */
+  verified: boolean;
+  /** Signs in with e-mail and password (D-183). */
+  password: boolean;
+  /** Google is connected to the account (signed in with it, or Google Disk connected to a password account). */
+  google: boolean;
 }
 
 const SIGNED_IN_KEY = 'aidraft.cloud.signedIn';
@@ -225,16 +231,28 @@ export function refreshFor(before: { uid?: string; refresh?: string }, now: { ui
   return !!now && now.uid === before.uid && now.refresh === before.refresh;
 }
 
-function toUser(u: import('firebase/auth').User): CloudUser {
-  // The account's name is shown in the app: without invisible characters (D-120).
-  return { uid: u.uid, name: stripInvisible(u.displayName ?? '').trim() || u.email || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
+export function toUser(u: Pick<import('firebase/auth').User, 'uid' | 'displayName' | 'email' | 'photoURL' | 'emailVerified' | 'providerData'>): CloudUser {
+  const providers = (u.providerData ?? []).map((p) => p?.providerId);
+  return {
+    uid: u.uid,
+    // The account's name is shown in the app: without invisible characters (D-120).
+    name: stripInvisible(u.displayName ?? '').trim() || u.email || 'Uživatel',
+    email: u.email ?? '',
+    photo: u.photoURL,
+    verified: !!u.emailVerified,
+    password: providers.includes('password'),
+    google: providers.includes('google.com'),
+  };
 }
 
 export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() => void> {
   const fb = await firebase();
   return fb.A.onAuthStateChanged(fb.auth, (u) => {
-    remember(!!u);
-    cb(u ? toUser(u) : null);
+    // An account whose e-mail is not verified is not signed in for the app (D-183: an e-mail + password
+    // account works only after the link in the e-mail; the rules refuse it too).
+    const usable = u && u.emailVerified ? u : null;
+    remember(!!usable);
+    cb(usable ? toUser(usable) : null);
   });
 }
 
@@ -259,6 +277,53 @@ export async function signIn(): Promise<CloudUser> {
   }
   remember(true);
   return toUser(cred.user);
+}
+
+/**
+ * „Připojit Google Disk“ (D-183): Google is linked to the signed-in e-mail + password account – the same
+ * account (uid) gets Drive access with the same scope as a Google sign-in (`drive.file`, D-010), its tokens
+ * stored with it (D-080). A Google account that already is an account of its own is refused (never merged).
+ */
+export async function connectGoogle(): Promise<CloudUser> {
+  const fb = await firebase();
+  const me = fb.auth.currentUser;
+  if (!me) throw new Error('Nejdřív se přihlaste.');
+  let cred: import('firebase/auth').UserCredential;
+  // The wait for the browser may be long: signed out or another account meanwhile (another window) = stop,
+  // never tokens saved for an account that is no longer the signed-in one.
+  const stillMe = () => {
+    if (fb.auth.currentUser?.uid !== me.uid) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
+  };
+  try {
+    if (isTauri()) {
+      const t = await desktopGoogleTokens();
+      stillMe();
+      const google = fb.A.GoogleAuthProvider.credential(t.idToken);
+      // Already linked (Drive access given again): a sign-in with the same Google account keeps the uid.
+      cred = me.providerData.some((p) => p.providerId === 'google.com') ? await fb.A.reauthenticateWithCredential(me, google) : await fb.A.linkWithCredential(me, google);
+      if (cred.user.uid !== me.uid) throw new Error('Google účet patří jinému účtu.');
+      stillMe();
+      const prev = loadTokens();
+      saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === me.uid ? prev.refresh : undefined), uid: me.uid });
+    } else {
+      const provider = new fb.A.GoogleAuthProvider();
+      provider.addScope(DRIVE_SCOPE);
+      provider.setCustomParameters({ prompt: 'select_account' });
+      cred = me.providerData.some((p) => p.providerId === 'google.com') ? await fb.A.reauthenticateWithPopup(me, provider) : await fb.A.linkWithPopup(me, provider);
+      const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
+      stillMe();
+      if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: me.uid });
+    }
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use' || code === 'auth/user-mismatch') {
+      throw new Error('Tento účet Google už v EZDraftu používáte samostatně (přihlášením přes Google). Připojte jiný účet Google, nebo se přihlaste přes Google.');
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') throw new Error('Připojení bylo zrušeno.');
+    throw e;
+  }
+  await cred.user.reload().catch(() => undefined);
+  return toUser(fb.auth.currentUser ?? cred.user);
 }
 
 export async function signOutUser() {

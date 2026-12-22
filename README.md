@@ -90,11 +90,18 @@ k iPadu), žádné hover efekty a dotykové cíle o velikosti nejméně 40 px.
 Cloud je volitelný. Bez konfigurace AIDraft běží offline. Nastavení (jednorázově, asi 15 minut):
 
 1. Na https://console.firebase.google.com založte projekt.
-2. **Authentication → Sign-in method → Google**: zapněte.
+2. **Authentication → Sign-in method → Google**: zapněte. Pro účty e-mailem a heslem (D-183) tamtéž
+   **Email/Password**: zapněte jen první přepínač („Email/Password“), druhý („Email link (passwordless sign-in)“)
+   nechte vypnutý. Volitelně v **Authentication → Templates** nastavte jazyk šablon e-mailů na češtinu (ověření
+   e-mailu a obnova hesla; aplikace jazyk posílá sama). Tarif Spark pošle denně nejvýš 1 000 ověřovacích a
+   150 e-mailů pro obnovu hesla. V **Authentication → Settings** nechte **User account linking** na „Link
+   accounts that use the same email“ (výchozí; „Připojit Google Disk“ na tom stojí) a zapněte **Email
+   enumeration protection** (přihlášení a obnova hesla pak neprozradí, zda e-mail má účet).
 3. **Firestore Database → Create database** (produkční režim), pak v záložce **Rules** vložte obsah
    souboru [`firestore.rules`](firestore.rules) a publikujte. **Po každé změně `firestore.rules` v repozitáři
-   je publikujte znovu** (naposledy D-080: čtení neexistujícího projektu, aby aplikace rozlišila smazaný
-   projekt od vypnutého odkazu; se staršími pravidly aplikace funguje jako dřív).
+   je publikujte znovu** (naposledy D-183: přístup jen s ověřeným e-mailem, lidé projektu v kolekci `teams`; bez nových
+   pravidel sdílení odkazem funguje jako dřív, jen přidat lidi nejde – aplikace to oznámí). Z příkazové řádky:
+   `npx firebase deploy --only firestore:rules --project <id-projektu>`.
 4. **Project settings → Your apps → Web app (</>)**: zaregistrujte webovou aplikaci a zkopírujte hodnoty
    `apiKey`, `authDomain`, `projectId`, `appId`.
 5. Na https://console.cloud.google.com (stejný projekt) → **APIs & Services → Credentials → Create
@@ -105,6 +112,15 @@ Cloud je volitelný. Bez konfigurace AIDraft běží offline. Nastavení (jednor
    Doporučeno: v **Google Auth Platform → Data access → Add or remove scopes** přidejte
    `https://www.googleapis.com/auth/drive.file` (necitlivý rozsah, ověření aplikace Googlem není potřeba).
 8. Zkopírujte `.env.example` na `.env.local` a vyplňte hodnoty. Pak aplikaci znovu spusťte (`npm run tauri dev`).
+9. **Stránka pro odkazy z e-mailů** (D-183, volitelné, ale doporučené): `npm run build:auth` a
+   `npx firebase deploy --only hosting --project <id-projektu>` nasadí jen stránku `auth.html` (Firebase Hosting,
+   tarif Spark) na `https://<id-projektu>.web.app/auth.html`. Teprve potom v **Authentication → Templates** u šablon
+   „Email address verification“ a „Password reset“ klikněte na tužku → **Customize action URL** a vložte
+   `https://<id-projektu>.web.app/auth.html` (jedna adresa platí pro obě šablony). Domény `<id-projektu>.web.app` a
+   `<id-projektu>.firebaseapp.com` jsou v **Authentication → Settings → Authorized domains** samy. Ověření: vytvořte
+   účet na testovací adresu; odkaz z e-mailu otevře stránku „Ověřit e-mail“, po zadání hesla účtu ukáže „E-mail je
+   ověřený“ a tlačítko „Otevřít EZDraft“; druhé kliknutí na stejný odkaz ukáže „E-mail se nepodařilo ověřit“. Dokud stránka není nasazená a adresa akce změněná, vedou
+   odkazy na výchozí stránku Firebase – ověření i obnova hesla fungují, jen bez vzhledu EZDraftu.
 
 Jak to funguje:
 
@@ -121,6 +137,17 @@ Jak to funguje:
   účet → „Otevřít sdílený odkaz…“. Aplikace vlastníka průběžně ukládá výsledek (i úpravy kolegů) na jeho Disk.
   **„Ukončit sdílení“** uloží finální stav na Disk a živou kopii z Firebase smaže. Kolega si může uložit
   vlastní kopii na svůj Disk.
+* **Účet e-mailem a heslem** (D-183): „Přihlásit se“ nabídne Google i e-mail a heslo (vytvoření účtu, zapomenuté
+  heslo, měřič síly hesla počítaný jen v zařízení; heslo aspoň 8 znaků). Účet začne fungovat až po kliknutí na
+  odkaz v ověřovacím e-mailu; vytvoření účtu neprozradí, zda adresa už účet má. Google Disk se k takovému účtu připojí přes účet →
+  „Připojit Google Disk…“ (stejný účet, stejný rozsah `drive.file`).
+* **Lidé a role**: ve „Sdílet s kolegy…“ vlastník (a Správce) přidá lidi podle e-mailu s rolí Správce / Editor /
+  Čtenář, nejvýš 50 na projekt, nebo převezme lidi z jiného svého projektu. Správce smí vše co editor a navíc lidi a odkaz.
+  Seznam lidí čtou jen vlastník a lidé v něm (ne držitelé odkazu).
+  Sdílené projekty najdou lidé na startovní obrazovce v oddílu „Sdíleno se mnou“.
+* **Emulátory pro vývoj**: `npm run emulators` (potřebuje Javu) a v druhém terminálu
+  `VITE_FIREBASE_EMULATOR=1 npm run dev` – aplikace pak mluví jen s lokálními emulátory (demo projekt, žádné
+  klíče); odkazy pro ověření e-mailu vypisuje emulátor do terminálu. V buildu se emulátory nikdy nezapnou.
 * **Synchronizace**: dokument je Yjs CRDT. Dva lidé mohou psát i do stejného řádku a změny se sloučí po znacích.
   Nástěnka, poznámky a revize se slučují po jednotlivých položkách. Offline úpravy se odešlou po připojení.
 * Obnovovací (refresh) token Google je uložený v úložišti aplikace na tomto počítači; odhlášení ho smaže.

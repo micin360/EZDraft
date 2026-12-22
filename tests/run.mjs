@@ -28,7 +28,7 @@
  * "not responding" when its event loop is blocked) and stopped – the report names it at once.
  *
  * Suites named firestore-*-test.ts get tests/fakes/firebase.ts (in-memory Firestore) instead of
- * src/cloud/firebase.ts, so the real src/cloud/firestore.ts runs without the Firebase SDK.
+ * src/cloud/firebase.ts, so the real src/cloud/firestore.ts, account.ts and auth.ts run without the Firebase SDK.
  */
 import { build } from 'esbuild';
 import { spawn } from 'node:child_process';
@@ -91,11 +91,12 @@ const tsc = typecheck
     })
   : null;
 
+const faked = ['firestore.ts', 'account.ts', 'auth.ts'].map((f) => join(here, '..', 'src', 'cloud', f));
 const fakeFirebase = {
   name: 'fake-firebase',
   setup(b) {
     b.onResolve({ filter: /^\.\/firebase$/ }, (a) =>
-      a.importer === join(here, '..', 'src', 'cloud', 'firestore.ts') ? { path: join(here, 'fakes', 'firebase.ts') } : undefined,
+      faked.includes(a.importer) ? { path: join(here, 'fakes', 'firebase.ts') } : undefined,
     );
   },
 };
