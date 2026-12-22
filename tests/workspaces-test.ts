@@ -156,11 +156,12 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     pageKeyFree(page([], []), el(['[hidden]', '[contenteditable="true"]', 'textarea'], true)),
     pageKeyFree(page([], []), el(['textarea'])),
     pageKeyFree(page([], []), el(['[contenteditable="true"]'], true)),
+    pageKeyFree(page([], []), el([], true)), // contenteditable="plaintext-only" / "": editable without the "true" value
     pageKeyFree(page([], []), el(['aside'])),
     pageKeyFree(page(['hub-open'], []), null),
     pageKeyFree(page([], ['dialog[open]']), null),
     pageKeyFree(page([], ['.ctx-menu']), el([])),
-  ], [true, true, true, false, false, false, false, false, false]);
+  ], [true, true, true, false, false, false, false, false, false, false]);
 }
 
 // ---- leaving the Bible and switching (#85, D-088)
