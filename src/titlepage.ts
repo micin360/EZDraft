@@ -95,7 +95,7 @@ export function headerFooter(m: TitleMeta, v: HfValues): { header: HfLine; foote
 // ------------------------------------------------------------------ intro pages
 
 /** A line that separates intro pages (as a page break in Fountain). */
-const PAGE_SEP = /^[ \t]*={3,}[ \t]*$/;
+const PAGE_SEP = /^={3,}[ \t]*$/;
 
 /** The intro pages written (empty ones left out). */
 export function introPages(text: string): string[] {

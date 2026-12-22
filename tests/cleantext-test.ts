@@ -28,7 +28,8 @@ const ELINK: Kinds<SceneEntityLink> = { id: 'other', sceneId: 'other', entityId:
 const DAY: Kinds<ShootingDay> = { id: 'other', date: 'other', title: 'text', callTime: 'other', notes: 'text', items: 'other' };
 const STRIP: Kinds<StripItem> = { id: 'other', sceneId: 'other', isBanner: 'other', bannerKind: 'other', label: 'text', pageCountEighths: 'other', rank: 'other' };
 const BUDGET: Kinds<BudgetItem> = { id: 'other', category: 'other', description: 'text', unit: 'other', quantity: 'other', rate: 'other', perShootDay: 'other', note: 'text' };
-const META: Kinds<TitleMeta> = { title: 'text', credit: 'text', author: 'text', source: 'text', draftDate: 'text', contact: 'text' };
+// The optional fields of the title page, intro pages and header / footer (#344, D-168) are text too.
+const META: Kinds<TitleMeta> = { title: 'text', credit: 'text', author: 'text', source: 'text', draftDate: 'text', contact: 'text', subtitle: 'text', contactR: 'text', intro: 'text', hdrL: 'text', hdrC: 'text', hdrR: 'text', ftrL: 'text', ftrC: 'text', ftrR: 'text', hfFirst: 'other' };
 
 /** Bidi override + zero-width space + bidi isolate + BOM around the text, a LRM inside. */
 const dirty = (s: string) => `\u202E${s.slice(0, 1)}\u200E${s.slice(1)}\u200B\u2066\uFEFF`;

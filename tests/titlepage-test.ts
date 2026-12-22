@@ -9,7 +9,7 @@ import { newProject, normalizeProject, type Project, type TitleMeta } from '../s
 import { SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { toFountain, parseFountain, hasTitlePage } from '../src/fountain';
-import { toFdx } from '../src/fdx';
+import { FDX_TABS, toFdx } from '../src/fdx';
 import { scriptText } from '../src/scripttext';
 import { cleanExportOptions, DEFAULT_EXPORT } from '../src/exportopts';
 
@@ -157,7 +157,7 @@ const V: HfValues = { pg: 7, pages: 92, title: 'Jméno', rev: 'Modrá', draft: '
   eq('Fountain: both contacts in its one contact block', /Contact:\n {4}Vlevo\n {4}Vpravo/.test(f), true);
   eq('Fountain read back: the title keeps both lines', parseFountain(f).meta.title, 'Jméno\nPodtitul');
   eq('a title page with only a subtitle or a right contact', [hasTitlePage({ ...newProject().meta, subtitle: 'S' }), hasTitlePage({ ...newProject().meta, contactR: 'R' })], [true, true]);
-  const x = toFdx(p.meta, p.blocks);
+  const x = toFdx(p.meta, p.blocks).split(FDX_TABS).join(''); // the tab stops of every paragraph aside
   eq('FDX: the subtitle centred under the title', /Alignment="Center" Type="General"><Text>Jméno<\/Text><\/Paragraph>\n\s*<Paragraph Alignment="Center" Type="General"><Text>Podtitul</.test(x), true);
   eq('FDX: the right contact right-aligned', x.includes('<Paragraph Alignment="Right" Type="General"><Text>Vpravo</Text>'), true);
   const t = scriptText({ meta: p.meta, blocks: p.blocks, size: 'a4', labels: new Map() }, { titlePage: true, sceneNumbers: false, paginated: false, range: null }).split('\r\n');
