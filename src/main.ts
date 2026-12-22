@@ -736,6 +736,8 @@ function pageLayoutStep(s: LayoutStep): boolean {
     if (r === 'applied') layoutChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
+  pageTarget.recorded();
   layoutChanged();
   return true;
 }
@@ -748,6 +750,8 @@ const pageTarget = new PageTargetView({
   say: (t) => showNotice(t, 0),
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
+  undo: () => editor.undo(),
+  redo: () => editor.redo(),
 });
 $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 
