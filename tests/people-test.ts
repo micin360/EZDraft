@@ -1,0 +1,112 @@
+// D-183: people a shared project is shared with by e-mail (roles, verified e-mail only, the list's
+// changes and „Vrátit“, people of another project), the role from the project document, Czech texts of
+// Firebase Auth errors, the password rules and the dev-only emulator switch.
+import { addError, canManage, isEmail, MAX_PEOPLE, memberRole, mergePeople, normEmail, peopleFields, readPeople, restorePerson, verifiedEmail, withoutPerson, withPerson, type Person } from '../src/cloud/people';
+import { authErrorText } from '../src/cloud/autherrors';
+import { lengthError, MIN_PASSWORD, SCORE_LABEL, strengthOf } from '../src/cloud/password';
+import { emulatorOn } from '../src/cloud/emulator';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- e-mails
+eq('normEmail: trimmed, lower case, invisible characters out', normEmail('  Jana.Nova\u200B@Example.CZ '), 'jana.nova@example.cz');
+eq('isEmail: plausible ones', ['a@b.cz', 'jan.novak+x@sub.example.com'].map(isEmail), [true, true]);
+eq('isEmail: not addresses', ['', 'a@b', 'a b@c.cz', '@b.cz', 'a@@b.cz', 'a@.cz', 'a@b..cz'].map(isEmail), [false, false, false, false, false, false, false]);
+
+// ---- the stored form
+const doc = { owner: 'o', people: ['a@x.cz', 'e@x.cz', 'v@x.cz', 'junk@x.cz', 'a@x.cz', 7], roles: { 'a@x.cz': 'admin', 'e@x.cz': 'editor', 'v@x.cz': 'viewer', 'junk@x.cz': 'owner' } };
+const people = readPeople(doc);
+eq('readPeople: known roles only, no duplicates, stored order', people, [
+  { email: 'a@x.cz', role: 'admin' },
+  { email: 'e@x.cz', role: 'editor' },
+  { email: 'v@x.cz', role: 'viewer' },
+]);
+eq('readPeople: a document without people', readPeople({}), []);
+eq('readPeople: malformed fields', readPeople({ people: 'a@x.cz', roles: null }), []);
+eq('peopleFields: people and roles agree', peopleFields(people), { people: ['a@x.cz', 'e@x.cz', 'v@x.cz'], roles: { 'a@x.cz': 'admin', 'e@x.cz': 'editor', 'v@x.cz': 'viewer' } });
+eq('peopleFields → readPeople round trip', readPeople(peopleFields(people)), people);
+
+// ---- whose role (verified e-mail only)
+eq('verifiedEmail: only a verified one', [verifiedEmail({ email: 'A@x.cz', verified: true }), verifiedEmail({ email: 'a@x.cz', verified: false }), verifiedEmail(null)], ['a@x.cz', '', '']);
+eq('memberRole: listed + verified', memberRole(doc, { email: 'E@X.cz', verified: true }), 'editor');
+eq('memberRole: listed but not verified = none', memberRole(doc, { email: 'e@x.cz', verified: false }), null);
+eq('memberRole: not listed', memberRole(doc, { email: 'z@x.cz', verified: true }), null);
+eq('canManage: owner, Správce; not editor nor unverified Správce', [
+  canManage(doc, { uid: 'o' }),
+  canManage(doc, { uid: 'u', email: 'a@x.cz', verified: true }),
+  canManage(doc, { uid: 'u', email: 'e@x.cz', verified: true }),
+  canManage(doc, { uid: 'u', email: 'a@x.cz', verified: false }),
+], [true, true, false, false]);
+
+// ---- adding, changing, removing
+eq('addError: empty, not an e-mail, own, twice', [addError(people, '', ['me@x.cz']), addError(people, 'nope', []), addError(people, 'me@x.cz', ['ME@x.cz']), addError(people, 'e@x.cz', [])], [
+  'Napište e-mail.',
+  'Tohle nevypadá jako e-mailová adresa.',
+  'Svůj vlastní e-mail přidávat nemusíte – projekt už máte.',
+  'Tento člověk už v seznamu je – roli změníte v seznamu.',
+]);
+const full: Person[] = Array.from({ length: MAX_PEOPLE }, (_, i) => ({ email: `p${i}@x.cz`, role: 'viewer' }));
+eq('addError: at most 50', addError(full, 'new@x.cz', []), 'Projekt jde sdílet nejvýš s 50 lidmi.');
+eq('addError: a new one may be added', addError(people, 'new@x.cz', ['me@x.cz']), null);
+eq('withPerson: added at the end (normalized)', withPerson(people, ' New@X.cz', 'viewer').map((p) => p.email), ['a@x.cz', 'e@x.cz', 'v@x.cz', 'new@x.cz']);
+eq('withPerson: an existing one changes role in place', withPerson(people, 'v@x.cz', 'admin')[2], { email: 'v@x.cz', role: 'admin' });
+eq('withoutPerson', withoutPerson(people, 'E@x.cz').map((p) => p.email), ['a@x.cz', 'v@x.cz']);
+const removed = withoutPerson(people, 'e@x.cz');
+eq('restorePerson: back at its place with its role', restorePerson(removed, people[1], 1), people);
+eq('restorePerson: added again meanwhile = unchanged', restorePerson(people, { email: 'e@x.cz', role: 'viewer' }, 0), people);
+eq('restorePerson: a place past the end = at the end', restorePerson(removed, people[1], 99).map((p) => p.email), ['a@x.cz', 'v@x.cz', 'e@x.cz']);
+
+// ---- people of another project
+{
+  const from: Person[] = [
+    { email: 'e@x.cz', role: 'viewer' }, // already there (keeps its role here)
+    { email: 'me@x.cz', role: 'editor' }, // the account itself
+    { email: 'n1@x.cz', role: 'admin' },
+    { email: 'n2@x.cz', role: 'viewer' },
+  ];
+  const m = mergePeople(people, from, ['ME@x.cz']);
+  eq('mergePeople: new ones with their roles, existing kept, never self', [m.list.map((p) => `${p.email}:${p.role}`), m.added, m.over], [
+    ['a@x.cz:admin', 'e@x.cz:editor', 'v@x.cz:viewer', 'n1@x.cz:admin', 'n2@x.cz:viewer'],
+    2,
+    0,
+  ]);
+  const near = full.slice(0, MAX_PEOPLE - 1);
+  const m2 = mergePeople(near, from, []);
+  eq('mergePeople: never over 50', [m2.list.length, m2.added, m2.over], [MAX_PEOPLE, 1, 3]);
+}
+
+// ---- Firebase Auth errors in Czech, never telling whether the e-mail has an account
+eq('wrong password and unknown user read the same', [authErrorText({ code: 'auth/wrong-password' }), authErrorText({ code: 'auth/user-not-found' }), authErrorText({ code: 'auth/invalid-credential' })], [
+  'Nesprávný e-mail nebo heslo.',
+  'Nesprávný e-mail nebo heslo.',
+  'Nesprávný e-mail nebo heslo.',
+]);
+eq('provider switched off says where to switch it on', authErrorText({ code: 'auth/operation-not-allowed' }).includes('Email/Password'), true);
+eq('offline', authErrorText({ code: 'auth/network-request-failed' }), 'Bez připojení k internetu se přihlásit nejde. Zkuste to, až budete online.');
+eq('an unknown code: a general Czech text (never the server English)', authErrorText(Object.assign(new Error('INTERNAL ERROR'), { code: 'auth/internal-error' })), 'Akce se nezdařila. Zkuste to prosím znovu.');
+eq('an app error without a code keeps its Czech message', authErrorText(new Error('Nejdřív se přihlaste.')), 'Nejdřív se přihlaste.');
+
+// ---- password rules (owner's decision 2026-12-22: at least 8 characters, the meter only advises)
+eq('minimum is 8', MIN_PASSWORD, 8);
+eq('lengthError: 7 / 8 characters (by characters, not UTF-16 units)', [lengthError('1234567'), lengthError('12345678'), lengthError('😀😀😀😀😀😀😀😀')], ['Heslo musí mít aspoň 8 znaků.', null, null]);
+eq('strengthOf: labels by score', [0, 1, 2, 3, 4].map((s) => strengthOf({ score: s }).label), [...SCORE_LABEL]);
+eq('strengthOf: weak gets advice, strong none', [strengthOf({ score: 1 }).advice !== '', strengthOf({ score: 4, feedback: { warning: 'x' } }).advice], [true, '']);
+eq('strengthOf: the dictionaries’ own advice first', strengthOf({ score: 0, feedback: { warning: 'Toto je časté heslo.', suggestions: ['Přidejte slova.'] } }).advice, 'Toto je časté heslo.');
+eq('strengthOf: out of range clamped', [strengthOf({ score: 9 }).score, strengthOf({ score: -2 }).score, strengthOf({ score: NaN }).score], [4, 0, 0]);
+
+// ---- the emulators: only in the dev server and only when asked for (never in a build)
+eq('emulatorOn', [
+  emulatorOn({ DEV: true, VITE_FIREBASE_EMULATOR: '1' }),
+  emulatorOn({ DEV: false, VITE_FIREBASE_EMULATOR: '1' }),
+  emulatorOn({ DEV: true }),
+  emulatorOn({ DEV: true, VITE_FIREBASE_EMULATOR: 'true' }),
+  emulatorOn(undefined),
+], [true, false, false, false, false]);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

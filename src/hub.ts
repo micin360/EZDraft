@@ -114,6 +114,14 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** What a colleague's shared project allows the account: its role by e-mail (D-183), otherwise the link. */
+function sharedAccess(p: CloudProjectInfo): string {
+  if (p.member === 'admin') return 'správce';
+  if (p.member === 'editor' || p.link === 'edit') return 'úpravy';
+  if (p.member === 'viewer' || p.link === 'view') return 'jen čtení';
+  return 'sdílení vypnuto';
+}
 /** A device copy's card id (its key may hold ':' and '~' – always looked up with CSS.escape). */
 const devId = (d: DeviceCopy) => `dc-${d.key}`;
 
@@ -337,8 +345,8 @@ export class ProjectsHub {
     gear.addEventListener('click', () => this.host.openSettings());
     acct.append(gear);
     if (c.configured && !c.user) {
-      const s = btn('btn', 'Přihlásit se přes Google');
-      s.title = 'Pro ukládání na Google Disk a sdílení s kolegy';
+      const s = btn('btn', 'Přihlásit se');
+      s.title = 'Přes Google, nebo e-mailem a heslem – pro Google Disk a sdílení s kolegy';
       s.addEventListener('click', () => void c.signInInteractive());
       acct.append(s);
     } else if (c.user) {
@@ -351,8 +359,8 @@ export class ProjectsHub {
       }
       acct.append(h('span', '', c.user.name));
       if (!c.hasDrive) {
-        const s = btn('btn', 'Povolit Google Disk');
-        s.addEventListener('click', () => void c.signInInteractive());
+        const s = btn('btn', c.user.password && !c.user.google ? 'Připojit Google Disk' : 'Povolit Google Disk');
+        s.addEventListener('click', () => void c.connectDrive());
         acct.append(s);
       }
     }
@@ -586,7 +594,7 @@ export class ProjectsHub {
     if (showCloud && c.configured) {
       let empty = '';
       let cards: HTMLElement[] = [];
-      if (!c.user) empty = 'Po přihlášení účtem Google sem můžete projekty ukládat (Soubor → Uložit jako → Uložit na Google Disk).';
+      if (!c.user) empty = 'Po přihlášení s Google Diskem sem můžete projekty ukládat (Soubor → Uložit jako → Uložit na Google Disk).';
       else if (!c.hasDrive || this.driveError === 'drive-auth') empty = 'Povolte přístup ke Google Disku (tlačítko nahoře).';
       else if (this.driveError) empty = `Seznam se nepodařilo načíst: ${this.driveError}`;
       else if (!this.drive) empty = 'Načítám…';
@@ -614,8 +622,8 @@ export class ProjectsHub {
           shared.map((p) => {
             const card = this.card(
               p.title,
-              `sdílí ${p.ownerName || 'kolega'} · ${p.link === 'view' ? 'jen čtení' : p.link === 'edit' ? 'úpravy' : 'sdílení vypnuto'}`,
-              p.link === 'off' ? null : () => void this.host.openShared(p.id),
+              `sdílí ${p.ownerName || 'kolega'} · ${sharedAccess(p)}`,
+              p.link === 'off' && !p.member ? null : () => void this.host.openShared(p.id),
             );
             card.classList.add('shared');
             return card;

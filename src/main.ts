@@ -3933,6 +3933,8 @@ registerCommands([
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
+// The account (D-183): sign in, verify the e-mail, Google Disk, password, sign out.
+registerCommandSource(() => menuCommands([...cloud.accountMenuItems(), ...cloud.signOutItems()], 'Účet'));
 // Smart typing's toggles (#299) under stable ids – their menu items (Soubor › Psaní scénáře) then show once.
 registerSmartTypingCommands((msg) => showNotice(msg, 0));
 registerCommandSource(() => {

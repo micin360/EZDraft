@@ -15,7 +15,12 @@ import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOwner, decideOwnerOf, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
-import { adoptTokens, CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import * as account from './account';
+import { changePasswordDialog, signInDialog, verifyDialog, type AccountCalls, type AccountHost } from './accountview';
+import { passwordStrength } from './password';
+import { peopleSection } from './peopleview';
+import type { Person, PersonRole } from './people';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -31,6 +36,7 @@ import {
   Role,
   setLinkAccess,
   shareLink,
+  updatePeople,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
@@ -124,7 +130,21 @@ export interface SessionInfo {
   link: LinkAccess;
   local: boolean;
   ownerName: string;
+  /** People it is shared with by e-mail and the account's own role among them (D-183). */
+  people?: Person[];
+  member?: PersonRole | null;
 }
+
+/** The e-mail + password calls of the account dialogs (D-183). */
+const accountCalls: AccountCalls = {
+  signInEmail: account.signInEmail,
+  signUpEmail: account.signUpEmail,
+  resetPassword: account.resetPassword,
+  resendVerification: account.resendVerification,
+  refreshAccount: account.refreshAccount,
+  changePassword: account.changePassword,
+  strength: passwordStrength,
+};
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -515,8 +535,63 @@ export class CloudController {
     return !!this.info && !this.info.local && this.info.role !== 'owner';
   }
 
+  /** „Přihlásit se“: Google, or e-mail and password (D-183). */
   signInInteractive(): Promise<void> {
-    return this.doSignIn();
+    if (!cloudConfig) {
+      this.showNotConfigured();
+      return Promise.resolve();
+    }
+    signInDialog(this.accountHost(), accountCalls);
+    return Promise.resolve();
+  }
+
+  /** „Povolit / Připojit Google Disk“: a password account links Google (same account), any other signs in again. */
+  connectDrive(): Promise<void> {
+    return this.user?.password ? this.doConnectGoogle() : this.doSignIn();
+  }
+
+  /** The account dialogs draw into the cloud dialog; a sign-in there is taken like a Google one. */
+  private accountHost(): AccountHost {
+    return {
+      open: (build) => this.open(build),
+      close: () => this.dlg.close(),
+      google: () => void this.doSignIn(),
+      signedIn: async (u) => {
+        const was = this.user?.uid;
+        this.setUser(u);
+        this.renderAccount();
+        this.host.stateChanged();
+        await this.watch();
+        if (was !== u.uid) void this.reconnect();
+      },
+    };
+  }
+
+  private async doConnectGoogle() {
+    try {
+      this.setUser(await connectGoogle());
+      this.renderAccount();
+      this.host.stateChanged();
+    } catch (e) {
+      void notify(`Google Disk se nepodařilo připojit.\n${errMsg(e)}`);
+    }
+  }
+
+  /** Items of the account menu (also in the command palette, D-151). */
+  accountMenuItems(): MenuItem[] {
+    const u = this.user;
+    if (!cloudConfig) return [];
+    if (!u) return [{ label: 'Přihlásit se…', action: () => void this.signInInteractive() }];
+    const items: MenuItem[] = [];
+    if (u.password && !u.verified) items.push({ label: '⚠ Ověřit e-mail…', action: () => verifyDialog(this.accountHost(), accountCalls, u, false) });
+    if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void this.connectDrive() });
+    if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.accountHost(), accountCalls, u) });
+    return items;
+  }
+
+  /** „Odhlásit“ for the command palette (the account menu adds it with the e-mail). */
+  signOutItems(): MenuItem[] {
+    return this.user ? [{ label: 'Odhlásit se', action: () => void this.doSignOut() }] : [];
   }
 
   /** Projects colleagues shared with me – from the server, or (offline) the ones kept locally. */
@@ -879,7 +954,7 @@ export class CloudController {
       s.setView(this.view);
       this.sessionLoads = loads;
       this.loaded = false;
-      this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
+      this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName, people: info.people ?? [], member: info.member ?? null };
       this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
@@ -1294,7 +1369,7 @@ export class CloudController {
 
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
-    if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste účtem Google (tlačítko vpravo nahoře).');
+    if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
     // Saved by a newer EZDraft (#144): not shared from an app that can't write it.
     const blocked = this.host.shareBlocked?.();
     if (blocked) return void notify(blocked);
@@ -1406,7 +1481,8 @@ export class CloudController {
     }
     if (!this.user) {
       const b = btn('btn', '☁ Přihlásit se');
-      b.addEventListener('click', () => void this.doSignIn());
+      b.title = 'Přihlásit se přes Google, nebo e-mailem a heslem';
+      b.addEventListener('click', () => void this.signInInteractive());
       el.append(b);
       return;
     }
@@ -1419,12 +1495,13 @@ export class CloudController {
       b.append(img);
     }
     b.append(document.createTextNode(this.user.name.split(' ')[0]));
-    if (!hasDriveAccess()) b.append(document.createTextNode(' ⚠'));
+    if (!hasDriveAccess() && !this.user.password) b.append(document.createTextNode(' ⚠'));
+    if (this.user.password && !this.user.verified) b.append(document.createTextNode(' ⚠'));
     b.setAttribute('aria-label', `Účet ${this.user.name}`);
     b.addEventListener('click', () => {
       const r = b.getBoundingClientRect();
       const items: MenuItem[] = [];
-      if (!hasDriveAccess()) items.push({ label: '⚠ Povolit přístup ke Google Disku', action: () => void this.doSignIn() });
+      items.push(...this.accountMenuItems());
       items.push({ label: 'Projekty…', action: () => this.host.openHub() });
       items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
       items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
@@ -1485,7 +1562,7 @@ export class CloudController {
   }
 
   openSharedPrompt() {
-    if (!this.user) return void notify('Pro otevření sdíleného projektu se nejdřív přihlaste účtem Google.');
+    if (!this.user) return void notify('Pro otevření sdíleného projektu se nejdřív přihlaste (tlačítko vpravo nahoře).');
     this.open((f) => {
       f.append(h('h2', '', 'Otevřít sdílený projekt'));
       const input = h('input');
@@ -1540,7 +1617,9 @@ export class CloudController {
       row.append(link, copy);
       f.append(row);
 
-      if (info.role === 'owner') {
+      // The link: the owner and a Správce (D-183) set it.
+      const manage = info.role === 'owner' || info.member === 'admin';
+      if (manage) {
         const fs = h('fieldset');
         fs.append(h('legend', '', 'Kdo má odkaz, může'));
         const opts: [LinkAccess, string][] = [
@@ -1567,7 +1646,7 @@ export class CloudController {
           fs.append(l);
         }
         f.append(fs);
-        f.append(
+        if (info.role === 'owner') f.append(
           h(
             'p',
             'muted small',
@@ -1576,6 +1655,29 @@ export class CloudController {
         );
       } else {
         f.append(h('p', 'muted', `Máte právo: ${info.role === 'viewer' ? 'pouze číst' : 'upravovat'}.`));
+      }
+      // People by e-mail (D-183): managed by the owner and a Správce, seen by the others.
+      if (manage || info.people?.length) {
+        const pid = info.pid!;
+        const user = this.user;
+        f.append(
+          peopleSection({
+            people: info.people ?? [],
+            manage,
+            ownEmails: user?.email ? [user.email] : [],
+            calls: {
+              update: (change) => updatePeople(pid, change),
+              otherProjects: async () => {
+                if (!user) return [];
+                const all = await listCloudProjects(user);
+                return all.filter((p) => p.id !== pid && (p.owner === user.uid || p.member === 'admin'));
+              },
+            },
+            changed: (list) => {
+              if (this.info === info) info.people = list;
+            },
+          }),
+        );
       }
       const people = this.session?.peers ?? [];
       f.append(h('h3', '', `Právě v dokumentu (${people.length + 1})`));

@@ -1,0 +1,45 @@
+/**
+ * Czech texts for Firebase Auth errors (D-183) – by the error code only, never the server's English
+ * message; never telling whether an e-mail has an account. No Firebase here (tested in Node).
+ */
+export const codeOf = (e: unknown): string => {
+  const c = (e as { code?: unknown } | null)?.code;
+  return typeof c === 'string' ? c : '';
+};
+
+/** A Czech text for a Firebase Auth error (the code only – never the server's English message). */
+export function authErrorText(e: unknown): string {
+  switch (codeOf(e)) {
+    case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Nesprávný e-mail nebo heslo.';
+    case 'auth/invalid-email':
+    case 'auth/missing-email':
+      return 'Tohle nevypadá jako e-mailová adresa.';
+    case 'auth/email-already-in-use':
+      // Firebase says it only with the e-mail enumeration protection off; worded so it helps either way.
+      return 'S tímto e-mailem už účet existuje – přihlaste se, nebo si nechte poslat odkaz na nové heslo.';
+    case 'auth/weak-password':
+    case 'auth/missing-password':
+    case 'auth/password-does-not-meet-requirements':
+      return 'Heslo je příliš krátké nebo slabé – zvolte delší.';
+    case 'auth/too-many-requests':
+      return 'Příliš mnoho pokusů. Počkejte chvíli a zkuste to znovu.';
+    case 'auth/quota-exceeded':
+      return 'Denní limit e-mailů je vyčerpaný. Zkuste to zítra.';
+    case 'auth/network-request-failed':
+      return 'Bez připojení k internetu se přihlásit nejde. Zkuste to, až budete online.';
+    case 'auth/operation-not-allowed':
+      return 'Přihlášení e-mailem a heslem není v projektu Firebase zapnuté (Firebase konzole → Authentication → Sign-in method → Email/Password).';
+    case 'auth/user-disabled':
+      return 'Tento účet je zablokovaný.';
+    case 'auth/requires-recent-login':
+      return 'Z bezpečnostních důvodů se nejdřív odhlaste a znovu přihlaste.';
+    case 'auth/account-exists-with-different-credential':
+      return 'K tomuto e-mailu už patří účet s jiným způsobem přihlášení – přihlaste se tak, jak jste účet založili.';
+    default:
+      return e instanceof Error && !codeOf(e) ? e.message : 'Akce se nezdařila. Zkuste to prosím znovu.';
+  }
+}

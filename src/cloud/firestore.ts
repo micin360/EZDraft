@@ -2,7 +2,8 @@
  * Firestore data model
  *
  *  projects/{pid}                    { title, owner, ownerName, link: 'off'|'view'|'edit',
- *                                      visitors: uid[], stateVersion, createdAt, updatedAt }
+ *                                      visitors: uid[], people: email[], roles: { email: role },
+ *                                      stateVersion, createdAt, updatedAt }   (people: D-183, people.ts)
  *  projects/{pid}/updates/{auto}     { u: Bytes (Yjs update), by: uid, client, at }
  *  projects/{pid}/state/{version_i}  { v, i, n, data: Bytes }   compacted snapshot in ≤ 900 kB chunks
  *  projects/{pid}/state/yp-{g}-{i}   { y: 'part', group, part, parts, len, data: Bytes, by, client, at }
@@ -19,6 +20,7 @@ import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
+import { memberRole, peopleFields, readPeople, verifiedEmail, type Person, type PersonRole } from './people';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -30,6 +32,25 @@ export interface CloudProjectInfo {
   ownerName: string;
   link: LinkAccess;
   updatedAt: number;
+  /** The people it is shared with by e-mail (D-183). */
+  people: Person[];
+  /** The account's own role among them (null = not listed or e-mail not verified). */
+  member: PersonRole | null;
+}
+
+/** The project's info from its document as the account `user` sees it. */
+function infoOf(id: string, x: Record<string, unknown>, user: CloudUser): CloudProjectInfo {
+  return {
+    id,
+    // Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120.
+    title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
+    owner: String(x.owner ?? ''),
+    ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
+    link: (x.link ?? 'off') as LinkAccess,
+    updatedAt: tsToMs(x.updatedAt),
+    people: readPeople(x),
+    member: memberRole(x, user),
+  };
 }
 
 const CHUNK = 900_000;
@@ -105,7 +126,8 @@ export const UNFINISHED_AFTER_MS = 3_600_000;
 export function unfinished(x: Record<string, unknown>, uid: string, now = Date.now()): boolean {
   const created = tsToMs(x.createdAt);
   const visitors = Array.isArray(x.visitors) ? x.visitors.length : 0;
-  return x.owner === uid && x.creating === true && x.stateVersion === '' && x.link === 'off' && !visitors && created > 0 && now - created > UNFINISHED_AFTER_MS;
+  const people = Array.isArray(x.people) ? x.people.length : 0;
+  return x.owner === uid && x.creating === true && x.stateVersion === '' && x.link === 'off' && !visitors && !people && created > 0 && now - created > UNFINISHED_AFTER_MS;
 }
 
 /**
@@ -123,12 +145,15 @@ async function removeUnfinished(pid: string, uid: string) {
 export async function listCloudProjects(user: CloudUser): Promise<CloudProjectInfo[]> {
   const { db, F } = await firebase();
   const col = F.collection(db, 'projects');
-  const [own, shared] = await Promise.all([
+  const email = verifiedEmail(user);
+  const [own, shared, named] = await Promise.all([
     F.getDocs(F.query(col, F.where('owner', '==', user.uid))),
     F.getDocs(F.query(col, F.where('visitors', 'array-contains', user.uid))),
+    // Shared with the account's verified e-mail (D-183) – also before it was ever opened.
+    email ? F.getDocs(F.query(col, F.where('people', 'array-contains', email))) : Promise.resolve({ docs: [] as typeof own.docs }),
   ]);
   const map = new Map<string, CloudProjectInfo>();
-  for (const d of [...own.docs, ...shared.docs]) {
+  for (const d of [...own.docs, ...shared.docs, ...named.docs]) {
     const x = d.data();
     if (unfinished(x, user.uid)) {
       // Sharing failed halfway (the app closed while the snapshot was written): only an incomplete copy
@@ -136,24 +161,21 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
       void removeUnfinished(d.id, user.uid).catch(() => undefined);
       continue;
     }
-    map.set(d.id, {
-      id: d.id,
-      // Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120.
-      title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
-      owner: String(x.owner ?? ''),
-      ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
-      link: (x.link ?? 'off') as LinkAccess,
-      updatedAt: tsToMs(x.updatedAt),
-    });
+    map.set(d.id, infoOf(d.id, x, user));
   }
   return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** The account's role from the project document (the one rule for opening and for connecting); null = none. */
-export function roleOf(d: { owner?: unknown; link?: unknown }, uid: string): Role | null {
-  if (d.owner === uid) return 'owner';
-  if (d.link === 'edit') return 'editor';
-  if (d.link === 'view') return 'viewer';
+/**
+ * The account's role from the project document (the one rule for opening and for connecting); null = none.
+ * The link and the account's place among the people (verified e-mail, D-183) – the higher one counts; a
+ * Správce edits like an editor (managing people is `canManage`, people.ts).
+ */
+export function roleOf(d: { owner?: unknown; link?: unknown; people?: unknown; roles?: unknown }, user: { uid: string; email?: string; verified?: boolean }): Role | null {
+  if (d.owner === user.uid) return 'owner';
+  const member = memberRole(d, user);
+  if (d.link === 'edit' || member === 'admin' || member === 'editor') return 'editor';
+  if (d.link === 'view' || member === 'viewer') return 'viewer';
   return null;
 }
 
@@ -212,15 +234,8 @@ export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ 
   }
   if (!snap.exists()) throw new SharedGoneError();
   const x = snap.data();
-  const info: CloudProjectInfo = {
-    id: pid,
-    title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
-    owner: String(x.owner ?? ''),
-    ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
-    link: (x.link ?? 'off') as LinkAccess,
-    updatedAt: tsToMs(x.updatedAt),
-  };
-  const role = roleOf(x, user.uid);
+  const info = infoOf(pid, x, user);
+  const role = roleOf(x, user);
   if (!role) throw new NoAccessError();
   if (role !== 'owner' && !(x.visitors ?? []).includes(user.uid)) {
     // Remember the project in "my projects" of the visitor.
@@ -246,6 +261,23 @@ export async function deleteCloudProject(pid: string) {
 export async function setLinkAccess(pid: string, link: LinkAccess) {
   const { db, F } = await firebase();
   await F.updateDoc(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
+}
+
+/**
+ * Changes the people of a shared project (owner or Správce, D-183): `change` gets the list as the server has
+ * it now (another Správce may have changed it meanwhile) and returns the new one. In a transaction – needs
+ * a connection. Returns the list written.
+ */
+export async function updatePeople(pid: string, change: (now: Person[]) => Person[]): Promise<Person[]> {
+  const { db, F } = await firebase();
+  const ref = F.doc(db, 'projects', pid);
+  return F.runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new SharedGoneError();
+    const next = change(readPeople(snap.data() ?? {}));
+    tx.update(ref, { ...peopleFields(next), updatedAt: F.serverTimestamp() });
+    return next;
+  });
 }
 
 export async function renameCloudProject(pid: string, title: string) {
@@ -322,7 +354,7 @@ export class FirestoreTransport implements Transport {
     if (this.owner && pd.owner !== this.owner) throw new SharedGoneError();
     const version = String(pd.stateVersion ?? '');
     // The role as the server has it now (the owner may have changed the link since it was cached).
-    const roleNow = roleOf(pd, this.user.uid) ?? 'viewer';
+    const roleNow = roleOf(pd, this.user) ?? 'viewer';
     h.role?.(roleNow);
 
     // 1. compacted snapshot

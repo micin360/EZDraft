@@ -9,6 +9,8 @@ rules_version = '2';
 // Access model:
 //  - the owner can do everything with their project
 //  - anyone signed in who has the link can read it when link == 'view', or also edit when link == 'edit'
+//  - people the project is shared with by e-mail (D-183: `people` + `roles`) – only an account whose
+//    e-mail is verified: admin (Správce) edits and manages people and the link, editor edits, viewer reads
 //  - nobody else can read the project, its updates or snapshots
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -19,13 +21,31 @@ service cloud.firestore {
     function project(pid) {
       return get(/databases/$(database)/documents/projects/$(pid)).data;
     }
+    // The account's verified e-mail (lower case); '' = none or not verified (D-183: anyone can register
+    // an unverified address, so it never gives access).
+    function myEmail() {
+      return request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', null) is string
+        ? request.auth.token.email.lower() : '';
+    }
+    // The account's role among the people of project data `d`: 'admin' | 'editor' | 'viewer' | ''.
+    function memberRole(d) {
+      return myEmail() == '' ? '' : d.get('roles', {}).get(myEmail(), '');
+    }
     function canRead(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit']);
+      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit'] || memberRole(p) in ['admin', 'editor', 'viewer']);
     }
     function canWrite(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit');
+      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit' || memberRole(p) in ['admin', 'editor']);
+    }
+    // `people` (e-mails, for the query) and `roles` (e-mail -> role) agree, at most 50, known roles only.
+    function validPeople(d) {
+      return d.get('people', []) is list && d.get('roles', {}) is map
+        && d.get('people', []).size() <= 50
+        && d.get('people', []).toSet().size() == d.get('people', []).size()
+        && d.get('roles', {}).keys().toSet() == d.get('people', []).toSet()
+        && d.get('roles', {}).values().toSet().hasOnly(['admin', 'editor', 'viewer']);
     }
     // A part of a large Yjs update (D-083): `state/yp-<group>-<part>`, written once by its author.
     function validPart(c) {
@@ -42,26 +62,32 @@ service cloud.firestore {
     match /projects/{pid} {
       // A project that does not exist may be read (as "not found"): a deleted project (sharing ended) is
       // then told apart from one whose link is switched off (denied) – reveals only that a random id is unused.
-      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit']);
-      // "My projects": own ones + those opened via a link (visitors)
-      allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
+      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit'] || memberRole(resource.data) != '');
+      // "My projects": own ones + those opened via a link (visitors) + those shared with my verified e-mail
+      allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors
+        || (myEmail() != '' && myEmail() in resource.data.get('people', [])));
 
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.link == 'off';
+        && request.resource.data.link == 'off'
+        && validPeople(request.resource.data);
 
-      allow update: if signedIn() && (
-        // owner: anything (title, link permission, …)
+      allow update: if signedIn() && validPeople(request.resource.data) && (
+        // owner: anything (title, link permission, people, …)
         resource.data.owner == request.auth.uid
+        // a Správce (D-183): the people and the link only – never the owner, never deleting
+        || (memberRole(resource.data) == 'admin'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['people', 'roles', 'link', 'updatedAt'])
+            && request.resource.data.link in ['off', 'view', 'edit'])
         // editors: bookkeeping only – a snapshot version is always 'v' + base36 (never emptied: an empty
         // version with `creating` would mark an unfinished copy the owner's app removes)
-        || (resource.data.link == 'edit'
+        || ((resource.data.link == 'edit' || memberRole(resource.data) in ['admin', 'editor'])
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion'])
             && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stateVersion'])
                 || (request.resource.data.stateVersion is string
                     && request.resource.data.stateVersion.matches('^v[0-9a-z]{1,20}$'))))
-        // anyone with the link may add themselves to visitors (so the project shows in their list)
-        || (resource.data.link in ['view', 'edit']
+        // anyone with the link (or listed by e-mail) may add themselves to visitors (so the project shows in their list)
+        || ((resource.data.link in ['view', 'edit'] || memberRole(resource.data) != '')
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
             && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet())
       );
