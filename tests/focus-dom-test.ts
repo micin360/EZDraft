@@ -21,7 +21,8 @@ const B = (id: string, text: string, type: Block['type'] = 'action'): Block => (
 // The app's frame, as index.html has it (the parts the mode hides).
 document.body.innerHTML = `
   <div id="app">
-    <header id="toolbar"><div id="global-bar" class="bar"></div><div id="context-bar" class="bar"><button id="btn-focus" aria-pressed="false">Soustředění</button></div></header>
+    <header id="toolbar"><div id="global-bar" class="bar"><span id="save-status" hidden></span><span id="sync-status" hidden></span><button id="btn-file">Soubor</button></div><div id="context-bar" class="bar"><button id="btn-focus" aria-pressed="false">Soustředění</button></div></header>
+    <div id="lock-banner" hidden></div>
     <div id="main">
       <aside id="sidebar"></aside>
       <aside id="notes-panel" hidden></aside>
@@ -170,7 +171,79 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   await selChanged();
   eq('K10 Znovu: the element back, still locked from d1 or later', marks()[0], true);
 
+  // Zpět whose caret lands in an existing element above the boundary (the browser's selectionchange comes later):
+  // that element is writable again.
+  ed.load(START);
+  select('c1', 2);
+  ed.setWriteLock(true);
+  ed.setTypeAtCaret('action'); // a step with the caret in c1
+  select('d1', 1);
+  await selChanged();
+  eq('K10b the boundary slid to d1', marks(), [true, 'c1', 'd1']);
+  quiet = true;
+  ed.undo();
+  quiet = false;
+  eq('K10b Zpět with the caret in c1: c1 is the writable one again', [marks()[2], ed.getBlocks()[2].type], ['c1', 'character']);
+
+  // Cut: of the locked text only a copy (one element – the browser's own delete is refused; more – the editor's).
+  ed.load(START);
+  select('d1', 2);
+  ed.setWriteLock(true);
+  const clip: Record<string, string> = {};
+  const cut = () => {
+    const ev = new Event('cut', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', { value: { setData: (t: string, v: string) => (clip[t] = v), getData: (t: string) => clip[t] ?? '' } });
+    root.dispatchEvent(ev);
+  };
+  extend('d1', 3, 'a1', 2);
+  cut();
+  eq('K15 a cut reaching the locked text: copied, nothing removed', [!!clip['text/plain'], ed.getBlocks().map((b) => b.text)], [true, START.map((b) => b.text)]);
+  eq('K15 … the browser\'s delete of a cut there is refused too', input('deleteByCut'), true);
+  extend('d1', 1, 'd1', 4);
+  eq('K15 a cut inside the writable element: let through', input('deleteByCut'), false);
+
+  // A spelling fix aims at its own range (not the caret): one in the locked text is refused.
+  select('d1', 2);
+  const ev = new InputEvent('beforeinput', { inputType: 'insertReplacementText', data: 'Petra', bubbles: true, cancelable: true });
+  const target = document.createRange();
+  target.setStart(...point('a1', 0));
+  target.setEnd(...point('a1', 4));
+  Object.defineProperty(ev, 'getTargetRanges', { value: () => [target] });
+  root.dispatchEvent(ev);
+  eq('K16 a spelling fix of locked text (its target range): refused', ev.defaultPrevented, true);
+
+  // Enter over a selection from the start of the writable element: no line above it.
+  extend('d1', 0, 'd1', 2);
+  key('Enter');
+  eq('K17 Enter over a selection at the start: nothing', ids(), ['s1', 'a1', 'c1', 'd1']);
+
+  // Composed text (IME, dead keys) can't be refused: a selection reaching the locked text shrinks first.
+  extend('d1', 3, 'a1', 1);
+  root.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  root.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  eq('K18 composition over the locked text: the selection collapses at its anchor', [window.getSelection()!.isCollapsed, caretId(), window.getSelection()!.focusOffset], [true, 'd1', 3]);
+
+  // Several lines pasted at the very start of the writable element: they are the new text – writable.
+  select('d1', 0);
+  paste('Druhá věta.\n\nPETR\nTřetí.');
+  const pasted = ids().filter((x) => !['s1', 'a1', 'c1', 'd1'].includes(x));
+  eq('K19 a paste at the start: new elements before d1', pasted.length > 0, true);
+  eq('K19 … written from the first of them (not hidden, not locked)', marks()[2], ids()[3]);
+
+  // A panel changing the locked text (a scene deleted / moved, a fix) ends the lock; elsewhere it stays.
+  ed.load(START);
+  select('d1', 2);
+  ed.setWriteLock(true);
+  ends.length = 0;
+  ed.replaceBlocks([...ed.getBlocks(), B('z1', 'Konec.')]);
+  eq('K20 a panel adding after the boundary: the lock stays', [ed.writeLocked, ends], [true, []]);
+  ed.replaceBlocks(ed.getBlocks().filter((b) => b.id !== 's1'));
+  eq('K20 a panel deleting a locked scene: the lock ends (said)', [ed.writeLocked, ends], [false, ['edit']]);
+
   // A collaborator deletes the writable element: the caret's element takes over, nothing breaks.
+  ed.load(START);
+  select('d1', 2);
+  ed.setWriteLock(true);
   select('d1', 2);
   await selChanged();
   const from = marks()[2] as string;
@@ -204,7 +277,8 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   const said: string[] = [];
   let readOnly = false;
   const app = document.getElementById('app')!;
-  const fv = new FocusView({ editor: ed, inEditor: () => document.body.dataset.view === 'editor', readOnly: () => readOnly, say: (m) => said.push(m) }, app, document.getElementById('btn-focus'));
+  const stays: boolean[] = [];
+  const fv = new FocusView({ editor: ed, inEditor: () => document.body.dataset.view === 'editor', readOnly: () => readOnly, say: (m, stay) => (said.push(m), stays.push(!!stay)) }, app, document.getElementById('btn-focus'));
   ed.load(START);
   document.getElementById('notes-panel')!.hidden = false;
   document.getElementById('check-panel')!.hidden = false;
@@ -223,9 +297,13 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   await settle(700);
   eq('V2 … leaving them hides them after a while', app.classList.contains('peek-top'), false);
   move(0, 300);
-  eq('V3 the left edge: the tucked ScriptNotes', app.classList.contains('peek-left'), true);
+  await settle(400);
+  eq('V3 the left edge (after a moment): the tucked ScriptNotes', app.classList.contains('peek-left'), true);
   move(window.innerWidth - 1, 300);
-  eq('V3 the right edge: the tucked Kontrola', [app.classList.contains('peek-right'), app.classList.contains('peek-left')], [true, false]);
+  eq('V3 the right edge: not at once (the scroll bar is there)', app.classList.contains('peek-right'), false);
+  await settle(400);
+  eq('V3 the right edge after a moment: the tucked Kontrola', [app.classList.contains('peek-right'), app.classList.contains('peek-left')], [true, false]);
+  eq('V3 … the corner buttons move beside the panel (measured), the panel between the bars', [app.style.getPropertyValue('--focus-rp-w') !== '', app.style.getPropertyValue('--focus-tb-h')], [true, '0px']);
   move(400, window.innerHeight - 1);
   eq('V3 the bottom edge: the status bar and scenes', app.classList.contains('peek-bottom'), true);
   move(400, 300, root);
@@ -236,7 +314,43 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   await settle();
   eq('V4 a tucked panel closed: no longer tucked', document.getElementById('check-panel')!.classList.contains('focus-tucked'), false);
   move(window.innerWidth - 1, 300);
+  await settle(400);
   eq('V4 … and the right edge has nothing to show now', app.classList.contains('peek-right'), false);
+  move(400, 300, root);
+
+  // A panel opened in the mode shows as usual (not tucked away).
+  document.getElementById('breakdown-panel')!.hidden = false;
+  await settle();
+  eq('V4b a panel opened in the mode: not tucked', document.getElementById('breakdown-panel')!.classList.contains('focus-tucked'), false);
+  document.getElementById('breakdown-panel')!.hidden = true;
+
+  // A saving error while the bars are hidden: said in the notice bar, staying; once per error text.
+  const saveSt = document.getElementById('save-status')!;
+  said.length = 0;
+  saveSt.hidden = false;
+  saveSt.textContent = '⚠ Neuloženo – disk je plný';
+  saveSt.dataset.state = 'error';
+  await settle();
+  eq('V4c a saving error in the mode: said once, staying until closed', [said, stays[stays.length - 1]], [['⚠ Neuloženo – disk je plný'], true]);
+  saveSt.dataset.state = 'error';
+  saveSt.title = 'x';
+  await settle();
+  eq('V4c … not again for the same error', said.length, 1);
+  saveSt.dataset.state = 'ok';
+  saveSt.textContent = 'Uloženo';
+  await settle();
+  saveSt.textContent = '⚠ Neuloženo – disk je plný';
+  saveSt.dataset.state = 'error';
+  await settle();
+  eq('V4c … again after it was fixed and failed anew', said.length, 2);
+  saveSt.dataset.state = 'ok';
+  saveSt.hidden = true;
+
+  // Esc in a revealed bar hides the bar first; the mode stays.
+  move(400, 0);
+  document.getElementById('btn-file')!.focus();
+  const escInBar = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  eq('V4d Esc in a revealed bar: hides it, the mode stays', [fv.esc(escInBar), app.classList.contains('peek-top'), fv.isOn], [true, false, true]);
 
   // Touch: „Lišty“ shows all, a tap into the script hides them.
   const bars = float.querySelector<HTMLButtonElement>('.focus-bars')!;
@@ -244,16 +358,19 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   eq('V5 the touch button shows the bars', [app.classList.contains('peek-top'), app.classList.contains('peek-bottom'), bars.getAttribute('aria-pressed')], [true, true, 'true']);
   document.getElementById('editor-view')!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   eq('V5 a tap into the script hides them', app.classList.contains('peek-top'), false);
+  eq('V5 … and the measures are gone', app.style.getPropertyValue('--focus-rp-w'), '');
 
   // Jen piš dál from the corner; read-only refuses it.
   select('d1', 2);
   float.querySelector<HTMLButtonElement>('.focus-kw')!.click();
   eq('V6 Jen piš dál on from the corner', [ed.writeLocked, float.querySelector('.focus-kw')!.getAttribute('aria-pressed')], [true, 'true']);
+  eq('V6 … said (the screen reader hears it)', /zapnuto/.test(said[said.length - 1] ?? ''), true);
   float.querySelector<HTMLButtonElement>('.focus-kw')!.click();
-  eq('V6 … and off', ed.writeLocked, false);
+  eq('V6 … and off, said', [ed.writeLocked, /vypnuto/.test(said[said.length - 1] ?? '')], [false, true]);
   readOnly = true;
+  said.length = 0;
   fv.toggleKeepWriting();
-  eq('V6 a read-only project: not turned on, said', [ed.writeLocked, said.length > 0], [false, true]);
+  eq('V6 a read-only project: not turned on, said why', [ed.writeLocked, /jen pro čtení/.test(said[0] ?? '')], [false, true]);
   readOnly = false;
 
   // Esc: taken above (a panel, the suggestions, the find bar) – nothing; under a dialog – nothing; else ends.

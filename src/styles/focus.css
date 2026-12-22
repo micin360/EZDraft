@@ -47,10 +47,11 @@
   visibility: hidden;
 }
 
+/* Between the revealed bars, never under them (the panel's header and close button stay reachable). */
 #app.focus-mode .focus-tucked {
   position: fixed;
-  top: 0;
-  bottom: 0;
+  top: max(var(--focus-tb-h, 0px), var(--focus-lb-h, 0px));
+  bottom: var(--focus-bt-h, 0px);
   z-index: 39;
   visibility: hidden;
 }
@@ -67,18 +68,18 @@
   visibility: visible;
 }
 
-/* The corner's buttons: Jen piš dál, Lišty (touch only) and Ukončit; quiet while typing. */
+/* The corner's buttons: Jen piš dál, Lišty and Ukončit; quiet while typing. Below a revealed top bar and
+   left of a revealed right panel (focusview.ts measures them). */
 .focus-float {
   position: fixed;
-  top: max(8px, env(safe-area-inset-top));
-  right: max(12px, env(safe-area-inset-right));
+  top: calc(max(8px, env(safe-area-inset-top)) + max(var(--focus-tb-h, 0px), var(--focus-lb-h, 0px)));
+  right: calc(max(12px, env(safe-area-inset-right)) + var(--focus-rp-w, 0px));
   z-index: 41;
   display: flex;
   gap: 6px;
   transition: opacity 0.3s;
 }
-.focus-float[hidden],
-#app.focus-mode.peek-top .focus-float {
+.focus-float[hidden] {
   display: none;
 }
 .focus-float .btn {
@@ -86,25 +87,18 @@
   border: 1px solid var(--border);
   box-shadow: var(--sh-1);
 }
+.focus-float .btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
 .focus-float.quiet:not(:hover):not(:focus-within) {
-  opacity: 0.15;
+  opacity: 0.35;
 }
-.focus-float .focus-bars {
-  display: none;
-}
-@media (pointer: coarse) {
-  .focus-float .focus-bars {
-    display: inline-flex;
-  }
+@media (any-pointer: coarse) {
   .focus-float .btn {
     min-height: 44px;
     min-width: 44px;
-  }
-  /* The bars shown by the button: the button stays reachable to hide them again. */
-  #app.focus-mode.peek-top .focus-float {
-    display: flex;
-    top: auto;
-    bottom: calc(var(--focus-st-h, 0px) + 12px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -117,8 +111,14 @@
 .script.kw > .el:not(.kw-prev):not(.kw-from):not(.kw-from ~ .el) {
   display: none;
 }
+/* The marks beside the page (ScriptNotes, citations, revisions, colleagues' cursors) are drawn by the
+   elements' boxes – the hidden ones have none: away while writing forward. */
+#paper-wrap:has(.script.kw) :is(.sn-flags, .cite-marks, .rev-layer, .peer-layer) {
+  display: none;
+}
 .script.kw > .el.kw-prev {
-  opacity: 0.45;
+  /* Dimmed but readable: #111 ink at 0.6 ≈ #707070 on the white page, 4.9 : 1. */
+  opacity: 0.6;
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;

@@ -774,7 +774,7 @@ const sprintView = new SprintView(
   $('#statusbar'),
 );
 // Režim soustředění and „Jen piš dál“ (#343, D-167): only on this device, focusview.ts.
-const focusView = new FocusView({ editor, inEditor: () => layoutOf(state.view, state.split) === 'editor', readOnly: isReadOnly, say: (t) => showNotice(t, 0) });
+const focusView = new FocusView({ editor, inEditor: () => layoutOf(state.view, state.split) === 'editor', readOnly: isReadOnly, say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay) });
 /** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
 function sprintRemote() {
   sprintView.remote(() => {

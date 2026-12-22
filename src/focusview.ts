@@ -7,7 +7,7 @@
  * Only on this device and only while the app runs (D-167 Q3 a): nothing of it goes into the project.
  * Messages (saving errors, conflicts, the lock of the project) are outside the hidden parts – always seen.
  */
-import { edgeAt, escAction, PEEK_HIDE_MS, type Edge } from './focusmode';
+import { edgeAt, escAction, PEEK_HIDE_MS, SIDE_DWELL_MS, statusAlert, type Edge } from './focusmode';
 import { registerCommands } from './commands';
 import { registerHelpTopic } from './helptopics';
 import { getSetting, setSetting } from './settings';
@@ -25,8 +25,12 @@ export interface FocusHost {
   inEditor(): boolean;
   /** The project can't be edited here (a viewer, a newer app's project, another window's lock). */
   readOnly(): boolean;
-  say(msg: string): void;
+  /** A message in the notice bar (always seen); `stay` = until closed. */
+  say(msg: string, stay?: boolean): void;
 }
+
+/** The statuses in the global bar whose errors are said while it is hidden (D-167: never lost unseen). */
+const STATUSES = ['save-status', 'sync-status'] as const;
 
 /** The side panels and the edge each shows at (D-088: ScriptNotes on the left, the others on the right). */
 const PANELS: readonly (readonly [string, Edge])[] = [
@@ -51,6 +55,11 @@ export class FocusView {
   private float: HTMLElement | null = null;
   private kwBtn: HTMLButtonElement | null = null;
   private barsBtn: HTMLButtonElement | null = null;
+  /** The side edge the pointer rests at, and its timer (SIDE_DWELL_MS). */
+  private edgeWait: Edge | null = null;
+  private edgeTimer = 0;
+  /** The error text said last per status (said once, again when it changes). */
+  private alerted = new Map<string, string>();
 
   constructor(
     private host: FocusHost,
@@ -64,8 +73,11 @@ export class FocusView {
     document.getElementById('editor-view')?.addEventListener('pointerdown', () => {
       if (this.peeks.size) this.hidePeek();
     });
-    // Typing quiets the corner's buttons; moving the pointer brings them back.
+    // Typing quiets the corner's buttons; moving the pointer or a touch brings them back.
     document.getElementById('script')?.addEventListener('input', () => this.float?.classList.add('quiet'));
+    document.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch') this.float?.classList.remove('quiet');
+    }, { passive: true });
     // Another workspace (Alt+N, Ctrl+E, the switcher) ends the mode: it is the Editor's.
     new MutationObserver(() => {
       if (this.on && !this.host.inEditor()) this.exit();
@@ -81,6 +93,15 @@ export class FocusView {
       const p = document.getElementById(id);
       if (p) panels.observe(p, { attributes: true, attributeFilter: ['hidden'] });
     }
+    // Saving / sending errors: their status is in the hidden global bar – said in the notice bar instead.
+    const statuses = new MutationObserver(() => this.checkAlerts());
+    for (const id of STATUSES) {
+      const el = document.getElementById(id);
+      if (el) statuses.observe(el, { attributes: true, attributeFilter: ['data-state', 'hidden'], childList: true, characterData: true, subtree: true });
+    }
+    // The bar of another window's lock (D-071) is above the page: the corner's buttons and panels stay below it.
+    const banner = document.getElementById('lock-banner');
+    if (banner) new MutationObserver(() => this.on && this.place()).observe(banner, { attributes: true, attributeFilter: ['hidden'] });
     registerCommands([
       { id: 'focus.toggle', label: 'Režim soustředění', group: 'Zobrazení', keys: FOCUS_KEY, keywords: 'focus bez rušení skrýt lišty panely zen', when: { views: ['editor'] }, enabled: () => this.host.inEditor(), run: () => this.toggle() },
       { id: 'focus.exit', label: 'Ukončit režim soustředění', group: 'Zobrazení', keys: 'Esc', keywords: 'focus', enabled: () => this.on, run: () => this.exit() },
@@ -103,7 +124,7 @@ export class FocusView {
       keywords: 'focus zen soustředění drunk mode lišty panely celá obrazovka',
       lines: [
         `${FOCUS_KEY} nebo tlačítko Soustředění v liště Editoru skryje lišty, panely a stavový řádek – zůstane jen scénář.`,
-        'Myš u horního okraje ukáže lišty, u dolního stavový řádek s panelem scén, u levého a pravého otevřené panely. Na dotyku je v rohu tlačítko Lišty.',
+        'Myš u horního okraje ukáže lišty, u dolního stavový řádek s panelem scén, u levého a pravého otevřené panely. Tlačítko Lišty v rohu je ukáže všechny (i na dotyku a z klávesnice – Tab).',
         `Esc nebo ${FOCUS_KEY} režim ukončí; ukončí ho i přechod na jiné pracoviště. Paleta (Ctrl+K) i hledání fungují dál.`,
         'Jen piš dál (tlačítko v rohu, paleta) skryje a zamkne text nad prvkem, ve kterém píšete; předchozí prvek zůstane vidět ztlumeně. Opravovat jde jen aktuální prvek, Zpět funguje.',
         'Na celou obrazovku přepne režim, když to zapnete v Nastavení (Psaní scénáře) – jen v tomto zařízení.',
@@ -140,6 +161,9 @@ export class FocusView {
     this.float!.hidden = false;
     this.float!.classList.remove('quiet');
     this.syncButtons();
+    this.place();
+    this.alerted.clear();
+    this.checkAlerts();
     if (getSetting('focusFullscreen') === 'on') void this.fullscreen(true);
     this.host.editor.restoreCaret();
   }
@@ -147,9 +171,12 @@ export class FocusView {
   exit() {
     if (!this.on) return;
     this.on = false;
+    clearTimeout(this.edgeTimer);
+    this.edgeWait = null;
     this.hidePeek();
     if (this.host.editor.writeLocked) this.host.editor.setWriteLock(false);
     this.app.classList.remove('focus-mode');
+    this.app.style.removeProperty('--focus-lb-h');
     for (const p of Array.from(document.querySelectorAll<HTMLElement>('.focus-tucked'))) {
       p.classList.remove('focus-tucked');
       delete p.dataset.focusEdge;
@@ -167,6 +194,7 @@ export class FocusView {
       ed.setWriteLock(false);
       this.syncButtons();
       this.host.editor.restoreCaret();
+      this.host.say('Jen piš dál vypnuto – celý scénář je zase vidět.');
       return;
     }
     if (this.host.readOnly()) {
@@ -178,12 +206,38 @@ export class FocusView {
     ed.restoreCaret();
     ed.setWriteLock(true);
     this.syncButtons();
+    this.host.say('Jen piš dál zapnuto – text nad prvkem, ve kterém píšete, je skrytý a zamčený.');
   }
 
   /** The editor ended the lock by itself (a search result or a scene in the hidden text, another project). */
-  lockEnded(why: 'nav' | 'load') {
+  lockEnded(why: 'nav' | 'edit' | 'load') {
     this.syncButtons();
-    if (why === 'nav' && this.on) this.host.say('Jen piš dál skončilo – přešli jste do dřívějšího textu.');
+    if (!this.on) return;
+    if (why === 'nav') this.host.say('Jen piš dál skončilo – přešli jste do dřívějšího textu.');
+    if (why === 'edit') this.host.say('Jen piš dál skončilo – dřívější text se změnil z panelu.');
+  }
+
+  /** A saving / sending error appeared (or changed) while the bars are hidden: said, staying until closed. */
+  private checkAlerts() {
+    for (const id of STATUSES) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      const state = el.hidden ? undefined : el.dataset.state;
+      if (state !== 'error') {
+        this.alerted.delete(id);
+        continue;
+      }
+      const t = statusAlert(this.on, state, el.textContent ?? '', this.alerted.get(id));
+      if (!t) continue;
+      this.alerted.set(id, t);
+      this.host.say(t, true);
+    }
+  }
+
+  /** The lock bar's height: the corner's buttons and the side panels start below it. */
+  private place() {
+    const b = document.getElementById('lock-banner');
+    this.setVar('--focus-lb-h', b && !b.hidden ? b.getBoundingClientRect().height || 0 : 0);
   }
 
   /**
@@ -213,8 +267,20 @@ export class FocusView {
     if (!this.on || e.pointerType === 'touch') return;
     this.float?.classList.remove('quiet');
     const edge = edgeAt(e.clientX, e.clientY, window.innerWidth, window.innerHeight);
+    if (edge !== this.edgeWait) {
+      clearTimeout(this.edgeTimer);
+      this.edgeWait = null;
+    }
     if (edge && this.canPeek(edge)) {
-      this.peek([edge]);
+      if (edge === 'top' || edge === 'bottom') this.peek([edge]);
+      else if (!(this.peeks.size === 1 && this.peeks.has(edge)) && this.edgeWait !== edge) {
+        // A side panel only after a moment at the edge: passing by (the scroll bar) shows nothing.
+        this.edgeWait = edge;
+        this.edgeTimer = window.setTimeout(() => {
+          this.edgeWait = null;
+          if (this.on) this.peek([edge]);
+        }, SIDE_DWELL_MS);
+      } else this.cancelHide();
       return;
     }
     if (!this.peeks.size) return;
@@ -233,11 +299,15 @@ export class FocusView {
     this.cancelHide();
     this.pinned = pinned;
     this.peeks = new Set(edges);
-    if (this.peeks.has('bottom')) {
-      const st = document.getElementById('statusbar');
-      this.app.style.setProperty('--focus-st-h', `${st ? st.getBoundingClientRect().height || 0 : 0}px`);
-    }
     for (const x of EDGES) this.app.classList.toggle(`peek-${x}`, this.peeks.has(x));
+    // What the revealed parts cover: the panels stay between the bars, the corner's buttons beside them.
+    const h = (id: string) => document.getElementById(id)?.getBoundingClientRect().height || 0;
+    const st = this.peeks.has('bottom') ? h('statusbar') : 0;
+    const right = this.peeks.has('right') ? this.app.querySelector<HTMLElement>('.focus-tucked[data-focus-edge="right"]') : null;
+    this.setVar('--focus-st-h', st);
+    this.setVar('--focus-bt-h', this.peeks.has('bottom') ? st + h('sidebar') : 0);
+    this.setVar('--focus-tb-h', this.peeks.has('top') ? h('toolbar') : 0);
+    this.setVar('--focus-rp-w', right ? right.getBoundingClientRect().width || 0 : 0);
     if (this.barsBtn) this.barsBtn.setAttribute('aria-pressed', String(this.peeks.size > 1));
   }
 
@@ -246,7 +316,12 @@ export class FocusView {
     this.pinned = false;
     this.peeks.clear();
     for (const x of EDGES) this.app.classList.remove(`peek-${x}`);
+    for (const v of ['--focus-st-h', '--focus-bt-h', '--focus-tb-h', '--focus-rp-w']) this.app.style.removeProperty(v);
     if (this.barsBtn) this.barsBtn.setAttribute('aria-pressed', 'false');
+  }
+
+  private setVar(name: string, px: number) {
+    this.app.style.setProperty(name, `${Math.round(px)}px`);
   }
 
   private scheduleHide() {
@@ -313,10 +388,10 @@ export class FocusView {
       f.append(b);
       return b;
     };
-    this.kwBtn = btn('focus-kw', 'Jen piš dál', 'Jen piš dál – skrýt a zamknout dřívější text');
+    this.kwBtn = btn('focus-kw', 'Jen piš dál', 'Jen piš dál – skrýt a zamknout dřívější text (také v paletě Ctrl+K)', 'lock');
     this.kwBtn.setAttribute('aria-pressed', 'false');
     this.kwBtn.addEventListener('click', () => this.toggleKeepWriting());
-    this.barsBtn = btn('focus-bars', 'Lišty', 'Ukázat lišty a panely');
+    this.barsBtn = btn('focus-bars', 'Lišty', 'Ukázat lišty a panely (myší: okraj okna)', 'sidebar');
     this.barsBtn.setAttribute('aria-pressed', 'false');
     this.barsBtn.addEventListener('click', () => {
       if (this.peeks.size > 1) this.hidePeek();
@@ -345,9 +420,10 @@ export class FocusView {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const w = getCurrentWindow();
         if (on) {
-          if (await w.isFullscreen()) return; // already: the user's, left as it is
+          if ((await w.isFullscreen()) || !this.on) return; // already the user's (left as it is), or ended meanwhile
           await w.setFullscreen(true);
           this.ownFullscreen = true;
+          if (!this.on) void this.fullscreen(false); // ended while it was switching
         } else {
           this.ownFullscreen = false;
           await w.setFullscreen(false);
@@ -358,6 +434,7 @@ export class FocusView {
         if (document.fullscreenElement || !document.documentElement.requestFullscreen) return;
         await document.documentElement.requestFullscreen();
         this.ownFullscreen = true;
+        if (!this.on) void this.fullscreen(false); // ended while it was switching
       } else {
         this.ownFullscreen = false;
         if (document.fullscreenElement) await document.exitFullscreen();

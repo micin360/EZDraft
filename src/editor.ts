@@ -109,8 +109,11 @@ export interface EditorEvents {
   skipped?(): void;
   /** Smart typing now (#299): capitals and typographic quotes while typing; null / absent = off. */
   smartTyping?(): SmartOptions | null;
-  /** „Jen piš dál“ ended by itself (#343): the selection was put into the hidden text, or a project was loaded. */
-  lockEnded?(why: 'nav' | 'load'): void;
+  /**
+   * „Jen piš dál“ ended by itself (#343): the selection was put into the hidden text ('nav'), a panel changed
+   * the locked text ('edit'), or a project was loaded ('load').
+   */
+  lockEnded?(why: 'nav' | 'edit' | 'load'): void;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -147,7 +150,11 @@ export class ScriptEditor {
     root.addEventListener('dragstart', (e) => e.preventDefault());
     root.addEventListener('drop', (e) => e.preventDefault());
     root.addEventListener('blur', () => this.popup.hide());
-    root.addEventListener('compositionstart', () => (this.composing = true));
+    root.addEventListener('compositionstart', () => {
+      this.composing = true;
+      // „Jen piš dál“ (#343): composed text can't be refused – a selection reaching the locked text shrinks first.
+      if (this.lockFrom !== null && !this.mayEdit('insert')) this.collapseToWritable();
+    });
     root.addEventListener('compositionend', () => {
       this.composing = false;
       // The marks of page breaks waited for the input method: the next refresh draws them.
@@ -193,6 +200,16 @@ export class ScriptEditor {
    * step (#245) – Zpět / Znovu undo / redo it with the text.
    */
   replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide) {
+    // „Jen piš dál“ (#343): a panel's change of the locked text (a scene deleted or moved, a fix) ends the lock.
+    const lb = this.lockIndex();
+    if (lb > 0) {
+      const els = this.els();
+      const same = els.slice(0, lb).every((el, i) => blocks[i]?.id === el.dataset.id && blocks[i].text === textOf(el) && blocks[i].type === this.typeOf(el));
+      if (!same) {
+        this.setWriteLock(false);
+        this.ev.lockEnded?.('edit');
+      }
+    }
     this.record();
     if (side) this.undoStack[this.undoStack.length - 1].side = side;
     if (exactMeta) {
@@ -521,7 +538,21 @@ export class ScriptEditor {
     const z = this.pointFor(r.endContainer, r.endOffset);
     if (!a || !z) return true; // not in the script: nothing of it changes
     const els = this.els();
-    return editAllowed({ startIndex: els.indexOf(a.el), startOffset: a.offset, endIndex: els.indexOf(z.el), collapsed: r.collapsed, startEmpty: textOf(a.el) === '' }, kind, b);
+    // Empty as enter() sees it: only its type changes there.
+    const t = textOf(a.el);
+    const empty = t.trim() === '' || (this.typeOf(a.el) === 'parenthetical' && isEmptyParen(t));
+    return editAllowed({ startIndex: els.indexOf(a.el), startOffset: a.offset, endIndex: els.indexOf(z.el), collapsed: r.collapsed, startEmpty: empty }, kind, b);
+  }
+
+  /** The selection collapsed into the writable part: at its anchor when that is writable, else the boundary's start. */
+  private collapseToWritable() {
+    const b = this.lockIndex();
+    const sel = window.getSelection();
+    if (b < 0 || !sel || !sel.rangeCount) return;
+    const els = this.els();
+    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+    if (a && els.indexOf(a.el) >= b) this.setCaret(a.el, a.offset);
+    else this.setCaret(els[b], 0);
   }
 
   /** After Zpět / Znovu: the caret's element above the boundary becomes writable (the user's own step back). */
@@ -568,6 +599,8 @@ export class ScriptEditor {
     } else if (v.kind === 'end') {
       this.setWriteLock(false);
       this.ev.lockEnded?.('nav');
+      // The place was hidden while it was scrolled to (focusBlock, a search result): shown now, scrolled to again.
+      a.el.scrollIntoView?.({ block: 'center' });
     }
     return false;
   }
@@ -1425,6 +1458,22 @@ export class ScriptEditor {
   private onPaste(e: ClipboardEvent) {
     e.preventDefault();
     if (!this.mayEdit('insert')) return;
+    const lb = this.lockIndex();
+    const from = lb >= 0 ? this.els()[lb] : null;
+    this.pasteText(e);
+    // „Jen piš dál“ (#343): elements pasted at the very start of the writable one went above it – they are the
+    // user's new text, so it is written from the first of them.
+    if (from) {
+      const els = this.els();
+      if (from.isConnected && els.indexOf(from) > lb && els[lb]) {
+        if (!els[lb].dataset.id) els[lb].dataset.id = uid();
+        this.lockFrom = els[lb].dataset.id!;
+        this.markLock();
+      }
+    }
+  }
+
+  private pasteText(e: ClipboardEvent) {
     const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
     if (!text) return;
     this.record();

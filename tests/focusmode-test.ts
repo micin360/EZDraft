@@ -1,6 +1,6 @@
 // Režim soustředění (#343, D-167) – the logic without the DOM: the edges revealing the bars, what the lock
 // of „Jen piš dál“ lets through, what a selection change means under it, and what Esc does.
-import { edgeAt, editAllowed, escAction, selectionVerdict, EDGE_PX, type EditAt, type SelectionAt } from '../src/focusmode';
+import { edgeAt, editAllowed, escAction, selectionVerdict, statusAlert, EDGE_PX, type EditAt, type SelectionAt } from '../src/focusmode';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -35,6 +35,8 @@ eq('Delete at its very start: fine', editAllowed(at(5, 0), 'deleteForward', 5), 
 eq('Enter at the start of a non-empty one: a line above – locked', editAllowed(at(5, 0), 'enter', 5), false);
 eq('Enter at the start of an empty one: only its type changes – fine', editAllowed(at(5, 0, 5, true, true), 'enter', 5), true);
 eq('Enter inside: fine', editAllowed(at(5, 2), 'enter', 5), true);
+eq('Enter over a selection from the start of a non-empty one: a line above too – locked', editAllowed(at(5, 0, 5, false), 'enter', 5), false);
+eq('Enter over a selection reaching the next element from its start: locked', editAllowed(at(5, 0, 6, false), 'enter', 5), false);
 eq('a selection from the locked part into the writable one: locked', editAllowed(at(4, 1, 6, false), 'insert', 5), false);
 eq('a selection inside the writable part: fine', editAllowed(at(5, 0, 6, false), 'other', 5), true);
 eq('a selection from the start of the writable one: fine (nothing above changes)', editAllowed(at(5, 0, 5, false), 'deleteBackward', 5), true);
@@ -61,6 +63,14 @@ eq('everything selected backward: the same', selectionVerdict(sel(9, 5, 0, 0), 5
 eq('everything selected with the first element writable: ok', selectionVerdict(sel(0, 0, 9, 5), 0), { kind: 'ok' });
 eq('lock off: ok', selectionVerdict(sel(0, 0), -1), { kind: 'ok' });
 eq('a non-collapsed selection past it does not slide', selectionVerdict(sel(5, 0, 7, 1), 5), { kind: 'ok' });
+
+// ---------------------------------------------------------------- saving errors said while the bars are hidden
+eq('status: an error in the mode – said', statusAlert(true, 'error', ' ⚠ Neuloženo –  disk je plný ', undefined), '⚠ Neuloženo – disk je plný');
+eq('status: the same error again – not said twice', statusAlert(true, 'error', '⚠ Neuloženo – disk je plný', '⚠ Neuloženo – disk je plný'), null);
+eq('status: another error – said', statusAlert(true, 'error', '⚠ Neodesláno', '⚠ Neuloženo – disk je plný'), '⚠ Neodesláno');
+eq('status: saving / saved – nothing', [statusAlert(true, 'pending', 'Ukládám…', undefined), statusAlert(true, 'ok', 'Uloženo', undefined)], [null, null]);
+eq('status: outside the mode (the bar is seen) – nothing', statusAlert(false, 'error', '⚠ Neuloženo', undefined), null);
+eq('status: an empty error text – nothing', statusAlert(true, 'error', '  ', undefined), null);
 
 // ---------------------------------------------------------------- Esc
 const esc = (over: Partial<Parameters<typeof escAction>[0]> = {}) => escAction({ on: true, taken: false, modalOpen: false, peekFocused: false, ...over });

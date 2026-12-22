@@ -16,6 +16,8 @@ export type Edge = 'top' | 'bottom' | 'left' | 'right';
 export const EDGE_PX = 8;
 /** How long (ms) a revealed bar stays after the pointer left it. */
 export const PEEK_HIDE_MS = 600;
+/** How long (ms) the pointer rests at a side edge before its panel shows (the script's scroll bar is there). */
+export const SIDE_DWELL_MS = 350;
 
 /** The edge the pointer at (x, y) is at in a window w × h; the top and bottom win in a corner. */
 export function edgeAt(x: number, y: number, w: number, h: number, px = EDGE_PX): Edge | null {
@@ -46,7 +48,7 @@ export interface EditAt {
   readonly startOffset: number;
   readonly endIndex: number;
   readonly collapsed: boolean;
-  /** The element at the start has no text (Enter there only changes its type). */
+  /** The element at the start is empty (no text but spaces, an empty „()“): Enter there only changes its type. */
   readonly startEmpty?: boolean;
 }
 
@@ -59,8 +61,10 @@ export interface EditAt {
 export function editAllowed(at: EditAt, kind: EditKind, boundary: number): boolean {
   if (boundary < 0) return true;
   if (at.startIndex < boundary) return false;
-  if (at.collapsed && at.startIndex === boundary && at.startOffset === 0) {
-    if (kind === 'deleteBackward') return false;
+  if (at.startIndex === boundary && at.startOffset === 0) {
+    // Backspace with a selection only deletes the selection; without one it joins the element above.
+    if (kind === 'deleteBackward' && at.collapsed) return false;
+    // Enter deletes a selection first, then at the start of a non-empty element puts a line above it.
     if (kind === 'enter' && !at.startEmpty) return false;
   }
   return true;
@@ -104,6 +108,16 @@ export function selectionVerdict(s: SelectionAt, boundary: number): SelectionVer
   if (s.collapsed && s.focusIndex < boundary) return { kind: 'clamp' };
   if (s.collapsed && s.focusIndex > boundary) return { kind: 'slide', to: s.focusIndex };
   return { kind: 'ok' };
+}
+
+/**
+ * A saving or sending error to say while the bars are hidden (the status in the global bar is not seen):
+ * its text when it is new, null when there is nothing (more) to say. `last` = the text said last for it.
+ */
+export function statusAlert(on: boolean, state: string | undefined, text: string, last: string | undefined): string | null {
+  const t = text.replace(/\s+/g, ' ').trim();
+  if (!on || state !== 'error' || !t) return null;
+  return t === last ? null : t;
 }
 
 /** What Esc does in the focus mode, given what else is open (the first that applies takes it). */
