@@ -156,8 +156,11 @@ export class ChatView {
     if (!this.isOpen) return;
     this.place();
     const atEnd = this.list.scrollHeight - this.list.scrollTop - this.list.clientHeight < 40;
+    const had = this.el.contains(document.activeElement);
     this.render();
     if (atEnd) this.scrollEnd();
+    // A redraw removed the focused button (Smazat): the focus stays in the chat, so Ctrl+Z there is the chat's.
+    if (had && !this.el.contains(document.activeElement)) (this.item(this.current) ?? this.input).focus();
     if (document.hasFocus()) this.host.seen();
   }
 
@@ -297,7 +300,10 @@ export class ChatView {
       d.type = 'button';
       d.tabIndex = -1;
       d.title = `Smazat zprávu (${CHAT_KEYS.del}; Ctrl+Z v chatu ji vrátí)`;
-      d.addEventListener('click', () => this.host.remove(m.id));
+      d.addEventListener('click', () => {
+        this.current = m.id;
+        this.host.remove(m.id);
+      });
       acts.append(d);
     }
     if (acts.childElementCount) li.append(acts);

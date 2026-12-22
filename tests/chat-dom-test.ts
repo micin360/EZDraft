@@ -106,6 +106,14 @@ eq('Ctrl+Z outside the box brings it back', [said.at(-1), chatOf(p)[1].t], ['app
 items()[0].focus();
 key(items()[0], 'y', { ctrlKey: true, code: 'KeyY' });
 eq('Ctrl+Y deletes it again', [said.at(-1), chatOf(p)[1].del], ['applied', true]);
+// The Smazat button: the redraw removes it, the focus stays on the message (so Ctrl+Z is the chat's, not the editor's).
+items()[1].focus();
+key(items()[1], 'z', { ctrlKey: true, code: 'KeyZ' });
+const delBtn = items()[1].querySelector<HTMLButtonElement>('.chat-act.danger')!;
+delBtn.focus();
+delBtn.click();
+await settle();
+eq('Smazat: deleted, the focus on that message in the chat', [chatOf(p)[1].del, document.activeElement === items()[1]], [true, true]);
 // ↑ / ↓ move between the messages.
 items()[0].focus();
 key(items()[0], 'ArrowDown');
