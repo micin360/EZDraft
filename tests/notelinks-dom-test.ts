@@ -172,7 +172,7 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   const menu = view.templateMenu();
   eq('the template menu: every built-in template, then saving the chosen note', [NOTE_TEMPLATES.every((t) => menu.some((m) => m.label === t.name)), menu[menu.length - 1].label], [true, 'Uložit vybranou poznámku jako šablonu']);
   const before = researchOf(p).notes.length;
-  menu.find((m) => m.label === NOTE_TEMPLATES.find((t) => t.kind === 'character')!.name)!.action();
+  menu.find((m) => m.label === NOTE_TEMPLATES.find((t) => t.kind === 'character')!.name)!.action!();
   const made = researchOf(p).notes[researchOf(p).notes.length - 1];
   eq('a note from the character template: its kind and headings', [researchOf(p).notes.length, made.kind, made.text.includes('# ')], [before + 1, 'character', true]);
   left()!.querySelector<HTMLElement>('.rs-save-tpl')!.click();
@@ -196,22 +196,131 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   cb.dispatchEvent(new Event('change', { bubbles: true }));
   eq('the README checkbox sets it (said)', [researchOf(p).notes.find((n) => n.id === hana.id)!.readme, said[said.length - 1].includes('README')], [true, true]);
   view.load();
+  await settle();
   eq('written here: not shown by itself', !!document.querySelector('.rs-readme-dialog'), false);
   updateNote(p, hana.id, { text: 'Kolega: čtěte nejdřív.' }, '2099-01-01T00:00:00.000Z');
+  // Changed by a collaborator, then an own edit of another note: the README is still unread.
+  view.edit((q) => updateNote(q, kronika.id, { page: '3' }));
   view.load();
+  await settle();
   const d = document.querySelector<HTMLDialogElement>('.rs-readme-dialog');
   eq('changed by a collaborator: shown after opening the project', [!!d, d?.querySelector('.rs-readme-text')?.textContent], [true, 'Kolega: čtěte nejdřív.']);
   [...d!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Otevřít v Rešerši')!.click();
   await settle();
   eq('„Otevřít v Rešerši“ closes it and shows the note', [!!document.querySelector('.rs-readme-dialog'), left()?.dataset.note], [false, hana.id]);
   view.load();
+  await settle();
   eq('the same version: not again', !!document.querySelector('.rs-readme-dialog'), false);
+  // Not over another dialog; a README changed later while typing: waits.
+  updateNote(p, hana.id, { text: 'Znovu změněno.' }, '2099-01-02T00:00:00.000Z');
+  const other = document.createElement('dialog');
+  document.body.append(other);
+  other.showModal();
+  view.load();
+  await settle();
+  eq('not over another dialog', !!document.querySelector('.rs-readme-dialog'), false);
+  other.close();
+  other.remove();
+  const typing = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
+  typing.focus();
   view.refresh();
+  eq('…nor later over typing', !!document.querySelector('.rs-readme-dialog'), false);
+  typing.blur();
+  await settle();
+  view.refresh();
+  eq('…shown with the next change when not typing', !!document.querySelector('.rs-readme-dialog'), true);
+  document.querySelector<HTMLDialogElement>('.rs-readme-dialog')!.close();
+  await settle();
   view.showReadme();
   const d2 = document.querySelector<HTMLDialogElement>('.rs-readme-dialog');
   [...d2!.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Zavřít')!.click();
   await settle();
   eq('shown by hand, „Zavřít“ closes it', !!document.querySelector('.rs-readme-dialog'), false);
+}
+
+// ---- G4: inside a link no suggestion; Alt+← in a field; Ctrl+Enter off a link; the right note's delete;
+// a rename finished when the field is redrawn; ◫ with nothing chosen; a template shown under its filter
+{
+  open(kronika.id);
+  const ta = text();
+  ta.focus();
+  ta.setSelectionRange(23, 23);
+  ta.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  eq('a click inside a written link: no suggestion (Enter stays a new line)', !!root.querySelector('.rs-suggest'), false);
+  const n0 = researchOf(p).notes.length;
+  ta.setSelectionRange(3, 3);
+  key(ta, 'Enter', { ctrlKey: true });
+  const added = researchOf(p).notes[researchOf(p).notes.length - 1];
+  eq('Ctrl+Enter in the text off a link: a new note', researchOf(p).notes.length, n0 + 1);
+  const t = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
+  t.focus();
+  key(t, 'ArrowLeft', { altKey: true });
+  eq('Alt+← works in the title field too (after following a link the title is focused)', left()!.dataset.note, kronika.id);
+  view.openBeside(added.id);
+  left()!.querySelector<HTMLElement>('.rs-acts .btn')!.focus();
+  key(right()!.querySelector('.rs-acts .btn')!, 'Delete', { altKey: true });
+  eq('Alt+Delete in the right note deletes that one; the left stays', [researchOf(p).notes.some((n) => n.id === added.id), researchOf(p).notes.some((n) => n.id === kronika.id), left()!.dataset.note, right()], [false, true, kronika.id, null]);
+  view.undo();
+  view.openBeside(added.id);
+  [...right()!.querySelectorAll<HTMLButtonElement>('.rs-acts .btn')].find((b) => b.textContent === 'Smazat poznámku')!.click();
+  eq('„Smazat poznámku“ on the right deletes the right one', [researchOf(p).notes.some((n) => n.id === added.id), left()!.dataset.note], [false, kronika.id]);
+  view.undo();
+  // A rename the field never finished (Ctrl+Enter in it redraws the workspace).
+  open(dopis.id);
+  const tt = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
+  tt.focus();
+  tt.dispatchEvent(new Event('focus'));
+  tt.value = 'Dopis z Brna';
+  tt.dispatchEvent(new Event('input', { bubbles: true }));
+  key(tt, 'Enter', { ctrlKey: true });
+  eq('a rename finished when the field is redrawn: links follow', noteText(kronika.id).includes('[[Dopis z Brna]]'), true);
+  view.undo();
+  view.undo();
+  eq('…Zpět: the new note, then the title with the links', [researchOf(p).notes.find((n) => n.id === dopis.id)!.title, noteText(kronika.id).includes('[[Dopis]]')], ['Dopis', true]);
+  // ◫ with nothing chosen (no visited note remembered).
+  const { setNoteMemo: forget } = await import('../src/notememo');
+  forget(MEMO, { visits: undefined });
+  view.load();
+  await settle();
+  view.toggleBeside();
+  eq('◫ with no note chosen: the first one, the next beside', [left()?.dataset.note, right()?.dataset.note], [kronika.id, dopis.id]);
+  view.closeBeside();
+  // A template reached by history / a link while „Vše“ is shown: the list switches to „Šablony“.
+  const tpl = addNote(p, { title: 'Šablona X', tpl: true });
+  view.focusNote(tpl.id);
+  eq('a template opened under „Vše“: the list shows the templates', [view.filter, !!root.querySelector(`.rs-item[data-id="${tpl.id}"]`)], ['tpl', true]);
+  researchOf(p).notes.splice(researchOf(p).notes.indexOf(tpl), 1);
+  view.setFilter('all');
+}
+
+// ---- the PDF of the research: links as names, the kind, no templates
+{
+  const { researchDocs } = await import('../src/researchreport');
+  const q = newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]);
+  addNote(q, { title: 'Kronika', text: 'Viz [[Dopis]].', kind: 'location' });
+  addNote(q, { title: 'Šablona', text: 'Tajná šablona', tpl: true });
+  const body = researchDocs(q, getScenes(q.blocks, q.sceneLock))[0].blocks.map((b) => b.textContent).join('\n');
+  eq('PDF: [[Dopis]] printed as Dopis, the kind, no template', [body.includes('Viz Dopis.'), body.includes('[['), body.includes('Místo'), body.includes('Tajná šablona')], [true, false, true, false]);
+}
+
+// ---- the device memory is read once the project is bound to its place (not under the previous key)
+{
+  let k = 'test:before-bound';
+  const r2 = document.createElement('div');
+  document.body.append(r2);
+  const q = newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]);
+  const a = addNote(q, { title: 'A' });
+  const b = addNote(q, { title: 'B' });
+  const { setNoteMemo } = await import('../src/notememo');
+  setNoteMemo('test:bound', { visits: { b: [a.id], f: [], c: b.id } });
+  const v2 = new ResearchView(r2, { project: () => q, scenes: () => [], change: () => {}, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {}, projectKey: () => k });
+  v2.setVisible(true);
+  v2.load();
+  k = 'test:bound';
+  await settle();
+  eq('visits read under the key the project is bound to', r2.querySelector<HTMLElement>('[data-pane="left"]')?.dataset.note, b.id);
+  v2.setVisible(false);
+  r2.remove();
 }
 
 // ---- commands for Soubor ▾ → Rešerše (and so the palette Ctrl+K), keys named
@@ -221,7 +330,7 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   eq('commands: template, follow, beside, back / forward, filter, README', ['Nová poznámka ze šablony…', 'Následovat odkaz pod kurzorem', 'Otevřít odkaz vedle', 'Předchozí navštívená poznámka', 'Další navštívená poznámka', 'Filtr poznámek: Postavy', 'Zobrazit README projektu'].every((l) => !!has(l)), true);
   eq('…with their keys', [has('Následovat odkaz pod kurzorem')!.hint, has('Otevřít odkaz vedle')!.hint, has('Předchozí navštívená poznámka')!.hint, has('Další navštívená poznámka')!.hint], [RESEARCH_KEYS.follow, RESEARCH_KEYS.beside, RESEARCH_KEYS.back, RESEARCH_KEYS.fwd]);
   eq('…outside the workspace: only what works there', [has('Nová poznámka ze šablony…')!.disabled, view.menuItems(false).find((c) => c.label === 'Otevřít odkaz vedle')!.disabled], [false, true]);
-  has('Filtr poznámek: Postavy')!.action();
+  has('Filtr poznámek: Postavy')!.action!();
   eq('the filter command filters', items(), ['Hana']);
   view.setFilter('all');
   const { readFileSync } = await import('node:fs');

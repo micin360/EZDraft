@@ -50,6 +50,8 @@ export function openLink(text: string, caret: number): { start: number; query: s
   if (i < 0) return null;
   const query = before.slice(i + 2);
   if (query.includes(']') || query.includes('[') || query.length > LINK_NAME_MAX) return null;
+  // Inside a link written already (`[[Pe|tr]]`): nothing to suggest – Enter stays a new line.
+  if (/^[^[\]\n]*\]\]/.test(text.slice(caret))) return null;
   return { start: lineStart + i, query };
 }
 
@@ -155,8 +157,9 @@ export function renameLinks(p: Project, id: string, from: string, to: string, no
   const notes = notesOf(p);
   const first = notes.find((n) => isLive(n) && n.id !== id && fold(n.title.trim()) === old);
   const self = notes.findIndex((n) => n.id === id);
-  // Another note (earlier in the list, so the links meant it) still has the old name: links stay.
-  if (self < 0 || (first && notes.indexOf(first) < self)) return [];
+  // A template is never a link's target; another note (earlier in the list, so the links meant it) with
+  // the old name: links stay.
+  if (self < 0 || notes[self].tpl || (first && notes.indexOf(first) < self)) return [];
   const changed: string[] = [];
   for (const [i, n] of notes.entries()) {
     if (n.id === id) continue;

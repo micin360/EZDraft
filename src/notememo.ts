@@ -36,7 +36,7 @@ export function setNoteMemo(project: string, patch: NoteMemo, now = Date.now()):
   try {
     const all = read();
     all[project] = { ...(all[project] ?? {}), ...patch, at: now };
-    const keys = Object.keys(all).sort((a, b) => (all[b].at ?? 0) - (all[a].at ?? 0));
+    const keys = Object.keys(all).sort((a, b) => (Number(all[b].at) || 0) - (Number(all[a].at) || 0));
     for (const k of keys.slice(NOTE_MEMO_MAX)) delete all[k];
     localStorage.setItem(KEY, JSON.stringify(all));
   } catch {
