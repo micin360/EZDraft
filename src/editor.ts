@@ -571,6 +571,21 @@ export class ScriptEditor {
     return editAllowed({ startIndex: els.indexOf(a.el), startOffset: a.offset, endIndex: els.indexOf(z.el), collapsed: r.collapsed, startEmpty: empty }, kind, b);
   }
 
+  /** Selects everything from the start of the writable element to the end of the script. */
+  private selectWritable() {
+    const b = this.lockIndex();
+    const sel = window.getSelection();
+    const els = this.els();
+    if (b < 0 || !sel) return;
+    const last = els[els.length - 1];
+    if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.setStart(els[b], 0);
+    r.setEnd(last, last.childNodes.length);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
   /** The selection collapsed into the writable part: at its anchor when that is writable, else the boundary's start. */
   private collapseToWritable() {
     const b = this.lockIndex();
@@ -611,11 +626,7 @@ export class ScriptEditor {
       return true;
     }
     if (v.kind === 'selectWritable') {
-      const r = document.createRange();
-      r.setStart(els[b], 0);
-      r.setEnd(last, last.childNodes.length);
-      sel.removeAllRanges();
-      sel.addRange(r);
+      this.selectWritable();
       return true;
     }
     if (v.kind === 'slide') {
@@ -1313,6 +1324,12 @@ export class ScriptEditor {
       e.preventDefault();
       if (e.shiftKey) this.redo();
       else this.undo();
+      return;
+    }
+    // „Jen piš dál“ (#343): Ctrl+A selects the writable part only (the browser's would start in the dimmed element).
+    if (mod && letter === 'a' && !e.shiftKey && this.lockFrom !== null) {
+      e.preventDefault();
+      this.selectWritable();
       return;
     }
     if (mod && letter === 'y') {

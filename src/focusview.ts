@@ -123,7 +123,7 @@ export class FocusView {
       title: 'Režim soustředění a Jen piš dál',
       keywords: 'focus zen soustředění drunk mode lišty panely celá obrazovka',
       lines: [
-        `${FOCUS_KEY} nebo tlačítko Soustředění v liště Editoru skryje lišty, panely a stavový řádek – zůstane jen scénář.`,
+        `${FOCUS_KEY} nebo tlačítko s rámečkem za přiblížením v liště Editoru skryje lišty, panely a stavový řádek – zůstane jen scénář.`,
         'Myš u horního okraje ukáže lišty, u dolního stavový řádek s panelem scén, u levého a pravého otevřené panely. Tlačítko Lišty v rohu je ukáže všechny (i na dotyku a z klávesnice – Tab).',
         `Esc nebo ${FOCUS_KEY} režim ukončí; ukončí ho i přechod na jiné pracoviště. Paleta (Ctrl+K) i hledání fungují dál.`,
         'Jen piš dál (tlačítko v rohu, paleta) skryje a zamkne text nad prvkem, ve kterém píšete; předchozí prvek zůstane vidět ztlumeně. Opravovat jde jen aktuální prvek, Zpět funguje.',

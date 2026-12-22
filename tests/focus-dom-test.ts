@@ -162,6 +162,14 @@ const START = [B('s1', 'INT. KAVÁRNA - DEN', 'scene'), B('a1', 'Petr sedí u ok
   while (first && first.parentNode !== root) first = first.parentNode;
   eq('K9 Ctrl+A selects only the writable part', (first as HTMLElement | null)?.dataset.id ?? (s.startContainer === root ? (root.children[s.startOffset] as HTMLElement)?.dataset.id : null), n1);
 
+  // Ctrl+A itself (the browser's own would start at the dimmed element): the editor selects the writable part.
+  elOf(n1).textContent = 'Konec';
+  select(n1, 3);
+  key('a', { code: 'KeyA', ctrlKey: true });
+  const ka = window.getSelection()!.getRangeAt(0);
+  eq('K9b Ctrl+A key: the whole writable part selected', [ka.startContainer === elOf(n1) || elOf(n1).contains(ka.startContainer), ka.startOffset, ka.collapsed, ka.toString()], [true, 0, false, 'Konec']);
+  elOf(n1).replaceChildren(document.createElement('br'));
+
   // Zpět: the new element goes, the caret back in d1 – d1 is writable again (own step back).
   ed.undo();
   await settle();
