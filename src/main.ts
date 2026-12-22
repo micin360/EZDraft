@@ -91,6 +91,8 @@ import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts,
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
+import { registerSmartTypingCommands, smartTypingMenu, smartTypingOptions } from './smarttypeprefs';
+import type { ScriptLang } from './smarttype';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
@@ -160,9 +162,15 @@ const versionClock = {
 
 // ------------------------------------------------------------------ components
 
+/** The script's language for smart typing (#299): Czech until the project has one (`scriptLang`, #7). */
+function smartTypingLang(): ScriptLang {
+  return 'cs';
+}
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
+  smartTyping: () => smartTypingOptions(smartTypingLang()),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -2983,6 +2991,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
@@ -3929,6 +3938,8 @@ registerCommands([
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
+// Smart typing's toggles (#299) under stable ids – their menu items (Soubor › Psaní scénáře) then show once.
+registerSmartTypingCommands((msg) => showNotice(msg, 0));
 registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
