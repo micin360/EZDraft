@@ -64,7 +64,10 @@ import { saveTextFile } from './fileio';
 import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
-import { DEFAULT_PRINT, PrintOptions } from './print';
+import type { PrintOptions } from './print';
+import { createExportDialog } from './exportdialog';
+import type { ExportFormat, ExportOptions, PageRange } from './exportopts';
+import { scriptText } from './scripttext';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
@@ -2991,6 +2994,7 @@ function fileMenu(): MenuItem[] {
     {
       label: 'Exportovat',
       submenu: [
+        { label: 'Scénář – PDF, Final Draft, Fountain, text…', action: () => cmdExport() },
         { label: 'PDF scénáře / tisk…', hint: printHere() === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
         { label: 'Sides pro herce (PDF)…', action: () => cmdSides() },
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
@@ -3007,6 +3011,7 @@ function fileMenu(): MenuItem[] {
         { label: 'Treatment a bible příběhu (.txt)…', action: () => cmdTreatment('txt') },
         { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
         { label: 'Final Draft (.fdx)…', action: () => void cmdExportFdx() },
+        { label: 'Prostý text scénáře (.txt)…', action: () => cmdExport('txt') },
         { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
       ],
     },
@@ -3015,37 +3020,13 @@ function fileMenu(): MenuItem[] {
   ];
 }
 
-/** Final Draft XML (#177, D-122). */
-async function cmdExportFdx() {
-  try {
-    const content = serialize('fdx');
-    if (!isTauri()) return downloadText(suggestName('fdx'), content);
-    const path = await pickSavePath(suggestName('fdx'), 'fdx');
-    if (path) await writeText(path, content);
-  } catch (e) {
-    void notify(`Export se nezdařil.\n${errMsg(e)}`);
-  }
+/** Final Draft XML (#177, D-122) – through the export dialog (#335, D-162). */
+function cmdExportFdx() {
+  cmdExport('fdx');
 }
 
-async function cmdExportFountain() {
-  try {
-    const content = serialize('fountain');
-    if (!isTauri()) return downloadText(suggestName('fountain'), content);
-    const path = await pickSavePath(suggestName('fountain'), 'fountain');
-    if (path) await writeText(path, content);
-  } catch (e) {
-    void notify(`Export se nezdařil.\n${errMsg(e)}`);
-  }
-}
-
-const PRINT_KEY = 'aidraft.print';
-
-function loadPrintOptions(): PrintOptions {
-  try {
-    return { ...DEFAULT_PRINT, ...JSON.parse(localStorage.getItem(PRINT_KEY) ?? '{}') };
-  } catch {
-    return { ...DEFAULT_PRINT };
-  }
+function cmdExportFountain() {
+  cmdExport('fountain');
 }
 
 /** What Ctrl+P prints now (D-087): the Beat Board's Treatment view its treatment (#268). */
@@ -3067,64 +3048,83 @@ function cmdPrintHere() {
   else cmdPrint();
 }
 
-/** Opens the print options; printing starts from the dialog. */
-function cmdPrint() {
-  const o = loadPrintOptions();
-  const form = $<HTMLFormElement>('#form-print');
-  const el = (n: string) => form.elements.namedItem(n);
-  (el('titlePage') as HTMLInputElement).checked = o.titlePage;
-  (el('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
-  (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
-  (el('colors') as HTMLInputElement).checked = o.colors;
-  (el('sources') as HTMLInputElement).checked = o.sources;
+// ------------------------------------------------------------------ script export (#335, D-162)
+
+const exportDialog = createExportDialog({
+  projectSize: () => state.project.pageSize,
+  pageCount: (size) => {
+    const p = currentProject();
+    return paginate(p.blocks, size, pageGeometry(p), pageRules(p)).pageCount;
+  },
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
-  const style = el('citeStyle') as HTMLSelectElement;
-  if (!style.options.length) for (const x of CITE_STYLES) {
-    const o = document.createElement('option');
-    o.value = x.id;
-    o.textContent = x.label;
-    style.append(o);
-  }
-  style.value = citeStyleOf(state.project);
-  style.disabled = isReadOnly();
-  (el('revisions') as RadioNodeList).value = o.revisions;
-  (el('notes') as RadioNodeList).value = o.notes;
-  $<HTMLDialogElement>('#dlg-print').showModal();
+  prepare: (form) => {
+    const style = form.elements.namedItem('citeStyle') as HTMLSelectElement;
+    if (!style.options.length) for (const x of CITE_STYLES) {
+      const o = document.createElement('option');
+      o.value = x.id;
+      o.textContent = x.label;
+      style.append(o);
+    }
+    style.value = citeStyleOf(state.project);
+    style.disabled = isReadOnly();
+  },
+  run: (opts, range, form) => {
+    if (opts.format !== 'pdf') return void exportScriptFile(opts, range);
+    const style = (form.elements.namedItem('citeStyle') as HTMLSelectElement).value as CiteStyle;
+    if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
+    refresh();
+    const print: PrintOptions = { ...opts, range, paper: opts.paper === 'project' ? undefined : opts.paper };
+    // Let the dialog close before the system print dialog takes over.
+    setTimeout(() => {
+      const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
+      printProject(p, print, {
+        labels: new Map(state.scenes.map((s) => [s.id, s.label])),
+        scenes: state.scenes,
+        blockOrder: editor.blockOrder(),
+        colors: opts.colors ? scriptColorMap(p.blocks) : undefined,
+      });
+    }, 50);
+  },
+});
+
+/** The export dialog; `format` preselects one (Ctrl+P = PDF). */
+function cmdExport(format?: ExportFormat) {
+  exportDialog.open(format);
 }
 
-$<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
-  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
-  if (submitter?.value !== 'print') return;
-  const form = e.target as HTMLFormElement;
-  const el = (n: string) => form.elements.namedItem(n);
-  const opts: PrintOptions = {
-    titlePage: (el('titlePage') as HTMLInputElement).checked,
-    sceneNumbers: (el('sceneNumbers') as HTMLInputElement).checked,
-    onlyRevised: (el('onlyRevised') as HTMLInputElement).checked,
-    revisions: ((el('revisions') as RadioNodeList).value || 'stripe') as PrintOptions['revisions'],
-    notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
-    colors: (el('colors') as HTMLInputElement).checked,
-    sources: (el('sources') as HTMLInputElement).checked,
-  };
-  const style = (el('citeStyle') as HTMLSelectElement).value as CiteStyle;
-  if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
+/** Opens the export dialog with PDF; printing starts from the dialog. */
+function cmdPrint() {
+  cmdExport('pdf');
+}
+
+const FILE_FILTERS: Record<Exclude<ExportFormat, 'pdf'>, { name: string; extensions: string[] }> = {
+  fdx: { name: 'Final Draft (.fdx)', extensions: ['fdx'] },
+  fountain: { name: 'Fountain (.fountain)', extensions: ['fountain'] },
+  txt: { name: 'Text (.txt)', extensions: ['txt'] },
+};
+
+/** Final Draft, Fountain or plain text of the script, without conflict markers (D-063). */
+async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
   try {
-    localStorage.setItem(PRINT_KEY, JSON.stringify(opts));
-  } catch {
-    /* ignore */
+    refresh();
+    const out = withoutMarkers(currentProject());
+    // No title page: the exports write one only from a filled title page.
+    const meta: TitleMeta = opts.titlePage ? out.meta : { ...out.meta, title: '', credit: '', author: '', source: '', draftDate: '', contact: '' };
+    const format = opts.format === 'pdf' ? 'txt' : opts.format;
+    const content =
+      format === 'fdx'
+        ? toFdx(meta, out.blocks, out.sceneLock)
+        : format === 'fountain'
+          ? toFountain(meta, out.blocks)
+          : scriptText(
+              { meta: out.meta, blocks: out.blocks, size: opts.paper === 'project' ? out.pageSize : opts.paper, geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])) },
+              { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
+            );
+    await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
+  } catch (e) {
+    void notify(`Export se nezdařil.\n${errMsg(e)}`);
   }
-  refresh();
-  // Let the dialog close before the system print dialog takes over.
-  setTimeout(() => {
-    const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
-    printProject(p, opts, {
-      labels: new Map(state.scenes.map((s) => [s.id, s.label])),
-      scenes: state.scenes,
-      blockOrder: editor.blockOrder(),
-      colors: opts.colors ? scriptColorMap(p.blocks) : undefined,
-    });
-  }, 50);
-});
+}
 
 // ------------------------------------------------------------------ sides (#274, D-146)
 
@@ -3841,8 +3841,9 @@ const actions: Record<string, () => void> = {
     const r = b.getBoundingClientRect();
     showContextMenu(r.left, r.bottom + 4, fileMenu(), { opener: b });
   },
-  exportFountain: () => void cmdExportFountain(),
-  exportFdx: () => void cmdExportFdx(),
+  exportFountain: () => cmdExportFountain(),
+  exportFdx: () => cmdExportFdx(),
+  exportScript: () => cmdExport(),
   print: cmdPrint,
   sides: cmdSides,
   outlinePdf: () => cmdOutline('pdf'),
@@ -3926,6 +3927,7 @@ registerCommands([
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
+  { id: 'exportScript', label: 'Exportovat scénář… (PDF, Final Draft, Fountain, text)', group: 'Soubor', keywords: 'export pdf fdx fountain txt tisk vodoznak předvolba', run: () => cmdExport() },
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));

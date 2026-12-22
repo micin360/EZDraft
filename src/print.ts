@@ -12,8 +12,11 @@
  * „(MORE)“ / „JMÉNO (CONT'D)“ – the same pages as the editor.
  * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
  * sources in the project's style; nothing is inserted into the script's pages.
+ * Export dialog (#335, D-162): a watermark on every printed page, only a range of pages, the paper of this
+ * export (the project's own size is not changed).
  */
-import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
+import { pageGeometry, PageSize, Project, revisionColor, TitleMeta } from './types';
+import { inPageRange, type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, paginate } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -35,6 +38,12 @@ export interface PrintOptions {
   colors: boolean;
   /** A „Zdroje“ page with the script's citations and the cited sources (#284, D-149). */
   sources: boolean;
+  /** Watermark text on every printed page – the title page and the notes too (#335, D-162); absent / '' = none. */
+  watermark?: string;
+  /** Only these pages of the script (#335); absent / null = all. The title page follows `titlePage` alone. */
+  range?: PageRange | null;
+  /** The paper of this export (#335); absent = the project's. */
+  paper?: PageSize;
 }
 
 export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false };
@@ -108,10 +117,20 @@ function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
   return wrap;
 }
 
+/** Font size of a watermark: a short word large, a long text smaller, so it fits across the page diagonally. */
+export function watermarkSize(text: string): number {
+  const n = [...text].length;
+  return Math.max(24, Math.min(110, Math.round(1100 / Math.max(1, n))));
+}
+
 export function printProject(project: Project, opts: PrintOptions, ctx: PrintContext) {
   const root = document.getElementById('print-root')!;
   root.replaceChildren();
   root.dataset.revisions = opts.revisions;
+  const size: PageSize = opts.paper ?? project.pageSize;
+  // The page box of this export: tokens.css sets it on the body from the project's size (D-162 Q1).
+  root.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
+  root.style.setProperty('--page-h', size === 'a4' ? '11.69in' : '11in');
 
   let style = document.getElementById('page-style') as HTMLStyleElement | null;
   if (!style) {
@@ -119,7 +138,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     style.id = 'page-style';
     document.head.appendChild(style);
   }
-  style.textContent = `@page { size: ${project.pageSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
+  style.textContent = `@page { size: ${size === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
 
   const sides = ctx.sides;
   if (sides || opts.notes !== 'only') {
@@ -130,7 +149,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const geo = pageGeometry(project);
     const rules = pageRules(project);
-    const pag = paginate(project.blocks, project.pageSize, geo, rules);
+    const pag = paginate(project.blocks, size, geo, rules);
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     const pageAt = (p: number) => {
@@ -213,6 +232,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     pages.forEach((page, i) => {
       if (printed && !printed.has(i + 1)) return;
       if (!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) return;
+      if (!sides && !inPageRange(opts.range ?? null, i + 1)) return;
       if (page.rev) {
         const r = rs.list.find((x) => x.id === page.rev);
         const c = revisionColor(r);
@@ -226,10 +246,18 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   }
 
   if (!sides && opts.notes !== 'only' && opts.sources) {
-    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
+    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
+  // One fixed element: the print engine repeats it on every printed page, the flowing notes and sources too.
+  const wm = opts.watermark?.trim();
+  if (wm) {
+    const el = div('print-watermark', wm);
+    el.setAttribute('aria-hidden', 'true');
+    el.style.setProperty('--wm-size', `${watermarkSize(wm)}pt`);
+    root.appendChild(el);
+  }
 
   const go = () => window.print();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(go, go);

@@ -255,5 +255,32 @@ const xmlOf = (nums: string[]) =>
   eq('round trip: lines in a synopsis and a dialogue', [multi.blocks[0].synopsis, multi.blocks[1].text], ['jedna\ndvě', 'řádek 1\nřádek 2']);
 }
 
+
+// ---- export settings (#335, D-162): Courier Final Draft 12 pt, the standard tab stops, still readable back
+{
+  const blocks: Block[] = [
+    { id: 's', type: 'scene', text: 'INT. A' },
+    { id: 'c', type: 'character', text: 'Petr' },
+    { id: 'p', type: 'parenthetical', text: '(tiše)' },
+    { id: 'd', type: 'dialogue', text: 'Ahoj.' },
+    { id: 't', type: 'transition', text: 'střih na:' },
+  ];
+  const meta = { ...emptyMeta(), title: 'Dům', author: 'Petr' };
+  const xml = toFdx(meta, blocks);
+  const settings = [...xml.matchAll(/<ElementSettings Type="([^"]+)"><FontSpec [^>]*Font="([^"]+)"[^>]*Size="(\d+)"/g)].map((m) => [m[1], m[2], m[3]]);
+  const types = settings.map((x) => x[0]);
+  eq('element settings for every exported type', ['Scene Heading', 'Action', 'Character', 'Parenthetical', 'Dialogue', 'Transition'].every((t) => types.includes(t)), true);
+  eq('every element in Courier Final Draft 12 pt', settings.every((x) => x[1] === 'Courier Final Draft' && x[2] === '12'), true);
+  const indents = (t: string) => /<ElementSettings Type="([^"]+)">.*?LeftIndent="([\d.]+)" RightIndent="([\d.]+)"/.exec(xml.slice(xml.indexOf(`<ElementSettings Type="${t}">`)))?.slice(2);
+  eq('indents from the page edge as the editor lays out (action, character, dialogue)', [indents('Action'), indents('Character'), indents('Dialogue')], [['1.50', '7.50'], ['3.70', '7.50'], ['2.50', '6.00']]);
+  eq('transitions right-aligned', /<ElementSettings Type="Transition">.*?Alignment="Right"/.test(xml), true);
+  eq('cues and headings in capitals', /<ElementSettings Type="Character"><FontSpec [^>]*Style="AllCaps"/.test(xml) && /<ElementSettings Type="Scene Heading"><FontSpec [^>]*Style="AllCaps"/.test(xml), true);
+  eq('header with the tab stops centre 4.25" and right 7.25"', /<Header>.*<Tabstop Position="4\.25" Type="Center"\/><Tabstop Position="7\.25" Type="Right"\/>.*<DynamicLabel Type="Page #"\/>/.test(xml), true);
+  eq('title page paragraphs carry the tab stops', /<TitlePage>[\s\S]*<Paragraph Alignment="Center" Type="General"><Tabstops>/.test(xml), true);
+  const back = parseFdx(xml);
+  eq('a file with settings reads back the same script and title page', [shape(back.blocks), back.meta.title, back.meta.author], [shape(blocks.map((b) => ({ ...b, text: b.type === 'transition' || b.type === 'character' ? b.text.toUpperCase() : b.text }))), 'Dům', 'Petr']);
+  eq('the header and settings are no paragraphs of the script', back.blocks.length, blocks.length);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

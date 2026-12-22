@@ -8,6 +8,7 @@
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
 import { lockScenes, sceneLabels } from './scenes';
+import { GEOMETRY, SPACE_BEFORE } from './paginate';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 
@@ -413,6 +414,50 @@ export function xmlText(s: string): string {
   return out;
 }
 
+/** The font Final Draft writes its scripts in (#335, D-162). */
+export const FDX_FONT = 'Courier Final Draft';
+/** The standard tab stops of the header, footer and title page: centre 4.25", right 7.25" (#335). */
+export const FDX_TABS = '<Tabstops><Tabstop Position="4.25" Type="Center"/><Tabstop Position="7.25" Type="Right"/></Tabstops>';
+
+const inch = (n: number) => n.toFixed(2);
+const fontSpec = (caps: boolean) => `<FontSpec AdornmentStyle="0" Background="#FFFFFFFFFFFF" Color="#000000000000" Font="${FDX_FONT}" RevisionID="0" Size="12" Style="${caps ? 'AllCaps' : ''}"/>`;
+
+/**
+ * Element settings (#335): Courier Final Draft 12 pt, the indents from the left edge of the page as the
+ * editor lays the elements out (1.5" margin + GEOMETRY, paginate.ts), the blank lines before an element as
+ * points (12 pt = one line), capitals where the editor shows them. Shot and General – types Final Draft
+ * has and the import maps – get the action's settings.
+ */
+function elementSettings(): string[] {
+  const rows: [string, ElementType, boolean, 'Left' | 'Right', string][] = [
+    ['General', 'action', false, 'Left', 'General'],
+    ['Scene Heading', 'scene', true, 'Left', 'Action'],
+    ['Action', 'action', false, 'Left', 'Action'],
+    ['Character', 'character', true, 'Left', 'Dialogue'],
+    ['Parenthetical', 'parenthetical', false, 'Left', 'Dialogue'],
+    ['Dialogue', 'dialogue', false, 'Left', 'Action'],
+    ['Transition', 'transition', true, 'Right', 'Scene Heading'],
+    ['Shot', 'scene', true, 'Left', 'Action'],
+  ];
+  return rows.map(([name, t, caps, align, next]) => {
+    const g = GEOMETRY[t];
+    const before = name === 'General' ? 0 : SPACE_BEFORE[t] * 12;
+    return (
+      `  <ElementSettings Type="${name}">${fontSpec(caps)}` +
+      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${before}" Spacing="1" StartsNewPage="No"/>` +
+      `<Behavior PaginateAs="${name}" ReturnKey="${next}" Shortcut=""/></ElementSettings>`
+    );
+  });
+}
+
+/** Header with the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
+const HEADER_FOOTER = [
+  '  <HeaderAndFooter FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes" StartingPage="1">',
+  `    <Header><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12">		</Text><DynamicLabel Type="Page #"/><Text Font="${FDX_FONT}" Size="12">.</Text></Paragraph></Header>`,
+  `    <Footer><Paragraph Alignment="Left" FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No">${FDX_TABS}<Text Font="${FDX_FONT}" Size="12"></Text></Paragraph></Footer>`,
+  '  </HeaderAndFooter>',
+];
+
 const para = (type: string, text: string, extra = '', inner = '') => `    <Paragraph Type="${type}"${extra}>${inner}<Text>${xmlText(text)}</Text></Paragraph>`;
 
 /** The screenplay as Final Draft XML. Locked scene numbers go out as `Number`. */
@@ -443,10 +488,11 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
   if (tp.some(([, v]) => v?.trim() && v !== meta.credit)) {
     out.push('  <TitlePage>', '    <Content>');
     for (const [align, v] of tp) {
-      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General"><Text>${xmlText(line.trim())}</Text></Paragraph>`);
+      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General">${FDX_TABS}<Text>${xmlText(line.trim())}</Text></Paragraph>`);
     }
     out.push('    </Content>', '  </TitlePage>');
   }
+  out.push(...HEADER_FOOTER, ...elementSettings());
   out.push('</FinalDraft>');
   return out.join('\n') + '\n';
 }
