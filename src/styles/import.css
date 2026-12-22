@@ -1,0 +1,167 @@
+/* ------------------------------------------------------------------ script import (#301) */
+dialog.import-preview {
+  width: min(720px, calc(100vw - 32px));
+}
+.import-preview form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 48px - 2 * var(--sp-5));
+}
+.import-preview p {
+  margin: 0 0 8px;
+}
+.ip-file {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.ip-title {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.ip-summary {
+  font-size: var(--fs-sm);
+}
+.ip-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+}
+.ip-modes legend {
+  padding: 0 4px;
+  font-size: var(--fs-mini);
+  color: var(--text-2);
+}
+.ip-modes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-1);
+}
+.ip-modes input {
+  min-height: 0;
+}
+.ip-notes {
+  margin: 0 0 8px;
+  padding-left: 20px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.ip-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 12px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: 'Courier Prime', 'Courier New', Courier, monospace;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.ip-list:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.ip-row {
+  display: grid;
+  grid-template-columns: 6.5em 1fr;
+  gap: 10px;
+  padding: 2px 0;
+}
+.ip-type {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--paper-muted);
+  text-align: right;
+  padding-top: 2px;
+}
+.ip-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ip-row[data-type='scene'] .ip-text {
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-top: 6px;
+}
+.ip-row[data-type='character'] .ip-text {
+  padding-left: 30%;
+  text-transform: uppercase;
+  margin-top: 4px;
+}
+.ip-row[data-type='parenthetical'] .ip-text {
+  padding-left: 22%;
+}
+.ip-row[data-type='dialogue'] .ip-text {
+  padding-left: 12%;
+  padding-right: 12%;
+}
+.ip-row[data-type='transition'] .ip-text {
+  text-align: right;
+  text-transform: uppercase;
+}
+.ip-more,
+.ip-hint {
+  margin-top: 6px !important;
+  font-size: var(--fs-mini);
+}
+
+/* A file dragged over the window. */
+.file-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  background: var(--scrim);
+  pointer-events: none;
+}
+.file-drop[hidden] {
+  display: none;
+}
+.file-drop-box {
+  display: grid;
+  gap: 6px;
+  max-width: min(480px, calc(100vw - 48px));
+  padding: 24px 28px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--r-4);
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  text-align: center;
+  box-shadow: var(--sh-3);
+}
+.file-drop-box span {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.ip-extras {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 8px;
+}
+.ip-extras[hidden],
+.ip-check[hidden] {
+  display: none;
+}
+dialog .ip-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-1);
+}
+dialog .ip-check input {
+  min-height: 0;
+}

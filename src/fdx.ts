@@ -9,7 +9,7 @@
  */
 import { lockScenes, sceneLabels } from './scenes';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
+import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 
 /** Limits of an imported file. */
 export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_000, paragraphChars: 200_000, nodes: 1_000_000 };
@@ -31,6 +31,8 @@ export interface ParsedFdx {
   scenes: number;
   /** Paragraphs of a type EZDraft doesn't know, imported as action. */
   unknown: number;
+  /** Revision sets marked in the text (#301), else null. */
+  revisions?: RevisionState | null;
 }
 
 /** A cheap check before the real parse (the extension alone is not enough for renamed files). */
@@ -42,7 +44,7 @@ export function looksLikeFdx(name: string, content: string): boolean {
 
 // ------------------------------------------------------------------ XML reader
 
-interface XNode {
+export interface XNode {
   name: string;
   attrs: Record<string, string>;
   children: (XNode | string)[];
@@ -158,21 +160,82 @@ export function parseXml(src: string): XNode {
   return root;
 }
 
-const kids = (n: XNode, name: string) => n.children.filter((c): c is XNode => typeof c !== 'string' && c.name === name);
-const kid = (n: XNode | undefined, name: string) => (n ? kids(n, name)[0] : undefined);
+export const kids = (n: XNode, name: string) => n.children.filter((c): c is XNode => typeof c !== 'string' && c.name === name);
+export const kid = (n: XNode | undefined, name: string) => (n ? kids(n, name)[0] : undefined);
 
-/** The text of a paragraph: its <Text> runs joined (tabs → spaces, line breaks kept). */
-function paraText(p: XNode): string {
-  let s = '';
-  for (const c of p.children) {
-    if (typeof c !== 'string' && c.name === 'Text') for (const t of c.children) if (typeof t === 'string') s += t;
-  }
-  if (s.length > FDX_LIMITS.paragraphChars) throw new FdxError('Soubor obsahuje příliš dlouhý odstavec.');
-  // Control characters out (line breaks stay), the text as the editor keeps it.
-  return s
+const cleanRun = (t: string) =>
+  t
     .replace(/\r\n?/g, '\n')
     .replace(/\t/g, ' ')
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+
+/**
+ * The text of a paragraph: its <Text> runs joined (tabs → spaces, line breaks kept), with the revision
+ * each run belongs to (`RevisionID`, #301) as ranges of the joined text. Each run is cleaned on its own,
+ * so the ranges match the text.
+ */
+function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, number, string][] } {
+  let raw = 0;
+  let text = '';
+  const revs: [number, number, string][] = [];
+  for (const c of p.children) {
+    if (typeof c === 'string' || c.name !== 'Text') continue;
+    let s = '';
+    for (const t of c.children) if (typeof t === 'string') s += t;
+    raw += s.length;
+    if (raw > FDX_LIMITS.paragraphChars) throw new FdxError('Soubor obsahuje příliš dlouhý odstavec.');
+    // Control characters out (line breaks stay), the text as the editor keeps it.
+    let t = cleanRun(s);
+    if (oneLine) t = t.replace(/\n+/g, ' ');
+    const rev = (c.attrs.RevisionID ?? c.attrs.Revision ?? '').trim();
+    if (t && rev && rev !== '0') {
+      const last = revs[revs.length - 1];
+      if (last && last[1] === text.length && last[2] === rev) last[1] += t.length;
+      else revs.push([text.length, text.length + t.length, rev]);
+    }
+    text += t;
+  }
+  return { text, revs };
+}
+const paraText = (p: XNode) => paraRuns(p).text;
+
+/** Final Draft's revision set names → index into REVISION_COLORS (White, Blue, Yellow, Green, Pink, Gold, Salmon). */
+const REV_COLOR: [RegExp, number][] = [
+  [/white|bíl/i, 0],
+  [/blue|modr/i, 1],
+  [/yellow|žlut/i, 2],
+  [/green|zelen/i, 3],
+  [/pink|růžov/i, 4],
+  [/gold|zlat/i, 5],
+  [/salmon|lososov/i, 6],
+];
+
+/**
+ * Revision sets used in the text → the project's revisions (#301): name from the file (or the colour), colour
+ * by the name (else by order, the first one blue), marks as ranges; the file's active set is the current
+ * revision, the others locked; Revisions Mode off.
+ */
+function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>): RevisionState | null {
+  const used = new Set<string>();
+  for (const m of marks.values()) for (const r of m) used.add(r[2]);
+  if (!used.size) return null;
+  const sets = kids(kid(fd, 'Revisions') ?? { name: '', attrs: {}, children: [] }, 'Revision');
+  const byId = new Map(sets.map((r) => [(r.attrs.ID ?? '').trim(), r]));
+  const ids = [...used].sort((a, b) => (Number(a) || 0) - (Number(b) || 0) || a.localeCompare(b));
+  const date = new Date().toISOString();
+  const map = new Map<string, Revision>();
+  ids.forEach((id, i) => {
+    const name = cleanShortText(byId.get(id)?.attrs.Name ?? '', 60);
+    const hit = REV_COLOR.find(([re]) => re.test(name));
+    const colorIndex = hit ? hit[1] : i + 1;
+    map.set(id, { id: 'r' + uid(), colorIndex, name: name || revisionColor({ colorIndex } as Revision).name, date, locked: true });
+  });
+  const active = (kid(fd, 'Revisions')?.attrs.ActiveSet ?? '').trim();
+  const current = map.get(active) ?? map.get(ids[ids.length - 1])!;
+  current.locked = false;
+  const out: Record<string, BlockRevision> = {};
+  for (const [blockId, m] of marks) out[blockId] = { m: m.map(([a, b, id]) => [a, b, map.get(id)!.id]) };
+  return { active: false, current: current.id, list: [...map.values()], marks: out };
 }
 
 const TYPE: Record<string, ElementType> = {
@@ -205,7 +268,7 @@ function clipped(lines: string[], max: number): string {
 }
 
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
-const SCENE_NO = /^[0-9A-Z][0-9A-Z.-]{0,9}$/;
+export const SCENE_NO = /^[0-9A-Z][0-9A-Z.-]{0,9}$/;
 
 const CREDIT_WORDS = String.raw`written\s+by|screenplay\s+by|teleplay\s+by|story\s+by|by|scénář|napsal[a]?|autor`;
 const CREDIT = new RegExp(`^(${CREDIT_WORDS})(?=[\\s:]|$)`, 'iu');
@@ -220,7 +283,7 @@ const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)
  * credit: the author), then the source. Other lines: a date (or the first right-aligned line) is the
  * draft date, the rest is the contact.
  */
-function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta> {
+export function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta> {
   const ls = lines.map((l) => ({ align: l.align, text: l.text.trim() })).filter((l) => l.text);
   const center = ls.filter((l) => !l.align || l.align === 'Center').map((l) => l.text);
   const other = ls.filter((l) => l.align && l.align !== 'Center');
@@ -254,6 +317,7 @@ export function parseFdx(src: string): ParsedFdx {
 
   const blocks: Block[] = [];
   const numbers: Record<string, string> = {};
+  const marks = new Map<string, [number, number, string][]>();
   let unknown = 0;
   let scenes = 0;
   let numbered = 0;
@@ -271,8 +335,9 @@ export function parseFdx(src: string): ParsedFdx {
       type = 'action';
       unknown++;
     }
-    const text = paraText(p);
-    const b: Block = { id: uid(), type, text: type === 'scene' ? text.replace(/\n+/g, ' ') : text };
+    const { text, revs } = paraRuns(p, type === 'scene');
+    const b: Block = { id: uid(), type, text };
+    if (revs.length) marks.set(b.id, revs);
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -289,16 +354,26 @@ export function parseFdx(src: string): ParsedFdx {
   };
   for (const p of kids(content, 'Paragraph')) visit(p);
 
-  const unique = new Set(Object.values(numbers)).size === numbered;
-  const all = scenes > 0 && numbered === scenes && unique;
-  // Plain 1, 2, … N in order is what any program numbers automatically: used as is (the same numbers
-  // come out unlocked). Only production numbers are frozen: letters (12A, A1, 12.1), gaps or another order.
-  const plain = all && blocks.filter((b) => b.type === 'scene').every((b, i) => numbers[b.id] === String(i + 1));
-  const sceneLock = all && !plain ? { locked: true, numbers } : null;
+  const { sceneLock, plain } = lockFromNumbers(blocks, numbers);
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
-  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown };
+  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks) };
+}
+
+/**
+ * Scene numbers read from an imported file (block id → number, only valid ones): locked only when every
+ * scene has a unique production number (D-122) – plain 1, 2, … N in order comes out the same unlocked.
+ */
+export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>): { sceneLock: SceneLock | null; plain: boolean } {
+  const scenes = blocks.filter((b) => b.type === 'scene');
+  const numbered = scenes.filter((b) => own(numbers, b.id)).length;
+  const unique = new Set(scenes.filter((b) => own(numbers, b.id)).map((b) => numbers[b.id])).size === numbered;
+  const all = scenes.length > 0 && numbered === scenes.length && unique;
+  // Plain 1, 2, … N in order is what any program numbers automatically: used as is (the same numbers
+  // come out unlocked). Only production numbers are frozen: letters (12A, A1, 12.1), gaps or another order.
+  const plain = all && scenes.every((b, i) => numbers[b.id] === String(i + 1));
+  return { sceneLock: all && !plain ? { locked: true, numbers } : null, plain };
 }
 
 /** What the import should tell the user (null = nothing). */

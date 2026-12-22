@@ -1,0 +1,138 @@
+/**
+ * Text lines of a PDF screenplay (#301): positioned text pieces (from pdf.js, `pdfload.ts`) → lines with
+ * their indentation in characters for `layoutimport.ts`. Pure – no pdf.js here, so it is tested in Node.
+ *
+ * Pieces at one height make a line; a gap wider than 2.5 characters splits it into columns (dual dialogue,
+ * scene numbers in the margins). A larger vertical gap than a line is an empty line. Revision asterisks in
+ * the right margin are left out.
+ */
+import { SCENE_RE } from './scenes';
+import type { LayoutLine } from './layoutimport';
+
+/** A piece of text on a page: PDF user space (points, y up), `x`/`y` its baseline start. */
+export interface PdfItem {
+  str: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PdfPage {
+  width: number;
+  height: number;
+  items: PdfItem[];
+}
+
+/** Limits of an imported PDF. */
+export const PDF_LIMITS = { bytes: 50 * 1024 * 1024, pages: 1000, items: 2_000_000, chars: 20 * 1024 * 1024 };
+
+const median = (xs: number[], dflt: number) => {
+  if (!xs.length) return dflt;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+};
+
+interface Seg {
+  x0: number;
+  x1: number;
+  text: string;
+}
+interface RawLine {
+  page: number;
+  y: number;
+  segs: Seg[];
+  width: number;
+  gap: boolean;
+}
+
+const NUM = /^[0-9]{1,4}[A-Z]{0,2}\.?$/;
+
+/** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
+export function pdfLines(pages: PdfPage[]): LayoutLine[] {
+  // Character width: Courier 12 pt is 7.2 pt; measured from the pieces (other fonts, scaled pages).
+  const widths: number[] = [];
+  for (const p of pages) for (const it of p.items) if (it.str.trim().length >= 3 && it.w > 0) widths.push(it.w / it.str.length);
+  const cw = Math.min(15, Math.max(3, median(widths, 7.2)));
+
+  const raw: RawLine[] = [];
+  pages.forEach((p, pi) => {
+    const items = p.items.filter((it) => it.str.trim() && Number.isFinite(it.x) && Number.isFinite(it.y)).sort((a, b) => b.y - a.y || a.x - b.x);
+    const lines: { y: number; h: number; items: PdfItem[] }[] = [];
+    for (const it of items) {
+      const l = lines[lines.length - 1];
+      if (l && Math.abs(l.y - it.y) <= Math.max(2, Math.min(l.h, it.h || l.h) * 0.4)) l.items.push(it);
+      else lines.push({ y: it.y, h: it.h || 12, items: [it] });
+    }
+    const deltas = lines.slice(1).map((l, i) => lines[i].y - l.y).filter((d) => d > 0);
+    const lh = median(deltas, 12);
+    lines.forEach((l, li) => {
+      const its = l.items.sort((a, b) => a.x - b.x);
+      const segs: Seg[] = [];
+      for (const it of its) {
+        const s = segs[segs.length - 1];
+        const gap = s ? it.x - s.x1 : 0;
+        if (!s || gap > 2.5 * cw) segs.push({ x0: it.x, x1: it.x + Math.max(it.w, 0), text: it.str });
+        else {
+          const space = gap > 0.3 * cw && !/\s$/.test(s.text) && !/^\s/.test(it.str);
+          s.text += (space ? ' ' : '') + it.str;
+          s.x1 = Math.max(s.x1, it.x + Math.max(it.w, 0));
+        }
+      }
+      // Revision marks: a lone asterisk at the right edge.
+      const kept = segs.filter((s) => !(s.text.trim() === '*' && s.x0 > p.width * 0.75)).map((s) => ({ ...s, text: s.text.replace(/\s+/g, ' ').trim() }));
+      if (!kept.length) return;
+      raw.push({ page: pi + 1, y: l.y, segs: kept, width: p.width, gap: li > 0 && lines[li - 1].y - l.y > lh * 1.5 });
+    });
+  });
+
+  // The action margin (in points) – the smallest left edge used by several lines.
+  const lefts = new Map<number, number>();
+  for (const l of raw) {
+    const x = Math.round(l.segs[0].x0 / cw);
+    lefts.set(x, (lefts.get(x) ?? 0) + 1);
+  }
+  const many = [...lefts.entries()].filter(([, n]) => n > 2).map(([x]) => x);
+  const margin = (many.length ? Math.min(...many) : Math.min(...lefts.keys(), 0)) * cw;
+
+  const out: LayoutLine[] = [];
+  let dual: { left: number; right: number } | null = null;
+  for (const l of raw) {
+    let segs = l.segs;
+    let sceneNo: string | undefined;
+    // Scene numbers in the margins: "12   INT. KAVÁRNA - DEN   12".
+    if (segs.length >= 2 && NUM.test(segs[0].text) && SCENE_RE.test(segs[1].text)) {
+      sceneNo = segs[0].text.replace(/\.$/, '');
+      segs = segs.slice(1);
+    }
+    if (segs.length >= 2 && NUM.test(segs[segs.length - 1].text) && SCENE_RE.test(segs[0].text)) {
+      sceneNo ??= segs[segs.length - 1].text.replace(/\.$/, '');
+      segs = segs.slice(0, -1);
+    }
+    const x0 = segs[0].x0;
+    const x1 = segs[segs.length - 1].x1;
+    const base = { page: l.page, blank: l.gap, indent: x0 / cw, sceneNo };
+    // Dual dialogue: two columns, both indented, the second one starting in the right half.
+    if (segs.length === 2 && (x0 - margin) / cw >= 2.5 && segs[1].x0 > l.width * 0.45 && !SCENE_RE.test(segs[0].text)) {
+      dual = { left: x0, right: segs[1].x0 };
+      out.push({ ...base, text: segs[0].text, dual: 'left' });
+      out.push({ ...base, text: segs[1].text, indent: segs[1].x0 / cw, dual: 'right' });
+      continue;
+    }
+    if (dual && segs.length === 1 && !l.gap) {
+      // One column of a dual dialogue goes on longer than the other.
+      // Only a line starting where a column's text starts (never at the action margin).
+      const inside = (x0 - margin) / cw >= 2.5;
+      const side = inside && Math.abs(x0 - dual.right) < 1.5 * cw ? 'right' : inside && Math.abs(x0 - dual.left) < 1.5 * cw ? 'left' : null;
+      if (side) {
+        out.push({ ...base, text: segs[0].text, dual: side });
+        continue;
+      }
+    }
+    dual = null;
+    const center = (x0 + x1) / 2;
+    const align = (x0 - margin) / cw > 5 && Math.abs(center - l.width / 2) < 2 * cw ? 'center' : x0 > l.width / 2 && x1 > l.width * 0.75 && segs.length === 1 && !/^\(/.test(segs[0].text) ? 'right' : undefined;
+    out.push({ ...base, text: segs.map((s) => s.text).join(' '), align });
+  }
+  return out;
+}

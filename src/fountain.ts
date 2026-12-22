@@ -36,12 +36,26 @@ function isCharacterCue(t: string): boolean {
 export interface ParsedFountain {
   meta: Partial<TitleMeta>;
   blocks: Block[];
+  /** Notes `[[ ]]` with the element they were in (or after) – only with `{ notes: true }` (#301). */
+  notes: { blockId: string; text: string }[];
 }
 
-export function parseFountain(src: string): ParsedFountain {
-  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+/** A note's place in the text while parsing (private-use characters, never in a script). */
+const NOTE_AT = /\uE010(\d+)\uE011/g;
+const HAS_NOTE = /\uE010\d+\uE011/;
+/** Characters of one imported note. */
+const NOTE_MAX = 10_000;
+
+export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
+  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\uE010\uE011]/g, '');
   text = text.replace(/\/\*[\s\S]*?\*\//g, ''); // boneyard
-  text = text.replace(/\[\[[\s\S]*?\]\]/g, ''); // notes
+  const found: string[] = [];
+  // Notes: dropped, or (an import, #301) kept as a mark where they were – one line, so the layout of the rest stays.
+  text = text.replace(/\[\[([\s\S]*?)\]\]/g, (_, n: string) => {
+    if (!opts.notes) return '';
+    const t = n.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
+    return t ? `\uE010${found.push(t) - 1}\uE011` : '';
+  });
   const lines = text.split('\n');
   const meta: Partial<TitleMeta> = {};
   let i = 0;
@@ -62,7 +76,7 @@ export function parseFountain(src: string): ParsedFountain {
       } else {
         value = l;
       }
-      const v = stripEmphasis(value.trim());
+      const v = stripEmphasis(value.replace(NOTE_AT, '').trim());
       if (key && v) meta[key] = meta[key] ? `${meta[key]}\n${v}` : v;
     }
   }
@@ -154,7 +168,32 @@ export function parseFountain(src: string): ParsedFountain {
     prevBlank = false;
   }
 
-  return { meta, blocks };
+  const notes: ParsedFountain['notes'] = [];
+  if (found.length) {
+    // The marks out of the text; a note alone on its line belongs to the element before it (else after).
+    const kept: Block[] = [];
+    let orphan: number[] = [];
+    for (const b of blocks) {
+      const at: number[] = [];
+      const clean = (t: string) => t.replace(NOTE_AT, (_, i: string) => (at.push(Number(i)), '')).replace(/[ ]{2,}/g, ' ').replace(/^[ \n]+|[ \n]+$/g, '');
+      const had = HAS_NOTE.test(b.text) || (b.synopsis !== undefined && HAS_NOTE.test(b.synopsis));
+      if (had) {
+        b.text = clean(b.text);
+        if (b.synopsis !== undefined) b.synopsis = clean(b.synopsis);
+      }
+      if (had && !b.text && b.type !== 'scene') {
+        const prev = kept[kept.length - 1];
+        if (prev) for (const i of at) notes.push({ blockId: prev.id, text: found[i] });
+        else orphan.push(...at);
+        continue;
+      }
+      kept.push(b);
+      for (const i of [...orphan, ...at]) notes.push({ blockId: b.id, text: found[i] });
+      orphan = [];
+    }
+    blocks.splice(0, blocks.length, ...kept);
+  }
+  return { meta, blocks, notes };
 }
 
 export function hasTitlePage(meta: TitleMeta): boolean {

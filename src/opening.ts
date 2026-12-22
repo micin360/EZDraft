@@ -5,7 +5,9 @@ import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
-import { confirmPathSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
+import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
+import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
+import { applyImported, IMPORT_MAX_BYTES, ImportError, type ImportSource } from './scriptimport';
 import { currentAccount, legacyOwner } from './local/db';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
@@ -978,6 +980,51 @@ export class ProjectOpener {
     }
   }
 
+  /**
+   * A script import (#301): the file read and parsed, the user shown a preview – only then is the open project
+   * (and its live session) left (#229) and the script opened as a new project, like a Fountain import. A
+   * cancelled picker or preview, a file that can't be read or parsed: nothing changes (said, unless cancelled).
+   */
+  async openImport(read: () => Promise<ImportSource | null>, preview: (src: ImportSource) => Promise<{ project: Project; name: string; note: string | null } | null>) {
+    let c: PreparedContent & { kind: 'import' };
+    try {
+      const src = await read();
+      if (!src) return;
+      const r = await preview(src);
+      if (!r) return;
+      c = { kind: 'import', ...r };
+    } catch (e) {
+      if (e instanceof LargeFileDeclined) return;
+      this.h.notify(`Scénář se nepodařilo importovat.\n${e instanceof ImportError ? e.message : this.h.errMsg(e)}`);
+      return;
+    }
+    if (!(await this.h.beforeSwitch())) return;
+    const o = this.h.attempts.begin();
+    try {
+      await this.applyContent(c, { path: null, name: c.name, content: '' }, o);
+    } catch (e) {
+      if (this.h.attempts.overtaken(o, e)) return this.rejoinIf(o);
+      this.h.attempts.fail(o);
+      this.rejoinIf(o);
+      this.h.notify(`Scénář se nepodařilo importovat.\n${this.h.errMsg(e)}`);
+    }
+  }
+
+  /**
+   * A file on this device read for an import (desktop): outside the permitted folders access confirmed first
+   * (#115; another file picked instead is read), above the format's limit refused before reading. Null = cancelled.
+   */
+  async readImportPath(path: string, maxBytes = Math.max(...Object.values(IMPORT_MAX_BYTES))): Promise<ImportSource | null> {
+    if (this.h.access) {
+      const a = await this.h.access.file(path, { auto: false });
+      if (a.kind === 'cancel') return null;
+      if (a.kind === 'other') path = a.path;
+    }
+    if ((await fileSize(path)) > maxBytes) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(maxBytes / (1024 * 1024))} MB).`);
+    const { readFile } = await import('@tauri-apps/plugin-fs');
+    return { name: baseName(path), bytes: await readFile(path) };
+  }
+
   /** Loads a JSON project, imports a Fountain screenplay, or imports a Causality (.cau) project. */
   async loadContent(f: OpenedFile, o: OpenAttempt) {
     await this.applyContent(this.prepareContent(f), f, o);
@@ -998,6 +1045,7 @@ export class ProjectOpener {
       const p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
     }
@@ -1008,10 +1056,20 @@ export class ProjectOpener {
       return { kind: 'import', project: p, name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
     }
     if (isJson) return { kind: 'project', project: normalizeProject(JSON.parse(f.content)) };
-    const { meta, blocks } = parseFountain(f.content);
+    // Plain text laid out like a printed screenplay (#301): elements by their indentation, else Fountain.
+    const lines = /\.txt$/i.test(f.name) ? textLines(f.content) : null;
+    if (lines && looksLaidOut(lines)) {
+      const r = layoutToScript(lines);
+      const p = newProject(r.blocks.length ? r.blocks : undefined);
+      p.meta = { ...p.meta, ...r.meta };
+      if (r.sceneLock) p.sceneLock = r.sceneLock;
+      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: null };
+    }
+    const { meta, blocks, notes } = parseFountain(f.content, { notes: true });
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
-    return { kind: 'import', project: p, name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
+    applyImported(p, { revisions: null, scriptNotes: notes }); // notes [[ ]] as ScriptNotes (#301)
+    return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
   }
 
   /** Loads what `prepareContent` found. */
