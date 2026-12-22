@@ -91,7 +91,7 @@ if (cmd === 'plan') {
   save(`result-${m.id}.json`, [attempt(m, process.execPath, ['tests/run.mjs', ...m.suites])]);
 } else if (cmd === 'rust') {
   const list = load().filter((m) => !m.invalid && isRust(m));
-  const cargo = ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--lib'];
+  const cargo = ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--lib', '--locked'];
   // Baseline first: without it a failing test would count every mutation as killed.
   const base = spawnSync('cargo', cargo, { stdio: 'inherit', shell: process.platform === 'win32' });
   save(

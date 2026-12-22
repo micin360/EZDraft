@@ -9,7 +9,7 @@ import { DUAL_COL, DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualSides, dualToggle, 
 import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
 import { layoutToScript, type LayoutLine } from '../src/layoutimport';
-import { merge3 } from '../src/local/merge';
+import { merge3, mergeNotice } from '../src/local/merge';
 import { restructurePlan } from '../src/local/mergesplit';
 import { applyLayoutStep, dualSplitStep } from '../src/pagelayout';
 import { blockHeights, contdCue, pageRules, paginate, paginateLines, textLines, type PageRules } from '../src/paginate';
@@ -150,6 +150,37 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   eq('merge: a join planned when the other side kept the element as it was', [regions(base, joined, base), regions(cues, cuesJoined, cues)], [1, 1]);
   eq('merge: no join when the other side changed its colour (both orders)', [regions(base, joined, coloured), regions(base, coloured, joined)], [0, 0]);
   eq('merge: no join when the other side changed its dual mark (both orders)', [regions(cues, cuesJoined, marked), regions(cues, marked, cuesJoined)], [0, 0]);
+
+  // The owner's decision (2026-12-22, option 2): the join wins, the colour / mark set on the other side is
+  // told after the merge and kept as a record – never lost silently. Both orders: set there / set here.
+  const sum = (r: ReturnType<typeof merge3>) => ({
+    texts: r.project.blocks.map((b) => b.text),
+    recs: r.report.found.map((c) => [c.place?.item, c.place?.field, c.other]),
+    lostEdits: r.report.lostEdits,
+    lostFields: r.report.lostFields,
+    total: r.report.total,
+  });
+  const joinedTexts = ['Začátek.', 'Petr sedí u okna. Jana stojí u dveří.', 'Konec.'];
+  eq('join here, colour there: joined, the colour told as set there', sum(merge3(base, joined, coloured)), { texts: joinedTexts, recs: [['d2', 'color', '#e5484d']], lostEdits: 0, lostFields: { here: 0, there: 1, records: 1, color: true, dual: false }, total: 1 });
+  eq('colour here, join there: joined, the colour told as set here', sum(merge3(base, coloured, joined)), { texts: joinedTexts, recs: [['d2', 'color', '#e5484d']], lostEdits: 0, lostFields: { here: 1, there: 0, records: 1, color: true, dual: false }, total: 1 });
+  const cueTexts = ['Začátek.', 'ANNA BOB', 'Ahoj.'];
+  eq('join here, dual mark there: joined, the mark told as set there', sum(merge3(cues, cuesJoined, marked)), { texts: cueTexts, recs: [['c2', 'dual', 'ano']], lostEdits: 0, lostFields: { here: 0, there: 1, records: 1, color: false, dual: true }, total: 1 });
+  eq('dual mark here, join there: joined, the mark told as set here', sum(merge3(cues, marked, cuesJoined)), { texts: cueTexts, recs: [['c2', 'dual', 'ano']], lostEdits: 0, lostFields: { here: 1, there: 0, records: 1, color: false, dual: true }, total: 1 });
+  // Deleted on one side, colour and text changed on the other: the text a lost edit as before, the colour told apart.
+  const deleted = P(base.blocks.filter((b) => b.id !== 'd2'));
+  const both = P(base.blocks.map((b) => (b.id === 'd2' ? { ...b, text: 'Jana stojí u dveří a čeká.', color: '#e5484d' } : b)));
+  const db = merge3(base, both, deleted);
+  eq('deleted there, text and colour here: one lost text edit, one colour told', [db.report.lostEdits, db.report.lostBlocks, db.report.lostFields, db.report.total], [1, 1, { here: 1, there: 0, records: 1, color: true, dual: false }, 2]);
+  eq('nothing set on the joined element: nothing told', merge3(base, joined, base).report.lostFields, undefined);
+  eq('the colour taken away on the kept side (nothing to lose): nothing told', merge3(P(base.blocks.map((b) => (b.id === 'd2' ? { ...b, color: '#e5484d' } : b))), joined, P(base.blocks)).report.lostFields, undefined);
+
+  // The message after the merge says it – and never „nothing was lost“ or „not clear“ for it.
+  const there = mergeNotice('file', 1, 0, { lostFields: { here: 0, there: 1, records: 1, color: true, dual: false } });
+  eq('notice: set there', there, 'Soubor projektu mezitím změnil jiný program nebo zařízení. Druhá verze změnila barvu u 1 řádku, který jste ale mezitím spojili s jiným řádkem nebo smazali – změna se nepřenesla, najdete ji v seznamu konfliktů.');
+  const here = mergeNotice('drive', 2, 0, { lostFields: { here: 2, there: 0, records: 2, color: false, dual: true } });
+  eq('notice: set here (two rows, dual dialogue)', here, 'Projekt na Google Disku mezitím upravilo jiné zařízení. Změnili jste dvojitý dialog u 2 řádků, které ale druhá verze mezitím spojila s jinými řádky nebo smazala – změna se nepřenesla, najdete ji v seznamu konfliktů.');
+  const mixed = mergeNotice('file', 3, 0, { lostEdits: 1, lostBlocks: 1, lostFields: { here: 1, there: 0, records: 2, color: true, dual: true } });
+  eq('notice: with a lost text, one element with both records – no place called „not clear“', [mixed.includes('nebylo'), mixed.includes('Blok, který jste upravili'), mixed.includes('Změnili jste barvu nebo dvojitý dialog u 1 řádku'), mixed.includes('Nic se neztratilo')], [false, true, true, false]);
 
   const older = bl([['character', 'ANNA'], ['dialogue', 'Ahoj.'], ['character', 'BOB'], ['dialogue', 'Čau.']]);
   const newer = older.map((b, i) => (i === 2 ? { ...b, dual: 1 as const } : b));

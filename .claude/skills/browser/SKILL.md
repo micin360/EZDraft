@@ -16,7 +16,7 @@ Výchozí cesta je **GitHub** (D-188): workflow „Browser“ (`.github/workflow
    - Prohlížeč má pokaždé čistý profil. Testovací data přesto jen pod testovacími klíči (pravidla `ezdraft-foundation`).
 3. **Spusť, počkej a stáhni** jedním příkazem z kořene repozitáře:
    `node .claude/skills/browser/gh-run.mjs <scratchpad>/s.cjs` (volitelně `--ref <větev>`, `--out <složka>`).
-   Skript zkontroluje velikost vstupu a jestli je místní hlava pushnutá, spustí `gh workflow run browser.yml --ref <větev> -F scenario=@s.cjs`, počká (`gh run watch <id> --exit-status`), stáhne artefakt (`gh run download <id> -n browser`) do `<scratchpad>/browser-<id>`, vypíše `scenario.log` a skončí s kódem běhu. Ručně jde totéž udělat těmito příkazy `gh`.
+   Skript zkontroluje velikost vstupu a jestli je místní hlava pushnutá, spustí `gh workflow run browser.yml --ref <větev> -F scenario=@s.cjs`, počká přes `scripts/gh-wait.mjs` (první dotaz po 2 min, pak po 45 s; nikdy `gh run watch` – limit API je společný), stáhne artefakt (`gh run download <id> -n browser`) do `<scratchpad>/browser-<id>`, vypíše `scenario.log` a skončí s kódem běhu. Ručně jde totéž udělat těmito příkazy `gh`.
 4. **Prohlédni snímky** (Read) a ověř hash hlavy ve výstupu (`Výsledek: <sha> success`) proti `git rev-parse HEAD`.
 5. Výsledek: co ověřeno (konkrétní hodnoty, ne „funguje“), chyby konzole, snímky (SendUserFile, jen podstatné), odkaz na běh.
 
