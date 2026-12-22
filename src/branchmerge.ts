@@ -279,6 +279,26 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
     if (g && (members.get(g) ?? 0) > 1) it.group = g;
   }
+  // A paragraph joined into the one before it in the branch only (merge3 needs no plan for it): the
+  // deletion and the change of the paragraph it went into.
+  const flat = (t: string) => t.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const byKey = new Map(items.map((it) => [it.key, it]));
+  for (const it of items) {
+    if (it.kind !== 'del' || !it.main || !flat(it.main.text)) continue;
+    const gone = flat(it.main.text);
+    for (let k = mainOrder.indexOf(it.id) - 1; k >= 0; k--) {
+      const pid = mainOrder[k];
+      if (!RI.has(pid)) continue;
+      const chg = byKey.get(`chg:${pid}`);
+      if (chg?.main && chg.branch && flat(chg.branch.text).includes(gone) && !flat(chg.main.text).includes(gone)) {
+        const g = chg.group ?? it.group ?? `g:${pid}`;
+        for (const x of items) if (x.group && (x.group === chg.group || x.group === it.group)) x.group = g;
+        chg.group = g;
+        it.group = g;
+      }
+      break;
+    }
+  }
 
   return {
     result: merged,
