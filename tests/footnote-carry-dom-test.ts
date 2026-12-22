@@ -1,4 +1,4 @@
-// Footnotes (#359) through the clipboard and alternates in the real ScriptEditor (#456): copy / cut and paste
+// Footnotes (#359) through the clipboard and alternates in the real ScriptEditor (#457): copy / cut and paste
 // carry them in this app's own HTML (the plain text and Fountain never – there they would be working notes);
 // a pasted copy whose id the script has gets a new one, a cut one keeps its id; HTML from elsewhere never makes
 // a footnote; an alternate taken into the script brings its own formatting and footnotes.

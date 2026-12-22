@@ -1,8 +1,8 @@
-// Formatting (#353) and footnotes (#359) carried with copies of text (#456): stash items and alternates keep
+// Formatting (#353) and footnotes (#359) carried with copies of text (#457): stash items and alternates keep
 // them (validated), take them out of the script and put them back; a copy whose footnote id the script has gets
 // a new one (the same on every device); a copy differing in them is another copy (the shared document keeps
 // both, D-173 #446); two footnotes with one id in a file: the second renamed, never dropped. A merge with a
-// conflict in a paragraph and Znovu next to a collaborator's edit never lose a footnote (#457): on its character
+// conflict in a paragraph and Znovu next to a collaborator's edit never lose a footnote (#458): on its character
 // where its words are, else at the end of the stretch in conflict / of the element; one removed on purpose or
 // whose text was deleted stays gone.
 import * as Y from 'yjs';

@@ -70,7 +70,7 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
     { blockId: 'b', start: 1, end: 2, kind: 'footnote' },
     { blockId: 'b', start: 8, end: 9, kind: 'footnote', note: { id: 'n2', text: 'Dvě' } },
   ];
-  // One id = one footnote: a second one with that id gets its own (#456 – never dropped); invalid ones dropped.
+  // One id = one footnote: a second one with that id gets its own (#457 – never dropped); invalid ones dropped.
   const v1 = cleanTextMarks(raw, blocks) ?? [];
   eq('V1 one id = one footnote (a second one renamed); invalid ones dropped', v1.map((m) => [m.blockId, m.start, m.note?.id === 'n1', m.note?.text]), [
     ['a', 3, true, 'Jedna'],
