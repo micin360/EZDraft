@@ -20,6 +20,7 @@ import {
   SceneFacts,
   sceneFacts,
   stripCodes,
+  stripEighths,
   stripTone,
 } from './schedule';
 import { enableMultiSort } from './multisort';
