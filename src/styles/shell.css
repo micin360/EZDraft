@@ -21,7 +21,7 @@
   background: var(--bg-elevated);
   color: var(--text-1);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   box-shadow: var(--bb-shadow);
   font-size: var(--fs-sm);
   pointer-events: auto;
@@ -79,7 +79,7 @@
   padding: 8px 10px;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
   font-size: var(--fs-mini);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
