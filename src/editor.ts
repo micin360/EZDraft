@@ -222,6 +222,24 @@ export class ScriptEditor {
   }
 
   /**
+   * Replaces a span of one element's text as one undoable step (the spelling panel, #303) – only when the
+   * span still holds `expect` (false = the text changed meanwhile, nothing done).
+   */
+  replaceText(blockId: string, start: number, end: number, expect: string, text: string): boolean {
+    const el = this.blockEl(blockId);
+    if (!el) return false;
+    const t = textOf(el);
+    if (start < 0 || end > t.length || t.slice(start, end) !== expect) return false;
+    this.record();
+    this.setText(el, t.slice(0, start) + text + t.slice(end));
+    // Replaced from the script itself (its right-click menu): the caret after the new word.
+    if (document.activeElement === this.root) this.setCaret(el, start + text.length);
+    this.popup.hide();
+    this.changed();
+    return true;
+  }
+
+  /**
    * A scene's synopsis / plot-line colour (kept beside the text). `history` = whether Zpět can undo it
    * (#193): 'step' one step (a colour), 'typing' grouped like keystrokes (a synopsis being typed),
    * 'none' not recorded (default – e.g. part of a change recorded elsewhere).

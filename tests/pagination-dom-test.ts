@@ -170,6 +170,38 @@ eq('input keeps the marks', [marks('a').length, marks('d').length], [1, 1]);
   eq('printed once', printed, 1);
 }
 
+// ---- general text (#339): broken like action – a mark without (MORE) / (CONT'D), on the printed pages too
+{
+  const gscript = (): Block[] => [...fill(25), B('g', 'general', sentence.repeat(8).trim()), ...fill(3)];
+  const r2 = document.createElement('div');
+  r2.contentEditable = 'true';
+  document.body.append(r2);
+  const ed2 = new ScriptEditor(r2, { change: () => {}, caret: () => {} });
+  ed2.load(gscript());
+  await settle();
+  const gp = paginate(ed2.getBlocks(), 'letter');
+  ed2.applyPagination(gp);
+  const gi = ed2.getBlocks().findIndex((b) => b.id === 'g');
+  const gsp = gp.splits.get(gi) ?? [];
+  const gm = Array.from(r2.querySelectorAll<HTMLElement>('.el[data-id="g"] > .pg-split'));
+  eq('general: one mark at its split, no (MORE), no cue', [gsp.length, gm.length, gm[0] && offsetOf(r2.querySelector<HTMLElement>('.el[data-id="g"]')!, gm[0]), gm[0]?.classList.contains('more'), gm[0]?.classList.contains('contd')], [1, 1, gsp[0]?.offset, false, false]);
+  eq('… the text is unchanged', ed2.getBlocks().find((b) => b.id === 'g')!.text, sentence.repeat(8).trim());
+  r2.remove();
+  const pr = document.getElementById('print-root')!;
+  pr.textContent = '';
+  const p = newProject(gscript());
+  const scenes = getScenes(p.blocks);
+  printProject(p, { ...DEFAULT_PRINT, titlePage: false }, { labels: new Map(scenes.map((s) => [s.id, s.label])), scenes, blockOrder: new Map(p.blocks.map((b, i) => [b.id, i])) });
+  await settle();
+  const pages = Array.from(pr.querySelectorAll('.print-page'));
+  const texts = (pg: Element) => Array.from(pg.querySelectorAll('.print-body > .el')).map((x) => (x.firstChild?.nodeValue ?? '').trim());
+  const p1 = texts(pages[0]);
+  const gpp = paginate(p.blocks, p.pageSize, undefined, pageRules(p));
+  const gpr = gpp.splits.get(gi) ?? [];
+  eq('printed: page 1 ends with the first piece of the general text', [gpr.length > 0, pages.length, p1[p1.length - 1]], [true, gpp.pageCount, sentence.repeat(8).slice(0, gpr[0]?.offset).trim()]);
+  eq('… page 2 starts with the rest, as general text, no (MORE) / (CONT\'D)', [texts(pages[1])[0], pages[1].querySelector('.print-body > .el')?.getAttribute('data-type'), pr.querySelectorAll('.pmore, .pcontd').length], [sentence.repeat(8).trim().slice(gpr[0]?.offset), 'general', 0]);
+}
+
 // ---- the rules: a step of Zpět / Znovu, kept in the project
 {
   const p = newProject(script());
