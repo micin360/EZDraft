@@ -3596,8 +3596,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const n = (c: string | undefined, t: string) => (c ? (JSON.parse(c) as Project).blocks.filter((b) => b.text === t).length : 0);
   const shows = (w: W, t: string) => w.shown.blocks.filter((b) => b.text === t).length;
   const TIMEOUT = 'TIMEOUT';
-  // A guard against a hang, not a speed limit: what the app waits for itself (the lock's wait) is bounded
-  // by the app; on a busy machine its timers run late, so the guard is generous (#363).
+  // A guard against a hang, not a speed limit (#363). The windows here wait for the lock 150 ms (localIoWaitMs):
+  // the guard catches a hang and the app ignoring that wait (its default is 15 s), and L2 checks that B gives up
+  // only after it. A wait a few times longer than 150 ms is not caught here: on a busy machine, where the timers run
+  // late, a tighter wall clock limit failed falsely.
   const within = <T>(p: Promise<T>, ms = 10_000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
   const settled = async (p: Promise<unknown>) => Promise.race([p.then(() => true, () => true), wait(0).then(() => false)]);
   function gateWrite(when: (path: string, text: string) => boolean) {
@@ -3666,8 +3668,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const pA = A.store.save();
     await g.atWrite;
     const before = files.get(path);
+    const tB = Date.now();
     const rB = await within(B.store.save());
     eq('#52 L2: B gives up waiting (not hung), nothing written, change kept unsaved', [rB, files.get(path) === before, B.store.pending, /jiné okno/.test(B.store.error ?? '')], [false, true, true, true]);
+    eq('#52 L2: … only after its wait for the lock (150 ms)', Date.now() - tB >= 140, true);
     eq('#52 L2: a new attempt is scheduled', (B.store as unknown as { timer: number }).timer !== 0, true);
     g.release();
     await pA;

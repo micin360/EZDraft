@@ -10,18 +10,19 @@
  *
  *   npm test              type check of the tests (alongside the suites) + run all suites
  *   npm run test:run      run all suites
- *   npm run test:run -- story budget      only suites whose file name contains "story" or "budget"
+ *   npm run test:run -- story budget      only these suites: a name that is a whole suite's name
+ *                                        (story-test.ts) picks just it, any other part of a name every suite
+ *                                        whose file name contains it ("fire" = all firestore-* suites)
  *   node tests/run.mjs --typecheck [filters]   also run `tsc -p tests` alongside (what npm test does)
  *
  * Speed (#363): all suites are bundled by one esbuild call (the shared modules are parsed once), and
  * the suites run in several processes at once – EZDRAFT_TEST_JOBS of them (default: half the logical
  * processors, at least 2 – the suites spend much of their time waiting for timers – and at most 4;
- * 1 = one after another). Each suite still has its own process, so nothing is
- * shared between suites. A suite whose file contains the line `// run.mjs: alone` (it measures time
- * or waits for real timers) runs at the end, alone – no other suite of this run competes with it.
+ * 1 = one after another; anything but a whole number from 1 is an error). Each suite still has its own
+ * process, so nothing is shared between suites.
  * The longest suites start first (durations of earlier runs are kept in the system's temporary
  * folder, ezdraft-test-times.json – only the order depends on it, never a result).
- * EZDRAFT_TEST_TIMEOUT: seconds one suite may take before it counts as hung (default 300).
+ * EZDRAFT_TEST_TIMEOUT: seconds one suite (and the type check) may take before it counts as hung (default 300).
  *
  * Suites named firestore-*-test.ts get tests/fakes/firebase.ts (in-memory Firestore) instead of
  * src/cloud/firebase.ts, so the real src/cloud/firestore.ts runs without the Firebase SDK.
@@ -36,21 +37,33 @@ import { fileURLToPath } from 'node:url';
 const started = Date.now();
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
+const unknown = args.filter((a) => a.startsWith('-') && a !== '--typecheck');
+if (unknown.length) {
+  console.error(`Unknown option: ${unknown.join(', ')} (only --typecheck).`);
+  process.exit(1);
+}
 const typecheck = args.includes('--typecheck');
-const filters = args.filter((a) => !a.startsWith('--'));
-const suites = readdirSync(here)
-  .filter((f) => f.endsWith('-test.ts'))
-  .filter((f) => !filters.length || filters.some((x) => f.includes(x)))
-  .sort();
+const filters = args.filter((a) => !a.startsWith('-'));
+const all = readdirSync(here).filter((f) => f.endsWith('-test.ts'));
+// A whole suite's name picks just that suite ("store" is not also firestore-*); another part of a name every match.
+const picked = (x) => (all.includes(`${x}-test.ts`) ? [`${x}-test.ts`] : all.filter((f) => f.includes(x)));
+const suites = [...new Set(filters.length ? filters.flatMap(picked) : all)].sort();
 
 if (!suites.length) {
   console.error(`No test suites found${filters.length ? ` for: ${filters.join(', ')}` : ''}.`);
   process.exit(1);
 }
 
-const positive = (v, fallback) => (/^\d+$/.test(v ?? '') && Number(v) > 0 ? Number(v) : fallback);
-const JOBS = positive(process.env.EZDRAFT_TEST_JOBS, Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))));
-const SUITE_TIMEOUT_MS = positive(process.env.EZDRAFT_TEST_TIMEOUT, 300) * 1000;
+/** A whole number from 1 from the environment; unset = the default, anything else stops the run. */
+const positive = (name, fallback) => {
+  const v = process.env[name];
+  if (v === undefined || v === '') return fallback;
+  if (/^\d+$/.test(v) && Number(v) > 0) return Number(v);
+  console.error(`${name}=${v}: expected a whole number from 1.`);
+  process.exit(1);
+};
+const JOBS = positive('EZDRAFT_TEST_JOBS', Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))));
+const SUITE_TIMEOUT_MS = positive('EZDRAFT_TEST_TIMEOUT', 300) * 1000;
 
 /** The type check of the tests (as `tsc -p tests` before), started at once so it runs alongside the suites. */
 const tsc = typecheck
@@ -58,10 +71,20 @@ const tsc = typecheck
       const bin = join(here, '..', 'node_modules', 'typescript', 'bin', 'tsc');
       const p = spawn(process.execPath, [bin, '-p', here], { stdio: ['ignore', 'pipe', 'pipe'] });
       let out = '';
+      const timer = setTimeout(() => {
+        out += `\nTimed out after ${SUITE_TIMEOUT_MS / 1000} s.`;
+        p.kill();
+      }, SUITE_TIMEOUT_MS);
       p.stdout.on('data', (d) => (out += d));
       p.stderr.on('data', (d) => (out += d));
-      p.on('error', (e) => resolve({ code: 1, out: String(e) }));
-      p.on('close', (code) => resolve({ code, out }));
+      p.on('error', (e) => {
+        clearTimeout(timer);
+        resolve({ code: 1, out: String(e) });
+      });
+      p.on('close', (code) => {
+        clearTimeout(timer);
+        resolve({ code, out });
+      });
     })
   : null;
 
@@ -134,12 +157,12 @@ function runSuite(suite) {
 const timesFile = join(tmpdir(), 'ezdraft-test-times.json');
 let times = {};
 try {
-  times = JSON.parse(readFileSync(timesFile, 'utf8'));
+  const t = JSON.parse(readFileSync(timesFile, 'utf8'));
+  if (t && typeof t === 'object' && !Array.isArray(t)) times = t;
 } catch {
   /* first run: by file size */
 }
-const estimate = (s) => times[s] ?? statSync(join(here, s)).size / 10;
-const alone = (s) => /^\/\/ run\.mjs: alone\b/m.test(readFileSync(join(here, s), 'utf8'));
+const estimate = (s) => (typeof times[s] === 'number' ? times[s] : statSync(join(here, s)).size / 10);
 
 let passed = 0;
 let failed = 0;
@@ -170,6 +193,7 @@ function report(r) {
     });
   }
   if (r.timedOut) problems.push(`${name}: timed out after ${SUITE_TIMEOUT_MS / 1000} s`);
+  else if (r.error) problems.push(`${name}: could not be started (${r.error instanceof Error ? r.error.message : String(r.error)})`);
   else if (crashed) problems.push(r.status === 0 ? `${name}: stopped before its end (no closing line)` : `${name}: crashed (exit code ${r.status})`);
   if ((crashed || r.timedOut) && r.stderr) console.log(r.stderr.trim().split(/\r?\n/).slice(0, 15).map((l) => `    ${l}`).join('\n'));
 }
@@ -179,9 +203,7 @@ try {
   const errors = new Map([...(await bundle(suites.filter((s) => !s.startsWith('firestore-')), false)), ...(await bundle(fake, true))]);
   const built = Date.now();
 
-  const runnable = suites.filter((s) => !errors.has(s));
-  const solo = runnable.filter(alone);
-  const pool = runnable.filter((s) => !solo.includes(s)).sort((a, b) => estimate(b) - estimate(a));
+  const pool = suites.filter((s) => !errors.has(s)).sort((a, b) => estimate(b) - estimate(a));
 
   // Results are printed in the suites' alphabetical order, each as soon as all before it are known.
   const results = new Map();
@@ -209,7 +231,6 @@ try {
     while (next < pool.length) record(await runSuite(pool[next++]));
   };
   await Promise.all(Array.from({ length: Math.min(JOBS, pool.length) }, worker));
-  for (const s of solo) record(await runSuite(s));
   flush();
 
   try {
@@ -218,7 +239,7 @@ try {
     /* only the order of the next run */
   }
   const sec = (ms) => `${(ms / 1000).toFixed(0)} s`;
-  console.log(`\n${JOBS} at once · bundled in ${sec(built - started)} · ${solo.length} alone at the end · ${sec(Date.now() - started)} in all`);
+  console.log(`\n${JOBS} at once · bundled in ${sec(built - started)} · ${sec(Date.now() - started)} in all`);
 } finally {
   rmSync(out, { recursive: true, force: true });
 }
