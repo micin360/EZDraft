@@ -18,6 +18,8 @@ export function authErrorText(e: unknown): string {
     case 'auth/invalid-email':
     case 'auth/missing-email':
       return 'Tohle nevypadá jako e-mailová adresa.';
+    case 'app/unverified':
+      return 'E-mail ještě není ověřený. Otevřete odkaz, který jsme vám poslali (i ve složce se spamem), nebo si ho nechte poslat znovu.';
     case 'auth/email-already-in-use':
       // Creating an account tells this even with the enumeration protection on (a limit of signing up itself);
       // signing in and resetting a password tell nothing (G4 #347).

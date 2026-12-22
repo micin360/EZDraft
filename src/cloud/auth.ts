@@ -248,8 +248,11 @@ export function toUser(u: Pick<import('firebase/auth').User, 'uid' | 'displayNam
 export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() => void> {
   const fb = await firebase();
   return fb.A.onAuthStateChanged(fb.auth, (u) => {
-    remember(!!u);
-    cb(u ? toUser(u) : null);
+    // An account whose e-mail is not verified is not signed in for the app (D-183: an e-mail + password
+    // account works only after the link in the e-mail; the rules refuse it too).
+    const usable = u && u.emailVerified ? u : null;
+    remember(!!usable);
+    cb(usable ? toUser(usable) : null);
   });
 }
 

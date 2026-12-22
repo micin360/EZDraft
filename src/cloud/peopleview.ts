@@ -231,7 +231,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       h(
         'p',
         'muted small',
-        'Člověk se přihlásí účtem s tímto e-mailem (přes Google, nebo e-mailem a heslem s ověřeným e-mailem) a projekt najde v Projektech v části „Sdíleno se mnou“. Aplikace mu e-mail neposílá – dejte mu vědět sami.',
+        'Člověk se přihlásí účtem s tímto e-mailem (přes Google, nebo e-mailem a heslem) a projekt najde v Projektech v části „Sdíleno se mnou“. Aplikace mu e-mail neposílá – dejte mu vědět sami.',
       ),
     );
   }

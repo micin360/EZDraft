@@ -1,10 +1,11 @@
 // D-183: the account dialogs (sign in with e-mail and password, create an account with the strength
-// meter, forgotten password, verifying the e-mail, changing the password) and „Lidé“ in the sharing
+// meter – always the same answer, the account works after the link in the e-mail; an unverified account is
+// refused with „Poslat odkaz znovu“), forgotten password, changing the password and „Lidé“ in the sharing
 // dialog (add, change role, remove with „Vrátit“, people of another project) – with fake calls, no Firebase.
 import { settle } from './dom-setup';
 import type { CloudUser } from '../src/cloud/auth';
 import type { Person } from '../src/cloud/people';
-const { signInDialog, verifyDialog, changePasswordDialog } = await import('../src/cloud/accountview');
+const { signInDialog, changePasswordDialog } = await import('../src/cloud/accountview');
 const { peopleSection } = await import('../src/cloud/peopleview');
 
 let fails = 0;
@@ -14,7 +15,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 
-const user = (over: Partial<CloudUser> = {}): CloudUser => ({ uid: 'u1', name: 'Jana', email: 'jana@example.com', photo: null, verified: false, password: true, google: false, ...over });
+const user = (over: Partial<CloudUser> = {}): CloudUser => ({ uid: 'u1', name: 'Jana', email: 'jana@example.com', photo: null, verified: true, password: true, google: false, ...over });
 
 // The host: one dialog with a form, as CloudController.open makes it.
 const dlg = document.createElement('dialog');
@@ -39,15 +40,12 @@ const calls = {
   signInEmail: async (e: string, p: string) => {
     log.push(`signin ${e} ${p}`);
     if (p !== 'spravne-heslo') throw { code: 'auth/invalid-credential' };
+    if (e === 'neovereny@example.com') throw { code: 'app/unverified' };
     return user({ email: e });
   },
-  signUpEmail: async (e: string, p: string, n: string) => {
-    log.push(`signup ${e} ${p} ${n}`);
-    return { user: user({ email: e, name: n }), sent: true };
-  },
+  signUpEmail: async (e: string, p: string, n: string) => void log.push(`signup ${e} ${p} ${n}`),
   resetPassword: async (e: string) => void log.push(`reset ${e}`),
-  resendVerification: async () => void log.push('resend'),
-  refreshAccount: async () => user({ verified: log.includes('verified-now') }),
+  resendVerification: async (e: string, p: string) => void log.push(`resend ${e} ${p}`),
   changePassword: async (c: string, n: string) => {
     log.push(`change ${c} ${n}`);
     if (c !== 'stare-heslo') throw { code: 'auth/wrong-password' };
@@ -115,20 +113,19 @@ type('name', 'Nový Kolega');
 await settle(200);
 eq('meter: a weak password says so before confirming', q('.pw-text').textContent, 'Síla hesla: průměrné. Přidejte slova.');
 await submit();
-eq('create: a weak password may be used (owner 2026-12-22), then verify the e-mail', [log.at(-1), title(), dlg.textContent?.includes('novy@example.com')], ['signup novy@example.com slabeheslo Nový Kolega', 'Ověřte svůj e-mail', true]);
+eq('create: a weak password may be used (owner 2026-12-22), then „check the e-mail“', [log.at(-1), title(), dlg.textContent?.includes('novy@example.com'), signed === null || (signed as CloudUser).email !== 'novy@example.com'], ['signup novy@example.com slabeheslo Nový Kolega', 'Zkontrolujte e-mail', true, true]);
+eq('create: the same page whatever happened – nothing about an existing account, works after the link', [dlg.textContent?.includes('existuje'), dlg.textContent?.includes('Účet začne fungovat po ověření e-mailu')], [false, true]);
+await clickText('Přihlásit se');
+eq('create → „Přihlásit se“: the sign-in with the e-mail filled in', [title(), input('email').value], ['Přihlásit se', 'novy@example.com']);
 
-// ---- verify the e-mail
-await clickText('Už jsem ověřil');
-eq('not verified yet: said, dialog stays', [error().startsWith('E-mail zatím není ověřený'), dlg.open], [true, true]);
-await clickText('Poslat znovu');
-eq('send again', [log.at(-1), error()], ['resend', 'Odesláno. Zkontrolujte i složku se spamem.']);
-log.push('verified-now');
-await clickText('Už jsem ověřil');
-eq('verified: the account read again and taken, dialog closed', [(signed as CloudUser | null)?.verified, dlg.open], [true, false]);
-verifyDialog(host, calls, user(), false);
-eq('verification e-mail not sent: said', dlg.textContent?.includes('se nepodařilo poslat'), true);
-verifyDialog(host, calls, user(), null);
-eq('opened later from the menu: nothing said to have been sent or failed', [dlg.textContent?.includes('se nepodařilo poslat'), dlg.textContent?.includes('jsme poslali'), dlg.textContent?.includes('Poslat znovu')], [false, false, true]);
+// ---- an account whose e-mail is not verified yet
+signInDialog(host, calls, 'signin', 'neovereny@example.com');
+const before = signed;
+type('password', 'spravne-heslo');
+await submit();
+eq('unverified: refused, said, nothing taken, the link offered again', [error().startsWith('E-mail ještě není ověřený.'), signed === before, dlg.open, !!dlg.querySelector('.acc-error button')], [true, true, true, true]);
+await clickText('Poslat odkaz znovu');
+eq('unverified: the link sent again (with the typed password), said', [log.at(-1), error().startsWith('Odkaz jsme poslali znovu na neovereny@example.com.')], ['resend neovereny@example.com spravne-heslo', true]);
 host.close();
 
 // ---- forgotten password

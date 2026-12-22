@@ -1,20 +1,21 @@
 /**
  * Account dialogs (D-183): sign in with Google or with e-mail and password, create an account (with the
- * password strength meter), forgotten password, verifying the e-mail, changing the password. Drawn into the
+ * password strength meter; it works after the link in the e-mail), forgotten password, changing the password. Drawn into the
  * cloud dialog of CloudController (`host.open`); the calls are injected so tests run without Firebase
  * (tests/account-dom-test.ts).
  */
 import type { CloudUser } from './auth';
-import { authErrorText } from './autherrors';
+import { authErrorText, codeOf } from './autherrors';
 import { lengthError, MIN_PASSWORD, type Strength } from './password';
 import { isEmail, normEmail } from './people';
 
 export interface AccountCalls {
   signInEmail(email: string, password: string): Promise<CloudUser>;
-  signUpEmail(email: string, password: string, name: string): Promise<{ user: CloudUser; sent: boolean }>;
+  /** Always the same answer (never tells whether the address has an account); the account works after the link. */
+  signUpEmail(email: string, password: string, name: string): Promise<void>;
   resetPassword(email: string): Promise<void>;
-  resendVerification(): Promise<void>;
-  refreshAccount(): Promise<CloudUser | null>;
+  /** The verification link again (signs in for it with the password and out again). */
+  resendVerification(email: string, password: string): Promise<void>;
   changePassword(current: string, next: string): Promise<void>;
   strength(password: string, inputs: string[]): Promise<Strength>;
 }
@@ -183,9 +184,8 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
           await calls.resetPassword(address);
           showSent(host, calls, address);
         } else if (mode === 'signup') {
-          const r = await calls.signUpEmail(address, pass!.input.value, name?.input.value ?? '');
-          await host.signedIn(r.user);
-          verifyDialog(host, calls, r.user, r.sent);
+          await calls.signUpEmail(address, pass!.input.value, name?.input.value ?? '');
+          checkMail(host, calls, address);
         } else {
           const u = await calls.signInEmail(address, pass!.input.value);
           await host.signedIn(u);
@@ -193,6 +193,8 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
         }
       } catch (x) {
         fail(authErrorText(x));
+        // Signed in with the right password, e-mail not verified yet: the link may be sent again.
+        if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value);
       } finally {
         go.disabled = false;
         f.removeAttribute('aria-busy');
@@ -217,64 +219,40 @@ function showSent(host: AccountHost, calls: AccountCalls, email: string) {
   });
 }
 
+/** „Poslat odkaz znovu“ under the message of a sign-in refused for an unverified e-mail. */
+function offerResend(err: HTMLElement, calls: AccountCalls, email: string, password: () => string) {
+  const again = btn('btn small', 'Poslat odkaz znovu');
+  again.addEventListener('click', async () => {
+    again.disabled = true;
+    try {
+      await calls.resendVerification(email, password());
+      err.textContent = `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`;
+    } catch (e) {
+      err.textContent = authErrorText(e);
+    }
+  });
+  err.append(' ', again);
+}
+
 /**
- * Verifying the e-mail: needed only to open projects shared with the e-mail (owner's decision 2026-12-22).
- * `sent`: the link was just sent (true), sending it failed (false), nothing was sent now (null – opened
- * from the account menu later).
+ * After „Vytvořit účet“: one page whatever happened (owner's decision 2026-12-22) – a new account got the
+ * verification link, an address with an account got the link to a new password.
  */
-export function verifyDialog(host: AccountHost, calls: AccountCalls, user: CloudUser, sent: boolean | null = true): void {
+function checkMail(host: AccountHost, calls: AccountCalls, email: string) {
   host.open((f) => {
-    f.append(h('h2', '', 'Ověřte svůj e-mail'));
     f.append(
-      h(
-        'p',
-        '',
-        sent === null
-          ? `Otevřete ověřovací odkaz, který přišel na ${user.email}, a pak klikněte na „Už jsem ověřil“. E-mail nepřišel? Klikněte na „Poslat znovu“.`
-          : sent
-          ? `Na adresu ${user.email} jsme poslali ověřovací odkaz. Otevřete ho a pak klikněte na „Už jsem ověřil“.`
-          : `Ověřovací e-mail se nepodařilo poslat na ${user.email}. Zkuste „Poslat znovu“.`,
-      ),
-      h('p', 'muted small', 'Účet funguje hned. Ověřený e-mail je potřeba jen pro projekty, které s vámi někdo sdílí podle e-mailu.'),
+      h('h2', '', 'Zkontrolujte e-mail'),
+      h('p', '', `Na adresu ${email} jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.`),
+      h('p', 'muted small', 'Účet začne fungovat po ověření e-mailu. Do té doby můžete pracovat lokálně jako bez přihlášení.'),
     );
-    const say = h('p', 'acc-error');
-    say.setAttribute('role', 'alert');
-    f.append(say);
     const actions = h('div', 'dlg-actions');
-    const later = btn('btn', 'Později');
+    const later = btn('btn', 'Zavřít');
     later.addEventListener('click', () => host.close());
-    const again = btn('btn', 'Poslat znovu');
-    again.addEventListener('click', async () => {
-      again.disabled = true;
-      try {
-        await calls.resendVerification();
-        say.textContent = 'Odesláno. Zkontrolujte i složku se spamem.';
-      } catch (e) {
-        say.textContent = authErrorText(e);
-      } finally {
-        again.disabled = false;
-      }
-    });
-    const done = btn('btn primary', 'Už jsem ověřil');
-    done.addEventListener('click', async () => {
-      done.disabled = true;
-      try {
-        const u = await calls.refreshAccount();
-        if (u) await host.signedIn(u);
-        if (u?.verified) {
-          host.close();
-          return;
-        }
-        say.textContent = 'E-mail zatím není ověřený. Otevřete odkaz z e-mailu (i ve spamu) a zkuste to znovu.';
-      } catch (e) {
-        say.textContent = authErrorText(e);
-      } finally {
-        done.disabled = false;
-      }
-    });
-    actions.append(later, h('span', 'spacer'), again, done);
+    const back = btn('btn primary', 'Přihlásit se');
+    back.addEventListener('click', () => signInDialog(host, calls, 'signin', email));
+    actions.append(later, back);
     f.append(actions);
-    setTimeout(() => done.focus());
+    setTimeout(() => back.focus());
   });
 }
 

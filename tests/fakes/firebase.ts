@@ -14,8 +14,8 @@ type Op = { op: 'set' | 'update' | 'delete'; ref: Ref; d?: Data };
 export const store = new Map<string, Data>();
 /** Paths whose `get` is denied besides the rule below. */
 export const denyRead = new Set<string>();
-/** The signed-in account (request.auth.uid). */
-export const auth = { uid: 'u1' };
+/** The signed-in account (request.auth.uid; `email` = its verified e-mail, '' = none – D-183). */
+export const auth = { uid: 'u1', email: '' };
 /**
  * firestore.rules `allow get` of projects/{pid}: owner, or a link 'view' / 'edit'. It reads
  * `resource.data`, so a project that does not exist is denied too (not "not found").
@@ -25,7 +25,11 @@ export const rules = { getMissing: false };
 const denied = (path: string) => {
   if (denyRead.has(path)) return true;
   const d = store.get(path);
-  if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit');
+  // The role by e-mail (D-183): the project's team lists the account's e-mail.
+  const member = (pid: string) => !!auth.email && !!(store.get(`teams/${pid}`)?.roles as Record<string, unknown> | undefined)?.[auth.email];
+  if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit' || member(path.slice(9)));
+  // A team: the owner of its project and the people in it.
+  if (/^teams\/[^/]+$/.test(path)) return !(store.get(`projects/${path.slice(6)}`)?.owner === auth.uid || member(path.slice(6)));
   return false;
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */

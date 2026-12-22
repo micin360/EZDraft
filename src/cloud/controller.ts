@@ -17,10 +17,10 @@ import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import * as account from './account';
-import { changePasswordDialog, signInDialog, verifyDialog, type AccountCalls, type AccountHost } from './accountview';
+import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
 import { passwordStrength } from './password';
 import { peopleSection } from './peopleview';
-import type { Person, PersonRole } from './people';
+import { readPeople, type Person, type PersonRole } from './people';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -37,6 +37,7 @@ import {
   setLinkAccess,
   shareLink,
   updatePeople,
+  readTeam,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
@@ -141,7 +142,6 @@ const accountCalls: AccountCalls = {
   signUpEmail: account.signUpEmail,
   resetPassword: account.resetPassword,
   resendVerification: account.resendVerification,
-  refreshAccount: account.refreshAccount,
   changePassword: account.changePassword,
   strength: passwordStrength,
 };
@@ -590,7 +590,6 @@ export class CloudController {
     if (!cloudConfig) return [];
     if (!u) return [{ label: 'Přihlásit se…', action: () => void this.signInInteractive() }];
     const items: MenuItem[] = [];
-    if (u.password && !u.verified) items.push({ label: '⚠ Ověřit e-mail…', action: () => verifyDialog(this.accountHost(), accountCalls, u, null) });
     if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void this.connectDrive() });
     if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.accountHost(), accountCalls, u) });
     return items;
@@ -1506,7 +1505,6 @@ export class CloudController {
     }
     b.append(document.createTextNode(this.user.name.split(' ')[0]));
     if (!hasDriveAccess() && !this.user.password) b.append(document.createTextNode(' ⚠'));
-    if (this.user.password && !this.user.verified) b.append(document.createTextNode(' ⚠'));
     b.setAttribute('aria-label', `Účet ${this.user.name}`);
     b.addEventListener('click', () => {
       const r = b.getBoundingClientRect();
@@ -1679,8 +1677,9 @@ export class CloudController {
               update: (change) => updatePeople(pid, change),
               otherProjects: async () => {
                 if (!user) return [];
-                const all = await listCloudProjects(user);
-                return all.filter((p) => p.id !== pid && (p.owner === user.uid || p.member === 'admin'));
+                const all = (await listCloudProjects(user)).filter((p) => p.id !== pid && (p.owner === user.uid || p.member === 'admin'));
+                // The owner's own teams are not in the list (it reads only the teams with the account's e-mail).
+                return Promise.all(all.map(async (p) => (p.owner === user.uid ? { ...p, people: readPeople(await readTeam(p.id).catch(() => ({}))) } : p)));
               },
             },
             changed: (list) => {

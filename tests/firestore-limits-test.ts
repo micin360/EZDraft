@@ -3,8 +3,8 @@
 // limits (tests/fakes/firebase.ts `limits`): a document ≤ 1 MiB, a commit ≤ 10 MiB.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
-import { createCloudProject, FirestoreTransport, listCloudProjects, roleOf, updatePeople } from '../src/cloud/firestore';
+import { afterGetFromServer, auth as fakeAuth, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
+import { createCloudProject, deleteCloudProject, FirestoreTransport, listCloudProjects, readTeam, roleOf, updatePeople } from '../src/cloud/firestore';
 import { SharedGoneError } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
@@ -591,25 +591,36 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   eq('L17 ...and removed with its chunks', await until(() => !store.has('projects/pL17old') && !store.has('projects/pL17old/state/v1_0'), 1_000), true);
 }
 
-// L17b. Shared by e-mail (D-183): a verified account finds the project before it ever opened it; with the
-// rules older than D-183 (query refused) the rest of the list stays as it was.
+// L17b. Shared by e-mail (D-183): the people are the project's team (teams/{pid}); a verified account
+// finds the project through its team before it ever opened it; with the rules older than D-183 (query
+// refused) the rest of the list stays as it was.
 {
-  store.set('projects/pL17bNamed', { title: 'n', owner: 'u2', link: 'off', visitors: [], stateVersion: 'v1', createdAt: Date.now(), updatedAt: Date.now(), people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' } });
+  store.set('projects/pL17bNamed', { title: 'n', owner: 'u2', link: 'off', visitors: [], stateVersion: 'v1', createdAt: Date.now(), updatedAt: Date.now() });
+  store.set('teams/pL17bNamed', { people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' } });
+  // A team whose project is gone (sharing ended meanwhile): never listed.
+  store.set('teams/pL17bGone', { people: ['eva@example.com'], roles: { 'eva@example.com': 'editor' } });
+  fakeAuth.email = 'eva@example.com';
   const eva = { uid: 'u1', name: 'Eva', email: 'Eva@Example.com', photo: null, verified: true, password: true, google: false } as never;
   const unverified = { ...(eva as object), verified: false } as never;
   const ids = async (u: never) => (await listCloudProjects(u)).map((p) => p.id).filter((id) => id.startsWith('pL17'));
-  const named = (await listCloudProjects(eva)).find((p) => p.id === 'pL17bNamed');
-  eq('L17b verified: listed with the role', [named?.member, named?.people], ['viewer', [{ email: 'eva@example.com', role: 'viewer' }]]);
+  const all = await listCloudProjects(eva);
+  const named = all.find((p) => p.id === 'pL17bNamed');
+  eq('L17b verified: listed with the role and the people', [named?.member, named?.people], ['viewer', [{ email: 'eva@example.com', role: 'viewer' }]]);
+  eq('L17b a team without its project: not listed', all.some((p) => p.id === 'pL17bGone'), false);
   eq('L17b not verified: not listed', (await ids(unverified)).includes('pL17bNamed'), false);
   oldRules.on = true;
   const before = await ids(eva).catch((e: Error) => e.message);
   oldRules.on = false;
   eq('L17b rules before D-183: the rest listed, nothing thrown', Array.isArray(before) && before.includes('pL17done') && !before.includes('pL17bNamed'), true);
+  eq('L17b readTeam: a member reads it, a stranger gets none', [(await readTeam('pL17bNamed')).people, await ((fakeAuth.email = 'x@example.com'), readTeam('pL17bNamed'))], [['eva@example.com'], {}]);
+  fakeAuth.email = '';
   store.delete('projects/pL17bNamed');
+  store.delete('teams/pL17bNamed');
+  store.delete('teams/pL17bGone');
 }
 
 // L17c. The role by e-mail (D-183) and the people's writes: the higher of the link and the listed role; a
-// Správce edits; only a verified e-mail counts; a share with people is never taken for an unfinished one.
+// Správce edits; only a verified e-mail counts; the team written apart from the project, removed with it.
 {
   const d = { owner: 'u2', link: 'off', people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' } };
   const u = (email: string, verified = true) => ({ uid: 'u1', email, verified });
@@ -617,17 +628,15 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   eq('L17c roleOf: unverified e-mail = no role', roleOf(d, u('a@example.com', false)), null);
   eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit' }, u('v@example.com')), roleOf({ ...d, link: 'view' }, u('e@example.com'))], ['editor', 'editor']);
   eq('L17c roleOf: the owner stays the owner', roleOf(d, { uid: 'u2', email: 'v@example.com', verified: true }), 'owner');
-  const now = Date.now();
-  store.set('projects/pL17cP', { title: 'P', owner: 'u1', link: 'off', visitors: [], stateVersion: '', creating: true, createdAt: now - 2 * 3_600_000, updatedAt: 1, people: ['a@example.com'], roles: { 'a@example.com': 'viewer' } });
-  const listed = (await listCloudProjects({ uid: 'u1', name: 'Eva', email: '', photo: null, verified: false, password: false, google: true })).some((p) => p.id === 'pL17cP');
-  eq('L17c a share with people is never removed as unfinished', [listed, store.has('projects/pL17cP')], [true, true]);
+  store.set('projects/pL17cP', { title: 'P', owner: 'u1', link: 'off', visitors: [], stateVersion: 'v1', createdAt: 1, updatedAt: 1 });
   const written = await updatePeople('pL17cP', (l) => [...l, { email: 'n@example.com', role: 'editor' }]);
-  const x = store.get('projects/pL17cP')!;
-  eq('L17c updatePeople: both fields written, the list returned', [x.people, x.roles, written.map((p) => p.email), (x.updatedAt as number) > 1], [['a@example.com', 'n@example.com'], { 'a@example.com': 'viewer', 'n@example.com': 'editor' }, ['a@example.com', 'n@example.com'], true]);
-  store.set('projects/pL17cP', { ...x, updatedAt: 1 });
+  const t = store.get('teams/pL17cP')!;
+  eq('L17c updatePeople: the team written (both fields), the project untouched, the list returned', [t.people, t.roles, (t.updatedAt as number) > 0, store.get('projects/pL17cP')!.people, written.map((p) => p.email)], [['n@example.com'], { 'n@example.com': 'editor' }, true, undefined, ['n@example.com']]);
+  store.set('teams/pL17cP', { ...t, updatedAt: 1 });
   await updatePeople('pL17cP', (l) => l);
-  eq('L17c updatePeople: nothing changed – nothing written', store.get('projects/pL17cP')!.updatedAt, 1);
-  store.delete('projects/pL17cP');
+  eq('L17c updatePeople: nothing changed – nothing written', store.get('teams/pL17cP')!.updatedAt, 1);
+  await deleteCloudProject('pL17cP');
+  eq('L17c ending the share removes the team too', [store.has('projects/pL17cP'), store.has('teams/pL17cP')], [false, false]);
   eq('L17c updatePeople: the share ended', await updatePeople('pL17cP', (l) => l).then(() => 'written', (e: unknown) => e instanceof SharedGoneError), true);
 }
 
