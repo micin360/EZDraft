@@ -223,6 +223,40 @@ function cslDate(v: unknown, full: boolean): string {
   return full ? raw : /\d{4}/.exec(raw)?.[0] ?? raw;
 }
 
+/**
+ * One CSL-JSON item as a source (also Zotero's `csljson` of an item, #285); null without a title and an author.
+ * Its `id` is never read (Zotero's carries the account's number; a bare id of Mendeley / EndNote is no key).
+ */
+export function cslToRef(o: Record<string, unknown>): Omit<Reference, 'id'> | null {
+  const ref: Omit<Reference, 'id'> = {
+    type: CSL_TYPES[sv(o.type)] ?? 'other',
+    title: sv(o.title),
+    authors: cslNames(o.author ?? o.director ?? o.interviewer),
+  };
+  const eds = cslNames(o.editor);
+  if (eds.length) ref.editors = eds;
+  const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
+    if (v) ref[k] = v;
+  };
+  // Only a real citation key: a bare CSL `id` („1“, „ITEM-1“ from Mendeley / EndNote) would make unrelated
+  // sources of two libraries „the same“ and an update overwrite one with the other.
+  set('key', sv(o['citation-key']));
+  set('year', cslDate(o.issued, false));
+  set('container', sv(o['container-title']));
+  set('publisher', sv(o.publisher));
+  set('place', sv(o['publisher-place']) || sv(o['event-place']));
+  set('edition', sv(o.edition));
+  set('volume', sv(o.volume));
+  set('issue', sv(o.issue));
+  set('pages', sv(o.page).replace(/\s*-+\s*/g, '–'));
+  set('doi', sv(o.DOI));
+  set('url', sv(o.URL));
+  set('isbn', sv(o.ISBN));
+  set('accessed', cslDate(o.accessed, true));
+  set('lang', sv(o.language));
+  return ref.title || ref.authors.length ? ref : null;
+}
+
 export function parseCslJson(text: string): ParsedImport {
   const out: ParsedImport = { refs: [], quotes: [], errors: [] };
   let data: unknown;
@@ -238,38 +272,12 @@ export function parseCslJson(text: string): ParsedImport {
       out.errors.push(`Záznam ${i + 1}: není to položka.`);
       return;
     }
-    const o = it as Record<string, unknown>;
-    const ref: Omit<Reference, 'id'> = {
-      type: CSL_TYPES[sv(o.type)] ?? 'other',
-      title: sv(o.title),
-      authors: cslNames(o.author ?? o.director ?? o.interviewer),
-    };
-    const eds = cslNames(o.editor);
-    if (eds.length) ref.editors = eds;
-    const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
-      if (v) ref[k] = v;
-    };
-    // Only a real citation key: a bare CSL `id` („1“, „ITEM-1“ from Mendeley / EndNote) would make unrelated
-    // sources of two libraries „the same“ and an update overwrite one with the other.
-    set('key', sv(o['citation-key']));
-    set('year', cslDate(o.issued, false));
-    set('container', sv(o['container-title']));
-    set('publisher', sv(o.publisher));
-    set('place', sv(o['publisher-place']) || sv(o['event-place']));
-    set('edition', sv(o.edition));
-    set('volume', sv(o.volume));
-    set('issue', sv(o.issue));
-    set('pages', sv(o.page).replace(/\s*-+\s*/g, '–'));
-    set('doi', sv(o.DOI));
-    set('url', sv(o.URL));
-    set('isbn', sv(o.ISBN));
-    set('accessed', cslDate(o.accessed, true));
-    set('lang', sv(o.language));
-    if (!ref.title && !ref.authors.length) {
+    const ref = cslToRef(it as Record<string, unknown>);
+    if (!ref) {
       out.errors.push(`Záznam ${i + 1}: chybí název i autor.`);
       return;
     }
-    const note = sv(o.note);
+    const note = sv((it as Record<string, unknown>).note);
     out.refs.push({ ref, quotes: note ? parseNoteText(/<[a-z][\s\S]*>/i.test(note) ? htmlToText(note) : note) : [] });
   });
   return out;

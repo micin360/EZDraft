@@ -63,11 +63,12 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
   // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
   // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
-  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', created: 'silent', updated: 'silent', o: 'silent' },
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', created: 'silent', updated: 'silent', o: 'silent', zotero: 'silent' },
   links: { k: 'silent', id: 'silent' },
   // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
-  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
-  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value' },
+  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost). A link to
+  // Zotero (D-193) is one silent value (never mixed of two sides; another content than its hash = an edit here).
+  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value', zotero: 'silent' },
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
