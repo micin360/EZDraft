@@ -147,6 +147,7 @@ attacker.doc.transact(() => {
   m('strips').set('s9', JSON.stringify({ day: 'd1', o: 9 }));
   m('sdays').set('d9', '[1,2,3]');
   m('f').set('meta', '"jen text"');
+  m('meta').set('title', '{"x":1}'); // #419: a field item that is no text
   m('f').set('noteTags', '[null, {"id":"t1","name":"X","color":"#f00"}]');
   m('f').set('plotLines', '{nevalidní');
   m('revmarks').set('a1', '{bad');
@@ -202,7 +203,8 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   victim.pushData(edited);
   const after = JSON.parse(dump(victim)) as Record<string, unknown>;
   const changed = Object.keys({ ...before, ...after }).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]));
-  eq('only the edited entry changed', changed, ['notes/n1']);
+  // #419: the first real edit converts the old `f/meta` (here a broken one) to field items – it goes with it.
+  eq('only the edited entry changed (and the old f/meta converted)', changed, ['f/meta', 'notes/n1']);
   eq('edit readable on the other replica', (Y.applyUpdate(attacker.doc, Y.encodeStateAsUpdate(victim.doc)), attacker.read(clone(base)).notes[0].text), 'Upravená poznámka');
   eq('corrupted entries were not deleted', ['notes/bad', 'notes/num', 'bible/e3', 'sdays/d9', 'f/plotLines'].every((k) => k in after), true);
 }
