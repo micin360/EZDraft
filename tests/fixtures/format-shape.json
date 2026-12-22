@@ -1,5 +1,5 @@
 {
- "level": 13,
+ "level": 14,
  "shape": {
   "Project": [
    "beatBoard",
@@ -59,6 +59,7 @@
    "character",
    "dialogue",
    "general",
+   "note",
    "parenthetical",
    "scene",
    "shot",
@@ -509,6 +510,7 @@
    "character",
    "dialogue",
    "general",
+   "note",
    "parenthetical",
    "scene",
    "shot",
