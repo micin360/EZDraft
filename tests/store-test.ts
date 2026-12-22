@@ -6588,5 +6588,14 @@ eq('no network request was made', network, 0);
   eq('G4 #229 Save as: `before` after the folder, the copy without the sharing', [ok, log, !!copy, copy ? copy[1].includes('kolegaPid') : null], [true, ['pick', 'pick', 'before'], true, false]);
 }
 
+// #350: how far two versions are apart counts a cue's dual dialogue mark (a version told apart by it alone).
+{
+  const { distance } = await import('../src/store');
+  const p = newProject();
+  p.blocks = [{ id: 'c1', type: 'character', text: 'ANNA' }, { id: 'd1', type: 'dialogue', text: 'Ahoj.' }, { id: 'c2', type: 'character', text: 'BOB' }];
+  const q = { ...p, blocks: p.blocks.map((b) => (b.id === 'c2' ? { ...b, dual: 1 as const } : b)) };
+  eq('#350 distance: the same blocks = 0, a dual mark more = the block in neither (2)', [distance(p, { ...p, blocks: p.blocks.map((b) => ({ ...b })) }), distance(p, q)], [0, 2]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

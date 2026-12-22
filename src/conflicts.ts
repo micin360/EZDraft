@@ -257,6 +257,7 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
     if (x.quote && has(x.quote)) x.quote = strip(x.quote);
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
+  for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
   // The intro pages (#344, D-168) merge as a longer text: printed without markers.
   const intro = (out.meta as { intro?: string }).intro;
   if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
@@ -370,6 +371,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'rnote') root = byId(p.research?.notes, item);
   else if (col === 'rref') root = byId(p.research?.refs, item);
   else if (col === 'rcite') root = byId(p.research?.cites, item);
+  else if (col === 'alt') root = byId(p.alts, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -462,6 +464,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Zdroj${name(p.research?.refs) ? ` „${name(p.research?.refs)}“` : ''} · ${sub}`;
     case 'rcite':
       return `Citace ve scénáři · ${sub}`;
+    case 'alt':
+      return `Alternativa odstavce · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':
