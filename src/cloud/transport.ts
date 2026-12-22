@@ -161,6 +161,9 @@ export class LocalTransport implements Transport {
   private me: PresenceInfo | null = null;
   private timer = 0;
   private answerWaitMs: number;
+  private stopped = false;
+  /** Ends the wait for the first answer (while start waits). */
+  private answered: (() => void) | null = null;
 
   /** `answerWaitMs`: the longest wait for the first answer to 'hello' (it goes on at once when one comes). */
   constructor(room: string, opts: { answerWaitMs?: number } = {}) {
@@ -171,13 +174,15 @@ export class LocalTransport implements Transport {
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
     this.h = h;
     let connecting = true;
-    let answered!: () => void;
-    const answer = new Promise<void>((r) => (answered = () => r()));
+    const answer = new Promise<void>((r) => (this.answered = () => r()));
     this.ch.onmessage = (e: MessageEvent<Msg>) => {
       const m = e.data;
       if (m.from === clientId) return;
       switch (m.t) {
         case 'hello':
+          // A window still waiting for the room's document has none to give: an empty answer would be taken as
+          // the room's (only the first is taken) and hide the host's (#381).
+          if (connecting) break;
           this.post({ t: 'state', from: clientId, to: m.from, u: toB64(currentState()) });
           if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
           break;
@@ -185,9 +190,9 @@ export class LocalTransport implements Transport {
           // Only the first full state is accepted, while connecting; later ones could come from another
           // independent copy of the room and would duplicate the document.
           if (m.to === clientId && connecting) {
-            connecting = false;
             h.update(fromB64(m.u));
-            answered();
+            connecting = false;
+            this.answered?.();
           }
           break;
         case 'update':
@@ -210,6 +215,8 @@ export class LocalTransport implements Transport {
     await Promise.race([answer, new Promise<void>((r) => (limit = setTimeout(r, this.answerWaitMs)))]);
     clearTimeout(limit);
     connecting = false;
+    this.answered = null;
+    if (this.stopped) return; // stopped while waiting: no presence timer, not online
     this.timer = window.setInterval(() => {
       if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
       const now = Date.now();
@@ -230,6 +237,8 @@ export class LocalTransport implements Transport {
   }
 
   async stop() {
+    this.stopped = true;
+    this.answered?.();
     clearInterval(this.timer);
     this.post({ t: 'bye', from: clientId });
     this.ch.close();

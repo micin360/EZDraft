@@ -19,7 +19,14 @@ function host(room: string, bytes: number[], delay: number) {
   const ch = new BroadcastChannel(`aidraft-collab-${room}`);
   ch.onmessage = (e: MessageEvent) => {
     const m = e.data as { t: string; from: string };
-    if (m.t === 'hello') setTimeout(() => ch.postMessage({ t: 'state', from: `host-${bytes[0]}`, to: m.from, u: b64(bytes) }), delay);
+    if (m.t !== 'hello') return;
+    setTimeout(() => {
+      try {
+        ch.postMessage({ t: 'state', from: `host-${bytes[0]}`, to: m.from, u: b64(bytes) });
+      } catch {
+        /* closed by the test */
+      }
+    }, delay);
   };
   return ch;
 }
@@ -70,6 +77,61 @@ eq('limits: a joining window waits up to 3 s, the host up to 400 ms', [LOCAL_ANS
   eq('answer at once: start ends right after it, not after the limit', [r.updates, r.ms < 10_000], [[[5]], true]);
   await r.t.stop();
   other.close();
+}
+{
+  // An answer after the limit is not taken (the window went on without the room's document).
+  const other = host('po-limitu', [4], 600);
+  const r = await join('po-limitu', 200);
+  await wait(800);
+  eq('answer after the limit: not taken', [r.updates, r.ms < 600], [[], true]);
+  await r.t.stop();
+  other.close();
+}
+{
+  // A full state for another window is not this window's answer: the wait goes on to the right one.
+  const ch = new BroadcastChannel('aidraft-collab-cizi');
+  ch.onmessage = (e: MessageEvent) => {
+    const m = e.data as { t: string; from: string };
+    if (m.t !== 'hello') return;
+    ch.postMessage({ t: 'state', from: 'host-x', to: 'jine-okno', u: b64([9]) });
+    setTimeout(() => ch.postMessage({ t: 'state', from: 'host-x', to: m.from, u: b64([6]) }), 100);
+  };
+  const r = await join('cizi', 3000);
+  eq('a state for another window: not taken, the right one is', r.updates, [[6]]);
+  await r.t.stop();
+  ch.close();
+}
+{
+  // A window still waiting for the room's document does not answer another's hello (its empty document would be
+  // taken as the room's); once it has gone on, it does.
+  const ch = new BroadcastChannel('aidraft-collab-soubeh');
+  const answers: string[] = [];
+  ch.onmessage = (e: MessageEvent) => {
+    const m = e.data as { t: string; to?: string };
+    if (m.t === 'state' && m.to === 'jine-okno') answers.push('state');
+  };
+  const joining = join('soubeh', 400);
+  await wait(100);
+  ch.postMessage({ t: 'hello', from: 'jine-okno' });
+  await wait(100);
+  const whileWaiting = answers.length;
+  const r = await joining;
+  ch.postMessage({ t: 'hello', from: 'jine-okno' });
+  for (let k = 0; k < 50 && !answers.length; k++) await wait(20);
+  eq('while waiting itself: no answer to another hello; afterwards: answered', [whileWaiting, answers.length], [0, 1]);
+  await r.t.stop();
+  ch.close();
+}
+{
+  // Stopped while waiting: start ends at once, not online, no presence timer left running.
+  const statuses: string[] = [];
+  const t = new LocalTransport('zastaveno', { answerWaitMs: 20_000 });
+  const t0 = Date.now();
+  const started = t.start({ update: () => undefined, peers: () => undefined, status: (s) => void statuses.push(s) }, () => new Uint8Array());
+  await wait(50);
+  await t.stop();
+  await started;
+  eq('stopped while waiting: start ends at once, not online', [Date.now() - t0 < 10_000, statuses], [true, []]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
