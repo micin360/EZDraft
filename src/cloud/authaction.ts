@@ -110,7 +110,7 @@ function nextSteps(done: string): HTMLElement[] {
 }
 
 /** One password field (the account's or a new one). */
-function passwordField(label: string, autocomplete: string): { label: HTMLLabelElement; input: HTMLInputElement } {
+function passwordField(label: string, autocomplete: 'current-password' | 'new-password'): { label: HTMLLabelElement; input: HTMLInputElement } {
   const wrap = h('label', 'acc-field', label);
   const input = h('input');
   input.type = 'password';
