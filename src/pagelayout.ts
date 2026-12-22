@@ -3,7 +3,7 @@
  * smallest change of the vertical margins and line spacing (within LAYOUT_LIMITS) that meets it, the
  * steps of Zpět / Znovu and the words shown for them. Pure logic – the dialog is in pagetargetview.ts.
  */
-import { blockLines, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
+import { blockHeights, paginateLines, linesPerPage, STANDARD_RULES, type PageRules } from './paginate';
 import {
   cleanPageLayout,
   isStandardGeometry,
@@ -70,7 +70,7 @@ export interface FitResult {
  * limits: the geometry coming closest (the least change among equally close ones).
  */
 export function fitLayout(blocks: Block[], size: PageSize, target: number, rules: PageRules = STANDARD_RULES): FitResult {
-  const heights = blocks.map((b) => blockLines(b, rules));
+  const heights = blockHeights(blocks, rules);
   let best: { g: PageGeometry; pages: number; off: number; cost: number } | null = null;
   for (const [lines, g] of geometriesByLines(size)) {
     const pages = paginateLines(blocks, lines, heights, rules).pageCount;
@@ -84,7 +84,7 @@ export function fitLayout(blocks: Block[], size: PageSize, target: number, rules
 
 // ------------------------------------------------------------------ steps (Zpět / Znovu)
 
-export type LayoutField = 'target' | 'top' | 'bottom' | 'lpi' | 'std' | 'width' | 'breakAnywhere';
+export type LayoutField = 'target' | 'top' | 'bottom' | 'lpi' | 'std' | 'width' | 'breakAnywhere' | 'splitDual';
 type Fields = Partial<Record<LayoutField, number | true | undefined>>;
 
 /** A change of the page layout: the fields it changes, from what to what (D-140: only those are checked). */
@@ -93,10 +93,10 @@ export interface LayoutStep {
   to: Fields;
 }
 
-const FIELDS: LayoutField[] = ['target', 'top', 'bottom', 'lpi', 'std', 'width', 'breakAnywhere'];
+const FIELDS: LayoutField[] = ['target', 'top', 'bottom', 'lpi', 'std', 'width', 'breakAnywhere', 'splitDual'];
 
 /** The layout's fields as they are (the standard geometry when the project has none). */
-export function layoutFields(p: Pick<Project, 'pageLayout'>): Required<Pick<PageLayout, 'top' | 'bottom' | 'lpi'>> & Pick<PageLayout, 'target' | 'std' | 'width' | 'breakAnywhere'> {
+export function layoutFields(p: Pick<Project, 'pageLayout'>): Required<Pick<PageLayout, 'top' | 'bottom' | 'lpi'>> & Pick<PageLayout, 'target' | 'std' | 'width' | 'breakAnywhere' | 'splitDual'> {
   const l = p.pageLayout;
   return { ...STANDARD_GEOMETRY, ...(l ?? {}) };
 }
@@ -148,6 +148,8 @@ export const keepStandardStep = (p: Pick<Project, 'pageLayout'>, keep: boolean) 
 export const widthStep = (p: Pick<Project, 'pageLayout'>, width: 60 | 61) => layoutStep(p, { width: width === 61 ? 61 : undefined });
 /** Paragraphs and speeches break between any lines (true) or only at the end of a sentence (#298). */
 export const breakStep = (p: Pick<Project, 'pageLayout'>, anywhere: boolean) => layoutStep(p, { breakAnywhere: anywhere ? true : undefined });
+/** A dual dialogue may break across pages (true) or is kept whole (#350, D-170). */
+export const dualSplitStep = (p: Pick<Project, 'pageLayout'>, split: boolean) => layoutStep(p, { splitDual: split ? true : undefined });
 
 /** The project keeps the standard layout (Nastavení, D-148). */
 export const keepsStandard = (p: Pick<Project, 'pageLayout'>): boolean => p.pageLayout?.std === true;
