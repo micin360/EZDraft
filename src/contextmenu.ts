@@ -201,7 +201,11 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
     }
     menu.append(b);
   }
-  document.body.append(menu);
+  // Opened from a modal dialog: inside it (the top layer), else the page under the dialog is inert and covers it.
+  // (Its opener, else the focused element: a right click or Shift+F10 in the dialog; a submenu next to its root.)
+  const from = opener ?? (document.activeElement as HTMLElement | null);
+  const dialog = typeof from?.closest === 'function' ? from.closest('dialog[open]') : null;
+  ((level > 0 ? stack[0]?.parentNode : null) ?? dialog ?? document.body).append(menu);
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   let left = x;
