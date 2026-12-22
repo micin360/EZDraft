@@ -68,7 +68,7 @@ eq('summary', [sum.total, sum.shootingDays, sum.perDay, sum.byCategory], [
   224000,
   3,
   74666.67,
-  { atl: 150000, cast: 33000, crew: 24000, locations: 10000, equipment: 7000, post: 0 },
+  { atl: 150000, cast: 33000, crew: 24000, wardrobe: 0, locations: 10000, equipment: 7000, post: 0 },
 ]);
 
 // Dynamic: schedule changes -> budget changes
@@ -102,6 +102,14 @@ eq('csv: formulas never run (description, note, title)', [f.split('\r\n').find((
   const n = normalizeProject(bad);
   eq('normalized budget', n.budget, { currency: 'CZK', items: [{ id: 'x', category: 'atl', description: '', unit: 'flat', quantity: 0, rate: 0, note: '', perShootDay: true }] });
   eq('negative day rate dropped', 'dayRate' in n.bible.entities[0], false);
+  // Costumes and make-up have their own group (owner after G4 of #349): a manual line in it is kept.
+  const w = clone(p);
+  w.budget.items = [newItem('wardrobe', { description: 'Paruky', rate: 1500 })];
+  const nw = normalizeProject(w);
+  eq('a line of „Kostýmy a masky“ stays in its group', nw.budget.items[0].category, 'wardrobe');
+  const wl = budgetLines(nw, getScenes(nw.blocks));
+  const ws = summarize(wl, 0);
+  eq('… and its sum is the group’s, not the crew’s', [ws.byCategory.wardrobe >= 1500, budgetCsv(wl, ws, 'CZK', 'X').includes('Kostýmy a masky')], [true, true]);
 }
 
 // Sync + merge

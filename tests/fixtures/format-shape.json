@@ -1,5 +1,5 @@
 {
- "level": 26,
+ "level": 28,
  "shape": {
   "Project": [
    "alts",
@@ -354,7 +354,8 @@
    "crew",
    "equipment",
    "locations",
-   "post"
+   "post",
+   "wardrobe"
   ],
   "Project.budget.items.unit=": [
    "day",
@@ -663,7 +664,9 @@
    "at",
    "base",
    "id",
+   "mt",
    "name",
+   "ob",
    "of"
   ],
   "Project.branches": [
