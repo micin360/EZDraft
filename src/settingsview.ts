@@ -6,7 +6,7 @@
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
-import { BREAKS, WIDTHS } from './pagerules';
+import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 
 let dlg: HTMLDialogElement | null = null;
 
@@ -21,6 +21,8 @@ export interface ProjectSettings {
   pageRules(): PageRules;
   setPageWidth(width: 60 | 61): void;
   setBreakAnywhere(anywhere: boolean): void;
+  /** A dual dialogue may break across pages (#350, D-170). */
+  setSplitDual(split: boolean): void;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -103,6 +105,7 @@ function build(): HTMLDialogElement {
           <h3 id="set-h-typing">Psaní scénáře</h3>
           <label class="set-radio"><input type="checkbox" name="autoCapitalize" aria-describedby="set-typing-hint"><span><b>Automatická velká písmena</b><small>První písmeno věty v akci a dialogu.</small></span></label>
           <label class="set-radio"><input type="checkbox" name="smartPunctuation" aria-describedby="set-typing-hint"><span><b>Typografické uvozovky a pomlčky</b><small>${SMART_PUNCT_HINT}</small></span></label>
+          <label class="set-radio"><input type="checkbox" name="focusFullscreen"><span><b>Režim soustředění na celou obrazovku</b><small>Režim soustředění (Ctrl+Shift+F) přepne i okno na celou obrazovku; po ukončení se vrátí.</small></span></label>
           <p id="set-typing-hint" class="muted small">Platí jen pro nově psaný text – napsaný ani vložený text se nemění. Náhradu vrátí Zpět (Ctrl+Z), zůstane napsaný znak.</p>
         </section>
         <section class="set-sec" aria-labelledby="set-h-versions">
@@ -163,6 +166,13 @@ function build(): HTMLDialogElement {
                 `<label class="set-radio"><input type="radio" name="pageBreak" value="${v ? 'any' : 'sentence'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
             ).join('')}
           </fieldset>
+          <fieldset class="set-radios">
+            <legend>Dvojitý dialog přes stranu</legend>
+            ${DUAL_SPLITS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="dualSplit" value="${v ? 'split' : 'whole'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
           <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
         </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
@@ -203,6 +213,8 @@ function build(): HTMLDialogElement {
     const box = d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!;
     box.addEventListener('change', () => stored(setSetting(k, box.checked ? 'on' : 'off')));
   }
+  const focusFull = d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!;
+  focusFull.addEventListener('change', () => stored(setSetting('focusFullscreen', focusFull.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
@@ -223,6 +235,11 @@ function build(): HTMLDialogElement {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.addEventListener('change', () => {
       if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
+    });
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setSplitDual(r.value === 'split');
     });
   }
   // Other modules' sections, before the error line.
@@ -250,6 +267,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   for (const k of ['autoCapitalize', 'smartPunctuation'] as const) d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked = getSetting(k) === 'on';
+  d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!.checked = getSetting('focusFullscreen') === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   const orphans = projectSettings?.orphanMode() ?? 'keep';
@@ -263,13 +281,17 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
     r.checked = r.value === std;
     r.disabled = ro;
   }
-  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false };
+  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
     r.checked = r.value === String(rules.width);
     r.disabled = ro;
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
+    r.disabled = ro;
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="dualSplit"]')) {
+    r.checked = r.value === (rules.splitDual ? 'split' : 'whole');
     r.disabled = ro;
   }
   for (const x of extraSections) {

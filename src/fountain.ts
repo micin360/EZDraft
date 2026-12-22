@@ -9,6 +9,7 @@
  */
 import { Block, ElementType, TitleMeta, uid } from './types';
 import { FOUNTAIN_SCENE_RE, SCENE_RE } from './scenes';
+import { dualPairs } from './dual';
 
 const TITLE_KEYS: Record<string, keyof TitleMeta> = {
   title: 'title',
@@ -260,7 +261,9 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
       continue;
     }
     if (t.startsWith('@') || (prevBlank && !nextBlank && !t.startsWith('!') && isCharacterCue(t))) {
-      push('character', t.replace(/^@/, '').replace(/\s*\^$/, '').trim());
+      const cue = push('character', t.replace(/^@/, '').replace(/\s*\^$/, '').trim());
+      // „^“: the second speech of a dual dialogue (#350, D-170).
+      if (/\^\s*$/.test(t)) cue.dual = 1;
       inDialogue = true;
       prevBlank = false;
       continue;
@@ -312,6 +315,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
   }
 
   const speech = (t: ElementType | undefined) => t === 'character' || t === 'parenthetical' || t === 'dialogue';
+  // The right speeches of dual dialogues (#350, D-170): „^“ after the cue.
+  const right = new Set(dualPairs(blocks).map((d) => d.mid));
   let prev: ElementType | undefined;
   for (let k = 0; k < blocks.length; k++) {
     const b = blocks[k];
@@ -348,7 +353,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
       }
       case 'character': {
         const up = text.toUpperCase().replace(/\n/g, ' ').trim();
-        out.push(isCharacterCue(up) && !SCENE_RE.test(up) ? up : '@' + up);
+        const cue = isCharacterCue(up) && !SCENE_RE.test(up) ? up : '@' + up;
+        out.push(right.has(k) ? `${cue} ^` : cue);
         break;
       }
       case 'parenthetical': {

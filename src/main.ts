@@ -5,15 +5,17 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
-import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
-import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
+import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
+import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
+import { FocusView } from './focusview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
+import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -179,6 +181,7 @@ const editor = new ScriptEditor($('#script'), {
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
   // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
   smartTyping: () => smartTypingFor(state.project),
+  lockEnded: (why) => focusView.lockEnded(why),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -719,6 +722,10 @@ registerProjectSettings({
     const s = breakStep(state.project, any);
     if (s) pageLayoutStep(s);
   },
+  setSplitDual: (split) => {
+    const s = dualSplitStep(state.project, split);
+    if (s) pageLayoutStep(s);
+  },
   readOnly: isReadOnly,
 });
 
@@ -782,6 +789,8 @@ const sprintView = new SprintView(
   $<HTMLButtonElement>('#st-sprint'),
   $('#statusbar'),
 );
+// Režim soustředění and „Jen piš dál“ (#343, D-167): only on this device, focusview.ts.
+const focusView = new FocusView({ editor, inEditor: () => layoutOf(state.view, state.split) === 'editor', readOnly: isReadOnly, say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay) });
 /** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
 // Čtená zkouška (#336, D-163): reads the script aloud with the device's voices; never changes the script.
 // The voices chosen by hand are kept on this device per project, keyed by `meta.pid` (made on the first choice).
@@ -832,6 +841,7 @@ function pagesMenu(): MenuItem[] {
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
     { label: 'Šířka řádku', submenu: pageRulesMenu().width },
     { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
+    { label: 'Dvojitý dialog přes stranu', submenu: pageRulesMenu().duals },
   ];
 }
 
@@ -839,7 +849,7 @@ function pagesMenu(): MenuItem[] {
  * The rules of the pages (#298): the width preset and the sentence rule – the one in use ticked, each change
  * one step of Zpět / Znovu (also in Nastavení › Stránky).
  */
-function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
+function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[]; duals: MenuItem[] } {
   const p = state.project;
   const r = pageRules(p);
   const ro = isReadOnly();
@@ -848,6 +858,7 @@ function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
     // The one in use: ticked and disabled (the palette then offers only the switch to the other – a hint would read as a shortcut).
     width: WIDTHS.map(([w, label]) => ({ label: r.width === w ? `${label} ✓` : label, disabled: ro || r.width === w, action: () => run(widthStep(p, w)) })),
     breaks: BREAKS.map(([any, label]) => ({ label: r.anywhere === any ? `${label} ✓` : label, disabled: ro || r.anywhere === any, action: () => run(breakStep(p, any)) })),
+    duals: DUAL_SPLITS.map(([split, label]) => ({ label: !!r.splitDual === split ? `${label} ✓` : label, disabled: ro || !!r.splitDual === split, action: () => run(dualSplitStep(p, split)) })),
   };
 }
 
@@ -2285,6 +2296,7 @@ function refresh() {
   setGeometryVars($('#paper-wrap'), geo);
   setRulesVars($('#paper-wrap'), rules);
   editor.applyPagination(pag);
+  dualUi?.update();
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
   state.project.plotLines = plotMirror(state.project.beatBoard.lanes);
@@ -2342,10 +2354,13 @@ function sceneAt(blockIndex: number): number {
 
 /** The element type buttons (#297): set up with the toolbar's wiring below. */
 let elButtons: ElementBar | null = null;
+/** „Dvojitý dialog“ (#350, D-170): its button after the element types. */
+let dualUi: DualView | null = null;
 
 function updateTypeIndicator(type: ElementType) {
   $('#st-type').textContent = ELEMENT_LABELS[type];
   elButtons?.setCurrent(type);
+  dualUi?.update();
 }
 
 /** Something changed: autosave to the project's location (+ live sharing). */
@@ -4006,8 +4021,10 @@ elButtons = elementBar(
   },
   keepFocus,
 );
+dualUi = dualView($('#el-buttons'), editor, { keepFocus, readOnly: isReadOnly });
 
 const actions: Record<string, () => void> = {
+  focusMode: () => focusView.toggle(),
   fileMenu: () => {
     const b = $('#btn-file');
     const r = b.getBoundingClientRect();
@@ -4197,6 +4214,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
+  if (focusView.esc(e)) return; // Esc ends the focus mode (#343) – after the panels, dialogs and menus
   // Alt+1–9 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
@@ -4282,6 +4300,13 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
     return;
   }
+  if (e.shiftKey && letter === 'f') {
+    // Ctrl/⌘+Shift+F – Režim soustředění (#343, D-167); not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) focusView.toggle();
+    return;
+  }
   if (e.shiftKey && letter === 'g') {
     // Ctrl/⌘+Shift+G – „Psací sprint“ (#300): start, pause, stop and the history; not under another dialog,
     // a menu or the hub.
@@ -4308,6 +4333,13 @@ window.addEventListener('keydown', (e) => {
     // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
     e.preventDefault();
     if (!keyContext(document, null).modalOpen) void scriptImport.pick();
+    return;
+  }
+  if (e.shiftKey && letter === 'd') {
+    // Ctrl/⌘+Shift+D – „Dvojitý dialog“ (#350, D-170) where the script is on screen; not under a dialog or a menu.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) dualUi?.run();
     return;
   }
   if (e.shiftKey && letter === 'm') {
@@ -4364,6 +4396,7 @@ $('#script').addEventListener('contextmenu', (e) => {
   // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
   // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
   const range = sel.getRangeAt(0).cloneRange();
+  const dual = dualUi?.menuItem();
   // Opened by a finger / pen (long press) – the event's own pointer; older WebViews: the device.
   const pt = (e as Partial<PointerEvent>).pointerType;
   const touch = pt ? pt !== 'mouse' : (window.matchMedia?.('(pointer: coarse)').matches ?? false);
@@ -4373,6 +4406,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      ...(dual ? [dual] : []),
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
     { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },

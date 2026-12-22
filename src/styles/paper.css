@@ -110,6 +110,75 @@
   user-select: none;
 }
 
+/* Dual dialogue (#350, D-170): two speeches side by side – geometry must match DUAL_COL / DUAL_RIGHT /
+   DUAL_GEOMETRY in dual.ts. The editor keeps its flat list of elements: the right column's cue moves up by
+   the left column's height (--dual-up), the element after the pair down by what the left one is taller
+   (--dual-after) – editor.ts applyDuals. Printed, a pair is a row of two columns on top of each other. */
+.el[data-dual='l'] {
+  --col: 0in;
+}
+.el[data-dual='r'] {
+  --col: 3.1in;
+}
+.el[data-dual][data-type='character'] {
+  --indent: calc(var(--col) + 0.9in);
+  --w: 2in;
+}
+.el[data-dual][data-type='parenthetical'] {
+  --indent: calc(var(--col) + 0.3in);
+  --w: 2.2in;
+}
+.el[data-dual][data-type='dialogue'] {
+  --indent: var(--col);
+  --w: 2.8in;
+}
+.el[data-dual][data-type='note'] {
+  --indent: var(--col);
+  --w: 2.9in;
+}
+.script .el[data-dual-up] {
+  margin-top: var(--dual-up, 0px);
+}
+.script .el[data-dual-after] {
+  margin-top: calc(var(--line) + var(--dual-after, 0px));
+}
+.script .el[data-dual-after][data-break] {
+  margin-top: var(--dual-after, 0px);
+}
+/* A page break inside a column: only the gap between sheets is drawn (the paper is the script's) – the other
+   column's text beside it stays visible; „(MORE)“ and the cue at the column's cue. */
+.script .el[data-dual] .pg-split {
+  background: linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(var(--m) + var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--m) + var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap)),
+    transparent calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap))
+  );
+}
+.script .el[data-dual] .pg-more::before,
+.script .el[data-dual] .pg-split > .pg-cue::before {
+  left: calc(1.5in + var(--col) + 0.9in);
+  width: 2in;
+}
+.script .pg-split.twin .pg-no {
+  display: none;
+}
+.pdual {
+  display: grid;
+  margin-top: var(--line);
+}
+.print-body > .pdual:first-child,
+.sides-cut > .pdual:first-child,
+.pcol > .el:first-child {
+  margin-top: 0;
+}
+.pdual > .pcol {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
 /* Colours of the script (#278, D-147): a tint behind a coloured heading / a character's dialogue, a solid
    mark on a heading's left edge (also in print). Never changes the geometry (no padding / margin). */
 .el[data-hl] {
