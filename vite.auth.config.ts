@@ -5,7 +5,8 @@ import { defineConfig } from 'vite';
 // (`firebase deploy --only hosting`, firebase.json sends its security headers). Only this page, none of the app.
 export default defineConfig({
   clearScreen: false,
-  envPrefix: ['VITE_'],
+  // Only the Firebase web config (public by design): the desktop OAuth client of .env.local never gets in.
+  envPrefix: ['VITE_FIREBASE_'],
   build: {
     outDir: 'dist-auth',
     emptyOutDir: true,

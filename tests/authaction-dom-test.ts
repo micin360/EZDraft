@@ -2,6 +2,8 @@
 // is input from anyone: only the kind of action and the action code are taken, checked by Firebase; an
 // invalid, foreign or used link ends with a clear message and changes nothing; never a dead end.
 import { settle } from './dom-setup';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 const { readAction, renderAction, actionErrorText, APP_LINK } = await import('../src/cloud/authaction');
 
 let fails = 0;
@@ -108,6 +110,14 @@ root.querySelector<HTMLInputElement>('input[name="password"]')!.value = 'kapr-la
 await submit();
 await done;
 eq('reset: used meanwhile – said, nothing changed', [title(), root.querySelector('.acc-error')?.textContent], ['Heslo se nepodařilo změnit', INVALID]);
+
+// The page's build and its address (G4): only the Firebase web config gets in (never the desktop OAuth
+// client of .env.local); Auth on the page keeps nothing and loads no popup helper.
+const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
+eq('build: only VITE_FIREBASE_* variables', /envPrefix:\s*\[\s*'VITE_FIREBASE_'\s*\]/.test(read('vite.auth.config.ts')), true);
+const page = read('src/authpage.ts');
+eq('page: Auth in memory, no getAuth (popup/redirect helper)', [/initializeAuth\([^)]*inMemoryPersistence/.test(page), /\bgetAuth\(/.test(page)], [true, false]);
+eq('page: the code leaves the address before anything else', page.indexOf('history.replaceState') < page.indexOf('renderAction(root'), true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

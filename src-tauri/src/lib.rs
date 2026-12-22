@@ -25,7 +25,7 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_oauth::init());
     // The aidraft:// scheme (D-183): the installer registers it (tauri.conf.json); a start by such a link
-    // only brings the app up – a second start opens the Hub (windows::second_start), nothing is read from it.
+    // only brings the app up – a second start shows the running window (windows::second_start), nothing is read from it.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
 

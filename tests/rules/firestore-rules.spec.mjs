@@ -152,6 +152,13 @@ await check('people: removed = no access to the content', getDoc(doc(rea, 'proje
 await check('people: removed = no team', getDoc(doc(rea, 'teams/q1')), false);
 await check('people: removed Správce manages nothing', setDoc(doc(adm, 'teams/q1'), team([['adm@example.com', 'admin']])), false);
 await check('team: the owner removes it when sharing ends', deleteDoc(doc(own, 'teams/q1')), true);
+await check('project: a new one (no team behind its id) is created', setDoc(doc(stranger, 'projects/q1x'), { owner: 'str', link: 'off', visitors: [], stateVersion: 'v1', title: 'N' }), true);
+// A team left without its project (an older app, a half-done deletion): nobody takes it over with a new project.
+await env.withSecurityRulesDisabled(async (c) => {
+  await setDoc(doc(c.firestore(), 'teams/orphan'), team([['rea@example.com', 'admin']]));
+});
+await check('team: a new project over a team left behind is refused', setDoc(doc(stranger, 'projects/orphan'), { owner: 'str', link: 'off', visitors: [], stateVersion: 'v1', title: 'N' }), false);
+await check('team: …so its people stay hidden', getDoc(doc(stranger, 'teams/orphan')), false);
 
 await env.cleanup();
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

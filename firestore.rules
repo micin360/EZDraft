@@ -78,9 +78,12 @@ service cloud.firestore {
       // "My projects": own ones + those opened via a link (visitors); those shared by e-mail come from teams
       allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
 
+      // Never over a team left without its project (an older app, a half-done deletion): whoever created the
+      // project would read its people and appear in their „Sdíleno se mnou“ (D-183, G4).
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.link == 'off';
+        && request.resource.data.link == 'off'
+        && !exists(teamPath(pid));
 
       allow update: if signedIn() && (
         // owner: anything (title, link permission, …) – but the owner stays the owner (D-183)

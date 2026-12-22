@@ -3,7 +3,7 @@
  * role; the rules give access to an account whose e-mail is VERIFIED and listed. No DOM and no Firebase
  * here – the logic is tested in Node (tests/people-test.ts).
  *
- * In the project document (Firestore, `projects/{pid}`):
+ * In the project's team document (Firestore, `teams/{pid}` – read only by the owner and the people in it):
  *   people: string[]                 the e-mails (lower case) – for the „Sdíleno se mnou“ query
  *   roles:  { [email]: PersonRole }  the role of each of them (the same e-mails as `people`)
  */
