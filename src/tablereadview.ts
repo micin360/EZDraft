@@ -18,6 +18,8 @@ import {
   chunks,
   indexAfter,
   nextItem,
+  own as ownEntry,
+  readItem,
   PITCH_CHOICES,
   platformOf,
   RATES,
@@ -63,6 +65,7 @@ export interface SynthLike {
   cancel(): void;
   getVoices(): (VoiceInfo & SpeechSynthesisVoice)[];
   addEventListener?(type: 'voiceschanged', fn: () => void): void;
+  removeEventListener?(type: 'voiceschanged', fn: () => void): void;
 }
 
 export interface TableReadHost {
@@ -125,6 +128,10 @@ export class TableReadView {
   /** Voices chosen by hand in a project that has no id and can't get one (read-only): until it is closed. */
   private session: ProjectVoices = { t: 0, chars: {} };
   private toldMissing = false;
+  /** A start waiting for the voices: a second press joins it (never two readings at once). */
+  private starting: Promise<void> | null = null;
+  /** Bumped by stop / another project: a start still waiting for the voices doesn't begin. */
+  private startGen = 0;
   private statusEl: HTMLElement;
   private warnEl: HTMLElement;
   private playBtn: HTMLButtonElement;
@@ -268,12 +275,19 @@ export class TableReadView {
   }
 
   /** Starts reading at the caret (at the start of the script when the caret isn't in it). */
-  async play(): Promise<void> {
+  play(): Promise<void> {
+    if (this.state !== 'idle') return Promise.resolve();
+    if (!this.starting) this.starting = this.start(++this.startGen).finally(() => (this.starting = null));
+    return this.starting;
+  }
+
+  private async start(my: number): Promise<void> {
     if (!this.speech) {
       this.host.say(voiceMessage({ pool: [], all: [], missingLang: false, onlineOnly: false }, this.platform(), false)!.text);
       return;
     }
     const pool = await this.loadPool();
+    if (my !== this.startGen) return; // stopped (Esc, another project) while the voices loaded
     const msg = voiceMessage(pool, this.platform());
     if (msg?.blocking) {
       this.host.say(msg.text);
@@ -291,8 +305,19 @@ export class TableReadView {
       this.host.say('Od kurzoru už není co číst.');
       return;
     }
+    // Whatever this app's voice still says (a sample) ends first.
+    this.halt();
+    this.touchProject();
     this.state = 'playing';
     this.begin(item);
+  }
+
+  /** The project's hand-chosen voices were used now (the oldest are forgotten past PROJECTS_MAX). */
+  private touchProject() {
+    const key = this.host.projectKey();
+    const prefs = this.prefs();
+    const p = key ? ownEntry(prefs.projects, key) : undefined;
+    if (key && p) setSetting('tableRead', { ...prefs, projects: { ...prefs.projects, [key]: { ...p, t: Date.now() } } });
   }
 
   pause(): void {
@@ -305,11 +330,24 @@ export class TableReadView {
   /** Goes on from the start of the piece that was interrupted. */
   resume(): void {
     if (this.state !== 'paused' || !this.cur) return;
+    this.halt(); // a sample of „Vyzkoušet“ still speaking ends first
     this.state = 'playing';
+    // The element may have been edited or deleted during the pause: read what is there now.
+    const blocks = this.host.blocks();
+    const at = blocks.findIndex((b) => b.id === this.cur!.item.blockId);
+    const item = at >= 0 ? readItem(blocks, at, this.prefs()) : null;
+    if (!item) {
+      this.cur.part = this.cur.parts.length; // nothing of it left: go on after it
+      this.afterPart();
+      return;
+    }
+    const parts = chunks(item.text);
+    if (item.text !== this.cur.item.text) this.cur = { item, parts, part: Math.min(this.cur.part, parts.length - 1) };
     this.speakPart();
   }
 
   stop(): void {
+    this.startGen++;
     if (this.state === 'idle') return;
     this.halt();
     this.state = 'idle';
@@ -323,8 +361,9 @@ export class TableReadView {
     if (!this.cur) return;
     const blocks = this.host.blocks();
     const at = blocks.findIndex((b) => b.id === this.cur!.item.blockId);
-    const here = at >= 0 ? at : this.cur.item.index;
-    const item = nextItem(blocks, here + dir, this.prefs(), dir);
+    // A deleted element: the one now at its place is the next (indexAfter), the one before it the previous.
+    const from = at >= 0 ? at + dir : dir === 1 ? indexAfter(blocks, this.cur.item.blockId, this.cur.item.index) : this.cur.item.index - 1;
+    const item = nextItem(blocks, from, this.prefs(), dir);
     if (!item) return;
     const paused = this.state === 'paused';
     this.halt();
@@ -333,6 +372,8 @@ export class TableReadView {
 
   /** Puts the highlight back (the editor may have drawn the element anew). */
   repaint(): void {
+    // The script left the screen (another workspace): reading stops now, not at the end of the element.
+    if (this.state !== 'idle' && !this.host.scriptOnScreen()) return this.stop();
     if (this.cur) this.light(this.host.blockEl(this.cur.item.blockId));
   }
 
@@ -374,12 +415,15 @@ export class TableReadView {
   /** The voices, waiting a moment for them when there are none yet (they load asynchronously). */
   private async loadPool() {
     if (!this.voices().length && this.speech) {
+      const synth = this.speech.synth;
       await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, VOICES_WAIT_MS);
-        this.speech!.synth.addEventListener?.('voiceschanged', () => {
+        const done = () => {
           clearTimeout(t);
+          synth.removeEventListener?.('voiceschanged', done);
           resolve();
-        });
+        };
+        const t = setTimeout(done, VOICES_WAIT_MS);
+        synth.addEventListener?.('voiceschanged', done);
       });
     }
     return voicePool(this.voices(), LANG);
@@ -388,7 +432,7 @@ export class TableReadView {
   /** The voices chosen by hand in the open project. */
   private own(): ProjectVoices {
     const key = this.host.projectKey();
-    return key ? (this.prefs().projects[key] ?? { t: 0, chars: {} }) : this.session;
+    return key ? (ownEntry(this.prefs().projects, key) ?? { t: 0, chars: {} }) : this.session;
   }
 
   /** Who reads with what now: the automatic voices with the hand-chosen ones over them. */
@@ -404,7 +448,7 @@ export class TableReadView {
     if (speaker === null) return resolvePick(own.narrator, auto.narrator, pool.all);
     // A speaker without a cue among the characters (dialogue at the very top): the next automatic voice.
     const a = auto.chars.get(speaker) ?? autoVoices(pool.pool, [...auto.chars.keys(), speaker]).chars.get(speaker) ?? auto.narrator;
-    return resolvePick(own.chars[speaker], a, pool.all);
+    return resolvePick(ownEntry(own.chars, speaker), a, pool.all);
   }
 
   private begin(item: ReadItem, paused = false) {
@@ -425,11 +469,17 @@ export class TableReadView {
     this.paintBar();
     const blocks = this.host.blocks();
     const pick = this.pickFor(cur.item.speaker, blocks);
-    const voice = pick ? (this.voices().find((v) => v.voiceURI === pick.voiceURI) ?? null) : null;
+    const voice = this.deviceVoice(pick);
+    if (!voice) {
+      // Never without a voice: the browser's default one may be an online voice (the text would go out).
+      this.stop();
+      this.host.say('Hlas zařízení teď není k dispozici – čtená zkouška se zastavila. Zkontrolujte hlasy v „Hlasy čtené zkoušky“.');
+      return;
+    }
     const g = ++this.gen;
     const u = this.speech.utter(cur.parts[cur.part] ?? '');
     u.voice = voice;
-    u.lang = voice?.lang ?? LANG;
+    u.lang = voice.lang;
     u.pitch = pick?.pitch ?? 1;
     u.rate = this.prefs().rate;
     u.onstart = () => {
@@ -443,10 +493,10 @@ export class TableReadView {
     u.onerror = (e) => {
       if (g !== this.gen) return;
       this.clearWatchdog();
-      // Cancelled by ourselves (pause, skip) – nothing to say.
-      if (e.error === 'interrupted' || e.error === 'canceled') return;
+      // Our own pause / skip / stop bumps `gen` first, so this is someone else's: the system, another app or tab.
+      const cancelled = e.error === 'interrupted' || e.error === 'canceled';
       this.stop();
-      this.host.say(`Předčítání se přerušilo – hlas ohlásil chybu (${e.error ?? 'neznámá'}).`);
+      this.host.say(cancelled ? 'Čtení přerušil systém nebo jiná aplikace – čtená zkouška se zastavila.' : `Předčítání se přerušilo – hlas ohlásil chybu (${e.error ?? 'neznámá'}).`);
     };
     this.clearWatchdog();
     this.watchdog = setTimeout(() => {
@@ -455,6 +505,12 @@ export class TableReadView {
       this.host.say('Hlas zařízení neodpovídá – čtená zkouška se zastavila. Zkuste jiný hlas v „Hlasy čtené zkoušky“.');
     }, this.speech.startTimeoutMs ?? START_TIMEOUT_MS);
     this.speech.synth.speak(u);
+  }
+
+  /** The device voice of a pick; null = none here now (never an online voice). */
+  private deviceVoice(pick: VoicePick | null): Voice | null {
+    if (!pick) return null;
+    return this.voices().find((v) => v.voiceURI === pick.voiceURI && v.localService !== false) ?? null;
   }
 
   private afterPart() {
@@ -591,7 +647,7 @@ export class TableReadView {
       body.append(tr);
     };
     row(null, 'Vypravěč', own.narrator, auto.narrator);
-    for (const c of chars) row(c, c, own.chars[c], auto.chars.get(c) ?? null);
+    for (const c of chars) row(c, c, ownEntry(own.chars, c), auto.chars.get(c) ?? null);
   }
 
   private chooseVoice(tr: HTMLElement) {
@@ -637,11 +693,16 @@ export class TableReadView {
     if (this.state === 'playing') this.pause();
     const name = 'narrator' in who ? null : who.char;
     const pick = this.pickFor(name, this.host.blocks());
-    const voice = pick ? (this.voices().find((v) => v.voiceURI === pick.voiceURI) ?? null) : null;
+    const voice = this.deviceVoice(pick);
+    if (!voice) {
+      // Never the browser's default voice (it may be online).
+      this.host.say('Na tomto zařízení teď není hlas, kterým by šlo ukázku přečíst.');
+      return;
+    }
     this.halt();
     const u = this.speech.utter(name ? `${name}. Takhle zní můj hlas.` : 'Vypravěč. Takhle zní hlas pro akci a záhlaví scén.');
     u.voice = voice;
-    u.lang = voice?.lang ?? LANG;
+    u.lang = voice.lang;
     u.pitch = pick?.pitch ?? 1;
     u.rate = this.prefs().rate;
     u.onstart = u.onend = u.onerror = null;

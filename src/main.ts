@@ -780,9 +780,11 @@ const tableRead = new TableReadView({
   blocks: () => editor.getBlocks(),
   caretIndex: () => state.caretIndex,
   blockEl: (id) => editor.blockEl(id),
-  projectKey: () => projectPid(state.project),
+  // A shared project without an id uses its share id: no write of `f/meta` (one value in a live session –
+  // a collaborator's title edit at the same moment must never be lost to it).
+  projectKey: () => projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null),
   ensureProjectKey: () => {
-    const have = projectPid(state.project);
+    const have = projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null);
     if (have || isReadOnly()) return have;
     const pid = newPid();
     // An invisible change of the metadata: saved and shared as usual, no step of Zpět / Znovu.
@@ -4113,8 +4115,9 @@ window.addEventListener('keydown', (e) => {
   };
   if (e.shiftKey && e.code === 'Space') {
     // Ctrl/⌘+Shift+Space – „Čtená zkouška“ (#336, D-163): play from the caret / pause / resume; where the
-    // script is on screen, not under a dialog, a menu or the hub.
+    // script is on screen, not under a dialog, a menu or the hub. A held key toggles once.
     e.preventDefault();
+    if (e.repeat) return;
     const c = keyContext(document, null);
     if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) tableRead.toggle();
     return;

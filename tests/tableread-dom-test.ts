@@ -150,8 +150,9 @@ finish();
 eq('the next sentence of the same element', [last()?.text, lit()], [S2, ['d1']]);
 
 // ---- pause / resume
+const cBefore = cancels;
 view.pause();
-eq('pause: the voice stopped, the button says „Pokračovat“, no message for our own stop', [cancels, view.playing, view.active, view.bar.querySelector('[data-act="toggle"]')?.textContent, said], [1, false, true, '▶', []]);
+eq('pause: the voice stopped, the button says „Pokračovat“, no message for our own stop', [cancels - cBefore, view.playing, view.active, view.bar.querySelector('[data-act="toggle"]')?.textContent, said], [1, false, true, '▶', []]);
 const before = spoken.length;
 view.resume();
 eq('resume: the interrupted sentence again', [spoken.length - before, last()?.text, view.playing], [1, S2, true]);
@@ -183,6 +184,89 @@ eq('next while paused: moves, stays paused, says nothing', [spoken.length - n, l
 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 eq('Esc stops', [view.active, view.bar.hidden, lit()], [false, true, []]);
 
+// ---- a second press while the voices load starts one reading; someone else cancelling stops it
+reset();
+const a1 = view.play();
+const a2 = view.play();
+await Promise.all([a1, a2]);
+eq('two presses at once: one reading', spoken.length, 1);
+queue[0]?.onerror?.(Object.assign(new Event('error'), { error: 'interrupted' }));
+eq('cancelled by the system / another app: stopped, said', [view.active, /přerušil systém/.test(said.at(-1) ?? '')], [false, true]);
+// The script leaves the screen (another workspace): stopped at the next refresh, not at the element's end.
+reset();
+await view.play();
+onScreen = false;
+view.repaint();
+eq('script off screen at the refresh: stopped now', [view.active, lit()], [false, []]);
+onScreen = true;
+// „Vyzkoušet“ while paused, then resume: the sample ends first.
+reset();
+await view.play();
+view.pause();
+view.openVoices();
+view.dlg.querySelector<HTMLElement>('tr[data-who=""] [data-act="try"]')!.click();
+const c0 = cancels;
+view.resume();
+eq('resume after a sample: the sample cancelled first', [cancels > c0, last()?.text], [true, 'Petr vaří kávu.']);
+view.dlg.close();
+view.stop();
+
+// ---- the next element after the read one was deleted: the one now at its place (none skipped)
+reset();
+caret = 3; // PETR's dialogue
+await view.play();
+blocks = blocks.filter((b) => b.id !== 'd1');
+draw();
+view.step(1);
+eq('next after a deleted element: the one at its place', last()?.text, 'Ahoj.');
+view.stop();
+// Edited during the pause: resume reads the text there now; deleted: goes on after it.
+reset();
+caret = 6;
+await view.play();
+view.pause();
+blocks = blocks.map((b) => (b.id === 'd2' ? { ...b, text: 'Nazdar.' } : b));
+view.resume();
+eq('resume after an edit: the new text', last()?.text, 'Nazdar.');
+view.pause();
+blocks = blocks.filter((b) => b.id !== 'd2');
+draw();
+view.resume();
+eq('resume after a deletion: on after it', [last()?.text, lit()], ['EXT. ULICE – NOC', ['s2']]);
+view.stop();
+// An utterance ending late after our own pause (some engines fire onend on cancel): never goes on.
+reset();
+await view.play();
+const late = queue[0];
+view.pause();
+const sp = spoken.length;
+late?.onend?.(new Event('end'));
+eq('a stale end after pause: nothing more spoken, still paused', [spoken.length - sp, view.active, view.playing], [0, true, false]);
+view.stop();
+// Stopped while the voices still load: the reading never begins.
+reset();
+voices = [];
+const st = view.play();
+await settle(10);
+view.stop();
+voices = [jakub, zuzana, google];
+changed.forEach((f) => f());
+await st;
+eq('stopped while starting: never begins', [view.active, spoken.length], [false, 0]);
+// Esc over an open dialog leaves reading on; reading never makes the project's id.
+reset();
+const madeBefore = made;
+await view.play();
+eq('reading makes no project id', made - madeBefore, 0);
+view.openVoices();
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+eq('Esc with a dialog open: reading goes on', view.active, true);
+// „Vyzkoušet“ while playing pauses the reading first.
+view.dlg.querySelector<HTMLElement>('tr[data-who="PETR"] [data-act="try"]')!.click();
+eq('„Vyzkoušet“ while playing: reading paused, the sample said', [view.playing, view.active, last()?.text], [false, true, 'PETR. Takhle zní můj hlas.']);
+view.dlg.close();
+view.stop();
+
 // ---- the scene's end, the options
 reset();
 const prefs = getSetting('tableRead');
@@ -212,6 +296,14 @@ queue[0]?.onstart?.(new Event('start'));
 await settle(80);
 eq('a voice that started is not stopped by the time', view.active, true);
 view.stop();
+// The device voices went away mid-reading (only an online one left): never the browser's default voice.
+reset();
+await view.play();
+voices = [google];
+const k = spoken.length;
+finish();
+eq('voices gone: stopped, nothing spoken without a device voice, said', [view.active, spoken.length - k, spoken.every((u) => !!u.voice && u.voice.localService !== false), /není k dispozici/.test(said.at(-1) ?? '')], [false, 0, true, true]);
+voices = [jakub, zuzana, google];
 
 // ---- no Czech voice, no voices, only online voices, no Web Speech API
 reset();
@@ -251,10 +343,14 @@ await settle(10);
 const rows = () => [...main.dlg.querySelectorAll<HTMLElement>('tbody tr')].map((r) => r.querySelector('th')?.textContent);
 eq('dialog: the narrator and the characters in order of their first cue', rows(), ['Vypravěč', 'PETR', 'JANA']);
 const jana = main.dlg.querySelector<HTMLElement>('tr[data-who="JANA"]')!;
-const vSel = jana.querySelector<HTMLSelectElement>('select[name="voice"]')!;
+let vSel = jana.querySelector<HTMLSelectElement>('select[name="voice"]')!;
 eq('voices offered: automatic + the device voices only', [...vSel.options].map((o) => o.textContent), ['Automaticky – Microsoft Jakub', 'Microsoft Jakub (cs-CZ)', 'Zuzana (cs-CZ)']);
 eq('checkboxes: the defaults', ['heads', 'parens', 'trans', 'next'].map((k) => main.dlg.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked), [true, false, false, true]);
 eq('writable project: no read-only note', main.dlg.querySelector<HTMLElement>('.tr-ro')!.hidden, true);
+vSel.value = '';
+vSel.dispatchEvent(new Event('change', { bubbles: true }));
+eq('„Automaticky“ chosen: no id made', [made, pid], [0, null]);
+vSel = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="JANA"] select[name="voice"]')!; // the table is drawn anew
 vSel.value = 'uri:Zuzana';
 vSel.dispatchEvent(new Event('change', { bubbles: true }));
 eq('a hand choice: the project gets its id first, the choice is stored on the device per project', [made, pid, getSetting('tableRead').projects['pid-test-1']?.chars.JANA?.voiceURI], [1, 'pid-test-1', 'uri:Zuzana']);
@@ -262,9 +358,12 @@ eq('stored in localStorage (survives a restart)', JSON.parse(localStorage.getIte
 main.dlg.querySelector<HTMLElement>('tr[data-who="JANA"] [data-act="try"]')!.click();
 eq('„Vyzkoušet“ says a sample with the chosen voice', [last()?.text, last()?.voice?.name], ['JANA. Takhle zní můj hlas.', 'Zuzana']);
 main.dlg.close();
+const tBefore = getSetting('tableRead').projects['pid-test-1']?.t ?? 0;
+await settle(5);
 caret = 6;
 await main.play();
 eq('reading uses the hand choice', [last()?.text, last()?.voice?.name], ['Ahoj.', 'Zuzana']);
+eq('reading marks the project as used now (the newest kept)', (getSetting('tableRead').projects['pid-test-1']?.t ?? 0) > tBefore, true);
 main.stop();
 const box = main.dlg.querySelector<HTMLInputElement>('input[name="trans"]')!;
 main.openVoices();

@@ -1125,7 +1125,8 @@ export const DEFAULT_PLOTLINES: PlotLine[] = [
  */
 export function projectPid(p: Pick<Project, 'meta'>): string | null {
   const v = (p.meta as unknown as Record<string, unknown>).pid;
-  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : null;
+  // Never a name objects inherit (`__proto__`, `constructor`, `toString` …): it keys plain objects.
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) && !(v in Object.prototype) ? v : null;
 }
 
 /** A new project id (random, as `uid` but longer). */

@@ -1,7 +1,8 @@
 /* ------------------------------------------------------------------ table read (#336, D-163) */
-/* The element read aloud: a tint and an edge drawn by shadows – the page's geometry never changes, and a
-   colour of the script (data-hl) stays under it. Paper tokens only: the page is white in every theme. */
-.el.tr-now {
+/* The element read aloud: a tint and an edge drawn by shadows – the page's geometry never changes. Over a
+   colour of the script (data-hl, paper.css) while it is read (the id outweighs those rules). Paper tokens
+   only: the page is white in every theme. */
+#script .el.tr-now {
   background-color: var(--paper-reading-bg);
   box-shadow:
     -8px 0 0 0 var(--paper-reading-bg),

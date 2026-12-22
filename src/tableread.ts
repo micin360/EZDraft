@@ -75,12 +75,12 @@ export function readItem(blocks: readonly Block[], index: number, o: ReadOptions
 
 /**
  * The next element to read at or after `from` (backwards with `dir` -1); `stopAtScene` = not into another
- * scene (the playing one ends at the next scene heading, `from` included). null = nothing more.
+ * scene (the playing one ends at the next scene heading or act break, `from` included). null = nothing more.
  */
 export function nextItem(blocks: readonly Block[], from: number, o: ReadOptions, dir: 1 | -1 = 1, stopAtScene = false): ReadItem | null {
   const start = dir === 1 ? Math.max(0, from) : Math.min(from, blocks.length - 1);
   for (let i = start; i >= 0 && i < blocks.length; i += dir) {
-    if (stopAtScene && dir === 1 && blocks[i].type === 'scene') return null;
+    if (stopAtScene && dir === 1 && (blocks[i].type === 'scene' || blocks[i].type === 'act')) return null;
     const it = readItem(blocks, i, o);
     if (it) return it;
   }
@@ -261,6 +261,9 @@ const TEXT_MAX = 300;
 
 export const defaultPrefs = (): TableReadPrefs => ({ rate: 1, next: true, heads: true, parens: false, trans: false, projects: {} });
 
+/** An own entry of a plain object (never one it inherits – `constructor`, `__proto__` …). */
+export const own = <T>(o: Record<string, T>, k: string): T | undefined => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const safeKey = (k: string) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && k.length > 0 && k.length <= TEXT_MAX;
 
@@ -320,11 +323,16 @@ export const writePrefs = (p: TableReadPrefs): string => JSON.stringify({ ...p, 
 
 /** The preferences with one project's voices changed (a copy; `pick` undefined = automatic again). */
 export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: true } | { char: string }, pick: VoicePick | undefined, now: number): TableReadPrefs {
-  const cur = prefs.projects[key] ?? { t: now, chars: {} };
+  if (!safeKey(key)) return prefs;
+  const cur = own(prefs.projects, key) ?? { t: now, chars: {} };
   const chars = { ...cur.chars };
   let narrator = cur.narrator;
   if ('narrator' in who) narrator = pick;
-  else if (pick) chars[who.char] = pick;
+  else if (pick) {
+    // At most CHARS_MAX characters per project (as parsePrefs keeps); a name objects inherit never.
+    if (!safeKey(who.char) || (!own(chars, who.char) && Object.keys(chars).length >= CHARS_MAX)) return prefs;
+    chars[who.char] = pick;
+  }
   else delete chars[who.char];
   // The same shape as parsePrefs makes (t, narrator, chars).
   const next: ProjectVoices = { t: now, ...(narrator ? { narrator } : {}), chars };

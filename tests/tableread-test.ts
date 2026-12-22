@@ -30,6 +30,8 @@ import {
 import { META_KEYS, metaWithPid, newPid, newProject, normalizeProject, projectPid, type Block } from '../src/types';
 import { importedProject } from '../src/scriptimport';
 import { parseFountain } from '../src/fountain';
+import { merge3 } from '../src/local/merge';
+import { CHARS_MAX } from '../src/tableread';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -77,6 +79,8 @@ eq('options: parentheticals (narrator) and transitions on, headings off', ids(0,
 ]);
 eq('from a cue: its dialogue first', ids(2).slice(0, 1), ['d1:PETR']);
 eq('stop at the scene end: the scene only', ids(1, defaults, true), ['a1:N', 'd1:PETR', 'd2:JANA']);
+eq('stop at the scene end: an act break ends it too', nextItem(script, 11, defaults, 1, true)?.blockId, 'g1');
+eq('stop at the scene end: not into the act break', nextItem(script, 12, defaults, 1, true), null);
 eq('speaker of a dialogue after a parenthetical', speakerAt(script, 4), 'PETR');
 eq('no speaker past an action', speakerAt(script, 1), null);
 eq('a lowercase cue is the same character', readItem(script, 14, defaults)?.speaker, 'PETR');
@@ -160,6 +164,11 @@ eq('damaged values: their defaults', parsePrefs('{"rate":7,"next":"x","heads":fa
   trans: false,
   projects: { p: { t: 0, chars: { A: { voiceURI: 'u', pitch: 1 } } } },
 });
+{
+  const many: Record<string, unknown> = {};
+  for (let i = 0; i < CHARS_MAX + 10; i++) many[`C${i}`] = { voiceURI: 'u', pitch: 1 };
+  eq('stored: at most CHARS_MAX characters per project', Object.keys(parsePrefs(JSON.stringify({ projects: { p: { t: 1, chars: many } } }))!.projects.p.chars).length, CHARS_MAX);
+}
 let prefs = defaultPrefs();
 prefs = withVoice(prefs, 'pid1', { char: 'PETR' }, { voiceURI: 'u1', pitch: 0.8 }, 100);
 prefs = withVoice(prefs, 'pid1', { narrator: true }, { voiceURI: 'u2', pitch: 1 }, 200);
@@ -185,6 +194,23 @@ eq('validation keeps the id (an unknown text field of meta)', projectPid(normali
 eq('a damaged id is no id', projectPid({ meta: metaWithPid(p.meta, 'x y') }), null);
 eq('the id is never a title page field', (META_KEYS as readonly string[]).includes('pid'), false);
 eq('an import starts without an id', projectPid(importedProject({ ...parseFountain('Title: Film\npid: abcdefgh123\n\nINT. X - DEN\n'), revisions: null, scriptNotes: [] } as never)), null);
+
+eq('a name objects inherit is no id (it keys plain objects)', ['__proto__', 'constructor', 'toString', 'hasOwnProperty'].map((n) => projectPid({ meta: metaWithPid(p.meta, n) })), [null, null, null, null]);
+eq('withVoice: a name objects inherit is never a key', [withVoice(defaultPrefs(), '__proto__', { char: 'A' }, { voiceURI: 'u', pitch: 1 }, 1).projects, Object.keys(withVoice(defaultPrefs(), 'p', { char: '__proto__' }, { voiceURI: 'u', pitch: 1 }, 1).projects)], [{}, []]);
+let full = defaultPrefs();
+for (let i = 0; i < CHARS_MAX + 3; i++) full = withVoice(full, 'p', { char: `C${i}` }, { voiceURI: 'u', pitch: 1 }, 1);
+eq('at most CHARS_MAX characters per project; a known one still changes', [Object.keys(full.projects.p.chars).length, withVoice(full, 'p', { char: 'C0' }, { voiceURI: 'v', pitch: 1 }, 2).projects.p.chars.C0.voiceURI], [CHARS_MAX, 'v']);
+
+// Two devices made an id each (offline): the merge keeps one, never a conflict record (it keys device preferences only).
+{
+  const base = normalizeProject(JSON.parse(JSON.stringify(newProject())));
+  const l = { ...base, meta: metaWithPid({ ...base.meta, title: 'Můj film' }, 'pid-local-0001') };
+  const r = { ...base, meta: metaWithPid(base.meta, 'pid-remote-001') };
+  const m = merge3(base, l, r);
+  eq('merge: two ids – one kept, no conflict; the title edit kept', [projectPid(m.project), (m.project.mergeConflicts ?? []).length, m.project.meta.title], ['pid-local-0001', 0, 'Můj film']);
+  const m2 = merge3(base, base, r);
+  eq('merge: an id from the other side comes in', projectPid(m2.project), 'pid-remote-001');
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
