@@ -107,7 +107,7 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   const throttled = wake({ ...s, seen: T0 + 2 * MIN }, T0 + 3 * MIN, SLEEP_GAP_MS);
   eq('while running: a computer asleep pauses it, a hidden window\'s slow timer (1 min) does not', [slept.slept, slept.sprint.pausedAt, throttled.slept], [true, T0 + 2 * MIN, false]);
   const paused = pause(s, T0 + MIN);
-  eq('a paused one stays as it was', wake(paused, T0 + 99 * MIN).sprint.pausedAt, T0 + MIN);
+  eq('a paused one stays as it was (also seen later, by another window)', [wake(paused, T0 + 99 * MIN).sprint.pausedAt, wake({ ...paused, seen: T0 + 5 * MIN }, T0 + 99 * MIN).sprint.pausedAt], [T0 + MIN, T0 + MIN]);
   // Its time ran out before the app was closed: due right after the restart.
   const late = wake({ ...s, seen: T0 + 30 * MIN }, T0 + 99 * MIN).sprint;
   eq('ran out before the app was closed: due, ending at its end', [dueEnd(late, T0 + 99 * MIN), finish(late, T0 + 99 * MIN, 'time').ended], ['time', T0 + 25 * MIN]);
