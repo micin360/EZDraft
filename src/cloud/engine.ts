@@ -104,6 +104,12 @@ function blockId(m: unknown): string {
   return typeof id === 'string' ? id : '';
 }
 
+/** An image paragraph's picture as one comparable string ('' = none). */
+function mapImage(m: Y.Map<unknown>): string {
+  const img = imgOf(m.get('img'));
+  return img ? stableStringify(img) : '';
+}
+
 /** The plain text of an element of the script array. */
 function mapText(m: Y.Map<unknown>): string {
   const t = m.get('text');
@@ -852,7 +858,8 @@ export class SyncEngine {
    * A copy whose text differs from the kept one (one stash item returned on two devices at once and then
    * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
    * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
-   * device, valueConflictId); a copy too long for a record stays in the script under a new id instead.
+   * device, valueConflictId); a copy too long for a record, or with another picture (an image paragraph),
+   * stays in the script under a new id instead.
    */
   private dedupe() {
     const arr = this.blocks;
@@ -870,7 +877,10 @@ export class SyncEngine {
       }
       const a = mapText(kept);
       const b = mapText(m as Y.Map<unknown>);
-      if (a === b) dup.push(i);
+      // A different picture of an image paragraph (its address, size or width) is a difference too: a
+      // conflict record holds only text, so that copy stays in the script under a new id (#441).
+      if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
+      else if (a === b) dup.push(i);
       else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);

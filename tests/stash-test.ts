@@ -31,7 +31,7 @@ import {
 } from '../src/stash';
 import { sidesCharacters, sidesScenes } from '../src/sides';
 import { cardsForScenes, coverage } from '../src/beatscenes';
-import { SyncEngine, projectEntries } from '../src/cloud/engine';
+import { SyncEngine, projectEntries, stableStringify } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel, withoutMarkers } from '../src/conflicts';
 import { getScenes, isOmittedHeading, isOmittedScene, lockScenes, OMITTED, sceneLabels } from '../src/scenes';
@@ -376,7 +376,8 @@ function project(): Project {
 {
   const p = project();
   p.blocks = ok(takeSelection(p, p.blocks, { id: 'a3', offset: 0 }, { id: 'a3', offset: 0 }, 'R', 1, () => 'i1')).script;
-  const run = (mineA: string, mineB: string) => {
+  // `imgA` / `imgB`: the returned paragraph is an image paragraph with this picture (its reference).
+  const run = (mineA: string, mineB: string, imgA?: object, imgB?: object) => {
     const a = new SyncEngine('inline');
     a.seed(p);
     const b = new SyncEngine('inline');
@@ -387,6 +388,14 @@ function project(): Project {
     const back = (q: Project, text: string) => [...q.blocks, B('a3', 'action', text)];
     a.pushBlocks(back(pa, mineA));
     b.pushBlocks(back(pb, mineB));
+    const picture = (e: SyncEngine, img?: object) => {
+      if (!img) return;
+      const m = e.blocks.get(e.blocks.length - 1) as Y.Map<unknown>;
+      m.set('type', 'image');
+      m.set('img', stableStringify(img));
+    };
+    picture(a, imgA);
+    picture(b, imgB);
     const ua = Y.encodeStateAsUpdate(a.doc);
     const ub = Y.encodeStateAsUpdate(b.doc);
     Y.applyUpdate(a.doc, ub);
@@ -417,6 +426,25 @@ function project(): Project {
     const { a, b } = run('Jedou.', long);
     const texts2 = (q: Project) => q.blocks.filter((x) => x.text === 'Jedou.' || x.text === long).map((x) => x.text.length).sort((x, y) => x - y);
     eq('Z4: a copy too long for a record stays in the script under a new id (both texts, ids unique)', [texts2(a), texts2(b), new Set(a.blocks.map((x) => x.id)).size === a.blocks.length, a.mergeConflicts?.length ?? 0], [[6, 20_000], [6, 20_000], true, 0]);
+  }
+  {
+    // An image paragraph returned twice (#441): the picture counts as a difference too.
+    const pic = (hex: string, size?: 50) => ({ src: `1.${hex.repeat(32)}`, w: 1600, h: 900, ...(size ? { size } : {}) });
+    const ids = (q: Project) => q.blocks.filter((x) => x.text === 'Obraz.').map((x) => x.id);
+    {
+      const { a, b } = run('Obraz.', 'Obraz.', pic('a'), pic('a'));
+      eq('#441: the same picture and caption: one paragraph, silently', [ids(a), ids(b), a.mergeConflicts?.length ?? 0], [['a3'], ['a3'], 0]);
+    }
+    {
+      const { a, b } = run('Obraz.', 'Obraz.', pic('a'), pic('b'));
+      const got = [...new Set(a.blocks.filter((x) => x.text === 'Obraz.').map((x) => x.img?.src))].sort();
+      eq('#441: another picture, the same caption: both copies stay (the second under a new id), on both devices', [ids(a).length, ids(a).includes('a3'), new Set(ids(a)).size, ids(b).sort(), a.mergeConflicts?.length ?? 0], [2, true, 2, ids(a).sort(), 0]);
+      eq('…both pictures are in the script', got, [pic('a').src, pic('b').src]);
+    }
+    {
+      const { a } = run('Obraz.', 'Obraz.', pic('a'), pic('a', 50));
+      eq('#441: the same picture at another width: both copies stay', ids(a).length, 2);
+    }
   }
 }
 
