@@ -11,7 +11,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const rev = (rw: unknown) => ({ updatedAt: 1, version: 1, rw }) as never;
 
-eq('this app: level 12 (#297: shot, general text and act break elements, D-150)', APP_LEVEL, 12);
+eq('this app: level 13 (#297: shot, general text and act break elements, D-153)', APP_LEVEL, 13);
 // Normalised: 2…1000 kept, 1 = anyone (dropped), anything else there = unreadable (as if newer).
 eq('rw normalised', [2, 3, 1000, 1, undefined].map((rw) => normalizeRev(rev(rw)).rw ?? null), [2, 3, 1000, null, null]);
 eq('rw damaged -> unreadable', [0, -1, 2.5, '3', null, 1001, {}, true].map((rw) => normalizeRev(rev(rw)).rw), Array(8).fill(RW_UNREADABLE));

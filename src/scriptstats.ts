@@ -59,7 +59,7 @@ export interface ScriptStats {
   dialogueWords: number;
   /** Words in description: action, shots and general text (#297). */
   actionWords: number;
-  /** Shot and act break elements with text (#297, D-150). */
+  /** Shot and act break elements with text (#297, D-153). */
   shots: number;
   acts: number;
   /** Words in dialogue / words in dialogue and action (0–1). */

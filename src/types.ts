@@ -6,12 +6,12 @@ export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | '
 export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
 
 /**
- * The element types added at ELEMENTS_LEVEL (#297, D-150): an older app drops such an element (with its
+ * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
  * text) when it reads the project, so a project with one is written at that level – read-only for them.
  */
 export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
-/** The write level of a project with a shot, general text or act break element (D-150, as D-144). */
-export const ELEMENTS_LEVEL = 12;
+/** The write level of a project with a shot, general text or act break element (D-153, as D-144). */
+export const ELEMENTS_LEVEL = 13;
 /** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
 export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
 

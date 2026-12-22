@@ -68,7 +68,7 @@
   text-transform: uppercase;
   text-align: right;
 }
-/* Shot, general text, act break (#297, D-150): full width like action. An act break always starts a new
+/* Shot, general text, act break (#297, D-153): full width like action. An act break always starts a new
    page (paginate.ts breaksPage) – centred, upper case, underlined, as in industry scripts. */
 .el[data-type='shot'] {
   text-transform: uppercase;

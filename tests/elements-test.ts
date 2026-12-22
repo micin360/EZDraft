@@ -1,11 +1,13 @@
-// Element types shot, general text and act break (#297, D-150): data, write level, the D-114 notice,
+// Element types shot, general text and act break (#297, D-153): data, write level, the D-114 notice,
 // pagination, autocomplete, FDX and Fountain both ways, the script check, statistics and the type bar's folding.
 import * as Y from 'yjs';
 import { docWriteLevel, SyncEngine } from '../src/cloud/engine';
 import { APP_LEVEL, contentLevel, copyRev, droppedParts, nextRev, withContentLevelJson } from '../src/caps';
 import { suggestions } from '../src/autocomplete';
 import { foldFrom, typeShortcut } from '../src/elementbar';
-import { inParens, parseFdx, toFdx } from '../src/fdx';
+import { inParens, parenRevs, parseFdx, toFdx } from '../src/fdx';
+import { countTypes } from '../src/scriptimport';
+import { layoutToScript } from '../src/layoutimport';
 import { isActText, parseFountain, toFountain } from '../src/fountain';
 import { breaksPage, GEOMETRY, paginateLines, SPACE_BEFORE } from '../src/paginate';
 import { applyFix, checkScript } from '../src/scriptcheck';
@@ -43,24 +45,24 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
 {
   const plain = { ...newProject(), rev: { updatedAt: 1, version: 1, rw: 5 } };
   const withShot = { ...plain, blocks: bl([['scene', 'INT. BYT - DEN'], ['shot', 'DETAIL']]) };
-  eq('level 12 of this app', [APP_LEVEL >= ELEMENTS_LEVEL, ELEMENTS_LEVEL], [true, 12]);
+  eq('level 13 of this app', [APP_LEVEL >= ELEMENTS_LEVEL, ELEMENTS_LEVEL], [true, 13]);
   eq('hasNewElements: only with a new type', NEW_ELEMENTS.map((t) => hasNewElements({ blocks: bl([[t, 'x']]) })).concat(hasNewElements(plain)), [true, true, true, false]);
-  eq('contentLevel: 12 with a new element, else what the rest needs', [contentLevel(withShot), contentLevel(plain)], [12, 0]);
-  eq('nextRev: a project with a new element is written at rw 12 (older apps: read-only)', nextRev(withShot, 5).rw, 12);
+  eq('contentLevel: 13 with a new element, else what the rest needs', [contentLevel(withShot), contentLevel(plain)], [13, 0]);
+  eq('nextRev: a project with a new element is written at rw 13 (older apps: read-only)', nextRev(withShot, 5).rw, 13);
   eq('nextRev: none of them – unchanged level', nextRev(plain, 5).rw, 5);
-  eq('nextRev: rw 12 kept after the last new element goes', nextRev({ ...plain, rev: { updatedAt: 1, version: 1, rw: 12 } }, 5).rw, 12);
-  eq('copyRev: a copy too', copyRev(withShot as never)?.rw, 12);
-  eq('an empty act break counts too (its type is lost by older apps)', contentLevel({ blocks: bl([['act', '']]) }), 12);
+  eq('nextRev: rw 13 kept after the last new element goes', nextRev({ ...plain, rev: { updatedAt: 1, version: 1, rw: 13 } }, 5).rw, 13);
+  eq('copyRev: a copy too', copyRev(withShot as never)?.rw, 13);
+  eq('an empty act break counts too (its type is lost by older apps)', contentLevel({ blocks: bl([['act', '']]) }), 13);
 }
 
 // ---- a JSON downloaded as it is (backup, unsent, discarded, device copy): the stamp raised (G4)
 {
-  const j = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 3, version: 4, lv: 12, rw: 5 }, extra: 1 });
+  const j = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 3, version: 4, lv: 13, rw: 5 }, extra: 1 });
   const out = JSON.parse(withContentLevelJson(j)) as { rev: unknown; blocks: unknown; extra: unknown };
-  eq('withContentLevelJson: rw raised, the rest kept', [out.rev, out.blocks, out.extra], [{ updatedAt: 3, version: 4, lv: 12, rw: 12 }, [{ id: 'a', type: 'shot', text: 'DETAIL' }], 1]);
+  eq('withContentLevelJson: rw raised, the rest kept', [out.rev, out.blocks, out.extra], [{ updatedAt: 3, version: 4, lv: 13, rw: 13 }, [{ id: 'a', type: 'shot', text: 'DETAIL' }], 1]);
   const plain = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'x' }], rev: { updatedAt: 3, version: 4, rw: 5 } });
   eq('withContentLevelJson: nothing to raise – the same text', withContentLevelJson(plain), plain);
-  eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, 12);
+  eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, 13);
   eq('withContentLevelJson: not a project / an image – unchanged', ['{', 'data:image/png;base64,AAAA', '[]', JSON.stringify({ a: 1 })].map((x) => withContentLevelJson(x) === x), [true, true, true, true]);
   eq('withContentLevelJson: a newer app\'s level never lowered', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: '' }], rev: { updatedAt: 1, version: 1, rw: 40 } }))) as { rev: { rw: number } }).rev.rw, 40);
 }
@@ -81,11 +83,11 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   eq('Ctrl+7 in the session: one update', updates.length, 1);
   Y.applyUpdate(b, updates[0]);
   const types = b.getArray<Y.Map<unknown>>('blocks').toArray().map((m) => m.get('type'));
-  eq('… with the type and level 12 together (an older client is read-only before it sees the type)', [types[1], docWriteLevel(b)], ['shot', 12]);
+  eq('… with the type and level 13 together (an older client is read-only before it sees the type)', [types[1], docWriteLevel(b)], ['shot', 13]);
   updates.length = 0;
   blocks[1].type = 'action';
   a.pushBlocks(blocks);
-  eq('back to action: the level stays (never lowered)', docWriteLevel(a.doc), 12);
+  eq('back to action: the level stays (never lowered)', docWriteLevel(a.doc), 13);
   const c = new SyncEngine('inline');
   c.seed(p);
   c.pushBlocks(c.read(p).blocks.map((x) => ({ ...x, text: x.text + '!' })));
@@ -94,13 +96,13 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
 
 // ---- the D-114 notice: an app without levels dropped the elements
 {
-  const base = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 1, version: 1, lv: 12, rw: 12 } });
+  const base = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 1, version: 1, lv: 13, rw: 13 } });
   const older = JSON.stringify({ blocks: [{ id: 'b', type: 'action', text: 'x' }], rev: { updatedAt: 2, version: 2 } });
   const kept = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 2, version: 2 } });
   eq('droppedParts: elements gone', droppedParts(base, older), ['elements']);
   eq('droppedParts: still there', droppedParts(base, kept), []);
   eq('droppedParts: base without them – nothing', droppedParts(older, older), []);
-  const mine = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'DETAIL' }], rev: { updatedAt: 2, version: 2, lv: 12, rw: 12 } });
+  const mine = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'DETAIL' }], rev: { updatedAt: 2, version: 2, lv: 13, rw: 13 } });
   eq('droppedParts: the user changed the last one on this level – no false notice (G4)', droppedParts(base, mine), []);
   const lv11 = JSON.stringify({ blocks: [{ id: 'b', type: 'action', text: 'x' }], rev: { updatedAt: 2, version: 2, lv: 11, rw: 11 } });
   eq('droppedParts: an app of level 11 – they are missing', droppedParts(base, lv11), ['elements']);
@@ -149,7 +151,21 @@ eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT
   eq('FDX export: Shot, General, New Act', ['Type="Shot"', 'Type="General"', 'Type="New Act"'].map((t) => out.includes(t)), [true, true, true]);
   eq('FDX round trip keeps the types', shape(parseFdx(out).blocks).map((x) => x[0]), shape(p.blocks).map((x) => x[0]));
   eq('FDX export: the end of an act as End of Act, shots and acts in capitals (G4)', [out.includes('Type="End of Act"'), toFdx(emptyMeta(), bl([['shot', 'detail'], ['act', 'akt 2']])).match(/<Text>[^<]*<\/Text>/g)], [true, ['<Text>DETAIL</Text>', '<Text>AKT 2</Text>']]);
+  // Revision marks of a parenthetical without brackets follow its text into the brackets (FDX revisions, #301).
+  const rv = parseFdx('<FinalDraft><Content><Paragraph Type="Character"><Text>PETR</Text></Paragraph><Paragraph Type="Parenthetical"><Text>  </Text><Text RevisionID="1">tiše</Text></Paragraph><Paragraph Type="Dialogue"><Text>Ahoj.</Text></Paragraph></Content></FinalDraft>');
+  const pb = rv.blocks[1];
+  const mk = rv.revisions?.marks?.[pb.id]?.m;
+  eq('a parenthetical\'s revision mark on its words inside the brackets', [pb.text, mk?.map(([a, b]) => pb.text.slice(a, b))], ['(tiše)', ['tiše']]);
+  eq('parenRevs: shifted by the added „(“, minus the leading spaces, clipped to the brackets', [parenRevs([[0, 6, 'r']], '  tiše', '(tiše)'), parenRevs([[0, 2, 'r']], '  tiše', '(tiše)'), parenRevs([[0, 5, 'r']], '(tiše', '(tiše)')], [[[1, 5, 'r']], [], [[0, 5, 'r']]]);
   eq('inParens', [inParens('tiše'), inParens('(tiše)'), inParens('(tiše'), inParens('tiše)'), inParens(''), inParens('  ')], ['(tiše)', '(tiše)', '(tiše)', '(tiše)', '', '  ']);
+}
+
+// ---- other imports (#301): a Word style naming the new types, the preview's counts
+{
+  const ls = [{ text: 'INT. BYT - DEN', indent: 0, para: true, hint: 'scene' as const }, { text: 'DETAIL', indent: 0, para: true, hint: 'shot' as const }, { text: 'Titulek', indent: 0, para: true, hint: 'general' as const }, { text: 'AKT 2', indent: 0, para: true, hint: 'act' as const }];
+  eq('a Word style names shot, general text and act break', layoutToScript(ls).blocks.map((b) => b.type), ['scene', 'shot', 'general', 'act']);
+  const c = countTypes(bl([['shot', 'a'], ['shot', 'b'], ['act', 'c'], ['general', 'd']]));
+  eq('import preview counts every type (no NaN)', [c.shot, c.act, c.general, c.scene], [2, 1, 1, 0]);
 }
 
 // ---- Fountain (no shot / general there: forced action; an act break as centred text)

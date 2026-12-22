@@ -33,7 +33,7 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
 /** An act break's text that ends an act („KONEC AKTU“, „END OF ACT ONE“): it closes the act's last page. */
 export const ACT_END_RE = /^\s*(?:KONEC|END\s+OF)\b/i;
 /**
- * An act break (#297, D-150) starts a new page (unless it is the first element on one) – not the end of an
+ * An act break (#297, D-153) starts a new page (unless it is the first element on one) – not the end of an
  * act (G4: it stays on the act's last page, as Final Draft's „End of Act“).
  */
 export const breaksPage = (b: Pick<Block, 'type' | 'text'>): boolean => b.type === 'act' && !ACT_END_RE.test(b.text);

@@ -180,7 +180,7 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
   let inside = false;
   for (let i = 0; i < blocks.length; i++) {
     if (blocks[i].type === 'scene') inside = sceneIds.has(blocks[i].id);
-    // An act break is no part of the scene before it (#297, D-150): crossed out, its page not added.
+    // An act break is no part of the scene before it (#297, D-153): crossed out, its page not added.
     else if (blocks[i].type === 'act') inside = false;
     if (!inside) {
       out.add(i);

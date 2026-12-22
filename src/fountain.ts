@@ -26,6 +26,8 @@ const stripEmphasis = (s: string) => s.replace(/(\*{1,3}|_)(.+?)\1/g, '$2');
 const stripSceneNumber = (s: string) => s.replace(/\s*#[^#]*#\s*$/, '');
 
 function isCharacterCue(t: string): boolean {
+  // A cue is short; a long line is never matched by the patterns below (a hostile file, G4).
+  if (t.length > 200) return false;
   const name = t
     .replace(/\s*\^$/, '')
     .replace(/\(.*\)\s*$/, '')
@@ -36,6 +38,8 @@ function isCharacterCue(t: string): boolean {
 export interface ParsedFountain {
   meta: Partial<TitleMeta>;
   blocks: Block[];
+  /** Notes `[[ ]]` with the element they were in (or after) – only with `{ notes: true }` (#301). */
+  notes: { blockId: string; text: string }[];
 }
 
 /** Parts of a TV episode that are acts of their own – only as the whole centred line (no false acts). */
@@ -50,26 +54,70 @@ export function isActText(t: string): boolean {
   return t.length <= 60 && /(?:^|[\s.])(?:AKT|AKTU|ACT)(?=$|[\s.:,])/i.test(t);
 }
 
-export function parseFountain(src: string): ParsedFountain {
+/** Characters of one imported note. */
+const NOTE_MAX = 10_000;
+/** Notes kept from one file (a hostile file must not make millions, G4). */
+export const FOUNTAIN_NOTES_MAX = 5_000;
+
+const countNl = (s: string) => {
+  let n = 0;
+  for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++;
+  return n;
+};
+
+/**
+ * `open … close` sections cut out of the text (boneyard, notes) in one pass – unclosed ones stay as text (as the
+ * patterns did). `found` gets each section's inner text and the line it started on in the text that remains.
+ */
+function cutOut(text: string, open: string, close: string, found?: (inner: string, line: number) => void): string {
+  const out: string[] = [];
+  let at = 0;
+  let line = 0;
+  for (;;) {
+    const s = text.indexOf(open, at);
+    if (s < 0) break;
+    const e = text.indexOf(close, s + open.length);
+    // No close after this open: none after any later open either.
+    if (e < 0) break;
+    let before = text.slice(at, s);
+    // "jde [[x]] domů" → "jde domů" (one space left).
+    if (found && before.endsWith(' ') && text[e + close.length] === ' ') before = before.slice(0, -1);
+    out.push(before);
+    line += countNl(before);
+    found?.(text.slice(s + open.length, e), line);
+    at = e + close.length;
+  }
+  out.push(text.slice(at));
+  return out.join('');
+}
+
+export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
   let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
-  text = text.replace(/\/\*[\s\S]*?\*\//g, ''); // boneyard
-  text = text.replace(/\[\[[\s\S]*?\]\]/g, ''); // notes
+  text = cutOut(text, '/*', '*/'); // boneyard
+  // Notes: out of the text as before (so every element is recognised the same); on an import (#301) kept with the
+  // line they were on – then given to the element of that line (or the one before it).
+  const found: { text: string; line: number }[] = [];
+  text = cutOut(text, '[[', ']]', (n, line) => {
+    if (!opts.notes || found.length >= FOUNTAIN_NOTES_MAX) return;
+    const t = n.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
+    if (t) found.push({ text: t, line });
+  });
   const lines = text.split('\n');
   const meta: Partial<TitleMeta> = {};
   let i = 0;
 
   // ---- Title page ----
   const first = lines.findIndex((l) => l.trim() !== '');
-  const tm = first >= 0 ? lines[first].match(/^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
+  const tm = first >= 0 && lines[first].length <= 1000 ? lines[first].match(/^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
   if (tm && KNOWN_KEYS.has(tm[1].toLowerCase())) {
     let key: keyof TitleMeta | null = null;
     for (i = first; i < lines.length; i++) {
       const l = lines[i];
       if (l.trim() === '') break;
-      const m = l.match(/^([A-Za-z][A-Za-z ]*?)\s*:(.*)$/);
+      const m = l.length <= 1000 ? l.match(/^([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
       let value: string;
       if (m && !/^\s/.test(l)) {
-        key = TITLE_KEYS[m[1].toLowerCase()] ?? null;
+        key = Object.prototype.hasOwnProperty.call(TITLE_KEYS, m[1].toLowerCase()) ? TITLE_KEYS[m[1].toLowerCase()] : null;
         value = m[2];
       } else {
         value = l;
@@ -90,7 +138,9 @@ export function parseFountain(src: string): ParsedFountain {
   let inDialogue = false;
   let lastScene: Block | null = null;
 
-  for (; i < lines.length; i++) {
+  // The number of elements once each line is read: a note on that line belongs to the last of them.
+  const upTo: number[] = new Array(lines.length).fill(0);
+  for (; i < lines.length; upTo[i] = blocks.length, i++) {
     const raw = lines[i];
     const t = raw.trim();
     const last = blocks[blocks.length - 1];
@@ -139,7 +189,7 @@ export function parseFountain(src: string): ParsedFountain {
       continue;
     }
     if (t.startsWith('>') && t.endsWith('<')) {
-      // Centred text: an act break when it names an act (#297, D-150 – „>AKT 2<“, „>END OF ACT ONE<“).
+      // Centred text: an act break when it names an act (#297, D-153 – „>AKT 2<“, „>END OF ACT ONE<“).
       const c = t.slice(1, -1).trim();
       push(isActText(c) ? 'act' : 'action', c);
       prevBlank = false;
@@ -168,7 +218,13 @@ export function parseFountain(src: string): ParsedFountain {
     prevBlank = false;
   }
 
-  return { meta, blocks };
+  const notes: ParsedFountain['notes'] = [];
+  for (const n of found) {
+    // Before the first element (title page): the first one.
+    const b = blocks[Math.max(0, (upTo[n.line] ?? blocks.length) - 1)];
+    if (b) notes.push({ blockId: b.id, text: n.text });
+  }
+  return { meta, blocks, notes };
 }
 
 export function hasTitlePage(meta: TitleMeta): boolean {
@@ -244,7 +300,7 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         out.push(/TO:$/.test(up) ? up : '> ' + up);
         break;
       }
-      // Fountain has no shot (#297, D-150): forced action in capitals, read back as action. Every paragraph
+      // Fountain has no shot (#297, D-153): forced action in capitals, read back as action. Every paragraph
       // of it forced (G4: a capital line after an empty one would be read as a character).
       case 'shot':
         out.push(...text.toUpperCase().split('\n').map((l, i, ls) => (l.trim() && (i === 0 || !ls[i - 1].trim()) ? '!' + l : l)));

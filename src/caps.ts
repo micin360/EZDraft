@@ -23,14 +23,14 @@
  * drops them (the pages are standard again) and a newer device names them as missing;
  * 11 = research notes, sources and citations (D-149) – a project with any is written at level 11 (older
  * apps would drop them when saving, so they open it read-only – as shots);
- * 12 = shot, general text and act break elements of the script (D-150) – a project with one is written at
- * level 12 (an older app drops such an element with its text when it reads the project, so it opens it
+ * 13 = shot, general text and act break elements of the script (D-153) – a project with one is written at
+ * level 13 (an older app drops such an element with its text when it reads the project, so it opens it
  * read-only – as shots).
  */
 import { ELEMENTS_LEVEL, hasNewElements, NEW_ELEMENTS, normalizeProject, type ElementType, hasResearch, hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, RESEARCH_LEVEL, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 12;
+export const APP_LEVEL = 13;
 /** The level that knows the target page count and fitted layout (D-148). */
 export const LAYOUT_LEVEL = 10;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
@@ -110,7 +110,7 @@ export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev'
 }
 
 /**
- * The write level the project's content needs: ELEMENTS_LEVEL with a new element type (D-150), RESEARCH_LEVEL with research (D-149), SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
+ * The write level the project's content needs: ELEMENTS_LEVEL with a new element type (D-153), RESEARCH_LEVEL with research (D-149), SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
  * sequence (D-142), else 0 (nothing beyond the stamp). Only ever raises a level – removing the last
  * sequence or tag keeps what was written.
  */
@@ -182,7 +182,7 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
         const n = len(r?.notes) + len(r?.refs) + len(r?.cites);
         out.research = n ? { n } : {};
       }
-      // The new element types (D-150): an older app drops such elements, so none left = missing.
+      // The new element types (D-153): an older app drops such elements, so none left = missing.
       if (p && typeof p === 'object' && Array.isArray(p.blocks)) {
         const n = (p.blocks as unknown[]).filter((b) => !!b && typeof b === 'object' && NEW_ELEMENTS.includes((b as { type?: unknown }).type as ElementType)).length;
         if (n) out.elements = { n };
@@ -201,7 +201,7 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   // counts in a version written by an app before layouts (G4 – never a false „older app“ notice).
   const lv = levelOf(stampOf(other));
   const knowsLayout = lv >= LAYOUT_LEVEL;
-  // The new element types (D-150) are missing too when the user changed the last one to another type:
+  // The new element types (D-153) are missing too when the user changed the last one to another type:
   // only an app before them drops them (G4 – never a false „older app“ notice).
   const knowsElements = lv >= ELEMENTS_LEVEL;
   return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout) && !(k === 'elements' && knowsElements));

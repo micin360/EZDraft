@@ -168,7 +168,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
   let cur: SceneInfo | null = null;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    // An act break (#297, D-150) is a boundary, not a part of the scene before it: it ends that scene
+    // An act break (#297, D-153) is a boundary, not a part of the scene before it: it ends that scene
     // (moving or deleting the scene leaves it in place; its lines are no part of the scene's length).
     if (b.type === 'act') {
       if (cur) cur.end = i;

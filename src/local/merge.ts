@@ -504,7 +504,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const r = v ? v.remote : R.get(m.id);
     if (!l || !r) continue; // only on one side: its content, as replayed
     const o = v ? v.base : B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
-    // Text: a marker only in action, general text (#297, D-150 – free text like action) and dialogue;
+    // Text: a marker only in action, general text (#297, D-153 – free text like action) and dialogue;
     // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
     // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;

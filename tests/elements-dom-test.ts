@@ -1,4 +1,4 @@
-// Element types in the real ScriptEditor (#297, D-150): Ctrl/⌘+7…9 set shot / general / act break on the
+// Element types in the real ScriptEditor (#297, D-153): Ctrl/⌘+7…9 set shot / general / act break on the
 // element at the caret, the text stays, each change is one Zpět / Znovu step (D-140), the type is data;
 // a parenthetical gets its brackets and loses them again; Enter's next type and Tab from the new types.
 import { settle } from './dom-setup';

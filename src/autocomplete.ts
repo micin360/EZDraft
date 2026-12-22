@@ -3,7 +3,7 @@ import { characterName, parseHeading, SCENE_PREFIXES, SCENE_PREFIX_RE as PREFIX_
 
 export const DEFAULT_TIMES = ['DEN', 'NOC', 'RÁNO', 'VEČER', 'KONTINUÁLNÍ'];
 export const DEFAULT_TRANSITIONS = ['STŘIH NA:', 'ROZETMÍVÁNÍ:', 'ZATMÍVÁNÍ.', 'PROLÍNAČKA NA:', 'CUT TO:', 'FADE OUT.'];
-/** Common shots (#297, D-150) – offered with the script's own shots. */
+/** Common shots (#297, D-153) – offered with the script's own shots. */
 export const DEFAULT_SHOTS = ['DETAIL', 'VELKÝ DETAIL', 'POLOCELEK', 'CELEK', 'POHLED', 'ZPĚT NA SCÉNU', 'CLOSE ON', 'ANGLE ON', 'POV', 'INSERT', 'BACK TO SCENE'];
 const MAX_ITEMS = 8;
 

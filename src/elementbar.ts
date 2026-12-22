@@ -1,5 +1,5 @@
 /**
- * The element type buttons of the editor's context bar (#297, D-150): one button per type (Ctrl/⌘+1…9 in
+ * The element type buttons of the editor's context bar (#297, D-153): one button per type (Ctrl/⌘+1…9 in
  * the tooltip), and when the bar is too narrow (a narrow window, an iPad) the last types fold into
  * „Další ▾“ – a menu with the same types and shortcuts – instead of scrolling out of sight (#291).
  */

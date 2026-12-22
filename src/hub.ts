@@ -37,6 +37,8 @@ export interface HubHost {
   openSettings(): void;
   newProject(template: TemplateId, title: string, where: NewProjectTarget): Promise<void>;
   openFile(): Promise<void>;
+  /** Importovat scénář… (#301) – the button only when given. */
+  importFile?(): Promise<void>;
   openLocal(p: LocalProject): Promise<void>;
   openDrive(f: DriveFile): Promise<void>;
   openShared(pid: string): Promise<void>;
@@ -451,6 +453,12 @@ export class ProjectsHub {
     const open = btn('btn', 'Otevřít soubor…');
     open.addEventListener('click', () => void this.host.openFile());
     tools.append(search, open);
+    if (this.host.importFile) {
+      const imp = btn('btn', 'Importovat scénář…');
+      imp.title = 'Final Draft, Fountain, text, Markdown, Word nebo PDF jako nový projekt (Ctrl+Shift+O) – nebo soubor přetáhněte do okna';
+      imp.addEventListener('click', () => void this.host.importFile?.());
+      tools.append(imp);
+    }
     parts.push(tools);
 
     const lists = h('div', 'hub-lists');

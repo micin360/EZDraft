@@ -735,7 +735,7 @@ export class SyncEngine {
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
-      // A new element type (D-150, G4): the write level goes up in the same update as the type – an older
+      // A new element type (D-153, G4): the write level goes up in the same update as the type – an older
       // client never sees the type before the lock (it would read it as action and could write that back).
       // Only in a document already at one list of lines: below it the level comes with the join (pushData).
       const lv = this.writeLevel();
