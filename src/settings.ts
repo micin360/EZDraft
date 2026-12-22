@@ -87,6 +87,11 @@ const DEFS = {
   // The formatting bar (#353, D-175): at the bottom, a bubble over the selection, or hidden; the last highlight colour.
   formatBar: { key: 'aidraft.format.bar', def: 'bottom', parse: oneOf<'bottom' | 'bubble' | 'off'>('bottom', 'bubble', 'off'), write: (v: 'bottom' | 'bubble' | 'off') => v } as Def<'bottom' | 'bubble' | 'off'>,
   formatColor: { key: 'aidraft.format.color', def: 'yellow', parse: (r: string) => (isHlColor(r) ? r : undefined), write: (v: HlColor) => v } as Def<HlColor>,
+  // Updates and „Co je nového“ (#362, D-184): device preferences; the last check and the last version seen.
+  updatesAuto: { key: 'aidraft.updates.auto', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  updatesLastCheck: { key: 'aidraft.updates.lastCheck', def: 0, parse: (r: string) => (/^\d{1,15}$/.test(r) ? Number(r) : undefined), write: (v: number) => String(v) } as Def<number>,
+  whatsNew: { key: 'aidraft.whatsNew.show', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  whatsNewSeen: { key: 'aidraft.whatsNew.seen', def: '', parse: (r: string) => r.trim(), write: (v: string) => v.trim() } as Def<string>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
