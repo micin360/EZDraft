@@ -27,6 +27,10 @@ pub fn run() {
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_oauth::init());
+    // The aidraft:// scheme (D-183): the installer registers it (tauri.conf.json); a start by such a link
+    // only brings the app up – a second start shows the running window (windows::second_start), nothing is read from it.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     // Updates (D-184): off until tauri.conf.json has the owner's public key and address (updates.rs).
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
@@ -53,6 +57,12 @@ pub fn run() {
         {
             if let Some(win) = app.get_webview_window(windows::MAIN) {
                 fit_to_work_area(&win);
+            }
+            // `tauri dev` runs no installer: the scheme registered for this build (Windows, for the current user).
+            #[cfg(debug_assertions)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let _ = app.deep_link().register_all();
             }
             // Started with a file (a path on the command line, "Open with"): the first window opens it.
             let cwd = std::env::current_dir().unwrap_or_default();

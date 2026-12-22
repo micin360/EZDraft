@@ -9,23 +9,55 @@ rules_version = '2';
 // Access model:
 //  - the owner can do everything with their project
 //  - anyone signed in who has the link can read it when link == 'view', or also edit when link == 'edit'
+//  - people the project is shared with by e-mail (D-183): their list is `teams/{pid}` (`people` + `roles`),
+//    read only by the owner and the people in it: admin (Správce) edits and manages people and the link,
+//    editor edits, viewer reads. Link holders and earlier visitors never see the list.
+//  - only an account with a verified e-mail is signed in here (D-183: an e-mail + password account works
+//    only after the link in the e-mail; Google accounts are verified)
 //  - nobody else can read the project, its updates or snapshots
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.get('email_verified', false) == true;
     }
     function project(pid) {
       return get(/databases/$(database)/documents/projects/$(pid)).data;
     }
+    // The account's verified e-mail (lower case); '' = none or not verified (D-183: anyone can register
+    // an unverified address, so it never gives access).
+    function myEmail() {
+      return request.auth.token.get('email_verified', false) == true && request.auth.token.get('email', null) is string
+        ? request.auth.token.email.lower() : '';
+    }
+    function teamPath(pid) {
+      return /databases/$(database)/documents/teams/$(pid);
+    }
+    // The account's role among the people of team data `t`: 'admin' | 'editor' | 'viewer' | ''.
+    function roleIn(t) {
+      return myEmail() == '' ? '' : t.get('roles', {}).get(myEmail(), '');
+    }
+    // The account's role in project `pid` by e-mail (one read of its team; asked last, after the owner and the link).
+    function teamRole(pid) {
+      return myEmail() != '' && exists(teamPath(pid)) ? roleIn(get(teamPath(pid)).data) : '';
+    }
     function canRead(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit']);
+      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit'] || teamRole(pid) in ['admin', 'editor', 'viewer']);
     }
     function canWrite(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit');
+      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit' || teamRole(pid) in ['admin', 'editor']);
+    }
+    // A team: `people` (e-mails, for the query) and `roles` (e-mail -> role) agree, at most 50, known roles
+    // only, nothing else in it.
+    function validPeople(d) {
+      return d.keys().hasOnly(['people', 'roles', 'updatedAt'])
+        && d.get('people', []) is list && d.get('roles', {}) is map
+        && d.get('people', []).size() <= 50
+        && d.get('people', []).toSet().size() == d.get('people', []).size()
+        && d.get('roles', {}).keys().toSet() == d.get('people', []).toSet()
+        && d.get('roles', {}).values().toSet().hasOnly(['admin', 'editor', 'viewer']);
     }
     // A part of a large Yjs update (D-083): `state/yp-<group>-<part>`, written once by its author.
     function validPart(c) {
@@ -42,26 +74,33 @@ service cloud.firestore {
     match /projects/{pid} {
       // A project that does not exist may be read (as "not found"): a deleted project (sharing ended) is
       // then told apart from one whose link is switched off (denied) – reveals only that a random id is unused.
-      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit']);
-      // "My projects": own ones + those opened via a link (visitors)
+      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit'] || teamRole(pid) != '');
+      // "My projects": own ones + those opened via a link (visitors); those shared by e-mail come from teams
       allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
 
+      // Never over a team left without its project (an older app, a half-done deletion): whoever created the
+      // project would read its people and appear in their „Sdíleno se mnou“ (D-183, G4).
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
-        && request.resource.data.link == 'off';
+        && request.resource.data.link == 'off'
+        && !exists(teamPath(pid));
 
       allow update: if signedIn() && (
-        // owner: anything (title, link permission, …)
-        resource.data.owner == request.auth.uid
+        // owner: anything (title, link permission, …) – but the owner stays the owner (D-183)
+        (resource.data.owner == request.auth.uid && request.resource.data.owner == resource.data.owner)
+        // a Správce (D-183): the link too – never the owner, never deleting
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['link', 'updatedAt'])
+            && request.resource.data.link in ['off', 'view', 'edit']
+            && teamRole(pid) == 'admin')
         // editors: bookkeeping only – a snapshot version is always 'v' + base36 (never emptied: an empty
         // version with `creating` would mark an unfinished copy the owner's app removes)
-        || (resource.data.link == 'edit'
+        || ((resource.data.link == 'edit' || teamRole(pid) in ['admin', 'editor'])
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion'])
             && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stateVersion'])
                 || (request.resource.data.stateVersion is string
                     && request.resource.data.stateVersion.matches('^v[0-9a-z]{1,20}$'))))
-        // anyone with the link may add themselves to visitors (so the project shows in their list)
-        || (resource.data.link in ['view', 'edit']
+        // anyone with the link (or listed by e-mail) may add themselves to visitors (so the project shows in their list)
+        || ((resource.data.link in ['view', 'edit'] || teamRole(pid) != '')
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
             && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet())
       );
@@ -92,6 +131,18 @@ service cloud.firestore {
         // own presence, or the owner clearing the live copy when sharing ends
         allow delete: if canRead(pid) && (resource.data.uid == request.auth.uid || project(pid).owner == request.auth.uid);
       }
+    }
+
+    // The people of a shared project (D-183): read by the owner and the people listed (by verified e-mail),
+    // written by the owner and a Správce; the list query finds the projects shared with my e-mail. Removed
+    // with the project (the owner deletes it when sharing ends).
+    match /teams/{pid} {
+      allow get: if signedIn() && (project(pid).owner == request.auth.uid || (resource != null && roleIn(resource.data) != ''));
+      allow list: if signedIn() && myEmail() != '' && myEmail() in resource.data.people;
+      allow create: if signedIn() && project(pid).owner == request.auth.uid && validPeople(request.resource.data);
+      allow update: if signedIn() && validPeople(request.resource.data)
+        && (project(pid).owner == request.auth.uid || roleIn(resource.data) == 'admin');
+      allow delete: if signedIn() && project(pid).owner == request.auth.uid;
     }
   }
 }
