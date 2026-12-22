@@ -5,7 +5,7 @@ description: Ověření změny UI v EZDraftu ve skutečném prohlížeči (Chrom
 
 # /browser – ověření v prohlížeči
 
-Výchozí cesta je **GitHub** (D-188): workflow „Browser“ (`.github/workflows/browser.yml`) pustí scénář relace v Chromiu Playwrightu na Linuxu proti vite dev serveru přesně té hlavy větve, která je na GitHubu. Na notebooku se `npm ci`, prohlížeč ani dev server nespouštějí. Běh trvá kolem 1,5–2 minut a je zdarma (veřejné repo). Spustit ho jde jen ručně a jen s právem zápisu do repa.
+Výchozí cesta je **GitHub** (D-188): workflow „Browser“ (`.github/workflows/browser.yml`) pustí scénář relace v Chromiu Playwrightu na Linuxu proti vite dev serveru přesně té hlavy větve, která je na GitHubu. Na notebooku relace nespouští dev server, Chromium ani Playwright (stejně jako `npm ci`, tsc, sady, build a mutace). Zámek testů (`EZDraft-test.lock`) se pro prohlížeč nepoužívá. Běh trvá kolem 1,5–2 minut a je zdarma (veřejné repo). Spustit ho jde jen ručně a jen s právem zápisu do repa.
 
 ## Na GitHubu (výchozí)
 
@@ -24,11 +24,11 @@ Artefakt (snímky, `scenario.log`, `vite.log`) se drží 3 dny. Novější běh 
 
 **Velikost vstupu:** GitHub bere vstupy ručního běhu serializované do JSON a nejvýš **65 535 znaků** (změřeno 2026-12-22: projde scénář do 65 520 znaků, `{"scenario":""}` je 15). Konec řádku, uvozovky a zpětná lomítka se v JSON počítají dvakrát, česká písmena jako jeden znak. Běžný scénář má kolem 3 000 znaků. Když se nevejde, rozděl ho na víc běhů (každý otevře aplikaci sám) nebo vyhoď opakované kroky do cyklu. Scénář nikdy nedávej do větve.
 
-**Kdy běh selže bez scénáře:** `npm ci`, Playwright nebo dev server – viz `gh run view <id> --log-failed`. Když GitHub nejde (výpadek, Actions vypnuté), použij lokální zálohu níže a v hlášení to uveď.
+**Kdy běh selže bez scénáře:** `npm ci`, Playwright nebo dev server – viz `gh run view <id> --log-failed`. Když GitHub nejde (výpadek, Actions vypnuté), nahlas to koordinátorovi; lokální záloha níže jen se svolením vlastníka.
 
-## Lokálně (jen záloha při výpadku GitHubu)
+## Lokálně (jen záloha při výpadku GitHubu a jen se svolením vlastníka)
 
-Jen se zámkem testů (`C:/Users/micin/orca/workspaces/EZDraft-test.lock`, pokud ještě platí). Playwright je pinnutá devDependency (bez instalačního skriptu). Šablona zkusí Chromium Playwrightu (`npm run browser:install`), pak nainstalovaný Chrome a Edge.
+Když GitHub nejde, relace to nahlásí koordinátorovi a lokální prohlížeč pustí **jen s výslovným svolením vlastníka**. Playwright je pinnutá devDependency (bez instalačního skriptu). Šablona zkusí Chromium Playwrightu (`npm run browser:install`), pak nainstalovaný Chrome a Edge.
 
 1. **Port:** `PORT=$(node scripts/devport.mjs)` – volný port 5100–5999, stálý pro složku. Výchozí 1420 zůstává pro `tauri dev`.
 2. **Dev server na pozadí:** `EZDRAFT_DEV_PORT=$PORT npx vite --strictPort > <scratchpad>/vite.log 2>&1 &`. Počkej na „Local“ s `$PORT` v logu (jinak běží server jiného worktree).
