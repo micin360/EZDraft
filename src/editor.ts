@@ -12,7 +12,7 @@ import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from
 import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
-import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
+import { lineWidth, MORE_TEXT, textLines, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
 import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
@@ -1619,8 +1619,12 @@ export class ScriptEditor {
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
+  /** The page rules of the last pagination (#356: the cue's width in the project's format template). */
+  private pageRules?: PageRules;
+
   /** Marks page starts so CSS can draw page gaps and page numbers. */
-  applyPagination(p: Pagination) {
+  applyPagination(p: Pagination, rules?: PageRules) {
+    this.pageRules = rules;
     const els = this.els();
     // The columns first: the marks of page breaks inside them use their widths.
     const tail = this.applyDuals(p, els);
@@ -1780,7 +1784,7 @@ export class ScriptEditor {
     if (s.contd) {
       m.classList.add('contd');
       // A long cue takes more lines – as the pagination counts them.
-      m.style.setProperty('--c', `calc(var(--line) * ${textLines(s.contd, dual ? dualWidth('character') : lineWidth('character'))})`);
+      m.style.setProperty('--c', `calc(var(--line) * ${textLines(s.contd, dual ? dualWidth('character') : lineWidth('character', this.pageRules))})`);
       part('pg-cue', s.contd);
     }
     return m;

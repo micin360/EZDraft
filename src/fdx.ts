@@ -9,11 +9,12 @@
  */
 import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
+import { elementStyle } from './scriptformats';
 import { dualPairs } from './dual';
 import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
 
 /** Limits of an imported file. */
@@ -502,7 +503,7 @@ const fontSpec = (style: string) => `<FontSpec AdornmentStyle="0" Background="#F
  * points (12 pt = one line), capitals (and the act's underline) where the editor shows them; a new act
  * starts a page, the end of an act does not (#297).
  */
-function elementSettings(): string[] {
+function elementSettings(format?: StoredFormat): string[] {
   type Row = [name: string, t: ElementType, style: string, align: 'Left' | 'Right' | 'Center', next: string, newPage?: boolean];
   const rows: Row[] = [
     ['General', 'general', '', 'Left', 'General'],
@@ -516,11 +517,20 @@ function elementSettings(): string[] {
     ['New Act', 'act', 'Underline+AllCaps', 'Center', 'Scene Heading', true],
     ['End of Act', 'act', 'Underline+AllCaps', 'Center', 'New Act'],
   ];
-  return rows.map(([name, t, style, align, next, newPage]) => {
-    const g = GEOMETRY[t];
+  // A format template (#356, D-178): its indents, blank lines, alignment and style; a film as above.
+  const styleOf = (t: ElementType): string => {
+    const e = elementStyle(t, format);
+    return [e.bold && 'Bold', e.italic && 'Italic', e.underline && 'Underline', e.caps && 'AllCaps'].filter(Boolean).join('+');
+  };
+  const alignOf = (t: ElementType): Row[3] => ({ left: 'Left', center: 'Center', right: 'Right' } as const)[elementStyle(t, format).align];
+  return rows.map(([name, t, filmStyle, filmAlign, next, newPage]) => {
+    const g = format ? elementStyle(t, format) : GEOMETRY[t];
+    const style = format ? styleOf(t) : filmStyle;
+    const align = format ? alignOf(t) : filmAlign;
+    const space = format ? elementStyle(t, format).space : SPACE_BEFORE[t];
     return (
       `  <ElementSettings Type="${name}">${fontSpec(style)}` +
-      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${SPACE_BEFORE[t] * 12}" Spacing="1" StartsNewPage="${newPage ? 'Yes' : 'No'}"/>` +
+      `<ParagraphSpec Alignment="${align}" FirstIndent="${t === 'parenthetical' ? '-0.10' : '0.00'}" Leading="Regular" LeftIndent="${inch(1.5 + g.indent)}" RightIndent="${inch(1.5 + g.indent + g.width)}" SpaceBefore="${space * 12}" Spacing="1" StartsNewPage="${newPage ? 'Yes' : 'No'}"/>` +
       `<Behavior PaginateAs="${name}" ReturnKey="${next}" Shortcut=""/></ElementSettings>`
     );
   });
@@ -605,7 +615,8 @@ function revisionSets(rs?: RevisionState): { xml: string[]; ids: Map<string, num
  * The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; `marks` = the formatting by element
  * (#353); the revisions (#345) as revision sets with the revised text in their runs.
  */
-export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState): string {
+/** `format`: the project's format template (#356, D-178) for the element settings; none = a film. */
+export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState, format?: StoredFormat): string {
   const sets = revisionSets(revisions);
   const rev = (b: Block, text: string) => (sets.ids.size ? revisionCuts(text, revisions!.marks[b.id], sets.ids) : []);
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
@@ -667,7 +678,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
     }
     out.push('    </Content>', '  </TitlePage>');
   }
-  out.push(...HEADER_FOOTER, ...elementSettings());
+  out.push(...HEADER_FOOTER, ...elementSettings(format));
   out.push('</FinalDraft>');
   return out.join('\n') + '\n';
 }

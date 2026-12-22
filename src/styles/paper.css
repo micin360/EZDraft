@@ -43,7 +43,8 @@
      rounding, one more character still does – the lines are what paginate.ts counts. */
   width: calc(var(--w) + 0.01in);
   min-height: var(--line);
-  margin: var(--line) 0 0 var(--indent);
+  /* --sb: blank lines before (paginate.ts SPACE_BEFORE; another format template sets its own – scriptformats.ts) */
+  margin: calc(var(--line) * var(--sb, 1)) 0 0 var(--indent);
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
@@ -67,12 +68,12 @@
 .el[data-type='parenthetical'] {
   --indent: 1.6in;
   --w: 2.4in;
-  margin-top: 0;
+  --sb: 0;
 }
 .el[data-type='dialogue'] {
   --indent: 1in;
   --w: 3.5in;
-  margin-top: 0;
+  --sb: 0;
 }
 .el[data-type='transition'] {
   text-transform: uppercase;
@@ -140,7 +141,7 @@
   margin-top: var(--dual-up, 0px);
 }
 .script .el[data-dual-after] {
-  margin-top: calc(var(--line) + var(--dual-after, 0px));
+  margin-top: calc(var(--line) * var(--sb, 1) + var(--dual-after, 0px));
 }
 .script .el[data-dual-after][data-break] {
   margin-top: var(--dual-after, 0px);
@@ -184,9 +185,10 @@
 .el[data-hl] {
   background-color: var(--hl, transparent);
 }
-/* A cue's tint ends where its dialogue ends (4.5in from the left margin), not at the cue's own width. */
+/* A cue's tint ends where its dialogue ends (4.5in from the left margin), not at the cue's own width
+   (--cue-tint: another format template's, scriptformats.ts). */
 .el[data-type='character'][data-hl] {
-  background: linear-gradient(to right, var(--hl, transparent) 2.3in, transparent 2.3in);
+  background: linear-gradient(to right, var(--hl, transparent) var(--cue-tint, 2.3in), transparent var(--cue-tint, 2.3in));
 }
 .el[data-type='scene'][data-hl] {
   box-shadow: inset 4px 0 0 var(--hl-mark, transparent);
@@ -292,15 +294,19 @@ body.scenes-locked .script .el[data-type='scene']::after {
   position: absolute;
   white-space: pre;
 }
-/* „(MORE)“ and the cue: at the character's indent (1.5in margin + 2.2in) */
+/* „(MORE)“ and the cue: in the character's column (1.5in margin + 2.2in, 3.8in wide; another format
+   template's by --cue-x / --cue-w / --cue-align, scriptformats.ts) */
+.script .pg-more::before,
+.script .pg-split > .pg-cue::before {
+  left: var(--cue-x, 3.7in);
+  width: var(--cue-w, 3.8in);
+  text-align: var(--cue-align, left);
+}
 .script .pg-more::before {
   top: 0;
-  left: 3.7in;
 }
 .script .pg-split > .pg-cue::before {
   bottom: 0;
-  left: 3.7in;
-  width: 3.8in;
   white-space: pre-wrap;
   text-transform: uppercase;
 }
