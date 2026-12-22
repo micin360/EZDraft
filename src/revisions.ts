@@ -13,7 +13,7 @@ import { Block, BlockRevision, PageLock, Project, Revision } from './types';
 import type { ScriptEditor } from './editor';
 import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
-import { shiftAnchors } from './pagelock';
+import { carryAnchors, shiftAnchors } from './pagelock';
 
 // ------------------------------------------------------------------ pure logic
 
@@ -123,11 +123,17 @@ export function revSnap(p: Project, ids: Iterable<string>): RevSnap {
   return { meta: JSON.stringify(meta), lock: JSON.stringify(p.pageLock ?? null), marks: m };
 }
 
-/** A change of the revisions as a step (`f` changes the project; `ids` = the elements whose marks it may change); nothing changed = null. */
-export function revStep(p: Project, ids: string[], f: () => void): RevStep | null {
-  const before = revSnap(p, ids);
+/**
+ * A change of the revisions as a step (`f` changes the project; `ids` = the elements whose marks it may change,
+ * 'all' = any – „Vymazat revize“); nothing changed = null.
+ */
+export function revStep(p: Project, ids: string[] | 'all', f: () => void): RevStep | null {
+  const keys = ids === 'all' ? Object.keys(p.revisions.marks) : ids;
+  const before = revSnap(p, keys);
   f();
-  const after = revSnap(p, ids);
+  const all = ids === 'all' ? [...new Set([...keys, ...Object.keys(p.revisions.marks)])] : keys;
+  for (const id of all) before.marks[id] ??= 'null';
+  const after = revSnap(p, all);
   if (JSON.stringify(before) === JSON.stringify(after)) return null;
   return { before, after };
 }
@@ -141,7 +147,17 @@ export function applyRevStep(p: Project, s: RevStep, dir: 'undo' | 'redo'): 'app
   const to = dir === 'undo' ? s.before : s.after;
   const now = revSnap(p, Object.keys(from.marks));
   const ids = Object.keys(from.marks).filter((id) => from.marks[id] !== to.marks[id]);
-  if ((from.meta !== to.meta && now.meta !== from.meta) || (from.lock !== to.lock && now.lock !== from.lock) || ids.some((id) => now.marks[id] !== from.marks[id])) return 'skipped';
+  // The locked pages compared by their pages and elements: typing moves an anchor inside its element (shiftAnchors).
+  const lockKey = (l: string) => JSON.stringify((JSON.parse(l) as PageLock | null)?.pages.map((a) => [a.b, a.p]) ?? null);
+  if ((from.meta !== to.meta && now.meta !== from.meta) || (from.lock !== to.lock && lockKey(now.lock) !== lockKey(from.lock)) || ids.some((id) => now.marks[id] !== from.marks[id])) return 'skipped';
+  // A revision the step would take away that other text is marked with meanwhile (a collaborator writing in
+  // it): skipped – its marks would be dropped with it.
+  if (from.meta !== to.meta) {
+    const kept = new Set((JSON.parse(to.meta) as { list: Revision[] }).list.map((r) => r.id));
+    const gone = new Set((JSON.parse(now.meta) as { list: Revision[] }).list.map((r) => r.id).filter((id) => !kept.has(id)));
+    const uses = (br: BlockRevision) => (br.l !== undefined && gone.has(br.l)) || br.m.some((x) => gone.has(x[2]));
+    if (gone.size && Object.entries(p.revisions.marks).some(([id, br]) => !(id in to.marks) && uses(br))) return 'skipped';
+  }
   if (from.meta !== to.meta) p.revisions = { ...(JSON.parse(to.meta) as Omit<Project['revisions'], 'marks'>), marks: p.revisions.marks };
   if (from.lock !== to.lock) {
     const l = JSON.parse(to.lock) as PageLock | null;
@@ -154,6 +170,31 @@ export function applyRevStep(p: Project, s: RevStep, dir: 'undo' | 'redo'): 'app
     else delete p.revisions.marks[id];
   }
   return 'applied';
+}
+
+/**
+ * „Označit jako revidované“ / „Zrušit označení revize“ on spans (pure – `Revisions.markSpans`): marked by the
+ * current revision (started when none is open), or every revision's marks taken off. `lengthOf` = an element's
+ * text length (a span to its end = the whole element: its line flag goes too). Returns whether anything changed.
+ */
+export function markSpansIn(p: Project, spans: { blockId: string; start: number; end: number }[], on: boolean, lengthOf: (id: string) => number | undefined): boolean {
+  const rs = p.revisions;
+  // A working note is no part of the script (#341, D-165): never marked as revised.
+  const notes = new Set(p.blocks.filter((b) => b.type === 'note').map((b) => b.id));
+  if (on) spans = spans.filter((s) => !notes.has(s.blockId));
+  if (on && !spans.length) return false;
+  if (on && !rs.current) startRevision(p);
+  let changed = false;
+  for (const s of spans) {
+    const len = lengthOf(s.blockId) ?? s.end;
+    const whole = s.start === 0 && s.end >= len;
+    const next = on ? markRange(rs.marks[s.blockId], s.start, s.end, rs.current!) : unmarkRange(rs.marks[s.blockId], s.start, s.end, whole);
+    if (JSON.stringify(next) === JSON.stringify(rs.marks[s.blockId])) continue;
+    if (next) rs.marks[s.blockId] = next;
+    else delete rs.marks[s.blockId];
+    changed = true;
+  }
+  return changed;
 }
 
 /** Starts the next revision (the revisions' colours settled first) and makes it the current one. */
@@ -215,12 +256,14 @@ export class Revisions {
   track(blocks: Block[], attribute = true): boolean {
     const rs = this.host.project().revisions;
     const rev = attribute && rs.active && rs.current ? rs.current : null;
-    let changed = false;
+    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements.
+    const lock = this.host.project().pageLock;
+    let changed = carryAnchors(lock, this.last, blocks, 'split');
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
       if (old === b.text) continue;
-      // Locked pages (#345): an anchor inside the element moves with the text.
-      shiftAnchors(this.host.project().pageLock, b.id, old, b.text);
+      // An anchor inside the element moves with the text (a change to send); a new element has none to move.
+      if (this.last.has(b.id) && shiftAnchors(lock, b.id, old, b.text)) changed = true;
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
       const next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
@@ -229,6 +272,7 @@ export class Revisions {
         changed = true;
       }
     }
+    if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
     this.accept(blocks);
     return changed;
   }
@@ -331,24 +375,7 @@ export class Revisions {
    * is), or takes every revision's marks off them (`on` false). Returns whether anything changed.
    */
   markSpans(spans: { blockId: string; start: number; end: number }[], on: boolean): boolean {
-    const p = this.host.project();
-    const rs = p.revisions;
-    // A working note is no part of the script (#341, D-165): never marked as revised.
-    const notes = new Set(p.blocks.filter((b) => b.type === 'note').map((b) => b.id));
-    if (on) spans = spans.filter((s) => !notes.has(s.blockId));
-    if (on && !spans.length) return false;
-    if (on && !rs.current) startRevision(p);
-    let changed = false;
-    for (const s of spans) {
-      const len = this.last.get(s.blockId)?.length ?? s.end;
-      const whole = s.start === 0 && s.end >= len;
-      const next = on ? markRange(rs.marks[s.blockId], s.start, s.end, rs.current!) : unmarkRange(rs.marks[s.blockId], s.start, s.end, whole);
-      if (JSON.stringify(next) === JSON.stringify(rs.marks[s.blockId])) continue;
-      if (next) rs.marks[s.blockId] = next;
-      else delete rs.marks[s.blockId];
-      changed = true;
-    }
-    return changed;
+    return markSpansIn(this.host.project(), spans, on, (id) => this.last.get(id)?.length);
   }
 
   /** Asks, then empties the revisions (the script's text stays). */

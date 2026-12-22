@@ -21,8 +21,8 @@
  */
 import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader } from './revpalette';
-import { pageLabel, pagesOf } from './pagelock';
-import { inPageRange, type PageRange } from './exportopts';
+import { inLabelRange, pageLabel, pagesOf } from './pagelock';
+import { type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -275,7 +275,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         // The width preset (#298): Modern = full-width lines of 61 characters.
         setRulesVars(page, rules);
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
-        if (n > 1 || sides) page.appendChild(div('pnum', `${pageLabel(pag, n)}.`));
+        // A first page labelled otherwise than 1 (A1 – new text before the locked first page, #345) says it too.
+        if (n > 1 || sides || pageLabel(pag, n) !== '1') page.appendChild(div('pnum', `${pageLabel(pag, n)}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);
@@ -368,7 +369,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const printed = layout ? new Set(layout.pages) : null;
     const shown = (page: (typeof pages)[number], i: number) =>
-      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inPageRange(opts.range ?? null, i + 1));
+      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inLabelRange(opts.range ?? null, pag, i + 1));
     // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
     // purpose (only the revised pages) leaves its notes out too.
     if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));

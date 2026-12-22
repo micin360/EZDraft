@@ -10,6 +10,7 @@
  */
 import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
+import { inPageRange, type PageRange } from './exportopts';
 import { textDiff } from './revisions';
 import { pageGeometry, type Block, type PageAnchor, type PageLock, type PageSize, type PageGeometry, type Project } from './types';
 
@@ -58,6 +59,45 @@ export function shiftAnchors(lock: PageLock | undefined, blockId: string, oldTex
   return moved;
 }
 
+/**
+ * Anchors carried across a split or a join of elements (local typing): Enter inside an element moves the
+ * anchors after the caret into the new element after it ('split', before `shiftAnchors`); Backspace joining an
+ * element into the one before moves its anchors there ('join', after `shiftAnchors`). `last` = the elements'
+ * texts before (by id). Returns whether any moved.
+ */
+export function carryAnchors(lock: PageLock | undefined, last: ReadonlyMap<string, string>, blocks: readonly Block[], phase: 'split' | 'join'): boolean {
+  if (!lock) return false;
+  let moved = false;
+  const ids = new Set(blocks.map((b) => b.id));
+  blocks.forEach((b, i) => {
+    const old = last.get(b.id);
+    if (old === undefined || old === b.text) return;
+    // Split: this element kept the start, a new element right after it got the rest.
+    const next = blocks[i + 1];
+    if (phase === 'split' && next && !last.has(next.id) && old.startsWith(b.text) && old.endsWith(next.text) && b.text.length + next.text.length <= old.length) {
+      const k = old.length - next.text.length;
+      for (const a of lock.pages) {
+        if (a.b !== b.id || a.o === 0 || a.o < b.text.length) continue;
+        a.b = next.id;
+        a.o = Math.max(0, a.o - k);
+        moved = true;
+      }
+    }
+    // Join: an element gone whose text now ends this one.
+    const extra = phase === 'join' && b.text.startsWith(old) ? b.text.slice(old.length) : null;
+    if (!extra) return;
+    for (const a of lock.pages) {
+      if (ids.has(a.b)) continue;
+      const gone = last.get(a.b);
+      if (!gone || !extra.endsWith(gone)) continue;
+      a.o += b.text.length - gone.length;
+      a.b = b.id;
+      moved = true;
+    }
+  });
+  return moved;
+}
+
 /** A position in the script: element `i`, offset `o` in it. */
 interface Pos {
   i: number;
@@ -75,23 +115,39 @@ function snap(text: string, o: number): number {
 }
 
 /**
- * The anchors that still fit, in the script's order and the pages' order (later ones that don't are skipped;
- * so is one inside a dual dialogue – the pair is never cut).
+ * The anchors that still fit: the most of them in both the script's order and the pages' order (the longest
+ * increasing run – a page moved elsewhere loses only its own anchor, not the pages after it); one whose
+ * element is gone, past its end or inside a dual dialogue (the pair is never cut) is skipped.
  */
 export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
   const index = new Map(blocks.map((b, i) => [b.id, i]));
   const pairs = dualPairs(blocks);
-  const out: Pos[] = [];
+  const all: Pos[] = [];
   for (const a of lock.pages) {
     const i = index.get(a.b);
     if (i === undefined || inPair(pairs, i)) continue;
     const o = snap(blocks[i].text, a.o);
-    if (o < 0) continue;
-    const last = out[out.length - 1];
-    if (last && (i < last.i || (i === last.i && o <= last.o))) continue;
-    out.push({ i, o, p: a.p });
+    if (o >= 0) all.push({ i, o, p: a.p });
   }
-  return out;
+  // Longest strictly increasing subsequence by (i, o), O(n log n): tails[k] = the index in `all` of the smallest
+  // end of a run of length k + 1; prev = the run's link back.
+  const before = (x: Pos, y: Pos) => x.i < y.i || (x.i === y.i && x.o < y.o);
+  const tails: number[] = [];
+  const prev: number[] = new Array(all.length).fill(-1);
+  all.forEach((x, j) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (before(all[tails[mid]], x)) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[j] = tails[lo - 1];
+    tails[lo] = j;
+  });
+  const out: Pos[] = [];
+  for (let j = tails.length ? tails[tails.length - 1] : -1; j >= 0; j = prev[j]) out.push(all[j]);
+  return out.reverse();
 }
 
 /** The cue of the speech element `i` belongs to (a parenthetical / dialogue after a character), else null. */
@@ -231,4 +287,24 @@ export function pagesOf(
 
 /** The label of a page (1-based) of a pagination: „12A“ with locked pages, else its number. */
 export const pageLabel = (pag: Pick<Pagination, 'labels'>, page: number): string => pag.labels?.[page - 1] ?? String(page);
+
+/** The page numbers a label stands for: „12“ → 12, „12A“ → 12, „11–12“ → 11…12, „A1“ → 1. */
+export function labelNumbers(label: string): [number, number] {
+  const m = /(\d+)(?:\D+(\d+))?/.exec(label);
+  const a = m ? Number(m[1]) : 0;
+  return [a, m?.[2] ? Number(m[2]) : a];
+}
+
+/**
+ * Is page `n` (1-based) in an export's page range (#335)? With locked pages by its label: „12“ takes 12 and its
+ * A-pages (12A, 12B …), a joined „11–12“ is in a range with 11 or 12.
+ */
+export function inLabelRange(range: PageRange | null, pag: Pick<Pagination, 'labels'>, n: number): boolean {
+  if (!range || !pag.labels) return inPageRange(range, n);
+  const [a, b] = labelNumbers(pageLabel(pag, n));
+  return range.some((r) => b >= r.from && a <= r.to);
+}
+
+/** The last page number of a pagination (its count; with locked pages the last label's number). */
+export const lastPageNumber = (pag: Pick<Pagination, 'labels' | 'pageCount'>): number => (pag.labels ? labelNumbers(pageLabel(pag, pag.pageCount))[1] : pag.pageCount);
 

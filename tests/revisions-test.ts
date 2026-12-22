@@ -1,7 +1,7 @@
 // Revisions (#345, D-169): „Označit jako revidované“ / „Zrušit označení revize“ on spans, and the steps of
 // Zpět / Znovu for every change of the revisions and locked pages (only what a step changed, skipped when
 // changed meanwhile – D-140).
-import { applyEdit, applyRevStep, markRange, revStep, startRevision, unmarkRange } from '../src/revisions';
+import { applyEdit, applyRevStep, markRange, markSpansIn, revStep, startRevision, unmarkRange } from '../src/revisions';
 import { normalizeProject, type Project } from '../src/types';
 
 let fails = 0;
@@ -70,6 +70,64 @@ const project = (): Project =>
   // Revision mode toggled meanwhile: a lock step still applies (only its own part is compared).
   p.revisions.active = true;
   eq('another part changed: still applies', applyRevStep(p, unlock, 'redo'), 'applied');
+}
+
+{
+  // „Vymazat revize“ (the dialog's steps take every element's marks): undo brings the marks back too.
+  const p = project();
+  startRevision(p);
+  p.revisions.marks.a = { m: [[0, 4, p.revisions.current!]] };
+  p.revisions.marks.b = { m: [[0, 3, p.revisions.current!]] };
+  const clear = revStep(p, 'all', () => (p.revisions = { active: false, current: null, list: [], marks: {} }))!;
+  eq('cleared', [p.revisions.list.length, Object.keys(p.revisions.marks).length], [0, 0]);
+  eq('undo the clearing: the revisions and their marks', [applyRevStep(p, clear, 'undo'), p.revisions.list.length, Object.keys(p.revisions.marks).sort()], ['applied', 1, ['a', 'b']]);
+  eq('redo: cleared again', [applyRevStep(p, clear, 'redo'), Object.keys(p.revisions.marks).length], ['applied', 0]);
+  // A step marking a new element with 'all': undo removes the new marks.
+  const mark = revStep(p, 'all', () => {
+    startRevision(p);
+    p.revisions.marks.b = { m: [[0, 2, p.revisions.current!]] };
+  })!;
+  eq('undo a new element’s marks (all)', [applyRevStep(p, mark, 'undo'), p.revisions.marks.b], ['applied', undefined]);
+}
+{
+  // Typing moved an anchor inside its element after the lock: undoing the lock still applies.
+  const p = project();
+  const lock = revStep(p, [], () => (p.pageLock = { pages: [{ b: 'a', o: 0, p: 1 }, { b: 'b', o: 5, p: 2 }] }))!;
+  p.pageLock!.pages[1].o = 9;
+  eq('an anchor moved by typing: the lock still undoes', [applyRevStep(p, lock, 'undo'), 'pageLock' in p], ['applied', false]);
+  // Pages locked anew meanwhile (another page): skipped.
+  const lock2 = revStep(p, [], () => (p.pageLock = { pages: [{ b: 'a', o: 0, p: 1 }] }))!;
+  p.pageLock = { pages: [{ b: 'b', o: 0, p: 1 }] };
+  eq('locked anew meanwhile: skipped', applyRevStep(p, lock2, 'undo'), 'skipped');
+}
+
+{
+  // A collaborator writes in a revision someone started meanwhile: undoing the start would drop their marks – skipped.
+  const p = project();
+  const s = revStep(p, ['a'], () => {
+    startRevision(p);
+  })!;
+  p.revisions.marks.b = { m: [[0, 3, p.revisions.current!]] };
+  eq('undo a start used by other text: skipped', [applyRevStep(p, s, 'undo'), p.revisions.list.length, p.revisions.marks.b?.m.length], ['skipped', 1, 1]);
+  delete p.revisions.marks.b;
+  eq('… unused: applies', applyRevStep(p, s, 'undo'), 'applied');
+  // Revision mode toggled by someone else: a step changing the same settings is skipped (the meta check).
+  const t = revStep(p, [], () => (p.revisions.active = true))!;
+  p.revisions.list.push({ id: 'x', colorIndex: 1, name: 'Modrá', date: '', locked: false });
+  eq('the revisions’ settings changed meanwhile: skipped', applyRevStep(p, t, 'undo'), 'skipped');
+}
+
+{
+  // Marking spans: a revision started when none is open; a working note never marked; unmarking the whole element.
+  const p = project();
+  p.blocks.push({ id: 'n', type: 'note', text: 'Poznámka.' });
+  const len = (id: string) => p.blocks.find((b) => b.id === id)?.text.length;
+  eq('only a note: nothing, no revision started', [markSpansIn(p, [{ blockId: 'n', start: 0, end: 9 }], true, len), p.revisions.list.length], [false, 0]);
+  eq('text and a note: the text marked, a revision started', [markSpansIn(p, [{ blockId: 'a', start: 0, end: 4 }, { blockId: 'n', start: 0, end: 9 }], true, len), p.revisions.list.length, p.revisions.marks.a?.m, p.revisions.marks.n], [true, 1, [[0, 4, p.revisions.current]], undefined]);
+  p.revisions.marks.a = { m: [[0, 4, p.revisions.current!]], l: p.revisions.current! };
+  eq('unmark a part: the line flag stays', [markSpansIn(p, [{ blockId: 'a', start: 0, end: 2 }], false, len), p.revisions.marks.a?.l], [true, p.revisions.current]);
+  eq('unmark the whole element: all gone', [markSpansIn(p, [{ blockId: 'a', start: 0, end: 11 }], false, len), p.revisions.marks.a], [true, undefined]);
+  eq('nothing to unmark: no change', markSpansIn(p, [{ blockId: 'b', start: 0, end: 3 }], false, len), false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

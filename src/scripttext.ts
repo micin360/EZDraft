@@ -8,10 +8,10 @@
  * 10 characters per inch: an indent of 2.2" = 22 spaces. Lines end with CRLF (Windows Notepad, printers).
  */
 import type { Block, ElementType, PageGeometry, PageLock, PageSize, TitleMeta } from './types';
-import { pageLabel, pagesOf } from './pagelock';
+import { inLabelRange, pageLabel, pagesOf } from './pagelock';
 import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
 import { hasTitlePage } from './fountain';
-import { inPageRange, type PageRange } from './exportopts';
+import { type PageRange } from './exportopts';
 import { DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualWidth } from './dual';
 
 export interface ScriptTextOptions {
@@ -189,11 +189,11 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
   }
   const count = pag ? pag.pageCount : 1;
   for (let n = 1; n <= count; n++) {
-    if (pag && !inPageRange(opts.range, n)) continue;
+    if (pag && !inLabelRange(opts.range, pag, n)) continue;
     const lines = pages.get(n) ?? [];
     pageBreak();
     // The page number at the top right, from page 2 on (as printed).
-    if (pag && n > 1) out.push(gutter + `${pageLabel(pag, n)}.`.padStart(width), '');
+    if (pag && (n > 1 || pageLabel(pag, n) !== '1')) out.push(gutter + `${pageLabel(pag, n)}.`.padStart(width), '');
     out.push(...lines);
   }
   return out.map((l) => l.replace(/\s+$/, '')).join(EOL) + EOL;

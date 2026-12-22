@@ -445,6 +445,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
       if (k === 'f/plotLines') continue;
+      // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
+      // start, not text: never merged anchor by anchor).
+      if (k === 'f/pageLock') {
+        a.doc.getMap<string>('f').set('pageLock', lv);
+        continue;
+      }
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -478,6 +484,15 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
+
+  // Locked pages (#345): unlocked on one side while the other only moved anchors inside their elements (typing)
+  // – the unlock wins (a write would otherwise beat the delete).
+  const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
+  const bl = eb.get('f/pageLock');
+  const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+    a.doc.getMap<string>('f').delete('pageLock');
+  }
 
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);

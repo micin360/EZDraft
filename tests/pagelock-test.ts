@@ -2,9 +2,10 @@
 // new material before the first page makes A1, a page whose text is gone joins its number with the page
 // before (11–12), a shortened page stays short, anchors inside a paragraph / speech move with local edits,
 // anchors that no longer fit are skipped, and speed on a long script.
-import { lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
+import { carryAnchors, inLabelRange, labelNumbers, lastPageNumber, lockPages, pageLabel, pageLetters, pagesOf, paginateLocked, resolveAnchors, shiftAnchors } from '../src/pagelock';
 import { paginateLines, STANDARD_RULES, type Pagination } from '../src/paginate';
 import type { Block, ElementType, PageLock } from '../src/types';
+import { cpuMs } from './cputime';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -120,13 +121,73 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   // The first element deleted: page 1's anchor is gone – its text still page 1.
   eq('page 1 anchor deleted: 1, 2, 3', labels(paginateLocked(blocks.slice(1), 5, R, l)), ['1', '2', '3']);
 
-  // Page 3's text moved before page 2's: page 3's anchor no longer fits (skipped) – its number joins page 2's.
+  // Page 3's text moved before page 2's: one of the two anchors no longer fits (skipped).
   const moved = [...blocks.slice(0, 3), ...blocks.slice(6), ...blocks.slice(3, 6)];
-  eq('anchors out of order skipped', resolveAnchors(moved, l).map((a) => a.p), [1, 2]);
+  eq('anchors out of order skipped', resolveAnchors(moved, l).map((a) => a.p), [1, 3]);
 
   // Everything deleted but one element: still a page.
   eq('one element left', labels(paginateLocked([B('action', 'x')], 5, R, l)), ['1']);
   eq('no element of the lock left: plain pages', labels(paginateLocked(acts(4), 5, R, l)), ['1', '2']);
+}
+
+// A page moved to the end of a long script: only its own anchor is skipped – the pages after it keep their numbers.
+{
+  const blocks = acts(30); // pages 1 … 10, 3 actions each
+  const l = lock(blocks, 5);
+  const moved = [...blocks.slice(0, 6), ...blocks.slice(9), ...blocks.slice(6, 9)];
+  const got = labels(paginateLocked(moved, 5, R, l));
+  eq('page 3 moved to the end: 1, 2–3, 4 … 10 keep their numbers', ['4', '5', '6', '7', '8', '9', '10'].every((x) => got.includes(x)) && got[1] === '2–3', true);
+  // An anchor inside a word (a collaborator's edit): snapped back to the word's start; past the end: skipped.
+  const w = B('action', 'Jedna dvě tři.');
+  eq('snapped to the start of its word', resolveAnchors([w], { pages: [{ b: w.id, o: 8, p: 1 }] }).map((a) => a.o), [6]);
+  eq('past the end: skipped', resolveAnchors([w], { pages: [{ b: w.id, o: 99, p: 1 }] }).length, 0);
+  // A speech made a dual dialogue after locking: an anchor inside the pair is skipped (the pair is never cut).
+  const c1 = B('character', 'JANA');
+  const d1 = B('dialogue', 'Ahoj.');
+  const c2 = { ...B('character', 'PETR'), dual: 1 as const };
+  const d2 = B('dialogue', 'Nazdar.');
+  eq('an anchor inside a dual dialogue: skipped', resolveAnchors([c1, d1, c2, d2], { pages: [{ b: c1.id, o: 0, p: 1 }, { b: c2.id, o: 0, p: 2 }] }).map((a) => a.p), [1]);
+  eq('… two anchors in one element and a gone one: in order, the gone one skipped', resolveAnchors([B('action', 'Jedna dvě tři čtyři.')], { pages: [{ b: 'nic', o: 0, p: 1 }] }).length, 0);
+}
+
+// Enter / Backspace: an anchor goes with its text into the new element, or into the element it joins.
+{
+  const lockOf = (b: string, o: number): PageLock => ({ pages: [{ b: 'x', o: 0, p: 1 }, { b, o, p: 2 }] });
+  const text = 'První věta tady. Druhá věta tam.';
+  const last = new Map([['x', 'Úvod.'], ['p', text]]);
+  // Enter after „První věta tady.“ (17 characters with the space – the new element without it).
+  const split = [{ id: 'x', type: 'action' as const, text: 'Úvod.' }, { id: 'p', type: 'action' as const, text: 'První věta tady.' }, { id: 'n', type: 'action' as const, text: 'Druhá věta tam.' }];
+  const l = lockOf('p', 17);
+  eq('split: the anchor goes into the new element', [carryAnchors(l, last, split, 'split'), l.pages[1].b, l.pages[1].o], [true, 'n', 0]);
+  const l2 = lockOf('p', 23);
+  carryAnchors(l2, last, split, 'split');
+  eq('split: an anchor further on keeps its place in the text', [l2.pages[1].b, l2.pages[1].o], ['n', 6]);
+  const l3 = lockOf('p', 6);
+  eq('split: an anchor before the caret stays', [carryAnchors(l3, last, split, 'split'), l3.pages[1].b], [false, 'p']);
+  eq('… a join phase moves nothing on a split', carryAnchors(lockOf('p', 17), last, split, 'join'), false);
+  // Backspace at the start of „Druhá věta tam.“ joins it into the element before.
+  const before = new Map([['x', 'Úvod.'], ['p', 'První věta tady. '], ['n', 'Druhá věta tam.']]);
+  const joined = [{ id: 'x', type: 'action' as const, text: 'Úvod.' }, { id: 'p', type: 'action' as const, text: 'První věta tady. Druhá věta tam.' }];
+  const j = lockOf('n', 6);
+  eq('join: the anchor goes into the joined element', [carryAnchors(j, before, joined, 'join'), j.pages[1].b, j.pages[1].o], [true, 'p', 23]);
+  const j0 = lockOf('n', 0);
+  carryAnchors(j0, before, joined, 'join');
+  eq('join: a page that started with the element starts where its text now is', [j0.pages[1].b, j0.pages[1].o], ['p', 17]);
+  eq('… a split phase moves nothing on a join', carryAnchors(lockOf('n', 6), before, joined, 'split'), false);
+  eq('no lock: nothing', carryAnchors(undefined, before, joined, 'join'), false);
+}
+
+// The export's page range with locked pages (#335): by their numbers.
+{
+  eq('label numbers: 12, 12A, 11–12, A1', ['12', '12A', '11–12', 'A1'].map(labelNumbers), [[12, 12], [12, 12], [11, 12], [1, 1]]);
+  const pag = { labels: ['1', '2', '2A', '3–4', '5'], pageCount: 5 };
+  const pick = (from: number, to: number) => [1, 2, 3, 4, 5].filter((n) => inLabelRange([{ from, to }], pag, n)).map((n) => pageLabel(pag, n));
+  eq('range 2: page 2 and its A-page', pick(2, 2), ['2', '2A']);
+  eq('range 4: the joined 3–4', pick(4, 4), ['3–4']);
+  eq('range 5-: from page 5', pick(5, Infinity), ['5']);
+  eq('no labels: the physical pages', [1, 2, 3].filter((n) => inLabelRange([{ from: 2, to: 2 }], { pageCount: 3 }, n)), [2]);
+  eq('no range: every page', inLabelRange(null, pag, 3), true);
+  eq('the last page number: by the last label', [lastPageNumber(pag), lastPageNumber({ pageCount: 7 }), lastPageNumber({ labels: ['1', '1A'], pageCount: 2 })], [5, 7, 1]);
 }
 
 // An anchor inside a long paragraph moves with local edits.
@@ -176,17 +237,17 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('pagesOf with a lock: labelled', withLock.labels?.[0], '1');
 }
 
-// Speed: a 150-page script locked, then paginated.
+// Speed: a 150-page script locked, then paginated (the thread's processor time, #363).
 {
   const blocks: Block[] = [];
   for (let k = 0; k < 3000; k++) blocks.push(k % 10 === 0 ? B('scene', `INT. MÍSTO ${k} - DEN`) : k % 3 ? B('action', 'Akce na dva řádky, která se táhne přes celou šířku stránky a ještě dál.') : B('character', 'JANA'), ...(k % 3 === 0 && k % 10 ? [B('dialogue', 'Replika.')] : []));
   const l = lock(blocks, 55);
-  const t0 = performance.now();
-  for (let k = 0; k < 5; k++) paginateLocked(blocks, 55, R, l);
-  const ms = (performance.now() - t0) / 5;
-  const t1 = performance.now();
-  for (let k = 0; k < 5; k++) paginateLines(blocks, 55, undefined, R);
-  const plainMs = (performance.now() - t1) / 5;
+  const t0 = cpuMs();
+  for (let k = 0; k < 10; k++) paginateLocked(blocks, 55, R, l);
+  const ms = (cpuMs() - t0) / 10;
+  const t1 = cpuMs();
+  for (let k = 0; k < 10; k++) paginateLines(blocks, 55, undefined, R);
+  const plainMs = (cpuMs() - t1) / 10;
   eq(`a long script: locked pagination under 4× the plain one + 20 ms (${ms.toFixed(1)} ms vs ${plainMs.toFixed(1)} ms)`, ms < plainMs * 4 + 20, true);
 }
 

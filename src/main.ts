@@ -75,7 +75,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { revisionLook } from './revpalette';
-import { lockPages, pagesOf } from './pagelock';
+import { lastPageNumber, lockPages, pageLabel, pagesOf } from './pagelock';
 import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
@@ -83,7 +83,7 @@ import { createExportDialog } from './exportdialog';
 import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } from './exportopts';
 import { scriptText } from './scripttext';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { metaWithPid, newPid, projectPid } from './types';
+import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -501,7 +501,7 @@ function revChanged() {
  * A change of the revisions or locked pages (#345, D-169): one step of the script's Zpět / Znovu (the
  * script stays); changed meanwhile by a collaborator = skipped, said (D-140). `ids`: elements whose marks change.
  */
-function revStepRun(ids: string[], f: () => void): boolean {
+function revStepRun(ids: string[] | 'all', f: () => void): boolean {
   if (refused()) return false;
   refresh(); // typing not yet tracked goes into its own step first
   const step = revStep(state.project, ids, f);
@@ -535,6 +535,7 @@ function markRevised(on: boolean) {
 
 /** Locks the pages as they are now (#345). */
 function lockPagesNow() {
+  if (!editor.getBlocks().some((b) => b.text.trim())) return void showNotice('Scénář je prázdný – zatím není co zamknout.', 0);
   revStepRun([], () => {
     const blocks = editor.getBlocks();
     const lock = lockPages(blocks, pagesOf({ ...state.project, pageLock: undefined }, blocks));
@@ -554,7 +555,7 @@ const MARK_REVISED_KEY = 'Ctrl+Shift+U';
 const revisionsView = new RevisionsView({
   project: () => state.project,
   revisions,
-  step: (f) => revStepRun([], f),
+  step: (f) => revStepRun('all', f),
   readOnly: () => isReadOnly(),
   lockPages: () => lockPagesNow(),
   unlockPages: () => unlockPagesNow(),
@@ -1569,7 +1570,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.alts = p.alts;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
-    pr.pageLock = p.pageLock;
+    pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLock) delete pr.pageLock;
     beatBoard.refreshExternal();
     shotView.refresh();
@@ -2484,8 +2485,10 @@ function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
   state.project.blocks = blocks;
-  if (state.localEdit) revisions.track(blocks, !state.noRevision);
-  else revisions.accept(blocks);
+  // Marks or a locked page's anchor moved by the typing (#345): sent now, not with the next edit.
+  if (state.localEdit) {
+    if (revisions.track(blocks, !state.noRevision)) cloud.changed();
+  } else revisions.accept(blocks);
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);
@@ -3476,7 +3479,8 @@ const exportDialog = createExportDialog({
   pageCount: (size) => {
     refresh();
     const p = withoutMarkers(currentProject()); // as the export lays it out
-    return paginate(p.blocks, size, pageGeometry(p), pageRules(p)).pageCount;
+    // Locked pages (#345): the range is by their numbers – the last one.
+    return lastPageNumber(pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size));
   },
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
   prepare: (form) => {
@@ -3629,8 +3633,9 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, pagesOf(p, p.blocks), new Set(chosen)).pages;
-  summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
+  const pag = pagesOf(p, p.blocks);
+  const pages = sidesLayout(p.blocks, pag, new Set(chosen)).pages;
+  summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages, (n) => pageLabel(pag, n))})`;
   go.disabled = false;
 }
 
