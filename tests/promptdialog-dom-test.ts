@@ -1,7 +1,11 @@
 // The small text prompt (main.ts and the versions dialog): its confirm button names the action it
 // confirms – „Uložit“ when saving a version, „Přejmenovat“ when renaming – never one fixed word.
+// Enter in the field confirms (the form's default button is the confirming one, never „Zrušit“ – a typed
+// version name was thrown away), Esc and „Zrušit“ cancel. The same in the import preview (#301).
 import { settle } from './dom-setup';
+import type { ImportResult } from '../src/scriptimport';
 const { promptText } = await import('../src/promptdialog');
+const { showImportPreview } = await import('../src/importpreview');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -11,6 +15,14 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const dlg = () => document.querySelector<HTMLDialogElement>('dialog.prompt-dialog');
 const buttons = () => [...dlg()!.querySelectorAll('button')].map((b) => [b.textContent, b.className]);
+/**
+ * Enter in a field of the form = implicit submission (HTML): submitted by the form's default button, the
+ * first submit button in tree order.
+ */
+const enter = (form: HTMLFormElement) => {
+  const def = [...form.querySelectorAll('button')].find((b) => b.type === 'submit');
+  form.requestSubmit(def);
+};
 
 for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   const p = promptText('Titulek', 'Název', ' Starý ', ok);
@@ -24,10 +36,45 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
 }
 {
   const p = promptText('Titulek', 'Název', 'x', 'Uložit');
-  dlg()!.querySelector('form')!.requestSubmit(dlg()!.querySelector<HTMLButtonElement>('.btn:not(.primary)')!);
-  dlg()?.close(); // a form with method=dialog closes it already; harmless if not
+  dlg()!.querySelector<HTMLButtonElement>('.btn:not(.primary)')!.click();
   await settle(10);
   eq('„Zrušit“ gives null and removes the dialog', [await p, dlg()], [null, null]);
+}
+{
+  const p = promptText('Uložit verzi', 'Název verze', '', 'Uložit');
+  const form = dlg()!.querySelector('form')!;
+  eq('Enter: the default button is the confirming one', [...form.querySelectorAll('button')].find((b) => b.type === 'submit')?.textContent, 'Uložit');
+  dlg()!.querySelector('input')!.value = 'Druhý draft';
+  enter(form);
+  dlg()?.close();
+  await settle(10);
+  eq('Enter in the field keeps the typed name', [await p, dlg()], ['Druhý draft', null]);
+}
+{
+  const p = promptText('Uložit verzi', 'Název verze', '', 'Uložit');
+  dlg()!.querySelector('input')!.value = 'Zahodit';
+  dlg()!.dispatchEvent(new Event('cancel'));
+  dlg()!.close(); // Esc: the browser fires cancel, then closes
+  await settle(10);
+  eq('Esc gives null and removes the dialog', [await p, dlg()], [null, null]);
+}
+{
+  // The import preview: Enter on a choice imports, „Zrušit“ and Esc cancel.
+  const result: ImportResult = { format: 'fountain', meta: {}, blocks: [{ id: 'b1', type: 'action', text: 'Ahoj.' }], sceneLock: null, notes: [], layout: false, modes: false, revisions: null, scriptNotes: [] };
+  const pv = () => document.querySelector<HTMLDialogElement>('dialog.import-preview');
+  const p1 = showImportPreview('a.fountain', result);
+  enter(pv()!.querySelector('form')!);
+  pv()?.close();
+  await settle(10);
+  eq('import preview: Enter imports', [(await p1)?.result.blocks.length, pv()], [1, null]);
+  const p2 = showImportPreview('a.fountain', result);
+  [...pv()!.querySelectorAll('button')].find((b) => b.textContent === 'Zrušit')!.click();
+  await settle(10);
+  eq('import preview: „Zrušit“ cancels', [await p2, pv()], [null, null]);
+  const p3 = showImportPreview('a.fountain', result);
+  pv()!.close();
+  await settle(10);
+  eq('import preview: Esc cancels', [await p3, pv()], [null, null]);
 }
 {
   const p = promptText('Titulek', 'Název', '   ', 'Uložit');
