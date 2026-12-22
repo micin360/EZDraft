@@ -157,12 +157,13 @@ function marginNotes(
     byPage.set(x.page, list);
   }
   for (const [p, list] of byPage) {
-    // Scene numbers in the left margin: the boxes go around them – with two lines to spare on each side (the
-    // browser may wrap a full line the pagination counts as one, so the printed heading can sit a line lower).
+    // Scene numbers in the left margin (on the heading's first line – the lines printed are the lines counted,
+    // #374): the boxes go around them.
     const blocked: [number, number][] = [];
     if (opts.sceneNumbers) {
       project.blocks.forEach((b, i) => {
-        if (b.type === 'scene' && pag.blockPage[i] === p) blocked.push([(pag.blockLine?.[i] ?? 0) - 2, (pag.blockLine?.[i] ?? 0) + 3]);
+        const at = pag.blockLine?.[i] ?? 0;
+        if (b.type === 'scene' && pag.blockPage[i] === p) blocked.push([at, at + 1]);
       });
     }
     const lay = layoutMargin(list, pag.linesPerPage + 1, blocked);
