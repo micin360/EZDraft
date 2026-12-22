@@ -46,6 +46,8 @@ export const PLACEHOLDERS: readonly { key: string; label: string }[] = [
 
 export interface HfValues {
   pg: number;
+  /** The page's label when the pages are locked (#345, „12A“); absent = its number. */
+  label?: string;
   pages: number;
   title: string;
   /** The current revision's name („Modrá“), '' = none. */
@@ -60,7 +62,7 @@ export interface HfValues {
 export function expandTemplate(t: string, v: HfValues): string {
   return t.replace(/\{\{\s*([a-zA-Z]+)\s*\}\}/g, (all, k: string) => {
     const key = k.toLowerCase();
-    if (key === 'pg') return String(v.pg);
+    if (key === 'pg') return v.label ?? String(v.pg);
     if (key === 'pages') return String(v.pages);
     if (key === 'title' || key === 'rev' || key === 'draft' || key === 'date') return v[key];
     return all;

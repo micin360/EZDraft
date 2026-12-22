@@ -7,13 +7,14 @@
  * instructions and CDATA markers (CDATA text is kept), and stops at the limits below. Only the screenplay
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
-import { lockScenes, sceneLabels } from './scenes';
+import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { dualPairs } from './dual';
 import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { colorName } from './revpalette';
 
 /** Limits of an imported file. */
 export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_000, paragraphChars: 200_000, nodes: 1_000_000 };
@@ -211,15 +212,17 @@ function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, num
 }
 const paraText = (p: XNode) => paraRuns(p).text;
 
-/** Final Draft's revision set names → index into REVISION_COLORS (White, Blue, Yellow, Green, Pink, Gold, Salmon). */
+/** Final Draft's revision set names → index into REVISION_COLORS (the industry order, D-169). */
 const REV_COLOR: [RegExp, number][] = [
   [/white|bíl/i, 0],
   [/blue|modr/i, 1],
-  [/yellow|žlut/i, 2],
-  [/green|zelen/i, 3],
-  [/pink|růžov/i, 4],
+  [/pink|růžov/i, 2],
+  [/yellow|žlut/i, 3],
+  [/green|zelen/i, 4],
   [/gold|zlat/i, 5],
-  [/salmon|lososov/i, 6],
+  [/buff|béžov/i, 6],
+  [/salmon|lososov/i, 7],
+  [/cherry|třešňov/i, 8],
 ];
 
 /**
@@ -241,7 +244,9 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
     const name = cleanShortText(byId.get(id)?.attrs.Name ?? '', 60);
     const hit = REV_COLOR.find(([re]) => re.test(name));
     const colorIndex = hit ? hit[1] : i + 1;
-    map.set(id, { id: 'r' + uid(), colorIndex, name: name || revisionColor({ colorIndex } as Revision).name, date, locked: true });
+    // Its own colour (D-169): by the set's name, else by its order.
+    const color = { ...REVISION_COLORS[colorIndex % REVISION_COLORS.length] };
+    map.set(id, { id: 'r' + uid(), colorIndex, name: name || colorName(REVISION_COLORS, colorIndex), date, locked: true, color });
   });
   const active = (kid(fd, 'Revisions')?.attrs.ActiveSet ?? '').trim();
   const current = map.get(active) ?? map.get(ids[ids.length - 1])!;
@@ -526,6 +531,8 @@ const para = (type: string, text: string, extra = '', inner = '', spans?: readon
 /** The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; `marks` = the formatting by element (#353). */
 export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>): string {
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
+  // An omitted scene (#355, D-173 Q2 a) always has its number („12 OMITTED 12“), also unlocked.
+  const plain = labels ? null : sceneLabels(blocks);
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>', '<FinalDraft DocumentType="Script" Template="No" Version="5">', '  <Content>'];
   // Dual dialogues (#350, D-170): both speeches in one <DualDialogue>, as Final Draft writes them.
   const pairs = new Map(dualPairs(blocks).map((d) => [d.start, d.end]));
@@ -546,7 +553,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
     // The formatting only where the text keeps its length (capitals of a few letters are longer – „ß“).
     const fm = (t: string) => (t.length === b.text.length ? marks?.get(b.id) : undefined);
     if (b.type === 'scene') {
-      const no = labels?.get(b.id);
+      const no = labels?.get(b.id) ?? (isOmittedHeading(b) ? plain?.get(b.id) : undefined);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
       const up = b.text.toUpperCase();
       out.push(para(FDX_TYPE.scene, up, no ? ` Number="${xmlText(no)}"` : '', summary, fm(up)));

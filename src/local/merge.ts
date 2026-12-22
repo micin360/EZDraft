@@ -75,6 +75,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
   alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
+  // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -467,6 +471,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
       if (k === 'f/plotLines') continue;
+      // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
+      // start, not text: never merged anchor by anchor).
+      if (k === 'f/pageLock') {
+        a.doc.getMap<string>('f').set('pageLock', lv);
+        continue;
+      }
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -501,6 +511,15 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     }
   });
 
+  // Locked pages (#345): unlocked on one side while the other only moved anchors inside their elements (typing)
+  // – the unlock wins (a write would otherwise beat the delete).
+  const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
+  const bl = eb.get('f/pageLock');
+  const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+    a.doc.getMap<string>('f').delete('pageLock');
+  }
+
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
@@ -518,6 +537,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.work && !remote.work) delete merged.work;
   // Alternates neither side knows (both older files) stay unknown (D-172).
   if (!local.alts && !remote.alts) delete merged.alts;
+  // A stash neither side knows (both older files) stays unknown (D-173).
+  if (!local.stash && !remote.stash) delete merged.stash;
   a.doc.destroy();
   b.doc.destroy();
   // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).

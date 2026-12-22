@@ -660,6 +660,48 @@ export class ScriptEditor {
    * Colours of the script (#278, D-147): a block's colour by id (a heading by the rules, a character's
    * dialogue); `--hl` the tint behind it, `--hl-mark` the solid colour of its edge mark (paper.css).
    */
+  /**
+   * The selection as two places in the script (#355: moved into the stash) – paragraph ids and offsets, in the
+   * order they were made (anchor, focus); a caret is both. Null = no selection in the script.
+   */
+  selectionPoints(): { a: { id: string; offset: number }; b: { id: string; offset: number } } | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return null;
+    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+    const b = this.pointFor(sel.focusNode, sel.focusOffset);
+    if (!a || !b) return null;
+    for (const p of [a, b]) if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { a: { id: a.el.dataset.id!, offset: a.offset }, b: { id: b.el.dataset.id!, offset: b.offset } };
+  }
+
+  /** The place in the script under a point of the screen (#355: an item dropped into the script); null = none. */
+  pointAt(x: number, y: number): { id: string; offset: number } | null {
+    const d = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    let node: Node | null = null;
+    let off = 0;
+    const pos = d.caretPositionFromPoint?.(x, y);
+    if (pos) [node, off] = [pos.offsetNode, pos.offset];
+    else {
+      const r = document.caretRangeFromPoint?.(x, y);
+      if (r) [node, off] = [r.startContainer, r.startOffset];
+    }
+    const p = node && this.root.contains(node) ? this.pointFor(node, off) : null;
+    if (!p) return null;
+    if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { id: p.el.dataset.id, offset: p.offset };
+  }
+
+  /** Marks the headings of omitted scenes (#355, D-173) – their content is in the stash. */
+  applyOmitted(ids: ReadonlySet<string>) {
+    for (const el of this.els()) {
+      const on = el.dataset.type === 'scene' && ids.has(el.dataset.id ?? '');
+      if (on !== (el.dataset.omitted === '1')) {
+        if (on) el.dataset.omitted = '1';
+        else delete el.dataset.omitted;
+      }
+    }
+  }
+
   applyColors(colors: ReadonlyMap<string, string>) {
     this.colors = colors;
     for (const el of this.els()) this.paintEl(el);
@@ -1225,6 +1267,35 @@ export class ScriptEditor {
     return { blockId: a.el.dataset.id, start, end, quote: text.slice(start, end) };
   }
 
+  /**
+   * The selected text by elements (#345: „Označit jako revidované“): every element the selection touches with
+   * its selected part; a bare caret = its whole element. None = no caret in the script.
+   */
+  selectionSpans(): { blockId: string; start: number; end: number }[] {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode)) return [];
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return [];
+    const els = this.els();
+    const i = els.indexOf(a.el);
+    const j = els.indexOf(b.el);
+    if (i < 0 || j < i) return [];
+    const out: { blockId: string; start: number; end: number }[] = [];
+    for (let k = i; k <= j; k++) {
+      const el = els[k];
+      if (!el.dataset.id) el.dataset.id = uid();
+      const len = textOf(el).length;
+      out.push({ blockId: el.dataset.id, start: k === i ? a.offset : 0, end: k === j ? b.offset : len });
+    }
+    if (out.length === 1 && out[0].start === out[0].end) {
+      out[0].start = 0;
+      out[0].end = textOf(els[i]).length;
+    }
+    return out.filter((s) => s.end > s.start || out.length === 1);
+  }
+
   /** Raw caret / selection (for collaborators' cursors); a multi-element selection is clamped to its first element. */
   selectionInfo(): { blockId: string; start: number; end: number } | null {
     const sel = window.getSelection();
@@ -1286,7 +1357,9 @@ export class ScriptEditor {
     els.forEach((el, i) => {
       const br = p.breaks.get(i);
       if (br) {
-        if (el.dataset.break !== String(br.page)) el.dataset.break = String(br.page);
+        // A locked page's label (#345): „12A“.
+        const no = br.label ?? String(br.page);
+        if (el.dataset.break !== no) el.dataset.break = no;
         el.style.setProperty('--pad', `calc(var(--line) * ${br.pad})`);
       } else if (el.dataset.break) {
         delete el.dataset.break;
@@ -1358,7 +1431,7 @@ export class ScriptEditor {
     if (!have.length && !list?.length) return;
     // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
-    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
+    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.label ?? s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
     const offsetOf = (m: HTMLElement) => {
       const r = document.createRange();
       r.setStart(el, 0);
@@ -1433,7 +1506,7 @@ export class ScriptEditor {
       m.classList.add('more');
       part('pg-more', MORE_TEXT);
     }
-    part('pg-no', `${s.page}.`);
+    part('pg-no', `${s.label ?? s.page}.`);
     if (s.contd) {
       m.classList.add('contd');
       // A long cue takes more lines – as the pagination counts them.

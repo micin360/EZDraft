@@ -1502,5 +1502,27 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#142 fuzz 500: merged again changes at most as measured', changed <= 5, true);
 }
 
+// Locked pages (#345, D-169): one whole value; an unlock wins over anchors only moved by typing.
+{
+  const b0 = clone(base);
+  b0.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 5, p: 2 }] };
+  const moved = (p: Project) => (p.pageLock!.pages[1].o = 9);
+  const l = clone(b0);
+  delete l.pageLock;
+  const r = clone(b0);
+  moved(r);
+  eq('unlocked here, anchor moved there: unlocked', 'pageLock' in merge3(b0, l, r).project, false);
+  eq('… the other way round too', 'pageLock' in merge3(b0, r, l).project, false);
+  const relocked = clone(b0);
+  relocked.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'c1', o: 0, p: 2 }] };
+  eq('unlocked here, locked anew there: the new lock stays', merge3(b0, l, relocked).project.pageLock?.pages[1].b, 'c1');
+  const l2 = clone(b0);
+  l2.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'd1', o: 0, p: 2 }] };
+  const m = merge3(b0, l2, relocked);
+  eq('locked differently on both sides: this side’s whole lock, no conflict record', [m.project.pageLock?.pages[1].b, m.project.pageLock?.pages.length, (m.project.mergeConflicts ?? []).length], ['d1', 2, 0]);
+  const none = merge3(base, clone(base), clone(base)).project;
+  eq('no lock anywhere: none', 'pageLock' in none, false);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

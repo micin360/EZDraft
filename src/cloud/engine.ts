@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, pushFormat, readSpans } from './textfmt';
@@ -53,7 +53,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -255,6 +255,8 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
   // Target page count and fitted layout (#281, D-148): one setting; none = no target, the standard.
   if (p.pageLayout) e.set('f/pageLayout', s(p.pageLayout));
+  // Locked pages (#345, D-169): one setting; none = unlocked.
+  if (p.pageLock) e.set('f/pageLock', s(p.pageLock));
   // Colours of the script (#278, D-147): a heading rule one item each (its place in `o` – two people adding
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
@@ -292,6 +294,10 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // Paragraph alternates (#346, D-172): one item each (its place among the paragraph's in `o`); switching
   // rewrites only the alternate taken in; unknown alternates write nothing.
   for (const a of p.alts ?? []) e.set(`alt/${a.id}`, s(a));
+  // Stash (#355, D-173): an item one record, each of its paragraphs one record (`s` = its item, `o` = its
+  // place) – two people editing different paragraphs of one item never overwrite each other; unknown writes nothing.
+  for (const x of p.stash?.items ?? []) e.set(`stash/${x.id}`, s(x));
+  for (const x of p.stash?.paras ?? []) e.set(`sblk/${x.id}`, s(x));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -634,6 +640,7 @@ export class SyncEngine {
         shots: ordered('shots'),
         shotOpts: get('f/shotOpts', undefined),
         pageLayout: get('f/pageLayout', undefined),
+        pageLock: get('f/pageLock', undefined),
         // Always known here (the document is the shared truth – D-147).
         scriptColors: {
           rules: ordered<{ id: string; o?: unknown }>('hrule'),
@@ -654,6 +661,8 @@ export class SyncEngine {
         },
         // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
         alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
+        // The stash (D-173): known here as alternates are; a project that never had one stays without it.
+        stash: ((it, pa) => (it.length || pa.length || base.stash ? { items: it, paras: pa } : undefined))(items('stash'), items('sblk')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -950,6 +959,11 @@ export class SyncEngine {
     }
     // Unknown alternates (an older file, D-172) delete nothing either.
     if (!p.alts || altsPartial.has(p)) keep.add('alt');
+    // An unknown stash (an older file, D-173) deletes nothing either.
+    if (!p.stash || stashPartial.has(p)) {
+      keep.add('stash');
+      keep.add('sblk');
+    }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected

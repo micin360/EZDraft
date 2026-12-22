@@ -4,7 +4,7 @@
  * (`sceneEighths`, 1 page = 1 minute). Nothing is saved.
  */
 import type { Block, ElementType, PageGeometry, PageSize } from './types';
-import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
+import { characterName, countWords, isOmittedScene, parseHeading, type SceneInfo } from './scenes';
 import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, type Pagination } from './paginate';
 import { dualSides, dualWidth } from './dual';
 import { sceneEighths } from './schedule';
@@ -165,6 +165,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   const times = new Map<string, TimeRow>();
   const sceneRows: SceneRow[] = [];
   for (const s of scenes) {
+    // An omitted scene (#355, D-173): no place, time nor pages of its own – it counts only among the scenes.
+    if (isOmittedScene(blocks, s)) continue;
     const eighths = sceneEighths(blocks, s, size, g, rules);
     const h = parseHeading(stripInvisible(blocks[s.start].text));
     const setting = settingOf(h.prefix);
