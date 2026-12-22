@@ -130,7 +130,7 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
     { id: 's0', type: 'scene', text: '2. OBRAZ' },
     { id: 'a2', type: 'action', text: 'Ráno.' },
   ];
-  eq('a scene of a play starts after two blank lines, of a film after one', [paginate(two, 'a4', undefined, play).blockLine[1], paginate(two, 'a4').blockLine[1]], [3, 2]);
+  eq('a scene of a play starts after two blank lines, of a film after one', [paginate(two, 'a4', undefined, play).blockLine?.[1], paginate(two, 'a4').blockLine?.[1]], [3, 2]);
   const speech = 'Toto je věta. '.repeat(500).trim();
   const blocks: Block[] = [
     { id: 's', type: 'scene', text: 'INT. POKOJ - DEN' },
