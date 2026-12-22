@@ -127,6 +127,9 @@ eq('matchCase: all caps, capitalised, lower', [matchCase('HOSPDA', 'hospoda', 'c
   const many = Array.from({ length: LEARNED_MAX + 5 }, (_, i) => `w${'x'.repeat(3)}${i}`);
   saveLearned(st, many);
   eq('learned: at most LEARNED_MAX kept (the newest)', [loadLearned(st).length, loadLearned(st).at(-1)], [LEARNED_MAX, many.at(-1)]);
+  // A longer list written by someone else (another tab, a hand edit) is cut on reading too.
+  mem.set(LEARNED_KEY, JSON.stringify(many));
+  eq('learned: an over-long stored list is cut to the newest LEARNED_MAX on load', [loadLearned(st).length, loadLearned(st)[0]], [LEARNED_MAX, many[5]]);
 }
 
 // ---------------------------------------------------------------- the script's language (existing metadata)
