@@ -144,11 +144,11 @@ const before = texts();
 {
   view.omit('s1');
   eq('omitted: OMITTED, the content in the stash', texts(), ['OMITTED', 'EXT. ULICE - NOC', 'Prší.']);
-  eq('…the heading keeps its id and is marked', [ed.getBlocks()[0].id, ed.blockEl('s1')?.dataset.omitted], ['s1', '1']);
+  eq('…the heading keeps its id and is marked (its number stays, a tooltip says why)', [ed.getBlocks()[0].id, ed.blockEl('s1')?.dataset.omitted, ed.blockEl('s1')?.title], ['s1', '1', 'Vypuštěná scéna – obsah je v odkladišti']);
   eq('…it is omitted', view.isOmitted('s1'), true);
   view.unomit('s1');
   eq('restored: the script as before', texts(), before);
-  eq('…no mark', ed.blockEl('s1')?.dataset.omitted, undefined);
+  eq('…no mark, no tooltip', [ed.blockEl('s1')?.dataset.omitted, ed.blockEl('s1')?.hasAttribute('title')], [undefined, false]);
   undo();
   eq('undo the restore: omitted again', texts()[0], 'OMITTED');
   undo();

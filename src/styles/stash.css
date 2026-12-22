@@ -119,20 +119,27 @@
   width: auto;
   margin-left: calc(var(--indent) * 0.35);
 }
-/* The heading of an omitted scene in the script (its content is in the stash). */
+/* The heading of an omitted scene in the script (its content is in the stash): muted, its number stays
+   (::after is the scene number – no text of its own there); the tooltip says why. */
 .script .el[data-type='scene'][data-omitted] {
   opacity: 0.62;
 }
-.script .el[data-type='scene'][data-omitted]::after {
-  content: ' · v odkladišti';
+/* „Kde hledat“ of the find bar: the stash is not searched. */
+.find-where-note {
+  margin: var(--sp-1) 0 0;
+  max-width: 16rem;
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+}
+/* An omitted scene in the scene panel and on the board: muted, with a tag. */
+.scene-item.omitted .heading,
+.card.omitted .card-title {
+  color: var(--text-3);
+}
+.omit-tag {
+  margin-left: var(--sp-1);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
   font-weight: 400;
   text-transform: none;
-  font-size: 0.85em;
-  -webkit-user-select: none;
-  user-select: none;
-}
-@media print {
-  .script .el[data-type='scene'][data-omitted]::after {
-    content: none;
-  }
 }

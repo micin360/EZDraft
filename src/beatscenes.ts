@@ -93,7 +93,10 @@ export function beatsOfScene(b: BeatBoardData, sceneId: string): Beat[] {
   );
 }
 
-/** Coverage: „Scéna“ cards without an existing scene, scenes without a card (both in their order). */
+/**
+ * Coverage: „Scéna“ cards without an existing scene, scenes without a card (both in their order). An omitted
+ * scene (#355, D-173) is never „without a card“: no card is made for it (its title would read OMITTED).
+ */
 export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]; scenes: SceneInfo[] } {
   const exist = new Set(scenes.map((s) => s.id));
   const covered = new Set<string>();
@@ -103,7 +106,7 @@ export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]
       b,
       b.beats.filter((x) => cardTypeOf(b, x.id) === 'scene' && !scenesOfBeat(b, x).some((id) => exist.has(id))),
     ),
-    scenes: scenes.filter((s) => !covered.has(s.id)),
+    scenes: scenes.filter((s) => !covered.has(s.id) && !s.omitted),
   };
 }
 
