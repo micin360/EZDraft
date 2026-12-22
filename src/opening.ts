@@ -1050,6 +1050,7 @@ export class ProjectOpener {
       const p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      if (parsed.textMarks) p.textMarks = parsed.textMarks; // formatting (#353)
       applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
@@ -1071,9 +1072,10 @@ export class ProjectOpener {
       if (r.sceneLock) p.sceneLock = r.sceneLock;
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: null };
     }
-    const { meta, blocks, notes } = parseFountain(f.content, { notes: true });
+    const { meta, blocks, notes, textMarks } = parseFountain(f.content, { notes: true });
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
+    if (textMarks) p.textMarks = textMarks; // emphasis (#353)
     applyImported(p, { revisions: null, scriptNotes: notes }); // notes [[ ]] as ScriptNotes (#301)
     return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
   }

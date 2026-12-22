@@ -1,5 +1,5 @@
 {
- "level": 20,
+ "level": 22,
  "shape": {
   "Project": [
    "alts",
@@ -26,6 +26,7 @@
    "shotOpts",
    "shots",
    "stash",
+   "textMarks",
    "version",
    "work"
   ],
@@ -496,6 +497,28 @@
    "o",
    "p"
   ],
+  "Project.textMarks": [
+   "blockId",
+   "color",
+   "end",
+   "kind",
+   "start"
+  ],
+  "Project.textMarks.kind=": [
+   "bold",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.textMarks.color=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
   "Project.work": [
    "marks",
    "statuses",
@@ -619,6 +642,7 @@
    "hrule",
    "laka",
    "lanes",
+   "meta",
    "notes",
    "rcite",
    "revmarks",

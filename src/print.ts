@@ -28,6 +28,8 @@ import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from 
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
+import { groupMarks, sliceSpans, toRuns } from './textmarks';
+import { runNodes } from './formatdom';
 import { formatDate, formatDay } from './identity';
 import { isOmittedHeading, type SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
@@ -59,6 +61,8 @@ export interface PrintOptions {
   paper?: PageSize;
   /** Working notes in the page margin (#341, D-165); absent = left out (never in sides). */
   inlineNotes?: boolean;
+  /** Highlights of the text (#353, D-175); absent = left out. Bold, italic, underline and strikethrough always print. */
+  highlight?: boolean;
   /** The intro pages before page 1 (#344, D-168). */
   intro: boolean;
 }
@@ -317,6 +321,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     };
     /** Working notes to print in the margin (#341, D-165): index, page and line. */
     const margin: { i: number; page: number; line: number }[] = [];
+    // Formatting of the text (#353): highlights only when asked for.
+    const fmt = groupMarks(opts.highlight ? project.textMarks : project.textMarks?.filter((m) => m.kind !== 'highlight'));
     project.blocks.forEach((b, i) => {
       // A working note is never part of the text (D-165): in the margin on request, never in sides.
       if (b.type === 'note') {
@@ -329,9 +335,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       // Sides: a crossed-out scene's revision neither marks its lines nor colours the page.
       const revId = opts.revisions === 'off' || out ? null : blockRevision(rs.marks[b.id], order);
       /** One piece of the block on one page (a block broken across pages has several – #298). */
-      const piece = (p: number, text: string) => {
+      const piece = (p: number, from: number, to = b.text.length) => {
         const page = pageAt(p);
-        const el = div('el', text);
+        const el = div('el');
+        el.append(...runNodes(toRuns(b.text.slice(from, to), sliceSpans(fmt.get(b.id) ?? [], from, to))));
         el.dataset.type = b.type;
         if (hl) {
           el.dataset.hl = hl;
@@ -361,13 +368,13 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       let p = pag.blockPage[i];
       for (const s of pag.splits.get(i) ?? []) {
         // As the editor shows it: trailing spaces hang, a blank line before the break stays on this page.
-        if (s.offset > start) piece(p, b.text.slice(start, s.offset));
+        if (s.offset > start) piece(p, start, s.offset);
         if (s.more) mark(s.page - 1, MORE_TEXT, 'pmore');
         if (s.contd) mark(s.page, s.contd, 'pcontd');
         start = s.offset;
         p = s.page;
       }
-      piece(p, start ? b.text.slice(start) : b.text);
+      piece(p, start);
     });
 
     const printed = layout ? new Set(layout.pages) : null;
