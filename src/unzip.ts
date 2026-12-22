@@ -86,14 +86,18 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
   const reader = ds.readable.getReader();
   // Fed in small pieces while the output is read: a stream inflates a whole written chunk before anything can be
   // read, so one big write would inflate a zip bomb completely (G4). A piece of 16 kB inflates to ~16 MB at most.
-  // The next piece waits until the reader has taken (and checked against the cap) all output of the last one: the
-  // reader runs on microtasks, so one task turn after the write settles is enough. Without this wait the feeding
-  // raced the reader – how much of a bomb was inflated depended on the machine (#384).
+  // The next piece waits until the reader has taken (and checked against the cap) the output of the last one: after
+  // the write settles, whole task turns go by until one passes in which the reader got nothing more. Without this
+  // wait the feeding raced the reader – how much of a bomb was inflated depended on the machine (#384).
   let stopped = false;
+  let reads = 0;
   void (async () => {
     for (let i = 0; i < data.byteLength && !stopped; i += INFLATE_CHUNK) {
       await writer.write(data.subarray(i, i + INFLATE_CHUNK) as unknown as BufferSource);
-      await nextTask();
+      for (let seen = -1; !stopped && seen !== reads; ) {
+        seen = reads;
+        await nextTask();
+      }
     }
     if (!stopped) await writer.close();
   })().catch(() => undefined);
@@ -103,6 +107,7 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      reads++;
       total += value.byteLength;
       if (total > max) throw new ZipError('Dokument je po rozbalení příliš velký – z bezpečnostních důvodů se neotevře.');
       parts.push(value);

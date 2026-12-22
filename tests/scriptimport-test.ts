@@ -539,6 +539,7 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   (globalThis as { DecompressionStream: unknown }).DecompressionStream = Counting;
   const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
   await rejects('zip bomb, real inflater: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
+  console.log(`     (real inflater: ${fed} of ${bomb.length} bytes fed)`);
   eq('zip bomb, real inflater: at most two 16 kB pieces fed', [fed > 0, fed <= 2 * 16 * 1024, bomb.length > 4 * 16 * 1024], [true, true, true]);
   // A real document still comes out whole through the same feeding (many pieces).
   const text = Array.from({ length: 20_000 }, (_, i) => `<w:p>${i} ${Math.random().toString(36)}</w:p>`).join('');
