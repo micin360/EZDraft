@@ -112,8 +112,8 @@
   display: none;
 }
 /* The marks beside the page (ScriptNotes, citations, revisions, colleagues' cursors) are drawn by the
-   elements' boxes – the hidden ones have none: away while writing forward. */
-#paper-wrap:has(.script.kw) :is(.sn-flags, .cite-marks, .rev-layer, .peer-layer) {
+   elements' boxes – the hidden ones have none: away while writing forward (their layers follow #script in #paper-wrap). */
+.script.kw ~ :is(.sn-flags, .cite-marks, .rev-layer, .peer-layer) {
   display: none;
 }
 .script.kw > .el.kw-prev {
