@@ -52,6 +52,8 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { iso, stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
+import { openZoteroImport, zoteroUpdate, type ZoteroHost } from './zoteroview';
+import { openSettings } from './settingsview';
 
 export interface ResearchViewHost {
   project(): Project;
@@ -456,6 +458,30 @@ export class ResearchView {
     this.host.say(`${summary} Celý import vrátíte jedním Zpět (Ctrl+Z).`);
   }
 
+  /** Zotero (#285, D-193): import from the user's library, update, the connection in Nastavení. */
+  private zoteroHost(): ZoteroHost {
+    return {
+      project: () => this.host.project(),
+      readOnly: () => this.host.readOnly(),
+      edit: (f) => this.edit(f),
+      done: () => {
+        this.tab = 'refs';
+        this.render();
+      },
+      say: (t) => this.host.say(t),
+      openSettings: () => openSettings(),
+    };
+  }
+
+  zoteroMenu(): MenuItem[] {
+    const ro = this.host.readOnly();
+    return [
+      { label: 'Import ze Zotera…', disabled: ro, action: () => void openZoteroImport(this.zoteroHost()) },
+      { label: 'Aktualizovat ze Zotera', disabled: ro, action: () => void zoteroUpdate(this.zoteroHost()) },
+      { label: 'Připojení k Zoteru (Nastavení)…', action: () => openSettings() },
+    ];
+  }
+
   exportMenu(): MenuItem[] {
     return [
       { label: 'PDF rešerše (poznámky a seznam zdrojů)…', hint: this.visible ? RESEARCH_KEYS.print : undefined, action: () => void this.exportPdf() },
@@ -532,7 +558,13 @@ export class ResearchView {
       const b = exp.getBoundingClientRect();
       showContextMenu(b.left, b.bottom + 4, this.exportMenu(), { opener: exp });
     });
-    tools.append(addN, addR, imp, style, exp);
+    const zot = btn('btn rs-zotero', 'Zotero ▾', 'Zotero – import zdrojů a citátů z vaší knihovny, aktualizace');
+    zot.setAttribute('aria-haspopup', 'menu');
+    zot.addEventListener('click', () => {
+      const b = zot.getBoundingClientRect();
+      showContextMenu(b.left, b.bottom + 4, this.zoteroMenu(), { opener: zot });
+    });
+    tools.append(addN, addR, imp, zot, style, exp);
 
     // Side: tabs, search, list
     const side = h('nav', 'rs-side');
