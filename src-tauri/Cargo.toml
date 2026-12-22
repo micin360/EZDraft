@@ -36,6 +36,10 @@ tauri-plugin-deep-link = "2"
 # Updates: check, download, signature check and install (src/updates.rs, D-184); the version pinned
 tauri-plugin-updater = "=2.14.1"
 
+# The system keychain (src/secrets.rs, D-193): only Windows Credential Manager, the version pinned
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
+
 [dev-dependencies]
 # tauri::test::mock_app for the scope tests (lib.rs, D-164) – tests only
 tauri = { version = "2", features = ["test"] }
