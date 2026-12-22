@@ -305,6 +305,9 @@ export function hasTitlePage(meta: TitleMeta): boolean {
   return !!(meta.title.trim() || meta.author.trim() || meta.contact.trim() || meta.subtitle?.trim() || meta.contactR?.trim());
 }
 
+/** The word an image paragraph is written as in Fountain (#359, D-177): „[[Obrázek: caption]]“. */
+export const FOUNTAIN_IMAGE = 'Obrázek';
+
 /**
  * `marks`: the formatting of the elements by id (#353, D-175) – bold, italic and underline as Fountain emphasis
  * in action, general text, dialogue and parentheticals (elsewhere it would hide what the element is).
@@ -341,6 +344,14 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
   let prev: ElementType | undefined;
   for (let k = 0; k < blocks.length; k++) {
     const b = blocks[k];
+    // An image paragraph (#359, D-177): Fountain has no pictures – a note saying where one is, with its caption.
+    if (b.type === 'image') {
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      const cap = b.text.replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
+      out.push(`[[${FOUNTAIN_IMAGE}${cap ? `: ${cap}` : ''}]]`);
+      prev = b.type;
+      continue;
+    }
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
     const spans = marks?.get(b.id);

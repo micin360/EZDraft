@@ -8,7 +8,8 @@
  * hardware or a software keyboard.
  */
 import { shortcutLetter } from './keys';
-import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from './types';
+import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
@@ -34,6 +35,7 @@ export const ENTER_NEXT: Record<ElementType, ElementType> = {
   general: 'general',
   act: 'scene',
   note: 'action',
+  image: 'action',
 };
 
 /** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
@@ -48,6 +50,8 @@ const EMPTY_ENTER: Record<ElementType, ElementType> = {
   general: 'action',
   act: 'scene',
   note: 'action',
+  // Never used: Enter in an image paragraph adds an action under it (#359, D-177).
+  image: 'image',
 };
 
 /** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
@@ -62,6 +66,8 @@ const TAB_NEXT: Record<ElementType, ElementType> = {
   general: 'action',
   act: 'action',
   note: 'action',
+  // An image paragraph keeps its type (#359, D-177): Tab does nothing there.
+  image: 'image',
 };
 const TAB_PREV: Record<ElementType, ElementType> = {
   action: 'transition',
@@ -74,6 +80,7 @@ const TAB_PREV: Record<ElementType, ElementType> = {
   general: 'action',
   act: 'action',
   note: 'action',
+  image: 'image',
 };
 
 const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
@@ -141,6 +148,8 @@ export interface EditorEvents {
    * the locked text ('edit'), or a project was loaded ('load').
    */
   lockEnded?(why: 'nav' | 'edit' | 'load'): void;
+  /** The URL to draw an image paragraph's picture from (#359, D-177); null / absent = not available (a placeholder). */
+  imageUrl?(src: string): string | null;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -156,14 +165,19 @@ interface BlockMeta {
   synopsis?: string;
   color?: string;
   dual?: 1;
+  /** An image paragraph's picture (#359, D-177). */
+  img?: BlockImage;
 }
+/** Whether an element's meta holds anything. */
+const hasMeta = (m: BlockMeta): boolean => !!(m.synopsis || m.color || m.dual || m.img);
 /** The meta a block brings; none = null. */
 function metaOfBlock(b: Block): BlockMeta | null {
   const m: BlockMeta = {};
   if (b.synopsis) m.synopsis = b.synopsis;
   if (b.color) m.color = b.color;
   if (b.dual === 1) m.dual = 1;
-  return m.synopsis || m.color || m.dual ? m : null;
+  if (b.img && b.type === 'image') m.img = b.img;
+  return hasMeta(m) ? m : null;
 }
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
@@ -242,13 +256,14 @@ export class ScriptEditor {
       const m = this.meta.get(id);
       if (m?.synopsis) b.synopsis = m.synopsis;
       if (m?.color) b.color = m.color;
+      if (m?.img && b.type === 'image') b.img = m.img;
       if (m?.dual === 1) {
         if (b.type === 'character') b.dual = 1;
         // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
         // to come back when it is a cue again.
         else {
           delete m.dual;
-          if (!m.synopsis && !m.color) this.meta.delete(id);
+          if (!hasMeta(m)) this.meta.delete(id);
         }
       }
       return b;
@@ -288,10 +303,10 @@ export class ScriptEditor {
     // dialogue mark (#350) is always exactly the given one.
     else
       for (const b of blocks) {
-        const m: BlockMeta = { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) };
+        const m: BlockMeta = { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}), ...(b.img && b.type === 'image' ? { img: b.img } : {}) };
         if (b.dual === 1) m.dual = 1;
         else delete m.dual;
-        if (m.synopsis || m.color || m.dual) this.meta.set(b.id, m);
+        if (hasMeta(m)) this.meta.set(b.id, m);
         else this.meta.delete(b.id);
       }
     // The formatting (#353): exactly the given one, else each element's own, moved with its new text.
@@ -450,7 +465,7 @@ export class ScriptEditor {
     const m: BlockMeta = { ...this.meta.get(id) };
     if (t.make) m.dual = 1;
     else delete m.dual;
-    if (m.synopsis || m.color || m.dual) this.meta.set(id, m);
+    if (hasMeta(m)) this.meta.set(id, m);
     else this.meta.delete(id);
     this.changed();
     return true;
@@ -478,6 +493,133 @@ export class ScriptEditor {
     return dualToggle(list, a, b);
   }
 
+  // ------------------------------------------------------------------ image paragraphs (#359, D-177)
+
+  /** The image paragraph at the caret (or the last caret), or null. */
+  imageAtCaret(): { id: string; img?: BlockImage } | null {
+    const c = this.getCaret();
+    const el = c?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : null);
+    if (!el || this.typeOf(el) !== 'image') return null;
+    if (!el.dataset.id) el.dataset.id = uid();
+    return { id: el.dataset.id, img: this.meta.get(el.dataset.id)?.img };
+  }
+
+  /**
+   * Image paragraphs inserted as one step of Zpět / Znovu (#359, D-177): under the element `afterId` (none =
+   * the caret's, else the last caret's, else at the end), in the given order; an empty action or general
+   * element there becomes the first of them (its id stays – nothing points at an empty line). The caret goes
+   * to the last one's caption. False = not possible (read-only, the locked part of „Jen piš dál“).
+   */
+  insertImages(list: readonly BlockImage[], afterId?: string | null): boolean {
+    if (this.root.contentEditable === 'false' || !list.length) return false;
+    const els = this.els();
+    let at: HTMLElement | null = afterId ? this.blockEl(afterId) : null;
+    // The element it was dropped on is gone meanwhile (a collaborator deleted it): nothing lands elsewhere.
+    if (afterId && !at) return false;
+    if (!at && afterId === undefined) at = this.getCaret()?.el ?? (this.lastCaret ? (els[Math.min(this.lastCaret.index, els.length - 1)] ?? null) : null);
+    at ??= els[els.length - 1] ?? null;
+    const lb = this.lockIndex();
+    if (at && lb >= 0 && els.indexOf(at) < lb) return false;
+    this.record();
+    const reuse = !!at && (this.typeOf(at) === 'action' || this.typeOf(at) === 'general') && textOf(at).trim() === '';
+    let last: HTMLElement | null = at;
+    list.forEach((img, i) => {
+      let el: HTMLElement;
+      if (i === 0 && reuse && at) {
+        el = at;
+        el.dataset.type = 'image';
+        this.setText(el, '');
+        if (!el.dataset.id) el.dataset.id = uid();
+      } else {
+        el = this.makeEl('image', '');
+        if (last) last.after(el);
+        else this.root.append(el);
+      }
+      this.meta.set(el.dataset.id!, { ...this.meta.get(el.dataset.id!), img });
+      this.paintEl(el);
+      this.paintImage(el);
+      last = el;
+    });
+    if (last) this.focusEl(last, 0);
+    this.afterEdit();
+    return true;
+  }
+
+  /** An image paragraph's picture replaced or its width changed, as one step of Zpět / Znovu. False = no change. */
+  setImage(id: string, img: BlockImage): boolean {
+    const el = this.blockEl(id);
+    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false' || this.locked(el)) return false;
+    const m = this.meta.get(id);
+    if (sameImage(m?.img, img)) return false;
+    this.record();
+    this.meta.set(id, { ...m, img });
+    this.paintImage(el);
+    this.changed();
+    return true;
+  }
+
+  /** An image paragraph removed (with its caption) as one step of Zpět / Znovu; the caret goes to the paragraph before it. */
+  removeImage(id: string): boolean {
+    const el = this.blockEl(id);
+    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false' || this.locked(el)) return false;
+    this.record();
+    const prev = el.previousElementSibling as HTMLElement | null;
+    const next = el.nextElementSibling as HTMLElement | null;
+    el.remove();
+    if (prev) this.focusEl(prev, textOf(prev).length);
+    else if (next) this.focusEl(next, 0);
+    else {
+      const blank = this.makeEl('action', '');
+      this.root.append(blank);
+      this.focusEl(blank, 0);
+    }
+    this.afterEdit();
+    return true;
+  }
+
+  /** An element in the locked part of „Jen piš dál“ (everything before the writable end). */
+  private locked(el: HTMLElement): boolean {
+    const lb = this.lockIndex();
+    return lb >= 0 && this.els().indexOf(el) < lb;
+  }
+
+  /** Draws the pictures again (a picture arrived from a collaborator, the project's pictures changed). */
+  refreshImages() {
+    for (const el of this.els()) if (el.dataset.type === 'image' || el.dataset.img !== undefined) this.paintImage(el);
+  }
+
+  /**
+   * An image paragraph's picture (#359, D-177): drawn by the CSS of the element (paper.css) in its box –
+   * `--img-w` inches wide, `--img-lines` lines tall, the picture `--img` centred in it (its proportions kept);
+   * no node of its own, so the caption is the element's only text and every offset stays as it is.
+   */
+  private paintImage(el: HTMLElement) {
+    const id = el.dataset.id ?? '';
+    if (el.dataset.type !== 'image') {
+      if (el.dataset.img !== undefined) {
+        delete el.dataset.img;
+        delete el.dataset.imgMissing;
+        for (const v of ['--img', '--img-w', '--img-lines']) el.style.removeProperty(v);
+      }
+      return;
+    }
+    const img = this.meta.get(id)?.img;
+    const url = img ? (this.ev.imageUrl?.(img.src) ?? null) : null;
+    const key = `${imageKey(img)}#${url ?? ''}`;
+    if (el.dataset.img === key) return;
+    el.dataset.img = key;
+    const box = imageBox(img);
+    el.style.setProperty('--img-w', `${box.width}in`);
+    el.style.setProperty('--img-lines', String(box.lines));
+    if (url) {
+      el.style.setProperty('--img', `url("${url.replace(/["\\\n]/g, '')}")`);
+      delete el.dataset.imgMissing;
+    } else {
+      el.style.removeProperty('--img');
+      el.dataset.imgMissing = '';
+    }
+  }
+
   /** A plot line is gone (deleted): no undo / redo step gives it back to a scene (#195). */
   forgetColor(lineId: string) {
     for (const s of [...this.undoStack, ...this.redoStack]) for (const list of [s.blocks, s.after ?? []]) for (const b of list) if (b.color === lineId) delete b.color;
@@ -493,16 +635,17 @@ export class ScriptEditor {
       }
     }
     if (!c || !this.mayEdit('other')) return;
+    if (this.typeOf(c.el) === 'image' || type === 'image') return; // #359, D-177: no empty step
     this.record();
     this.applyType(c.el, type);
     this.afterEdit();
   }
 
-  focusBlock(id: string) {
+  focusBlock(id: string, scroll = true) {
     const el = this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
     if (!el) return;
     this.focusEl(el, 0, false);
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (scroll) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   /** Focuses a block, puts the caret at its end and scrolls it into view (e.g. after reordering scenes). */
@@ -1210,6 +1353,7 @@ export class ScriptEditor {
       const m = metaOfBlock(b);
       if (m) this.meta.set(b.id, m);
       else this.meta.delete(b.id);
+      this.paintImage(el);
       frag.push(el);
     }
     // Remove deleted elements, then re-order / insert with minimal DOM moves.
@@ -1550,7 +1694,7 @@ export class ScriptEditor {
 
   private typeOf(el: HTMLElement): ElementType {
     const t = el.dataset.type as ElementType;
-    return ELEMENT_ORDER.includes(t) ? t : 'action';
+    return ELEMENT_TYPES.includes(t) ? t : 'action';
   }
 
   private makeEl(type: ElementType, text: string, id: string = uid()): HTMLElement {
@@ -1577,6 +1721,7 @@ export class ScriptEditor {
       this.paintEl(el);
       this.fit(b.id, b.text);
       this.paintFormat(el);
+      this.paintImage(el);
       frag.appendChild(el);
     }
     if (!blocks.length) frag.appendChild(this.makeEl('scene', ''));
@@ -1744,7 +1889,8 @@ export class ScriptEditor {
 
   private applyType(el: HTMLElement, type: ElementType) {
     const old = this.typeOf(el);
-    if (old === type) return;
+    // An image paragraph is no type to switch to or from (#359, D-177): its picture would be lost.
+    if (old === type || old === 'image' || type === 'image') return;
     let text = textOf(el);
     const c = this.getCaret();
     let caret = c && c.el === el ? c.offset : text.length;
@@ -1761,7 +1907,7 @@ export class ScriptEditor {
     const meta = old === 'character' && el.dataset.id ? this.meta.get(el.dataset.id) : undefined;
     if (meta?.dual) {
       delete meta.dual;
-      if (!meta.synopsis && !meta.color) this.meta.delete(el.dataset.id!);
+      if (!hasMeta(meta)) this.meta.delete(el.dataset.id!);
     }
     if (type === 'parenthetical' && !text.trim().startsWith('(')) {
       text = `(${text})`;
@@ -1775,6 +1921,7 @@ export class ScriptEditor {
     const c = this.getCaret();
     if (!c) return;
     const t = this.typeOf(c.el);
+    if (t === 'image') return; // nothing to cycle (#359, D-177) – no empty step either
     this.record();
     this.applyType(c.el, (dir > 0 ? TAB_NEXT : TAB_PREV)[t]);
     this.afterEdit();
@@ -1789,6 +1936,15 @@ export class ScriptEditor {
     const { el } = c;
     const type = this.typeOf(el);
     const text = textOf(el);
+
+    // An image paragraph (#359, D-177): its caption is never split – Enter adds an empty action under it.
+    if (type === 'image') {
+      const nb = this.makeEl('action', '');
+      el.after(nb);
+      this.focusEl(nb, 0);
+      this.afterEdit();
+      return;
+    }
 
     // Empty element: change its type instead of adding another empty line.
     if (text.trim() === '' || (type === 'parenthetical' && isEmptyParen(text))) {
@@ -1858,6 +2014,7 @@ export class ScriptEditor {
     const ib = els.indexOf(b.el);
     const head = textOf(a.el).slice(0, a.offset);
     const tail = textOf(b.el).slice(b.offset);
+    if (ia !== ib && (this.typeOf(a.el) === 'image' || this.typeOf(b.el) === 'image')) return this.deleteAcrossImage(a.el, b.el, head, tail, els.slice(ia + 1, ib));
     // The formatting of what stays (#353): the start of the first element and the end of the last.
     const spans = joinSpans(sliceSpans(this.spansOf(a.el), 0, a.offset), head.length, sliceSpans(this.spansOf(b.el), b.offset, textOf(b.el).length), tail.length);
     for (let i = ia + 1; i <= ib; i++) els[i].remove();
@@ -1867,9 +2024,58 @@ export class ScriptEditor {
     return true;
   }
 
+  /**
+   * A selection over several elements whose first or last is an image paragraph (#359, D-177): nothing is
+   * joined with it. The elements between go; the first keeps its text before the selection, the last its
+   * text after it – an image paragraph whose picture is wholly selected (from its caption's start, or up to
+   * its caption's end when the selection starts above it) goes whole. Nothing left: an empty action.
+   */
+  private deleteAcrossImage(a: HTMLElement, b: HTMLElement, head: string, tail: string, between: HTMLElement[]): boolean {
+    for (const el of between) el.remove();
+    const keepA = !(this.typeOf(a) === 'image' && head === '');
+    const keepB = !(this.typeOf(b) === 'image' && tail === '');
+    // The formatting (#353) of what stays of each.
+    const bt = textOf(b);
+    const fa = sliceSpans(this.spansOf(a), 0, head.length);
+    const fb = sliceSpans(this.spansOf(b), bt.length - tail.length, bt.length);
+    if (keepA) {
+      this.setText(a, head);
+      this.setFm(a.dataset.id!, fa, head);
+    }
+    if (keepB) {
+      this.setText(b, tail);
+      this.setFm(b.dataset.id!, fb, tail);
+    }
+    let caret: [HTMLElement, number] | null = keepA ? [a, head.length] : keepB ? [b, 0] : null;
+    if (!caret) {
+      const blank = this.makeEl('action', '');
+      a.before(blank);
+      caret = [blank, 0];
+    }
+    if (!keepA) a.remove();
+    if (!keepB) b.remove();
+    this.focusEl(caret[0], caret[1], false);
+    return true;
+  }
+
   private mergeBackward(el: HTMLElement) {
     const prev = el.previousElementSibling as HTMLElement | null;
     if (!prev) return;
+    // An image paragraph (#359, D-177) never joins another: Backspace at the start of its empty caption
+    // removes it, of a caption with text (or of a paragraph after it) only moves the caret – an empty
+    // paragraph after it goes.
+    if (this.typeOf(el) === 'image' || this.typeOf(prev) === 'image') {
+      const pt = textOf(prev);
+      if (textOf(el) !== '') {
+        this.focusEl(prev, pt.length);
+        return;
+      }
+      this.record();
+      el.remove();
+      this.focusEl(prev, pt.length);
+      this.afterEdit();
+      return;
+    }
     this.record();
     const text = textOf(el);
     const pt = textOf(prev);
@@ -1892,6 +2098,19 @@ export class ScriptEditor {
   private mergeForward(el: HTMLElement) {
     const next = el.nextElementSibling as HTMLElement | null;
     if (!next) return;
+    // An image paragraph never joins another (#359, D-177): Delete at the end of an empty paragraph before
+    // it removes that paragraph, otherwise the caret only moves on.
+    if (this.typeOf(el) === 'image' || this.typeOf(next) === 'image') {
+      if (textOf(el) !== '' || this.typeOf(el) === 'image') {
+        this.focusEl(next, 0);
+        return;
+      }
+      this.record();
+      el.remove();
+      this.focusEl(next, 0);
+      this.afterEdit();
+      return;
+    }
     this.record();
     const t = textOf(el);
     if (t === '') {
@@ -1940,7 +2159,7 @@ export class ScriptEditor {
       }
       if (!el.dataset.id || seen.has(el.dataset.id)) el.dataset.id = uid();
       seen.add(el.dataset.id);
-      if (!ELEMENT_ORDER.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
+      if (!ELEMENT_TYPES.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
       // Spans of formatted text (#353) holding only text are the editor's own; anything else the browser put in.
       const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR' && !isSplitMark(n) && !(isFmSpan(n) && Array.from(n.childNodes).every((x) => x.nodeType === Node.TEXT_NODE)));
       if (hasForeign) {
@@ -2121,7 +2340,7 @@ export class ScriptEditor {
   private noteInsert(e: InputEvent): boolean {
     if (e.inputType !== 'insertText' || e.data !== '[' || e.isComposing || this.root.contentEditable === 'false') return false;
     const c = this.getCaret();
-    if (!c || this.typeOf(c.el) === 'note' || textOf(c.el) !== '[' || c.offset !== 1) return false;
+    if (!c || this.typeOf(c.el) === 'note' || this.typeOf(c.el) === 'image' || textOf(c.el) !== '[' || c.offset !== 1) return false;
     e.preventDefault();
     this.typingRecord();
     this.insertText('[');
@@ -2237,6 +2456,12 @@ export class ScriptEditor {
     const fountain = text.includes('\n') ? parseFountain(text) : null;
     let parsed = fountain?.blocks ?? [];
     const at = this.getCaret();
+    // Into an image paragraph's caption (#359, D-177): one line of text – never new paragraphs inside it.
+    if (at && this.typeOf(at.el) === 'image') {
+      this.insertText(text.replace(/\s*\n+\s*/g, ' '));
+      this.afterEdit();
+      return;
+    }
     // One line „[[…]]“ (a copied working note, D-165) at the start of an element is a note, as typing „[[“
     // there makes one (into a note: its text); anywhere else, or with more on the line (ScriptNotes in
     // Fountain), it is text.
