@@ -5,4 +5,29 @@ fn main() {
         tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&["local_write", "local_rename", "pick_folder", "grant_folder", "take_launch", "new_window", "library_list", "library_add", "library_remove"])),
     )
     .expect("failed to run tauri-build");
+    test_manifest();
+}
+
+/// The test binary (`cargo test`, D-164's test with `tauri::test::mock_app`) gets the Common Controls v6
+/// manifest the app's binary already has from tauri-build: without it Windows refuses to start it
+/// (STATUS_ENTRYPOINT_NOT_FOUND). Test targets only – the app's binary is never touched.
+fn test_manifest() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return;
+    }
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("test-manifest.xml");
+    std::fs::write(
+        &out,
+        r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#,
+    )
+    .expect("test manifest");
+    println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-tests=/MANIFESTINPUT:{}", out.display());
 }
