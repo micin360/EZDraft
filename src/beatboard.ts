@@ -15,7 +15,7 @@
 import { shortcutLetter } from './keys';
 import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
-import { assignItems, choiceId, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
+import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
@@ -3833,13 +3833,17 @@ export class BeatBoard {
         disabled: off,
         submenu: off
           ? undefined
-          : statusItems(ui, allS, (c) => {
-              // A suggested status is added first (a step of the editor's history; the mark is the board's).
-              const id = choiceId(ui, c);
-              if (!id && typeof c !== 'string') return;
-              const st = ui.work().statuses.find((x) => x.id === id);
-              this.setMarks(keys, { s: id }, st ? `Stav: ${statusName(st)}.` : 'Stav zrušen.');
-            }),
+          : statusItems(
+              ui,
+              allS,
+              (c) => {
+                // Only existing statuses here: suggested ones are added first by their own item (D-174).
+                if (typeof c !== 'string') return;
+                const st = ui.work().statuses.find((x) => x.id === c);
+                this.setMarks(keys, { s: c }, st ? `Stav: ${statusName(st)}.` : 'Stav zrušen.');
+              },
+              true,
+            ),
       },
     ];
   }
@@ -3868,7 +3872,8 @@ export class BeatBoard {
     const me = ui.me();
     const st = ui.work().statuses.find((x) => x.id === m?.s);
     const locked = !!this.canvasLock;
-    const mk = (tagKey: string, label: string, title: string, items: () => MenuItem[]) => {
+    // The menu is named by its field („Stav“), not by the value on the button („Bez stavu ▾“).
+    const mk = (tagKey: string, field: string, label: string, title: string, items: () => MenuItem[]) => {
       const b = menuButton(btn('btn small-btn wk-pick', label, title));
       b.dataset.tagKey = tagKey;
       b.disabled = this.readOnly;
@@ -3876,18 +3881,22 @@ export class BeatBoard {
       b.addEventListener('click', () => {
         if (locked) return this.lockedAttempt();
         const r = b.getBoundingClientRect();
-        showContextMenu(r.left, r.bottom + 4, items(), { opener: b });
+        showContextMenu(r.left, r.bottom + 4, items(), { opener: b, label: field });
       });
       return b;
     };
-    const who = mk('wk-assign', `${m?.a ? personLabel(m.a, me) : 'Nikomu'} ▾`, 'Přiřadit spolupracovníkovi', () => assignItems(ui, m?.a, (p) => this.setMarks([key], { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')));
-    const stat = mk('wk-status', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav (vlastní stavy projektu upravíte v Soubor › Úkoly a stavy…)', () =>
-      statusItems(ui, m?.s, (c) => {
-        const id = choiceId(ui, c);
-        if (!id && typeof c !== 'string') return;
-        const s2 = ui.work().statuses.find((x) => x.id === id);
-        this.setMarks([key], { s: id }, s2 ? `Stav: ${statusName(s2)}.` : 'Stav zrušen.');
-      }),
+    const who = mk('wk-assign', 'Přiřazeno', `${m?.a ? personLabel(m.a, me) : 'Nikomu'} ▾`, 'Přiřadit spolupracovníkovi', () => assignItems(ui, m?.a, (p) => this.setMarks([key], { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')));
+    const stat = mk('wk-status', 'Stav', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav (vlastní stavy projektu upravíte v Soubor › Úkoly a stavy…)', () =>
+      statusItems(
+        ui,
+        m?.s,
+        (c) => {
+          if (typeof c !== 'string') return;
+          const s2 = ui.work().statuses.find((x) => x.id === c);
+          this.setMarks([key], { s: c }, s2 ? `Stav: ${statusName(s2)}.` : 'Stav zrušen.');
+        },
+        true,
+      ),
     );
     if (st) {
       stat.classList.add('wk-has-status');
