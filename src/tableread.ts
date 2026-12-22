@@ -110,35 +110,45 @@ export function charactersOf(blocks: readonly Block[]): string[] {
 /** Longest piece spoken at once (a long utterance is cut off by some engines; a pause resumes a piece). */
 export const CHUNK_MAX = 220;
 
-/** The text cut into sentences (longer ones at commas, then at spaces) of at most `max` characters. */
+/**
+ * The text cut into pieces of whole sentences of at most `max` characters (a sentence longer than that at
+ * a comma past half the limit, else at spaces). Short sentences go together – „INT.“ is no sentence of its own.
+ */
 export function chunks(text: string, max = CHUNK_MAX): string[] {
   const t = spokenText(text);
   if (!t) return [];
-  const out: string[] = [];
+  const pieces: string[] = [];
   const sentences = t.match(/[^.!?…]*(?:[.!?…]+["“”»«')\]]*|$)\s*/g) ?? [t];
   for (const s of sentences) {
     const piece = s.trim();
     if (!piece) continue;
     if (piece.length <= max) {
-      out.push(piece);
+      pieces.push(piece);
       continue;
     }
     // No look-behind (Safari 15 can't parse it): words, cut at a comma past half the limit, else at the limit.
     let cur = '';
     for (const part of piece.split(' ')) {
       if (cur && ((cur + ' ' + part).length > max || (cur.length > max / 2 && /[,;:–—]$/.test(cur)))) {
-        out.push(cur);
+        pieces.push(cur);
         cur = '';
       }
       // A single word longer than the limit is cut as it is.
       let p = part;
       while (p.length > max) {
-        out.push(p.slice(0, max));
+        pieces.push(p.slice(0, max));
         p = p.slice(max);
       }
       cur = cur ? `${cur} ${p}` : p;
     }
-    if (cur) out.push(cur);
+    if (cur) pieces.push(cur);
+  }
+  // Whole sentences together up to the limit.
+  const out: string[] = [];
+  for (const p of pieces) {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && prev.length + 1 + p.length <= max) out[out.length - 1] = `${prev} ${p}`;
+    else out.push(p);
   }
   return out;
 }

@@ -94,8 +94,9 @@ eq('after a deleted element at the end: the end', indexAfter(script, 'gone', 99)
 eq('characters', charactersOf(script), ['PETR', 'JANA']);
 
 // ---- sentences
-eq('sentences', chunks('Jedna věta. Druhá věta! Třetí? A „čtvrtá.“ Konec'), ['Jedna věta.', 'Druhá věta!', 'Třetí?', 'A „čtvrtá.“', 'Konec']);
-eq('leading dots are kept', chunks('...a pak nic.'), ['...', 'a pak nic.']);
+eq('whole sentences together up to the limit', chunks('Jedna věta. Druhá věta! Třetí? A „čtvrtá.“ Konec', 25), ['Jedna věta. Druhá věta!', 'Třetí? A „čtvrtá.“ Konec']);
+eq('a short text is one piece („INT.“ is no sentence of its own)', chunks('INT. KUCHYNĚ – DEN'), ['INT. KUCHYNĚ – DEN']);
+eq('leading dots are kept', chunks('...a pak nic.', 5), ['...', 'a pak', 'nic.']);
 eq('empty text: nothing', chunks('  \u200b '), []);
 const long = Array.from({ length: 80 }, (_, i) => `slovo${i}`).join(' ') + '.';
 const parts = chunks(long);
@@ -180,7 +181,7 @@ const pid = newPid();
 eq('a new id is a valid id', projectPid({ meta: metaWithPid(p.meta, pid) }), pid);
 eq('two new ids differ', newPid() === newPid(), false);
 const withId = { ...p, meta: metaWithPid(p.meta, pid) };
-eq('validation keeps the id (older apps keep unknown text fields of meta too)', projectPid(normalizeProject(JSON.parse(JSON.stringify(withId)))), pid);
+eq('validation keeps the id (an unknown text field of meta)', projectPid(normalizeProject(JSON.parse(JSON.stringify(withId)))), pid);
 eq('a damaged id is no id', projectPid({ meta: metaWithPid(p.meta, 'x y') }), null);
 eq('the id is never a title page field', (META_KEYS as readonly string[]).includes('pid'), false);
 eq('an import starts without an id', projectPid(importedProject({ ...parseFountain('Title: Film\npid: abcdefgh123\n\nINT. X - DEN\n'), revisions: null, scriptNotes: [] } as never)), null);

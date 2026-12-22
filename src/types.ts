@@ -1116,8 +1116,8 @@ export const DEFAULT_PLOTLINES: PlotLine[] = [
 ];
 
 /**
- * The project's own id (#336, D-163): `meta.pid`, a text field of the metadata – older apps keep unknown
- * text fields of `meta` (normalizeMeta), so it needs no level and travels with `f/meta` when shared. It
+ * The project's own id (#336, D-163): `meta.pid`, a text field of the metadata – validation keeps unknown
+ * text fields of `meta` (normalizeMeta) and it travels with `f/meta` when shared. It
  * keys what this device keeps for the project (the voices of the table read). Made only when first
  * needed; a copy of the project (Uložit jako, a copied file, a restored version) keeps it, a new project,
  * an import and a template never get one from elsewhere (they start from emptyMeta). Not unique by

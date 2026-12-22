@@ -90,6 +90,8 @@ export interface SpeechApi {
   /** The user agent and touch points (the hint where voices are added). */
   ua?: string;
   touchPoints?: number;
+  /** How long a piece may take to start (START_TIMEOUT_MS; shorter in the tests). */
+  startTimeoutMs?: number;
 }
 
 function browserSpeech(): SpeechApi | null {
@@ -451,7 +453,7 @@ export class TableReadView {
       if (g !== this.gen || this.state !== 'playing') return;
       this.stop();
       this.host.say('Hlas zařízení neodpovídá – čtená zkouška se zastavila. Zkuste jiný hlas v „Hlasy čtené zkoušky“.');
-    }, START_TIMEOUT_MS);
+    }, this.speech.startTimeoutMs ?? START_TIMEOUT_MS);
     this.speech.synth.speak(u);
   }
 
