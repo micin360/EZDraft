@@ -545,6 +545,7 @@ const canvasProject = () => {
   const pr = project();
   pr.bible.entities = [{ id: 'e1', kind: 'character', name: 'E1', description: '', category: '', aliases: [], images: [img], updatedAt: 1 } as Project['bible']['entities'][number]];
   const P = normalizeProject(clone(pr));
+  let editorMs = 0;
   for (const role of ['editor', 'viewer'] as const) {
     const o = await open(role, P);
     // A phase-2 colleague split e1; the image document itself never arrived (lost / damaged).
@@ -559,7 +560,16 @@ const canvasProject = () => {
       remote.getMap('img').delete(h); // phase 2 seeded it – lost here
     });
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(remote, sv), REMOTE_ORIGIN);
+    const t0 = Date.now();
     await wait(400);
+    // The editor writes it back on the session's own timer: on a busy machine that may come later than
+    // 400 ms, so its write is awaited (up to 10 s) instead of assumed (#363). The viewer (checked second) is
+    // given at least twice the time the editor's write took, so a viewer's wrong write, as late as the
+    // editor's right one, is still seen.
+    if (role === 'editor') {
+      for (let k = 0; k < 100 && o.s.engine.doc.getMap('img').get(h) !== img; k++) await wait(100);
+      editorMs = Date.now() - t0;
+    } else await wait(Math.max(0, 2 * editorMs - (Date.now() - t0)));
     eq(`controller ${role}: the image still shown`, local.bible.entities.find((e) => e.id === 'e1')?.images.map(imageAddress), [h]);
     eq(`controller ${role}: ${role === 'editor' ? 'written back without a local edit' : 'never written'}`, o.s.engine.doc.getMap('img').get(h) === img, role === 'editor');
     await ctrl.leave();
@@ -1120,11 +1130,11 @@ const EXPECT = () => ({
     const e = new SyncEngine();
     const p = project();
     e.pushData(p);
-    // D-132: what this app writes is one list of story lines – f/rw at least 5, also without a level of the project.
-    eq('#140 engine: no write level -> f/rw of one list of lines (D-132)', [e.doc.getMap('f').get('rw'), e.writeLevel()], ['5', 5]);
+    // D-185: what this app writes carries its format number – also without a level of the project.
+    eq('#140 engine: no write level -> f/rw = the format number (D-185)', [e.doc.getMap('f').get('rw'), e.writeLevel()], [String(APP_LEVEL), APP_LEVEL]);
     p.rev = { updatedAt: 1, version: 1, rw: 2 };
     e.pushData(p);
-    eq('#140 engine: rev.rw 2 -> f/rw stays 5', [e.doc.getMap('f').get('rw'), e.writeLevel()], ['5', 5]);
+    eq('#140 engine: rev.rw 2 -> f/rw stays at the format number', [e.doc.getMap('f').get('rw'), e.writeLevel()], [String(APP_LEVEL), APP_LEVEL]);
     {
       // Sent like any other edit (a local transaction – the session sends only those, G4).
       const e2 = new SyncEngine();
@@ -1132,13 +1142,13 @@ const EXPECT = () => ({
       e2.doc.on('update', (_u: Uint8Array, o: unknown) => origins.push(o));
       e2.pushData(p);
       const { LOCAL_ORIGIN } = await import('../src/cloud/engine');
-      eq('#140 engine: f/rw written in a local transaction (sent)', [e2.writeLevel(), origins.length > 0 && origins.every((o) => o === LOCAL_ORIGIN)], [5, true]);
+      eq('#140 engine: f/rw written in a local transaction (sent)', [e2.writeLevel(), origins.length > 0 && origins.every((o) => o === LOCAL_ORIGIN)], [APP_LEVEL, true]);
       const e3 = new SyncEngine();
       e3.seed(p);
-      eq('#140 engine: a shared project seeded with its level', e3.writeLevel(), 5);
+      eq('#140 engine: a shared project seeded at the format number (D-185)', e3.writeLevel(), APP_LEVEL);
       // Read into a project without a level (a guest's, an owner's older file): the stamp gets it (G4 1, A)
       const plain = project();
-      eq('#140 engine: read – the document\'s level into the stamp (raised only, up to this app\'s level)', [e3.read(plain).rev?.rw, e3.read({ ...plain, rev: { updatedAt: 5, version: 3 } }).rev], [5, { updatedAt: 5, version: 3, rw: 5 }]);
+      eq('#140 engine: read – the document\'s level into the stamp (raised only, up to this app\'s level)', [e3.read(plain).rev?.rw, e3.read({ ...plain, rev: { updatedAt: 5, version: 3 } }).rev], [APP_LEVEL, { updatedAt: 5, version: 3, rw: APP_LEVEL }]);
       e3.doc.getMap('f').set('rw', String(APP_LEVEL + 1));
       eq('#140 engine: a level above this app never into the stamp (read-only session)', e3.read(plain).rev?.rw, undefined);
       const e4 = new SyncEngine();
@@ -1149,7 +1159,7 @@ const EXPECT = () => ({
     e.read(p);
     p.rev = { updatedAt: 1, version: 2 };
     e.pushData(p);
-    eq('#140 engine: a project without rw never lowers or deletes it', e.doc.getMap('f').get('rw'), '5');
+    eq('#140 engine: a project without rw never lowers or deletes it', e.doc.getMap('f').get('rw'), String(APP_LEVEL));
     e.doc.getMap('f').set('rw', '7');
     p.rev = { updatedAt: 1, version: 3, rw: 2 };
     e.pushData(p);
@@ -1294,7 +1304,8 @@ const EXPECT = () => ({
   ctrl.noteLoaded(local);
   const before = ctrl.canvasLock();
   const calls = lockCalls;
-  await wait(30);
+  // The mark is read from IndexedDB in the background: awaited (up to 10 s), not assumed done in 30 ms (#363).
+  for (let k = 0; k < 200 && ctrl.canvasLock() === null; k++) await wait(50);
   eq('CL5: complete file -> not locked at once; the stored mark read -> locked, host told', [before, ctrl.canvasLock(), lockCalls - calls], [null, 'connect', 1]);
   // CL2b: signing out / in changes the reason and tells the host (setUser)
   const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
@@ -1919,7 +1930,9 @@ for (const where of ['share info', 'local copy'] as const) {
   pushCalls = 0;
   conflictCopies.length = 0;
   const opening = ctrl.openCloud(pid, true);
-  await wait(50);
+  // B is opened once A is connecting (its transport started, held at the gate) – awaited (up to 10 s),
+  // not assumed reached in 50 ms: on a busy machine B came before A connected at all (#363).
+  for (let k = 0; k < 200 && !ftStarts.get(pid); k++) await wait(50);
   await switchTo(projectB());
   g.open();
   await opening;

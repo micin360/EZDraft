@@ -4,6 +4,7 @@
 // images after a grace period (imggone). The frozen engine of the
 // previous release (tests/fixtures/engine-v2.ts) is the "old client".
 import * as Y from 'yjs';
+import { cpuMs } from './cputime';
 import { createHash } from 'node:crypto';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { SyncEngine as OldEngine } from './fixtures/engine-v2';
@@ -437,9 +438,9 @@ for (const order of ['AB', 'BA']) {
   a.doc.getMap('bible').set('e9', JSON.stringify({ kind: 'character', name: 'E9', description: '', category: '', aliases: [], updatedAt: 1 }));
   a.doc.getMap('bimg').set('e9', JSON.stringify(many));
   const r = a.read(newProject());
-  const t0 = Date.now();
+  const t0 = cpuMs();
   a.pushData(withEntity(r, 'e9', (x) => (x.description = 'rychle')));
-  const ms = Date.now() - t0;
+  const ms = cpuMs() - t0;
   eq('T23 100 000 unresolved references: edit in under 2 s, all kept in order', [ms < 2_000, a.doc.getMap<string>('bimg').get('e9') === JSON.stringify(many)], [true, true]);
 }
 

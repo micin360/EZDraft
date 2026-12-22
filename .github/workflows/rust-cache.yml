@@ -1,0 +1,21 @@
+# Refreshes the Rust build cache on main (D-187): runs the Rust job of gate.yml on main when the
+# Rust dependencies, the toolchain setup or the workflow change. gate/** and check/** branches read
+# this cache (a branch cannot read another branch's cache). Read-only: no secrets, no deploy.
+name: Rust cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/Cargo.lock'
+      - 'src-tauri/Cargo.toml'
+      - '.github/workflows/gate.yml'
+      - '.github/workflows/rust-cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    uses: ./.github/workflows/gate.yml

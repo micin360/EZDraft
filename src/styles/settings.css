@@ -138,3 +138,25 @@
   }
 }
 
+/* Nastavení → Knihovny projektů (D-164) */
+.set-libs {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.set-lib {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--r-3);
+  background: var(--bg-app);
+}
+.set-lib-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

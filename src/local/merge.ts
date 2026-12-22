@@ -66,11 +66,15 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
+  // time and origin silently.
+  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
+  // pid: the project's id (D-163) keys only device preferences – two sides' ids never make a conflict record.
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };
@@ -483,6 +487,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
   // Research neither side knows (both saved by an app before research) stays unknown (D-149).
   if (!local.research && !remote.research) delete merged.research;
+  // Alternates neither side knows (both older files) stay unknown (D-172).
+  if (!local.alts && !remote.alts) delete merged.alts;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
@@ -508,7 +514,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
     // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
-    const long = m.type === 'action' || m.type === 'general' || m.type === 'dialogue';
+    const long = m.type === 'action' || m.type === 'general' || m.type === 'note' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     // Revision marks follow the merged text (inserted text and markers are not attributed to a
@@ -535,6 +541,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const col = mergeJson(o?.color ?? '', l.color ?? '', r.color ?? '', 'color', blockCtx(m.id, 'color')) as string;
     if (col) m.color = col;
     else delete m.color;
+    // Dual dialogue (#350, D-170): the side that changed the mark wins (a yes / no – both changing it agree).
+    const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
+    if (dual === 1 && m.type === 'character') m.dual = 1;
+    else delete m.dual;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -669,7 +679,7 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']));
+  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0]));
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);

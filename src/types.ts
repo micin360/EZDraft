@@ -1,9 +1,9 @@
 import { cleanShortText, stripInvisible } from './shorttext';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
-/** Order used for Ctrl/Cmd + 1…9. */
-export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
+/** Order used for Ctrl/Cmd + 1…9 and 0 (the tenth, the working note – #341, D-165). */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act', 'note'];
 
 /**
  * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
@@ -14,6 +14,13 @@ export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
 export const ELEMENTS_LEVEL = 13;
 /** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
 export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
+/** Whether a project's script has a working note (#341, D-165). */
+export const hasNotes = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => b.type === 'note');
+/**
+ * A working note (#341, D-165): the writer's own paragraph in the script – never counted in the pages, the
+ * words or the format check, printed only in the margin when chosen, left out of FDX and plain text.
+ */
+export const isNote = (b: Pick<Block, 'type'> | null | undefined): boolean => b?.type === 'note';
 
 export const ELEMENT_LABELS: Record<ElementType, string> = {
   scene: 'Scéna',
@@ -25,6 +32,7 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   shot: 'Záběr',
   general: 'Obecný',
   act: 'Nový akt',
+  note: 'Pracovní poznámka',
 };
 
 export interface Block {
@@ -35,6 +43,8 @@ export interface Block {
   synopsis?: string;
   /** Plot line id (only meaningful on scene headings). */
   color?: string;
+  /** 1 = this cue's speech stands in the right column next to the speech before it (dual dialogue, #350, D-170). */
+  dual?: 1;
 }
 
 export interface TitleMeta {
@@ -566,6 +576,11 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /**
+   * Alternate versions of script paragraphs (#346, D-172). Absent = unknown (an older file): its absence never
+   * deletes anything (sync, merge). Synchronised as `alt`.
+   */
+  alts?: Alt[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -601,6 +616,8 @@ export interface PageLayout extends PageGeometry {
   width?: 61;
   /** Paragraphs may break between any two lines (#298); absent = only at the end of a sentence. */
   breakAnywhere?: true;
+  /** A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); absent = kept whole. */
+  splitDual?: true;
 }
 
 const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
@@ -622,7 +639,8 @@ export function cleanPageLayout(raw: unknown): PageLayout | undefined {
   if (raw.std === true) out.std = true;
   if (raw.width === 61) out.width = 61;
   if (raw.breakAnywhere === true) out.breakAnywhere = true;
-  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && isStandardGeometry(out) ? undefined : out;
+  if (raw.splitDual === true) out.splitDual = true;
+  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && !out.splitDual && isStandardGeometry(out) ? undefined : out;
 }
 
 export const isStandardGeometry = (g: PageGeometry): boolean =>
@@ -1065,6 +1083,73 @@ export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
   return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0);
 };
 
+// ------------------------------------------------------------------ paragraph alternates (#346, D-172; see alts.ts)
+
+/**
+ * Where an alternate came from (#346): `merge` = a conflict of a merge kept as an alternate (branches, feature 9),
+ * `l` = what was merged (a branch's or a version's name). Unknown kinds of newer versions are kept.
+ */
+export interface AltSource {
+  k: string;
+  l?: string;
+}
+/**
+ * An alternate version of a script paragraph (#346, D-172): its own type and text, anchored to the paragraph's
+ * id (`b`) – the script's text is always the active version. `o` orders the alternates of one paragraph.
+ */
+export interface Alt {
+  id: string;
+  b: string;
+  type: ElementType;
+  text: string;
+  /** Created / last taken out of the script (Unix ms). */
+  at: number;
+  o: number;
+  src?: AltSource;
+}
+/** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
+export const ALTS_MAX = 10_000;
+export const ALTS_PER_BLOCK = 50;
+export const ALT_TEXT_MAX = 50_000;
+/** All alternates' text together: no new alternate past it (a project must always stay small enough to save). */
+export const ALTS_TEXT_TOTAL = 5_000_000;
+/** Reading cuts only past this (an undo or a merge may go a little past ALTS_MAX – never dropped then). */
+const ALTS_READ_MAX = 2 * ALTS_MAX;
+
+export function cleanAlt(v: unknown): Alt | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const b = str(v.b);
+  if (!id || !b || b.length > 64 || typeof v.text !== 'string') return null;
+  const out: Alt = {
+    id,
+    b,
+    type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action',
+    text: v.text.slice(0, ALT_TEXT_MAX),
+    at: Math.max(0, num(v.at, 0)),
+    o: num(v.o, 0),
+  };
+  if (isObj(v.src) && typeof v.src.k === 'string' && v.src.k && v.src.k.length <= 20) {
+    out.src = { k: v.src.k };
+    const l = shortOpt(v.src.l, 200);
+    if (l) out.src.l = l;
+  }
+  return out;
+}
+
+/** The alternates of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanAlts(raw: unknown): Alt[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // ALTS_PER_BLOCK limits only new alternates (alts.ts): reading never drops one a merge or an undo kept.
+  return cleanList(raw, cleanAlt, ALTS_READ_MAX);
+}
+
+/**
+ * Projects whose alternates were unknown (an older file) and got their first one before the shared document's
+ * were applied (as researchPartial): their pushes write, never delete, alternates.
+ */
+export const altsPartial = new WeakSet<object>();
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1114,6 +1199,31 @@ export const DEFAULT_PLOTLINES: PlotLine[] = [
   { id: 'e', name: 'Motiv', color: '#8e4ec6' },
   { id: 'f', name: 'Flashback', color: '#12a594' },
 ];
+
+/**
+ * The project's own id (#336, D-163): `meta.pid`, a text field of the metadata – validation keeps unknown
+ * text fields of `meta` (normalizeMeta) and it travels with `f/meta` when shared. It
+ * keys what this device keeps for the project (the voices of the table read). Made only when first
+ * needed; a copy of the project (Uložit jako, a copied file, a restored version) keeps it, a new project,
+ * an import and a template never get one from elsewhere (they start from emptyMeta). Not unique by
+ * design: two copies sharing it share only device preferences.
+ */
+export function projectPid(p: Pick<Project, 'meta'>): string | null {
+  const v = (p.meta as unknown as Record<string, unknown>).pid;
+  // Never a name objects inherit (`__proto__`, `constructor`, `toString` …): it keys plain objects.
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) && !(v in Object.prototype) ? v : null;
+}
+
+/** A new project id (random, as `uid` but longer). */
+export function newPid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  return c?.randomUUID ? c.randomUUID() : `${uid()}${uid()}${uid()}`;
+}
+
+/** The metadata with the project's id (a copy; the id kept when there is one). */
+export function metaWithPid(meta: TitleMeta, pid: string): TitleMeta {
+  return { ...meta, pid } as TitleMeta;
+}
 
 export function emptyMeta(): TitleMeta {
   return { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' };
@@ -1295,7 +1405,7 @@ function normalizeComments(raw: unknown, parent: string): Comment[] {
     .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: txt(c.author), text: txt(c.text), created: str(c.created) }));
 }
 
-const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+export const META_KEYS: readonly (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
 
 /**
  * Title page metadata: known fields must be text (numbers are turned into text, anything else
@@ -1306,7 +1416,7 @@ function normalizeMeta(raw: unknown): TitleMeta {
   if (!isObj(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if ((META_KEYS as string[]).includes(k)) {
+    if ((META_KEYS as readonly string[]).includes(k)) {
       if (typeof v === 'string' || typeof v === 'number') out[k] = txt(v);
     } else if (typeof v === 'string') out[k] = txt(v);
   }
@@ -1968,6 +2078,8 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     };
     if (str(b.synopsis)) block.synopsis = str(b.synopsis);
     if (str(b.color)) block.color = str(b.color);
+    // Dual dialogue (#350, D-170): only on a cue.
+    if (b.dual === 1 && block.type === 'character') block.dual = 1;
     blocks.push(block);
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
@@ -2007,5 +2119,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
   };
 }
