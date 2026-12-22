@@ -1,0 +1,484 @@
+// Script import (#301): formats sniffed, text decoded, plain text and PDF lines read by their layout,
+// Word documents through our ZIP reader (zip bomb, encrypted, damaged), Markdown, limits, the preview's
+// counts and the project an import becomes.
+import { deflateRawSync } from 'node:zlib';
+import { flatToFountain, readDocx } from '../src/docx';
+import { layoutToScript, looksLaidOut, splitSceneNumber, textLines, type LayoutLine } from '../src/layoutimport';
+import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
+import { parseFountain } from '../src/fountain';
+import { countTypes, decodeText, ImportError, importedProject, importFormat, IMPORT_MAX_BYTES, markdownToFountain, mdInline, parseImport } from '../src/scriptimport';
+import { openZip, ZipError } from '../src/unzip';
+import type { Block } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const rejects = async (name: string, f: () => Promise<unknown>, part: string, cls: new (...a: never[]) => Error = ImportError) => {
+  try {
+    await f();
+    eq(name, 'no error', part);
+  } catch (e) {
+    eq(name, e instanceof cls && (e as Error).message.includes(part) ? part : String(e), part);
+  }
+};
+const shape = (bs: Block[]) => bs.map((b) => [b.type, b.text]);
+const enc = (s: string) => new TextEncoder().encode(s);
+
+// ------------------------------------------------------------------ format and text
+
+eq('format: by content – PDF even when named .txt', importFormat('a.txt', enc('%PDF-1.7 …')), 'pdf');
+eq('format: FDX content in a .txt', importFormat('a.txt', enc('<?xml version="1.0"?>\n<FinalDraft Version="5">')), 'fdx');
+eq('format: extensions', ['a.fdx', 'a.fountain', 'a.spmd', 'a.md', 'a.markdown', 'a.txt', 'A.TXT'].map((n) => importFormat(n, enc('x'))), ['fdx', 'fountain', 'fountain', 'md', 'md', 'txt', 'txt']);
+eq('format: a .pdf / .docx that is not one is refused', [importFormat('a.pdf', enc('hello')), importFormat('a.docx', enc('hello'))], [null, null]);
+eq('format: a ZIP not named .docx, other files', [importFormat('a.zip', new Uint8Array([0x50, 0x4b, 3, 4])), importFormat('a.exe', enc('MZ')), importFormat('a.json', enc('{}'))], [null, null, null]);
+eq('decode: UTF-8 with BOM', decodeText(new Uint8Array([0xef, 0xbb, 0xbf, ...enc('Žluť')])), 'Žluť');
+eq('decode: Windows-1250 (older Czech files)', decodeText(new Uint8Array([0x8e, 0x6c, 0x75, 0x9d])), 'Žluť');
+eq('decode: UTF-16 LE with BOM', decodeText(new Uint8Array([0xff, 0xfe, 0x41, 0, 0x7e, 1])), 'Až'.slice(0, 1) + 'ž');
+
+// ------------------------------------------------------------------ plain text laid out
+
+const SCRIPT_TXT = [
+  '                              MŮJ FILM',
+  '',
+  '                             Scénář',
+  '                           Jana Nováková',
+  '',
+  'INT. KAVÁRNA - DEN',
+  '',
+  'Petr sedí u okna a čeká. Venku',
+  'prší.',
+  '',
+  '                      PETR (V.O.)',
+  '               (tiše)',
+  '          Kde je Jana? Měla tu',
+  '          být v deset.',
+  '',
+  '                                             STŘIH NA:',
+  '',
+  '12   EXT. ULICE - NOC   12',
+  '',
+  '                      JANA',
+  '          Už jdu!',
+  '                         (MORE)',
+].join('\n');
+const tl = textLines(SCRIPT_TXT);
+eq('text: laid out (cues and dialogue indented)', looksLaidOut(tl), true);
+eq('text: Fountain is not laid out', looksLaidOut(textLines('INT. DŮM - DEN\n\nPetr jde.\n\nPETR\nAhoj.\n\nJANA\nAhoj!\n')), false);
+const txt = layoutToScript(tl);
+eq('text: elements by indentation and capitals; wrapped lines joined; (MORE) dropped', shape(txt.blocks), [
+  ['scene', 'INT. KAVÁRNA - DEN'],
+  ['action', 'Petr sedí u okna a čeká. Venku prší.'],
+  ['character', 'PETR (V.O.)'],
+  ['parenthetical', '(tiše)'],
+  ['dialogue', 'Kde je Jana? Měla tu být v deset.'],
+  ['transition', 'STŘIH NA:'],
+  ['scene', 'EXT. ULICE - NOC'],
+  ['character', 'JANA'],
+  ['dialogue', 'Už jdu!'],
+]);
+eq('text: title page before the first heading (centered lines)', [txt.meta.title, txt.meta.credit, txt.meta.author], ['MŮJ FILM', 'Scénář', 'Jana Nováková']);
+eq('text: dropped lines counted', txt.dropped, 1);
+eq('text: one scene numbered only → not locked', txt.sceneLock, null);
+eq('scene numbers around a heading', [splitSceneNumber('12A INT. DŮM - DEN 12A'), splitSceneNumber('INT. DŮM - DEN 7'), splitSceneNumber('12 opic')], [{ text: 'INT. DŮM - DEN', no: '12A' }, { text: 'INT. DŮM - DEN', no: '7' }, { text: '12 opic' }]);
+{
+  const lines = ['1  INT. A - DEN  1', '', 'Akce.', '', '1A  INT. B - DEN  1A', '', 'Akce.', '', '                    PETR', '          Ahoj.', '', '                    JANA', '          Ahoj.', '', '                    PETR', '          Čau.'].join('\n');
+  const r = layoutToScript(textLines(lines));
+  eq('text: production scene numbers (1, 1A) locked', r.sceneLock ? Object.values(r.sceneLock.numbers) : null, ['1', '1A']);
+}
+{
+  const r = layoutToScript(textLines(['INT. A - DEN', '', '                    PETR', '          (k Janě,', '          tiše)', '          Ahoj.', '', 'FADE OUT.'].join('\n')));
+  eq('text: a parenthetical over two lines; FADE OUT. at the margin is a transition', shape(r.blocks), [
+    ['scene', 'INT. A - DEN'],
+    ['character', 'PETR'],
+    ['parenthetical', '(k Janě, tiše)'],
+    ['dialogue', 'Ahoj.'],
+    ['transition', 'FADE OUT.'],
+  ]);
+}
+{
+  // Form feeds are pages: the page number at the top of page 2 goes, a number in the text stays.
+  const r = layoutToScript(textLines(['INT. A - DEN', '', 'Má 12.', '', '                    PETR', '          Ahoj.', '\f                                                   2.', 'Akce dál.'].join('\n')));
+  eq('text: page number at a page edge dropped, "12." in the text kept', shape(r.blocks), [['scene', 'INT. A - DEN'], ['action', 'Má 12.'], ['character', 'PETR'], ['dialogue', 'Ahoj.'], ['action', 'Akce dál.']]);
+}
+
+// ------------------------------------------------------------------ PDF lines
+
+const CW = 7.2;
+/** A line of pieces at `chars` characters from the left edge (Courier 12, 1.5" margin = 15 chars). */
+const line = (y: number, ...parts: [number, string][]): PdfItem[] => parts.map(([chars, str]) => ({ str, x: chars * CW, y, w: str.length * CW, h: 12 }));
+const page = (items: PdfItem[]): PdfPage => ({ width: 612, height: 792, items });
+const TITLE = page([...line(500, [35, 'MŮJ FILM']), ...line(470, [37, 'Scénář']), ...line(458, [34, 'Jana Nováková']), ...line(100, [15, 'Kontakt: jana@example.cz'])]);
+const P2 = page([
+  ...line(740, [72, '2.']),
+  ...line(700, [10, '1'], [15, 'INT. KAVÁRNA - DEN'], [76, '1']),
+  ...line(676, [15, 'Petr sedí u okna a'], [34, 'čeká.']),
+  ...line(664, [15, 'Venku prší.']),
+  ...line(640, [37, 'PETR']),
+  ...line(628, [31, '(tiše)']),
+  ...line(616, [25, 'Kde je Jana?']),
+  ...line(592, [25, 'JANA'], [55, 'PETR']),
+  ...line(580, [18, 'Tady.'], [48, 'Konečně!']),
+  ...line(568, [48, 'Pojď.']),
+  ...line(544, [15, 'Odcházejí.']),
+  ...line(520, [63, 'STŘIH NA:']),
+  ...line(520, [80, '*']),
+  ...line(60, [37, '(MORE)']),
+]);
+const pl = pdfLines([TITLE, P2]);
+const pdf = layoutToScript(pl);
+eq('PDF: elements, dual dialogue one column after the other, page number / MORE / revision mark dropped', shape(pdf.blocks), [
+  ['scene', 'INT. KAVÁRNA - DEN'],
+  ['action', 'Petr sedí u okna a čeká. Venku prší.'],
+  ['character', 'PETR'],
+  ['parenthetical', '(tiše)'],
+  ['dialogue', 'Kde je Jana?'],
+  ['character', 'JANA'],
+  ['dialogue', 'Tady.'],
+  ['character', 'PETR'],
+  ['dialogue', 'Konečně! Pojď.'],
+  ['action', 'Odcházejí.'],
+  ['transition', 'STŘIH NA:'],
+]);
+eq('PDF: page 1 without a heading is the title page', [pdf.meta.title, pdf.meta.credit, pdf.meta.author, pdf.meta.contact], ['MŮJ FILM', 'Scénář', 'Jana Nováková', 'Kontakt: jana@example.cz']);
+eq('PDF: the scene number in the margins read (not in the heading)', pl.find((l) => l.text.startsWith('INT.'))?.sceneNo, '1');
+eq('PDF: plain 1 for the only scene → not locked', pdf.sceneLock, null);
+eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
+{
+  // Another scale (a PDF printed at 90 %): positions measured in its own character width.
+  const s = 0.9;
+  const scaled = page(P2.items.map((it) => ({ ...it, x: it.x * s, w: it.w * s, h: it.h * s, y: it.y * s })));
+  eq('PDF: a scaled page reads the same', shape(layoutToScript(pdfLines([scaled])).blocks).slice(0, 5), shape(pdf.blocks).slice(0, 5));
+}
+
+// ------------------------------------------------------------------ ZIP and Word
+
+/** A ZIP of the given entries (deflated unless `stored`). */
+function zip(entries: { name: string; data: Uint8Array; stored?: boolean; flags?: number; size?: number }[]): Uint8Array {
+  const parts: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let off = 0;
+  for (const e of entries) {
+    const name = enc(e.name);
+    const comp = e.stored ? e.data : new Uint8Array(deflateRawSync(e.data));
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(6, e.flags ?? 0, true);
+    lh.setUint16(8, e.stored ? 0 : 8, true);
+    lh.setUint32(18, comp.length, true);
+    lh.setUint32(22, e.size ?? e.data.length, true);
+    lh.setUint16(26, name.length, true);
+    const cd = new DataView(new ArrayBuffer(46));
+    cd.setUint32(0, 0x02014b50, true);
+    cd.setUint16(8, e.flags ?? 0, true);
+    cd.setUint16(10, e.stored ? 0 : 8, true);
+    cd.setUint32(20, comp.length, true);
+    cd.setUint32(24, e.size ?? e.data.length, true);
+    cd.setUint16(28, name.length, true);
+    cd.setUint32(42, off, true);
+    parts.push(new Uint8Array(lh.buffer), name, comp);
+    central.push(new Uint8Array(cd.buffer), name);
+    off += 30 + name.length + comp.length;
+  }
+  const cdLen = central.reduce((n, c) => n + c.length, 0);
+  const eocd = new DataView(new ArrayBuffer(22));
+  eocd.setUint32(0, 0x06054b50, true);
+  eocd.setUint16(8, entries.length, true);
+  eocd.setUint16(10, entries.length, true);
+  eocd.setUint32(12, cdLen, true);
+  eocd.setUint32(16, off, true);
+  const all = [...parts, ...central, new Uint8Array(eocd.buffer)];
+  const out = new Uint8Array(all.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of all) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+const para = (text: string, style?: string, extra = '') => `<w:p><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ''}${extra}</w:pPr><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
+const doc = (body: string) => enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document ${W}><w:body>${body}<w:sectPr/></w:body></w:document>`);
+const STYLES = enc(
+  `<?xml version="1.0"?><w:styles ${W}>` +
+    `<w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="SH"><w:name w:val="Scene Heading"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Act"><w:name w:val="Action"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Char"><w:name w:val="Character"/><w:pPr><w:ind w:left="3168"/></w:pPr></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Paren"><w:name w:val="Parenthetical"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Dlg"><w:name w:val="Dialogue"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Dlg2"><w:name w:val="Moje replika"/><w:basedOn w:val="Dlg"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Tr"><w:name w:val="Transition"/></w:style>` +
+    `</w:styles>`,
+);
+
+{
+  const body =
+    para('Můj film', 'Normal', '<w:jc w:val="center"/>') +
+    `<w:p><w:r><w:br w:type="page"/></w:r></w:p>` +
+    para('INT. KAVÁRNA - DEN', 'SH') +
+    `<w:p><w:pPr><w:pStyle w:val="Act"/></w:pPr><w:r><w:t>Petr </w:t></w:r><w:del><w:r><w:delText>smazáno </w:delText></w:r></w:del><w:ins><w:r><w:t>sedí</w:t></w:r></w:ins><w:r><w:instrText>HYPERLINK "x"</w:instrText></w:r><w:hyperlink><w:r><w:t> u okna.</w:t></w:r></w:hyperlink></w:p>` +
+    para('PETR', 'Char') +
+    para('(tiše)', 'Paren') +
+    `<w:p><w:pPr><w:pStyle w:val="Dlg2"/></w:pPr><w:r><w:t>Ahoj.</w:t><w:br/><w:t>Jak je?</w:t></w:r></w:p>` +
+    `<w:tbl><w:tr><w:tc>${para('STŘIH NA:', 'Tr')}</w:tc></w:tr></w:tbl>` +
+    `<w:p><w:r><w:drawing><w:t>text v obrázku</w:t></w:drawing></w:r></w:p>`;
+  const file = zip([
+    { name: '[Content_Types].xml', data: enc('<Types/>') },
+    { name: 'word/document.xml', data: doc(body) },
+    { name: 'word/styles.xml', data: STYLES },
+  ]);
+  const d = await readDocx(file);
+  eq('docx: screenplay styles → laid out', d.laidOut, true);
+  const r = layoutToScript(d.lines);
+  eq('docx: styles (also inherited), runs, insertions; no deleted text, field code or drawings; tables read', shape(r.blocks), [
+    ['scene', 'INT. KAVÁRNA - DEN'],
+    ['action', 'Petr sedí u okna.'],
+    ['character', 'PETR'],
+    ['parenthetical', '(tiše)'],
+    ['dialogue', 'Ahoj.\nJak je?'],
+    ['transition', 'STŘIH NA:'],
+  ]);
+  eq('docx: the page before the first page break is the title page', r.meta.title, 'Můj film');
+  const res = await parseImport({ name: 'scenar.docx', bytes: file });
+  eq('docx: parseImport → layout, modes offered', [res.format, res.layout, res.modes, res.blocks.length], ['docx', true, true, 6]);
+  const fl = await parseImport({ name: 'scenar.docx', bytes: file }, 'fountain');
+  eq('docx: read as Fountain on request', fl.layout, false);
+}
+{
+  // A plain Word document: no styles, no indentation – read as Fountain-like text.
+  const body = ['INT. DŮM - DEN', 'Petr jde.', 'PETR', 'Ahoj.', 'JANA', '(směje se)', 'Čau.', 'STŘIH NA:'].map((t) => para(t)).join('');
+  const r = await parseImport({ name: 'plain.docx', bytes: zip([{ name: 'word/document.xml', data: doc(body) }]) });
+  eq('docx flat: paragraphs as Fountain (cue keeps its dialogue)', shape(r.blocks), [
+    ['scene', 'INT. DŮM - DEN'],
+    ['action', 'Petr jde.'],
+    ['character', 'PETR'],
+    ['dialogue', 'Ahoj.'],
+    ['character', 'JANA'],
+    ['parenthetical', '(směje se)'],
+    ['dialogue', 'Čau.'],
+    ['transition', 'STŘIH NA:'],
+  ]);
+  eq('flat text with empty paragraphs: kept as lines', flatToFountain(['A', '', 'B']), 'A\n\nB');
+}
+await rejects('zip: not a zip', () => readDocx(enc('hello world, not a zip at all')), 'není dokument Wordu', ZipError);
+await rejects('zip: no document.xml', () => readDocx(zip([{ name: 'a.txt', data: enc('x') }])), 'chybí jeho text', Error);
+await rejects('zip: encrypted entry refused', () => openZip(zip([{ name: 'word/document.xml', data: enc('x'), flags: 1 }])).text('word/document.xml', 100), 'zašifrovaný', ZipError);
+{
+  // Zip bomb: 30 MB of zeros pack into ~30 kB; it declares a small size – the cap holds while inflating.
+  const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(30 * 1024 * 1024), size: 100 }]);
+  eq('zip bomb: small on disk', bomb.length < 100_000, true);
+  await rejects('zip bomb: stopped at the cap, never trusting the declared size', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
+  await rejects('zip: a declared size over the cap refused before inflating', () => openZip(zip([{ name: 'x', data: enc('abc'), size: 5_000_000 }])).text('x', 1000), 'příliš velký', ZipError);
+  const cut = zip([{ name: 'word/document.xml', data: doc(para('A')) }]);
+  await rejects('zip: truncated archive', () => readDocx(cut.slice(0, cut.length - 30)), 'Wordu', ZipError);
+  await rejects('docx with a DTD (XML entity bomb) refused', () => readDocx(zip([{ name: 'word/document.xml', data: enc('<!DOCTYPE x [<!ENTITY a "aaaa">]><w:document/>') }])), 'DTD', Error);
+}
+eq('zip: stored entries read; first of two same names wins', await openZip(zip([{ name: 'a', data: enc('první'), stored: true }, { name: 'a', data: enc('druhý') }])).text('a', 100), 'první');
+
+// ------------------------------------------------------------------ Markdown
+
+eq('md inline: links, images, HTML, emphasis, code, escapes', mdInline('**Petr** jde [domů](http://x.cz) ![img](a.png)<b>!</b> `kód` _tiše_ \\*hvězda\\* snake_case ~~ne~~'), 'Petr jde domů ! kód tiše *hvězda* snake_case ne');
+{
+  const md = ['---', 'title: "Můj film"', 'author: Jana', '---', '', '# INT. KAVÁRNA - DEN', '', 'Petr **sedí** u okna.', '', '## Druhé dějství', '', 'PETR', 'Ahoj, [Jano](#x).', '', '> CUT TO:', '', '> Citát z knihy.', '', '- odrážka', '', '```', 'kód *zůstane*', '```', '', '<script>alert(1)</script>'].join('\n');
+  const f = markdownToFountain(md);
+  const r = await parseImport({ name: 'a.md', bytes: enc(md) });
+  eq('md: front matter → title page', [r.meta.title, r.meta.author], ['Můj film', 'Jana']);
+  eq('md: headings, emphasis, quotes, lists, code; no HTML', shape(r.blocks), [
+    ['scene', 'INT. KAVÁRNA - DEN'],
+    ['action', 'Petr sedí u okna.'],
+    ['action', 'Druhé dějství'],
+    ['character', 'PETR'],
+    ['dialogue', 'Ahoj, Jano.'],
+    ['transition', 'CUT TO:'],
+    ['action', 'Citát z knihy.'],
+    ['action', 'odrážka'],
+    ['action', 'kód *zůstane*'],
+    ['action', 'alert(1)'],
+  ]);
+  eq('md: no tag survives', f.includes('<script'), false);
+  eq('md: first top heading is the title (no front matter)', (await parseImport({ name: 'b.md', bytes: enc('# Název\n\nINT. A - DEN\n\nText.') })).meta.title, 'Název');
+}
+
+// ------------------------------------------------------------------ the whole import
+
+await rejects('import: a .pdf that is not one', () => parseImport({ name: 'a.pdf', bytes: enc('not a pdf') }), 'není platné PDF');
+await rejects('import: unsupported file', () => parseImport({ name: 'a.exe', bytes: enc('MZ') }), 'Podporované formáty');
+await rejects('import: over the format limit (before any parsing)', () => parseImport({ name: 'a.txt', bytes: new Uint8Array(IMPORT_MAX_BYTES.txt + 1) }), 'příliš velký');
+await rejects('import: PDF without the loader', () => parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.4') }), 'PDF');
+await rejects('import: a scanned PDF (no text)', () => parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.4') }, 'auto', { pdfPages: async () => [page([])] }), 'sken');
+await rejects('import: a password-protected PDF', () => parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.4') }, 'auto', { pdfPages: async () => Promise.reject(Object.assign(new Error('x'), { name: 'PasswordException' })) }), 'heslem');
+await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fdx', bytes: enc('<FinalDraft><Content>') }), 'Poškozený');
+{
+  const r = await parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.4') }, 'auto', { pdfPages: async () => [TITLE, P2] });
+  eq('import: PDF through the loader, note about dropped page lines', [r.format, r.layout, r.blocks.length, r.notes.length], ['pdf', true, 11, 1]);
+  const p = importedProject(r);
+  eq('import → project: through normalizeProject, title page kept', [p.blocks.length, p.meta.title], [11, 'MŮJ FILM']);
+}
+{
+  const r = await parseImport({ name: 'a.txt', bytes: enc(SCRIPT_TXT) });
+  eq('import: laid-out .txt read by layout, modes offered', [r.layout, r.modes], [true, true]);
+  const f = await parseImport({ name: 'a.txt', bytes: enc(SCRIPT_TXT) }, 'fountain');
+  eq('import: the same .txt as Fountain on request', f.layout, false);
+  const fountain = await parseImport({ name: 'a.fountain', bytes: enc('Title: X\n\nINT. A - DEN\n\nPETR\nAhoj.\n') });
+  eq('import: Fountain as before (no modes)', [fountain.meta.title, shape(fountain.blocks), fountain.modes], ['X', [['scene', 'INT. A - DEN'], ['character', 'PETR'], ['dialogue', 'Ahoj.']], false]);
+  eq('counts by type', countTypes(fountain.blocks).character, 1);
+  const ctl = await parseImport({ name: 'a.fountain', bytes: enc('Akce\u0007 s\u0000 řídicími znaky.') });
+  eq('import: control characters removed', ctl.blocks[0].text, 'Akce s řídicími znaky.');
+  const empty = importedProject(await parseImport({ name: 'a.txt', bytes: enc('') }));
+  eq('import: an empty file → a project with one empty element', empty.blocks.length >= 1, true);
+}
+{
+  // Many lines: nothing quadratic (a 3000-line script in well under a second).
+  const big: LayoutLine[] = [];
+  for (let i = 0; i < 3000; i++) big.push({ text: ['Akce.', 'PETR', 'Ahoj.'][i % 3], indent: [15, 37, 25][i % 3], blank: i % 3 !== 2 });
+  const t = Date.now();
+  const r = layoutToScript(big);
+  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, Date.now() - t < 3000], [3000, true]);
+}
+
+
+// ------------------------------------------------------------------ FDX revisions, Fountain notes (#301)
+
+{
+  const FDX = `<?xml version="1.0"?>
+<FinalDraft DocumentType="Script" Version="5">
+  <Content>
+    <Paragraph Type="Scene Heading"><Text>INT. DŮM - DEN</Text></Paragraph>
+    <Paragraph Type="Action"><Text>Petr </Text><Text RevisionID="2">rychle </Text><Text RevisionID="2">běží</Text><Text>.</Text></Paragraph>
+    <Paragraph Type="Dialogue"><Text RevisionID="1">Ahoj.</Text></Paragraph>
+    <Paragraph Type="Action"><Text RevisionID="0">Původní.</Text></Paragraph>
+  </Content>
+  <Revisions ActiveSet="2" RevisionMode="Off">
+    <Revision ID="1" Name="Blue Revision" Mark="*"/>
+    <Revision ID="2" Name="Pink Revision" Mark="*"/>
+    <Revision ID="3" Name="Unused" Mark="*"/>
+  </Revisions>
+</FinalDraft>`;
+  const r = await parseImport({ name: 'a.fdx', bytes: enc(FDX) });
+  const rs = r.revisions!;
+  eq('fdx revisions: used sets only, named, coloured by name, active set current and open, others locked, mode off', rs.list.map((x) => [x.name, x.colorIndex, x.locked]).concat([[rs.active, rs.current === rs.list[1].id]]), [['Blue Revision', 1, true], ['Pink Revision', 4, false], [false, true]]);
+  const act = r.blocks[1];
+  eq('fdx revisions: ranges of the text (adjacent runs of one set joined)', [act.text, rs.marks[act.id].m.map(([a, b, id]) => [act.text.slice(a, b), id === rs.list[1].id])], ['Petr rychle běží.', [['rychle běží', true]]]);
+  eq('fdx revisions: revision 0 (original) unmarked', rs.marks[r.blocks[3].id], undefined);
+  const p = importedProject(r);
+  eq('fdx revisions → project (validated, marks kept)', [p.revisions.list.length, Object.keys(p.revisions.marks).length, p.revisions.active], [2, 2, false]);
+  const without = importedProject(r, { revisions: false, notes: true });
+  eq('fdx revisions left out on request', [without.revisions.list.length, Object.keys(without.revisions.marks).length], [0, 0]);
+  const none = await parseImport({ name: 'a.fdx', bytes: enc('<FinalDraft><Content><Paragraph Type="Action"><Text>A</Text></Paragraph></Content></FinalDraft>') });
+  eq('fdx without revisions → null', none.revisions, null);
+}
+{
+  const src = 'INT. DŮM - DEN\n\nPetr jde [[pomaleji?]] domů.\n\n[[Samostatná\npoznámka]]\n\nPETR\nAhoj. [[tišeji]]\n';
+  const r = await parseImport({ name: 'a.fountain', bytes: enc(src) });
+  eq('fountain notes: text without them, elements as before', shape(r.blocks), [['scene', 'INT. DŮM - DEN'], ['action', 'Petr jde domů.'], ['character', 'PETR'], ['dialogue', 'Ahoj.']]);
+  eq('fountain notes: each with its element (a note alone → the element before)', r.scriptNotes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['Petr jde domů.', 'pomaleji?'], ['Petr jde domů.', 'Samostatná poznámka'], ['Ahoj.', 'tišeji']]);
+  const p = importedProject(r, undefined, 'Eva');
+  eq('fountain notes → ScriptNotes on the whole element, signed, marked as imported', p.notes.map((n) => [n.text, n.author, n.draft, n.quote === p.blocks.find((b) => b.id === n.blockId)?.text.slice(n.start, n.end), n.tag]), [
+    ['pomaleji?', 'Eva', 'Import ze souboru', true, ''],
+    ['Samostatná poznámka', 'Eva', 'Import ze souboru', true, ''],
+    ['tišeji', 'Eva', 'Import ze souboru', true, ''],
+  ]);
+  eq('fountain notes left out on request', importedProject(r, { revisions: true, notes: false }).notes.length, 0);
+}
+
+// ------------------------------------------------------------------ G4 findings
+
+{
+  // Notes never change how elements are recognised (they were dropped before; Otevřít… reads them now too).
+  const cases = [
+    'INT. A - DEN\n\n[[pozn.]]\nPETR\nAhoj.\n',
+    '[[pozn.]]\nINT. DŮM - DEN\n\nAkce.\n',
+    '[[na začátku]]\nTitle: Film\n\nINT. A - DEN\n',
+    'INT. A - DEN\n\nSTŘIH NA: [[x]]\n\nEXT. B - NOC\n',
+    'INT. A - DEN\n\nPETR\n(tiše) [[x]]\nAhoj.\n',
+    'INT. X #12# [[x]]\n\nAkce.\n',
+    'INT. A - DEN\n\nPETR\nAhoj.\n[[uvnitř\nrepliky]]\nJak je?\n',
+  ];
+  for (const c of cases) eq(`fountain notes keep the elements: ${JSON.stringify(c.slice(0, 24))}`, [shape(parseFountain(c, { notes: true }).blocks), parseFountain(c, { notes: true }).meta], [shape(parseFountain(c).blocks), parseFountain(c).meta]);
+  const r = parseFountain('[[úvod]]\nINT. A - DEN\n\nPETR\nAhoj. [[x]]\n\n[[po replice]]\n\nAkce.', { notes: true });
+  eq('fountain notes: before the first element → the first; alone after an element → that element', r.notes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['INT. A - DEN', 'úvod'], ['Ahoj.', 'x'], ['Ahoj.', 'po replice']]);
+  eq('pasting (no notes option) keeps no notes', parseFountain('A [[x]]').notes, []);
+}
+{
+  const r = layoutToScript(textLines(['FADE IN:', '', 'INT. A - DEN', '', 'Akce.'].join('\n')));
+  eq('text: FADE IN: before the first heading is the script, not the title page', [shape(r.blocks)[0], r.meta.contact ?? null], [['transition', 'FADE IN:'], null]);
+  const t = layoutToScript(textLines(['                    FILM', '', 'FADE IN:', '', 'INT. A - DEN'].join('\n')));
+  eq('text: title page ends at FADE IN:', [t.meta.title, shape(t.blocks)[0]], ['FILM', ['transition', 'FADE IN:']]);
+}
+{
+  const r = layoutToScript(textLines(['INT. A - DEN', '', 'Akce.', '', '                    PETR (mimo obraz)', '          Ahoj.', '', '                    JANA (cont\'d)', '          Čau.'].join('\n')));
+  eq('text: a cue with its extension in small letters', shape(r.blocks).slice(1), [['action', 'Akce.'], ['character', 'PETR (mimo obraz)'], ['dialogue', 'Ahoj.'], ['character', "JANA (cont'd)"], ['dialogue', 'Čau.']]);
+}
+{
+  // Dialogue over a page break: (MORE) at the bottom, "PETR (CONT'D)" at the top – one dialogue.
+  const r = layoutToScript(pdfLines([
+    page([...line(700, [15, 'INT. A - DEN']), ...line(676, [15, 'Akce.']), ...line(652, [37, 'PETR']), ...line(640, [25, 'První část']), ...line(60, [37, '(MORE)'])]),
+    page([...line(740, [72, '2.']), ...line(720, [5, '1'], [15, 'CONTINUED: (2)'], [76, '1']), ...line(700, [37, "PETR (CONT'D)"]), ...line(688, [25, 'druhá část.']), ...line(664, [15, 'Konec.'])]),
+  ]));
+  eq('PDF: (MORE) / CONT\'D across pages joined, "1 CONTINUED: (2) 1" dropped', shape(r.blocks), [['scene', 'INT. A - DEN'], ['action', 'Akce.'], ['character', 'PETR'], ['dialogue', 'První část druhá část.'], ['action', 'Konec.']]);
+}
+{
+  const r = layoutToScript(textLines(['INT. A - DEN', '', 'Akce.', '', '                    PETR', '          Ahoj.', '', '2.', '', 'Další.', '\f                                                   2.', 'Akce dál.'].join('\n')));
+  eq('text: "2." alone in the middle of a page stays, at the top of a page goes (action goes on over the page)', shape(r.blocks).map((b) => b[1]), ['INT. A - DEN', 'Akce.', 'PETR', 'Ahoj.', '2.', 'Další. Akce dál.']);
+  const notTitle = layoutToScript(textLines(['                    PETR', '          Ahoj.', '', 'INT. A - DEN', '', 'Akce.'].join('\n')));
+  eq('text: dialogue before the first heading is script, not a title page', [notTitle.meta.title ?? null, shape(notTitle.blocks)[0]], [null, ['character', 'PETR']]);
+}
+{
+  // Hostile inputs (G4): long runs that made patterns slow – each read (or refused) quickly.
+  const spaces = ' '.repeat(150_000);
+  const inputs: [string, string][] = [
+    ['md heading', `# a${spaces}b`],
+    ['txt trailing run', `INT. A - DEN\n\n                    PETR\n          a${spaces}b\n`],
+    ['md brackets', '['.repeat(150_000)],
+    ['md tags', '<a'.repeat(70_000)],
+    ['fountain boneyard', '/*'.repeat(90_000)],
+    ['front matter', `---\na${spaces}\n---\n`],
+  ];
+  for (const [name, text] of inputs) {
+    const t = Date.now();
+    let ok = true;
+    try {
+      await parseImport({ name: name.startsWith('txt') ? 'a.txt' : name.startsWith('fountain') ? 'a.fountain' : 'a.md', bytes: enc(text) });
+    } catch (e) {
+      ok = e instanceof ImportError;
+    }
+    eq(`hostile ${name}: quick, no crash`, [ok, Date.now() - t < 3000], [true, true]);
+  }
+  await rejects('a line longer than an element is refused', () => parseImport({ name: 'a.txt', bytes: enc('a'.repeat(200_001)) }), 'dlouhý řádek');
+  eq('front matter: an Object key never becomes a title key', (await parseImport({ name: 'a.md', bytes: enc('---\nconstructor: X\ntoString: Y\n---\n\nText.') })).meta, {});
+  const many = Array.from({ length: 6000 }, (_, i) => `Akce ${i}. [[n]]`).join('\n\n');
+  eq('fountain notes capped', parseFountain(many, { notes: true }).notes.length, 5000);
+}
+{
+  // The zip bomb is fed in small pieces: inflating stops long before the whole data is written.
+  const Real = globalThis.DecompressionStream;
+  let fed = 0;
+  class Spy {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<BufferSource>;
+    constructor(f: CompressionFormat) {
+      const real = new Real(f);
+      const ts = new TransformStream<BufferSource, BufferSource>({
+        transform(c, ctl) {
+          fed += (c as Uint8Array).byteLength;
+          ctl.enqueue(c);
+        },
+      });
+      void ts.readable.pipeTo(real.writable).catch(() => undefined);
+      this.writable = ts.writable;
+      this.readable = real.readable as ReadableStream<Uint8Array>;
+    }
+  }
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Spy;
+  const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
+  await rejects('zip bomb fed in pieces: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
+  eq('zip bomb: only a small part of the data was fed', [fed < bomb.length / 2, bomb.length > 100_000], [true, true]);
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Real;
+}
+
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
+process.exit(fails ? 1 : 0);
