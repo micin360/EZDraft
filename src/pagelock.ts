@@ -11,7 +11,7 @@
 import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
 import { dualPairs, type DualPair } from './dual';
 import { inPageRange, type PageRange } from './exportopts';
-import { textDiff } from './revisions';
+import { textDiff } from './textdiff';
 import { pageGeometry, type Block, type PageAnchor, type PageLock, type PageSize, type PageGeometry, type Project } from './types';
 
 /** Letters of A-pages: A … Z, AA, AB … (bijective base 26). `n` ≥ 1. */
@@ -96,6 +96,45 @@ export function carryAnchors(lock: PageLock | undefined, last: ReadonlyMap<strin
     }
   });
   return moved;
+}
+
+/**
+ * The locked pages to send to the shared document (#345, D-169), as a value or null = send nothing. `base` = the
+ * value this window last saw there (its shadow), `local` = this window's, `shared` = the document's now (all as
+ * stored; undefined = unlocked). Typing only moves anchors inside their elements (`shiftAnchors`): such a change
+ * never brings back pages a colleague unlocked meanwhile, and goes onto the colleague's concurrent lock anchor by
+ * anchor (an anchor both moved: theirs). Locking anew or unlocking here is sent as it is (the last one wins).
+ */
+export function lockToSend(base: string | undefined, local: string, shared: string | undefined, stringify: (v: unknown) => string = JSON.stringify): string | null {
+  if (shared === base || base === undefined) return local;
+  const read = (v: string): PageLock | null => {
+    try {
+      const l = JSON.parse(v) as PageLock;
+      return Array.isArray(l?.pages) ? l : null;
+    } catch {
+      return null;
+    }
+  };
+  const b = read(base);
+  const l = read(local);
+  const key = (x: PageLock | null) => JSON.stringify(x?.pages.map((a) => [a.b, a.p]) ?? null);
+  // Not only anchors moved here (locked anew): this window's lock.
+  if (!b || !l || key(b) !== key(l)) return local;
+  // Unlocked by a colleague meanwhile: stays unlocked.
+  if (shared === undefined) return null;
+  const s = read(shared);
+  if (!s) return local;
+  const moved = new Map<string, number>();
+  l.pages.forEach((a, i) => {
+    if (a.o !== b.pages[i].o) moved.set(`${a.b} ${a.p}`, a.o);
+  });
+  const was = new Map(b.pages.map((a) => [`${a.b} ${a.p}`, a.o]));
+  const pages = s.pages.map((a) => {
+    const k = `${a.b} ${a.p}`;
+    const o = moved.get(k);
+    return o !== undefined && was.get(k) === a.o ? { ...a, o } : a;
+  });
+  return stringify({ ...s, pages });
 }
 
 /** A position in the script: element `i`, offset `o` in it. */

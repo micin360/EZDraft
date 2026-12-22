@@ -2059,7 +2059,12 @@ document.addEventListener('keydown', (e) => {
 const cloud = new CloudController({
   editor,
   paperWrap: $('#paper-wrap'),
-  project: () => state.project,
+  // Typing not yet tracked (refresh runs 200 ms after the last key) goes into the revision marks and the locked
+  // pages' anchors first (#345): what is sent – also right before a colleague's change is read – carries it.
+  project: () => {
+    if (state.localEdit) revisions.track(editor.getBlocks(), !state.noRevision);
+    return state.project;
+  },
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
@@ -2905,7 +2910,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, out.revisions);
   return toFountain(out.meta, out.blocks);
 }
 
@@ -3622,7 +3627,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock)
+        ? toFdx(meta, out.blocks, out.sceneLock, out.revisions)
         : format === 'fountain'
           ? toFountain(meta, out.blocks)
           : scriptText(

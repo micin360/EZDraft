@@ -16,7 +16,8 @@ import { beatsByAct, cardTypeOf, fmtMin } from './story';
 import { scenesOfBeat } from './beatscenes';
 import { cardEntities, extraLines, roleLabel, tagsOf, valueLabel } from './beattags';
 import { groupBySequence, seqRanges } from './sequences';
-import { pageRules, paginate } from './paginate';
+import { pageRules } from './paginate';
+import { lastPageNumber, pageLabel, pagesOf } from './pagelock';
 import type { SceneInfo } from './scenes';
 import type { PageDoc } from './printpages';
 
@@ -61,6 +62,8 @@ export interface OutlineBeat {
   synopsis: string;
   /** Script page on which the beat's first scene (in script order) begins; null = no scene. */
   page: number | null;
+  /** That page's label when the pages are locked (#345, „12A“); absent = its number. */
+  pageLabel?: string;
   /** Label of that scene („12“, „12A“); '' = no scene. */
   scene: string;
   lane: string;
@@ -134,7 +137,8 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
   const blocks: Block[] = p.blocks;
   const hasText = blocks.some((b) => b.type !== 'note' && b.text.trim()); // working notes are no text (D-165)
   // Always paginated (an empty heading still starts on page 1); the page count says 0 for an empty script.
-  const pag = paginate(blocks, p.pageSize, pageGeometry(p), pageRules(p));
+  // Locked pages (#345): their labels („12A“) and the last page number.
+  const pag = pagesOf(p, blocks, pageGeometry(p), pageRules(p));
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   const item = (beat: Beat): OutlineBeat => {
@@ -150,6 +154,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
       title: oneLine(beat.title),
       synopsis,
       page: first ? (pag.blockPage[first.start] ?? null) : null,
+      ...(first && pag.labels ? { pageLabel: pageLabel(pag, pag.blockPage[first.start] ?? 1) } : {}),
       scene: first?.label ?? '',
       lane: opts.lanes ? (laneOf(board.lanes, beat.laneId)?.name ?? '') : '',
       tags: opts.tags ? outlineTags(board, beat, p.bible.entities) : '',
@@ -163,12 +168,12 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
     const sequences = groupBySequence(board, index, beats, ranges).map((g) => ({ name: g.name, beats: g.beats.map(item) }));
     return { name: clean(act.name) || 'Akt', start, end, sequences };
   });
-  return { title: oneLine(p.meta.title) || 'Bez názvu', acts, beatCount, pageCount: hasText ? pag.pageCount : 0 };
+  return { title: oneLine(p.meta.title) || 'Bez názvu', acts, beatCount, pageCount: hasText ? lastPageNumber(pag) : 0 };
 }
 
 /** „str. 3 · sc. 2 · A-linka“ (only the parts there are). */
 export function beatFacts(b: OutlineBeat): string {
-  return [b.scene ? `str. ${b.page ?? '?'}` : 'bez scény', b.scene ? `sc. ${b.scene}` : '', b.lane].filter(Boolean).join(' · ');
+  return [b.scene ? `str. ${b.pageLabel ?? b.page ?? '?'}` : 'bez scény', b.scene ? `sc. ${b.scene}` : '', b.lane].filter(Boolean).join(' · ');
 }
 
 const actSpan = (a: OutlineAct) => `${fmtMin(a.start)}–${fmtMin(a.end)} min`;
@@ -238,7 +243,7 @@ function beatEls(b: OutlineBeat, cls: string): HTMLElement[] {
   const row = h('div', 'ol-row');
   // A very long title: its rest goes on as the first piece below (never cut off by the page).
   const [title, ...titleRest] = synopsisChunks(b.title, TITLE_MAX, 1);
-  row.append(h('span', 'ol-title', title || 'Bez názvu'), h('span', 'ol-page', b.scene && b.page !== null ? `str. ${b.page}` : '—'));
+  row.append(h('span', 'ol-title', title || 'Bez názvu'), h('span', 'ol-page', b.scene && b.page !== null ? `str. ${b.pageLabel ?? b.page}` : '—'));
   el.append(row);
   const meta = [b.scene ? `scéna ${b.scene}` : 'bez scény', b.lane].filter(Boolean).join(' · ');
   el.append(h('div', 'ol-meta', meta));

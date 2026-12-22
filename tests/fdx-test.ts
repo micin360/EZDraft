@@ -1,6 +1,6 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
-import { FDX_LIMITS, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { fdxColor, FDX_LIMITS, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
 import { cpuMs } from './cputime';
 import { sceneLabels } from '../src/scenes';
 import { emptyMeta, normalizeProject, newProject, type Block } from '../src/types';
@@ -285,6 +285,38 @@ const xmlOf = (nums: string[]) =>
   const back = parseFdx(xml);
   eq('a file with settings reads back the same script and title page', [shape(back.blocks), back.meta.title, back.meta.author], [shape(blocks.map((b) => ({ ...b, text: b.type === 'transition' || b.type === 'character' ? b.text.toUpperCase() : b.text }))), 'Dům', 'Petr']);
   eq('the header and settings are no paragraphs of the script', back.blocks.length, blocks.length);
+}
+
+// Revisions out to Final Draft (#345, D-169): the sets with their names and colours, the revised text in runs.
+{
+  const blocks: Block[] = [
+    { id: 's', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'a', type: 'action', text: 'Petr čeká u okna.' },
+    { id: 'n', type: 'note', text: 'Poznámka.' },
+    { id: 'c', type: 'character', text: 'Petr' },
+    { id: 'd', type: 'dialogue', text: 'Kde je Jana?' },
+  ];
+  const rs = {
+    active: false,
+    current: 'r2',
+    list: [
+      { id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-01', locked: true },
+      { id: 'r2', colorIndex: 2, name: 'Žlutá', date: '2026-12-02', locked: false },
+    ],
+    marks: { a: { m: [[0, 4, 'r1'], [11, 17, 'r2']] as [number, number, string][] }, c: { m: [[0, 4, 'r2']] as [number, number, string][] }, n: { m: [[0, 3, 'r2']] as [number, number, string][] } },
+  };
+  const xml = toFdx(emptyMeta(), blocks, undefined, rs);
+  eq('sets: names in the project’s order (an old automatic „Žlutá“ 2nd = Růžová), the current one active', [/<Revisions ActiveSet="2"/.test(xml), (xml.match(/<Revision [^>]*Name="([^"]*)"/g) ?? []).map((x) => x.replace(/.*Name="([^"]*)".*/, '$1'))], [true, ['Modrá', 'Růžová']]);
+  eq('colours as Final Draft writes them', [fdxColor('#3e8ef7'), fdxColor('nope'), xml.includes(`Color="${fdxColor('#3e8ef7')}"`)], ['#3E3E8E8EF7F7', '#FFFFFFFFFFFF', true]);
+  eq('the revised text in runs of its set', xml.includes('<Text RevisionID="1">Petr</Text><Text> čeká u</Text><Text RevisionID="2"> okna.</Text>'), true);
+  eq('a capitalised cue keeps its run', xml.includes('<Text RevisionID="2">PETR</Text>'), true);
+  eq('a working note is not exported (nor its marks)', xml.includes('Poznámka'), false);
+  const back = parseFdx(xml);
+  const names = back.revisions?.list.map((r) => r.name);
+  const ra = back.blocks.find((b) => b.text === 'Petr čeká u okna.')!;
+  const marks = back.revisions?.marks[ra.id]?.m.map(([s, e, r]) => [s, e, back.revisions!.list.find((x) => x.id === r)?.name]);
+  eq('round trip: the sets, their colours by the Czech names and the marks', [names, back.revisions?.list.map((r) => r.color?.name), marks], [['Modrá', 'Růžová'], ['Modrá', 'Růžová'], [[0, 4, 'Modrá'], [11, 17, 'Růžová']]]);
+  eq('no revisions: no sets, plain text', [/<Revisions/.test(toFdx(emptyMeta(), blocks)), /RevisionID/.test(toFdx(emptyMeta(), blocks, undefined, { active: false, current: null, list: [], marks: {} }))], [false, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

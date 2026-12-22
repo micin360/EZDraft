@@ -149,6 +149,35 @@ sync();
 pb = B.read(pb);
 eq('unlocked pages shared', 'pageLock' in pb, false);
 
+// 7c. Locked pages and typing (#345): an anchor moved here before a colleague's change is read never brings back
+// pages they unlocked, and goes onto their anchors when both moved some.
+pa = A.read(pa);
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 3, p: 2 }, { b: 'd1', o: 2, p: 3 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+pa = A.read(pa);
+delete pa.pageLock;
+A.pushData(pa);
+sync();
+pb.pageLock!.pages[1].o = 6; // B typed before the anchor, before reading A's unlock
+B.pushData(pb);
+sync();
+eq('an anchor moved after a colleague unlocked: stays unlocked on both', ['pageLock' in A.read(pa), 'pageLock' in B.read(pb)], [false, false]);
+pa = A.read(pa);
+pa.pageLock = { pages: [{ b: 's1', o: 0, p: 1 }, { b: 'a1', o: 3, p: 2 }, { b: 'd1', o: 2, p: 3 }] };
+A.pushData(pa);
+sync();
+pb = B.read(pb);
+pa = A.read(pa);
+pa.pageLock!.pages[2].o = 4; // A moved the third page's anchor
+A.pushData(pa);
+sync();
+pb.pageLock!.pages[1].o = 6; // B the second one, before reading A's change
+B.pushData(pb);
+sync();
+eq('anchors moved on both sides: both moves kept', [A.read(pa).pageLock?.pages.map((x) => x.o), B.read(pb).pageLock?.pages.map((x) => x.o)], [[0, 6, 4], [0, 6, 4]]);
+
 // 8. A late joiner gets everything from the full state
 const C = new SyncEngine();
 Y.applyUpdate(C.doc, Y.encodeStateAsUpdate(A.doc), REMOTE_ORIGIN);
