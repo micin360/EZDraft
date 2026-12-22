@@ -191,6 +191,43 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('saved untouched: nothing sent, no step', [Object.keys(u.next).length, metaStep(q, u.next, u.size)], [0, null]);
 }
 
+// ---- #345: another paper with locked pages is asked first (the host's save a Promise of the answer)
+{
+  const q = newProject([B('a', 'action', 'x')]);
+  const dlg = document.createElement('dialog');
+  document.body.append(dlg);
+  let answer = false;
+  let asked = 0;
+  const view = new TitlePageView(dlg, {
+    project: () => q,
+    locked: () => null,
+    save: async (_next, size) => {
+      asked++;
+      if (!answer) return false;
+      q.pageSize = size;
+      return true;
+    },
+    revName: () => '',
+    pages: () => 1,
+  });
+  view.open('title');
+  await settle();
+  const sel = dlg.querySelector<HTMLSelectElement>('select[name="pageSize"]')!;
+  const was = q.pageSize;
+  const other = was === 'a4' ? 'letter' : 'a4';
+  sel.value = other;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  eq('declined: the paper back to the project’s, the dialog open, nothing changed', [asked, sel.value, dlg.open, q.pageSize], [1, was, true, was]);
+  answer = true;
+  sel.value = other;
+  sel.dispatchEvent(new Event('change', { bubbles: true }));
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  eq('accepted: the paper changed, the dialog closed', [asked, q.pageSize, dlg.open], [2, other, false]);
+}
+
 // The export dialog's checkbox (exportdialog.ts) needs RadioNodeList.value, which happy-dom can't set: checked in the browser (/browser).
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

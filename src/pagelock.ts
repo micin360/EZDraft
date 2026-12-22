@@ -328,16 +328,14 @@ export function pagesOf(
 export const pageLabel = (pag: Pick<Pagination, 'labels'>, page: number): string => pag.labels?.[page - 1] ?? String(page);
 
 /**
- * A change of the paper or the layout with locked pages (#345): what it did to the page numbers – the A-pages
- * and joined numbers it added („12A“, „11–12“), as a notice; null = none added (or not locked).
+ * A change of the paper or the layout with locked pages (#345, D-169): the question asked before it when it adds
+ * A-pages or joined numbers („12A“, „11–12“), the first one as the example; null = it adds none (or not locked).
  */
-export function lockedPagesNotice(before: readonly string[] | undefined, after: readonly string[] | undefined): string | null {
+export function lockedPagesQuestion(before: readonly string[] | undefined, after: readonly string[] | undefined): string | null {
   if (!after) return null;
   const had = new Set(before ?? []);
-  const added = after.filter((l) => !/^\d+$/.test(l) && !had.has(l));
-  if (!added.length) return null;
-  const shown = added.slice(0, 3).join(', ') + (added.length > 3 ? ' …' : '');
-  return `Strany jsou zamčené – po změně přibyly strany ${shown}. Změnu vrátíte přes Zpět (Ctrl+Z); stránky očíslujete znovu odemknutím (Soubor › Stránky).`;
+  const added = after.find((l) => !/^\d+$/.test(l) && !had.has(l));
+  return added ? `Strany jsou zamčené – po změně vzniknou A-strany (například ${added}). Změnit?` : null;
 }
 
 /** The page numbers a label stands for: „12“ → 12, „12A“ → 12, „11–12“ → 11…12, „A1“ → 1. */

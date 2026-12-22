@@ -372,6 +372,54 @@ function project(): Project {
   eq('a scene titled OMITTED with text in it is an ordinary scene (its pages count)', [isOmittedScene(typed, s2), sceneEighths(typed, s2, 'a4') >= 1], [false, true]);
 }
 
+// ---- Z4: one item returned on two devices at once – the copies of a paragraph meet in the shared document
+{
+  const p = project();
+  p.blocks = ok(takeSelection(p, p.blocks, { id: 'a3', offset: 0 }, { id: 'a3', offset: 0 }, 'R', 1, () => 'i1')).script;
+  const run = (mineA: string, mineB: string) => {
+    const a = new SyncEngine('inline');
+    a.seed(p);
+    const b = new SyncEngine('inline');
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+    const pa = a.read(clone(p));
+    const pb = b.read(clone(p));
+    // Both return it (its paragraph keeps its id) and write into it before the other's change arrives.
+    const back = (q: Project, text: string) => [...q.blocks, B('a3', 'action', text)];
+    a.pushBlocks(back(pa, mineA));
+    b.pushBlocks(back(pb, mineB));
+    const ua = Y.encodeStateAsUpdate(a.doc);
+    const ub = Y.encodeStateAsUpdate(b.doc);
+    Y.applyUpdate(a.doc, ub);
+    Y.applyUpdate(b.doc, ua);
+    const ra = a.read(clone(pa));
+    const rb = b.read(clone(pb));
+    // Each device's dedupe reaches the other.
+    const va = Y.encodeStateAsUpdate(a.doc);
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+    Y.applyUpdate(b.doc, va);
+    return { a: a.read(ra), b: b.read(rb) };
+  };
+  const one = (q: Project) => q.blocks.filter((x) => x.id === 'a3');
+  {
+    const { a, b } = run('Jedou.', 'Jedou.');
+    eq('Z4: the same text returned twice: one paragraph, no record', [one(a).length, one(b).length, a.mergeConflicts?.length ?? 0], [1, 1, 0]);
+  }
+  {
+    const { a, b } = run('Jedou rychle.', 'Jedou pomalu.');
+    const kept = one(a)[0]?.text;
+    const rec = (a.mergeConflicts ?? []).filter((c) => c.place?.col === 'blocks' && c.place.item === 'a3');
+    eq('Z4: different texts: one paragraph in the script, on both devices the same', [one(a).length, one(b).length, one(b)[0]?.text === kept], [1, 1, true]);
+    eq('…the other text is a conflict record (kept + other = both texts), one record on both devices', [rec.length, [rec[0]?.kept, rec[0]?.other].sort(), rec[0]?.kept === kept, rec[0]?.kind, rec[0]?.state, (b.mergeConflicts ?? []).map((c) => c.id)], [1, ['Jedou pomalu.', 'Jedou rychle.'], true, 'value', 'open', rec.map((c) => c.id)]);
+    eq('…it says where (the paragraph)', placeLabel(a, rec[0]).startsWith('Scéna 3'), true);
+  }
+  {
+    const long = 'x'.repeat(20_000);
+    const { a, b } = run('Jedou.', long);
+    const texts2 = (q: Project) => q.blocks.filter((x) => x.text === 'Jedou.' || x.text === long).map((x) => x.text.length).sort((x, y) => x - y);
+    eq('Z4: a copy too long for a record stays in the script under a new id (both texts, ids unique)', [texts2(a), texts2(b), new Set(a.blocks.map((x) => x.id)).size === a.blocks.length, a.mergeConflicts?.length ?? 0], [[6, 20_000], [6, 20_000], true, 0]);
+  }
+}
+
 // ---- follow-ups (#355): sides, the Beat Board, the export and delete texts, text typed while stashed (Z6)
 {
   const p = project();
