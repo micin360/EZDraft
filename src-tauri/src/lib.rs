@@ -118,10 +118,21 @@ const HEADER_DIR: &str = "ezd-dir";
 const HEADER_FILE: &str = "ezd-file";
 const HEADER_EXPECT: &str = "ezd-expect";
 
-/// The user's message naming the headers missing or unreadable (`(name, ok)`).
-fn bad_request(headers: &[(&str, bool)]) -> String {
-    let bad: Vec<&str> = headers.iter().filter(|(_, ok)| !ok).map(|(k, _)| *k).collect();
-    format!("neplatný požadavek na uložení – chybí nebo je neplatná hlavička {}", bad.join(", "))
+/// The folder, file name and expected state from the request's headers (URI-encoded) – or the user's
+/// message naming exactly the headers missing or unreadable (#295: a report then says what failed).
+fn write_request(headers: &tauri::http::HeaderMap) -> Result<(String, String, localfile::Expect), String> {
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).and_then(percent_decode);
+    let (dir, file) = (header(HEADER_DIR), header(HEADER_FILE));
+    let expect = header(HEADER_EXPECT).as_deref().and_then(localfile::Expect::parse);
+    let bad: Vec<&str> = [(HEADER_DIR, dir.is_some()), (HEADER_FILE, file.is_some()), (HEADER_EXPECT, expect.is_some())]
+        .into_iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(k, _)| k)
+        .collect();
+    match (dir, file, expect) {
+        (Some(dir), Some(file), Some(expect)) => Ok((dir, file, expect)),
+        _ => Err(format!("neplatný požadavek na uložení – chybí nebo je neplatná hlavička {}", bad.join(", "))),
+    }
 }
 
 /// The file's content: the raw body – or, when the web view fell back from the IPC protocol to
@@ -146,13 +157,7 @@ async fn local_write<R: tauri::Runtime>(app: tauri::AppHandle<R>, request: tauri
     let Some(data) = body_bytes(request.body()) else {
         return Err("neplatný požadavek na uložení – chybí obsah souboru".into());
     };
-    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).and_then(percent_decode);
-    let (dir, file) = (header(HEADER_DIR), header(HEADER_FILE));
-    let expect = header(HEADER_EXPECT).as_deref().and_then(localfile::Expect::parse);
-    let (Some(dir), Some(file), Some(expect)) = (dir.clone(), file.clone(), expect.clone()) else {
-        // Exactly what is wrong – a user's report then says it (#295).
-        return Err(bad_request(&[(HEADER_DIR, dir.is_some()), (HEADER_FILE, file.is_some()), (HEADER_EXPECT, expect.is_some())]));
-    };
+    let (dir, file, expect) = write_request(request.headers())?;
     let (allowed, lock_dir) = project_access(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let locks = localfile::Locks { dir: lock_dir.as_deref(), wait: LOCK_WAIT };
@@ -344,12 +349,33 @@ mod scope_tests {
         }
     }
 
+    /// The headers as the web view sends them (URI-encoded, src/local/localfile.ts) decoded and parsed;
+    /// anything missing or unreadable named in the message.
     #[test]
-    fn bad_request_names_the_header() {
-        let m = super::bad_request(&[("ezd-dir", true), ("ezd-file", true), ("ezd-expect", false)]);
-        assert!(m.ends_with("hlavička ezd-expect"), "{m}");
-        let m = super::bad_request(&[("ezd-dir", false), ("ezd-file", false), ("ezd-expect", true)]);
-        assert!(m.ends_with("hlavička ezd-dir, ezd-file"), "{m}");
+    fn write_request_from_headers() {
+        use super::localfile::Expect;
+        use tauri::http::{HeaderMap, HeaderValue};
+        let req = |dir: Option<&str>, file: Option<&str>, expect: Option<&str>| {
+            let mut h = HeaderMap::new();
+            for (k, v) in [("ezd-dir", dir), ("ezd-file", file), ("ezd-expect", expect)] {
+                if let Some(v) = v {
+                    h.insert(k, HeaderValue::from_str(v).unwrap());
+                }
+            }
+            super::write_request(&h)
+        };
+        let dir = "C%3A%5CDokumenty%5CSc%C3%A9n%C3%A1%C5%99";
+        assert_eq!(req(Some(dir), Some("Film%201.json"), Some("absent")), Ok(("C:\\Dokumenty\\Scénář".into(), "Film 1.json".into(), Expect::Absent)));
+        assert_eq!(req(Some(dir), Some("a.json"), Some("mtime%3A1797894668925")).map(|r| r.2), Ok(Expect::Mtime("1797894668925".into())));
+        let damaged = "damaged%3A1797894668925%3A12%3A00ff00ff00ff00ff%3A2026-12-01%2014-03-22";
+        assert_eq!(
+            req(Some(dir), Some("a.json"), Some(damaged)).map(|r| r.2),
+            Ok(Expect::Damaged { mtime: "1797894668925".into(), len: 12, hash: "00ff00ff00ff00ff".into(), label: "2026-12-01 14-03-22".into() })
+        );
+        let err = |r: Result<_, String>| r.unwrap_err().rsplit("hlavička ").next().unwrap().to_string();
+        assert_eq!(err(req(Some(dir), Some("a.json"), None)), "ezd-expect", "dropped by the browser (#295)");
+        assert_eq!(err(req(None, None, Some("absent"))), "ezd-dir, ezd-file");
+        assert_eq!(err(req(Some("%zz"), Some("a.json"), Some("whatever"))), "ezd-dir, ezd-expect");
     }
 
     /// The raw body, or the same bytes as numbers (the postMessage fallback); anything else refused.

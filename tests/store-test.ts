@@ -97,8 +97,10 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         // instance" of the test, the expected state checked under it, the file replaced whole.
         if (!nativeFs) return { kind: 'unsupported' };
         // As WebView2 / Chromium: a forbidden header name of the Fetch standard never reaches the command (#295).
-        const h = Object.fromEntries(Object.entries(options!.headers!).filter(([k]) => !FETCH_FORBIDDEN.has(k.toLowerCase())));
-        if (!h['ezd-dir'] || !h['ezd-file'] || !h['ezd-expect']) throw new Error('neplatný požadavek na uložení');
+        const h = Object.fromEntries(Object.entries(options!.headers!).filter(([k]) => !FETCH_FORBIDDEN.has(k.toLowerCase()) && !/^(proxy|sec)-/i.test(k)));
+        // As the command: a value that isn't visible ASCII (HeaderValue::to_str) counts as missing.
+        const ok = (v: string | undefined) => typeof v === 'string' && /^[\x20-\x7e]+$/.test(v);
+        if (!ok(h['ezd-dir']) || !ok(h['ezd-file']) || !ok(h['ezd-expect'])) throw new Error('neplatný požadavek na uložení');
         const dir = norm(decodeURIComponent(h['ezd-dir']));
         const target = norm(`${dir}/${decodeURIComponent(h['ezd-file'])}`);
         const text = dec.decode(args as unknown as Uint8Array);
