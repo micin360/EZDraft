@@ -109,7 +109,8 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     let first = true;
     for (const s of pag.splits.get(i) ?? []) {
       if (s.offset > start) {
-        put(p, blockText(b.type, b.text.slice(start, s.offset), rules), first ? space : 0, first ? label || undefined : undefined);
+        // A piece ending at a soft line break: the break itself is no line at the bottom of the page.
+        put(p, blockText(b.type, b.text.slice(start, s.offset).replace(/\s+$/, ''), rules), first ? space : 0, first ? label || undefined : undefined);
         first = false;
       }
       if (s.more) put(s.page - 1, blockText('character', MORE_TEXT, rules), 0);

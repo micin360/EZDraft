@@ -13,12 +13,15 @@ import {
   type ExportFormat,
   type ExportOptions,
   type ExportPreset,
+  exportPaper,
   findPreset,
   type PageRange,
   parsePageRange,
   PRESET_NAME_MAX,
-  rangeHitsPages,
+  presetName,
+  rangeWithin,
   savePreset,
+  usesPageRange,
 } from './exportopts';
 import { promptText } from './promptdialog';
 
@@ -114,11 +117,10 @@ export function createExportDialog(deps: ExportDialogDeps) {
       el.hidden = !(el.dataset.formats ?? '').split(' ').includes(f);
     }
     // A page range of continuous text has no pages to count.
-    const rangeOff = f === 'txt' && !check('paginated').checked;
-    pagesInput.disabled = rangeOff;
+    pagesInput.disabled = !usesPageRange({ format: f, paginated: check('paginated').checked, notes: radios('notes').value as ExportOptions['notes'] });
     const own = deps.projectSize();
     const paper = paperSel.value === 'a4' || paperSel.value === 'letter' ? paperSel.value : own;
-    paperNote.hidden = paper === own;
+    paperNote.hidden = f !== 'pdf' || paper === own;
     paperNote.textContent = `Projekt má formát ${SIZE_LABEL[own]}: strany výstupu se mohou lišit od editoru. Formát projektu se nemění.`;
     submit.textContent = f === 'pdf' ? 'Tisk / PDF' : 'Exportovat';
     submit.title = `${submit.textContent} (Enter)`;
@@ -154,16 +156,15 @@ export function createExportDialog(deps: ExportDialogDeps) {
 
   /** The page range of these options, checked; a message under the field when wrong. */
   function checkedRange(o: ExportOptions): { ok: boolean; range: PageRange | null } {
-    if (o.format === 'fdx' || o.format === 'fountain' || (o.format === 'txt' && !o.paginated)) return { ok: true, range: null };
+    if (!usesPageRange(o)) return { ok: true, range: null };
     const r = parsePageRange(o.pages);
     if (!r.ok) {
       setPagesError(r.error);
       return { ok: false, range: null };
     }
-    const size = o.paper === 'project' ? deps.projectSize() : o.paper;
-    const count = deps.pageCount(size);
-    if (!rangeHitsPages(r.range, count)) {
-      setPagesError(`Scénář má ${count} ${count === 1 ? 'stranu' : count < 5 ? 'strany' : 'stran'} – v rozsahu žádná z nich není.`);
+    const count = deps.pageCount(exportPaper(o, deps.projectSize()));
+    if (!rangeWithin(r.range, count)) {
+      setPagesError(`Scénář má jen ${count} ${count === 1 ? 'stranu' : count < 5 ? 'strany' : 'stran'} – rozsah sahá za jeho konec.`);
       return { ok: false, range: null };
     }
     return { ok: true, range: r.range };
@@ -192,7 +193,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
       return;
     }
     write(EXPORT_PRESETS_KEY, res.list);
-    renderPresets(name);
+    renderPresets(presetName(name));
   });
   delBtn.addEventListener('click', () => {
     if (!presetSel.value) return;

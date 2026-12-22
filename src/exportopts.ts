@@ -7,6 +7,7 @@
  * a stray stored value is always read through `cleanExportOptions`, so it can never break an export.
  */
 import type { PrintOptions } from './print';
+import type { PageSize } from './types';
 
 export type ExportFormat = 'pdf' | 'fdx' | 'fountain' | 'txt';
 /** The paper of this export only (D-162 Q1): the project's own size is never changed. */
@@ -118,11 +119,21 @@ export function parsePageRange(text: string): RangeResult {
   return range.length ? { ok: true, range } : { ok: true, range: null };
 }
 
+/** The paper the export lays out on: a choice of its own only for PDF – the other formats the project's (D-162). */
+export const exportPaper = (o: Pick<ExportOptions, 'format' | 'paper'>, own: PageSize): PageSize => (o.format === 'pdf' && o.paper !== 'project' ? o.paper : own);
+
+/**
+ * Does the export use the page range? PDF and paginated text – not the PDF of the notes only, Final Draft,
+ * Fountain or continuous text.
+ */
+export const usesPageRange = (o: Pick<ExportOptions, 'format' | 'paginated' | 'notes'>): boolean =>
+  (o.format === 'pdf' && o.notes !== 'only') || (o.format === 'txt' && o.paginated);
+
 /** Is page `n` (1-based) in the range (null = all)? */
 export const inPageRange = (range: PageRange | null, n: number): boolean => !range || range.some((r) => n >= r.from && n <= r.to);
 
-/** Does the range name at least one of the pages 1…count? */
-export const rangeHitsPages = (range: PageRange | null, count: number): boolean => !range || range.some((r) => r.from <= count);
+/** Every part of the range starts within the pages 1…count (a part past the end is a mistake, D-162). */
+export const rangeWithin = (range: PageRange | null, count: number): boolean => !range || range.every((r) => r.from <= count);
 
 // ------------------------------------------------------------------ presets
 

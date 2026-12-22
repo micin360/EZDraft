@@ -274,6 +274,9 @@ const xmlOf = (nums: string[]) =>
   const indents = (t: string) => /<ElementSettings Type="([^"]+)">.*?LeftIndent="([\d.]+)" RightIndent="([\d.]+)"/.exec(xml.slice(xml.indexOf(`<ElementSettings Type="${t}">`)))?.slice(2);
   eq('indents from the page edge as the editor lays out (action, character, dialogue)', [indents('Action'), indents('Character'), indents('Dialogue')], [['1.50', '7.50'], ['3.70', '7.50'], ['2.50', '6.00']]);
   eq('a new act starts a page, the end of an act does not', [/<ElementSettings Type="New Act">.*?StartsNewPage="Yes"/.test(xml), /<ElementSettings Type="End of Act">.*?StartsNewPage="No"/.test(xml)], [true, true]);
+  eq('shot and general text have settings (capitals for the shot)', [/<ElementSettings Type="Shot"><FontSpec [^>]*Style="AllCaps"/.test(xml), /<ElementSettings Type="General"><FontSpec [^>]*Style=""/.test(xml)], [true, true]);
+  eq('a line before an action, none before a dialogue', [/<ElementSettings Type="Action">.*?SpaceBefore="12"/.test(xml), /<ElementSettings Type="Dialogue">.*?SpaceBefore="0"/.test(xml)], [true, true]);
+  eq('no page number on the first page', /<HeaderAndFooter [^>]*HeaderFirstPage="No"/.test(xml), true);
   eq('transitions right-aligned', /<ElementSettings Type="Transition">.*?Alignment="Right"/.test(xml), true);
   eq('cues and headings in capitals', /<ElementSettings Type="Character"><FontSpec [^>]*Style="AllCaps"/.test(xml) && /<ElementSettings Type="Scene Heading"><FontSpec [^>]*Style="AllCaps"/.test(xml), true);
   eq('header with the tab stops centre 4.25" and right 7.25"', /<Header>.*<Tabstop Position="4\.25" Type="Center"\/><Tabstop Position="7\.25" Type="Right"\/>.*<DynamicLabel Type="Page #"\/>/.test(xml), true);

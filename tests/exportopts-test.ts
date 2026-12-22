@@ -1,6 +1,6 @@
 // Options of the script export dialog (#335, D-162): cleaning stored options (also the older print
 // dialog's), page ranges, named presets.
-import { cleanExportOptions, cleanPresets, DEFAULT_EXPORT, deletePreset, findPreset, inPageRange, parsePageRange, PRESETS_MAX, rangeHitsPages, savePreset, WATERMARK_MAX } from '../src/exportopts';
+import { cleanExportOptions, cleanPresets, DEFAULT_EXPORT, deletePreset, exportPaper, findPreset, usesPageRange, inPageRange, parsePageRange, PRESETS_MAX, rangeWithin, savePreset, WATERMARK_MAX } from '../src/exportopts';
 import { DEFAULT_PRINT, watermarkSize } from '../src/print';
 
 let fails = 0;
@@ -46,7 +46,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   const range = (parsePageRange('2-3, 7-') as { ok: true; range: { from: number; to: number }[] }).range;
   eq('in range', [1, 2, 3, 4, 7, 100].map((n) => inPageRange(range, n)), [false, true, true, false, true, true]);
   eq('no range = every page', inPageRange(null, 5), true);
-  eq('a range past the end hits no page', [rangeHitsPages(range, 1), rangeHitsPages(range, 2), rangeHitsPages(null, 0)], [false, true, true]);
+  eq('a part of the range past the end is a mistake', [rangeWithin(range, 1), rangeWithin(range, 6), rangeWithin(range, 7), rangeWithin(range, 100), rangeWithin(null, 0)], [false, false, true, true, true]);
 }
 
 // ---- presets
@@ -66,11 +66,24 @@ const eq = (name: string, a: unknown, b: unknown) => {
   const stored = cleanPresets([{ name: 'A', opts: { format: 'txt', watermark: 'x\u0007y' } }, { name: 'a', opts: {} }, { name: '' }, 'junk', null, { name: 'B', opts: 'bad' }]);
   eq('stored presets cleaned: names unique and non-empty, options valid', stored.map((p) => [p.name, p.opts.format, p.opts.watermark]), [['A', 'txt', 'x y'], ['B', 'pdf', '']]);
   eq('not a list = no presets', cleanPresets({ name: 'A' }), []);
+  eq('stored: at most PRESETS_MAX read', cleanPresets(Array.from({ length: PRESETS_MAX + 5 }, (_, i) => ({ name: `P${i}`, opts: {} }))).length, PRESETS_MAX);
+  eq('stored paper and pagination kept', [cleanExportOptions({ paper: 'letter', paginated: false }).paper, cleanExportOptions({ paper: 'letter', paginated: false }).paginated], ['letter', false]);
 }
 
 // ---- watermark size
 {
   eq('a short watermark large, a long one smaller, within limits', [watermarkSize('KONCEPT') >= 100, watermarkSize('x'.repeat(30)) < watermarkSize('KONCEPT'), watermarkSize('x'.repeat(60)) >= 24, watermarkSize('A') <= 110], [true, true, true, true]);
+  // Courier is 0.6 em wide: the text fits the diagonal of an A4 page (~14.3 in ≈ 1030 pt) up to the 24 pt floor.
+  eq('a watermark of up to 60 characters fits the page diagonal', [1, 7, 20, 40, 60].every((n) => n * 0.6 * watermarkSize('x'.repeat(n)) <= 1030 || watermarkSize('x'.repeat(n)) === 24), true);
+}
+
+
+// ---- the paper and the page range by format (D-162: the paper is a PDF option only)
+{
+  eq('PDF: the chosen paper, else the project\'s', [exportPaper({ format: 'pdf', paper: 'letter' }, 'a4'), exportPaper({ format: 'pdf', paper: 'project' }, 'a4')], ['letter', 'a4']);
+  eq('text, FDX, Fountain: always the project\'s paper (a hidden choice never applies)', ['txt', 'fdx', 'fountain'].map((f) => exportPaper({ format: f as 'txt', paper: 'letter' }, 'a4')), ['a4', 'a4', 'a4']);
+  const u = (format: string, paginated: boolean, notes: string) => usesPageRange({ format: format as 'pdf', paginated, notes: notes as 'hide' });
+  eq('the range: PDF and paginated text only, not the notes alone', [u('pdf', true, 'hide'), u('pdf', true, 'appendix'), u('pdf', true, 'only'), u('txt', true, 'only'), u('txt', false, 'hide'), u('fdx', true, 'hide'), u('fountain', true, 'hide')], [true, true, false, true, false, false, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

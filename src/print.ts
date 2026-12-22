@@ -256,7 +256,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const el = div('print-watermark', wm);
     el.setAttribute('aria-hidden', 'true');
     el.style.setProperty('--wm-size', `${watermarkSize(wm)}pt`);
-    root.appendChild(el);
+    // First: the pages keep their :last-child rules (no blank page after the last one).
+    root.prepend(el);
   }
 
   const go = () => window.print();

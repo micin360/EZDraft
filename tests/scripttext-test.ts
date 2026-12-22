@@ -78,9 +78,17 @@ const input = (blocks: Block[], meta = emptyMeta()) => ({ meta, blocks, size: 'a
   eq('page number at the right edge', text.split('\r\n').find((l) => l.trim() === '2.'), '2.'.padStart(60));
   const split = [...pag.splits.values()].flat().some((s) => s.more);
   eq('a broken speech: (MORE) and JANA (CONT\'D)', split ? [text.includes(' '.repeat(22) + '(MORE)'), text.includes(' '.repeat(22) + "JANA (CONT'D)")] : 'no split', [true, true]);
+  // (MORE) is the last line of its page – right before the next page's number.
+  const lines = text.split('\r\n');
+  const moreAt = lines.findIndex((l) => l.trim() === '(MORE)');
+  const nextNumber = lines.findIndex((l, k) => k > moreAt && /^ +\d+\.$/.test(l));
+  eq('(MORE) at the bottom of the page the speech breaks on', moreAt >= 0 && lines.slice(moreAt + 1, nextNumber).every((l) => l === '') && lines[nextNumber].trim() === `${pag.splits.get(blocks.findIndex((b) => b.id === 'd'))![0].page}.`, true);
+  eq('the cue (CONT\'D) right after the page number', lines[nextNumber + 2], ' '.repeat(22) + "JANA (CONT'D)");
   const r = (parsePageRange('2') as { ok: true; range: { from: number; to: number }[] }).range;
   const only2 = scriptText(input(blocks), opts({ range: r }));
   eq('a range: only page 2', [[...only2.matchAll(/^ +(\d+)\.$/gm)].map((m) => m[1]), only2.includes('INT. A - DEN')], [['2'], false]);
+  const firstOn2 = blocks.findIndex((_, i) => pag.blockPage[i] === 2 && !pag.splits.has(i));
+  eq('page 2 holds its own blocks', firstOn2 > 0 && only2.includes(blocks[firstOn2].text), true);
   const cont = scriptText(input(blocks), opts({ paginated: false }));
   eq('continuous text: no page numbers, no (MORE)', [/^ +\d+\.$/m.test(cont), cont.includes('(MORE)'), cont.includes("(CONT'D)")], [false, false, false]);
   eq('continuous text keeps every element', cont.includes('Další akce 59.') && cont.includes('Akce číslo 0.'), true);
@@ -113,7 +121,16 @@ const input = (blocks: Block[], meta = emptyMeta()) => ({ meta, blocks, size: 'a
   const act = lines.find((l) => l.includes('DRUHÉ DĚJSTVÍ'));
   eq('a new act centred in capitals', act, ' '.repeat(Math.floor((60 - 'DRUHÉ DĚJSTVÍ'.length) / 2)) + 'DRUHÉ DĚJSTVÍ');
   const pag = paginate(blocks, 'a4');
-  eq('the act on the page the pagination gives it', text.indexOf(`${pag.blockPage[3]}.`) >= 0 || pag.blockPage[3] === 1, true);
+  const pageOf = (needle: string) => {
+    let page = 1;
+    for (const l of lines) {
+      const m = /^ +(\d+)\.$/.exec(l);
+      if (m) page = Number(m[1]);
+      if (l.includes(needle)) return page;
+    }
+    return 0;
+  };
+  eq('the act on the page the pagination gives it', [pageOf('DRUHÉ DĚJSTVÍ'), pageOf('Akce.')], [pag.blockPage[3], pag.blockPage[4]]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

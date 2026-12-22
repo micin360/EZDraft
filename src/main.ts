@@ -67,7 +67,7 @@ import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
 import { createExportDialog } from './exportdialog';
-import type { ExportFormat, ExportOptions, PageRange } from './exportopts';
+import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } from './exportopts';
 import { scriptText } from './scripttext';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
@@ -3066,7 +3066,8 @@ function cmdPrintHere() {
 const exportDialog = createExportDialog({
   projectSize: () => state.project.pageSize,
   pageCount: (size) => {
-    const p = currentProject();
+    refresh();
+    const p = withoutMarkers(currentProject()); // as the export lays it out
     return paginate(p.blocks, size, pageGeometry(p), pageRules(p)).pageCount;
   },
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
@@ -3086,7 +3087,7 @@ const exportDialog = createExportDialog({
     const style = (form.elements.namedItem('citeStyle') as HTMLSelectElement).value as CiteStyle;
     if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
     refresh();
-    const print: PrintOptions = { ...opts, range, paper: opts.paper === 'project' ? undefined : opts.paper };
+    const print: PrintOptions = { ...opts, range, paper: exportPaper(opts, state.project.pageSize) };
     // Let the dialog close before the system print dialog takes over.
     setTimeout(() => {
       const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
@@ -3130,7 +3131,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
         : format === 'fountain'
           ? toFountain(meta, out.blocks)
           : scriptText(
-              { meta: out.meta, blocks: out.blocks, size: opts.paper === 'project' ? out.pageSize : opts.paper, geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])) },
+              { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])) },
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
             );
     await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
@@ -3931,7 +3932,6 @@ registerCommands([
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
-  { id: 'exportScript', label: 'Exportovat scénář… (PDF, Final Draft, Fountain, text)', group: 'Soubor', keywords: 'export pdf fdx fountain txt tisk vodoznak předvolba', run: () => cmdExport() },
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
