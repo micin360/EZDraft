@@ -1,5 +1,6 @@
 // Comparing two versions of a screenplay (#176, D-121): matching, pairing as changed, moves, scenes, limits.
 import { diffVersions, matchSequences, similarity, wordDiff } from '../src/versiondiff';
+import { cpuMs } from './cputime';
 import type { Block, ElementType } from '../src/types';
 
 let fails = 0;
@@ -149,14 +150,14 @@ const D = (t: string, id?: string) => b('dialogue', t, id);
   // Limits and speed.
   const big = Array.from({ length: 20_000 }, (_, i) => A(`věta číslo ${i} se slovy`, `g${i}`));
   const big2 = big.map((x, i) => (i % 40 === 0 ? { ...x, text: x.text + ' změna' } : x));
-  let t = Date.now();
+  let t = cpuMs();
   const db = diffVersions(big, big2);
-  eq('20 000 elements, 500 changes: element by element in under 2 s', [db.rough, db.changed, Date.now() - t < 2000], [false, 500, true]);
+  eq('20 000 elements, 500 changes: element by element in under 2 s', [db.rough, db.changed, cpuMs() - t < 2000], [false, 500, true]);
   const gapOld = Array.from({ length: 1000 }, (_, i) => A(`starý text ${i} alfa beta`, `o${i}`));
   const gapNew = Array.from({ length: 1000 }, (_, i) => A(`nový text ${i} gama delta`, `n${i}`));
-  t = Date.now();
+  t = cpuMs();
   const dg = diffVersions(gapOld, gapNew);
-  eq('a 1000 × 1000 gap in under 2 s', [dg.rough, Date.now() - t < 2000], [false, true]);
+  eq('a 1000 × 1000 gap in under 2 s', [dg.rough, cpuMs() - t < 2000], [false, true]);
   eq('exactly at the edit limit: element by element; one more: rough', [diffVersions([A('a'), A('b')], [A('c'), A('d')], 4).rough, diffVersions([A('a'), A('b')], [A('c'), A('d')], 3).rough], [false, true]);
 }
 

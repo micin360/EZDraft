@@ -2,6 +2,7 @@
 // labels and names (a joiner kept where it joins an emoji or letters of a script that needs it), labels
 // counted in characters as the user sees them (grapheme clusters), with a cap on their size.
 import { clipGraphemes, cleanShortText, dialogText, graphemeCount, graphemes, iso, stripHidden, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
+import { cpuMs } from './cputime';
 import { shownPath } from '../src/local/access';
 import { safeFileName } from '../src/fileio';
 import { nameTag } from '../src/identity';
@@ -113,12 +114,14 @@ const RAINBOW = '🏳️\u200D🌈';
   eq('joiners between letters of Hebrew, CJK or maths letters: removed', [stripInvisible('ש\u200Cל'), stripInvisible('漢\u200D字'), stripInvisible('𝐀\u200D𝐁')], ['של', '漢字', '𝐀𝐁']);
   // A pasted book: cut first, done quickly, the same result.
   const huge = 'a'.repeat(5_000_000);
-  const t0 = Date.now();
+  const t0 = cpuMs();
   const r = cleanLabel(huge);
-  eq(`a 5 MB label is cleaned quickly (${Date.now() - t0} ms, limit 300 ms)`, [r === 'a'.repeat(60), Date.now() - t0 < 300], [true, true]);
-  const t1 = Date.now();
+  const ms0 = cpuMs() - t0;
+  eq(`a 5 MB label is cleaned quickly (${ms0.toFixed(0)} ms, limit 300 ms)`, [r === 'a'.repeat(60), ms0 < 300], [true, true]);
+  const t1 = cpuMs();
   const r2 = cleanLabel('\u200B'.repeat(2_000_000) + 'abc');
-  eq(`2 M zero-width characters then text: quick (${Date.now() - t1} ms), nothing invisible kept`, [r2, Date.now() - t1 < 1000], ['', true]);
+  const ms1 = cpuMs() - t1;
+  eq(`2 M zero-width characters then text: quick (${ms1.toFixed(0)} ms), nothing invisible kept`, [r2, ms1 < 1000], ['', true]);
   eq('a cut of a huge text never leaves half a surrogate pair', /[\uD800-\uDBFF]$/.test(cleanShortText('a' + '😀'.repeat(2_000), 60)), false);
 }
 
