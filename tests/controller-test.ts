@@ -1298,7 +1298,8 @@ const EXPECT = () => ({
   ctrl.noteLoaded(local);
   const before = ctrl.canvasLock();
   const calls = lockCalls;
-  await wait(30);
+  // The mark is read from IndexedDB in the background: awaited (up to 10 s), not assumed done in 30 ms (#363).
+  for (let k = 0; k < 200 && ctrl.canvasLock() === null; k++) await wait(50);
   eq('CL5: complete file -> not locked at once; the stored mark read -> locked, host told', [before, ctrl.canvasLock(), lockCalls - calls], [null, 'connect', 1]);
   // CL2b: signing out / in changes the reason and tells the host (setUser)
   const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
@@ -1923,7 +1924,9 @@ for (const where of ['share info', 'local copy'] as const) {
   pushCalls = 0;
   conflictCopies.length = 0;
   const opening = ctrl.openCloud(pid, true);
-  await wait(50);
+  // B is opened once A is connecting (its transport started, held at the gate) – awaited (up to 10 s),
+  // not assumed reached in 50 ms: on a busy machine B came before A connected at all (#363).
+  for (let k = 0; k < 200 && !ftStarts.get(pid); k++) await wait(50);
   await switchTo(projectB());
   g.open();
   await opening;
