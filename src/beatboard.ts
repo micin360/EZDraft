@@ -13,6 +13,9 @@
  * so mouse, pen and touch work the same.
  */
 import { shortcutLetter } from './keys';
+import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
+import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
+import { assignItems, choiceId, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
@@ -81,6 +84,8 @@ export interface BeatBoardEvents {
   sceneLine?(sceneId: string, key: string): (() => void) | null;
   /** The Project Bible's entries (characters and places tag cards, #256); none = no Bible. */
   entities?(): readonly BibleEntity[];
+  /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
+  workUi?(): WorkUi | undefined;
 }
 
 export interface BeatBoardContext {
@@ -204,6 +209,8 @@ export class BeatBoard {
   /** A delete confirmation is open. */
   private asking = false;
   private laneFilter = '';
+  /** The status filter (#348, D-174): '' = all, '-' = without a status, else a status id. Only in this session. */
+  private statusFilter = '';
   /** The filter's select in the bar and what its options show (rebuilt when lanes change, #195). */
   private laneFilterEl: HTMLSelectElement | null = null;
   /**
@@ -344,7 +351,7 @@ export class BeatBoard {
       },
       tagsText: (id) => {
         const x = this.beat(id);
-        return x ? tagsText(this.data, x, this.entities()) : '';
+        return x ? [tagsText(this.data, x, this.entities()), this.workText(x)].filter(Boolean).join(', ') : '';
       },
       tagSig: (id) => {
         const x = this.beat(id);
@@ -467,6 +474,7 @@ export class BeatBoard {
     this.multi.clear();
     // The lane ids repeat across projects (lane1 …): the filter of the previous one never carries over.
     this.laneFilter = '';
+    this.statusFilter = '';
     this.playhead = 0;
     this.followed = '';
     this.layerChar = '';
@@ -554,6 +562,15 @@ export class BeatBoard {
    * drag on the timeline changes the data while moving) goes into its undo step first, so the
    * collaborators' changes can never become part of it.
    */
+  /** Statuses or marks of the project changed outside the board (#348, D-174): cards, filters and the inspector follow. */
+  workChanged() {
+    this.hlCache = undefined;
+    if (!this.visible || this.busy()) return;
+    this.renderToolbar();
+    this.renderMain();
+    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+  }
+
   beforeExternal() {
     this.history.commit(boardEntries(this.data));
   }
@@ -730,7 +747,12 @@ export class BeatBoard {
     return b.color || this.lane(b.laneId)?.color || LANE_COLORS[0];
   }
   private laneVisible(b: Beat) {
-    return this.laneShown(b.laneId);
+    return this.laneShown(b.laneId) && this.statusShown(b);
+  }
+  /** The status filter (#348, D-174): the card's own status. */
+  private statusShown(b: Beat) {
+    const ui = this.ev.workUi?.();
+    return !this.statusFilter || !ui || passesStatus(ui.work(), boardMark(this.data, cardKey(b.id)), this.statusFilter);
   }
   /** The lane filter (#195): one lane shown in every view, or all of them. */
   private laneShown(laneId: string) {
@@ -1007,7 +1029,7 @@ export class BeatBoard {
     const sq = place ? null : seqOfBeat(this.data, b);
     const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}` : '');
     const text = b.text.replace(/\s+/g, ' ').trim();
-    const tags = tagsText(this.data, b, this.entities());
+    const tags = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
     el.setAttribute(
       'aria-label',
       `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
@@ -1215,6 +1237,8 @@ export class BeatBoard {
       this.syncLaneFilter();
       f.addEventListener('change', () => this.setLaneFilter(f.value));
       t.append(f);
+      const sf = this.statusFilterSelect();
+      if (sf) t.append(sf);
     }
     t.append(this.hlBox);
     kept?.focus();
@@ -2110,7 +2134,7 @@ export class BeatBoard {
       el.classList.add('has-pace');
     } else if (pace) el.classList.add('pace-notch');
     const dim = this.dimNote(b);
-    const said = tagsText(this.data, b, this.entities());
+    const said = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
     el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${said ? `\n${said}` : ''}${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}\n${this.keysHint()}`;
     this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
@@ -2962,6 +2986,8 @@ export class BeatBoard {
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
     parts.push(this.field('Linka', lane));
     parts.push(this.tagsSection(beatId));
+    const work = this.workSection(cardKey(beatId));
+    if (work) parts.push(work);
 
     const time = h('div', 'bb-time');
     time.append(
@@ -3459,6 +3485,13 @@ export class BeatBoard {
         const n = laneOf(this.data.lanes, x.id)?.name || 'Linka';
         return { what: `linka ${n} (i další linky)`, short: `linka ${n}` };
       }
+      case 'person':
+        return x.mine ? { what: `moje kartičky (${x.p.n})`, short: 'moje' } : { what: `kartičky přiřazené: ${x.p.n}`, short: x.p.n };
+      case 'status': {
+        const st = this.ev.workUi?.()?.work().statuses.find((y) => y.id === x.id);
+        const n = st ? statusName(st) : 'smazaný stav';
+        return { what: `stav ${n}`, short: n };
+      }
     }
   }
 
@@ -3476,6 +3509,8 @@ export class BeatBoard {
           : 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.'
         : why === 'not-in-chain'
           ? 'Mimo zvýraznění: kartička není v řetězu.'
+          : why === 'no-tag' && (this.hl?.kind === 'person' || this.hl?.kind === 'status')
+            ? `Mimo zvýraznění: kartička ${this.hl.kind === 'person' ? 'není přiřazená' : 'nemá tento stav'} (${this.hlWhat(this.hl).what}).`
           : why === 'no-tag' && this.hl && this.hl.kind !== 'character' && this.hl.kind !== 'chain'
             ? `Mimo zvýraznění: kartička nemá ${this.hl.kind === 'line' ? 'tuto linku ani jako další' : 'tento štítek'} (${this.hlWhat(this.hl).what}).`
             : '';
@@ -3511,8 +3546,9 @@ export class BeatBoard {
       { group: 'Místa ze štítků', items: tags.places.map((e) => ({ key: `e:${e.id}`, label: `Zvýraznit místo: ${e.name || 'Bez názvu'}`, hl: { kind: 'entity', id: e.id } as Highlight })) },
       { group: 'Hodnota příběhu', items: tags.values.map((v) => ({ key: `v:${v}`, label: `Zvýraznit hodnotu: ${valueSign(v)} ${valueName(v).toLowerCase()}`, hl: { kind: 'value', v } as Highlight })) },
       { group: 'Linky (i další)', items: tags.lines.map((l) => ({ key: `l:${l.id}`, label: `Zvýraznit linku: ${l.name || 'Linka'}`, hl: { kind: 'line', id: l.id } as Highlight })) },
+      ...this.workHighlightGroups(),
     ].filter((g) => g.items.length);
-    const curKey = !x ? '' : x.kind === 'character' ? this.charKey(x) : x.kind === 'entity' ? `e:${x.id}` : x.kind === 'value' ? `v:${x.v}` : x.kind === 'line' ? `l:${x.id}` : '';
+    const curKey = !x ? '' : x.kind === 'character' ? this.charKey(x) : x.kind === 'entity' ? `e:${x.id}` : x.kind === 'value' ? `v:${x.v}` : x.kind === 'line' ? `l:${x.id}` : x.kind === 'person' ? (x.mine ? 'me' : `p:${personKey(x.p)}`) : x.kind === 'status' ? `s:${x.id}` : '';
     const any = tagOpts.length > 0;
     sel.setAttribute('aria-label', 'Zvýraznit – ostatní kartičky se ztlumí');
     sel.title = any ? 'Zvýraznit kartičky s postavou (ve scéně nebo ve štítku), místem, hodnotou nebo linkou (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava a kartičky nemají štítky';
@@ -3629,9 +3665,16 @@ export class BeatBoard {
    */
   tagMarks(b: Beat): HTMLElement | null {
     const t = tagsOf(this.data, b.id);
-    if (!t) return null;
+    const ui = this.ev.workUi?.();
+    // Who the card is assigned to and its status (#348, D-174) – with the tags, in every view.
+    const work = ui ? markChips(ui.work(), boardMark(this.data, cardKey(b.id)), ui.me()) : null;
     const box = h('span', 'bb-tags');
     box.setAttribute('aria-hidden', 'true');
+    if (!t) {
+      if (!work) return null;
+      box.append(work);
+      return box;
+    }
     const role = roleLabel(t.r);
     if (role) box.append(h('span', 'bb-tag-role', role));
     if (t.v) {
@@ -3652,12 +3695,13 @@ export class BeatBoard {
       const places = ents.filter((x) => x.kind === 'location').map((x) => x.name || 'Bez názvu');
       box.append(h('span', 'bb-tag-ents', [chars.join(', '), places.join(', ')].filter(Boolean).join(' · ')));
     }
+    if (work) box.append(work);
     return box.childElementCount ? box : null;
   }
 
   /** The tags' signature of a card (the canvas redraws a card when it changes). */
   tagSig(b: Beat): string {
-    return tagsText(this.data, b, this.entities()) + JSON.stringify(extraLines(this.data, b).map((l) => l.color));
+    return tagsText(this.data, b, this.entities()) + JSON.stringify(extraLines(this.data, b).map((l) => l.color)) + this.workText(b) + (this.ev.workUi?.()?.work().statuses.find((x) => x.id === boardMark(this.data, cardKey(b.id))?.s)?.color ?? '');
   }
 
   /**
@@ -3759,7 +3803,151 @@ export class BeatBoard {
           ]
         : undefined,
     };
-    return [lines, value, role, people];
+    return [lines, value, role, people, ...this.workMenus(ids.map(cardKey))];
+  }
+
+  // ------------------------------------------------------------------ assignments and statuses (#348, D-174)
+
+  /**
+   * Every change of a card's, act's or sequence's assignment or status goes through here: one step of the
+   * Beat Board's history, never while the canvas is locked (as the tags, D-143 / D-090).
+   */
+  private setMarks(keys: string[], patch: MarkPatch, say: string): boolean {
+    return this.tagEdit((d) => keys.map((k) => setBoardMark(d, k, patch)).some(Boolean), say, ['wk-assign', 'wk-status']);
+  }
+
+  /** „Přiřadit“ and „Stav“ for cards / acts / sequences (their mark keys) – the card menu, the inspector. */
+  private workMenus(keys: string[]): MenuItem[] {
+    const ui = this.ev.workUi?.();
+    if (!ui || !keys.length) return [];
+    const off = this.readOnly;
+    const marks = keys.map((k) => boardMark(this.data, k));
+    const first = marks[0];
+    const allA = marks.every((m) => (m?.a ? first?.a && personKey(m.a) === personKey(first.a) : !first?.a)) ? first?.a : undefined;
+    const allS = marks.every((m) => (m?.s ?? '') === (first?.s ?? '')) ? first?.s : undefined;
+    return [
+      { separator: true, label: '' },
+      { label: 'Přiřadit', disabled: off, submenu: off ? undefined : assignItems(ui, allA, (p) => this.setMarks(keys, { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')) },
+      {
+        label: 'Stav',
+        disabled: off,
+        submenu: off
+          ? undefined
+          : statusItems(ui, allS, (c) => {
+              // A suggested status is added first (a step of the editor's history; the mark is the board's).
+              const id = choiceId(ui, c);
+              if (!id && typeof c !== 'string') return;
+              const st = ui.work().statuses.find((x) => x.id === id);
+              this.setMarks(keys, { s: id }, st ? `Stav: ${statusName(st)}.` : 'Stav zrušen.');
+            }),
+      },
+    ];
+  }
+
+  /** A card's assignment and status in words (its name for screen readers, the canvas' redraw signature). */
+  private workText(b: Beat): string {
+    const ui = this.ev.workUi?.();
+    return ui ? markWords(ui.work(), boardMark(this.data, cardKey(b.id)), ui.me()) : '';
+  }
+
+  /** Puts „Práce“ into an inspector's parts – before its footer of actions, when it has one. */
+  private addWorkSection(parts: HTMLElement[], key: string) {
+    const sec = this.workSection(key);
+    if (!sec) return;
+    const foot = parts.length && parts[parts.length - 1].classList.contains('bb-ins-foot');
+    parts.splice(foot ? parts.length - 1 : parts.length, 0, sec);
+  }
+
+  /** „Práce“ in the inspector of a card, an act or a sequence: who it is assigned to and its status. */
+  private workSection(key: string): HTMLElement | null {
+    const ui = this.ev.workUi?.();
+    if (!ui) return null;
+    const sec = h('section', 'bb-work-sec');
+    sec.setAttribute('aria-label', 'Přiřazení a stav');
+    const m = boardMark(this.data, key);
+    const me = ui.me();
+    const st = ui.work().statuses.find((x) => x.id === m?.s);
+    const locked = !!this.canvasLock;
+    const mk = (tagKey: string, label: string, title: string, items: () => MenuItem[]) => {
+      const b = menuButton(btn('btn small-btn wk-pick', label, title));
+      b.dataset.tagKey = tagKey;
+      b.disabled = this.readOnly;
+      if (locked) b.title = `${title}\nPlátno je zatím zamčené – podrobnosti v pruhu nahoře.`;
+      b.addEventListener('click', () => {
+        if (locked) return this.lockedAttempt();
+        const r = b.getBoundingClientRect();
+        showContextMenu(r.left, r.bottom + 4, items(), { opener: b });
+      });
+      return b;
+    };
+    const who = mk('wk-assign', `${m?.a ? personLabel(m.a, me) : 'Nikomu'} ▾`, 'Přiřadit spolupracovníkovi', () => assignItems(ui, m?.a, (p) => this.setMarks([key], { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')));
+    const stat = mk('wk-status', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav (vlastní stavy projektu upravíte v Soubor › Úkoly a stavy…)', () =>
+      statusItems(ui, m?.s, (c) => {
+        const id = choiceId(ui, c);
+        if (!id && typeof c !== 'string') return;
+        const s2 = ui.work().statuses.find((x) => x.id === id);
+        this.setMarks([key], { s: id }, s2 ? `Stav: ${statusName(s2)}.` : 'Stav zrušen.');
+      }),
+    );
+    if (st) {
+      stat.classList.add('wk-has-status');
+      stat.style.setProperty('--c', st.color);
+    }
+    sec.append(h('h4', '', 'Práce'), this.field('Přiřazeno', who), this.field('Stav', stat));
+    return sec;
+  }
+
+  /** The groups „Přiřazení“ and „Stav“ of the highlight select (only what some card has; „Moje“ when I have a name). */
+  private workHighlightGroups(): { group: string; items: { key: string; label: string; hl: Highlight }[] }[] {
+    const ui = this.ev.workUi?.();
+    if (!ui) return [];
+    const me = ui.me();
+    const marks = this.data.beats.map((b) => boardMark(this.data, cardKey(b.id))).filter((m): m is NonNullable<typeof m> => !!m);
+    const people: { key: string; label: string; hl: Highlight }[] = [];
+    if (me) people.push({ key: 'me', label: 'Zvýraznit moje kartičky', hl: { kind: 'person', p: me, mine: true } });
+    for (const m of marks) {
+      if (!m.a || isMine(m.a, me)) continue;
+      const key = `p:${personKey(m.a)}`;
+      if (!people.some((x) => x.key === key)) people.push({ key, label: `Zvýraznit přiřazené: ${m.a.n}`, hl: { kind: 'person', p: m.a } });
+    }
+    const used = new Set(marks.map((m) => m.s));
+    const statuses = ui.work().statuses.filter((x) => used.has(x.id)).map((x) => ({ key: `s:${x.id}`, label: `Zvýraznit stav: ${statusName(x)}`, hl: { kind: 'status', id: x.id } as Highlight }));
+    return [
+      { group: 'Přiřazení', items: people },
+      { group: 'Stav', items: statuses },
+    ];
+  }
+
+  /** „Zvýraznit moje kartičky“ on / off (the palette, D-174); false = no name to know me by. */
+  toggleMine(): boolean {
+    const me = this.ev.workUi?.()?.me();
+    if (!me) {
+      this.phLive.textContent = 'Nejdřív nastavte své jméno (Soubor › Úkoly a stavy › Zvýraznit moje kartičky se na něj zeptá) – podle něj se poznají vaše kartičky.';
+      notify(this.phLive.textContent);
+      return false;
+    }
+    this.setHighlight(this.hl?.kind === 'person' && this.hl.mine ? null : { kind: 'person', p: me, mine: true });
+    return true;
+  }
+
+  /** The status filter's options (shown only when the project has statuses or a filter is on). */
+  private statusFilterSelect(): HTMLSelectElement | null {
+    const ui = this.ev.workUi?.();
+    const list = ui?.work().statuses ?? [];
+    if (this.statusFilter && this.statusFilter !== '-' && !list.some((x) => x.id === this.statusFilter)) this.statusFilter = '';
+    if (!list.length && !this.statusFilter) return null;
+    const f = h('select', 'bb-field bb-status-filter');
+    f.setAttribute('aria-label', 'Zobrazit kartičky se stavem');
+    f.title = 'Filtr stavu: ostatní kartičky se skryjí (jako filtr linek)';
+    f.append(new Option('Všechny stavy', ''), ...list.map((x) => new Option(`Stav: ${statusName(x)}`, x.id)), new Option('Bez stavu', '-'));
+    f.value = this.statusFilter;
+    f.addEventListener('change', () => {
+      this.statusFilter = f.value;
+      this.render();
+      const st = list.find((x) => x.id === f.value);
+      this.phLive.textContent = !f.value ? 'Zobrazeny kartičky všech stavů.' : st ? `Zobrazeny jen kartičky se stavem ${statusName(st)}.` : 'Zobrazeny jen kartičky bez stavu.';
+    });
+    return f;
   }
 
   /** The tags of a card in the inspector (#256): further lines, story value, structural role, characters and places. */
@@ -4292,6 +4480,7 @@ export class BeatBoard {
       actions.append(del);
       parts.push(actions);
     }
+    this.addWorkSection(parts, seqKey(id));
     this.insBody.replaceChildren(...parts);
   }
 
@@ -4387,6 +4576,7 @@ export class BeatBoard {
       }
       parts.push(actions);
     }
+    this.addWorkSection(parts, actKey(actId));
     this.insBody.replaceChildren(...parts);
   }
 
