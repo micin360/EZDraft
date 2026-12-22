@@ -262,13 +262,15 @@ export class WorkView {
     const doAdd = () => {
       const text = input.value;
       if (!text.trim()) return;
-      const p = this.host.project();
       if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
-        void p;
+        input.value = '';
         this.focus('new-task');
       }
     };
-    input.addEventListener('change', doAdd);
+    // Enter only (not 'change'): blur followed by a click on „Přidat“ must not add the task twice.
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doAdd(); }
+    });
     addBtn.addEventListener('click', doAdd);
     add.append(input, addBtn);
 
