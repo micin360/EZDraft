@@ -1,5 +1,5 @@
 {
- "level": 22,
+ "level": 23,
  "shape": {
   "Project": [
    "alts",
@@ -252,11 +252,14 @@
    "version"
   ],
   "Project.bible": [
+   "cats",
    "entities",
-   "links"
+   "links",
+   "marks"
   ],
   "Project.bible.entities": [
    "aliases",
+   "bd",
    "category",
    "dayRate",
    "description",
@@ -276,6 +279,18 @@
    "id",
    "note",
    "sceneId"
+  ],
+  "Project.bible.marks": [
+   "blockId",
+   "end",
+   "entityId",
+   "id",
+   "quote",
+   "start"
+  ],
+  "Project.bible.cats": [
+   "id",
+   "name"
   ],
   "Project.schedule": [
    "days"
@@ -621,6 +636,7 @@
   "doc.collections": [
    "acts",
    "alt",
+   "bcat",
    "bchr",
    "beatimg",
    "beats",
@@ -628,6 +644,7 @@
    "bible",
    "bimg",
    "blinks",
+   "bmark",
    "bpos",
    "bscn",
    "bseq",
