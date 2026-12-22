@@ -741,6 +741,9 @@ const researchView = new ResearchView($('#research-view'), {
     const at = anchorCite(editor.blockEl(c.blockId)?.textContent ?? '', c);
     if (at) editor.selectRange(c.blockId, at.start, at.end);
   },
+  // Visited notes and the README read are kept per project on the device (D-176).
+  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  showWorkspace: () => switchWorkspace('research'),
 }, $('#ctx-research'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -3856,6 +3859,8 @@ function fileMenu(): MenuItem[] {
         { label: 'Posunout poznámku níž', hint: RESEARCH_KEYS.down, disabled: !here || isReadOnly(), action: () => researchView.run('down') },
         { label: 'Smazat vybranou poznámku / zdroj', hint: RESEARCH_KEYS.del, disabled: !here || isReadOnly(), action: () => researchView.run('del') },
         { label: 'Hledat v rešerši', hint: RESEARCH_KEYS.find, disabled: !here, action: () => researchView.run('find') },
+        { label: '', separator: true },
+        ...researchView.menuItems(here),
       ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
     },
     {
