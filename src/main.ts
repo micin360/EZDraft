@@ -742,6 +742,8 @@ const pageTarget = new PageTargetView({
   say: (t) => showNotice(t, 0),
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
+  undo: () => editor.undo(),
+  redo: () => editor.redo(),
 });
 $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 

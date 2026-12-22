@@ -17,6 +17,7 @@ import {
   targetStep,
   type LayoutStep,
 } from './pagelayout';
+import { shortcutLetter } from './keys';
 import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
 
@@ -33,6 +34,9 @@ export interface PageTargetHost {
   openSettings(): void;
   /** Takes typing not yet tracked into the project (before the script is measured). */
   flush(): void;
+  /** Zpět / Znovu of the app's history (the dialog calls them only for its own steps). */
+  undo(): void;
+  redo(): void;
 }
 
 /** The status bar's „/ 90 (+4)“ – empty without a target. */
@@ -54,6 +58,9 @@ export class PageTargetView {
   private now: HTMLElement;
   private layout: HTMLElement;
   private err: HTMLElement;
+  /** Steps made in the open dialog (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
+  private done = 0;
+  private undone = 0;
 
   constructor(private host: PageTargetHost) {
     const d = document.createElement('dialog');
@@ -101,6 +108,32 @@ export class PageTargetView {
       this.commit();
     });
     this.input.addEventListener('change', () => this.commit());
+    // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside the number field: Zpět / Znovu of the changes made in this
+    // dialog only (#338, as the colours' #306); the field keeps its own. On the dialog itself, not only its
+    // form: a key let through would be the browser's own undo – never the script's typing from before.
+    d.addEventListener('keydown', (e) => {
+      const t = e.target as HTMLElement;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || t.tagName === 'INPUT') return;
+      const k = shortcutLetter(e);
+      if (k !== 'z' && k !== 'y') return;
+      e.preventDefault();
+      if (k === 'y' || e.shiftKey) {
+        if (!this.undone) return;
+        this.undone--;
+        this.done++;
+        this.host.redo();
+      } else {
+        if (!this.done) return;
+        this.done--;
+        this.undone++;
+        this.host.undo();
+      }
+      this.refresh();
+    });
+    d.addEventListener('close', () => {
+      this.done = 0;
+      this.undone = 0;
+    });
     document.body.append(d);
   }
 
@@ -138,6 +171,16 @@ export class PageTargetView {
     if (locked) this.layout.textContent += ` ${locked}`;
   }
 
+  /** Applies and records a step; made while the dialog is open = one its Ctrl+Z reaches. */
+  private record(s: LayoutStep | null): boolean {
+    if (!s || !this.host.step(s)) return false;
+    if (this.dlg.open) {
+      this.done++;
+      this.undone = 0;
+    }
+    return true;
+  }
+
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
   private commit() {
     const raw = this.input.value.trim();
@@ -156,8 +199,7 @@ export class PageTargetView {
   private setTarget(n: number | null) {
     this.err.hidden = true;
     this.input.removeAttribute('aria-invalid');
-    const s = targetStep(this.host.project(), n);
-    if (s) this.host.step(s);
+    this.record(targetStep(this.host.project(), n));
     if (n === null) this.input.value = '';
     this.refresh();
   }
@@ -173,7 +215,7 @@ export class PageTargetView {
     if (keepsStandard(p)) return this.host.say('Projekt zachovává standardní rozvržení – přizpůsobení povolíte v Soubor › Nastavení… (Stránky).');
     const r = fitLayout(p.blocks, p.pageSize, target, pageRules(p));
     const s = geometryStep(p, r.geometry);
-    if (s) this.host.step(s);
+    this.record(s);
     // Fitted already (nothing changed): no step, so no „Zpět“ to promise.
     this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
     this.refresh();
@@ -185,7 +227,7 @@ export class PageTargetView {
     if (why) return this.host.say(why);
     const s = resetStep(this.host.project());
     if (!s) return this.host.say('Rozvržení už je standardní.');
-    this.host.step(s);
+    this.record(s);
     this.host.say('Obnoveno standardní rozvržení stránek (okraje 1″, 6 řádků na palec). Vrátíte ho přes Zpět (Ctrl+Z).');
     this.refresh();
   }
