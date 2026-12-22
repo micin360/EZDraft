@@ -48,6 +48,7 @@ import {
   type SprintRecord,
 } from './sprint';
 import { getSetting, onSetting, setSetting } from './settings';
+import { registerCommands } from './commands';
 
 export const ACTIVE_KEY = 'aidraft.sprint.active';
 export const HISTORY_KEY = 'aidraft.sprint.history';
@@ -188,6 +189,14 @@ export class SprintView {
     document.body.append(d);
 
     chip.addEventListener('click', () => this.open());
+    // The palette (D-151): „Psací sprint…“ comes from the File menu; the sprint's own actions are here.
+    const running = () => !!this.active;
+    registerCommands([
+      ...PRESETS.map((m) => ({ id: `sprint.start${m}`, label: `Spustit psací sprint na ${m} min`, group: 'Psaní', keywords: 'sprint časovač pomodoro cíl', enabled: () => !this.active, run: () => this.start({ kind: 'time', minutes: m }) })),
+      { id: 'sprint.pause', label: 'Pozastavit / pokračovat psací sprint', group: 'Psaní', keywords: 'sprint pauza', enabled: running, run: () => this.togglePause() },
+      { id: 'sprint.stop', label: 'Ukončit psací sprint', group: 'Psaní', keywords: 'sprint souhrn konec', enabled: running, run: () => this.stop() },
+      { id: 'sprint.liveWords', label: 'Počet slov ve stavové liště (zapnout / vypnout)', group: 'Psaní', keywords: 'slova statistika', run: () => void setSetting('statusWords', getSetting('statusWords') === 'on' ? 'off' : 'on') },
+    ]);
     onSetting('statusWords', () => this.applyPref());
     this.applyPref();
     window.addEventListener('storage', (e) => {

@@ -287,6 +287,27 @@ v.init();
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);
 }
 
+{
+  // The command palette (D-151): the sprint's own actions; „Psací sprint…“ with its key comes from the File menu
+  const { registeredCommand } = await import('../src/commands');
+  const c = (id: string) => registeredCommand(id)!;
+  localStorage.removeItem(ACTIVE_KEY);
+  const { v } = makeView(); // the app has one: the commands belong to the last one set up
+  v.init();
+  eq('registered: start 15 / 25 / 45, pause, stop, the word count', ['sprint.start15', 'sprint.start25', 'sprint.start45', 'sprint.pause', 'sprint.stop', 'sprint.liveWords'].map((id) => !!registeredCommand(id)), [true, true, true, true, true, true]);
+  eq('no sprint: start offered, pause / stop not', [c('sprint.start25').enabled!(), c('sprint.pause').enabled!(), c('sprint.stop').enabled!()], [true, false, false]);
+  c('sprint.start25').run();
+  eq('started from the palette', [v.running?.goal, c('sprint.start25').enabled!(), c('sprint.pause').enabled!()], [{ kind: 'time', minutes: 25 }, false, true]);
+  c('sprint.pause').run();
+  eq('paused from the palette', v.running?.pausedAt !== null, true);
+  c('sprint.stop').run();
+  eq('stopped from the palette: recorded', [v.running, v.records[0]?.end], [null, 'stopped']);
+  v.dlg.close();
+  const before = getSetting('statusWords');
+  c('sprint.liveWords').run();
+  eq('the word count toggled from the palette', getSetting('statusWords') !== before, true);
+}
+
 await settle();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 if (fails) process.exitCode = 1;
