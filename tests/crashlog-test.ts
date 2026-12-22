@@ -2,7 +2,7 @@
 // only counted, the limits, a panic record of the app read back once, the stored log read defensively,
 // the report and the mailto: link (within its length, recipient '' until the owner gives one) and the
 // page's errors captured – never an error from the log itself.
-import { addError, addPanic, capLog, describe, ignored, installCrashCapture, loadLog, LOG_KEY, mailtoUrl, MAILTO_MAX, markSeen, MAX_CHARS, MAX_ENTRIES, parseLog, reportText, saveLog, scrub, SUPPORT_EMAIL, unseen, unseenText, type CrashEntry, type LogStorage } from '../src/crashlog';
+import { addError, addPanic, capLog, describe, ignored, installCrashCapture, loadLog, LOG_KEY, mailParts, mailtoOf, mailtoUrl, MAILTO_MAX, validRecipient, markSeen, MAX_CHARS, MAX_ENTRIES, parseLog, reportText, saveLog, scrub, SUPPORT_EMAIL, unseen, unseenText, type CrashEntry, type LogStorage } from '../src/crashlog';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -12,8 +12,10 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 
 // ---- scrubbed
-eq('Windows, share and file: paths', scrub('at C:\\Users\\jana\\Documents\\Film.aidraft.json and \\\\nas\\share\\x.json, file:///C:/a/b.txt'), 'at <cesta> and <cesta>, <cesta>');
-eq('Unix and Mac home paths', scrub('open /Users/jana/Film.json failed; (/home/petr/x)'), 'open <cesta> failed; (<cesta>)');
+eq('Windows, share and file: paths (a path runs to a comma)', scrub('at C:\\Users\\jana\\Documents\\Film.aidraft.json, \\\\nas\\share\\x.json, file:///C:/a/b.txt'), 'at <cesta>, <cesta>, <cesta>');
+eq('a path with spaces: nothing of it left (a name, a company, a file)', scrub('Nelze otevřít C:\\Users\\Jan Novák\\OneDrive - Firma s.r.o\\Můj film.aidraft.json: přístup odepřen'), 'Nelze otevřít <cesta>: přístup odepřen');
+eq('a share and a Mac folder with spaces', [scrub('\\\\nas\\Film Studio\\Scénář 2.json'), scrub("'/Users/Jan Novák/Film.json'")], ['<cesta>', "'<cesta>'"]);
+eq('Unix and Mac home paths', scrub('open /Users/jana/Film.json; (/home/petr/x)'), 'open <cesta>; (<cesta>)');
 eq('e-mail addresses', scrub('user jana.novak+x@example.co.uk denied'), 'user <e-mail> denied');
 eq('long codes (keys, tokens)', scrub('token ya29.A0ARrdaM-abcdefghijklmnopqrstuvwxyz0123456789 end'), 'token ya29.<kód> end');
 eq("the app's own script places stay", scrub('at f (http://tauri.localhost/assets/index-Bx12.js:1:2345)'), 'at f (http://tauri.localhost/assets/index-Bx12.js:1:2345)');
@@ -23,7 +25,12 @@ const err = new TypeError('Cannot read properties of undefined (reading "x") in 
 const d = describe(err, 'http://tauri.localhost/assets/index.js:1:2');
 eq('an Error: name and message, scrubbed; its place', [d.message, d.where], ['TypeError: Cannot read properties of undefined (reading "x") in <cesta>', 'http://tauri.localhost/assets/index.js:1:2']);
 eq('a stack of at most 12 lines', d.stack.split('\n').length <= 12, true);
-eq('anything thrown', [describe('text').message, describe({ code: 5 }).message, describe(undefined).message, describe('').message], ['text', '{"code":5}', 'undefined', '(bez popisu)']);
+eq('anything thrown; of an object only its kind and field names, never their values', [describe('text').message, describe({ code: 5, title: 'Můj tajný scénář' }).message, describe(undefined).message, describe('').message], ['text', 'Object {code, title}', 'undefined', '(bez popisu)']);
+{
+  const e = new Error('deep');
+  e.stack = ['Error: deep', ...Array.from({ length: 30 }, (_, i) => `    at f${i} (http://tauri.localhost/assets/index.js:1:${i})`)].join('\n');
+  eq('a stack of 30 lines: the first 12 kept', describe(e).stack.split('\n').length, 12);
+}
 eq('a long message cut to 300', describe('x '.repeat(1000)).message.length, 300);
 eq('noise ignored', [ignored('ResizeObserver loop completed with undelivered notifications.'), ignored('Script error.'), ignored('TypeError: x')], [true, true, false]);
 
@@ -44,6 +51,9 @@ eq(`at most ${MAX_ENTRIES} records, the oldest go`, [many.length, many[0].messag
 let big: CrashEntry[] = [];
 for (let i = 0; i < 20; i++) big = addError(big, 'error', { message: `m${i}`, where: '', stack: 's'.repeat(1500) + i }, '1.0.0', T + i);
 eq(`at most ${MAX_CHARS} characters`, JSON.stringify(capLog(big)).length <= MAX_CHARS, true);
+let huger: CrashEntry[] = [];
+for (let i = 0; i < 30; i++) huger = [...huger, { ...big[0], id: `h${i}`, message: `h${i}`, stack: 's'.repeat(3000) }];
+eq('twice the limit: cut, the newest kept', [JSON.stringify(capLog(huger)).length <= MAX_CHARS, capLog(huger).at(-1)?.message], [true, 'h29']);
 eq('unseen counted, then marked', [unseen(log), unseen(markSeen(log))], [2, 0]);
 eq('a counted error is unseen again', unseen(addError(markSeen(log), 'error', { message: 'A', where: 'w', stack: '' }, '1.0.0', T + 9)), 1);
 
@@ -79,6 +89,8 @@ const url = mailtoUrl(log, env);
 const body = decodeURIComponent(url.split('&body=')[1]);
 eq('mailto: to nobody, subject, the records in the body', [url.startsWith('mailto:?subject='), body.includes('EZDraft 1.0.0 · desktop'), body.includes('\nA\n') || body.includes('\nA'), body.includes('B')], [true, true, true, true]);
 eq('a recipient when given', mailtoUrl(log, env, 'podpora@example.org').startsWith('mailto:podpora%40example.org?subject='), true);
+eq('the parts the app builds the link from', [mailParts(log, env).to, mailParts(log, env).subject, mailtoOf(mailParts(log, env)) === url], ['', 'Záznam chyb EZDraftu 1.0.0', true]);
+eq('a recipient the app accepts (the same rule as open_mail)', ['', 'podpora@example.org', 'a', 'a@b', 'a@b.org?attach=x', 'a b@c.org', '"a"@b.org'].map(validRecipient), [true, true, false, false, false, false, false]);
 const longUrl = mailtoUrl(many, env);
 const longBody = decodeURIComponent(longUrl.split('&body=')[1]);
 eq(`never longer than ${MAILTO_MAX} characters; those left out are said`, [longUrl.length <= MAILTO_MAX, /záznamů vynecháno|záznam vynechán/.test(longBody), longBody.includes(`m${MAX_ENTRIES + 6}`)], [true, true, true]);

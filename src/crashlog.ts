@@ -45,14 +45,18 @@ export interface LogStorage {
 
 /** Paths, e-mail addresses and long codes (keys, tokens) out of a text; the app's own script names stay. */
 export function scrub(text: string): string {
+  // A path runs to the end of the line or to a quote, bracket, comma, semicolon or colon – also across
+  // spaces (C:\Users\Jan Novák\OneDrive - Firma\…): rather too much taken out than a name left in.
+  const rest = `[^\\r\\n'"()<>|,;:]*`;
   return text
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<e-mail>')
-    .replace(/file:\/\/\/?[^\s'"(),;]+/gi, '<cesta>')
-    .replace(/\b[A-Za-z]:[\\/][^\s'"(),;]*/g, '<cesta>')
-    .replace(/\\\\[^\s'"(),;\\]+\\[^\s'"(),;]*/g, '<cesta>')
+    .replace(new RegExp(`file:\\/\\/\\/?${rest}(?::[\\\\/]${rest})?`, 'gi'), '<cesta>')
+    .replace(new RegExp(`\\b[A-Za-z]:[\\\\/]${rest}`, 'g'), '<cesta>')
+    .replace(new RegExp(`\\\\\\\\[^\\s'"(),;:\\\\]+\\\\${rest}`, 'g'), '<cesta>')
     // (No look-behind: older Safari / WKWebView can't parse it.)
-    .replace(/(^|[\s'"(=])\/(?:home|Users|var|tmp|private|mnt|media|Volumes)\/[^\s'"(),;]*/g, '$1<cesta>')
-    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '<kód>');
+    .replace(new RegExp(`(^|[\\s'"(=])\\/(?:home|Users|var|tmp|private|mnt|media|Volumes)\\/${rest}`, 'g'), '$1<cesta>')
+    .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '<kód>')
+    .replace(/<cesta>\s+(?=[,;:)]|$)/g, '<cesta>');
 }
 
 const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
@@ -65,13 +69,11 @@ export function describe(reason: unknown, place = ''): { message: string; where:
     message = `${reason.name}: ${reason.message}`;
     stack = reason.stack ?? '';
   } else if (typeof reason === 'string') message = reason;
-  else {
-    try {
-      message = JSON.stringify(reason) ?? String(reason);
-    } catch {
-      message = String(reason);
-    }
-  }
+  else if (reason && typeof reason === 'object') {
+    // Only the kind of object and its field names – never their values (they may hold a project's text).
+    const keys = Object.keys(reason).slice(0, 10);
+    message = `${reason.constructor?.name || 'Objekt'} {${keys.join(', ')}}`;
+  } else message = String(reason);
   const lines = stack.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, STACK_LINES).join('\n');
   return { message: cut(scrub(message.replace(/\s+/g, ' ').trim()), MESSAGE_MAX) || '(bez popisu)', where: cut(scrub(place), 200), stack: cut(scrub(lines), STACK_MAX) };
 }
@@ -196,43 +198,49 @@ export function reportText(log: CrashEntry[], env: ReportEnv): string {
   return [head, ...[...log].reverse().map(entryText)].join('\n\n');
 }
 
+/** What the e-mail is made of (the desktop app builds the link itself from these – `open_mail`). */
+export interface MailParts {
+  to: string;
+  subject: string;
+  body: string;
+}
+
+/** The mailto: link of the parts (encodeURIComponent – the same encoding as the app's `open_mail`). */
+export const mailtoOf = (m: MailParts): string => `mailto:${encodeURIComponent(m.to)}?subject=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.body)}`;
+
+/** An address the app accepts as the recipient ('' = the user fills it in); the same rule as `open_mail`. */
+export const validRecipient = (to: string): boolean => to === '' || /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(to);
+
+const leftOut = (n: number) => `(${n === 1 ? 'další záznam vynechán' : `dalších ${n} záznamů vynecháno`} – celý záznam lze zkopírovat v aplikaci)`;
+
 /**
- * The mailto: link: the newest records that fit `max` characters of the link; those left out are said
+ * The e-mail: the newest records whose mailto: link fits `max` characters; those left out are said
  * (Zkopírovat has them all). The recipient is `SUPPORT_EMAIL` ('' = the user fills it in).
  */
-export function mailtoUrl(log: CrashEntry[], env: ReportEnv, to = SUPPORT_EMAIL, max = MAILTO_MAX): string {
+export function mailParts(log: CrashEntry[], env: ReportEnv, to = SUPPORT_EMAIL, max = MAILTO_MAX): MailParts {
   const subject = `Záznam chyb EZDraftu ${env.version}`;
   const intro = 'Dobrý den,\nposílám záznam chyb z EZDraftu. Co jsem zrovna dělal(a):\n\n\n';
   const head = `EZDraft ${env.version} · ${env.platform}`;
   const newest = [...log].reverse();
-  const build = (n: number) => {
-    const left = newest.length - n;
-    const parts = [intro + head, ...newest.slice(0, n).map(entryText)];
-    if (left > 0) parts.push(`(${left === 1 ? 'další záznam vynechán' : `dalších ${left} záznamů vynecháno`} – celý záznam lze zkopírovat v aplikaci)`);
-    return `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(parts.join('\n\n'))}`;
-  };
+  const make = (entries: CrashEntry[], left: number): MailParts => ({ to, subject, body: [intro + head, ...entries.map(entryText), ...(left > 0 ? [leftOut(left)] : [])].join('\n\n') });
+  const fits = (m: MailParts) => mailtoOf(m).length <= max;
   for (let n = newest.length; n > 0; n--) {
-    const url = build(n);
-    if (url.length <= max) return url;
+    const m = make(newest.slice(0, n), newest.length - n);
+    if (fits(m)) return m;
   }
   // Not even the newest record fits: its message only, cut to fit.
-  let url = build(0);
   const first = newest[0];
   if (first) {
     for (let len = Math.min(first.message.length, MESSAGE_MAX); len > 0; len -= 20) {
-      const one = { ...first, message: cut(first.message, len), stack: '', where: '' };
-      const left = newest.length - 1;
-      const parts = [intro + head, entryText(one)];
-      if (left > 0) parts.push(`(${left === 1 ? 'další záznam vynechán' : `dalších ${left} záznamů vynecháno`} – celý záznam lze zkopírovat v aplikaci)`);
-      const u = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(parts.join('\n\n'))}`;
-      if (u.length <= max) {
-        url = u;
-        break;
-      }
+      const m = make([{ ...first, message: cut(first.message, len), stack: '', where: '' }], newest.length - 1);
+      if (fits(m)) return m;
     }
   }
-  return url;
+  return make([], newest.length);
 }
+
+/** The mailto: link of `mailParts` (the web). */
+export const mailtoUrl = (log: CrashEntry[], env: ReportEnv, to = SUPPORT_EMAIL, max = MAILTO_MAX): string => mailtoOf(mailParts(log, env, to, max));
 
 /** „Od minula …“ – the bar at a start. */
 export function unseenText(n: number): string {

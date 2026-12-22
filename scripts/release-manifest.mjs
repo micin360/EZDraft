@@ -1,13 +1,14 @@
 /**
- * The update manifest (latest.json) of a release, from the Windows installer built with the release config
- * and signed with the owner's key (D-184, docs/releasing.md):
+ * The update manifest (latest.json) of a release, from the Windows installer built and then signed with the
+ * owner's key (`tauri signer sign`, D-184, docs/releasing.md):
  *
  *   node scripts/release-manifest.mjs [--repo micin360/EZDraft-releases] [--bundle <folder>]
  *
  * --bundle: the bundle folder of the build (default src-tauri/target/release/bundle, or
  * $CARGO_TARGET_DIR/release/bundle). It reads nsis/<name>_<version>_x64-setup.exe and its .sig, and writes
  * latest.json next to them – the three files are uploaded to the release `v<version>` of the public repository.
- * Nothing is uploaded, no key is read: the signature is the .sig file the build made.
+ * Nothing is uploaded, no key is read: the signature is the .sig file `tauri signer sign` made; its key must be
+ * the public key in tauri.conf.json.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -43,7 +44,18 @@ if (!existsSync(nsis)) fail(`Složka ${nsis} neexistuje – nejdřív sestavte v
 const setup = readdirSync(nsis).find((f) => f.endsWith(`_${version}_x64-setup.exe`));
 if (!setup) fail(`V ${nsis} není instalátor verze ${version}.`);
 const sigPath = join(nsis, `${setup}.sig`);
-if (!existsSync(sigPath)) fail(`Chybí podpis ${sigPath} – sestavení neproběhlo s podpisovým klíčem (TAURI_SIGNING_PRIVATE_KEY).`);
+if (!existsSync(sigPath)) fail(`Chybí podpis ${sigPath} – instalátor podepište (docs/releasing.md, krok 5).`);
+const signature = readFileSync(sigPath, 'utf8').trim();
+// The signature's key must be the app's key: otherwise no installed app would ever take this update.
+const keyId = (b64) => {
+  const lines = Buffer.from(b64, 'base64').toString('utf8').split(/\r?\n/);
+  const raw = Buffer.from(lines[1] ?? '', 'base64');
+  return raw.length >= 10 ? raw.subarray(2, 10).toString('hex') : null;
+};
+const sigKey = keyId(signature);
+const appKey = keyId(String(conf.plugins.updater.pubkey).trim());
+if (!sigKey || !appKey) fail('Podpis nebo veřejný klíč v tauri.conf.json nejde přečíst.');
+if (sigKey !== appKey) fail(`Instalátor je podepsaný jiným klíčem (${sigKey}) než klíčem v aplikaci (${appKey}).`);
 
 const manifest = {
   version,
@@ -51,7 +63,7 @@ const manifest = {
   pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
   platforms: {
     'windows-x86_64': {
-      signature: readFileSync(sigPath, 'utf8').trim(),
+      signature,
       url: `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(setup)}`,
     },
   },

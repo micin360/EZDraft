@@ -4,12 +4,12 @@
  * sent by the app), Smazat záznam. At the start a bar tells of errors since last time.
  */
 import { isTauri } from './fileio';
-import { loadLog, mailtoUrl, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type ReportEnv } from './crashlog';
+import { loadLog, mailParts, mailtoOf, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type MailParts, type ReportEnv } from './crashlog';
 import { APP_VERSION } from './releasenotes';
 import { hideBar, showBar } from './shellbar';
 
 const INTRO =
-  'Záznam je uložený jen v tomto zařízení a aplikace ho nikam sama neposílá. Obsahuje technické údaje o chybách (verzi, systém, chybovou hlášku a místo v kódu), ne text vašich projektů.';
+  'Záznam je uložený jen v tomto zařízení a aplikace ho nikam sama neposílá. Obsahuje technické údaje o chybách (verzi, systém, chybovou hlášku a místo v kódu), ne text scénářů; cesty k souborům a e-maily jsou vynechané. Chybová hláška ale může zmínit třeba název projektu – před odesláním si záznam přečtěte.';
 
 /** Desktop / web and the system, for the report (no account, no project). */
 export function reportEnv(): ReportEnv {
@@ -18,15 +18,18 @@ export function reportEnv(): ReportEnv {
   return { version: APP_VERSION, platform: `${isTauri() ? 'desktop' : 'web'}, ${os}` };
 }
 
-/** A mailto: link opened: the app's opener on the desktop, a link elsewhere. */
-async function openMail(url: string): Promise<void> {
+/**
+ * The mail program with the report: on the desktop the app's own command builds and opens the mailto: link
+ * (the page has no general mailto: permission – D-184 G4), elsewhere a link.
+ */
+async function openMail(m: MailParts): Promise<void> {
   if (isTauri()) {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(url);
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_mail', { to: m.to, subject: m.subject, body: m.body });
     return;
   }
   const a = document.createElement('a');
-  a.href = url;
+  a.href = mailtoOf(m);
   a.rel = 'noopener';
   a.click();
 }
@@ -96,7 +99,7 @@ export function openCrashLog(storage: LogStorage = localStorage): HTMLDialogElem
   });
   mail.addEventListener('click', async () => {
     try {
-      await openMail(mailtoUrl(loadLog(storage), env));
+      await openMail(mailParts(loadLog(storage), env));
       say(SUPPORT_EMAIL ? 'Otevřel se poštovní program se záznamem. Zkontrolujte text a zprávu odešlete.' : 'Otevřel se poštovní program se záznamem. Doplňte adresu příjemce, zkontrolujte text a zprávu odešlete.');
     } catch {
       say('Poštovní program se nepodařilo otevřít. Záznam zkopírujte a vložte do e-mailu ručně.');

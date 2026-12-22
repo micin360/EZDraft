@@ -6,17 +6,20 @@ Dokud v `src-tauri/tauri.conf.json` chybí veřejný klíč a adresa vydání, j
 
 ## 1. Podpisový klíč (jednou, na tvém počítači)
 
+V kořeni repozitáře (po `npm ci`):
+
 ```powershell
-npx tauri signer generate -w "$env:USERPROFILE\.tauri\ezdraft.key"
+npm run tauri signer generate -- -w "$env:USERPROFILE\.tauri\ezdraft.key"
 ```
 
-- Zadej heslo. Vzniknou dva soubory: `ezdraft.key` (soukromý) a `ezdraft.key.pub` (veřejný).
-- `ezdraft.key` a heslo ulož **mimo repozitář**: do správce hesel a zálohu offline (např. šifrovaný USB disk). Nikomu je neposílej, nedávej je do chatu, do issues ani na Google Disk projektu.
+- Zadej **neprázdné** heslo. Vzniknou dva soubory: `ezdraft.key` (soukromý) a `ezdraft.key.pub` (veřejný).
+- `ezdraft.key` a heslo ulož **mimo repozitář**: do správce hesel a zálohu offline (např. šifrovaný USB disk). Nikomu je neposílej, nedávej je do chatu, do issues ani na Google Disk projektu. Soubory `*.key` repozitář ignoruje.
 - **Ztráta klíče** znamená, že už nainstalované aplikace žádnou další aktualizaci nepřijmou. Pak je potřeba vydat verzi s novým klíčem a všichni ji musí nainstalovat ručně. Únik klíče je stejně vážný: vygeneruj nový a postupuj stejně.
+- Účet GitHub měj chráněný dvoufázovým ověřením (nejlépe hardwarovým klíčem). Kdo ovládne účet nebo repozitář s instalátory, může uživatelům nabídnout starší verzi. Podvrženou verzi bez tvého klíče ale nenabídne.
 
 ## 2. Veřejný repozitář s instalátory (jednou)
 
-Na GitHubu založ veřejný repozitář `micin360/EZDraft-releases`, v něm jen README („Instalátory EZDraftu“), žádný kód.
+Na GitHubu založ veřejný repozitář `micin360/EZDraft-releases`, v něm jen README („Instalátory EZDraftu“), žádný kód. V nastavení repozitáře zapni neměnná vydání (Releases › „immutable releases“) a ochranu tagů `v*`, právo zápisu nedávej nikomu dalšímu.
 
 ## 3. Veřejný klíč a adresa do aplikace (jednou)
 
@@ -30,7 +33,7 @@ V `src-tauri/tauri.conf.json` vyplň oddíl `plugins.updater`:
 }
 ```
 
-Veřejný klíč je veřejný a do repozitáře patří. Stačí ho poslat koordinátorovi a vloží ho on. Adresa musí začínat `https://`, jinak zůstanou aktualizace vypnuté. Když na Stránce s verzemi (`UPDATE_URL` v `src/notices.ts`) mají uživatelé najít i nový repozitář, změň ji na `https://github.com/micin360/EZDraft-releases/releases` a stejnou adresu dej do `opener:allow-open-url` v `src-tauri/capabilities/default.json` (test hlídá, že jsou stejné).
+Veřejný klíč je veřejný a do repozitáře patří. Stačí ho poslat koordinátorovi a vloží ho on. Adresa musí začínat `https://`. Testy hlídají, že adresa je platná a že je vložený veřejný (ne soukromý) klíč. Neplatná adresa by aplikaci nedovolila spustit. Když na Stránce s verzemi (`UPDATE_URL` v `src/notices.ts`) mají uživatelé najít i nový repozitář, změň ji na `https://github.com/micin360/EZDraft-releases/releases` a stejnou adresu dej do `opener:allow-open-url` v `src-tauri/capabilities/default.json` (test hlídá, že jsou stejné).
 
 ## 4. Adresa podpory pro „Odeslat e-mailem“ (jednou)
 
@@ -41,20 +44,27 @@ Záznam chyb se odesílá jen tehdy, když ho uživatel sám pošle ze svého po
 1. **Verze:** `node scripts/release-version.mjs 0.2.0` nastaví číslo verze ve všech souborech (package.json, package-lock.json, Cargo.toml, Cargo.lock, tauri.conf.json).
 2. **Novinky:** na začátek seznamu v `src/releasenotes.ts` přidej záznam verze (datum a 2–5 vět pro scenáristy). Uživatelům se ukáže v okně „Co je nového“. Bez něj testy neprojdou.
 3. Přes PR do `main` jako každou jinou změnu (testy na GitHubu).
-4. **Sestavení s podpisem** na Windows z aktuálního `main` (PowerShell, klíč jen v proměnných tohoto okna):
+4. **Sestavení** na Windows z aktuálního `main` (bez klíče):
 
    ```powershell
-   $env:TAURI_SIGNING_PRIVATE_KEY_PATH = "$env:USERPROFILE\.tauri\ezdraft.key"
-   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Read-Host "Heslo ke klíči"
    npm ci
-   npm run tauri build -- --config src-tauri/tauri.release.conf.json
-   node scripts/release-manifest.mjs
-   Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   npm run tauri build
    ```
 
-   Konfigurace pro vydání (`tauri.release.conf.json`) zapíná podepsané soubory pro aktualizace; běžné buildy klíč nepotřebují. `release-manifest.mjs` zkontroluje verzi, veřejný klíč, novinky a podpis a vytvoří `latest.json`.
-5. **Zveřejnění:** v `micin360/EZDraft-releases` → Releases → „Draft a new release“, tag `v0.2.0`, název „EZDraft 0.2.0“, do popisu novinky. Nahraj tři soubory, které skript vypsal (`…_x64-setup.exe`, `…_x64-setup.exe.sig`, `latest.json`), a vydání publikuj (ne jako pre-release, jinak ho adresa `latest` nenajde).
-6. Hotovo. Spuštěné aplikace verzi najdou nejpozději do dne (nebo hned přes Soubor › Nápověda › Zkontrolovat aktualizace). Stáhnou ji na pozadí a nainstalují při zavření nebo po „Restartovat a nainstalovat“.
+   Instalátor je v `src-tauri\target\release\bundle\nsis\` (soubor `…_x64-setup.exe`).
+5. **Podpis** v **novém, čistém okně PowerShellu** v kořeni repozitáře. Klíč vidí jen nástroj Tauri, žádný jiný balíček z `npm` (ty už běžely při sestavení):
+
+   ```powershell
+   $heslo = Read-Host "Heslo ke klíči" -AsSecureString
+   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($heslo))
+   .\node_modules\.bin\tauri.cmd signer sign -f "$env:USERPROFILE\.tauri\ezdraft.key" (Get-ChildItem src-tauri\target\release\bundle\nsis\*_x64-setup.exe).FullName
+   Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+   node scripts/release-manifest.mjs
+   ```
+
+   Vznikne `…_x64-setup.exe.sig`. `release-manifest.mjs` (Node 24 jako na GitHubu) zkontroluje verzi, veřejný klíč, novinky a to, že podpis patří ke klíči v aplikaci, a vytvoří `latest.json`.
+6. **Zveřejnění:** v `micin360/EZDraft-releases` → Releases → „Draft a new release“, tag `v0.2.0`, název „EZDraft 0.2.0“, do popisu novinky. Nahraj tři soubory, které skript vypsal (`…_x64-setup.exe`, `…_x64-setup.exe.sig`, `latest.json`), a vydání publikuj (ne jako pre-release, jinak ho adresa `latest` nenajde).
+7. Hotovo. Spuštěné aplikace verzi najdou nejpozději do dne (nebo hned přes Soubor › Nápověda › Zkontrolovat aktualizace). Stáhnou ji na pozadí a nainstalují při zavření nebo po „Restartovat a nainstalovat“.
 
 ## Jak to funguje (pro kontrolu)
 

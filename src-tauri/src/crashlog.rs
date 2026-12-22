@@ -88,6 +88,50 @@ pub fn clear(dir: &Path, names: &[String]) {
     }
 }
 
+/// The longest e-mail link built (the page keeps it within 1 900 characters – src/crashlog.ts `MAILTO_MAX`).
+pub const MAIL_MAX: usize = 2000;
+
+/// `encodeURIComponent` (the page's `mailtoOf`): everything but `A–Z a–z 0–9 - _ . ! ~ * ' ( )` as UTF-8 `%XX`.
+pub fn encode_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A recipient the link may name: '' (the user fills it in) or a plain address (src/crashlog.ts `validRecipient`).
+pub fn valid_recipient(to: &str) -> bool {
+    if to.is_empty() {
+        return true;
+    }
+    let Some((local, domain)) = to.split_once('@') else { return false };
+    let tld = domain.rsplit('.').next().unwrap_or("");
+    !local.is_empty()
+        && local.bytes().all(|b| b.is_ascii_alphanumeric() || b"._%+-".contains(&b))
+        && domain.contains('.')
+        && domain.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && tld.len() >= 2
+        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// The mailto: link of the error log's e-mail, built here (the page has no general mailto: permission, D-184
+/// G4): every part encoded, so nothing but a recipient, a subject and a body reaches the mail program.
+pub fn mailto(to: &str, subject: &str, body: &str) -> Result<String, String> {
+    if !valid_recipient(to) {
+        return Err("neplatná adresa příjemce".into());
+    }
+    let url = format!("mailto:{}?subject={}&body={}", encode_component(to), encode_component(subject), encode_component(body));
+    if url.len() > MAIL_MAX {
+        return Err("zpráva je příliš dlouhá".into());
+    }
+    Ok(url)
+}
+
 /// The panic's message (a `&str` or a `String` payload; anything else unnamed).
 fn payload(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "(bez popisu)".into())
@@ -165,6 +209,17 @@ mod tests {
         assert_eq!(all.len(), MAX_FILES);
         assert_eq!(all[0]["name"], file_name(4));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_mail_link_is_encoded_and_bounded() {
+        assert_eq!(encode_component("a b\"č&=?\n(x)!"), "a%20b%22%C4%8D%26%3D%3F%0A(x)!");
+        assert_eq!(mailto("", "Záznam", "ř").unwrap(), "mailto:?subject=Z%C3%A1znam&body=%C5%99");
+        assert_eq!(mailto("podpora@example.org", "s", "b").unwrap(), "mailto:podpora%40example.org?subject=s&body=b");
+        for bad in ["a", "a@b", "a@b.c1", "a b@c.org", "a@b.org?attach=x", "\"a\"@b.org", "@b.org", "a@b.o"] {
+            assert!(mailto(bad, "s", "b").is_err(), "{bad}");
+        }
+        assert!(mailto("", "s", &"x".repeat(MAIL_MAX)).is_err());
     }
 
     #[test]

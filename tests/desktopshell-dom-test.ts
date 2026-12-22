@@ -27,6 +27,9 @@ let status: unknown = { enabled: true, phase: 'idle' };
 const listeners = new Map<number, (e: unknown) => void>();
 let nextCb = 1;
 const opened: string[] = [];
+const mails: { to: string; subject: string; body: string }[] = [];
+/** update_check answers only after this (an event may come first). */
+let checkGate: Promise<void> | null = null;
 const appInvoke = async (cmd: string, args?: Record<string, unknown>) => {
   invoked.push(cmd);
   if (cmd === 'crash_take') return panics;
@@ -35,8 +38,13 @@ const appInvoke = async (cmd: string, args?: Record<string, unknown>) => {
     panics = panics.filter((p) => !names.includes(p.name));
     return null;
   }
+  if (cmd === 'update_check' && checkGate) await checkGate;
   if (cmd === 'update_status' || cmd === 'update_check') return status;
-  if (cmd === 'update_install') return null;
+  if (cmd === 'update_install' || cmd === 'update_restart_cancel') return null;
+  if (cmd === 'open_mail') {
+    mails.push(args as { to: string; subject: string; body: string });
+    return null;
+  }
   if (cmd === 'plugin:event|listen') return 1;
   if (cmd === 'plugin:opener|open_url') {
     opened.push(String(args?.url));
@@ -60,6 +68,7 @@ const { whatsNewAtStart } = await import('../src/whatsnewview');
 const { APP_VERSION } = await import('../src/releasenotes');
 const { getSetting, setSetting, storageChanged } = await import('../src/settings');
 const { checkNow, startUpdates } = await import('../src/updaterview');
+const { closeRefused } = await import('../src/desktopshell');
 
 const bar = (id: string) => document.querySelector<HTMLElement>(`.shell-bar[data-bar="${id}"]`);
 const barText = (id: string) => bar(id)?.querySelector('.shell-bar-text')?.textContent ?? null;
@@ -81,6 +90,17 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   eq('the next start: no bar (nothing new)', bar('crashes'), null);
 }
 
+// ---- a panic is removed in the app only once it is in the log
+{
+  panics = [{ name: 'panic-0001800000000999.txt', text: 'verze: 0.1.0\nchyba: later\n' }];
+  const clears = invoked.filter((c) => c === 'crash_clear').length;
+  const full = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } };
+  await crashesAtStart(full);
+  await flush();
+  eq('not stored (a full storage): the record stays in the app for the next start', [invoked.filter((c) => c === 'crash_clear').length - clears, panics.length], [0, 1]);
+  panics = [];
+}
+
 // ---- the dialog
 {
   const d = openCrashLog();
@@ -92,7 +112,7 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   byText('Odeslat e-mailem…').click();
   await flush();
   await tick(20);
-  eq('Odeslat e-mailem: the mail program, nobody as the recipient, the report in the body', [opened.length, opened[0]?.startsWith('mailto:?subject='), decodeURIComponent(opened[0]?.split('&body=')[1] ?? '').includes('boom')], [1, true, true]);
+  eq('Odeslat e-mailem: the app builds the e-mail (no general mailto: link), nobody as the recipient, the report in the body', [opened.length, mails.length, mails[0]?.to, mails[0]?.subject.startsWith('Záznam chyb EZDraftu'), mails[0]?.body.includes('boom')], [0, 1, '', true, true]);
   eq('the user is told to fill in the recipient and check the text', /Doplňte adresu příjemce/.test(d.querySelector('.crashlog-status')?.textContent ?? ''), true);
   byText('Smazat záznam').click();
   await flush();
@@ -122,6 +142,25 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   whatsNewAtStart(0, 3);
   await tick(20);
   eq('the very first start: not shown, remembered', [document.querySelectorAll('dialog.whatsnew-dialog[open]').length, getSetting('whatsNewSeen')], [0, APP_VERSION]);
+}
+
+// ---- „Co je nového“ waits for another dialog; given up = shown next start
+{
+  const other = document.createElement('dialog');
+  document.body.append(other);
+  other.showModal();
+  setSetting('whatsNewSeen', '0.0.1');
+  whatsNewAtStart(10, 2);
+  await tick(60);
+  eq('another dialog up the whole time: not shown, not remembered (next start)', [document.querySelectorAll('dialog.whatsnew-dialog[open]').length, getSetting('whatsNewSeen')], [0, '0.0.1']);
+  whatsNewAtStart(10, 20);
+  await tick(25);
+  eq('waits while another dialog is up', document.querySelectorAll('dialog.whatsnew-dialog[open]').length, 0);
+  other.close();
+  other.remove();
+  await tick(40);
+  eq('then shown', [document.querySelectorAll('dialog.whatsnew-dialog[open]').length, getSetting('whatsNewSeen')], [1, APP_VERSION]);
+  closeDialogs();
 }
 
 // ---- updates
@@ -160,6 +199,39 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   eq('hidden by the user: not back for the same update', bar('update'), null);
   emit({ enabled: true, phase: 'failed', message: 'offline' });
   eq('a failure of a check by itself is quiet', bar('update'), null);
+}
+
+// ---- more of updates
+{
+  // A window refused to close after „Restartovat“: the app is told (no restart at a later close).
+  closeRefused();
+  await tick(20);
+  eq('a refused close cancels the restart', invoked[invoked.length - 1], 'update_restart_cancel');
+  // A failure doesn't move the next check by itself.
+  const before = getSetting('updatesLastCheck');
+  emit({ enabled: true, phase: 'failed', message: 'x' });
+  eq('a failed check is tried again (the last check stays)', getSetting('updatesLastCheck'), before);
+  // „Zkontrolovat aktualizace“: checking, then the result; a check by itself afterwards is quiet again.
+  status = { enabled: true, phase: 'checking' };
+  await checkNow();
+  await flush();
+  eq('asked: „Hledám novou verzi…“', barText('update'), 'Hledám novou verzi…');
+  emit({ enabled: true, phase: 'uptodate' });
+  eq('asked: the result', barText('update'), `Máte nejnovější verzi (${APP_VERSION}).`);
+  emit({ enabled: true, phase: 'checking' });
+  emit({ enabled: true, phase: 'uptodate' });
+  eq('a later check by itself says nothing', bar('update'), null);
+  // The result as an event before the command's own answer (offline: fails at once) – the result stays.
+  let release: () => void = () => undefined;
+  checkGate = new Promise<void>((r) => (release = r));
+  const asked = checkNow();
+  await tick(5);
+  emit({ enabled: true, phase: 'failed', message: 'offline' });
+  release();
+  await asked;
+  checkGate = null;
+  await flush();
+  eq('the failure told, not hidden by the late „checking“ answer', barText('update'), 'Novou verzi se nepodařilo zjistit nebo stáhnout: offline');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

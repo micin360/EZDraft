@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+/// The longest a check or a download may take.
+#[cfg(desktop)]
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
 /// The event every window gets when the state changes (src/updater.ts `UPDATE_EVENT`).
 pub const EVENT: &str = "ezd-update";
 
@@ -47,7 +51,8 @@ impl Phase {
 }
 
 /// The updater's settings (`plugins.updater` of tauri.conf.json) are complete: a public key and at least one
-/// address, every one https. Anything else = updates off (never a failed start).
+/// address, every one https. Anything else = updates off. (An address the plugin itself can't read – not a
+/// URL, http in a release build – stops the start: tests/updater-test.ts checks the shipped settings.)
 pub fn configured(cfg: Option<&Value>) -> bool {
     let Some(c) = cfg else { return false };
     let key = c.get("pubkey").and_then(Value::as_str).map(str::trim).unwrap_or("");
@@ -114,6 +119,10 @@ impl Updates {
         self.restart.store(true, Ordering::SeqCst);
     }
 
+    pub fn cancel_restart(&self) {
+        self.restart.store(false, Ordering::SeqCst);
+    }
+
     pub fn restart_asked(&self) -> bool {
         self.restart.load(Ordering::SeqCst)
     }
@@ -161,7 +170,8 @@ pub fn check<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Value {
 async fn fetch<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     use tauri::Manager;
     use tauri_plugin_updater::UpdaterExt;
-    let updater = app.updater().map_err(|e| e.to_string())?;
+    // A request that hangs ends (the state never stays „downloading“ for good).
+    let updater = app.updater_builder().timeout(TIMEOUT).build().map_err(|e| e.to_string())?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         tell(app, Phase::UpToDate);
         return Ok(());
@@ -288,6 +298,9 @@ mod tests {
         assert!(!u.restart_asked());
         u.ask_restart();
         assert!(u.restart_asked());
+        // A window refused to close: a later plain close installs without starting the app again.
+        u.cancel_restart();
+        assert!(!u.restart_asked());
     }
 
     #[test]

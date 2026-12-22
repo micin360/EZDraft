@@ -113,7 +113,7 @@ import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
-import { captureErrors, shellMenu, startDesktopShell } from './desktopshell';
+import { captureErrors, closeRefused, shellMenu, startDesktopShell } from './desktopshell';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -4625,16 +4625,19 @@ if (isTauri()) {
       // Unsaved edits of a Bible entry: save or discard.
       if (!(await bibleView.confirmLeave())) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // Finish the autosave before closing: the current content, not only a save already running (#114).
       if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // One of more windows (D-161): only this window closes (the app with its last one).
       if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // Closed by the user while another window runs: not restored at the next start (#369).

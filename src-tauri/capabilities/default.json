@@ -30,8 +30,10 @@
     "allow-update-status",
     "allow-update-check",
     "allow-update-install",
+    "allow-update-restart-cancel",
     "allow-crash-take",
     "allow-crash-clear",
+    "allow-open-mail",
     {
       "identifier": "fs:scope",
       "allow": [
@@ -49,7 +51,7 @@
     },
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://accounts.google.com/*" }, { "url": "https://github.com/micin360/EZDraft/releases" }, { "url": "mailto:*" }]
+      "allow": [{ "url": "https://accounts.google.com/*" }, { "url": "https://github.com/micin360/EZDraft/releases" }]
     },
     {
       "identifier": "http:default",

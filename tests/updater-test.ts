@@ -56,14 +56,32 @@ eq('a download and a ready update are always told', [statusText(dl(456, 1000), f
 const conf = JSON.parse(read('src-tauri', 'tauri.conf.json')) as { plugins: { updater?: { pubkey: string; endpoints: string[]; windows?: { installMode?: string } } }; bundle: Record<string, unknown> };
 const upd = conf.plugins.updater;
 eq('updater settings present, passive install on Windows', [typeof upd?.pubkey, Array.isArray(upd?.endpoints), upd?.windows?.installMode], ['string', true, 'passive']);
-eq('an address, when there is one, is https', (upd?.endpoints ?? []).every((u) => u.startsWith('https://')), true);
-eq('no private key anywhere in the settings', /PRIVATE|TAURI_SIGNING/i.test(read('src-tauri', 'tauri.conf.json')), false);
-eq('updater files only in a release build (the release config), never in an everyday one', [conf.bundle.createUpdaterArtifacts, JSON.parse(read('src-tauri', 'tauri.release.conf.json')).bundle.createUpdaterArtifacts], [undefined, true]);
+// An address the plugin can't read (not a URL, not https) would stop the app's start in a release build.
+const urlOk = (u: string) => {
+  try {
+    return new URL(u).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+eq('every address is a URL with https', (upd?.endpoints ?? []).every(urlOk), true);
+// The public key, when there is one, is a minisign PUBLIC key – never the secret one pasted by mistake.
+const key = (upd?.pubkey ?? '').trim();
+const decoded = key ? Buffer.from(key, 'base64').toString('utf8') : '';
+eq('the key is empty or a minisign public key', !key || (/minisign public key/.test(decoded) && !/secret key/i.test(decoded)), true);
+eq('no private key anywhere in the settings', /PRIVATE|TAURI_SIGNING|secret key/i.test(read('src-tauri', 'tauri.conf.json')), false);
+// Signed in a separate step (docs/releasing.md): no build makes signed files, so no build needs the key.
+eq('no build needs the signing key', [conf.bundle.createUpdaterArtifacts, /TAURI_SIGNING_PRIVATE_KEY_PATH/.test(read('docs', 'releasing.md'))], [undefined, false]);
+// The signing key's variables never reach the page (CVE-2023-46115): only VITE_ and TAURI_ENV_ are exposed.
+const prefixes = /envPrefix:\s*\[([^\]]*)\]/.exec(read('vite.config.ts'))?.[1] ?? '';
+eq('the web build exposes only VITE_ and TAURI_ENV_ variables', prefixes.replace(/\s/g, ''), "'VITE_','TAURI_ENV_*'");
+eq('signing keys are ignored by git', /^\*\.key$/m.test(read('.gitignore')), true);
 // The page never calls the updater plugin itself (its permissions not granted): only the app's own commands.
 const caps = ['default.json', 'desktop.json'].map((f) => read('src-tauri', 'capabilities', f)).join('\n');
 eq('no permission of the updater plugin for the page; the app commands granted', [/"updater:/.test(caps), ['allow-update-status', 'allow-update-check', 'allow-update-install'].every((p) => caps.includes(`"${p}"`))], [false, true]);
 const build = read('src-tauri', 'build.rs');
-eq('the commands are in the app manifest', ['update_status', 'update_check', 'update_install', 'crash_take', 'crash_clear'].every((c) => build.includes(`"${c}"`)), true);
+eq('the commands are in the app manifest', ['update_status', 'update_check', 'update_install', 'update_restart_cancel', 'crash_take', 'crash_clear', 'open_mail'].every((c) => build.includes(`"${c}"`)), true);
+eq('and granted to the windows', ['allow-update-restart-cancel', 'allow-crash-take', 'allow-crash-clear', 'allow-open-mail'].every((p) => caps.includes(`"${p}"`)), true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

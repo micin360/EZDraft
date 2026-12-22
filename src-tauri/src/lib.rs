@@ -22,7 +22,7 @@ pub fn run() {
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
         .manage(updates::Updates::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, crash_take, crash_clear]);
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -383,10 +383,6 @@ async fn library_remove<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: Strin
     .map_err(|e| e.to_string())?
 }
 
-// ------------------------------------------------------------------ windows (D-161)
-
-/// What this window was opened for (once; a reload gets no file again): the file to open, and whether it is
-/// a further window (it never restores another window's project).
 // ------------------------------------------------------------------ updates and the error log (D-184, #362)
 
 /// The state of updates (src/updater.ts).
@@ -414,6 +410,28 @@ async fn crash_take<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<serde
     tauri::async_runtime::spawn_blocking(move || serde_json::Value::Array(crashlog::take(&dir))).await.map_err(|e| e.to_string())
 }
 
+/// A window refused to close after „Restartovat“: the update stays for the next close, without a restart.
+#[tauri::command]
+fn update_restart_cancel<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    app.state::<updates::Updates>().cancel_restart();
+}
+
+/// „Odeslat e-mailem“ of the error log: the mail program with the report (crashlog.rs `mailto`).
+#[tauri::command]
+fn open_mail<R: tauri::Runtime>(app: tauri::AppHandle<R>, to: String, subject: String, body: String) -> Result<(), String> {
+    let url = crashlog::mailto(&to, &subject, &body)?;
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, url);
+        Err("tady nejde".into())
+    }
+}
+
 /// Removes the panic records the page has kept in its log.
 #[tauri::command]
 async fn crash_clear<R: tauri::Runtime>(app: tauri::AppHandle<R>, names: Vec<String>) -> Result<(), String> {
@@ -421,6 +439,10 @@ async fn crash_clear<R: tauri::Runtime>(app: tauri::AppHandle<R>, names: Vec<Str
     tauri::async_runtime::spawn_blocking(move || crashlog::clear(&dir, &names)).await.map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------------ windows (D-161)
+
+/// What this window was opened for (once; a reload gets no file again): the file to open, and whether it is
+/// a further window (it never restores another window's project).
 #[tauri::command]
 fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::State<'_, windows::Launches>) -> serde_json::Value {
     launches.take(window.label()).to_json()

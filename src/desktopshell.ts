@@ -11,7 +11,7 @@ import { isTauri } from './fileio';
 import { APP_VERSION } from './releasenotes';
 import { getSetting, setSetting } from './settings';
 import { registerSettingsSection, type SettingsSection } from './settingsview';
-import { checkNow, startUpdates } from './updaterview';
+import { cancelRestart, checkNow, startUpdates } from './updaterview';
 import { openWhatsNew, whatsNewAtStart } from './whatsnewview';
 
 /** The page's errors from here on (called first, before anything else can fail). */
@@ -21,6 +21,11 @@ export function captureErrors(): void {
   } catch {
     /* no storage: no log */
   }
+}
+
+/** A window stayed open (its close refused): „Restartovat a nainstalovat“ no longer restarts (D-184). */
+export function closeRefused(): void {
+  void cancelRestart();
 }
 
 /** The items of Soubor › Nápověda (the palette lists them once, under their command ids). */

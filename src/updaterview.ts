@@ -19,6 +19,8 @@ let asked = false;
 let hiddenFor = '';
 let last: UpdateStatus = { enabled: false, phase: 'idle' };
 let fade: ReturnType<typeof setTimeout> | undefined;
+/** The app's events so far: a check's answer older than an event is not shown over it. */
+let events = 0;
 
 async function invoke<T>(cmd: string): Promise<T> {
   const core = await import('@tauri-apps/api/core');
@@ -77,17 +79,32 @@ export function render(st: UpdateStatus): void {
 export async function checkNow(): Promise<void> {
   asked = true;
   hiddenFor = '';
+  const seen = events;
   try {
-    render(parseStatus(await invoke('update_check')));
+    const st = parseStatus(await invoke('update_check'));
+    // The check's result came as an event first (e.g. failed at once, offline): that one stays.
+    if (events === seen) render(st);
   } catch {
     render({ enabled: last.enabled, phase: 'failed', message: 'aplikace neodpověděla' });
+  }
+}
+
+/** A window refused to close after „Restartovat“: the update waits for the next close, without a restart. */
+export async function cancelRestart(): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await invoke('update_restart_cancel');
+  } catch {
+    /* nothing to cancel */
   }
 }
 
 async function autoCheck(): Promise<void> {
   if (!dueForCheck(Date.now(), getSetting('updatesLastCheck'), getSetting('updatesAuto'))) return;
   try {
-    render(parseStatus(await invoke('update_check')));
+    const seen = events;
+    const st = parseStatus(await invoke('update_check'));
+    if (events === seen) render(st);
   } catch {
     /* tried again at the next tick */
   }
@@ -99,6 +116,7 @@ export async function startUpdates(): Promise<void> {
   try {
     const { listen } = await import('@tauri-apps/api/event');
     await listen(UPDATE_EVENT, (e) => {
+      events++;
       const st = parseStatus(e.payload);
       // The next check by itself counts from a result (a failure is tried again at a later tick).
       if (checkDone(st)) setSetting('updatesLastCheck', Date.now());
