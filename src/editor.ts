@@ -16,6 +16,7 @@ import { rebaseMarks, rebaseStep, sameBlocks, sameMarks } from './undorebase';
 import { dualToggle, dualWidth } from './dual';
 import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
+import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
 import { addMark, clearMarks, covers, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
@@ -298,6 +299,79 @@ export class ScriptEditor {
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();
+  }
+
+  /**
+   * Najít a nahradit (#340, D-166): spans of elements' text and of synopses replaced in one step of Zpět /
+   * Znovu (D-140), the way typing changes them (no smart typing). A span that no longer says what it
+   * expects (the script changed since the search) is left as it is. `caret`: where Zpět puts the caret.
+   * The focus stays where it is (the find bar). Returns how many spans were replaced (0 = no step).
+   *
+   * Applied in passes – at most one span of each element per pass, from its end – each followed by the
+   * change event and `pass`: whoever compares an element's text before and after (the shared document,
+   * the revision marks) sees one changed place, never the whole stretch between two replaced words.
+   */
+  replaceSpans(edits: readonly SpanEdit[], caret?: { blockId: string; offset: number }, pass?: () => void): number {
+    if (this.root.contentEditable === 'false') return 0; // read-only
+    // Per element and field, the last span first (earlier offsets stay valid); overlapping ones dropped.
+    const groups = new Map<string, SpanEdit[]>();
+    for (const e of edits) {
+      const k = `${e.field}:${e.blockId}`;
+      const list = groups.get(k);
+      if (list) list.push(e);
+      else groups.set(k, [e]);
+    }
+    const valueOf = (e: SpanEdit): string | null => {
+      if (e.field === 'synopsis') return this.blockEl(e.blockId) ? (this.meta.get(e.blockId)?.synopsis ?? '') : null;
+      const el = this.blockEl(e.blockId);
+      return el ? textOf(el) : null;
+    };
+    const queues: SpanEdit[][] = [];
+    for (const list of groups.values()) {
+      const now = valueOf(list[0]);
+      if (now === null) continue;
+      const q: SpanEdit[] = [];
+      let limit = Infinity;
+      for (const e of [...list].sort((x, y) => y.start - x.start)) {
+        if (e.end > limit || e.start > e.end || applyEdits(now, [e]).applied !== 1) continue;
+        q.push(e);
+        limit = e.start;
+      }
+      if (q.length) queues.push(q);
+    }
+    if (!queues.length) return 0;
+    // „Jen piš dál“ (#343, D-167): replacing in the locked text above the writing ends the lock (said), as a
+    // panel's change of it does; a synopsis is not the locked text.
+    const lb = this.lockIndex();
+    if (lb > 0) {
+      const order = this.blockOrder();
+      if (queues.some((q) => q.some((e) => e.field === 'text' && (order.get(e.blockId) ?? lb) < lb))) {
+        this.setWriteLock(false);
+        this.ev.lockEnded?.('edit');
+      }
+    }
+    this.record();
+    const at = caret ? this.blockEl(caret.blockId) : null;
+    if (caret && at) this.undoStack[this.undoStack.length - 1].caret = { id: caret.blockId, index: this.els().indexOf(at), offset: caret.offset };
+    let applied = 0;
+    for (let i = 0; queues.some((q) => i < q.length); i++) {
+      for (const q of queues) {
+        const e = q[i];
+        if (!e) continue;
+        const r = applyEdits(valueOf(e) ?? '', [e]);
+        if (!r.applied) continue;
+        applied++;
+        if (e.field === 'synopsis') this.setMeta(e.blockId, { synopsis: r.text });
+        else {
+          const el = this.blockEl(e.blockId);
+          if (el) this.setText(el, r.text);
+        }
+      }
+      this.changed();
+      pass?.();
+    }
+    this.popup.hide();
+    return applied;
   }
 
   /**

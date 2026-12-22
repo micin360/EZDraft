@@ -441,7 +441,7 @@ export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru zálohy �
 export type PreparedContent = { kind: 'import'; project: Project; name: string; note: string | null } | { kind: 'project'; project: Project };
 
 /** How the window's backup is taken at startup (WindowBackups.start, D-161). */
-export type BackupStart = { abandoned?: boolean };
+export type BackupStart = { abandoned?: boolean; /** A window of the last run (#369): exactly this backup. */ only?: string };
 
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
