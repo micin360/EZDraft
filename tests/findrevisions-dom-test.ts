@@ -151,14 +151,14 @@ inputs()[1].value = 'Jan';
   btn('Nahradit vše').click();
   refresh();
   const replaced = 'Jan sedí. Pak Jan vstane a Jan odejde.';
-  console.log('DEBUG D0', JSON.stringify(marks()));
+  eq('DEBUG D0', marks(), 0);
   ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a1' ? { ...b, text: b.text + ' Konec.' } : b)), true);
   refresh();
   await undo(); // the replacement, put onto the colleague's text
   const a1 = texts()[1];
   eq('D1 Zpět after a colleague added to the element: the replacement undone, the addition kept', a1, startTexts[1] + ' Konec.');
   const end = a1.length;
-  console.log('DEBUG D', JSON.stringify(texts()), JSON.stringify(marks()));
+  eq('DEBUG D', [texts(), marks()], 0);
   const covered = ((marks().a1 as BlockRevision | undefined)?.m ?? []).some(([s, e, r]) => r === 'r1' && s <= end - 7 && e >= end);
   eq('D2 … the addition stays marked (not the marks of the text before the replacement)', covered, true);
 }
