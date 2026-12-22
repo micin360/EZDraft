@@ -89,10 +89,12 @@ function project(): Project {
   const target = altsFor(p, 'd1')[1];
   put(p, 'd1', promoteAlt(p, blk(p, 'd1'), target.id, 30));
   eq('make main: it and the script’s version swap places', [blk(p, 'd1').text, texts(p, 'd1')], ['Ahoj.', ['Dobré ráno.', 'Nazdar.']]);
-  eq('make main of another paragraph’s alternate: nothing', promoteAlt(p, blk(p, 'a1'), target.id), null);
-  eq('edit an alternate', [updateAltText(p, target.id, 'Nazdar!'), texts(p, 'd1')], [true, ['Dobré ráno.', 'Nazdar!']]);
-  eq('edit with the same text: no change', updateAltText(p, target.id, 'Nazdar!'), false);
-  eq('discard', [discardAlt(p, target.id), texts(p, 'd1'), discardAlt(p, 'nic')], [true, ['Dobré ráno.'], false]);
+  const t2 = altsFor(p, 'd1')[1];
+  eq('…the script’s version a new alternate in the place of the one taken (the taken one removed)', [t2.id !== target.id, t2.o, p.alts!.some((a) => a.id === target.id)], [true, target.o, false]);
+  eq('make main of another paragraph’s alternate: nothing', promoteAlt(p, blk(p, 'a1'), t2.id), null);
+  eq('edit an alternate', [updateAltText(p, t2.id, 'Nazdar!'), texts(p, 'd1')], [true, ['Dobré ráno.', 'Nazdar!']]);
+  eq('edit with the same text: no change', updateAltText(p, t2.id, 'Nazdar!'), false);
+  eq('discard', [discardAlt(p, t2.id), texts(p, 'd1'), discardAlt(p, 'nic')], [true, ['Dobré ráno.'], false]);
   eq('counts by paragraph', [...altCounts(p)], [['d1', 1]]);
 }
 
@@ -193,12 +195,15 @@ function project(): Project {
   updateAltText(p, 'n1', 'Nové – kolega.');
   let n = 0;
   eq('undo over a collaborator’s edit: kept, both versions there', [applyAltStep(p, cyc, 'undo', () => `x${n++}`), texts(p, 'd1').sort()], ['kept', ['Dobré ráno.', 'Nové – kolega.']]);
-  // Repeated Zpět / Znovu over it never piles up copies.
+  // Repeated Zpět / Znovu over it never piles up copies (the step's own versions come back once each).
+  applyAltStep(p, cyc, 'redo', () => `x${n++}`);
+  applyAltStep(p, cyc, 'undo', () => `x${n++}`);
+  const once = texts(p, 'd1').sort();
   for (let i = 0; i < 3; i++) {
     applyAltStep(p, cyc, 'redo', () => `x${n++}`);
     applyAltStep(p, cyc, 'undo', () => `x${n++}`);
   }
-  eq('repeated Zpět / Znovu: no copies piled up', texts(p, 'd1').sort(), ['Dobré ráno.', 'Nové – kolega.']);
+  eq('repeated Zpět / Znovu: no copies piled up, every version there', [texts(p, 'd1').sort(), once], [once, ['Dobré ráno.', 'Nové – kolega.', 'Nové.']]);
   const q0 = project();
   saveAsAlt(q0, blk(q0, 'a1'), 1, 'k');
   blk(q0, 'a1').text = 'Petr jí.';

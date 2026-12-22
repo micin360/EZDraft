@@ -39,7 +39,7 @@ await settle();
 let ro = false;
 const said: string[] = [];
 let changes = 0;
-const view = new AltsView(panel, {
+const view: InstanceType<typeof AltsView> = new AltsView(panel, {
   editor: ed,
   paperWrap: wrap,
   project: () => p,
@@ -48,9 +48,11 @@ const view = new AltsView(panel, {
   readOnly: () => ro,
   // As the app's refresh: the editor's script into the project.
   sync: () => void (p.blocks = ed.getBlocks()),
+  // As the app's: saved and sent, the marks and the panel drawn again.
   changed: () => {
     changes++;
     p.blocks = ed.getBlocks();
+    view.refresh();
   },
   say: (t) => said.push(t),
   caretBlockId: () => caret,
