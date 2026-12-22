@@ -1,0 +1,458 @@
+/**
+ * The dialog „Úkoly a stavy“ (#348, D-174): the script's status and who it is assigned to, the project's task
+ * list (text, done, who, due date, what it points at) with the filters Vše / Moje / Otevřené / Hotové, and the
+ * project's own statuses (name + colour, order). Every change is one step of the editor's Zpět / Znovu (the
+ * host records it, as the colours' – D-147); a text is committed when its field is left or Enter is pressed.
+ */
+import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
+import { shortcutLetter } from './keys';
+import type { Project } from './types';
+import {
+  addStatus,
+  addTask,
+  byName,
+  deleteStatus,
+  deleteTask,
+  dueLabel,
+  editStatus,
+  editTask,
+  filterTasks,
+  isMine,
+  moveStatus,
+  moveTask,
+  overdue,
+  pickStatus,
+  scriptMark,
+  setWorkMark,
+  statusName,
+  statusOf,
+  statusUses,
+  STATUS_COLORS,
+  SUGGESTED_STATUSES,
+  todayIso,
+  workOf,
+  type TaskFilter,
+} from './work';
+import { SCRIPT_KEY, WORK_STATUS_NAME_MAX, WORK_STATUSES_MAX, WORK_TASK_TEXT_MAX, WORK_TASKS_MAX, type ProjectWork, type WorkRef } from './workdata';
+import { assignItems, personLabel, statusItems, type WorkUi } from './workmenus';
+
+export interface WorkViewHost {
+  project(): Project;
+  ui: WorkUi;
+  /** Why the section can't be changed now (read-only, the shared section not shown yet), else null. */
+  locked(): string | null;
+  /** Runs an edit of the section as one step of Zpět / Znovu; false = nothing changed (not recorded). */
+  edit(fn: (w: ProjectWork) => unknown, say?: string): boolean;
+  undo(): void;
+  redo(): void;
+  /** Scenes and cards a task can point at, and their names now ('' = gone). */
+  scenes(): { id: string; label: string }[];
+  cards(): { id: string; label: string }[];
+  refName(ref: WorkRef): string;
+  /** Opens what a task points at (closes the dialog). */
+  openRef(ref: WorkRef): void;
+  /** Says a short message (the app's notice bar, over the dialog). */
+  say(text: string): void;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) {
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  }
+  return b;
+}
+
+const FILTERS: { id: TaskFilter; label: string }[] = [
+  { id: 'all', label: 'Vše' },
+  { id: 'mine', label: 'Moje' },
+  { id: 'open', label: 'Otevřené' },
+  { id: 'done', label: 'Hotové' },
+];
+
+const tasksWord = (n: number) => (n === 1 ? '1 úkol' : n >= 2 && n <= 4 ? `${n} úkoly` : `${n} úkolů`);
+
+export class WorkView {
+  readonly dlg: HTMLDialogElement;
+  private body: HTMLElement;
+  private lock: HTMLElement;
+  private tab: 'tasks' | 'statuses' = 'tasks';
+  private filter: TaskFilter = 'all';
+  /** Steps made in the open dialog (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
+  private done = 0;
+  private undone = 0;
+  private shown = '';
+
+  constructor(private host: WorkViewHost) {
+    const d = (this.dlg = h('dialog', 'work-dialog'));
+    d.id = 'dlg-work';
+    d.setAttribute('aria-labelledby', 'dlg-work-title');
+    const form = h('form');
+    form.method = 'dialog';
+    const t = h('h2', '', 'Úkoly a stavy');
+    t.id = 'dlg-work-title';
+    this.lock = h('p', 'colors-lock');
+    this.lock.setAttribute('role', 'status');
+    this.lock.hidden = true;
+    this.body = h('div', 'wk-body');
+    const actions = h('div', 'dlg-actions');
+    const close = h('button', 'btn primary', 'Hotovo');
+    close.value = 'done';
+    actions.append(close);
+    form.append(t, this.lock, this.body, actions);
+    d.append(form);
+    d.addEventListener('keydown', (e) => this.onKey(e));
+    d.addEventListener('close', () => {
+      this.done = 0;
+      this.undone = 0;
+    });
+    document.body.append(d);
+  }
+
+  /** Opens the dialog on its tasks (or its statuses). */
+  open(tab: 'tasks' | 'statuses' = 'tasks') {
+    this.tab = tab;
+    this.done = 0;
+    this.undone = 0;
+    this.shown = '';
+    this.render();
+    if (!this.dlg.open) this.dlg.showModal();
+    this.focus(tab === 'tasks' ? 'new-task' : 'add-status');
+  }
+
+  /** The project changed (a collaborator, Zpět): redrawn when open, typing in a field is kept. */
+  refresh(force = false) {
+    if (!this.dlg.open) return;
+    this.render(force);
+  }
+
+  private ro(): boolean {
+    return this.host.locked() !== null;
+  }
+
+  private onKey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    // Enter in a text field commits it (change), never closes the dialog.
+    if (e.key === 'Enter' && t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'checkbox') {
+      e.preventDefault();
+      t.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+    // Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y) outside a text field: Zpět / Znovu of the changes made in this dialog.
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text')) return;
+    const k = shortcutLetter(e);
+    if (k !== 'z' && k !== 'y') return;
+    e.preventDefault();
+    if (k === 'y' || e.shiftKey) {
+      if (!this.undone) return;
+      this.undone--;
+      this.done++;
+      this.host.redo();
+    } else {
+      if (!this.done) return;
+      this.done--;
+      this.undone++;
+      this.host.undo();
+    }
+    this.refresh(true);
+  }
+
+  /** One recorded change of the section; the dialog redraws. */
+  private edit(fn: (w: ProjectWork) => unknown, say?: string): boolean {
+    if (this.ro()) return false;
+    if (!this.host.edit(fn, say)) return false;
+    this.done++;
+    this.undone = 0;
+    this.render(true);
+    return true;
+  }
+
+  private focus(key: string) {
+    this.body.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  private menu(anchor: HTMLElement, items: MenuItem[]) {
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, items, { opener: anchor });
+  }
+
+  private render(force = false) {
+    const p = this.host.project();
+    const w = workOf(p);
+    const me = this.host.ui.me();
+    const sig = JSON.stringify([w, this.tab, this.filter, me, this.host.locked()]);
+    if (!force && sig === this.shown) return;
+    // Typing in a text field of the list is never interrupted by a collaborator's change: drawn after it.
+    const active = document.activeElement as HTMLElement | null;
+    if (!force && active && this.body.contains(active) && active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'text') {
+      active.addEventListener('blur', () => this.refresh(), { once: true });
+      return;
+    }
+    this.shown = sig;
+    const why = this.host.locked();
+    this.lock.hidden = !why;
+    this.lock.textContent = why ?? '';
+    const focusKey = active && this.body.contains(active) ? active.dataset.key : undefined;
+    const ro = this.ro();
+
+    // The script's status and who it is assigned to.
+    const head = h('div', 'wk-script');
+    const sm = scriptMark(p);
+    const st = statusOf(w, sm?.s);
+    const stBtn = menuButton(btn('btn small-btn wk-pick', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav scénáře'));
+    stBtn.dataset.key = 'script-status';
+    if (st) {
+      stBtn.classList.add('wk-has-status');
+      stBtn.style.setProperty('--c', st.color);
+    }
+    stBtn.disabled = ro;
+    stBtn.addEventListener('click', () =>
+      this.menu(
+        stBtn,
+        statusItems(this.host.ui, sm?.s, (c) => {
+          // A suggested status is added in the same step as the mark (one Zpět).
+          let id = '';
+          const ok = this.edit((x) => {
+            id = pickStatus(x, c);
+            if (id || typeof c === 'string') setWorkMark(x, SCRIPT_KEY, { s: id });
+          });
+          if (!ok) return;
+          const now = statusOf(workOf(this.host.project()), id);
+          this.host.say(now ? `Stav scénáře: ${statusName(now)}.` : 'Stav scénáře zrušen.');
+        }),
+      ),
+    );
+    const aBtn = menuButton(btn('btn small-btn wk-pick', `${sm?.a ? personLabel(sm.a, me) : 'Nikomu'} ▾`, 'Komu je scénář přiřazený'));
+    aBtn.dataset.key = 'script-assign';
+    aBtn.disabled = ro;
+    aBtn.addEventListener('click', () => this.menu(aBtn, assignItems(this.host.ui, sm?.a, (x) => this.edit((y) => setWorkMark(y, SCRIPT_KEY, { a: x }), x ? `Scénář přiřazen: ${x.n}.` : 'Přiřazení scénáře zrušeno.'))));
+    head.append(h('span', 'wk-label', 'Scénář:'), h('span', 'muted small', 'stav'), stBtn, h('span', 'muted small', 'přiřazeno'), aBtn);
+
+    // Tabs
+    const tabs = h('div', 'wk-tabs');
+    tabs.setAttribute('role', 'tablist');
+    const tabBtn = (id: 'tasks' | 'statuses', label: string) => {
+      const b = btn('btn small-btn wk-tab', label);
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(this.tab === id));
+      b.dataset.key = `tab-${id}`;
+      b.addEventListener('click', () => {
+        this.tab = id;
+        this.render(true);
+        this.focus(`tab-${id}`);
+      });
+      return b;
+    };
+    tabs.append(tabBtn('tasks', `Úkoly (${w.tasks.filter((x) => !x.done).length} otevřených)`), tabBtn('statuses', `Stavy (${w.statuses.length})`));
+    const panel = h('div', 'wk-panel');
+    panel.setAttribute('role', 'tabpanel');
+    if (this.tab === 'tasks') this.renderTasks(panel, w, ro);
+    else this.renderStatuses(panel, w, ro);
+    this.body.replaceChildren(head, tabs, panel);
+    if (focusKey) this.focus(focusKey);
+  }
+
+  private renderTasks(panel: HTMLElement, w: ProjectWork, ro: boolean) {
+    const me = this.host.ui.me();
+    const add = h('div', 'wk-add');
+    const input = h('input', 'hub-input wk-new');
+    input.type = 'text';
+    input.placeholder = 'Nový úkol… (Enter přidá)';
+    input.setAttribute('aria-label', 'Text nového úkolu');
+    input.maxLength = WORK_TASK_TEXT_MAX * 2;
+    input.dataset.key = 'new-task';
+    input.disabled = ro;
+    const addBtn = btn('btn small-btn', 'Přidat', 'Přidat úkol (Enter)');
+    addBtn.disabled = ro;
+    const doAdd = () => {
+      const text = input.value;
+      if (!text.trim()) return;
+      if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
+        input.value = '';
+        this.focus('new-task');
+      } else if (!this.ro() && workOf(this.host.project()).tasks.length >= WORK_TASKS_MAX) {
+        this.host.say(`Úkolů je nejvíc, kolik projekt unese (${WORK_TASKS_MAX}) – nejdřív hotové smažte.`);
+      }
+    };
+    // Enter only (not 'change'): blur followed by a click on „Přidat“ must not add the task twice.
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); doAdd(); }
+    });
+    addBtn.addEventListener('click', doAdd);
+    add.append(input, addBtn);
+
+    const seg = h('div', 'bb-seg wk-filter');
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'Zobrazit úkoly');
+    for (const f of FILTERS) {
+      const b = btn('btn small-btn', f.label);
+      b.setAttribute('aria-pressed', String(this.filter === f.id));
+      b.dataset.key = `filter-${f.id}`;
+      b.addEventListener('click', () => {
+        this.filter = f.id;
+        this.render(true);
+        this.focus(`filter-${f.id}`);
+      });
+      seg.append(b);
+    }
+
+    const list = h('ul', 'wk-tasks');
+    list.setAttribute('aria-label', 'Úkoly projektu');
+    const shown = filterTasks(w.tasks, this.filter, me);
+    const today = todayIso();
+    for (const t of shown) {
+      const li = h('li', 'wk-task' + (t.done ? ' done' : '') + (overdue(t, today) ? ' overdue' : ''));
+      const cb = h('input');
+      cb.type = 'checkbox';
+      cb.checked = !!t.done;
+      cb.disabled = ro;
+      cb.dataset.key = `done-${t.id}`;
+      cb.setAttribute('aria-label', `Hotovo: ${t.text}`);
+      cb.addEventListener('change', () => this.edit((x) => editTask(x, t.id, { done: cb.checked }), cb.checked ? 'Úkol je hotový.' : 'Úkol je znovu otevřený.'));
+      const text = h('input', 'hub-input wk-text');
+      text.type = 'text';
+      text.value = t.text;
+      text.maxLength = WORK_TASK_TEXT_MAX * 2;
+      text.disabled = ro;
+      text.dataset.key = `text-${t.id}`;
+      text.setAttribute('aria-label', 'Text úkolu');
+      text.addEventListener('change', () => {
+        if (!text.value.trim()) {
+          text.value = t.text;
+          this.host.say('Úkol bez textu nejde uložit – smažete ho tlačítkem ×.');
+          return;
+        }
+        this.edit((x) => editTask(x, t.id, { text: text.value }));
+      });
+      const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));
+      if (isMine(t.a, me)) who.classList.add('mine');
+      who.dataset.key = `who-${t.id}`;
+      who.disabled = ro;
+      who.addEventListener('click', () => this.menu(who, assignItems(this.host.ui, t.a, (x) => this.edit((y) => editTask(y, t.id, { a: x }), x ? `Úkol přiřazen: ${x.n}.` : 'Přiřazení úkolu zrušeno.'))));
+      const due = h('input', 'hub-input wk-due');
+      due.type = 'date';
+      due.value = t.due ?? '';
+      due.disabled = ro;
+      due.dataset.key = `due-${t.id}`;
+      due.setAttribute('aria-label', `Termín${t.due ? ` (${dueLabel(t.due)}${overdue(t, today) ? ', po termínu' : ''})` : ''}`);
+      due.title = overdue(t, today) ? 'Po termínu' : 'Termín (nepovinný)';
+      due.addEventListener('change', () => this.edit((x) => editTask(x, t.id, { due: due.value })));
+      const refName = t.ref ? this.host.refName(t.ref) : '';
+      const ref = menuButton(btn('btn small-btn wk-pick', t.ref ? `→ ${refName || 'smazané'} ▾` : 'Odkaz ▾', 'Na co úkol odkazuje (scéna nebo kartička)'));
+      ref.dataset.key = `ref-${t.id}`;
+      ref.addEventListener('click', () => this.menu(ref, this.refItems(t.id, t.ref, ro)));
+      const up = btn('btn small-btn', '↑', 'Posunout výš');
+      up.dataset.key = `up-${t.id}`;
+      const down = btn('btn small-btn', '↓', 'Posunout níž');
+      down.dataset.key = `down-${t.id}`;
+      const i = w.tasks.indexOf(t);
+      up.disabled = ro || i <= 0;
+      down.disabled = ro || i >= w.tasks.length - 1;
+      up.addEventListener('click', () => this.edit((x) => moveTask(x, t.id, -1)) && this.focus(up.disabled ? `down-${t.id}` : `up-${t.id}`));
+      down.addEventListener('click', () => this.edit((x) => moveTask(x, t.id, 1)) && this.focus(`down-${t.id}`));
+      const del = btn('btn small-btn danger', '×', `Smazat úkol „${t.text}“ (Ctrl+Z vrátí)`);
+      del.dataset.key = `del-${t.id}`;
+      del.disabled = ro;
+      del.addEventListener('click', () => {
+        const next = shown[shown.indexOf(t) + 1] ?? shown[shown.indexOf(t) - 1];
+        if (this.edit((x) => deleteTask(x, t.id), 'Úkol smazán (Ctrl+Z ho vrátí).')) this.focus(next ? `text-${next.id}` : 'new-task');
+      });
+      const meta = h('div', 'wk-task-meta');
+      meta.append(who, due, ref, up, down, del);
+      if (t.by) meta.append(h('span', 'muted small', `přidal(a) ${t.by}`));
+      li.append(cb, text, meta);
+      list.append(li);
+    }
+    const count = h('p', 'muted small wk-count', shown.length ? `${tasksWord(shown.length)}${shown.length !== w.tasks.length ? ` z ${w.tasks.length}` : ''}` : w.tasks.length ? 'Filtru neodpovídá žádný úkol.' : 'Zatím žádné úkoly.');
+    count.setAttribute('role', 'status');
+    panel.append(add, seg, count, list);
+  }
+
+  private refItems(id: string, cur: WorkRef | undefined, ro: boolean): MenuItem[] {
+    const items: MenuItem[] = [];
+    if (cur) items.push({ label: `Otevřít: ${this.host.refName(cur) || 'smazané'}`, disabled: !this.host.refName(cur), action: () => this.host.openRef(cur) });
+    if (!ro) {
+      const scenes = this.host.scenes();
+      const cards = this.host.cards();
+      const on = (k: WorkRef['k'], x: string) => cur?.k === k && cur.id === x;
+      items.push(
+        { label: 'Scéna', disabled: !scenes.length, submenu: scenes.length ? scenes.map((s) => ({ label: `${on('scene', s.id) ? '✓ ' : ''}${s.label}`, action: () => void this.edit((x) => editTask(x, id, { ref: { k: 'scene', id: s.id } })) })) : undefined },
+        { label: 'Kartička', disabled: !cards.length, submenu: cards.length ? cards.map((c) => ({ label: `${on('card', c.id) ? '✓ ' : ''}${c.label}`, action: () => void this.edit((x) => editTask(x, id, { ref: { k: 'card', id: c.id } })) })) : undefined },
+        { label: 'Bez odkazu', disabled: !cur, action: () => void this.edit((x) => editTask(x, id, { ref: null })) },
+      );
+    }
+    return items;
+  }
+
+  private renderStatuses(panel: HTMLElement, w: ProjectWork, ro: boolean) {
+    const p = this.host.project();
+    panel.append(h('p', 'muted small', 'Stavy platí pro scénář, scény, kartičky, akty a sekvence. Co měl smazaný stav, se ukáže bez stavu (Ctrl+Z ho vrátí).'));
+    const list = h('ul', 'wk-statuses');
+    list.setAttribute('aria-label', 'Stavy projektu');
+    w.statuses.forEach((s, i) => {
+      const li = h('li', 'wk-status-row');
+      li.style.setProperty('--c', s.color);
+      const color = h('input', 'wk-color');
+      color.type = 'color';
+      color.value = s.color;
+      color.disabled = ro;
+      color.dataset.key = `color-${s.id}`;
+      color.setAttribute('aria-label', `Barva stavu ${statusName(s)}`);
+      color.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { color: color.value })));
+      const name = h('input', 'hub-input wk-status-input');
+      name.type = 'text';
+      name.value = s.name;
+      name.placeholder = 'Bez názvu';
+      name.maxLength = WORK_STATUS_NAME_MAX * 2;
+      name.disabled = ro;
+      name.dataset.key = `name-${s.id}`;
+      name.setAttribute('aria-label', 'Název stavu');
+      name.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { name: name.value })));
+      const uses = statusUses(p, s.id);
+      const up = btn('btn small-btn', '↑', 'Posunout výš');
+      up.dataset.key = `sup-${s.id}`;
+      up.disabled = ro || i === 0;
+      up.addEventListener('click', () => this.edit((x) => moveStatus(x, s.id, -1)) && this.focus(`sup-${s.id}`));
+      const down = btn('btn small-btn', '↓', 'Posunout níž');
+      down.dataset.key = `sdown-${s.id}`;
+      down.disabled = ro || i === w.statuses.length - 1;
+      down.addEventListener('click', () => this.edit((x) => moveStatus(x, s.id, 1)) && this.focus(`sdown-${s.id}`));
+      const del = btn('btn small-btn danger', '×', `Smazat stav „${statusName(s)}“${uses ? ` (používá ho ${uses}×)` : ''}`);
+      del.dataset.key = `sdel-${s.id}`;
+      del.disabled = ro;
+      del.addEventListener('click', () => {
+        const next = w.statuses[i + 1] ?? w.statuses[i - 1];
+        if (this.edit((x) => deleteStatus(x, s.id), `Stav smazán${uses ? ` – ${uses}× se teď ukazuje bez stavu` : ''} (Ctrl+Z ho vrátí).`)) this.focus(next ? `name-${next.id}` : 'add-status');
+      });
+      li.append(color, name, h('span', 'muted small wk-uses', uses ? `${uses}×` : 'nepoužitý'), up, down, del);
+      list.append(li);
+    });
+    const actions = h('div', 'wk-add');
+    const add = btn('btn small-btn', '+ Přidat stav');
+    add.dataset.key = 'add-status';
+    add.disabled = ro || w.statuses.length >= WORK_STATUSES_MAX;
+    if (w.statuses.length >= WORK_STATUSES_MAX) add.title = `Stavů je nejvíc, kolik projekt unese (${WORK_STATUSES_MAX}).`;
+    add.addEventListener('click', () => {
+      let id = '';
+      if (this.edit((x) => (id = addStatus(x, 'Nový stav', STATUS_COLORS[x.statuses.length % STATUS_COLORS.length])), 'Stav přidán.')) this.focus(`name-${id}`);
+    });
+    actions.append(add);
+    if (!w.statuses.length) {
+      const sug = btn('btn small-btn', 'Přidat navržené stavy', SUGGESTED_STATUSES.map((x) => x.name).join(', '));
+      sug.dataset.key = 'add-suggested';
+      sug.disabled = ro;
+      sug.addEventListener('click', () => this.edit((x) => SUGGESTED_STATUSES.forEach((s) => addStatus(x, s.name, s.color)), 'Přidány navržené stavy.') && this.focus('add-status'));
+      actions.append(sug);
+    }
+    panel.append(list, actions);
+  }
+}

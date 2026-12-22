@@ -23,7 +23,7 @@ import { peopleSection } from './peopleview';
 import type { Person, PersonRole } from './people';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
-import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
+import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -863,7 +863,9 @@ export class CloudController {
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     if (!live()) return;
     let mine: CollabSession | null = null;
-    const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events(() => mine));
+    // The host goes on after a short wait (its own document); a window joining waits longer for the host's (#381).
+    const t = new LocalTransport(room, { answerWaitMs: isHost ? LOCAL_HOST_ANSWER_WAIT_MS : LOCAL_ANSWER_WAIT_MS });
+    const s = new CollabSession(t, 'editor', this.me(), this.events(() => mine));
     mine = s;
     this.session = s;
     this.sessionLoads = loads;
@@ -1112,6 +1114,7 @@ export class CloudController {
     if (!p.beatBoard.canvas.chrono) unknown.add('bchr');
     if (!p.beatBoard.canvas.seq) unknown.add('bseq');
     if (!p.beatBoard.canvas.tags) unknown.add('btag');
+    // Not the Beat Board's marks (D-174): an older file without them opens unlocked; their edits only add (boardWorkPartial).
     this.markGen.set(pid, (this.markGen.get(pid) ?? 0) + 1);
     this.addMarks(pid, unknown);
     // Locked at once – before any edit can make the section known but incomplete (D-090 (4)).
