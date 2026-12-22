@@ -227,3 +227,6 @@ export const authApi: Record<string, unknown> = {};
 /** The Auth instance the calls get (its languageCode and currentUser). */
 export const authInstance: Record<string, unknown> = {};
 export const firebase = async () => ({ db: {}, auth: authInstance, A: authApi, F });
+/** auth.ts asks for the cache to be cleared on sign-out: nothing to clear here. */
+export const cacheClears = { n: 0 };
+export const requestCacheClear = () => void cacheClears.n++;

@@ -83,11 +83,12 @@ await check('viewer link: no update', setDoc(doc(ed, 'projects/p2/updates/u9'), 
 // only with a verified e-mail that is listed; a Správce manages the people and the link; an account whose
 // e-mail is not verified is not signed in at all.
 await env.withSecurityRulesDisabled(async (c) => {
-  await setDoc(doc(c.firestore(), 'projects/q1'), { owner: 'owner', link: 'off', visitors: ['old'], stateVersion: 'v1', title: 'Q' });
-  await setDoc(doc(c.firestore(), 'projects/q1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: b(1) });
-  await setDoc(doc(c.firestore(), 'teams/q1'), { people: ['adm@example.com', 'edi@example.com', 'rea@example.com'], roles: { 'adm@example.com': 'admin', 'edi@example.com': 'editor', 'rea@example.com': 'viewer' } });
-  await setDoc(doc(c.firestore(), 'projects/q3'), { owner: 'owner', link: 'view', visitors: [], stateVersion: 'v1', title: 'L' });
-  await setDoc(doc(c.firestore(), 'teams/q3'), { people: ['rea@example.com'], roles: { 'rea@example.com': 'viewer' } });
+  const db = c.firestore();
+  await setDoc(doc(db, 'projects/q1'), { owner: 'owner', link: 'off', visitors: ['old'], stateVersion: 'v1', title: 'Q' });
+  await setDoc(doc(db, 'projects/q1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: b(1) });
+  await setDoc(doc(db, 'teams/q1'), { people: ['adm@example.com', 'edi@example.com', 'rea@example.com'], roles: { 'adm@example.com': 'admin', 'edi@example.com': 'editor', 'rea@example.com': 'viewer' } });
+  await setDoc(doc(db, 'projects/q3'), { owner: 'owner', link: 'view', visitors: [], stateVersion: 'v1', title: 'L' });
+  await setDoc(doc(db, 'teams/q3'), { people: ['rea@example.com'], roles: { 'rea@example.com': 'viewer' } });
 });
 const adm = ctx('adm', 'adm@example.com');
 const edi = ctx('edi', 'EDI@example.com'); // the token's case does not matter
