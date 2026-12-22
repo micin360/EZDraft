@@ -1,0 +1,44 @@
+# Shared test of a merge-gate batch (D-186): type check, the full test suite and the web build
+# for every push to a gate/** branch, plus manual runs. Nothing else (other branches, pull
+# requests, main) triggers it – sessions keep testing locally. Read-only: no secrets, no deploy.
+# Rust tests (cargo test) stay local in the gate and run only when src-tauri changes.
+name: Gate
+
+on:
+  push:
+    branches: ['gate/**']
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner operating system
+        type: choice
+        options: [windows-latest, ubuntu-latest]
+        default: windows-latest
+
+permissions:
+  contents: read
+
+# A newer push to the same gate branch cancels the older run on the same operating system.
+concurrency:
+  group: gate-${{ github.ref }}-${{ inputs.os || 'windows-latest' }}
+  cancel-in-progress: true
+
+jobs:
+  test-build:
+    name: Test and build (${{ inputs.os || 'windows-latest' }})
+    runs-on: ${{ inputs.os || 'windows-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      # Type check of the app first, so a type error fails in seconds, not after the suites.
+      - run: npm run typecheck
+      # npm test = type check of the tests + every suite, exactly as package.json defines it.
+      - run: npm test
+      - run: npm run build
