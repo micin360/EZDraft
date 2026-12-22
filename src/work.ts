@@ -113,11 +113,15 @@ export const isMine = (a: WorkPerson | undefined, me: WorkPerson | null): boolea
 
 // ------------------------------------------------------------------ statuses
 
-/** Statuses offered when the project has none yet (written only when used). */
-export const SUGGESTED_STATUSES: readonly { name: string; color: string }[] = [
-  { name: 'Rozpracováno', color: '#f5a524' },
-  { name: 'K revizi', color: '#3e8ef7' },
-  { name: 'Hotovo', color: '#2fbf71' },
+/**
+ * Statuses offered when the project has none yet (written only when used). Each has its own fixed id: two
+ * devices adding them at the same time (a shared project, two copies of a file) write the same items – never
+ * each one twice, and a status picked on either device stays picked (#348).
+ */
+export const SUGGESTED_STATUSES: readonly { id: string; name: string; color: string }[] = [
+  { id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' },
+  { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' },
+  { id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' },
 ];
 
 /** Colours offered for a new status, in turn. */
@@ -193,10 +197,10 @@ export function setBoardMark(b: BeatBoardData, key: string, patch: MarkPatch): b
 
 // ------------------------------------------------------------------ statuses edits
 
-/** Adds a status (a name and a colour); its id, or '' when the list is full. */
-export function addStatus(w: ProjectWork, name: string, color: string): string {
+/** Adds a status (a name and a colour; `id` = a suggested status' own); its id, or '' when the list is full. */
+export function addStatus(w: ProjectWork, name: string, color: string, id = 'st' + uid()): string {
   if (w.statuses.length >= WORK_STATUSES_MAX) return '';
-  const s = cleanStatus({ id: 'st' + uid(), name, color });
+  const s = cleanStatus({ id, name, color });
   if (!s) return '';
   w.statuses.push(s);
   return s.id;
@@ -208,7 +212,14 @@ export function addStatus(w: ProjectWork, name: string, color: string): string {
  */
 export function addSuggestedStatuses(w: ProjectWork): boolean {
   if (w.statuses.length) return false;
-  return SUGGESTED_STATUSES.map((s) => addStatus(w, s.name, s.color)).some(Boolean);
+  return SUGGESTED_STATUSES.map((s) => addStatus(w, s.name, s.color, s.id)).some(Boolean);
+}
+
+/** A suggested status (picked in a menu): its own id – the one already in the project, else added. */
+function addSuggested(w: ProjectWork, c: { name: string; color: string }): string {
+  const sug = SUGGESTED_STATUSES.find((s) => s.name === c.name && s.color === c.color);
+  if (sug && w.statuses.some((s) => s.id === sug.id)) return sug.id;
+  return addStatus(w, c.name, c.color, sug?.id);
 }
 
 /** A status picked in a menu: an existing id ('' = none), or a suggested one to add first. */
@@ -216,7 +227,7 @@ export type StatusChoice = string | { name: string; color: string };
 
 /** The id of a picked status – a suggested one is added (in the same edit as the mark: one Zpět step); '' = none or full. */
 export function pickStatus(w: ProjectWork, c: StatusChoice): string {
-  return typeof c === 'string' ? c : addStatus(w, c.name, c.color);
+  return typeof c === 'string' ? c : addSuggested(w, c);
 }
 
 export function editStatus(w: ProjectWork, id: string, patch: { name?: string; color?: string }): boolean {

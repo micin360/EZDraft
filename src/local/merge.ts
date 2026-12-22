@@ -15,8 +15,9 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
+import { clearMarks, flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
@@ -428,9 +429,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   b.read(base);
 
-  a.pushBlocks(local.blocks);
+  // Formatting (#353) as the text: each side writes only its own changes against the base.
+  a.pushBlocks(local.blocks, groupMarks(local.textMarks));
   a.pushData(local);
-  b.pushBlocks(remote.blocks);
+  b.pushBlocks(remote.blocks, groupMarks(remote.textMarks));
   b.pushData(remote);
 
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
@@ -551,6 +553,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.branches && !remote.branches) delete merged.branches;
   a.doc.destroy();
   b.doc.destroy();
+  // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).
+  const fmtMerged = groupMarks(merged.textMarks);
+  const fmtText = new Map(merged.blocks.map((x) => [x.id, x.text]));
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
 
   // Split / joined elements (#32): the base and the other side cut at the same places, every part
@@ -605,6 +610,43 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
     if (dual === 1 && m.type === 'character') m.dual = 1;
     else delete m.dual;
+  }
+  // Formatting follows the final texts (#353): the merged one where the document had the element, else the side's
+  // whose element it is (a split-off part) – moved by the change of the text (markers stay unformatted).
+  {
+    const sides: [Map<string, Span[]>, Map<string, string>][] = [
+      [fmtMerged, fmtText],
+      [groupMarks(local.textMarks), new Map(local.blocks.map((x) => [x.id, x.text]))],
+      [groupMarks(remote.textMarks), new Map(remote.blocks.map((x) => [x.id, x.text]))],
+    ];
+    const fitted = new Map<string, Span[]>();
+    const fmtBase = groupMarks(base.textMarks);
+    for (const m of merged.blocks) {
+      // An element both sides have whose text at most one of them changed: the formatting merged per character
+      // against the base – also when it was moved (the document re-inserts a moved element with one side's).
+      // Both changed the text: the document's merge of it, which follows every edit.
+      const o = B.get(m.id);
+      const l = L.get(m.id);
+      const r = R.get(m.id);
+      if (!ap.views.has(m.id) && o && l && r && (l.text === o.text || r.text === o.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
+      const src = sides.find(([, t]) => t.has(m.id));
+      const spans = src?.[0].get(m.id);
+      if (src && spans?.length) fitted.set(m.id, shiftMarks(spans, src[1].get(m.id)!, m.text));
+    }
+    // Conflict markers themselves have no formatting (D-175).
+    for (const m of merged.blocks) {
+      const spans = fitted.get(m.id);
+      if (!spans || !/⟦|\{\{/.test(m.text)) continue;
+      fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
+    }
+    const marks = flatMarks(fitted, merged.blocks);
+    if (marks.length) merged.textMarks = marks;
+    else delete merged.textMarks;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -760,7 +802,16 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0]));
+  // The formatting (#353) of an element counts only when it has some, so plain projects compare as before.
+  const blocks = (p: Project) => {
+    const fmt = groupMarks(p.textMarks);
+    return stableStringify(
+      p.blocks.map((x) => {
+        const fk = spansKey(tidy(fmt.get(x.id) ?? [], x.text.length));
+        return [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(fk ? [fk] : [])];
+      }),
+    );
+  };
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);

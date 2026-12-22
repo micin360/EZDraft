@@ -31,6 +31,7 @@ import {
   scriptMark,
   setBoardMark,
   setWorkMark,
+  statusOf,
   statusUses,
   workOf,
   type WorkStep,
@@ -437,6 +438,79 @@ const PETR = { n: 'Petr' };
   net();
   eq('a deletion and a move by one keep the other’s edit', a.read(start).work!.tasks.map((t) => t.text), b.read(project()).work!.tasks.map((t) => t.text));
   eq('… and the edit is there', a.read(start).work!.tasks.some((t) => t.text === 'C – kolega'), true);
+}
+
+// ---- the suggested statuses added on two devices at the same time (#348): their own ids – no status twice,
+// every pick kept (a shared project, then two copies of a file)
+{
+  const link = (x: SyncEngine, y: SyncEngine) => {
+    const qx: Uint8Array[] = [];
+    const qy: Uint8Array[] = [];
+    x.doc.on('update', (u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && qy.push(u));
+    y.doc.on('update', (u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && qx.push(u));
+    return () => {
+      while (qx.length || qy.length) {
+        for (const u of qx.splice(0)) Y.applyUpdate(x.doc, u, REMOTE_ORIGIN);
+        for (const u of qy.splice(0)) Y.applyUpdate(y.doc, u, REMOTE_ORIGIN);
+      }
+    };
+  };
+  const start = project();
+  ensureWork(start);
+  workPartial.delete(start);
+  const a = new SyncEngine('inline');
+  const b = new SyncEngine('inline');
+  const net = link(a, b);
+  a.seed(start);
+  net();
+  const pa = a.read(start);
+  const pb = b.read(project());
+  // Offline at the same time: A adds them on the Beat Board and picks one for a card; B picks „Hotovo (navržený)“
+  // for the script and adds the rest for another card.
+  const addA = editWork(pa, (w) => addSuggestedStatuses(w))!;
+  eq('A adds the suggested statuses (one step)', [!!addA, pa.work!.statuses.length], [true, 3]);
+  const aReview = pa.work!.statuses.find((s) => s.name === 'K revizi')!.id;
+  setBoardMark(pa.beatBoard, cardKey('b1'), { s: aReview });
+  const bDone = pickStatus(pb.work!, { name: 'Hotovo', color: '#2fbf71' });
+  setWorkMark(pb.work!, 'p', { s: bDone });
+  eq('B: one more suggestion picked = the same status, not a second one', [pickStatus(pb.work!, { name: 'Hotovo', color: '#2fbf71' }), pb.work!.statuses.length], [bDone, 1]);
+  const bWip = pickStatus(pb.work!, { name: 'Rozpracováno', color: '#f5a524' });
+  setBoardMark(pb.beatBoard, cardKey('b2'), { s: bWip });
+  a.pushData(pa);
+  b.pushData(pb);
+  net();
+  for (const [who, p] of [['A', a.read(start)], ['B', b.read(project())]] as const) {
+    const w = p.work!;
+    eq(`${who}: each suggested status once`, w.statuses.map((s) => s.name).sort(), ['Hotovo', 'K revizi', 'Rozpracováno']);
+    eq(`${who}: the same order on both devices`, w.statuses.map((s) => s.id), a.read(start).work!.statuses.map((s) => s.id));
+    eq(`${who}: every pick kept and shown`, [statusOf(w, boardMark(p.beatBoard, cardKey('b1'))?.s)?.name, statusOf(w, boardMark(p.beatBoard, cardKey('b2'))?.s)?.name, statusOf(w, w.marks.p?.s)?.name], ['K revizi', 'Rozpracováno', 'Hotovo']);
+  }
+  eq('the shared document: each suggested status one item', [...a.doc.getMap('wst').keys()].sort(), ['st-sug-done', 'st-sug-review', 'st-sug-wip']);
+  // Zpět of A's addition after B added the same ones (the same items now): they go on both devices – the marks
+  // keep their ids (shown „Bez stavu“), the suggested statuses added again show them again (known, D-174).
+  const pa2 = a.read(start);
+  eq('A: Zpět of the addition', applyWorkStep(pa2, addA, 'undo'), 'applied');
+  a.pushData(pa2);
+  net();
+  const pb2 = b.read(project());
+  eq('… B: no statuses, its marks keep their ids', [pb2.work!.statuses.length, pb2.work!.marks.p?.s, boardMark(pb2.beatBoard, cardKey('b2'))?.s], [0, 'st-sug-done', 'st-sug-wip']);
+  addSuggestedStatuses(pb2.work!);
+  eq('… added again: B\'s picks shown again', [statusOf(pb2.work!, pb2.work!.marks.p?.s)?.name, statusOf(pb2.work!, boardMark(pb2.beatBoard, cardKey('b2'))?.s)?.name], ['Hotovo', 'Rozpracováno']);
+  // Two copies of a file (merge of files): the same.
+  const base = project();
+  delete base.work;
+  const local = clone(base);
+  const remote = clone(base);
+  addSuggestedStatuses(ensureWork(local));
+  setBoardMark(local.beatBoard, cardKey('b1'), { s: local.work!.statuses[1].id });
+  addSuggestedStatuses(ensureWork(remote));
+  setBoardMark(remote.beatBoard, cardKey('b2'), { s: remote.work!.statuses[2].id });
+  const m = merge3(base, local, remote).project;
+  eq('files: each suggested status once, both picks shown, no conflict', [m.work!.statuses.map((s) => s.name), statusOf(m.work!, boardMark(m.beatBoard, cardKey('b1'))?.s)?.name, statusOf(m.work!, boardMark(m.beatBoard, cardKey('b2'))?.s)?.name, m.mergeConflicts?.length ?? 0], [['Rozpracováno', 'K revizi', 'Hotovo'], 'K revizi', 'Hotovo', 0]);
+  // A status the user adds stays its own (a new id each time), even with a suggested status' name.
+  const own = project();
+  const w = ensureWork(own);
+  eq('own statuses: a new id each, never a suggested one', new Set([addStatus(w, 'Hotovo', '#2fbf71'), addStatus(w, 'Hotovo', '#2fbf71')]).size, 2);
 }
 
 // ---- file merges

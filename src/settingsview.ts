@@ -107,6 +107,12 @@ function build(): HTMLDialogElement {
           <label class="set-radio"><input type="checkbox" name="smartPunctuation" aria-describedby="set-typing-hint"><span><b>Typografické uvozovky a pomlčky</b><small>${SMART_PUNCT_HINT}</small></span></label>
           <label class="set-radio"><input type="checkbox" name="focusFullscreen"><span><b>Režim soustředění na celou obrazovku</b><small>Režim soustředění (Ctrl+Shift+F) přepne i okno na celou obrazovku; po ukončení se vrátí.</small></span></label>
           <p id="set-typing-hint" class="muted small">Platí jen pro nově psaný text – napsaný ani vložený text se nemění. Náhradu vrátí Zpět (Ctrl+Z), zůstane napsaný znak.</p>
+          <fieldset class="set-radios">
+            <legend>Lišta formátování (tučné, kurzíva, podtržení, přeškrtnutí, zvýraznění)</legend>
+            <label class="set-radio"><input type="radio" name="formatBar" value="bottom"><span><b>Lišta dole</b><small>Vždy po ruce pod scénářem.</small></span></label>
+            <label class="set-radio"><input type="radio" name="formatBar" value="bubble"><span><b>Bublina nad výběrem</b><small>Ukáže se jen nad vybraným textem.</small></span></label>
+            <label class="set-radio"><input type="radio" name="formatBar" value="off"><span><b>Skrýt</b><small>Zkratky (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+X, Ctrl+Shift+A) a paleta příkazů (Ctrl+K) fungují dál.</small></span></label>
+          </fieldset>
         </section>
         <section class="set-sec" aria-labelledby="set-h-versions">
           <h3 id="set-h-versions">Verze projektu</h3>
@@ -213,6 +219,11 @@ function build(): HTMLDialogElement {
     const box = d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!;
     box.addEventListener('change', () => stored(setSetting(k, box.checked ? 'on' : 'off')));
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="formatBar"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) stored(setSetting('formatBar', r.value === 'bubble' ? 'bubble' : r.value === 'off' ? 'off' : 'bottom'));
+    });
+  }
   const focusFull = d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!;
   focusFull.addEventListener('change', () => stored(setSetting('focusFullscreen', focusFull.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
@@ -268,6 +279,8 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   for (const k of ['autoCapitalize', 'smartPunctuation'] as const) d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked = getSetting(k) === 'on';
   d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!.checked = getSetting('focusFullscreen') === 'on';
+  const bar = getSetting('formatBar');
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="formatBar"]')) r.checked = r.value === bar;
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   const orphans = projectSettings?.orphanMode() ?? 'keep';
