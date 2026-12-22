@@ -63,7 +63,7 @@ const bd = new SceneBreakdown(panel, {
   project: () => p,
   scenes: () => scenes,
   currentScene: () => at,
-  change: () => {},
+  step: () => false, say: () => {}, modeActive: () => false, toggleMode: () => {}, tag: () => {}, exportSheet: () => {}, prompt: async () => null,
   openInBible: () => {},
   showPanel: () => {},
   readOnly: () => false,
