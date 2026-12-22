@@ -11,11 +11,18 @@ const CLS: Record<StyleKind, string> = { bold: 'fm-b', italic: 'fm-i', underline
 /** Whether a node is a span of formatted text. */
 export const isFmSpan = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === 1 && (n as HTMLElement).tagName === 'SPAN' && (n as HTMLElement).classList.contains(FM_CLASS);
 
+/** The class of the character a footnote's mark stands after (#359; the number is drawn by CSS after it). */
+export const FN_CLASS = 'fm-fn';
+
 /** A span of formatted text. */
 export function fmSpan(t: string, f: Format): HTMLSpanElement {
   const s = document.createElement('span');
-  s.className = [FM_CLASS, ...STYLE_KINDS.filter((k) => f[k]).map((k) => CLS[k])].join(' ');
+  s.className = [FM_CLASS, ...STYLE_KINDS.filter((k) => f[k]).map((k) => CLS[k]), ...(f.fn ? [FN_CLASS] : [])].join(' ');
   if (isHlColor(f.highlight)) s.dataset.hl = f.highlight;
+  if (f.fn) {
+    s.dataset.fn = f.fn.id;
+    s.dataset.fnText = f.fn.text;
+  }
   s.textContent = t;
   return s;
 }
@@ -26,12 +33,13 @@ export function spanFormat(el: HTMLElement): Format {
   for (const k of STYLE_KINDS) if (el.classList.contains(CLS[k])) f[k] = true;
   const hl = el.dataset.hl;
   if (isHlColor(hl)) f.highlight = hl;
+  if (el.classList.contains(FN_CLASS) && el.dataset.fn) f.fn = { id: el.dataset.fn, text: el.dataset.fnText ?? '' };
   return f;
 }
 
 /** The nodes that draw pieces of text (plain text as text nodes). */
 export function runNodes(runs: readonly Run[]): Node[] {
-  return runs.map((r) => (STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight ? fmSpan(r.t, r.f) : document.createTextNode(r.t)));
+  return runs.map((r) => (STYLE_KINDS.some((k) => r.f[k]) || r.f.highlight || r.f.fn ? fmSpan(r.t, r.f) : document.createTextNode(r.t)));
 }
 
 /**

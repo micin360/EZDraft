@@ -3,7 +3,7 @@
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
-import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules } from './paginate';
+import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, withoutNotes } from './paginate';
 import { dualPairs, dualWidth } from './dual';
 import { isOmittedScene, parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
@@ -28,6 +28,8 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
   // An omitted scene (#355, D-173 Q2 a): a strip with 0 pages – nothing of it is shot.
   if (isOmittedScene(blocks, scene)) return 0;
+  // Footnotes (#359) are no screen time: not counted.
+  rules = withoutNotes(rules);
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
   // Working notes (#341, D-165) take no room on the page.

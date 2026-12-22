@@ -23,6 +23,8 @@ export interface FormatBarHost {
   canEdit(): boolean;
   /** A Mac / iPad keyboard (⌘ instead of Ctrl). */
   mac: boolean;
+  /** „Vložit poznámku pod čarou“ (#359, D-177): no shortcut of its own (Ctrl+Shift+F is taken). */
+  footnote?: () => unknown;
 }
 
 /** The shortcuts as written in tooltips and the registry (⌘ on a Mac – displayKeys). */
@@ -79,6 +81,7 @@ export class FormatBar {
   private hlBtn: HTMLButtonElement;
   private hlMore: HTMLButtonElement;
   private clearBtn: HTMLButtonElement;
+  private fnBtn: HTMLButtonElement | null = null;
   private pal: HTMLDivElement;
   private mode: BarMode;
 
@@ -122,6 +125,12 @@ export class FormatBar {
     const hl = mk('span', 'fmt-hl-group');
     hl.append(this.hlBtn, this.hlMore, this.pal);
     this.el.append(hl, this.clearBtn);
+    const fn = h.footnote;
+    if (fn) {
+      this.fnBtn = this.button('fmt-btn fmt-fn', 'Vložit poznámku pod čarou', 'Vložit poznámku pod čarou za znak před kurzorem', () => fn());
+      this.fnBtn.append(icon('footnote'));
+      this.el.append(this.fnBtn);
+    }
     this.el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !this.pal.hidden) {
         e.preventDefault();
@@ -189,7 +198,7 @@ export class FormatBar {
       b.disabled = !can;
     }
     this.hlBtn.setAttribute('aria-pressed', String(!!st?.highlight));
-    for (const b of [this.hlBtn, this.hlMore, this.clearBtn]) b.disabled = !can;
+    for (const b of [this.hlBtn, this.hlMore, this.clearBtn, this.fnBtn]) if (b) b.disabled = !can;
     for (const b of Array.from(this.pal.querySelectorAll<HTMLButtonElement>('button'))) b.setAttribute('aria-pressed', String((b.dataset.hl ?? null) === (st?.highlight ?? null) && !!b.dataset.hl));
     this.el.classList.toggle('bottom', this.mode === 'bottom');
     this.el.classList.toggle('bubble', this.mode === 'bubble');
@@ -233,6 +242,8 @@ export class FormatBar {
       { id: 'format.highlight', label: 'Zvýraznit text', group: 'Formát', keys: FORMAT_KEYS.highlight, keywords: 'zvýraznění barva highlight marker', when, run: () => ed.toggleHighlight(getSetting('formatColor')) },
       { id: 'format.clear', label: 'Vymazat formátování', group: 'Formát', keywords: 'zrušit formát clear formatting', when, run: () => ed.clearFormat() },
     ]);
+    const fn = this.h.footnote;
+    if (fn) registerCommands([{ id: 'footnote.insert', label: 'Vložit poznámku pod čarou', group: 'Formát', keywords: 'poznámka pod čarou footnote číslo vysvětlivka', when, run: () => void fn() }]);
   }
 }
 

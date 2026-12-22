@@ -50,6 +50,8 @@ const PATHS = {
   swap: 'M2.75 5.5h10.5M10.5 2.75l2.75 2.75-2.75 2.75M13.25 10.5H2.75M5.5 7.75 2.75 10.5l2.75 2.75',
   // The stash (#355): a box with a lid – material put aside.
   archive: 'M2 3.25h12v2.5H2zM3 5.75v6.5c0 .4.35.75.75.75h8.5c.4 0 .75-.35.75-.75v-6.5M6.5 8.25h3',
+  // A footnote (#359, D-177): lines of text with a raised „1“ after the first.
+  footnote: 'M2.75 5h6.5M2.75 8.5h10.5M2.75 12h10.5M11.25 3.25 12.5 2.5v3.75',
 } as const;
 
 export type IconName = keyof typeof PATHS;
