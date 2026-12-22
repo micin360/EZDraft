@@ -129,6 +129,24 @@ eq('… not the end of an act (G4)', ['KONEC AKTU', 'Konec 1. aktu', 'END OF ACT
   eq('split action, then the act on a new page', [sp.splits.has(1), sp.splits.has(2), sp.breaks.has(2), sp.blockPage[2] > sp.blockPage[1], sp.blockPage[3] === sp.blockPage[2]], [true, false, true, true, true]);
   eq('… the act starts at the top of the page after the action ends', sp.blockPage[2], Math.max(...(sp.splits.get(1) ?? []).map((s) => s.page)) + 1);
 }
+{
+  // General text breaks across pages like action (#339): at a sentence end, no (MORE) / (CONT'D).
+  const sent = 'Věta o něčem dlouhém, co se děje v místnosti a venku. ';
+  const fill = (k: number): [ElementType, string][] => Array.from({ length: k }, () => ['action', 'x'] as [ElementType, string]);
+  const rows = (t: ElementType): [ElementType, string][] => [...fill(6), [t, sent.repeat(12).trim()], ['scene', 'INT. B - DEN']];
+  const act = paginateLines(bl(rows('action')), 20);
+  const gen = paginateLines(bl(rows('general')), 20);
+  const gs = gen.splits.get(6) ?? [];
+  eq('general breaks where action does (setup: action breaks)', [act.splits.has(6), gs.map((s) => [s.offset, s.page, s.pad])], [true, (act.splits.get(6) ?? []).map((s) => [s.offset, s.page, s.pad])]);
+  eq('… at the end of a sentence, without (MORE) / (CONT\'D), not moved whole', [gs.length, sent.repeat(12).slice(0, gs[0]?.offset).endsWith('. '), gs.some((s) => s.more || s.contd), gen.breaks.has(6), gen.blockPage[6]], [1, true, false, false, 1]);
+  eq('… the same page count as action', gen.pageCount, act.pageCount);
+  const any = paginateLines(bl(rows('general')), 20, undefined, { width: 60, anywhere: true });
+  eq('… with the anywhere rule: between lines like action', (any.splits.get(6) ?? []).map((s) => s.offset), (paginateLines(bl(rows('action')), 20, undefined, { width: 60, anywhere: true }).splits.get(6) ?? []).map((s) => s.offset));
+  const tight = paginateLines(bl([...fill(10), ['general', sent.repeat(12).trim()]]), 20);
+  eq('… under 2 lines left: moved whole as before', [tight.splits.has(10), tight.breaks.has(10)], [false, true]);
+  const shot = paginateLines(bl(rows('shot')), 20);
+  eq('a shot is still not broken', [shot.splits.has(6), shot.breaks.has(6)], [false, true]);
+}
 
 // ---- autocomplete: shots like transitions
 {
