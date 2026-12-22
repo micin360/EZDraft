@@ -118,16 +118,11 @@
             <div class="export-wrap">
               <div class="export-card">
                 <h2>Export</h2>
-                <p class="muted">Exportujte scénář do PDF nebo vytiskněte včetně titulní strany, revizí a poznámek.</p>
-                <button class="btn primary" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+                <p class="muted">Scénář do PDF (tisk s titulní stranou, revizemi, poznámkami, vodoznakem a rozsahem stran), Final Draftu (.fdx), Fountainu nebo prostého textu – předvolby si můžete uložit.</p>
+                <button class="btn primary" data-action="exportScript" data-icon="printer" aria-label="Exportovat scénář (Ctrl+P)" title="Exportovat scénář – PDF, Final Draft, Fountain, prostý text (Ctrl+P otevře PDF)">Exportovat scénář…</button>
                 <p class="muted">Sides pro herce: jen strany s vybranými postavami nebo scénami, s původními čísly stran a přeškrtnutými ostatními scénami.</p>
                 <div class="export-row">
                   <button class="btn" data-action="sides" aria-label="Sides pro herce do PDF" title="Sides pro herce do PDF – výběr postav nebo scén">Sides (PDF)</button>
-                </div>
-                <p class="muted">Pro jiné scenáristické programy: Final Draft (.fdx) s titulní stranou, synopsemi a zamčenými čísly scén, nebo Fountain (čistý text).</p>
-                <div class="export-row">
-                  <button class="btn" data-action="exportFdx" aria-label="Export do Final Draftu (.fdx)">Final Draft (.fdx)</button>
-                  <button class="btn" data-action="exportFountain" aria-label="Export do formátu Fountain (.fountain)">Fountain (.fountain)</button>
                 </div>
                 <p class="muted">Osnova Beat Boardu: akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná.</p>
                 <div class="export-row">
@@ -215,32 +210,59 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-print">
+    <dialog id="dlg-print" class="export-dialog">
       <form id="form-print" method="dialog">
-        <h2>Tisk / export do PDF</h2>
+        <h2>Exportovat scénář</h2>
+        <div class="export-presets">
+          <label>Předvolba <select name="preset" aria-label="Předvolba exportu"></select></label>
+          <button type="button" class="btn" data-preset="save" title="Uložit současné volby jako pojmenovanou předvolbu (jen v tomto zařízení)">Uložit jako…</button>
+          <button type="button" class="btn" data-preset="delete" title="Smazat vybranou předvolbu">Smazat</button>
+        </div>
+        <fieldset class="export-formats">
+          <legend>Formát</legend>
+          <label class="check"><input type="radio" name="format" value="pdf" /> PDF / tisk</label>
+          <label class="check"><input type="radio" name="format" value="fdx" /> Final Draft (.fdx)</label>
+          <label class="check"><input type="radio" name="format" value="fountain" /> Fountain (.fountain)</label>
+          <label class="check"><input type="radio" name="format" value="txt" /> Prostý text (.txt)</label>
+        </fieldset>
         <label class="check"><input type="checkbox" name="titlePage" /> Titulní strana</label>
-        <label class="check"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
-        <fieldset>
+        <label class="check" data-formats="pdf txt"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
+        <label class="check" data-formats="txt"><input type="checkbox" name="paginated" /> Po stranách jako PDF (čísla stran, (MORE) / (CONT'D)); vypnuto = souvislý text</label>
+        <div class="export-row2" data-formats="pdf txt">
+          <label>Rozsah stran <input name="pages" class="bible-input" placeholder="všechny (např. 1-5, 8, 12-)" autocomplete="off" maxlength="200" aria-describedby="export-pages-error" /></label>
+          <label data-formats="pdf"
+            >Papír
+            <select name="paper" class="bible-input">
+              <option value="project">Podle projektu</option>
+              <option value="a4">A4</option>
+              <option value="letter">US Letter</option>
+            </select>
+          </label>
+        </div>
+        <p class="export-pages-error" id="export-pages-error" role="alert" hidden></p>
+        <p class="muted export-paper-note" data-formats="pdf" hidden></p>
+        <label class="export-watermark" data-formats="pdf">Vodoznak <input name="watermark" class="bible-input" placeholder="např. KONCEPT nebo jméno příjemce" autocomplete="off" maxlength="60" /></label>
+        <fieldset data-formats="pdf">
           <legend>Revize</legend>
           <label class="check"><input type="radio" name="revisions" value="stripe" /> Barevný pruh na okraji revidovaných stránek</label>
           <label class="check"><input type="radio" name="revisions" value="page" /> Celé stránky v barvě revize</label>
           <label class="check"><input type="radio" name="revisions" value="off" /> Nezobrazovat revize</label>
           <label class="check"><input type="checkbox" name="onlyRevised" /> Tisknout jen stránky změněné v aktuální revizi</label>
         </fieldset>
-        <label class="check"><input type="checkbox" name="colors" /> Barvy záhlaví scén a postav (jak je ukazuje editor – postavy jen se zapnutým Zvýraznit postavy)</label>
-        <label class="check"><input type="checkbox" name="inlineNotes" /> Pracovní poznámky na okraj stránky (počet a čísla stran se nemění; co se nevejde, je celé na konci)</label>
-        <div class="print-sources-row">
+        <label class="check" data-formats="pdf"><input type="checkbox" name="colors" /> Barvy záhlaví scén a postav (jak je ukazuje editor – postavy jen se zapnutým Zvýraznit postavy)</label>
+        <label class="check" data-formats="pdf"><input type="checkbox" name="inlineNotes" /> Pracovní poznámky na okraj stránky (počet a čísla stran se nemění; co se nevejde, je celé na konci)</label>
+        <div class="print-sources-row" data-formats="pdf">
           <label class="check"><input type="checkbox" name="sources" /> Připojit stránku Zdroje (citace ve scénáři a seznam citovaných zdrojů)</label>
           <label class="print-style">Citační styl projektu <select name="citeStyle" class="bible-input" aria-label="Citační styl projektu"></select></label>
         </div>
-        <fieldset>
+        <fieldset data-formats="pdf">
           <legend>ScriptNotes</legend>
           <label class="check"><input type="radio" name="notes" value="hide" /> Skrýt poznámky</label>
           <label class="check"><input type="radio" name="notes" value="appendix" /> Přiložit přehled poznámek pro režiséra / dramaturga</label>
           <label class="check"><input type="radio" name="notes" value="only" /> Vytisknout jen přehled poznámek</label>
         </fieldset>
         <div class="dlg-actions">
-          <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
+          <button type="button" class="btn" value="cancel" data-dialog-cancel title="Zrušit (Esc)">Zrušit</button>
           <button class="btn primary" value="print">Tisk / PDF</button>
         </div>
       </form>
