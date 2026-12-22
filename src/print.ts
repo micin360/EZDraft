@@ -19,7 +19,7 @@
  */
 import { pageGeometry, PageSize, Project, revisionColor, TitleMeta } from './types';
 import { inPageRange, type PageRange } from './exportopts';
-import { MORE_TEXT, pageRules, paginate, type Pagination } from './paginate';
+import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
@@ -230,7 +230,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const geo = pageGeometry(project);
     const rules = pageRules(project);
     const pag = paginate(project.blocks, size, geo, rules);
-    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
+    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]> }[] = [];
+    // Dual dialogues (#350, D-170): the pair each element is in.
+    const pairOf: (DualPlace | undefined)[] = [];
+    for (const d of pag.duals ?? []) for (let i = d.start; i < d.end; i++) pairOf[i] = d;
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     const pageAt = (p: number) => {
       while (pages.length < p) {
@@ -249,8 +252,26 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       }
       return pages[p - 1];
     };
-    /** Puts an element on a page – into the crossed-out box of other scenes' blocks on sides. */
-    const put = (page: (typeof pages)[number], el: HTMLElement, out: boolean) => {
+    /**
+     * Puts an element on a page – into the crossed-out box of other scenes' blocks on sides; an element of a
+     * dual dialogue into its column of the pair's row on that page (print.css: both columns side by side).
+     */
+    const put = (page: (typeof pages)[number], el: HTMLElement, out: boolean, i?: number) => {
+      const d = i === undefined ? undefined : pairOf[i];
+      if (d && i !== undefined) {
+        el.dataset.dual = i < d.mid ? 'l' : 'r';
+        const rows = (page.duals ??= new Map());
+        let cols = rows.get(d.start);
+        if (!cols) {
+          cols = [div('pcol'), div('pcol')];
+          const row = div('pdual');
+          row.append(...cols);
+          put(page, row, out);
+          rows.set(d.start, cols);
+        }
+        cols[i < d.mid ? 0 : 1].appendChild(el);
+        return;
+      }
       if (out) {
         // A run of blocks of other scenes: one box, crossed out by a diagonal line (print.css).
         if (!page.cut) page.body.appendChild((page.cut = div('sides-cut')));
@@ -294,13 +315,13 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
           el.append(star);
           if ((order.get(revId) ?? -1) > (page.rev ? (order.get(page.rev) ?? -1) : -1)) page.rev = revId;
         }
-        put(page, el, out);
+        put(page, el, out, i);
       };
       /** „(MORE)“ at the bottom of a page / the cue „JMÉNO (CONT'D)“ on top of the next (#298). */
       const mark = (p: number, text: string, cls: string) => {
         const el = div(`el ${cls}`, text);
         el.dataset.type = 'character';
-        put(pageAt(p), el, out);
+        put(pageAt(p), el, out, i);
       };
       let start = 0;
       let p = pag.blockPage[i];

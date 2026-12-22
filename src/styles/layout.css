@@ -365,6 +365,12 @@ select:not(.invalid):focus-visible {
 .el-btn[hidden] {
   display: none;
 }
+/* „Dvojitý dialog“ where it can't be used (#350, dualview.ts): muted, stays focusable – its tooltip says why. */
+.dual-btn[aria-disabled='true'],
+.dual-btn[aria-disabled='true']:hover {
+  color: var(--text-3);
+  cursor: default;
+}
 .zoom-label {
   min-width: 48px;
   text-align: center;

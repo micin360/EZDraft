@@ -16,16 +16,16 @@ import { textDiff } from './revisions';
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
 
-type Field = 'type' | 'synopsis' | 'color';
-const FIELDS: Field[] = ['type', 'synopsis', 'color'];
+type Field = 'type' | 'synopsis' | 'color' | 'dual';
+const FIELDS: Field[] = ['type', 'synopsis', 'color', 'dual'];
 
-const fieldOf = (b: Block, f: Field): string => (b[f] ?? '') as string;
+const fieldOf = (b: Block, f: Field): string => String(b[f] ?? '');
 
 function sameBlock(a: Block, b: Block): boolean {
   return a.id === b.id && a.text === b.text && FIELDS.every((f) => fieldOf(a, f) === fieldOf(b, f));
 }
 
-/** Whether two scripts are the same (ids, order, type, text, synopsis, colour). */
+/** Whether two scripts are the same (ids, order, type, text, synopsis, colour, dual dialogue). */
 export function sameBlocks(a: readonly Block[], b: readonly Block[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
@@ -37,6 +37,7 @@ const copy = (b: Block): Block => {
   const c: Block = { id: b.id, type: b.type, text: b.text };
   if (b.synopsis) c.synopsis = b.synopsis;
   if (b.color) c.color = b.color;
+  if (b.dual === 1) c.dual = 1;
   return c;
 };
 
@@ -83,8 +84,12 @@ function mergeBlock(b: Block, m: Block, t: Block): Block | null {
     else if (tv === bv || tv === mv) v = mv;
     else return null;
     if (f === 'type') out.type = v as Block['type'];
-    else if (v) out[f] = v;
+    else if (f === 'dual') {
+      if (v === '1') out.dual = 1;
+    } else if (v) out[f] = v;
   }
+  // A dual dialogue's mark only on a cue (D-170): a collaborator made it another type meanwhile – none.
+  if (out.dual && out.type !== 'character') delete out.dual;
   return out;
 }
 
