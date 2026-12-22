@@ -3862,6 +3862,10 @@ registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
 });
+// The Beat Board's tools that went into „Další ▾“ (#291) are not laid out in the bar – offered from its menu,
+// in the same group; and the selected card's menu (#294, D-157).
+registerCommandSource(() => (state.view === 'beats' ? menuCommands(beatBoard.overflowItems(), 'Beat Board – lišta', 'bar:beats') : []));
+registerCommand({ id: 'beats.cardMenu', label: 'Menu kartičky', group: 'Beat Board', keys: 'Ctrl+Enter', keywords: 'kontextová nabídka Shift+F10 beat', when: { views: ['beats'] }, enabled: () => beatBoard.canCardMenu(), run: () => beatBoard.cardMenu() });
 // Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
 // them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {

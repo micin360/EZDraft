@@ -1353,6 +1353,21 @@ export class BeatBoard {
     }
   }
 
+  /** The tools in „Další ▾“ as menu items – the command palette offers them like the bar's buttons (#302). */
+  overflowItems(): MenuItem[] {
+    return this.moreItems();
+  }
+
+  /** A card whose menu Ctrl+Enter would open (selected and shown in this view) – for the command palette. */
+  canCardMenu(): boolean {
+    return this.mode !== 'treatment' && this.sel?.kind === 'beat';
+  }
+
+  /** The selected card's menu (Ctrl+Enter, Shift+F10) – from the command palette; false = no card shown. */
+  cardMenu(): boolean {
+    return this.openCardMenuByKey();
+  }
+
   /** „Další ▾“: the tools moved there, in the bar's order (one hidden on its own is not offered). */
   private moreItems(): MenuItem[] {
     const hidden = this.overflow.filter((o) => o.el.hasAttribute('data-overflow') && !o.el.hidden);

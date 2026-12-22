@@ -17,6 +17,7 @@ const { emptyBoard } = await import('../src/types');
 const { newBeat } = await import('../src/story');
 const { addSequence } = await import('../src/sequences');
 const { tagsOf } = await import('../src/beattags');
+const { menuCommands } = await import('../src/commands');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -76,6 +77,9 @@ const focused = () => document.activeElement as HTMLElement | null;
   const label = (el: HTMLElement) => (el.textContent ?? '').trim();
   const shown = () => ov().filter((o) => !moved(o.el) && !o.el.hidden).map((o) => label(o.el));
   eq('#291 too narrow: the least used go first, until the bar fits; „Další ▾“ shown', [label(ov()[0].el), moved(ov()[0].el), shown().length <= 2, shown().includes('+ Linka'), more.hidden], ['Treatment a bible', true, true, true, false]);
+  const cmds = menuCommands(board.overflowItems(), 'Beat Board – lišta', 'bar:beats');
+  const outlineCmd = cmds.find((c) => c.label === 'Osnova…');
+  eq('#291 the command palette offers the moved tools (not those in the bar), with their shortcut (#302)', [cmds.some((c) => c.label === 'Treatment a bible…'), outlineCmd?.keys, cmds.some((c) => c.label === '+ Linka')], [true, 'Ctrl+P', false]);
   more.click();
   await settle();
   eq('#291 the menu: the moved tools in the bar’s order, the PDF shortcut kept', menuText().includes('Export pro tým…Osnova…Ctrl+PTreatment a bible…'), true);
@@ -185,6 +189,9 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   z.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
   await settle();
   eq('#294 Ctrl+click (macOS) in the inspector keeps the system’s menu', menuText(), '');
+  eq('#294 the palette’s „Menu kartičky“ is offered with a card selected', board.canCardMenu(), true);
+  eq('#294 the palette’s „Menu kartičky“ opens the card’s menu', [board.cardMenu(), (await settle(), menuText().includes('Upravit v inspektoru'))], [true, true]);
+  await closeMenus();
   eq('#294 the card’s tooltip names the shortcut', card().title.includes('Ctrl+Enter (Shift+F10): menu'), true);
 }
 
