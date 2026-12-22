@@ -174,5 +174,5 @@ const shown = (e: SyncEngine, base: Project) => {
   eq('V4 a text change without a formatting change: no „změněné formátování“', both.scenes.flatMap((s) => s.changes).map((c) => c.fmt ?? false), [false]);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll textfmt tests passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 if (fails) process.exit(1);

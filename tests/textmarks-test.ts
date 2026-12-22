@@ -149,5 +149,5 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('V7 saved and opened again: the same marks', again.textMarks, p.textMarks);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll textmarks tests passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 if (fails) process.exit(1);

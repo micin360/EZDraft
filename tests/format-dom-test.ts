@@ -81,7 +81,8 @@ function type(text: string) {
     const at = sel.focusOffset;
     let tn: Node = node;
     let end = at + 1;
-    if (node.nodeType === 3) node.nodeValue = (node.nodeValue ?? '').slice(0, at) + ch + (node.nodeValue ?? '').slice(at);
+    // insertData keeps the caret where it was (a rewrite of nodeValue would move it to the node's start).
+    if (node.nodeType === 3) (node as Text).insertData(at, ch);
     else {
       tn = document.createTextNode(ch);
       node.insertBefore(tn, node.childNodes[at] ?? null);
@@ -183,7 +184,7 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   const [x, y] = ed.getBlocks();
   eq('E1 Enter splits the text and its formatting', [x.text, y.text, groupMarks(ed.getTextMarks()).get(x.id), groupMarks(ed.getTextMarks()).get(y.id)], ['Petr sedí. ', 'Jana čte.', [it(0, 11)], [b(0, 4), it(0, 9)]]);
   select(y.id, 0);
-  keydown('Backspace');
+  root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'deleteContentBackward', bubbles: true, cancelable: true }));
   eq('E2 Backspace at the start joins them again', [ed.getBlocks().length, fm()], [1, { a: [b(11, 15), it(0, 20)] }]);
 }
 
@@ -273,6 +274,7 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   eq('B6 a click formats (one step of Zpět)', fm(), { a: [b(0, 4), it(0, 4)] });
   ed.undo();
   eq('B7 … Zpět', fm(), { a: [b(0, 4)] });
+  select('a', 0, 'a', 4);
   btn('fmt-hl-more').click();
   const pal = bar.el.querySelector<HTMLElement>('.fmt-pal')!;
   eq('B8 the palette: six colours and none', [pal.hidden, pal.querySelectorAll('.fmt-color').length], [false, 7]);
@@ -321,5 +323,5 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
 }
 
 await settle();
-console.log(fails ? `\n${fails} FAILED` : '\nAll format DOM tests passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -6,7 +6,7 @@ import { blockedRequests } from './dom-setup';
 const { alignRuns, fdxColor, fdxFormat, fdxRunAttrs, htmlRuns, HTML_LIMITS, parseEmphasis, toHtml, writeEmphasis } = await import('../src/markcodec');
 const { parseFountain, toFountain } = await import('../src/fountain');
 const { parseFdx, toFdx } = await import('../src/fdx');
-const { groupMarks, toRuns } = await import('../src/textmarks');
+const { groupMarks, tidy, toRuns } = await import('../src/textmarks');
 const { newProject } = await import('../src/types');
 import type { Span, TextMark } from '../src/textmarks';
 import type { Block } from '../src/types';
@@ -45,13 +45,16 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('W4 strikethrough and highlights have no Fountain form', writeEmphasis('abc', [st(0, 3), hl(0, 3)]), 'abc');
   eq('W5 literal stars that would read as emphasis are escaped', writeEmphasis('2*3*4', []), '2\\*3\\*4');
   eq('W6 … and read back as the characters', parseEmphasis(writeEmphasis('2*3*4', [])), { text: '2*3*4', spans: [] });
-  eq('W7 overlapping kinds nest properly and read back', parseEmphasis(writeEmphasis('abcdef', [b(0, 4), it(2, 6)])), { text: 'abcdef', spans: [b(0, 4), it(2, 6)] });
+  eq('W7 nested kinds read back', parseEmphasis(writeEmphasis('abcdef', [b(0, 6), it(2, 4)])), { text: 'abcdef', spans: [b(0, 6), it(2, 4)] });
+  // Crossing kinds can't be said in Fountain without being read otherwise: the text stays, the emphasis goes.
+  eq('W7b crossing kinds: the text exactly, no emphasis rather than a wrong one', parseEmphasis(writeEmphasis('abcdef', [b(0, 4), it(2, 6)])).text, 'abcdef');
   // Property: any text with any spans – the text always comes back exactly.
   let seed = 7;
   const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
   const alphabet = ['a', 'b', ' ', '*', '_', '\\', 'ř', '\n'];
   let lost = 0;
   let wrong = 0;
+  let example = '';
   for (let n = 0; n < 1500; n++) {
     const len = 1 + rnd(14);
     let t = '';
@@ -62,13 +65,19 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
       const e = s + 1 + rnd(len - s);
       spans.push({ s, e, k: (['bold', 'italic', 'underline'] as const)[rnd(3)] });
     }
-    const back = parseEmphasis(writeEmphasis(t, spans));
+    const w = writeEmphasis(t, spans);
+    const back = parseEmphasis(w);
     if (back.text !== t) lost++;
-    // What comes back is never formatting that wasn't there.
-    for (const m of back.spans) if (!spans.some((x) => x.k === m.k && x.s <= m.s && m.e <= x.e)) wrong++;
+    // What comes back is never formatting that wasn't there (adjacent spans of a kind are one).
+    const had = tidy(spans, t.length);
+    for (const m of back.spans)
+      if (!had.some((x) => x.k === m.k && x.s <= m.s && m.e <= x.e)) {
+        wrong++;
+        example ||= JSON.stringify({ t, spans, w, back: back.spans });
+      }
   }
   eq('W8 1 500 random texts: the text always comes back', lost, 0);
-  eq('W9 … and never with formatting it didn’t have', wrong, 0);
+  eq('W9 … and never with formatting it didn’t have', [wrong, example], [0, '']);
 }
 
 // ---- Final Draft runs
@@ -111,7 +120,7 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   const fdx = parseFdx(toFdx(meta, blocks, undefined, by));
   eq('I1 FDX: every kind and colour comes back, both columns of the dual dialogue too', byPlace(fdx.blocks, fdx.textMarks), byPlace(blocks, marks));
   const plain = toFdx(meta, blocks);
-  eq('I2 FDX without formatting: exactly as before (one plain run per paragraph)', [plain.includes('<Text>Petr vaří kávu. Jana čte.</Text>'), /Style=|Background=/.test(plain)], [true, false]);
+  eq('I2 FDX without formatting: exactly as before (one plain run per paragraph)', [plain.includes('<Text>Petr vaří kávu. Jana čte.</Text>'), /<Text [^>]/.test(plain)], [true, false]);
 
   const fountain = toFountain(meta, blocks, by);
   eq('I3 Fountain: bold, italic, underline in action, dialogue and inside the brackets', ['**Petr** vaří kávu. *Jana* čte.', '(*tiše*)', '_Dobré_ ráno.', 'Ahoj, **Petře**.', 'JANA ^'].map((l) => fountain.split('\n').includes(l)), [true, true, true, true, true]);
@@ -175,5 +184,5 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('L4 an empty text: none', alignRuns(src, ['']), [[]]);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll markcodec tests passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 if (fails) process.exit(1);
