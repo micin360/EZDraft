@@ -65,7 +65,7 @@ function settingsSection(): SettingsSection {
         auto = a.i;
         sec.append(a.l);
       }
-      const w = box('whatsNew', 'Po aktualizaci ukázat, co je nového', 'Jednou po první spuštění nové verze. Kdykoli: Soubor › Nápověda › Co je nového.', 'whatsNew');
+      const w = box('whatsNew', 'Po aktualizaci ukázat, co je nového', 'Jednou po prvním spuštění nové verze. Kdykoli: Soubor › Nápověda › Co je nového.', 'whatsNew');
       show = w.i;
       const ver = document.createElement('p');
       ver.className = 'muted small';

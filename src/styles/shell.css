@@ -27,11 +27,13 @@
   pointer-events: auto;
 }
 .shell-bar-text {
-  flex: 1 1 220px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 .shell-bar-progress {
-  flex: 1 1 120px;
+  flex: 0 1 120px;
+  width: 120px;
+  min-width: 60px;
   height: 8px;
   accent-color: var(--accent);
 }
@@ -42,6 +44,9 @@
 .shell-bar-actions {
   display: flex;
   gap: 6px;
+}
+.shell-bar-actions:empty {
+  display: none;
 }
 .shell-bar-close {
   min-width: 32px;
@@ -68,9 +73,24 @@
 .whatsnew-dialog .dlg-actions {
   align-items: center;
 }
-.whatsnew-keep {
-  margin-right: auto;
+.whatsnew-dialog .whatsnew-keep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 0 0;
+  color: var(--text-1);
   font-size: var(--fs-sm);
+  font-weight: 400;
+  cursor: pointer;
+}
+.whatsnew-dialog .whatsnew-keep input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
 }
 .crashlog-text {
   max-height: min(45vh, 360px);
