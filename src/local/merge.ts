@@ -658,7 +658,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     for (const m of merged.blocks) {
       const spans = fitted.get(m.id);
       if (!spans || !/⟦|\{\{/.test(m.text)) continue;
-      fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
+      // A footnote (#359) is never cleared by clearMarks: one inside a marker goes out of it here and is put
+      // back before it below (keepNotes) – never on the other version's text.
+      const ks = findMarkers(m.text);
+      const cleared = ks.reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans);
+      fitted.set(m.id, cleared.filter((x) => x.k !== 'footnote' || !ks.some((k) => x.s >= k.start && x.s < k.end)));
     }
     // Footnotes (#359) the texts merged lost – their stretch went into a conflict marker, or the change of the
     // text moved them off their character: put back on their character where its words are, else at the end of
