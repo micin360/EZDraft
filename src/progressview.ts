@@ -121,11 +121,11 @@ export class ProgressView {
       days.append(l);
       return c;
     });
-    const tl = h('label', '', 'v ');
+    const tl = h('label', 'pg-field', 'v ');
     this.remTime = h('input');
     this.remTime.type = 'time';
     tl.append(this.remTime);
-    const gl = h('label', '', 'když dnes nemám aspoň ');
+    const gl = h('label', 'pg-field', 'když dnes nemám aspoň ');
     this.remGoal = h('input');
     this.remGoal.type = 'number';
     this.remGoal.min = '1';

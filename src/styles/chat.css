@@ -325,9 +325,34 @@ button.chat-quote:not(:disabled) {
   gap: var(--sp-2);
   margin-bottom: var(--sp-3);
 }
-.pg-check {
-  display: block;
+/* Check boxes beside their text (the dialogs' labels are a column with tall inputs by default). */
+.pg-check,
+.pg-day {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   margin: var(--sp-2) 0;
+}
+.pg-day {
+  margin: 0;
+}
+#dlg-progress input[type='checkbox'] {
+  flex: none;
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+}
+.pg-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+}
+.pg-field input[type='time'] {
+  width: 9em;
 }
 .pg-rem {
   display: grid;
