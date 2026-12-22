@@ -110,10 +110,59 @@ pal.dlg.querySelectorAll<HTMLElement>('.pal-row')[0].click();
 eq('a click opens a topic', pal.dlg.querySelector<HTMLElement>('.pal-topic')!.hidden, false);
 pal.close();
 
-host.mac = true as never;
+host.mac = true;
 pal.open();
 eq('on a Mac the shortcut shows ⌘', keysOf('Uložit (paleta test)'), '⌘+S');
 pal.close();
+
+// ---------------------------------------------------------------- keys never leak, other keys stay
+let leaked = 0;
+window.addEventListener('keydown', () => leaked++);
+pal.open();
+key('k', { ctrlKey: true, shiftKey: true });
+eq('Ctrl+Shift+K (citation) does not close the palette', pal.isOpen, true);
+key('e', { ctrlKey: true });
+key('k', { ctrlKey: true });
+eq('no key reaches the app under the palette (Ctrl+E, Ctrl+K never reopen / switch)', [leaked, pal.isOpen], [0, false]);
+pal.open();
+type('otevrit paleta');
+const runs = log.length;
+key('Enter', { isComposing: true });
+eq('Enter while composing (IME) runs nothing', [log.length, pal.isOpen], [runs, true]);
+pal.dlg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+eq('a click on the backdrop that did not start there keeps it open', pal.isOpen, true);
+pal.dlg.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+pal.dlg.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+eq('a click on the backdrop closes it, nothing runs', [pal.isOpen, log.length, events.at(-1)], [false, runs, `closed false ${runs}`]);
+
+// ---------------------------------------------------------------- a workspace's bar as commands
+const { barCommands } = await import('../src/barcommands');
+const bar = document.createElement('div');
+bar.innerHTML = `<button title="Nová poznámka (Ctrl+Enter)">+ Poznámka</button><button disabled>Smazat</button><button aria-disabled="true">Neaktivní</button><span hidden><button>Skrytá</button></span><button aria-label="Hledat (Ctrl+F)">⌕</button>`;
+document.body.append(bar);
+const clicks: string[] = [];
+bar.addEventListener('click', (e) => clicks.push((e.target as HTMLElement).textContent!));
+const bc = barCommands(bar, 'Rešerše – lišta', 'bar:research', (el) => !el.closest('[hidden]'));
+eq('bar buttons: enabled and shown only, named, with keys', bc.map((c) => [c.id, c.label, c.keys ?? null]), [
+  ['bar:research/+ poznamka', '+ Poznámka', 'Ctrl+Enter'],
+  ['bar:research/hledat', 'Hledat', 'Ctrl+F'],
+]);
+bc[0].run();
+eq('running a bar command clicks its button', clicks, ['+ Poznámka']);
+eq('no root, no commands', barCommands(null, 'x', 'bar:x'), []);
+bar.remove();
+
+// ---------------------------------------------------------------- the recent list survives a restart (device setting)
+const { getSetting, setSetting, storageChanged } = await import('../src/settings');
+setSetting('recentCommands', ['p.save', 'p.open']);
+eq('recent stored under its own device key', localStorage.getItem('aidraft.commands.recent'), '["p.save","p.open"]');
+localStorage.setItem('aidraft.commands.recent', '{broken');
+storageChanged('aidraft.commands.recent');
+eq('a broken stored value reads as none', getSetting('recentCommands'), []);
+localStorage.setItem('aidraft.commands.recent', '["p.open"]');
+storageChanged('aidraft.commands.recent');
+eq('as read after a restart', getSetting('recentCommands'), ['p.open']);
+localStorage.removeItem('aidraft.commands.recent');
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -91,7 +91,7 @@ export function labelKey(label: string): string {
 
 /**
  * Every command: the registered ones, then those of the sources. A source's command with the id or the
- * name (in the same group) of one already listed is left out – a menu item that is also registered shows once.
+ * name (any group) of one already listed is left out – a menu item that is also registered shows once.
  */
 export function allCommands(): Command[] {
   const out = [...registry.values()];
@@ -117,6 +117,11 @@ export function allCommands(): Command[] {
 /** The commands offered in the context. */
 export function availableCommands(ctx: CommandContext): Command[] {
   return allCommands().filter((c) => isAvailable(c, ctx));
+}
+
+/** A registered command (not the sources' – cheap: nothing is built). */
+export function registeredCommand(id: string): Command | undefined {
+  return registry.get(id);
 }
 
 export function getCommand(id: string): Command | undefined {

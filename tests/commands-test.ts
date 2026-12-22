@@ -105,7 +105,7 @@ const list: Command[] = [
 const ids = (cs: Command[]) => cs.map((c) => c.id);
 eq('without diacritics: „ulozit“ finds Uložit first', ids(searchCommands(list, 'ulozit')).slice(0, 2), ['save', 'saveAs']);
 eq('case and diacritics never matter', ids(searchCommands(list, 'ZÁBĚR'))[0], 'shot');
-eq('fuzzy: a typo still finds it', ids(searchCommands(list, 'otevrit'))[0], 'open');
+eq('fuzzy: a typo still finds it', ids(searchCommands(list, 'otevrut'))[0], 'open');
 eq('by keywords: „undo“', ids(searchCommands(list, 'undo'))[0], 'undo');
 eq('by a word inside: „beat“', ids(searchCommands(list, 'beat'))[0], 'beats');
 eq('nothing for nonsense', searchCommands(list, 'qxzqxz'), []);

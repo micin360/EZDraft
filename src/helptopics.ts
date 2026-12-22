@@ -12,11 +12,11 @@ const TOPICS: HelpTopic[] = [
     title: 'Paleta příkazů',
     keywords: 'command palette hledat příkaz ctrl k',
     lines: [
-      'Ctrl+K (na Macu ⌘K) nebo tlačítko s lupou v horní liště otevře paletu příkazů.',
+      'Ctrl+K nebo tlačítko s lupou v horní liště otevře paletu příkazů.',
       'Pište část názvu příkazu – na diakritice ani velikosti písmen nezáleží („ulozit“ najde „Uložit“).',
       'Šipky vybírají, Enter příkaz spustí, Esc paletu zavře a vrátí vás, kde jste byli.',
       'Naposledy použité příkazy jsou nahoře; pamatuje si je jen toto zařízení.',
-      'Nabízí se jen příkazy, které jdou v daném pracovišti použít (v projektu jen pro čtení nic, co by ho měnilo).',
+      'Nabízí se jen příkazy, které jdou v daném pracovišti použít (v projektu jen pro čtení ne ty, které ho upravují).',
       'Když žádný příkaz neodpovídá, Enter prohledá tuto nápovědu.',
     ],
   },
@@ -95,7 +95,8 @@ export function shortcutTopic(cmds: readonly Command[], mac: boolean): HelpTopic
   return { id: 'shortcuts', title: 'Klávesové zkratky', keywords: 'zkratky klávesy klávesnice shortcuts', lines };
 }
 
-/** All help topics: the shortcuts first, then the written ones, then those other modules added. */
+/** All help topics: the shortcuts first, then the written ones, then those other modules added (⌘ / ⌥ on a Mac). */
 export function helpTopics(cmds: readonly Command[], mac: boolean): HelpTopic[] {
-  return [shortcutTopic(cmds, mac), ...TOPICS, ...extra.values()];
+  const own = [...TOPICS, ...extra.values()].map((t) => (mac ? { ...t, lines: t.lines.map((l) => displayKeys(l, true)) } : t));
+  return [shortcutTopic(cmds, mac), ...own];
 }

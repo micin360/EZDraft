@@ -85,8 +85,8 @@ import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts,
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
-import { getCommand, menuCommands, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
-import { barCommands } from './barcommands';
+import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
+import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -3777,14 +3777,14 @@ for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]
 }
 
 // ------------------------------------------------------------------ commands and the palette (#302)
-// The registry (commands.ts): commands that are no menu item; Soubor ▾ and the workspaces' own bars come in
+// The registry (commands.ts, D-150): commands that are no menu item; Soubor ▾ and the workspaces' own bars come in
 // as sources (their items, hints and disabled states as they are). Another module adds its command with
 // one registerCommand({ … }) call.
 const SCRIPT_ONLY = { script: true } as const;
 const SCRIPT_EDIT = { script: true, write: true } as const;
 registerCommands([
   { id: 'help', label: 'Nápověda a klávesové zkratky', group: 'Nápověda', keywords: 'help zkratky klávesy', run: () => openPalette('help') },
-  ...WORKSPACES.map((w): Command => ({ id: w.action, label: `Přejít na pracoviště ${w.label}`, group: 'Pracoviště', keys: `Alt+${w.key}`, run: () => switchWorkspace(w.id) })),
+  ...WORKSPACES.map((w): Command => ({ id: w.action, label: `Otevřít pracoviště ${w.label}`, group: 'Pracoviště', keys: `Alt+${w.key}`, run: () => switchWorkspace(w.id) })),
   { id: 'cycleView', label: 'Přepnout Editor / Nástěnka / Beat Board', group: 'Pracoviště', keys: 'Ctrl+E', run: () => switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor') },
   { id: 'sidebar', label: 'Panel scén', group: 'Zobrazení', keys: 'Ctrl+\\', when: { views: ['editor', 'board', 'beats'] }, run: () => toggleScenePanel() },
   { id: 'undo', label: 'Zpět', group: 'Úpravy', keys: 'Ctrl+Z', keywords: 'undo vrátit', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.undo() },
@@ -3793,7 +3793,7 @@ registerCommands([
   { id: 'zoomIn', label: 'Přiblížit stránku', group: 'Zobrazení', keys: 'Ctrl+=', when: SCRIPT_ONLY, run: () => stepZoom(0.1) },
   { id: 'zoomOut', label: 'Oddálit stránku', group: 'Zobrazení', keys: 'Ctrl+−', when: SCRIPT_ONLY, run: () => stepZoom(-0.1) },
   { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },
-  { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_ONLY, run: () => scriptNotes.addFromSelection() },
+  { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
@@ -3806,10 +3806,11 @@ registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
 });
-// Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys, where the tooltip lacks them.
+// Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
+// them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
-  const keys = getCommand(b.dataset.action!)?.keys;
   const base = b.title || b.getAttribute('aria-label') || '';
+  const keys = registeredCommand(b.dataset.action!)?.keys ?? keysFromText(base);
   if (keys && base) b.title = withKeys(base, keys);
 }
 
@@ -3819,9 +3820,10 @@ let paletteLoading: Promise<CommandPalette> | null = null;
 /** Where the focus goes back when the palette closes: the caret in the script, else the focused element. */
 let paletteReturn: { range: Range | null; el: HTMLElement | null } = { range: null, el: null };
 function loadPalette(): Promise<CommandPalette> {
-  paletteLoading ??= import('./palette').then(
-    ({ CommandPalette }) =>
-      (palette = new CommandPalette({
+  paletteLoading ??= import('./palette')
+    .then(
+      ({ CommandPalette }) =>
+        (palette = new CommandPalette({
         mac: macKeys,
         context: () => ({ view: state.view, scriptOnScreen: scriptOnScreen(layoutOf(state.view, state.split)), readOnly: isReadOnly() }),
         recent: () => getSetting('recentCommands'),
@@ -3840,11 +3842,11 @@ function loadPalette(): Promise<CommandPalette> {
         },
         failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
       })),
-    (err) => {
-      paletteLoading = null; // a failed load (offline dev server) may be tried again
+    )
+    .catch((err: unknown) => {
+      paletteLoading = null; // a failed load (or set-up) may be tried again
       throw err;
-    },
-  );
+    });
   return paletteLoading;
 }
 /** Ctrl/⌘+K, the bar's button, „Nápověda“: opens (or, open, closes) the palette; never under the hub, a dialog or a menu. */

@@ -20,11 +20,23 @@ dialog.palette[open] {
 }
 .pal-mode {
   flex: none;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  background: var(--accent-weak);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--chip-h);
+  padding: 0 8px;
+  border: 1px solid var(--accent-text);
+  border-radius: var(--r-chip);
   color: var(--accent-text);
-  font-size: var(--fs-mini);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+}
+.pal-mode[hidden] {
+  display: none;
+}
+/* Shown on touch only (no Esc there). */
+.pal-close {
+  display: none;
+  flex: none;
 }
 .pal-input {
   flex: 1;
@@ -48,7 +60,7 @@ dialog.palette[open] {
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
-.pal-status[hidden] {
+.pal-status:empty {
   display: none;
 }
 .pal-list {
@@ -71,6 +83,10 @@ dialog.palette[open] {
   padding: 4px 10px;
   border-radius: var(--r-1);
   cursor: pointer;
+  touch-action: manipulation;
+}
+.pal-row:active {
+  background: var(--bg-active);
 }
 .pal-row[aria-selected='true'] {
   background: var(--bg-hover);
@@ -137,12 +153,33 @@ dialog.palette[open] {
   color: var(--text-2);
   font-size: var(--fs-mini);
 }
-/* Touch: no keyboard hints; the rows are big enough to tap (D-089). */
+/* Touch: no keyboard hints, a close button, rows big enough to tap (D-089); the palette high up, so the
+   software keyboard (which does not shrink dvh on iOS) covers less of the list. */
 @media (pointer: coarse) {
+  dialog.palette {
+    margin-top: var(--sp-2);
+    max-height: min(50dvh, 560px);
+  }
   .pal-row {
     min-height: var(--touch);
   }
-  .pal-foot {
+  .pal-foot,
+  .pal-kbdhint {
     display: none;
+  }
+  .pal-close {
+    display: inline-flex;
+    min-width: var(--touch);
+    min-height: var(--touch);
+  }
+}
+/* A narrow window: the group and the keys under the name, not squeezing it. */
+@media (max-width: 480px) {
+  .pal-row {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .pal-meta {
+    max-width: 100%;
   }
 }

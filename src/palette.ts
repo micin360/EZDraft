@@ -13,6 +13,8 @@ import './styles/palette.css';
 import { availableCommands, allCommands, displayKeys, pushRecent, type Command, type CommandContext } from './commands';
 import { searchCommands, searchHelp, type HelpTopic } from './commandsearch';
 import { helpTopics } from './helptopics';
+import { setIcon } from './icons';
+import { shortcutLetter } from './keys';
 
 export interface PaletteHost {
   /** The state availability is decided in, read when the palette opens. */
@@ -33,7 +35,7 @@ type Row = { kind: 'cmd'; cmd: Command } | { kind: 'help'; query: string } | { k
 type Mode = 'commands' | 'help';
 
 /** Rows shown at most (the list stays quick to draw; a narrower query finds the rest). */
-const MAX_ROWS = 80;
+const MAX_ROWS = 300;
 
 let seq = 0;
 
@@ -73,7 +75,14 @@ export class CommandPalette {
     input.setAttribute('aria-label', 'Hledat příkaz');
     input.autocomplete = 'off';
     input.spellcheck = false;
-    head.append(this.modeEl, input);
+    // A visible way out on touch, where there is no Esc (shown only there – CSS).
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'btn icon-only pal-close';
+    x.setAttribute('aria-label', 'Zavřít paletu');
+    setIcon(x, 'x');
+    x.addEventListener('click', () => this.close());
+    head.append(this.modeEl, input, x);
     const list = document.createElement('ul');
     list.className = 'pal-list';
     list.id = `${this.id}-list`;
@@ -81,11 +90,12 @@ export class CommandPalette {
     list.setAttribute('aria-label', 'Příkazy');
     const status = document.createElement('p');
     status.className = 'pal-status';
-    status.setAttribute('role', 'status');
+    status.setAttribute('role', 'status'); // always in the document (a live region shown from hidden is often not read)
     const topicEl = document.createElement('div');
     topicEl.className = 'pal-topic';
     topicEl.hidden = true;
     topicEl.tabIndex = -1;
+    topicEl.setAttribute('role', 'region');
     const foot = document.createElement('p');
     foot.className = 'pal-foot';
     foot.textContent = '↑ ↓ vybrat · Enter spustit · Esc zpět / zavřít';
@@ -101,16 +111,30 @@ export class CommandPalette {
       this.topic = null;
       this.render();
     });
-    dlg.addEventListener('keydown', (e) => this.onKey(e));
+    dlg.addEventListener('keydown', (e) => {
+      this.onKey(e);
+      // A modal: the app's shortcuts (Ctrl+E, Ctrl+S, Ctrl+K …) never act under the palette.
+      e.stopPropagation();
+    });
+    // A click on the backdrop closes – only when it also started there (not a text selection dragged out).
+    let downOnBackdrop = false;
+    dlg.addEventListener('pointerdown', (e) => void (downOnBackdrop = e.target === dlg));
     dlg.addEventListener('click', (e) => {
-      if (e.target === dlg) this.close(); // a click on the backdrop
+      if (e.target === dlg && downOnBackdrop) this.close();
+      downOnBackdrop = false;
     });
     // Esc the browser turns into `cancel` (our keydown handles it first; this is the fallback).
     dlg.addEventListener('cancel', (e) => {
       e.preventDefault();
       this.back();
     });
+    // Only a real move of the mouse chooses a row (Chromium sends one after scrolling under a still pointer).
+    let lx = -1;
+    let ly = -1;
     list.addEventListener('mousemove', (e) => {
+      if (e.clientX === lx && e.clientY === ly) return;
+      lx = e.clientX;
+      ly = e.clientY;
       const i = this.rowIndex(e.target);
       if (i >= 0 && i !== this.active) this.setActive(i, false);
     });
@@ -170,7 +194,7 @@ export class CommandPalette {
   private onKey(e: KeyboardEvent): void {
     if (e.isComposing) return;
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
-    if (mod && !e.shiftKey && (e.key.toLowerCase() === 'k' || e.code === 'KeyK')) {
+    if (mod && !e.shiftKey && shortcutLetter(e) === 'k') {
       e.preventDefault();
       this.close();
       return;
@@ -180,7 +204,11 @@ export class CommandPalette {
       this.back();
       return;
     }
-    if (this.topic) return; // the topic is read; typing goes to the field (input event)
+    if (this.topic) {
+      // The topic has the focus (read aloud); a typed letter goes back to the field and searches again.
+      if (e.key.length === 1 && !mod && !e.altKey && document.activeElement !== this.input) this.input.focus();
+      return;
+    }
     const n = this.rows.length;
     const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 };
     if (e.key in step && n) {
@@ -261,18 +289,17 @@ export class CommandPalette {
     let status = '';
     if (help) {
       rows = searchHelp(this.topics, q).map((topic) => ({ kind: 'topic', topic }) as Row);
-      if (!rows.length) status = `V nápovědě nic pro „${q.trim()}“. Zkuste jiné slovo.`;
+      status = rows.length ? `Témat nápovědy: ${rows.length}` : `V nápovědě nic pro „${q.trim()}“. Zkuste jiné slovo.`;
     } else {
       const found = searchCommands(this.cmds, q, this.host.recent());
       rows = found.slice(0, MAX_ROWS).map((cmd) => ({ kind: 'cmd', cmd }) as Row);
       if (q.trim()) {
-        if (!found.length) status = `Žádný příkaz neodpovídá „${q.trim()}“.`;
+        status = found.length ? `Nalezeno příkazů: ${found.length}` : `Žádný příkaz neodpovídá „${q.trim()}“.`;
         rows.push({ kind: 'help', query: q });
-      }
+      } else if (!found.length) status = 'Tady nejsou k dispozici žádné příkazy.';
     }
     this.rows = rows;
     this.status.textContent = status;
-    this.status.hidden = !status;
     const recent = new Set(this.host.recent());
     this.list.replaceChildren(...rows.map((r, i) => this.rowEl(r, i, !q.trim() && r.kind === 'cmd' && recent.has(r.cmd.id))));
     this.setActive(0, true);
@@ -317,7 +344,7 @@ export class CommandPalette {
     this.rows = [];
     this.input.removeAttribute('aria-activedescendant');
     this.input.setAttribute('aria-expanded', 'false');
-    this.status.hidden = true;
+    this.status.textContent = '';
     const h = document.createElement('h3');
     h.textContent = t.title;
     const ul = document.createElement('ul');
@@ -329,11 +356,19 @@ export class CommandPalette {
     const back = document.createElement('button');
     back.type = 'button';
     back.className = 'btn pal-back';
-    back.textContent = '← Zpět na témata (Esc)';
+    const arrow = document.createElement('span');
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = '← ';
+    const hint = document.createElement('span');
+    hint.className = 'pal-kbdhint';
+    hint.textContent = ' (Esc)';
+    back.append(arrow, 'Zpět na témata', hint);
     back.addEventListener('click', () => this.back());
     this.topicEl.replaceChildren(h, ul, back);
+    this.topicEl.setAttribute('aria-label', t.title);
     this.topicEl.hidden = false;
     this.topicEl.scrollTop = 0;
+    this.topicEl.focus(); // a screen reader reads the topic; Esc / typing go on working (keys of the dialog)
   }
 }
 
