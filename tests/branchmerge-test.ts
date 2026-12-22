@@ -314,5 +314,32 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('no marker; the branch’s words kept (script or alternate)', [noMarkers(out), all.includes('Prosím')], [true, true]);
 }
 
+// ---- a paragraph split / joined in the branch: its changes decided together (never text twice or lost)
+{
+  const b0 = base();
+  const br = clone(b0);
+  const i = br.blocks.findIndex((x) => x.id === 'd1');
+  br.blocks.splice(i, 1, B('d1', 'dialogue', 'Je tu někdo?'), B('d9', 'dialogue', 'Haló, ozvěte se.'));
+  const pl = plan(b0, clone(b0), br);
+  eq('split: two changes, one group', [kinds(pl), pl.items.map((x) => x.group)], [['chg:d1', 'add:d9'], ['g:d1', 'g:d1']]);
+  eq('…all accepted: the branch’s', pick(pl, {}).blocks, br.blocks);
+  eq('…only the new part rejected: the whole paragraph back, once', pick(pl, { 'add:d9': 'reject' }).blocks, b0.blocks);
+  eq('…only the shortened part rejected: the same', pick(pl, { 'chg:d1': 'reject' }).blocks, b0.blocks);
+
+  const bj = clone(b0);
+  set(bj, 'd1', 'Je tu někdo? Haló, ozvěte se. Nikdo neodpovídá.');
+  bj.blocks[bj.blocks.findIndex((x) => x.id === 'd1')].type = 'dialogue';
+  bj.blocks = bj.blocks.filter((x) => x.id !== 'a2');
+  const pj = plan(b0, clone(b0), bj);
+  const grouped = pj.items.filter((x) => x.group).map((x) => x.key);
+  eq('joined: both changes in one group', grouped.sort(), ['chg:d1', 'del:a2']);
+  eq('…the deletion alone rejected: both paragraphs back, the text once', pick(pj, { 'del:a2': 'reject' }).blocks, b0.blocks);
+  // Unrelated changes are never grouped.
+  const bu = clone(b0);
+  set(bu, 'a1', 'Petr vtrhne do pokoje.');
+  set(bu, 'a3', 'Leje.');
+  eq('unrelated changes: no group', plan(b0, clone(b0), bu).items.map((x) => x.group), [undefined, undefined]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

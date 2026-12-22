@@ -450,7 +450,8 @@ export class BranchView {
     const b = it.branch ?? it.main;
     const type = b ? (ELEMENT_LABELS[b.type] ?? b.type) : '';
     const tag = it.kind === 'conflict' ? `${KIND_LABEL.conflict}: ${CONFLICT_LABEL[it.conflict!]}` : KIND_LABEL[it.kind];
-    li.append(h('span', 'ver-tag', `${tag} · ${type}`));
+    li.append(h('span', 'ver-tag', `${tag} · ${type}${it.group ? ' · část rozděleného / spojeného odstavce' : ''}`));
+    if (it.group) li.title = 'Část rozděleného nebo spojeného odstavce – volba platí pro všechny jeho části.';
     const text = (cls: string, label: string, t: string | undefined) => {
       const row = h('span', `ver-text ${cls}`);
       if (label) row.append(h('span', 'mrg-label', label));
@@ -492,9 +493,14 @@ export class BranchView {
   }
 
   private choose(key: string, c: Choice) {
-    this.choices.set(key, c);
-    const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(key)}"]`);
-    li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
+    // The changes of one split / joined paragraph go together (else text twice or lost).
+    const g = this.plan?.items.find((x) => x.key === key)?.group;
+    const keys = g ? this.plan!.items.filter((x) => x.group === g).map((x) => x.key) : [key];
+    for (const k of keys) {
+      this.choices.set(k, c);
+      const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(k)}"]`);
+      li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
+    }
   }
 
   private setAll(accept: boolean) {

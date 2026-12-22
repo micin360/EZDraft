@@ -11,6 +11,7 @@
  */
 import { findMarkers } from './conflicts';
 import { merge3, type MergeReport } from './local/merge';
+import { restructurePlan } from './local/mergesplit';
 import type { Alt, Block, BlockRevision, Project } from './types';
 import { uid } from './types';
 
@@ -33,6 +34,11 @@ export interface MergeItem {
   /** The scene it is in (heading text; '' = before the first scene) and the heading's id. */
   scene: string;
   sceneId?: string;
+  /**
+   * Changes of one split / joined paragraph (its parts, #32): decided together – one rejected rejects them all,
+   * else part of the text would be twice or lost.
+   */
+  group?: string;
 }
 
 export interface MergePlan {
@@ -256,6 +262,23 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     if (!keep.has(k)) push({ id: m.id, kind: 'move', main: m, branch: R[RI.get(m.id)!] }, RI.get(m.id)!);
   });
   items.sort((a, b) => a.pos - b.pos || a.ord - b.ord || a.key.localeCompare(b.key));
+  // Split / joined paragraphs: their changes as one group (the regions merge3 merged as one text).
+  const groupOf = new Map<string, string>();
+  const rp = restructurePlan(b0, local, remote);
+  for (const r of rp.regions) {
+    const own = [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])]), ...Object.values(r.after ?? {}).flat()];
+    for (const id of own) groupOf.set(id, `g:${r.k}`);
+  }
+  for (const d of rp.deleted) for (const id of [d.k, ...d.ids]) groupOf.set(id, `g:${d.k}`);
+  const members = new Map<string, number>();
+  for (const it of items) {
+    const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
+    if (g) members.set(g, (members.get(g) ?? 0) + 1);
+  }
+  for (const it of items) {
+    const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
+    if (g && (members.get(g) ?? 0) > 1) it.group = g;
+  }
 
   return {
     result: merged,
@@ -288,7 +311,9 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   const mainOrder = plan.main.blocks.map((x) => x.id);
   const branchOrder = plan.branch.blocks.map((x) => x.id);
   const alts: Alt[] = p.alts ? p.alts : [];
-  const choice = (it: MergeItem) => choices.get(it.key) ?? defaultChoice(it);
+  // A group: rejected as a whole when any of its changes is rejected.
+  const rejected = new Set(plan.items.filter((it) => it.group && (choices.get(it.key) ?? defaultChoice(it)) === 'reject').map((it) => it.group!));
+  const choice = (it: MergeItem): Choice => (it.group && rejected.has(it.group) ? 'reject' : (choices.get(it.key) ?? defaultChoice(it)));
   // Paragraphs whose text now comes from the main version / the branch: their formatting follows (#353).
   const fromMain = new Set<string>();
   const fromBranch = new Set<string>();
