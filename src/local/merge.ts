@@ -63,7 +63,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
   // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
   // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
-  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', created: 'silent', updated: 'silent', o: 'silent' },
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', readmeAt: 'value', aka: 'value', created: 'silent', updated: 'silent', o: 'silent' },
   links: { k: 'silent', id: 'silent' },
   // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
   // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).

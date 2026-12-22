@@ -66,7 +66,7 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { iso, stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
-import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
+import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
 import { NOTE_TEMPLATES } from './notetemplates';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 
@@ -437,7 +437,7 @@ export class ResearchView {
     this.edit((p) => {
       made = addFromTemplate(p, seed);
       // The README template makes the project's README – when it has none yet (one step).
-      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true);
+      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, !!p.share);
     });
     if (!made) return;
     const n: ResearchNote = made;
@@ -466,6 +466,7 @@ export class ResearchView {
   menuItems(here: boolean): MenuItem[] {
     const ro = this.host.readOnly();
     const n = this.selNote ? noteById(this.host.project(), this.selNote) : undefined;
+    const isReadme = !!n && readmeNote(this.host.project())?.id === n.id;
     return [
       { label: 'Nová poznámka ze šablony…', disabled: ro, action: () => void Promise.resolve(here ? undefined : this.host.showWorkspace?.()).then(() => this.showTemplates()) },
       { label: 'Uložit poznámku jako šablonu', disabled: !here || ro || !n || !!n.tpl, action: () => this.saveTemplate() },
@@ -475,13 +476,13 @@ export class ResearchView {
       { label: 'Předchozí navštívená poznámka', hint: RESEARCH_KEYS.back, disabled: !here, action: () => this.goBack() },
       { label: 'Další navštívená poznámka', hint: RESEARCH_KEYS.fwd, disabled: !here, action: () => this.goForward() },
       ...FILTERS.map((f): MenuItem => ({ label: `Filtr poznámek: ${f.label}`, disabled: !here, action: () => this.setFilter(f.id) })),
-      { label: n?.readme ? 'Zrušit README projektu u poznámky' : 'Nastavit poznámku jako README projektu', disabled: !here || ro || !n || !!n.tpl, action: () => n && this.setReadmeOf(n.id, !n.readme) },
+      { label: isReadme ? 'Zrušit README projektu u poznámky' : 'Nastavit poznámku jako README projektu', disabled: !here || ro || !n || !!n.tpl, action: () => n && this.setReadmeOf(n.id, !isReadme) },
       { label: 'Zobrazit README projektu', action: () => this.showReadme() },
     ];
   }
 
   private setReadmeOf(id: string, on: boolean) {
-    this.edit((p) => setReadme(p, id, on));
+    this.edit((p) => setReadme(p, id, on, !!p.share));
     if (on) this.host.say('Poznámka je README projektu – otevře se každému, kdo projekt otevře, když je nová nebo změněná.');
     this.render();
   }
@@ -1326,6 +1327,15 @@ export class ResearchView {
     this.renaming = null;
     const now = r ? noteById(this.host.project(), r.id) : undefined;
     if (!r || !now || now.tpl || now.title === r.from) return;
+    const p = this.host.project();
+    if (p.share) {
+      // A shared project (D-176): other notes are never rewritten – the note keeps its former title.
+      const old = fold(r.from.trim());
+      const linking = researchOf(p).notes.filter((x) => x.id !== r.id && textLinks(x.text).some((l) => fold(l.name.trim()) === old)).length;
+      this.edit((q) => rememberName(q, r.id, r.from), `title:${r.id}`, true);
+      if (linking) this.host.say(`Odkazy [[${iso(r.from.trim())}]] vedou dál na tuto poznámku (ve sdíleném projektu se texty ostatních poznámek při přejmenování nemění).`);
+      return;
+    }
     let changed: string[] = [];
     this.edit((q) => (changed = renameLinks(q, r.id, r.from, now.title)), `title:${r.id}`, true);
     if (changed.length) this.host.say(`Odkazy na poznámku přepsány v ${changed.length === 1 ? '1 poznámce' : `${changed.length} poznámkách`} (vrátíte je jedním Zpět).`);
@@ -1359,7 +1369,10 @@ export class ResearchView {
       seen.add(low);
       const t = resolve(key);
       if (t) {
-        const b = btn(`rs-chip-go rs-textlink rs-chip-${t.k}`, `${t.k === 'ent' ? '◉ ' : '✎ '}${key}`, `Otevřít: ${key}${t.k === 'note' ? ' (Shift+klik = vedle)' : ''}`);
+        // Led by a former title (a shared project's rename): where it leads is said.
+        const target = t.k === 'note' ? noteById(p, t.id) : undefined;
+        const via = target && fold(target.title.trim()) !== low ? noteName(target) : '';
+        const b = btn(`rs-chip-go rs-textlink rs-chip-${t.k}`, `${t.k === 'ent' ? '◉ ' : '✎ '}${key}${via ? ` → ${via}` : ''}`, `Otevřít: ${via ? `„${via}“ (dřívější název „${key}“)` : key}${t.k === 'note' ? ' (Shift+klik = vedle)' : ''}`);
         if (t.k === 'note') b.dataset.beside = t.id;
         b.addEventListener('click', (e) => (e.shiftKey && t.k === 'note' ? this.openBeside(t.id) : this.follow(t)));
         box.append(b);

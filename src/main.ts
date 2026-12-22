@@ -741,7 +741,7 @@ const researchView = new ResearchView($('#research-view'), {
     if (at) editor.selectRange(c.blockId, at.start, at.end);
   },
   // Visited notes and the README read are kept per project on the device (D-176).
-  projectKey: () => store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
   showWorkspace: () => switchWorkspace('research'),
 }, $('#ctx-research'));
 

@@ -1049,9 +1049,18 @@ export interface ResearchNote {
   tpl?: true;
   /** The project's README (D-176): shown to whoever opens the project when it is new or changed there. */
   readme?: true;
+  /**
+   * When the README mark was set or removed here (ISO): the newest one counts – in a shared project marking
+   * another note never rewrites the previous one (D-176, its record would win over a colleague's edits).
+   */
+  readmeAt?: string;
+  /** Former titles (newest first, at most 10): in a shared project `[[old name]]` keeps leading here (D-176). */
+  aka?: string[];
   created: string;
   updated: string;
 }
+/** At most this many former titles of a note (D-176). */
+export const RNOTE_AKA_MAX = 10;
 /** Kinds of research notes (D-176); 'research' is never stored (absent = research). */
 export type NoteKind = 'character' | 'location' | 'general';
 export const NOTE_KINDS: readonly { id: NoteKind | 'research'; label: string; plural: string }[] = [
@@ -1201,7 +1210,16 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   if (page) out.page = page;
   if (isNoteKind(v.kind)) out.kind = v.kind;
   if (v.tpl === true) out.tpl = true;
-  else if (v.readme === true) out.readme = true;
+  else {
+    if (v.readme === true) out.readme = true;
+    const at = str(v.readmeAt).slice(0, 40);
+    if (at) out.readmeAt = at;
+  }
+  if (Array.isArray(v.aka)) {
+    const seen = new Set<string>();
+    const aka = v.aka.map((x) => cleanShortText(txt(x), RNOTE_TITLE_MAX)).filter((x) => x && !seen.has(x.toLocaleLowerCase('cs')) && !!seen.add(x.toLocaleLowerCase('cs'))).slice(0, RNOTE_AKA_MAX);
+    if (aka.length) out.aka = aka;
+  }
   return out;
 }
 

@@ -167,6 +167,27 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   eq('the backlinks show the note linking in its text', [...left()!.querySelectorAll('.rs-backlinks button')].map((b) => b.textContent), ['Kronika']);
 }
 
+// ---- a shared project: renaming never rewrites other notes; the former title keeps the link (D-176)
+{
+  p.share = { pid: 'test-pid', owner: 'test' };
+  open(dopis.id);
+  const before = noteText(kronika.id);
+  const st = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
+  st.focus();
+  st.dispatchEvent(new Event('focus'));
+  st.value = 'Dopis z Ostravy';
+  st.dispatchEvent(new Event('input', { bubbles: true }));
+  st.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('shared: other notes unchanged, the former title kept, said', [noteText(kronika.id) === before, researchOf(p).notes.find((n) => n.id === dopis.id)!.aka, said[said.length - 1].includes('vedou dál')], [true, ['Dopis'], true]);
+  st.blur();
+  await settle();
+  open(kronika.id);
+  eq('…the link shows where it leads', [...left()!.querySelectorAll('.rs-textlinks .rs-textlink')].map((b) => b.textContent).includes('✎ Dopis → Dopis z Ostravy'), true);
+  view.undo();
+  eq('…one Zpět: the title and no former title', [researchOf(p).notes.find((n) => n.id === dopis.id)!.title, researchOf(p).notes.find((n) => n.id === dopis.id)!.aka], ['Dopis', undefined]);
+  delete p.share;
+}
+
 // ---- templates
 {
   const menu = view.templateMenu();

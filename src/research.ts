@@ -94,7 +94,7 @@ export function updateNote(p: Project, id: string, patch: Partial<Omit<ResearchN
   const cur = list![i];
   const next = cleanResearchNote({ ...cur, ...patch, updated: cur.updated });
   if (!next) return false;
-  for (const k of ['ref', 'quote', 'page', 'kind', 'tpl', 'readme'] as const) if (k in patch && patch[k] === undefined) delete next[k];
+  for (const k of ['ref', 'quote', 'page', 'kind', 'tpl', 'readme', 'readmeAt', 'aka'] as const) if (k in patch && patch[k] === undefined) delete next[k];
   if (stableStringify(next) === stableStringify(cur)) return false;
   next.updated = now;
   list![i] = next;
@@ -188,16 +188,30 @@ export function filterNotes(p: Pick<Project, 'research'>, query: string, filter:
 
 // ------------------------------------------------------------------ README and templates (D-176)
 
-/** The project's README (the first note marked so; never a template). */
-export const readmeNote = (p: Pick<Project, 'research'>): ResearchNote | undefined => researchOf(p).notes.find((n) => n.readme && !n.tpl);
+/**
+ * The project's README: of the notes marked (or unmarked) the newest mark counts – an unmark = no README; ties
+ * and marks without a time (no `readmeAt`) by the list's order (the same on every device).
+ */
+export function readmeNote(p: Pick<Project, 'research'>): ResearchNote | undefined {
+  let best: ResearchNote | undefined;
+  for (const n of researchOf(p).notes) {
+    if (n.tpl || !(n.readme || n.readmeAt)) continue;
+    if (!best || (n.readmeAt ?? '') > (best.readmeAt ?? '')) best = n;
+  }
+  return best?.readme ? best : undefined;
+}
 
 /** Makes a note the project's README (or not): one README in the project, the mark taken from any other. */
-export function setReadme(p: Project, id: string, on: boolean): boolean {
+export function setReadme(p: Project, id: string, on: boolean, shared = false, now = new Date().toISOString()): boolean {
   const n = noteById(p, id);
   if (!n || n.tpl) return false;
+  // Unmarking a note that is not the README (an older mark): nothing (it would end the project's README).
+  if (!on && readmeNote(p)?.id !== id) return false;
   let changed = false;
-  if (on) for (const x of researchOf(p).notes) if (x.id !== id && x.readme) changed = updateNote(p, x.id, { readme: undefined }, x.updated) || changed;
-  return updateNote(p, id, { readme: on ? true : undefined }) || changed;
+  // Another note's mark is cleared only in a project that is not shared (there its record would win over a
+  // colleague's edits of that note): the newest mark counts anyway.
+  if (on && !shared) for (const x of researchOf(p).notes) if (x.id !== id && (x.readme || x.readmeAt)) changed = updateNote(p, x.id, { readme: undefined, readmeAt: undefined }, x.updated) || changed;
+  return updateNote(p, id, { readme: on ? true : undefined, readmeAt: now }, now) || changed;
 }
 
 /** What a new note starts with: a built-in template or a project's own (D-176). */

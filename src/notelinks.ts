@@ -7,7 +7,7 @@
  * Also: what the `[[` suggestion offers, the link under the caret (Ctrl/⌘+Enter, Ctrl/⌘+click), rewriting
  * links when a note is renamed, and the history of visited notes (Alt+← / Alt+→).
  */
-import { RNOTE_TEXT_MAX, type Project, type ResearchLink, type ResearchNote } from './types';
+import { RNOTE_AKA_MAX, RNOTE_TEXT_MAX, type Project, type ResearchLink, type ResearchNote } from './types';
 
 /** Lower case without diacritics – for comparing names and searching. */
 export const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
@@ -72,12 +72,23 @@ const notesOf = (p: Names): ResearchNote[] => p.research?.notes ?? [];
 /** A note that is not a template (templates are only listed under „Šablony“ and link nowhere). */
 export const isLive = (n: ResearchNote): boolean => !n.tpl;
 
-/** Resolves names to what they point to – one map for many links. */
+/**
+ * Resolves names to what they point to – one map for many links: notes by their title (the first in the
+ * list when two share one), then by a former title (a shared project's rename, D-176 – a title always wins
+ * over a former one; two notes with one former title: the first in the list), then Bible entries.
+ */
 export function linkResolver(p: Names): (name: string) => ResearchLink | null {
   const byName = new Map<string, ResearchLink>();
   for (const n of notesOf(p)) {
     const k = fold(n.title.trim());
     if (k && isLive(n) && !byName.has(k)) byName.set(k, { k: 'note', id: n.id });
+  }
+  for (const n of notesOf(p)) {
+    if (!isLive(n)) continue;
+    for (const a of n.aka ?? []) {
+      const k = fold(a.trim());
+      if (k && !byName.has(k)) byName.set(k, { k: 'note', id: n.id });
+    }
   }
   for (const e of p.bible.entities) {
     for (const name of [e.name, ...(e.aliases ?? [])]) {
@@ -176,6 +187,22 @@ export function renameLinks(p: Project, id: string, from: string, to: string, no
     }
   }
   return changed;
+}
+
+/**
+ * A note renamed in a shared project (D-176): links in other notes are not rewritten (each note is one record
+ * there – rewriting would win over a colleague's edits of it); the note keeps its former title instead, so
+ * `[[old name]]` keeps leading to it. Only this note changes. False = nothing to keep.
+ */
+export function rememberName(p: Project, id: string, from: string, now = new Date().toISOString()): boolean {
+  const notes = notesOf(p);
+  const i = notes.findIndex((n) => n.id === id);
+  const n = notes[i];
+  const old = from.replace(/[[\]\n]/g, ' ').trim();
+  if (!n || n.tpl || !fold(old) || fold(old) === fold(n.title.trim())) return false;
+  const aka = [old, ...(n.aka ?? [])].filter((a, j, all) => fold(a) !== fold(n.title.trim()) && all.findIndex((b) => fold(b) === fold(a)) === j).slice(0, RNOTE_AKA_MAX);
+  notes[i] = { ...n, aka, updated: now };
+  return true;
 }
 
 // ------------------------------------------------------------------ history of visited notes

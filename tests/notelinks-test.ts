@@ -4,13 +4,13 @@
 // the shared document and file merges. Also what the device remembers (visits, README read).
 import './offline-setup';
 import * as Y from 'yjs';
-import { insertLink, linkAt, linkResolver, openLink, plainLinks, renameLinks, suggest, textBacklinks, textLinks, VisitHistory, VISITS_MAX } from '../src/notelinks';
+import { insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textBacklinks, textLinks, VisitHistory, VISITS_MAX } from '../src/notelinks';
 import { addFromTemplate, addNote, backlinks, filterNotes, noteKindLabel, noteKindOf, readmeNote, researchOf, ResearchHistory, researchEntries, saveAsTemplate, setReadme, updateNote } from '../src/research';
 import { NOTE_TEMPLATES } from '../src/notetemplates';
 import { noteMemo, readmeDue, setNoteMemo, NOTE_MEMO_MAX } from '../src/notememo';
 import { SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
-import { cleanResearchNote, newProject, normalizeProject, NOTE_KINDS, RNOTE_TEXT_MAX, type Block, type Project, type ResearchNote } from '../src/types';
+import { cleanResearchNote, newProject, normalizeProject, NOTE_KINDS, RNOTE_AKA_MAX, RNOTE_TEXT_MAX, type Block, type Project, type ResearchNote } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -135,6 +135,57 @@ const titles = (ns: readonly ResearchNote[]) => ns.map((n) => n.title);
   eq('one Zpět: the title and the rewritten links back', researchOf(h).notes.map((n) => n.title + '|' + n.text), ['Stará|', 'Y|[[Stará]]']);
 }
 
+// ---- a shared project's rename (D-176): only the note changes, its former titles keep the links
+{
+  const p = project();
+  const a = addNote(p, { title: 'Dopis' });
+  const c = addNote(p, { title: 'C', text: 'Viz [[dopis]].' });
+  const before = JSON.stringify(researchOf(p).notes.find((n) => n.id === c.id));
+  updateNote(p, a.id, { title: 'Dopis z Prahy' });
+  eq('former title kept, newest first; no other note touched', [rememberName(p, a.id, 'Dopis', 'now'), researchOf(p).notes.find((n) => n.id === a.id)!.aka, JSON.stringify(researchOf(p).notes.find((n) => n.id === c.id)) === before], [true, ['Dopis'], true]);
+  eq('…the old link leads to it, as a backlink too', [linkResolver(p)('Dopis'), textBacklinks(p, 'note', a.id).map((n) => n.id)], [{ k: 'note', id: a.id }, [c.id]]);
+  updateNote(p, a.id, { title: 'Dopis' });
+  rememberName(p, a.id, 'Dopis z Prahy');
+  eq('renamed back: the title is not a former title', researchOf(p).notes.find((n) => n.id === a.id)!.aka, ['Dopis z Prahy']);
+  const b = addNote(p, { title: 'Dopis z Prahy' });
+  eq('a title wins over another note’s former title', linkResolver(p)('dopis z prahy'), { k: 'note', id: b.id });
+  const d = addNote(p, { title: 'D', aka: ['Stará'] });
+  const e = addNote(p, { title: 'E', aka: ['Stará'] });
+  eq('two notes with one former title: the first in the list (the same on every device)', [linkResolver(p)('Stará'), e.id !== d.id], [{ k: 'note', id: d.id }, true]);
+  const many = addNote(p, { title: 'X0' });
+  for (let i = 1; i <= RNOTE_AKA_MAX + 3; i++) {
+    updateNote(p, many.id, { title: `X${i}` });
+    rememberName(p, many.id, `X${i - 1}`);
+  }
+  const aka = researchOf(p).notes.find((n) => n.id === many.id)!.aka!;
+  eq('at most RNOTE_AKA_MAX former titles, newest first', [aka.length, aka[0]], [RNOTE_AKA_MAX, `X${RNOTE_AKA_MAX + 2}`]);
+  const t = addNote(p, { title: 'Šablona', tpl: true });
+  eq('a template keeps no former titles; nothing to keep for the same name', [rememberName(p, t.id, 'Jiná'), rememberName(p, a.id, ' dopis ')], [false, false]);
+  eq('validation keeps former titles (unique, at most 10), drops junk', [cleanResearchNote(note('z', { aka: ['A', 'a', ' ', 'B'] }))?.aka, cleanResearchNote({ ...note('y'), aka: 'A' } as never)?.aka, cleanResearchNote(note('x', { aka: Array.from({ length: 15 }, (_, i) => `n${i}`) }))?.aka?.length], [['A', 'B'], undefined, RNOTE_AKA_MAX]);
+}
+
+// ---- README in a shared project: the newest mark counts, another note is never rewritten
+{
+  const p = project();
+  const a = addNote(p, { title: 'A' });
+  const b = addNote(p, { title: 'B' });
+  setReadme(p, a.id, true, true, '2026-01-01T00:00:00.000Z');
+  const aRec = JSON.stringify(researchOf(p).notes.find((n) => n.id === a.id));
+  setReadme(p, b.id, true, true, '2026-01-02T00:00:00.000Z');
+  eq('shared: B marked later is the README; A’s record untouched', [readmeNote(p)?.id, JSON.stringify(researchOf(p).notes.find((n) => n.id === a.id)) === aRec], [b.id, true]);
+  eq('…unmarking an older mark: nothing', setReadme(p, a.id, false, true, '2026-01-03T00:00:00.000Z'), false);
+  setReadme(p, b.id, false, true, '2026-01-03T00:00:00.000Z');
+  eq('…unmarking the README: none (A’s older mark does not come back)', readmeNote(p), undefined);
+  setReadme(p, a.id, true, true, '2026-01-04T00:00:00.000Z');
+  eq('…marked again: it counts', readmeNote(p)?.id, a.id);
+  const q = project();
+  addNote(q, { title: 'Stará 1', readme: true });
+  const s2 = addNote(q, { title: 'Stará 2', readme: true });
+  eq('marks without a time (two devices at once): the first in the list', readmeNote(q)?.title, 'Stará 1');
+  setReadme(q, s2.id, true, false);
+  eq('not shared: the other marks are cleared', researchOf(q).notes.map((n) => !!n.readme), [false, true]);
+}
+
 // ---- visited notes (Alt+← / Alt+→), kept on the device
 {
   const v = new VisitHistory();
@@ -207,9 +258,10 @@ const titles = (ns: readonly ResearchNote[]) => ns.map((n) => n.title);
   const remote = clone(base);
   local.research!.notes[2].kind = 'location';
   remote.research!.notes[2].text = 'Jejich text';
+  remote.research!.notes[1].aka = ['Dřívější'];
   delete remote.research!.notes[0].readme;
   const m = merge3(base, local, remote).project;
-  eq('a file merge: the kind from here, the text and the README off from there', [researchOf(m).notes[2].kind, researchOf(m).notes[2].text, researchOf(m).notes[0].readme], ['location', 'Jejich text', undefined]);
+  eq('a file merge: the kind from here, the text, the README off and a former title from there', [researchOf(m).notes[2].kind, researchOf(m).notes[2].text, researchOf(m).notes[0].readme, researchOf(m).notes[1].aka], ['location', 'Jejich text', undefined, ['Dřívější']]);
 }
 
 // ---- what the device remembers (never in the project)
