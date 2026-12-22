@@ -376,6 +376,35 @@ await check('D-191 visitors: the owner removes someone', updateDoc(doc(own, 'pro
 await check('D-191 visitors: a link holder never removes the others while adding itself', updateDoc(doc(lnkV(), 'projects/v1'), { visitors: ['lnk'] }), false);
 await check('D-191 visitors: a link holder adds itself, the others kept', updateDoc(doc(lnkV(), 'projects/v1'), { visitors: arrayUnion('lnk') }), true);
 
+// The rules' document reads per request (10 per operation, 20 per batch – the same document counts once):
+// 50 people invited in one write (Přidat lidi z jiného projektu), 50 waiting invitations deleted in one
+// (ending sharing), 10 invited by an accepted Správce.
+await env.withSecurityRulesDisabled(async (c) => {
+  const db = c.firestore();
+  await setDoc(doc(db, 'projects/m1'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'off', visitors: [], stateVersion: 'v1', title: 'M' });
+  await setDoc(doc(db, 'projects/m2'), { owner: 'owner', ownerEmail: 'owner@example.com', link: 'off', visitors: [], stateVersion: 'v1', title: 'M2' });
+  await setDoc(doc(db, 'teams/m2'), { ...P([['adm2@example.com', 'admin']]), joined: ['adm2@example.com'] });
+});
+const fifty = Array.from({ length: 50 }, (_, i) => [`m${i}@example.com`, 'viewer']);
+await check('D-191 limits: 50 invited in one write', (() => {
+  const bt = writeBatch(own);
+  bt.set(doc(own, 'teams/m1'), { ...P(fifty), joined: [], declined: [], updatedAt: serverTimestamp() });
+  for (const [e] of fifty) bt.set(doc(own, `invites/m1~${e}`), invite('m1', e, 'owner@example.com'));
+  return bt.commit();
+})(), true);
+await check('D-191 limits: 50 waiting invitations deleted in one write', (() => {
+  const bt = writeBatch(own);
+  for (const [e] of fifty) bt.delete(doc(own, `invites/m1~${e}`));
+  return bt.commit();
+})(), true);
+const ten = Array.from({ length: 10 }, (_, i) => [`s${i}@example.com`, 'editor']);
+await check('D-191 limits: an accepted Správce invites 10 in one write', (() => {
+  const bt = writeBatch(adm2);
+  bt.set(doc(adm2, 'teams/m2'), { ...P([['adm2@example.com', 'admin'], ...ten]), joined: ['adm2@example.com'], declined: [], updatedAt: serverTimestamp() });
+  for (const [e] of ten) bt.set(doc(adm2, `invites/m2~${e}`), invite('m2', e, 'adm2@example.com'));
+  return bt.commit();
+})(), true);
+
 // ---------------------------------------------------------------- D-191: a link opened only after confirming
 // The project document (title, the owner's verified e-mail) is read for the question; the content only
 // once the account added itself to `visitors` (the confirmed opening).
