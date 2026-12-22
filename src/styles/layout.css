@@ -603,3 +603,42 @@ body.sidebar-hidden #sidebar {
   color: var(--warning);
   font-weight: 600;
 }
+
+/* Writing sprint in the status bar (#300): a button like the pages; the live word count can be hidden */
+.st-sprint {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.st-sprint:hover {
+  background: var(--bg-hover);
+}
+.st-sprint:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.st-sprint.on {
+  color: var(--text-1);
+  font-weight: 600;
+}
+.st-sprint.paused {
+  color: var(--warning);
+  font-weight: 600;
+}
+.st-sprint.done {
+  color: var(--text-1);
+}
+/* No sprint: no button in the workspaces without the script (a running one shows everywhere). */
+:is([data-view='bible'], [data-view='schedule'], [data-view='budget'], [data-view='shots'], [data-view='research']) .st-sprint:not(.on, .paused, .done) {
+  display: none;
+}
+#statusbar.st-words-off [data-tool='stWords'] {
+  display: none;
+}

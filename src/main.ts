@@ -8,6 +8,8 @@ import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
+import { SprintView, sprintKey } from './sprintview';
+import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
@@ -743,6 +745,36 @@ const pageTarget = new PageTargetView({
 });
 $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 
+// Writing sprints (#300): kept on this device only (sprintview.ts / sprint.ts); refresh() reports the numbers.
+const sprintView = new SprintView(
+  {
+    flush: () => refresh(),
+    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay),
+    save: async (name, text) => {
+      try {
+        await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
+      } catch (e) {
+        void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    confirm: async (title, message, ok) => (await chooseAction(title, message, [{ value: 'ok', label: ok }])) === 'ok',
+  },
+  $<HTMLButtonElement>('#st-sprint'),
+  $('#statusbar'),
+);
+/** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
+function sprintRemote() {
+  sprintView.remote(() => {
+    const blocks = editor.getBlocks();
+    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+  });
+}
+/** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
+function sprintNumbers(blocks: Block[], pag: Pagination, words = blocks.reduce((n, b) => n + countWords(b.text), 0)): Measure {
+  const p = state.project;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+}
+
 /** The commands of the pages (File › Stránky). */
 function pagesMenu(): MenuItem[] {
   const p = state.project;
@@ -1209,6 +1241,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   const p = JSON.parse(JSON.stringify(before)) as Project;
   const why = change(p);
   if (why) return why;
+  // A version chosen in the panel is no writing of a sprint (#300).
+  sprintRemote();
   conflictMarks.active = null;
   // The list first (a change of the script below saves it along).
   state.project.mergeConflicts = p.mergeConflicts;
@@ -2037,6 +2071,8 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
+  // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
+  sprintRemote();
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
@@ -2166,6 +2202,7 @@ function refresh() {
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  sprintView.report(sprintNumbers(blocks, pag, words));
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
@@ -2946,6 +2983,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -4027,6 +4065,14 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
     return;
   }
+  if (e.shiftKey && letter === 'g') {
+    // Ctrl/⌘+Shift+G – „Psací sprint“ (#300): start, pause, stop and the history; not under another dialog,
+    // a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) sprintView.open();
+    return;
+  }
   if (e.shiftKey && letter === 'k') {
     // Ctrl/⌘+Shift+K – a citation for the selected script text (#284, D-149); not under a dialog, menu or the hub.
     e.preventDefault();
@@ -4169,6 +4215,8 @@ void startCopyLog();
 }
 showView('editor');
 updateTypeIndicator('scene');
+// A sprint left running on this device: paused since the app was closed (or ended, its time over).
+sprintView.init();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount());
