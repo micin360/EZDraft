@@ -248,7 +248,6 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   eq('G4 formatting between two changed places stays on its word (merge)', groupMarks(merge3(b4, l4, r4).project.textMarks).get('A'), [bold(13, 17)]);
   eq('G3 the same result twice (deterministic)', JSON.stringify([m1.blocks, m1.textMarks]) === JSON.stringify([m2.blocks, m2.textMarks]), true);
 }
-}
 
 // ---- a merge with a conflict in a paragraph keeps every footnote of the affected text
 {
