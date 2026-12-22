@@ -1,5 +1,6 @@
 import { cleanShortText, stripInvisible } from './shorttext';
 import { cleanTextMarks, type TextMark } from './textmarks';
+import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 
 export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
@@ -214,6 +215,11 @@ export interface BeatCanvas {
    * of the Bible, story value and structural role. Apart from the beat for the same reason as `scenes`.
    */
   tags?: Record<string, BeatTags>;
+  /**
+   * `c:<beat id>` / `a:<act id>` / `q:<sequence id>` -> who the card, act or sequence is assigned to and its
+   * status (#348, D-174; see workdata.ts). Only for items that exist, as the tags.
+   */
+  work?: Record<string, WorkMark>;
 }
 
 /**
@@ -302,7 +308,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -583,6 +589,16 @@ export interface Project {
    * the elements' shared texts (engine.ts).
    */
   textMarks?: TextMark[];
+   * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
+   * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
+   * `wst`, `wmark`, `wtask` and their places `word`.
+   */
+  work?: ProjectWork;
+  /**
+   * Alternate versions of script paragraphs (#346, D-172). Absent = unknown (an older file): its absence never
+   * deletes anything (sync, merge). Synchronised as `alt`.
+   */
+  alts?: Alt[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1085,6 +1101,73 @@ export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
   return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0);
 };
 
+// ------------------------------------------------------------------ paragraph alternates (#346, D-172; see alts.ts)
+
+/**
+ * Where an alternate came from (#346): `merge` = a conflict of a merge kept as an alternate (branches, feature 9),
+ * `l` = what was merged (a branch's or a version's name). Unknown kinds of newer versions are kept.
+ */
+export interface AltSource {
+  k: string;
+  l?: string;
+}
+/**
+ * An alternate version of a script paragraph (#346, D-172): its own type and text, anchored to the paragraph's
+ * id (`b`) – the script's text is always the active version. `o` orders the alternates of one paragraph.
+ */
+export interface Alt {
+  id: string;
+  b: string;
+  type: ElementType;
+  text: string;
+  /** Created / last taken out of the script (Unix ms). */
+  at: number;
+  o: number;
+  src?: AltSource;
+}
+/** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
+export const ALTS_MAX = 10_000;
+export const ALTS_PER_BLOCK = 50;
+export const ALT_TEXT_MAX = 50_000;
+/** All alternates' text together: no new alternate past it (a project must always stay small enough to save). */
+export const ALTS_TEXT_TOTAL = 5_000_000;
+/** Reading cuts only past this (an undo or a merge may go a little past ALTS_MAX – never dropped then). */
+const ALTS_READ_MAX = 2 * ALTS_MAX;
+
+export function cleanAlt(v: unknown): Alt | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const b = str(v.b);
+  if (!id || !b || b.length > 64 || typeof v.text !== 'string') return null;
+  const out: Alt = {
+    id,
+    b,
+    type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action',
+    text: v.text.slice(0, ALT_TEXT_MAX),
+    at: Math.max(0, num(v.at, 0)),
+    o: num(v.o, 0),
+  };
+  if (isObj(v.src) && typeof v.src.k === 'string' && v.src.k && v.src.k.length <= 20) {
+    out.src = { k: v.src.k };
+    const l = shortOpt(v.src.l, 200);
+    if (l) out.src.l = l;
+  }
+  return out;
+}
+
+/** The alternates of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanAlts(raw: unknown): Alt[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // ALTS_PER_BLOCK limits only new alternates (alts.ts): reading never drops one a merge or an undo kept.
+  return cleanList(raw, cleanAlt, ALTS_READ_MAX);
+}
+
+/**
+ * Projects whose alternates were unknown (an older file) and got their first one before the shared document's
+ * were applied (as researchPartial): their pushes write, never delete, alternates.
+ */
+export const altsPartial = new WeakSet<object>();
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1186,6 +1269,7 @@ export function newProject(blocks?: Block[]): Project {
     shots: [],
     scriptColors: { rules: [], chars: {} },
     research: { notes: [], refs: [], cites: [] },
+    work: { statuses: [], marks: {}, tasks: [] },
   };
 }
 
@@ -1690,6 +1774,12 @@ function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCan
     }
     out.tags = tags;
   }
+  if (isObj(c.work)) {
+    // Marks of cards, acts and sequences that exist (#348, D-174), as the tags.
+    const actIds = new Set(acts.map((a) => a.id));
+    const has = (k: string) => (k[0] === 'c' ? ids.has(k.slice(2)) : k[0] === 'a' ? actIds.has(k.slice(2)) : !!out.seq && hasOwn(out.seq, k.slice(2)));
+    out.work = cleanMarks(c.work, true, has);
+  }
   return out;
 }
 
@@ -2056,5 +2146,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
     ...((x) => (x ? { textMarks: x } : {}))(cleanTextMarks(p.textMarks, script)),
+    ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
+    ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
   };
 }
