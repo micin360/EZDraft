@@ -217,6 +217,7 @@ const editor = new ScriptEditor($('#script'), {
 const scriptImageUi: ScriptImages = new ScriptImages({
   editor,
   images: () => state.project.scriptImages,
+  project: () => state.project,
   addImages: (add) => void (state.project.scriptImages = { ...state.project.scriptImages, ...add }),
   readOnly: () => isReadOnly() || !!keyContext(document, null).modalOpen,
   notify: (msg) => showNotice(msg, 0),
@@ -4582,7 +4583,14 @@ $('#script').addEventListener('contextmenu', (e) => {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) {
     if (e.shiftKey) return;
-    const at = spell.placeAt(e.clientX, e.clientY);
+    // On an image paragraph's picture (above its caption): the picture's menu, never the caption's spelling.
+    const onPic = ((el) => {
+      if (!el || !el.textContent) return el;
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      return e.clientY < r.getBoundingClientRect().top ? el : null;
+    })((e.target as HTMLElement).closest<HTMLElement>('.el[data-type="image"]'));
+    const at = onPic ? null : spell.placeAt(e.clientX, e.clientY);
     if (at && spell.missAt(at)) {
       e.preventDefault();
       const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -4600,7 +4608,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     const pic = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="image"]');
     if (pic?.dataset.id) {
       e.preventDefault();
-      editor.focusBlock(pic.dataset.id);
+      editor.focusBlock(pic.dataset.id, false);
       showContextMenu(e.clientX, e.clientY, scriptImageUi.menuItems(), { label: 'Obrázek', restore: (reason) => reason !== 'item' && editor.restoreCaret() });
       return;
     }

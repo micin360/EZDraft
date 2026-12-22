@@ -135,6 +135,7 @@ export function rememberImage(h: string, data: string) {
     cache.set(h, had);
     return;
   }
+  if (imageAddress(data) !== h) return; // only a copy whose content gives the address (a damaged file, G4)
   cache.set(h, data);
   cacheBytes += data.length;
   for (const [k, v] of cache) {
@@ -146,11 +147,6 @@ export function rememberImage(h: string, data: string) {
 
 /** The session's copy of a picture, if it saw one. */
 export const rememberedImage = (h: string): string | undefined => cache.get(h);
-
-/** Remembers every picture of a project's map (on opening it, on reading a collaborator's change). */
-export function rememberImages(images: Readonly<Record<string, string>> | undefined) {
-  if (images) for (const [h, d] of Object.entries(images)) rememberImage(h, d);
-}
 
 /**
  * The pictures to keep with a script: exactly those its image paragraphs show, from `images` (the project's

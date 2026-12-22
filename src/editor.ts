@@ -480,6 +480,8 @@ export class ScriptEditor {
     if (this.root.contentEditable === 'false' || !list.length) return false;
     const els = this.els();
     let at: HTMLElement | null = afterId ? this.blockEl(afterId) : null;
+    // The element it was dropped on is gone meanwhile (a collaborator deleted it): nothing lands elsewhere.
+    if (afterId && !at) return false;
     if (!at && afterId === undefined) at = this.getCaret()?.el ?? (this.lastCaret ? (els[Math.min(this.lastCaret.index, els.length - 1)] ?? null) : null);
     at ??= els[els.length - 1] ?? null;
     const lb = this.lockIndex();
@@ -512,7 +514,7 @@ export class ScriptEditor {
   /** An image paragraph's picture replaced or its width changed, as one step of Zpět / Znovu. False = no change. */
   setImage(id: string, img: BlockImage): boolean {
     const el = this.blockEl(id);
-    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false') return false;
+    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false' || this.locked(el)) return false;
     const m = this.meta.get(id);
     if (sameImage(m?.img, img)) return false;
     this.record();
@@ -525,7 +527,7 @@ export class ScriptEditor {
   /** An image paragraph removed (with its caption) as one step of Zpět / Znovu; the caret goes to the paragraph before it. */
   removeImage(id: string): boolean {
     const el = this.blockEl(id);
-    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false') return false;
+    if (!el || this.typeOf(el) !== 'image' || this.root.contentEditable === 'false' || this.locked(el)) return false;
     this.record();
     const prev = el.previousElementSibling as HTMLElement | null;
     const next = el.nextElementSibling as HTMLElement | null;
@@ -539,6 +541,12 @@ export class ScriptEditor {
     }
     this.afterEdit();
     return true;
+  }
+
+  /** An element in the locked part of „Jen piš dál“ (everything before the writable end). */
+  private locked(el: HTMLElement): boolean {
+    const lb = this.lockIndex();
+    return lb >= 0 && this.els().indexOf(el) < lb;
   }
 
   /** Draws the pictures again (a picture arrived from a collaborator, the project's pictures changed). */
@@ -599,11 +607,11 @@ export class ScriptEditor {
     this.afterEdit();
   }
 
-  focusBlock(id: string) {
+  focusBlock(id: string, scroll = true) {
     const el = this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
     if (!el) return;
     this.focusEl(el, 0, false);
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (scroll) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   /** Focuses a block, puts the caret at its end and scrolls it into view (e.g. after reordering scenes). */
@@ -1598,9 +1606,34 @@ export class ScriptEditor {
     const ib = els.indexOf(b.el);
     const head = textOf(a.el).slice(0, a.offset);
     const tail = textOf(b.el).slice(b.offset);
+    if (ia !== ib && (this.typeOf(a.el) === 'image' || this.typeOf(b.el) === 'image')) return this.deleteAcrossImage(a.el, b.el, head, tail, els.slice(ia + 1, ib));
     for (let i = ia + 1; i <= ib; i++) els[i].remove();
     this.setText(a.el, head + tail);
     this.focusEl(a.el, head.length, false);
+    return true;
+  }
+
+  /**
+   * A selection over several elements whose first or last is an image paragraph (#359, D-177): nothing is
+   * joined with it. The elements between go; the first keeps its text before the selection, the last its
+   * text after it – an image paragraph whose picture is wholly selected (from its caption's start, or up to
+   * its caption's end when the selection starts above it) goes whole. Nothing left: an empty action.
+   */
+  private deleteAcrossImage(a: HTMLElement, b: HTMLElement, head: string, tail: string, between: HTMLElement[]): boolean {
+    for (const el of between) el.remove();
+    const keepA = !(this.typeOf(a) === 'image' && head === '');
+    const keepB = !(this.typeOf(b) === 'image' && tail === '');
+    if (keepA) this.setText(a, head);
+    if (keepB) this.setText(b, tail);
+    let caret: [HTMLElement, number] | null = keepA ? [a, head.length] : keepB ? [b, 0] : null;
+    if (!caret) {
+      const blank = this.makeEl('action', '');
+      a.before(blank);
+      caret = [blank, 0];
+    }
+    if (!keepA) a.remove();
+    if (!keepB) b.remove();
+    this.focusEl(caret[0], caret[1], false);
     return true;
   }
 
@@ -1861,7 +1894,7 @@ export class ScriptEditor {
   private noteInsert(e: InputEvent): boolean {
     if (e.inputType !== 'insertText' || e.data !== '[' || e.isComposing || this.root.contentEditable === 'false') return false;
     const c = this.getCaret();
-    if (!c || this.typeOf(c.el) === 'note' || textOf(c.el) !== '[' || c.offset !== 1) return false;
+    if (!c || this.typeOf(c.el) === 'note' || this.typeOf(c.el) === 'image' || textOf(c.el) !== '[' || c.offset !== 1) return false;
     e.preventDefault();
     this.typingRecord();
     this.insertText('[');

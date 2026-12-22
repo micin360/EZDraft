@@ -656,7 +656,7 @@ export class SyncEngine {
         // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
         alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
         // The pictures of the image paragraphs (#359, D-177): from `img/<address>`, else this window's own copy.
-        scriptImages: this.scriptImagesOf(blocks, base),
+        scriptImages: this.scriptImagesOf(blocks, base, images.repairs),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -1203,8 +1203,14 @@ export class SyncEngine {
   private scriptRefs(): Set<string> {
     const out = new Set<string>();
     for (const m of this.blocks) if (m instanceof Y.Map && m.get('type') === 'image') {
-      const img = imgOf(m.get('img'));
-      if (img) out.add(img.src);
+      // The address even of a reference otherwise unreadable (a faulty client): never cleaned up under it.
+      const raw = m.get('img');
+      try {
+        const src = typeof raw === 'string' ? (JSON.parse(raw) as { src?: unknown }).src : undefined;
+        if (isAddress(src)) out.add(src);
+      } catch {
+        /* no address */
+      }
     }
     return out;
   }
@@ -1214,12 +1220,19 @@ export class SyncEngine {
    * gives the address), else the open project's or this window's own copy (written back by the next push).
    * Undefined = none.
    */
-  private scriptImagesOf(blocks: readonly Block[], base: Project): Record<string, string> | undefined {
+  private scriptImagesOf(blocks: readonly Block[], base: Project, repairs: Map<string, string>): Record<string, string> | undefined {
     const out: Record<string, string> = {};
     let n = 0;
     for (const h of usedAddresses(blocks)) {
-      const d = this.image(h) ?? base.scriptImages?.[h] ?? rememberedImage(h);
-      if (!d) continue;
+      let d = this.image(h);
+      if (!d) {
+        // Only a copy whose content gives the address (a damaged file never spreads it, G4).
+        const own = base.scriptImages?.[h];
+        d = own && imageAddress(own) === h ? own : rememberedImage(h);
+        if (!d) continue;
+        // The document lacks it: written back by the controller on its own (D-084), once per session.
+        if (!this.repaired.has(h)) repairs.set(h, d);
+      }
       rememberImage(h, d);
       out[h] = d;
       n++;
@@ -1235,14 +1248,24 @@ export class SyncEngine {
    */
   private writeScriptImages(blocks: readonly Block[], images: Readonly<Record<string, string>> | undefined, always: boolean) {
     const imgs = this.doc.getMap<string>(IMG_MAP);
+    const gone = this.doc.getMap<unknown>(GONE_MAP);
     for (const h of usedAddresses(blocks)) {
-      if (this.image(h)) continue;
+      const have = this.image(h);
+      if (have) {
+        // Shown again while marked for the cleanup: written again with the reference, so a cleanup running
+        // meanwhile elsewhere never leaves the element without it (as `writeSplit`, D-084).
+        if (always && gone.has(h)) {
+          imgs.set(h, have);
+          gone.delete(h);
+        }
+        continue;
+      }
       if (!always && this.repaired.has(h)) continue;
-      const d = images?.[h] ?? rememberedImage(h);
+      const given = images?.[h];
+      const d = given && imageAddress(given) === h ? given : rememberedImage(h);
       if (!d || imageAddress(d) !== h) continue;
       if (!always) this.repaired.add(h);
       imgs.set(h, d);
-      const gone = this.doc.getMap<unknown>(GONE_MAP);
       if (gone.has(h)) gone.delete(h);
     }
   }
@@ -1254,7 +1277,7 @@ export class SyncEngine {
     const imgs = this.doc.getMap<string>(IMG_MAP);
     for (const [h, s] of this.img.repairs) {
       this.repaired.add(h);
-      if (local.has(h) && !this.image(h)) imgs.set(h, s);
+      if (local.has(h) && !this.image(h) && imageAddress(s) === h) imgs.set(h, s);
     }
     this.img.repairs.clear();
   }

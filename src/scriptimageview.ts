@@ -22,6 +22,8 @@ export interface ScriptImageHost {
   images(): Readonly<Record<string, string>> | undefined;
   /** Pictures inserted now: into the open project's map. */
   addImages(add: Readonly<Record<string, string>>): void;
+  /** The open project (pictures fitted meanwhile never go into another one). */
+  project(): object;
   /** Whether the script can't be changed now (read-only, a dialog open). */
   readOnly(): boolean;
   /** A message for the user (refused pictures, limits). */
@@ -97,7 +99,7 @@ export class ScriptImages {
     if (!at || this.host.readOnly() || this.busy) return;
     const files = await pickFiles(false);
     if (!files) return;
-    const pics = await this.fit(files.slice(0, 1), at.img ? [at.img.src] : []);
+    const pics = await this.fit(files.slice(0, 1), at.id);
     if (!pics.length) return;
     const p = pics[0];
     this.host.editor.setImage(at.id, { src: imageAddress(p.url), w: p.w, h: p.h, ...(at.img?.size ? { size: at.img.size } : {}) });
@@ -160,15 +162,19 @@ export class ScriptImages {
   }
 
   /** Picked files fitted under the limits; refused ones said (each by its name). */
-  private async fit(files: readonly PickedFile<Blob>[], replacing: readonly string[] = []): Promise<SizedImage[]> {
+  private async fit(files: readonly PickedFile<Blob>[], replacingId?: string): Promise<SizedImage[]> {
     this.busy = true;
+    const project = this.host.project();
     try {
       const { out, refused } = await collectImages(files, (b, name) => downscaleSized(b, SCRIPT_IMAGE_PX, name, SCRIPT_IMAGE_BYTES));
-      // The script's limits: count and size of all its pictures together (a replaced one no longer counts).
-      const blocks: Block[] = this.host.editor.getBlocks().filter((b) => !(b.img && replacing.includes(b.img.src)));
+      // Another project opened while the pictures were being fitted: nothing goes into it.
+      if (this.host.project() !== project) return [];
+      // The script's limits: count and size of all its pictures together (the paragraph whose picture is
+      // replaced no longer counts – the same picture in another one still does).
+      const blocks: Block[] = this.host.editor.getBlocks().filter((b) => b.id !== replacingId);
       const over = limitRefusal(blocks, this.host.images(), out.map((p) => p.url));
       if (over) {
-        this.host.notify(over);
+        this.host.notify([...refused, over].join('\n'));
         return [];
       }
       if (refused.length) this.host.notify(refused.join('\n'));

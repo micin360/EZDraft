@@ -9,7 +9,8 @@
  */
 import type { Block, ElementType, PageGeometry, PageSize, TitleMeta } from './types';
 import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, paginate, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
-import { hasTitlePage } from './fountain';
+import { FOUNTAIN_IMAGE, hasTitlePage } from './fountain';
+import { imageBox } from './scriptimages';
 import { inPageRange, type PageRange } from './exportopts';
 import { DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualWidth } from './dual';
 
@@ -40,7 +41,7 @@ const GUTTER = 6;
 const CAPS: ReadonlySet<string> = new Set(['scene', 'character', 'transition', 'shot', 'act']);
 /** Right-aligned and centred elements (a new act / the end of an act is centred, #297). */
 const RIGHT: ReadonlySet<string> = new Set(['transition']);
-const CENTER: ReadonlySet<string> = new Set(['act']);
+const CENTER: ReadonlySet<string> = new Set(['act', 'image']);
 
 const cols = (inches: number) => Math.round(inches * 10);
 
@@ -59,6 +60,18 @@ function blockText(type: ElementType, text: string, rules: PageRules): string[] 
     if (CENTER.has(type)) return ' '.repeat(Math.max(0, Math.floor((full - line.length) / 2))) + line;
     return indent + line;
   });
+}
+
+/**
+ * An image paragraph (#359, D-177): „[Obrázek]“ centred where the picture is, as many lines as it is tall
+ * (the pages stay as in the PDF), then its caption centred.
+ */
+function imageText(b: Block, rules: PageRules): string[] {
+  const mark = `[${FOUNTAIN_IMAGE}]`;
+  const full = rules.width;
+  const lines = [' '.repeat(Math.max(0, Math.floor((full - mark.length) / 2))) + mark];
+  for (let k = 1; k < imageBox(b.img).lines; k++) lines.push('');
+  return [...lines, ...blockText('image', b.text, rules)];
 }
 
 /** Lines of one piece of a block in a column of a dual dialogue (its own indent and width, #350). */
@@ -159,6 +172,10 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     }
     const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
     const space = SPACE_BEFORE[b.type] ?? 1;
+    if (b.type === 'image') {
+      put(pag ? pag.blockPage[i] : 1, imageText(b, rules), space);
+      return;
+    }
     if (!pag) {
       put(1, blockText(b.type, b.text, rules), space, label || undefined);
       return;
