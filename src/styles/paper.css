@@ -83,6 +83,27 @@
   text-align: center;
   text-decoration: underline;
 }
+/* A working note (#341, D-165): the writer's own paragraph, never counted in the pages (paginate.ts leaves it
+   out) – a pale yellow note with a bar on the left, a small label above, never printed as script text. */
+.el[data-type='note'] {
+  background: var(--paper-note-bg);
+  color: var(--paper-note-ink);
+  box-shadow: inset 3px 0 0 var(--paper-note-line);
+  font-style: italic;
+  padding-left: 0.12in;
+}
+.script .el[data-type='note']::after {
+  content: 'Pracovní poznámka';
+  position: absolute;
+  right: 0;
+  top: calc(var(--brk, 0px) - 1.1em);
+  font-size: 7pt;
+  font-style: normal;
+  color: var(--paper-note-ink);
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 
 /* Colours of the script (#278, D-147): a tint behind a coloured heading / a character's dialogue, a solid
    mark on a heading's left edge (also in print). Never changes the geometry (no padding / margin). */
