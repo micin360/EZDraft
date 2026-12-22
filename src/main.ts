@@ -5,6 +5,9 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
+import { WorkApp } from './workapp';
+import { workPartial } from './workdata';
+import { locKeyOf } from './store';
 import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
@@ -190,7 +193,15 @@ const editor = new ScriptEditor($('#script'), {
   },
 });
 
+// Assignments, statuses and tasks (#348, D-174): made below the editor; the views read it lazily.
+let workApp: WorkApp | undefined;
+
 const sidebar = new Sidebar($('#sidebar'), {
+  workMenus: (id) => workApp?.sceneMenus(id) ?? [],
+  workChips: (id) => workApp?.sceneChips(id) ?? null,
+  workWords: (id) => workApp?.sceneWords(id) ?? '',
+  workFilters: () => workApp?.sceneFilters() ?? [],
+  workPasses: (id, f) => workApp?.scenePasses(id, f) ?? true,
   select: (id) => {
     openSceneEnd(id);
   },
@@ -369,6 +380,7 @@ function undoLines(mark: object | undefined) {
 const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
+  workUi: () => workApp?.ui,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -608,6 +620,45 @@ function setStyleFromScript(style: CiteStyle) {
   if (citeStyleOf(state.project) === style) return;
   citeStep((p) => setCiteStyle(p, style));
 }
+
+workApp = new WorkApp({
+  project: () => state.project,
+  scenes: () => state.scenes,
+  readOnly: () => (isReadOnly() ? 'Projekt je jen pro čtení – úkoly a stavy nejde měnit.' : null),
+  uid: () => cloud.user?.uid ?? null,
+  peers: () => (cloud.session?.peers ?? []).map((x) => ({ n: x.name, u: x.uid })),
+  recordSide: (side) => editor.recordSide(side),
+  undo: () => editor.undo(),
+  redo: () => editor.redo(),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    sidebar.refresh();
+    beatBoard.workChanged();
+    updateWorkStatus();
+  },
+  notice: (t) => showNotice(t, 0),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
+  locKey: () => locKeyOf(store.loc),
+  openScene: (id) => openSceneEnd(id),
+  openCard: (id) => {
+    showView('beats');
+    beatBoard.revealBeat(id);
+  },
+});
+
+/** The script's status in the status bar (#348, D-174): shown when the project has statuses. */
+function updateWorkStatus() {
+  const el = document.getElementById('st-work');
+  if (!el || !workApp) return;
+  const w = state.project.work;
+  const st = w?.statuses.find((x) => x.id === w.marks.p?.s);
+  el.hidden = !w?.statuses.length && !st;
+  el.textContent = st ? `Stav: ${st.name || 'Bez názvu'}` : 'Bez stavu';
+  el.style.setProperty('--c', st?.color ?? 'transparent');
+  el.title = 'Stav scénáře – kliknutím změníte (úkoly a stavy: Soubor › Úkoly a stavy…)';
+}
+document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
 // Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
 const colorsView = new ScriptColorsView({
@@ -1280,6 +1331,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // Research (a conflict of a note's text, a source – D-149): typing in progress ends its step first.
     researchView.history.seal();
     pr.research = p.research;
+    pr.work = p.work;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     beatBoard.refreshExternal();
@@ -2119,6 +2171,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   else researchView.history.clear();
   pr.research = p.research;
   researchPartial.delete(pr);
+  // Assignments, statuses and tasks (D-174): the shared ones – the local ones are no longer partial.
+  pr.work = p.work;
+  workPartial.delete(pr);
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
   colorsView.refresh();
@@ -2200,6 +2255,8 @@ function refresh() {
   conflictMarks.paint(state.project);
   conflictPanel.refresh();
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
+  workApp?.refresh();
+  updateWorkStatus();
 
   const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
   $('#st-pages').textContent = String(pag.pageCount);
@@ -2997,6 +3054,15 @@ function fileMenu(): MenuItem[] {
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
+    // Assignments, statuses and tasks (#348, D-174): no shortcut – the palette finds them here.
+    {
+      label: 'Úkoly a stavy',
+      submenu: [
+        { label: 'Úkoly a stavy…', action: () => workApp?.open('tasks') },
+        { label: 'Upravit stavy…', action: () => workApp?.open('statuses') },
+        { label: 'Zvýraznit moje kartičky (Beat Board)', action: () => void switchWorkspace('beats').then(() => beatBoard.toggleMine()) },
+      ],
+    },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),

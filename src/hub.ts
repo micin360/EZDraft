@@ -27,6 +27,8 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
 import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
 import { stripInvisible } from './shorttext';
+import { getSetting } from './settings';
+import { hubStatusNames } from './hubstatus';
 
 export interface HubHost {
   cloud: CloudController;
@@ -121,6 +123,8 @@ export class ProjectsHub {
   private root: HTMLElement;
   private body: HTMLElement;
   private query = '';
+  /** The script's status filter (#348, D-174): '' = all, else a status' name as this device remembers it. */
+  private statusQ = '';
   private filter: HubFilter = 'all';
   private local: LocalProject[] = [];
   private network: LocalProject[] = [];
@@ -453,6 +457,21 @@ export class ProjectsHub {
     const open = btn('btn', 'Otevřít soubor…');
     open.addEventListener('click', () => void this.host.openFile());
     tools.append(search, open);
+    // The script's status as this device last saw it (#348, D-174): only when some project has one.
+    const names = hubStatusNames(getSetting('hubStatus'));
+    if (this.statusQ && !names.includes(this.statusQ)) this.statusQ = '';
+    if (names.length) {
+      const st = h('select', 'hub-input hub-status-filter');
+      st.setAttribute('aria-label', 'Filtrovat podle stavu scénáře');
+      st.title = 'Stav scénáře, jak ho toto zařízení vidělo naposledy (projekt z jiného zařízení ukáže stav až po otevření tady)';
+      st.append(new Option('Všechny stavy', ''), ...names.map((n) => new Option(`Stav: ${n}`, n)));
+      st.value = this.statusQ;
+      st.addEventListener('change', () => {
+        this.statusQ = st.value;
+        this.renderLists();
+      });
+      tools.append(st);
+    }
     if (this.host.importFile) {
       const imp = btn('btn', 'Importovat scénář…');
       imp.title = 'Final Draft, Fountain, text, Markdown, Word nebo PDF jako nový projekt (Ctrl+Shift+O) – nebo soubor přetáhněte do okna';
@@ -467,9 +486,22 @@ export class ProjectsHub {
     this.renderLists();
   }
 
-  private matches(s: string): boolean {
+  private matches(s: string, key?: string | null): boolean {
     const q = this.query.trim().toLocaleLowerCase('cs');
+    if (this.statusQ && (!key || getSetting('hubStatus')[key]?.n !== this.statusQ)) return false;
     return !q || s.toLocaleLowerCase('cs').includes(q);
+  }
+
+  /** The script's status at a project (#348, D-174), as this device remembers it; null = none. */
+  private statusBadge(key: string | null | undefined): HTMLElement | null {
+    const map = getSetting('hubStatus');
+    const st = key && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+    if (!st) return null;
+    const b = h('span', 'hub-badge hub-status');
+    b.style.setProperty('--c', st.c);
+    b.append(h('span', 'wk-dot'), h('span', '', st.n));
+    b.title = `Stav scénáře: ${st.n} (jak ho toto zařízení vidělo naposledy)`;
+    return b;
   }
 
   private section(title: string, cards: HTMLElement[], empty?: string): HTMLElement {
@@ -534,7 +566,7 @@ export class ProjectsHub {
     if (showLocal && (this.host.isDesktop() || this.filter === 'local')) {
       const cards: HTMLElement[] = this.host.isDesktop()
         ? this.local
-            .filter((p) => this.matches(p.name))
+            .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
             .map((p) => {
               const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
               return this.card(
@@ -559,7 +591,7 @@ export class ProjectsHub {
     if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
       const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
       const cards = this.network
-        .filter((p) => this.matches(p.name))
+        .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
         .map((p) => {
           const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
           return this.card(
@@ -591,7 +623,7 @@ export class ProjectsHub {
       else if (this.driveError) empty = `Seznam se nepodařilo načíst: ${this.driveError}`;
       else if (!this.drive) empty = 'Načítám…';
       else {
-        cards = this.drive.filter((f) => this.matches(fileTitle(f.name))).map((f) => this.driveCard(f));
+        cards = this.drive.filter((f) => this.matches(fileTitle(f.name), locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }))).map((f) => this.driveCard(f));
         if (!cards.length) empty = this.query ? 'Nic nenalezeno.' : 'Zatím žádné projekty na Disku.';
       }
       out.push(this.panel('Cloud (Google Disk)', cards, empty));
@@ -606,7 +638,7 @@ export class ProjectsHub {
     }
 
     // Shared with me
-    const shared = this.shared.filter((p) => this.matches(p.title));
+    const shared = this.shared.filter((p) => this.matches(p.title, `share:${p.id}`));
     if (showCloud && shared.length) {
       out.push(
         this.section(
@@ -618,6 +650,8 @@ export class ProjectsHub {
               p.link === 'off' ? null : () => void this.host.openShared(p.id),
             );
             card.classList.add('shared');
+            const sb = this.statusBadge(`share:${p.id}`);
+            if (sb) card.querySelector('.hub-open')?.append(sb);
             return card;
           }),
         ),
@@ -627,7 +661,7 @@ export class ProjectsHub {
     // Other recent files (outside Documents/AIDraft and the network folders)
     if (this.host.isDesktop() && (this.filter === 'all' || this.filter === 'local')) {
       const known = new Set([...this.local, ...this.network].map((p) => p.dir));
-      const recent = this.host.recent().filter((r) => this.matches(r.name) && ![...known].some((d) => r.path.startsWith(d)));
+      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && ![...known].some((d) => r.path.startsWith(d)));
       if (recent.length) {
         out.push(
           this.section(
@@ -1362,6 +1396,8 @@ export class ProjectsHub {
     const card = h('article', 'hub-card hub-project');
     const main = btn('hub-open', '');
     main.append(h('strong', 'hub-title', title || 'Bez názvu'), h('span', 'muted small hub-path', meta));
+    const status = this.statusBadge(key);
+    if (status) main.append(status);
     // Saved by a newer EZDraft, as found here before (#144): it opens read-only until this one is updated.
     if (key && this.newer.has(key)) {
       const b = h('span', 'hub-badge', 'Novější verze');

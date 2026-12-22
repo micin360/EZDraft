@@ -15,6 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
+import { workPartial } from '../workdata';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, ELEMENTS_LEVEL, hasNewElements, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
@@ -50,7 +51,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -105,9 +106,11 @@ export function stableStringify(v: unknown): string {
  * Collections of places kept stable (#284, D-149): `rord/<n|r|c>:<id>` = `{ o }` – the place of a research note,
  * source or citation, apart from its record (a move never rewrites a record's content, nor a neighbour's).
  */
-export const STABLE_ORDER = ['rord'] as const;
+export const STABLE_ORDER = ['rord', 'word'] as const;
 /** The key prefix of a research collection's places in `rord`. */
 const RORD = { rnote: 'n', rref: 'r', rcite: 'c' } as const;
+/** The key prefix of a status' and a task's place in `word` (#348, D-174 – kept stable as research's). */
+const WORD = { wst: 's', wtask: 't' } as const;
 
 /** `col/id` -> the item's `o` as the shared document has it (what stable orders keep). */
 export type PrevOrder = ReadonlyMap<string, number>;
@@ -225,6 +228,15 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // Tags of cards (D-143): one item per card, apart from the beat; only for cards that exist.
   const tags = p.beatBoard.canvas?.tags;
   if (tags) for (const [id, t] of Object.entries(tags)) if (ids.has(id)) e.set(`btag/${id}`, s(t));
+  // Marks of cards, acts and sequences (#348, D-174): one item each; only for items that exist (as tags).
+  const work = p.beatBoard.canvas?.work;
+  if (work) {
+    for (const [k, m] of Object.entries(work)) {
+      const id = k.slice(2);
+      const there = k[0] === 'c' ? ids.has(id) : k[0] === 'a' ? actIds.has(id) : !!seq?.[id] && actIds.has(seq[id].a);
+      if (there) e.set(`bwork/${k}`, s(m));
+    }
+  }
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -255,6 +267,21 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
       });
     }
     if (r.style) e.set('f/rstyle', s(r.style));
+  }
+  // Assignments, statuses and tasks (#348, D-174): a status, a mark, a task one item each; the places of
+  // statuses and tasks kept stable in `word` (as research's); an unknown section writes nothing.
+  const w = p.work;
+  if (w) {
+    for (const [col, list] of [['wst', w.statuses], ['wtask', w.tasks]] as const) {
+      const keys = list.map((x) => `${WORD[col]}:${x.id}`);
+      const o = stableOrder('word', keys, prev);
+      list.forEach((x, i) => {
+        const { id: _id, ...rest } = x;
+        e.set(`${col}/${x.id}`, s(rest));
+        e.set(`word/${keys[i]}`, s({ o: o[i] }));
+      });
+    }
+    for (const [k, m] of Object.entries(w.marks)) e.set(`wmark/${k}`, s(m));
   }
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
@@ -505,9 +532,9 @@ export class SyncEngine {
         const o = (v as { o?: unknown } | undefined)?.o;
         return typeof o === 'number' && Number.isFinite(o) ? o : Infinity;
       };
-      const placed = <T extends { id: string }>(col: keyof typeof RORD) =>
+      const placed = <T extends { id: string }>(col: keyof typeof RORD | keyof typeof WORD) =>
         items<T>(col)
-          .map((x) => ({ x, o: placeOf(values.get(`rord/${RORD[col]}:${x.id}`)) }))
+          .map((x) => ({ x, o: placeOf(values.get(col in WORD ? `word/${WORD[col as keyof typeof WORD]}:${x.id}` : `rord/${RORD[col as keyof typeof RORD]}:${x.id}`)) }))
           .sort((a, b) => (a.o === b.o ? 0 : a.o < b.o ? -1 : 1) || (a.x.id < b.x.id ? -1 : 1))
           .map(({ x }) => { const { o: _o, ...rest } = x as T & { o?: unknown }; return rest as T; });
       const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
@@ -570,6 +597,7 @@ export class SyncEngine {
             chrono: Object.fromEntries(items<{ id: string }>('bchr').map(({ id, ...v }) => [id, v])),
             seq: Object.fromEntries(items<{ id: string }>('bseq').map(({ id, ...v }) => [id, v])),
             tags: Object.fromEntries(items<{ id: string }>('btag').map(({ id, ...v }) => [id, v])),
+            work: Object.fromEntries(items<{ id: string }>('bwork').map(({ id, ...v }) => [id, v])),
           },
           view: base.beatBoard.view,
         },
@@ -595,6 +623,12 @@ export class SyncEngine {
           refs: placed('rref'),
           cites: placed('rcite'),
           style: get('f/rstyle', undefined),
+        },
+        // Always known here (the document is the shared truth – D-174).
+        work: {
+          statuses: placed('wst'),
+          marks: Object.fromEntries(items<{ id: string }>('wmark').map(({ id, ...v }) => [id, v])),
+          tasks: placed('wtask'),
         },
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
@@ -629,9 +663,9 @@ export class SyncEngine {
     // A research item without its place (a concurrent deletion of the place, D-149): its place as read here
     // counts as the document's – nothing is written for it and nothing is reported as not sent.
     for (const [k, v] of entries) {
-      if (!k.startsWith('rord/') || kv.has(k)) continue;
+      if (!(k.startsWith('rord/') || k.startsWith('word/')) || kv.has(k)) continue;
       const [kind, id] = [k.slice(5, 6), k.slice(7)];
-      const col = kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
+      const col = k.startsWith('word/') ? (kind === 's' ? 'wst' : 'wtask') : kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
       if (kv.has(`${col}/${id}`)) shadow.set(k, v);
     }
     // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
@@ -835,6 +869,7 @@ export class SyncEngine {
     if (!canvas?.chrono) keep.add('bchr');
     if (!canvas?.seq) keep.add('bseq');
     if (!canvas?.tags) keep.add('btag');
+    if (!canvas?.work) keep.add('bwork');
     // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
     if (!p.shots || shotsPartial.has(p)) keep.add('shots');
     // Unknown colours of the script (an app before colours, D-147) delete nothing either.
@@ -849,13 +884,20 @@ export class SyncEngine {
       keep.add('rcite');
       keep.add('rord');
     }
+    // An unknown section of assignments, statuses and tasks (a file from before it, D-174) deletes nothing either.
+    if (!p.work || workPartial.has(p)) {
+      keep.add('wst');
+      keep.add('wmark');
+      keep.add('wtask');
+      keep.add('word');
+    }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
     // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
     // (the shadow); a colleague's concurrent write stays.
     const goneBeats = new Set<string>();
-    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr') || keep.has('btag')) {
+    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr') || keep.has('btag') || keep.has('bwork')) {
       for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
     }
     /** Links (as seen by this window) of a deleted beat – they go with it, also from a protected section. */
@@ -925,7 +967,7 @@ export class SyncEngine {
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
@@ -1175,7 +1217,7 @@ export class SyncEngine {
 }
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
-export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag' | 'bwork';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

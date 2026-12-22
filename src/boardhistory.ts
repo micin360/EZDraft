@@ -12,6 +12,7 @@
  */
 import type { Beat, BeatBoardData, BeatTags, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
+import type { WorkMark } from './workdata';
 import { stableStringify } from './cloud/engine';
 
 /** key -> value (JSON text; for `img:` the image data itself). Missing key = item doesn't exist. */
@@ -49,7 +50,20 @@ export function boardEntries(b: BeatBoardData): Entries {
   if (seq) for (const id of Object.keys(seq)) if (actIds.has(seq[id].a)) e.set(`seq:${id}`, stableStringify(seq[id]));
   const tags = b.canvas.tags;
   if (tags) for (const id of Object.keys(tags)) if (ids.has(id)) e.set(`tag:${id}`, stableStringify(tags[id]));
+  // Assignments and statuses of cards, acts and sequences (D-174): only of items that exist.
+  const work = b.canvas.work;
+  if (work) for (const k of Object.keys(work)) if (markTargetExists(b, k)) e.set(`wrk:${k}`, stableStringify(work[k]));
   return e;
+}
+
+/** Whether the card (`c:`), act (`a:`) or sequence (`q:`) a mark key names exists. */
+export function markTargetExists(b: BeatBoardData, key: string): boolean {
+  const id = key.slice(2);
+  if (!safeKey(id)) return false;
+  if (key.startsWith('c:')) return b.beats.some((x) => x.id === id);
+  if (key.startsWith('a:')) return b.acts.some((x) => x.id === id);
+  const q = key.startsWith('q:') && b.canvas.seq && hasOwn(b.canvas.seq, id) ? b.canvas.seq[id] : undefined;
+  return !!q && b.acts.some((x) => x.id === q.a);
 }
 
 const split = (k: string): [string, string] => {
@@ -149,11 +163,18 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
       if (b.canvas.tags && hasOwn(b.canvas.tags, id)) delete b.canvas.tags[id];
     } else if (ids.has(id)) (b.canvas.tags ??= {})[id] = JSON.parse(v) as BeatTags;
   }
+  for (const [key, v] of get('wrk')) {
+    if (!safeKey(key)) continue;
+    if (v === undefined) {
+      // A removal never makes an unknown section known (it would then delete the shared marks).
+      if (b.canvas.work && hasOwn(b.canvas.work, key)) delete b.canvas.work[key];
+    } else if (markTargetExists(b, key)) (b.canvas.work ??= {})[key] = JSON.parse(v) as WorkMark;
+  }
 }
 
 /** History entries of the canvas (positions, types, links, further scenes, chronology, sequences, tags): frozen while it is locked (D-090 (4)). */
 export function canvasKey(k: string): boolean {
-  return /^(pos|type|link|scn|chr|seq|tag):/.test(k);
+  return /^(pos|type|link|scn|chr|seq|tag|wrk):/.test(k);
 }
 
 export interface UndoResult {
@@ -177,6 +198,7 @@ function touches(step: Step, frozen?: (key: string) => boolean): boolean {
     return step.before.has(bk) && (step.before.get(bk) === undefined) !== (step.after.get(bk) === undefined);
   };
   const own = (k: string) => {
+    if (k.startsWith('wrk:')) return k.startsWith('wrk:c:') && made(k.slice(6));
     if (!k.startsWith('link:')) return made(k.slice(k.indexOf(':') + 1));
     // A link goes with a card the step creates / deletes (one of its two ends).
     const v = step.before.get(k) ?? step.after.get(k);
@@ -310,7 +332,7 @@ export class BoardHistory {
       if (!k.startsWith('beat:') || v !== undefined || !cur.has(k)) continue;
       const id = k.slice(5);
       const comFrom = from.get(`com:${id}`) ?? '[]';
-      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`, `tag:${id}`];
+      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`, `tag:${id}`, `wrk:c:${id}`];
       if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
     // Likewise an act is removed only when none of its sequences changed since the step (a colleague's
@@ -327,8 +349,10 @@ export class BoardHistory {
       const id = k.slice(4);
       const keys = new Set([...cur.keys(), ...from.keys()].filter((x) => x.startsWith('seq:')));
       for (const sk of keys) if ((seqAct(cur.get(sk)) === id || seqAct(from.get(sk)) === id) && cur.get(sk) !== from.get(sk)) blocked.add(`act:${id}`);
+      // … nor its assignment or status (D-174).
+      if (cur.get(`wrk:a:${id}`) !== from.get(`wrk:a:${id}`)) blocked.add(`act:${id}`);
     }
-    const owner = (k: string) => (/^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    const owner = (k: string) => (k.startsWith('wrk:c:') ? k.slice(6) : /^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
       if (blocked.has(owner(k)) || blocked.has(k)) skipped++;
