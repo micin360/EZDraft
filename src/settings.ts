@@ -80,6 +80,11 @@ const DEFS = {
   recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   // „Čtená zkouška“ (#336, D-163): rate, what is read and the voices chosen by hand per project – this device only.
   tableRead: { key: 'aidraft.tableread', def: defaultPrefs(), parse: parsePrefs, write: writePrefs } as Def<TableReadPrefs>,
+  // Updates and „Co je nového“ (#362, D-184): device preferences; the last check and the last version seen.
+  updatesAuto: { key: 'aidraft.updates.auto', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  updatesLastCheck: { key: 'aidraft.updates.lastCheck', def: 0, parse: (r: string) => (/^\d{1,15}$/.test(r) ? Number(r) : undefined), write: (v: number) => String(v) } as Def<number>,
+  whatsNew: { key: 'aidraft.whatsNew.show', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  whatsNewSeen: { key: 'aidraft.whatsNew.seen', def: '', parse: (r: string) => r.trim(), write: (v: string) => v.trim() } as Def<string>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

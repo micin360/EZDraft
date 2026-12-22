@@ -1,5 +1,7 @@
+mod crashlog;
 mod libraries;
 mod localfile;
+mod updates;
 mod windows;
 
 use tauri::Manager;
@@ -19,13 +21,21 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove]);
+        .manage(updates::Updates::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, crash_take, crash_clear]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_oauth::init());
+    // Updates (D-184): off until tauri.conf.json has the owner's public key and address (updates.rs).
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
     let builder = builder.setup(|app| {
+        // A panic is written down on this device (D-184); the page takes it in at the next start.
+        if let Ok(dir) = app.path().app_local_data_dir() {
+            crashlog::install_hook(dir.join(crashlog::DIR), app.package_info().version.to_string());
+        }
         // Unusable patterns (e.g. an odd folder name): nothing allowed but picked paths – never a failed start.
         let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
             .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
@@ -53,8 +63,14 @@ pub fn run() {
     });
 
     builder
-        .run(tauri::generate_context!())
-        .expect("error while running AIDraft");
+        .build(tauri::generate_context!())
+        .expect("error while running AIDraft")
+        // Every window closed: a downloaded update is installed now (D-184).
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                updates::on_exit(app);
+            }
+        });
 }
 
 /// Keeps the window inside the monitor's work area (screen minus taskbar / dock),
@@ -371,6 +387,40 @@ async fn library_remove<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: Strin
 
 /// What this window was opened for (once; a reload gets no file again): the file to open, and whether it is
 /// a further window (it never restores another window's project).
+// ------------------------------------------------------------------ updates and the error log (D-184, #362)
+
+/// The state of updates (src/updater.ts).
+#[tauri::command]
+fn update_status<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> serde_json::Value {
+    updates::status(&app)
+}
+
+/// Starts a check and the download of a newer version in the background; the state now.
+#[tauri::command]
+fn update_check<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> serde_json::Value {
+    updates::check(&app)
+}
+
+/// „Restartovat a nainstalovat“: closes every window (each saves first), then installs and starts again.
+#[tauri::command]
+fn update_install<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    updates::install(&app)
+}
+
+/// The panics written down since the page last took them (crashlog.rs).
+#[tauri::command]
+async fn crash_take<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<serde_json::Value, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(crashlog::DIR);
+    tauri::async_runtime::spawn_blocking(move || serde_json::Value::Array(crashlog::take(&dir))).await.map_err(|e| e.to_string())
+}
+
+/// Removes the panic records the page has kept in its log.
+#[tauri::command]
+async fn crash_clear<R: tauri::Runtime>(app: tauri::AppHandle<R>, names: Vec<String>) -> Result<(), String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join(crashlog::DIR);
+    tauri::async_runtime::spawn_blocking(move || crashlog::clear(&dir, &names)).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::State<'_, windows::Launches>) -> serde_json::Value {
     launches.take(window.label()).to_json()

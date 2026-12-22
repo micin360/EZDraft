@@ -41,7 +41,8 @@ eq('no fs:default, no scope from another permission', [perms.includes('fs:defaul
 // The opener (#127 G4 security): the Google sign-in and exactly the page of the versions – a glob there
 // would match any github.com page ("*" crosses "/", and "../" is resolved by the browser).
 const opener = cap.permissions.find((p) => typeof p === 'object' && p.identifier === 'opener:allow-open-url') as unknown as { allow: { url: string }[] };
-eq('opener: only the Google sign-in and the exact page of the versions (UPDATE_URL)', opener.allow.map((a) => a.url), ['https://accounts.google.com/*', UPDATE_URL]);
+// mailto: the error log's „Odeslat e-mailem“ (D-184) – only the mail program, never a page.
+eq('opener: only the Google sign-in, the exact page of the versions (UPDATE_URL) and e-mail', opener.allow.map((a) => a.url), ['https://accounts.google.com/*', UPDATE_URL, 'mailto:*']);
 eq('opener: no default URLs (any http/https) granted', perms.filter((p) => /^opener:(default|allow-default-urls)$/.test(p)), []);
 eq('web: the CSP anchor is in index.html (the build fails without it)', [read('index.html').includes('<meta charset="UTF-8" />'), /throw new Error\('index\.html/.test(read('vite.config.ts'))], [true, true]);
 const rust = read('src-tauri', 'src', 'lib.rs');

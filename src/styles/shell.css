@@ -1,0 +1,93 @@
+/* The app's own bars and dialogs (D-184, issue #362): an update being downloaded or ready, errors since
+   the last start (src/shellbar.ts), „Co je nového“ and „Záznam chyb“. */
+.shell-bars {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: calc(40px + env(safe-area-inset-bottom));
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(520px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.shell-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 8px 8px 8px 12px;
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--bb-shadow);
+  font-size: var(--fs-sm);
+  pointer-events: auto;
+}
+.shell-bar-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.shell-bar-progress {
+  flex: 1 1 120px;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.shell-bar-detail {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.shell-bar-actions {
+  display: flex;
+  gap: 6px;
+}
+.shell-bar-close {
+  min-width: 32px;
+}
+.whatsnew-dialog,
+.crashlog-dialog {
+  width: min(600px, calc(100vw - 32px));
+}
+.whatsnew-body {
+  max-height: min(55vh, 480px);
+  overflow: auto;
+}
+.whatsnew-body h3 {
+  margin: 12px 0 4px;
+  font-size: var(--fs-head);
+}
+.whatsnew-body ul {
+  margin: 0;
+  padding-left: 20px;
+}
+.whatsnew-body li {
+  margin: 4px 0;
+}
+.whatsnew-dialog .dlg-actions {
+  align-items: center;
+}
+.whatsnew-keep {
+  margin-right: auto;
+  font-size: var(--fs-sm);
+}
+.crashlog-text {
+  max-height: min(45vh, 360px);
+  overflow: auto;
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: var(--fs-mini);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.crashlog-text:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.crashlog-status:empty {
+  display: none;
+}

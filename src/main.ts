@@ -111,6 +111,7 @@ import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
+import { captureErrors, shellMenu, startDesktopShell } from './desktopshell';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -119,6 +120,8 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 };
 
 // Look first (issue #81): the chosen theme and the line icons of the static markup.
+// The error log (D-184): the page's errors from here on, kept on this device only.
+captureErrors();
 initTheme();
 applyIcons();
 
@@ -3256,6 +3259,8 @@ function fileMenu(): MenuItem[] {
       ])(scriptOnScreen(layoutOf(state.view, state.split))),
     },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
+    // What's new, updates, the error log (D-184) and the palette's help.
+    { label: 'Nápověda', submenu: [{ label: 'Nápověda a klávesové zkratky', action: () => openPalette('help') }, ...shellMenu()] },
     sep,
     ...cloud.shareMenuItems(),
     sep,
@@ -4601,6 +4606,8 @@ showView('editor');
 updateTypeIndicator('scene');
 // A sprint left running on this device: paused since the app was closed (or ended, its time over).
 sprintView.init();
+// Updates, „Co je nového“ after an update and errors since the last start (D-184).
+startDesktopShell();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   // What this window was opened for (D-161): a further window restores only its own project after a
