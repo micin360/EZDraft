@@ -20,6 +20,7 @@ import {
   parseMinutes,
   parseWords,
   pause,
+  rebase,
   remainingMs,
   resume,
   signed,
@@ -28,6 +29,7 @@ import {
   summaryText,
   totals,
   wake,
+  SLEEP_GAP_MS,
   WAKE_GAP_MS,
   type SprintRecord,
 } from '../src/sprint';
@@ -81,6 +83,14 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   s = measure(s, m('b', 5070, 404, 'Jiný'));
   eq('writing in the other project counts on', [s.words, s.eighths], [110, 8]);
   eq('the words goal reached', dueEnd(s, T0), 'words');
+  const p = measure(pause(s, T0 + MIN), m('b', 5200, 420, 'Jiný'));
+  eq('paused: changes meanwhile are not counted, the base follows', [p.words, p.eighths, p.base?.words], [110, 8, 5200]);
+  const lay = measure(measure(startSprint({ kind: 'words', words: 100 }, T0, { ...m('a', 100, 40), layout: 'a4 null' }, 'x9'), { ...m('a', 120, 48), layout: 'a4 {"top":1}' }), { ...m('a', 125, 49), layout: 'a4 {"top":1}' });
+  eq('another page layout (fitted, paper size): its pages are not written, the words are', [lay.words, lay.eighths], [25, 1]);
+  const rb = rebase(measure(startSprint({ kind: 'words', words: 100 }, T0, m('a', 100, 8), 'x10'), m('a', 110, 8)), m('a', 900, 80));
+  eq('rebase (a collaborator\'s changes): taken as the base, not counted', [rb.words, rb.eighths, rb.base?.words, measure(rb, m('a', 905, 80)).words], [10, 0, 900, 15]);
+  eq('rebase with the same numbers: the same object', rebase(rb, m('a', 900, 80)) === rb, true);
+  eq('resumed: counting from where the script was', measure(resume(p, T0 + 2 * MIN), m('b', 5210, 420, 'Jiný')).words, 120);
   const s0 = startSprint({ kind: 'words', words: 10 }, T0, null, 'x3');
   eq('started without a project: the first measurement is the base', measure(s0, m('a', 900)).words, 0);
   const r = finish(pause(s, T0 + 7 * MIN), T0 + 9 * MIN, 'words');
@@ -93,6 +103,9 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   eq('a short gap (a reload): still running', [near.slept, near.sprint.pausedAt], [false, null]);
   const far = wake({ ...s, seen: T0 + 5 * MIN }, T0 + 120 * MIN);
   eq('the app closed for longer: paused since it was last seen', [far.slept, far.sprint.pausedAt, activeMs(far.sprint, T0 + 120 * MIN)], [true, T0 + 5 * MIN, 5 * MIN]);
+  const slept = wake({ ...s, seen: T0 + 2 * MIN }, T0 + 2 * MIN + SLEEP_GAP_MS + 1, SLEEP_GAP_MS);
+  const throttled = wake({ ...s, seen: T0 + 2 * MIN }, T0 + 3 * MIN, SLEEP_GAP_MS);
+  eq('while running: a computer asleep pauses it, a hidden window\'s slow timer (1 min) does not', [slept.slept, slept.sprint.pausedAt, throttled.slept], [true, T0 + 2 * MIN, false]);
   const paused = pause(s, T0 + MIN);
   eq('a paused one stays as it was', wake(paused, T0 + 99 * MIN).sprint.pausedAt, T0 + MIN);
   // Its time ran out before the app was closed: due right after the restart.

@@ -8,7 +8,7 @@ import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, type LayoutStep } from './pagelayout';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
-import { pagesInEighths, SPRINT_KEY } from './sprint';
+import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
@@ -732,7 +732,7 @@ $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 const sprintView = new SprintView(
   {
     flush: () => refresh(),
-    say: (t) => showNotice(t, 0),
+    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay),
     save: async (name, text) => {
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -745,6 +745,11 @@ const sprintView = new SprintView(
   $<HTMLButtonElement>('#st-sprint'),
   $('#statusbar'),
 );
+/** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
+function sprintNumbers(blocks: Block[], pag: Pagination, words = blocks.reduce((n, b) => n + countWords(b.text), 0)): Measure {
+  const p = state.project;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+}
 
 /** The commands of the pages (File › Stránky). */
 function pagesMenu(): MenuItem[] {
@@ -2002,6 +2007,11 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
+  // A writing sprint counts what was typed here so far, never what this brings (#300, D-150).
+  sprintView.remote(() => {
+    const blocks = editor.getBlocks();
+    return sprintNumbers(blocks, paginate(blocks, pr.pageSize, pageGeometry(pr)));
+  });
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
@@ -2128,7 +2138,7 @@ function refresh() {
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
-  sprintView.report({ key: sprintKey(state.project), title: state.project.meta.title || projectName(), words, eighths: pagesInEighths(pag) });
+  sprintView.report(sprintNumbers(blocks, pag, words));
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();

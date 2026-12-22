@@ -6,6 +6,7 @@
  * Words and pages are counted as the net change of the script(s) written in during the sprint: every
  * measurement adds the change since the previous one of the same project; another project opened (or the
  * app started again) only takes a new base, so switching projects never counts a whole script as written.
+ * While paused nothing is counted (the base follows the script).
  * Time is wall-clock time minus pauses; the time the app was not running counts as a pause (`wake`).
  */
 import { toCsv } from './csv';
@@ -22,6 +23,16 @@ export interface Measure {
   title: string;
   words: number;
   eighths: number;
+  /** The page layout the eighths are of (size, margins, line spacing); another one = no pages written. */
+  layout?: string;
+}
+
+/** The measurement counted from. */
+export interface Base {
+  key: string;
+  words: number;
+  eighths: number;
+  layout: string;
 }
 
 export interface ActiveSprint {
@@ -38,7 +49,7 @@ export interface ActiveSprint {
   words: number;
   eighths: number;
   /** The last measurement counted from; null = the next one only takes the base. */
-  base: { key: string; words: number; eighths: number } | null;
+  base: Base | null;
   title: string;
 }
 
@@ -61,6 +72,11 @@ export const WORDS_MAX = 50000;
 export const HISTORY_MAX = 500;
 /** A gap longer than this without the app running (closed, asleep) is a pause. */
 export const WAKE_GAP_MS = 15000;
+/**
+ * While the app runs: a gap between two ticks longer than this (the computer slept) is a pause. Longer than
+ * the once-a-minute timers of a hidden window, so a minimized app never pauses by itself.
+ */
+export const SLEEP_GAP_MS = 3 * 60000;
 /** Ctrl/⌘+Shift+G – the „Psací sprint“ dialog. */
 export const SPRINT_KEY = 'Ctrl+Shift+G';
 
@@ -83,7 +99,7 @@ export function pagesInEighths(pag: { pageCount: number; lastUsed: number; lines
 }
 
 export function startSprint(goal: SprintGoal, now: number, at: Measure | null, id: string): ActiveSprint {
-  return { id, goal, started: now, pausedMs: 0, pausedAt: null, seen: now, words: 0, eighths: 0, base: at ? { key: at.key, words: at.words, eighths: at.eighths } : null, title: at?.title ?? '' };
+  return { id, goal, started: now, pausedMs: 0, pausedAt: null, seen: now, words: 0, eighths: 0, base: at ? baseOf(at) : null, title: at?.title ?? '' };
 }
 
 function durationMs(goal: SprintGoal): number | null {
@@ -121,26 +137,33 @@ export function touch(s: ActiveSprint, now: number): ActiveSprint {
  * The app runs again after a gap (started again, woke up): a running sprint not seen for longer than
  * WAKE_GAP_MS is paused since it was last seen – that time is no writing time. `slept` = it was paused now.
  */
-export function wake(s: ActiveSprint, now: number): { sprint: ActiveSprint; slept: boolean } {
-  if (s.pausedAt !== null || now - s.seen <= WAKE_GAP_MS) return { sprint: { ...s, seen: Math.max(s.seen, now) }, slept: false };
+export function wake(s: ActiveSprint, now: number, gap = WAKE_GAP_MS): { sprint: ActiveSprint; slept: boolean } {
+  if (s.pausedAt !== null || now - s.seen <= gap) return { sprint: { ...s, seen: Math.max(s.seen, now) }, slept: false };
   return { sprint: { ...s, pausedAt: Math.max(s.seen, s.started), seen: now }, slept: true };
 }
 
+const baseOf = (m: Measure): Base => ({ key: m.key, words: m.words, eighths: m.eighths, layout: m.layout ?? '' });
+const sameBase = (b: Base | null, m: Measure) => !!b && b.key === m.key && b.words === m.words && b.eighths === m.eighths && b.layout === (m.layout ?? '');
+
 /**
  * A measurement of the open project: the change since the previous one of the same project is added;
- * another project (or none counted from yet) only becomes the base. Same object back = nothing changed.
+ * another project (or none counted from yet), or any change while paused, only becomes the base. Pages of
+ * another page layout (a target fitted, another paper size – D-148) are no pages written: only words count.
+ * Same object back = nothing changed.
  */
 export function measure(s: ActiveSprint, m: Measure): ActiveSprint {
   const b = s.base;
-  if (!b || b.key !== m.key) return { ...s, base: { key: m.key, words: m.words, eighths: m.eighths }, title: m.title || s.title };
-  if (b.words === m.words && b.eighths === m.eighths && (s.title === m.title || !m.title)) return s;
-  return {
-    ...s,
-    words: s.words + (m.words - b.words),
-    eighths: s.eighths + (m.eighths - b.eighths),
-    base: { key: m.key, words: m.words, eighths: m.eighths },
-    title: m.title || s.title,
-  };
+  const title = m.title || s.title;
+  // Paused: what changes meanwhile is no writing of the sprint – only the base follows.
+  if (s.pausedAt !== null || !b || b.key !== m.key) return sameBase(b, m) && title === s.title ? s : { ...s, base: baseOf(m), title };
+  if (sameBase(b, m) && title === s.title) return s;
+  const pages = b.layout === (m.layout ?? '') ? m.eighths - b.eighths : 0;
+  return { ...s, words: s.words + (m.words - b.words), eighths: s.eighths + pages, base: baseOf(m), title };
+}
+
+/** Takes the numbers as the new base without counting them (a collaborator's changes arrived). */
+export function rebase(s: ActiveSprint, m: Measure): ActiveSprint {
+  return sameBase(s.base, m) && (!m.title || m.title === s.title) ? s : { ...s, base: baseOf(m), title: m.title || s.title };
 }
 
 /** Why the sprint is over by itself now (its time, its words); null = it goes on. */
@@ -209,7 +232,7 @@ export function parseActive(raw: string | null): ActiveSprint | null {
   if (v.pausedAt !== null && !isTime(v.pausedAt)) return null;
   if (!isInt(v.words) || !isInt(v.eighths)) return null;
   let base: ActiveSprint['base'] = null;
-  if (isObj(v.base) && typeof v.base.key === 'string' && isInt(v.base.words, 0) && isInt(v.base.eighths, 0)) base = { key: v.base.key, words: v.base.words, eighths: v.base.eighths };
+  if (isObj(v.base) && typeof v.base.key === 'string' && isInt(v.base.words, 0) && isInt(v.base.eighths, 0)) base = { key: v.base.key, words: v.base.words, eighths: v.base.eighths, layout: str(v.base.layout, 500) };
   return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title) };
 }
 

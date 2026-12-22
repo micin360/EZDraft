@@ -635,6 +635,10 @@ body.sidebar-hidden #sidebar {
 .st-sprint.done {
   color: var(--text-1);
 }
+/* No sprint: the button only where the script is written or counted (a running one shows everywhere). */
+:is([data-view='bible'], [data-view='schedule'], [data-view='budget'], [data-view='shots'], [data-view='research']) .st-sprint:not(.on, .paused, .done) {
+  display: none;
+}
 #statusbar.st-words-off [data-tool='stWords'] {
   display: none;
 }

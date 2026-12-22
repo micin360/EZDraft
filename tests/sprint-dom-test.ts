@@ -23,6 +23,7 @@ let project = { id: 'p1' };
 let words = 1000;
 let eighths = 80;
 const said: string[] = [];
+const stays: string[] = [];
 let answer = true;
 let asked = 0;
 const saved: { name: string; text: string }[] = [];
@@ -37,7 +38,7 @@ function makeView() {
     {
       // The app's refresh reports the numbers of the open project.
       flush: () => v.report({ key: sprintKey(project), title: 'Film <b>', words, eighths }),
-      say: (t) => void said.push(t),
+      say: (t, stay) => void (said.push(t), stay && stays.push(t)),
       save: async (name, text) => void saved.push({ name, text }),
       confirm: async () => (asked++, answer),
       now: () => now,
@@ -79,10 +80,13 @@ v.init();
   v.tick();
   eq('paused: the time stands, shown as paused', [text(chip), chip.classList.contains('paused')], ['⏸ 13:55 · +50 slov', true]);
   v.togglePause();
-  now += 13 * MIN + 55000;
-  v.tick();
+  // The timer ticks every second (here every 5 s: a gap of minutes would be a computer asleep).
+  for (let t = 0; t < 13 * MIN + 55000; t += 5000) {
+    now += 5000;
+    v.tick();
+  }
   eq('its time ran out: ended by itself, in the history', [v.running, v.records.length, v.records[0].end, v.records[0].words, v.records[0].eighths], [null, 1, 'time', 50, 4]);
-  eq('the summary is said (words, pages, time)', said[said.length - 1].startsWith('Sprint skončil (čas vypršel): +50 slov, +4/8 strany za 15:00.'), true);
+  eq('the summary is said (words, pages, time) and stays until closed', [said[said.length - 1].startsWith('Sprint skončil (čas vypršel): +50 slov, +4/8 strany za 15:00.'), stays.length], [true, 1]);
   eq('the status bar shows the result until it is seen', [text(chip), chip.classList.contains('done')], ['✓ +50 slov', true]);
   eq('the running sprint is gone from the device, the record is there', [localStorage.getItem(ACTIVE_KEY), JSON.parse(localStorage.getItem(HISTORY_KEY)!).length], [null, 1]);
   v.open();
@@ -152,15 +156,34 @@ v.init();
   eq('…and no sprint runs there either', v.running, null);
 }
 {
+  // A collaborator's changes are not written here; what was typed before them is
+  v.open();
+  btn(v, '[data-act="preset"][data-min="25"]').click();
+  typed(v, words + 7);
+  v.remote(() => ({ key: sprintKey(project), title: 'Film <b>', words: words + 3, eighths })); // 3 more typed, not yet reported
+  typed(v, words + 503); // the shared document brought 500 words
+  typed(v, words + 2);
+  eq('a collaborator\'s changes: not counted; typing before and after is', v.running?.words, 12);
+  // The computer slept: paused from the last tick, said
+  const n = said.length;
+  now += 1000;
+  v.tick();
+  now += 60 * MIN;
+  v.tick();
+  eq('the computer slept an hour: paused since the last tick, said', [v.running?.pausedAt !== null, said.slice(n).some((x) => x.startsWith('Psací sprint je pozastavený – počítač byl nečinný')), text(chip).startsWith('⏸')], [true, true, true]);
+  v.stop();
+  v.dlg.close();
+}
+{
   // Export and clearing (asked first)
   v.open();
   btn(v, '[data-act="csv"]').click();
   await settle();
-  eq('CSV export of the history', [saved.length, /^sprinty-\d{4}-\d{2}-\d{2}\.csv$/.test(saved[0]?.name ?? ''), saved[0]?.text.split('\r\n').length], [1, true, 6]);
+  eq('CSV export of the history', [saved.length, /^sprinty-\d{4}-\d{2}-\d{2}\.csv$/.test(saved[0]?.name ?? ''), saved[0]?.text.split('\r\n').length], [1, true, 7]);
   answer = false;
   btn(v, '[data-act="clear"]').click();
   await settle();
-  eq('clearing asks first; „Zrušit“ keeps the history', [asked, v.records.length], [1, 4]);
+  eq('clearing asks first; „Zrušit“ keeps the history', [asked, v.records.length], [1, 5]);
   answer = true;
   btn(v, '[data-act="clear"]').click();
   await settle();
@@ -203,7 +226,9 @@ v.init();
   eq('status bar: the word count right after the pages', /id="st-pages-btn"[\s\S]*?<\/button>\s*<span class="st" data-tool="stWords">/.test(html), true);
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
-  eq('the refresh reports the numbers of the open project', /sprintView\.report\(\{ key: sprintKey\(state\.project\)/.test(main), true);
+  eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
+  eq('a collaborator\'s changes are announced before they are applied', /function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintView\.remote\(/.test(main), true);
+  eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);
 }
 

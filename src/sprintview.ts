@@ -26,6 +26,8 @@ import {
   parseWords,
   pause,
   PRESETS,
+  rebase,
+  SLEEP_GAP_MS,
   remainingMs,
   resume,
   signed,
@@ -58,8 +60,8 @@ const SEEN_EVERY_MS = 5000;
 export interface SprintHost {
   /** Takes typing not yet tracked into the project – `update` is called with the numbers. */
   flush(): void;
-  /** A short message (the status line of the app). */
-  say(msg: string, ms?: number): void;
+  /** A short message (the app's message bar); `stay` = until closed (the summary of a sprint). */
+  say(msg: string, stay?: boolean): void;
   /** Saves a text file (the CSV of the history). */
   save(name: string, text: string): Promise<void>;
   /** Asks before something is deleted; true = go on. */
@@ -209,7 +211,7 @@ export class SprintView {
         this.schedule();
         return;
       }
-      if (w.slept) this.host.say(`Psací sprint je pozastavený od zavření aplikace (${statusText(w.sprint, this.now())}). Pokračovat: ${SPRINT_KEY} nebo klik na sprint ve stavové liště.`, 8000);
+      if (w.slept) this.host.say(`Psací sprint je pozastavený od zavření aplikace (${statusText(w.sprint, this.now())}). Pokračovat můžete v dialogu sprintu (${SPRINT_KEY} nebo klik na sprint ve stavové liště).`);
     }
     this.paint();
     this.schedule();
@@ -240,7 +242,9 @@ export class SprintView {
   /** The numbers of the open project (from the app's refresh): counted into the running sprint. */
   update(m: Measure) {
     if (!this.active || this.ending) return;
-    const next = measure(this.active, m);
+    const skip = this.skipNext;
+    this.skipNext = false;
+    const next = skip ? rebase(this.active, m) : measure(this.active, m);
     if (next === this.active) return;
     this.active = next;
     this.store();
@@ -265,10 +269,23 @@ export class SprintView {
     writeKey(GOAL_KEY, JSON.stringify(goal));
     this.store();
     this.seenStored = now;
-    this.host.say(`Sprint začal: ${goalText(goal)}. Pozastavit nebo ukončit: ${SPRINT_KEY} nebo klik na sprint ve stavové liště.`, 5000);
+    this.host.say(`Sprint začal: ${goalText(goal)}. Pozastavit nebo ukončit ho můžete v dialogu sprintu (${SPRINT_KEY} nebo klik na sprint ve stavové liště).`);
     this.schedule();
     this.render();
     if (this.dlg.open) this.dlg.close();
+  }
+
+  /** The next numbers are a collaborator's changes: taken as the base, not counted (`remote`). */
+  private skipNext = false;
+
+  /**
+   * A collaborator's changes (or a merge, the shared document loaded) are about to be applied: what was
+   * typed here until now is counted (`now` measures the script as it is shown), what comes is not.
+   */
+  remote(now: () => Measure) {
+    if (!this.active || this.active.pausedAt !== null || this.ending) return;
+    this.update(now());
+    if (this.active) this.skipNext = true;
   }
 
   /** Set by `start` while it flushes: the numbers to start from. */
@@ -287,7 +304,7 @@ export class SprintView {
     if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
     this.schedule();
     this.render();
-    this.host.say(this.active.pausedAt === null ? 'Sprint pokračuje.' : 'Sprint je pozastavený.', 2500);
+    this.host.say(this.active.pausedAt === null ? 'Sprint pokračuje.' : 'Sprint je pozastavený.');
   }
 
   /** „Ukončit sprint“: the summary in the dialog and the history. */
@@ -318,7 +335,7 @@ export class SprintView {
       this.result = r;
       this.host.say(
         `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`,
-        10000,
+        true,
       );
     } finally {
       this.ending = false;
@@ -331,6 +348,16 @@ export class SprintView {
   tick() {
     if (!this.active) return;
     const now = this.now();
+    // The computer slept (no tick for minutes): that time is a pause, as when the app was closed.
+    const w = wake(this.active, now, SLEEP_GAP_MS);
+    if (w.slept) {
+      this.active = w.sprint;
+      this.store();
+      this.schedule();
+      this.render();
+      this.host.say(`Psací sprint je pozastavený – počítač byl nečinný (${statusText(w.sprint, now)}). Pokračovat můžete v dialogu sprintu (${SPRINT_KEY}).`);
+      return;
+    }
     if (this.active.pausedAt === null && dueEnd(this.active, now) === 'time') return this.end('time');
     this.active = touch(this.active, now);
     this.storeSeen(false);
@@ -350,7 +377,7 @@ export class SprintView {
     if (!this.active) return;
     this.seenStored = this.active.seen;
     const ok = writeKey(ACTIVE_KEY, JSON.stringify(this.active));
-    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.', 8000);
+    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.');
     this.storeFailed = !ok;
   }
 
@@ -425,7 +452,7 @@ export class SprintView {
     if (a) {
       text = statusText(a, now);
       const rem = remainingMs(a, now);
-      title = `Psací sprint (${goalText(a.goal)}) ${a.pausedAt !== null ? 'pozastavený' : 'běží'}: ${rem !== null ? `zbývá ${clock(rem)}` : `${clock(activeMs(a, now))}`}, ${signed(a.words)} ${wordsWord(a.words)}, ${pagesText(a.eighths)} – pozastavit nebo ukončit (${SPRINT_KEY})`;
+      title = `Psací sprint (${goalText(a.goal)}) ${a.pausedAt !== null ? 'pozastavený' : 'běží'}: ${rem !== null ? `zbývá ${clock(rem)}` : `${clock(activeMs(a, now))}`}, ${signed(a.words)} ${wordsWord(a.words)}, ${pagesText(a.eighths)} – klikem otevřete dialog sprintu: pozastavit, ukončit (${SPRINT_KEY})`;
     } else if (this.result) {
       text = `✓ ${signed(this.result.words)} ${wordsWord(this.result.words)}`;
       title = `Poslední sprint: ${summaryText(this.result)} – historie sprintů (${SPRINT_KEY})`;
@@ -463,7 +490,6 @@ export class SprintView {
     this.dlg.querySelector<HTMLElement>('.sp-new')!.hidden = !!a;
     const p = this.q('pause');
     p.textContent = a?.pausedAt !== null ? 'Pokračovat' : 'Pozastavit';
-    p.title = `${p.textContent} (${SPRINT_KEY} otevře tento dialog)`;
     const t = totals(this.history);
     this.dlg.querySelector<HTMLElement>('.sp-totals')!.textContent = t.sprints
       ? `${t.sprints} ${t.sprints === 1 ? 'sprint' : t.sprints <= 4 ? 'sprinty' : 'sprintů'} · ${signed(t.words)} ${wordsWord(t.words)} · ${clock(t.activeMs)} psaní${t.perHour ? ` · ${t.perHour.toLocaleString('cs-CZ')} slov za hodinu` : ''}${t.sprints > SHOWN ? ` · zobrazeno posledních ${SHOWN}` : ''}`

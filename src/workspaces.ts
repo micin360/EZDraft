@@ -154,8 +154,9 @@ export const TOOLS = [
   { id: 'stElement', bar: 'status', show: SCRIPT },
   { id: 'stScript', bar: 'status', show: SCRIPT_COUNTS },
   { id: 'stWords', bar: 'status', show: SCRIPT },
-  // Writing sprints (#300): where the script is written or its counters shown.
-  { id: 'stSprint', bar: 'status', show: SCRIPT_COUNTS },
+  // Writing sprints (#300): everywhere – a running sprint stays in sight (idle it is hidden by CSS where
+  // no script is written: layout.css).
+  { id: 'stSprint', bar: 'status', show: 'all' },
   { id: 'stWorkspace', bar: 'status', show: ['beats', 'bible', 'schedule', 'budget', 'shots', 'research'] },
   { id: 'hint', bar: 'status', show: SCRIPT },
 ] as const satisfies readonly ToolDef[];
