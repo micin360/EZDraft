@@ -18,7 +18,7 @@ import { cloudConfig } from './config';
 import { adoptTokens, CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
-import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
+import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -788,7 +788,9 @@ export class CloudController {
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     if (!live()) return;
     let mine: CollabSession | null = null;
-    const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events(() => mine));
+    // The host goes on after a short wait (its own document); a window joining waits longer for the host's (#381).
+    const t = new LocalTransport(room, { answerWaitMs: isHost ? LOCAL_HOST_ANSWER_WAIT_MS : LOCAL_ANSWER_WAIT_MS });
+    const s = new CollabSession(t, 'editor', this.me(), this.events(() => mine));
     mine = s;
     this.session = s;
     this.sessionLoads = loads;

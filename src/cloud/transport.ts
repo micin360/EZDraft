@@ -144,6 +144,11 @@ type Msg =
   | { t: 'presence'; from: string; p: PresenceInfo; at: number }
   | { t: 'bye'; from: string };
 
+/** How long a window opening a local room (`?collab=`, without `&host`) waits for another window's document (#381). */
+export const LOCAL_ANSWER_WAIT_MS = 3000;
+/** How long the hosting window (`&host`) waits: it has its own document, another window's is only merged in. */
+export const LOCAL_HOST_ANSWER_WAIT_MS = 400;
+
 /**
  * Collaboration between windows of the same browser (BroadcastChannel). Used to try out and test
  * real-time editing, presence and cursors without a cloud project: open the app twice with
@@ -155,29 +160,39 @@ export class LocalTransport implements Transport {
   private peers = new Map<string, Peer>();
   private me: PresenceInfo | null = null;
   private timer = 0;
+  private answerWaitMs: number;
+  private stopped = false;
+  /** Ends the wait for the first answer (while start waits). */
+  private answered: (() => void) | null = null;
 
-  constructor(room: string) {
+  /** `answerWaitMs`: the longest wait for the first answer to 'hello' (it goes on at once when one comes). */
+  constructor(room: string, opts: { answerWaitMs?: number } = {}) {
     this.ch = new BroadcastChannel(`aidraft-collab-${room}`);
+    this.answerWaitMs = opts.answerWaitMs ?? LOCAL_ANSWER_WAIT_MS;
   }
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
     this.h = h;
-    let gotState = false;
     let connecting = true;
+    const answer = new Promise<void>((r) => (this.answered = () => r()));
     this.ch.onmessage = (e: MessageEvent<Msg>) => {
       const m = e.data;
       if (m.from === clientId) return;
       switch (m.t) {
         case 'hello':
+          // A window still waiting for the room's document has none to give: an empty answer would be taken as
+          // the room's (only the first is taken) and hide the host's (#381).
+          if (connecting) break;
           this.post({ t: 'state', from: clientId, to: m.from, u: toB64(currentState()) });
           if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
           break;
         case 'state':
-          // A full state is only accepted while connecting; later ones could come from another
+          // Only the first full state is accepted, while connecting; later ones could come from another
           // independent copy of the room and would duplicate the document.
           if (m.to === clientId && connecting) {
-            gotState = true;
             h.update(fromB64(m.u));
+            connecting = false;
+            this.answered?.();
           }
           break;
         case 'update':
@@ -194,10 +209,14 @@ export class LocalTransport implements Transport {
       }
     };
     this.post({ t: 'hello', from: clientId });
-    // Give other windows a moment to answer with their document.
-    await new Promise((r) => setTimeout(r, 400));
+    // Another window's document is awaited – going on as soon as it comes, at the latest after the limit (#381:
+    // a fixed 400 ms on a busy machine reported an empty room while its host was there).
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([answer, new Promise<void>((r) => (limit = setTimeout(r, this.answerWaitMs)))]);
+    clearTimeout(limit);
     connecting = false;
-    void gotState;
+    this.answered = null;
+    if (this.stopped) return; // stopped while waiting: no presence timer, not online
     this.timer = window.setInterval(() => {
       if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
       const now = Date.now();
@@ -218,6 +237,8 @@ export class LocalTransport implements Transport {
   }
 
   async stop() {
+    this.stopped = true;
+    this.answered?.();
     clearInterval(this.timer);
     this.post({ t: 'bye', from: clientId });
     this.ch.close();
