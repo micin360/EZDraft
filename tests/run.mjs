@@ -15,7 +15,8 @@
  *
  * Speed (#363): all suites are bundled by one esbuild call (the shared modules are parsed once), and
  * the suites run in several processes at once – EZDRAFT_TEST_JOBS of them (default: half the logical
- * processors, at most 4; 1 = one after another). Each suite still has its own process, so nothing is
+ * processors, at least 2 – the suites spend much of their time waiting for timers – and at most 4;
+ * 1 = one after another). Each suite still has its own process, so nothing is
  * shared between suites. A suite whose file contains the line `// run.mjs: alone` (it measures time
  * or waits for real timers) runs at the end, alone – no other suite of this run competes with it.
  * The longest suites start first (durations of earlier runs are kept in the system's temporary
@@ -48,7 +49,7 @@ if (!suites.length) {
 }
 
 const positive = (v, fallback) => (/^\d+$/.test(v ?? '') && Number(v) > 0 ? Number(v) : fallback);
-const JOBS = positive(process.env.EZDRAFT_TEST_JOBS, Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))));
+const JOBS = positive(process.env.EZDRAFT_TEST_JOBS, Math.min(4, Math.max(2, Math.floor(availableParallelism() / 2))));
 const SUITE_TIMEOUT_MS = positive(process.env.EZDRAFT_TEST_TIMEOUT, 300) * 1000;
 
 /** The type check of the tests (as `tsc -p tests` before), started at once so it runs alongside the suites. */
