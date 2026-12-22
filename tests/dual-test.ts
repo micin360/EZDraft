@@ -10,9 +10,13 @@ import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
 import { layoutToScript, type LayoutLine } from '../src/layoutimport';
 import { merge3 } from '../src/local/merge';
+import { restructurePlan } from '../src/local/mergesplit';
 import { applyLayoutStep, dualSplitStep } from '../src/pagelayout';
 import { blockHeights, contdCue, pageRules, paginate, paginateLines, textLines, type PageRules } from '../src/paginate';
 import { sceneEighths } from '../src/schedule';
+import { getScenes } from '../src/scenes';
+import { scriptStats } from '../src/scriptstats';
+import { diffVersions } from '../src/versiondiff';
 import { scriptText } from '../src/scripttext';
 import { rebaseStep, sameBlocks } from '../src/undorebase';
 import { cleanPageLayout, emptyMeta, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
@@ -131,6 +135,42 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   eq('… and removed from the shared document (never comes back with the type)', m.get('dual'), undefined);
 }
 
+// ---- follow-ups: a join in a merge, the comparison of versions, the characters' eighths
+{
+  // A join on one side; the other side changed only the joined element's colour / mark: no join planned
+  // (the field would be lost in it). The same with nothing changed there: joined.
+  const P = (blocks: Block[]) => ({ ...newProject(), blocks });
+  const base = P([{ id: 'a', type: 'action', text: 'Začátek.' }, { id: 'd1', type: 'action', text: 'Petr sedí u okna.' }, { id: 'd2', type: 'action', text: 'Jana stojí u dveří.' }, { id: 'z', type: 'action', text: 'Konec.' }]);
+  const joined = P([base.blocks[0], { ...base.blocks[1], text: 'Petr sedí u okna. Jana stojí u dveří.' }, base.blocks[3]]);
+  const coloured = P(base.blocks.map((b) => (b.id === 'd2' ? { ...b, color: '#e5484d' } : b)));
+  const cues = P([{ id: 'a', type: 'action', text: 'Začátek.' }, { id: 'c1', type: 'character', text: 'ANNA' }, { id: 'c2', type: 'character', text: 'BOB' }, { id: 'z', type: 'dialogue', text: 'Ahoj.' }]);
+  const cuesJoined = P([cues.blocks[0], { ...cues.blocks[1], text: 'ANNA BOB' }, cues.blocks[3]]);
+  const marked = P(cues.blocks.map((b) => (b.id === 'c2' ? { ...b, dual: 1 as const } : b)));
+  const regions = (b: typeof base, l: typeof base, r: typeof base) => restructurePlan(b, l, r).regions.length;
+  eq('merge: a join planned when the other side kept the element as it was', [regions(base, joined, base), regions(cues, cuesJoined, cues)], [1, 1]);
+  eq('merge: no join when the other side changed its colour (both orders)', [regions(base, joined, coloured), regions(base, coloured, joined)], [0, 0]);
+  eq('merge: no join when the other side changed its dual mark (both orders)', [regions(cues, cuesJoined, marked), regions(cues, marked, cuesJoined)], [0, 0]);
+
+  const older = bl([['character', 'ANNA'], ['dialogue', 'Ahoj.'], ['character', 'BOB'], ['dialogue', 'Čau.']]);
+  const newer = older.map((b, i) => (i === 2 ? { ...b, dual: 1 as const } : b));
+  const on = diffVersions(older, newer);
+  eq('versions: a cue made the right column is a change, with the mark now', [on.changed, on.scenes[0]?.changes.map((c) => [c.kind, c.text, c.dual])], [1, [['chg', 'BOB', true]]]);
+  const off = diffVersions(newer, older);
+  eq('… and the mark taken off', off.scenes[0]?.changes.map((c) => [c.kind, c.dual]), [['chg', false]]);
+  eq('… a text change without the mark changing says nothing of it', diffVersions(older, older.map((b, i) => (i === 3 ? { ...b, text: 'Čau, Anno.' } : b))).scenes[0]?.changes.map((c) => c.dual), [undefined]);
+  eq('… no change, no entry', diffVersions(newer, newer.map((b) => ({ ...b }))).scenes.length, 0);
+
+  // 40 lines of 33 characters: one line each at the full dialogue width (35), two in a column (28).
+  const speech = Array.from({ length: 40 }, (_, k) => `Řádek ${String(k).padStart(2, '0')} – tak akorát dlouhý text`).join('\n');
+  const pairStats = (dual: boolean) => {
+    const s = bl([['scene', 'INT. A - DEN'], ['character', 'ANNA'], ['dialogue', speech], ['character', 'BOB', ...(dual ? [1 as const] : [])] as Row, ['dialogue', speech]]);
+    const st = scriptStats(s, getScenes(s), 'a4', { pageCount: 1, minutes: 1 });
+    return ['ANNA', 'BOB'].map((n) => st.characters.find((c) => c.name === n)?.eighths ?? 0);
+  };
+  const [plain, dual] = [pairStats(false), pairStats(true)];
+  eq('characters: a speech in a pair counts the lines of its column (more lines, more eighths)', [dual[0] > plain[0], dual[1] > plain[1], dual[0] === dual[1]], [true, true, true]);
+}
+
 // ---- pagination
 const R: PageRules = { width: 60, anywhere: false };
 const RS: PageRules = { ...R, splitDual: true };
@@ -231,6 +271,13 @@ eq('pageRules reads splitDual', [pageRules({ pageLayout: { top: 1, bottom: 1, lp
   const t = txt([...bl([['action', 'Začátek.']]), ...pair, ...bl([['action', 'Konec.']])], false);
   eq('text: the cues on one row (left 9 in, right at 3.1" + 9)', t[2], ' '.repeat(9) + 'ANNA' + ' '.repeat(31 - 13 + 9) + 'BOB');
   eq('… then the speeches side by side, the note left out, the action after it', [t[3], t[4], t[5], t[6]], ['Ahoj.' + ' '.repeat(31 - 5 + 3) + '(tiše)', ' '.repeat(31) + 'Čau.', '', 'Konec.']);
+  // A note last in the pair (it belongs to the right column): the pair still written before what follows.
+  const noteLast = txt(bl([['character', 'A'], ['dialogue', 'Ahoj.'], ['character', 'B', 1], ['dialogue', 'Čau.'], ['note', 'n'], ['action', 'Konec.']]), false);
+  eq('text: a note last in the pair – the columns, then the action', noteLast.filter(Boolean).map((l) => l.trim().replace(/\s+/g, ' ')), ['A B', 'Ahoj. Čau.', 'Konec.']);
+  // Wrapped at the column's width (28), not the full dialogue width (35).
+  const long = 'Tohle je dost dlouhá věta, která se v úzkém sloupci zalomí.';
+  const wrapped = txt(bl([['character', 'A'], ['dialogue', long], ['character', 'B', 1], ['dialogue', long]]), false).slice(1).filter(Boolean);
+  eq('text: both columns wrapped at 28 characters', [wrapped.length > 1, wrapped.every((l) => l.slice(0, 31).trimEnd().length <= 28 && l.slice(31).length <= 28)], [true, true]);
   // Pushed to the bottom of a page, both columns broken (splitDual): (MORE) twice, both cues (CONT'D) on page 2.
   const fill = (k: number) => bl(Array.from({ length: k }, (_, j): Row => ['action', `Řádek ${j}.`]));
   const cols2 = bl([['character', 'LEFT'], ['dialogue', lines(10, 'L')], ['character', 'RIGHT', 1], ['dialogue', lines(10, 'R')]]);
