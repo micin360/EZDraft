@@ -26,7 +26,7 @@ on:
       os:
         description: Runner of the web tests (auto = Windows for gate/**, Linux otherwise)
         type: choice
-        options: [auto, windows-latest, ubuntu-latest]
+        options: [auto, windows-2025-vs2026, ubuntu-26.04]
         default: auto
       rust:
         description: Run the Rust tests even without a change in src-tauri
@@ -52,27 +52,24 @@ on:
 permissions:
   contents: read
 
-# A newer run of the same kind on the same branch cancels the older one (full or quick, per runner);
-# mutation runs never (a set split into two runs must finish both).
+# A newer run of the same kind on the same branch cancels the older one (push to check/**: the newer
+# push; manual runs: per runner and per kind – type check, suites, fingerprint, full); gate/** batches
+# and mutation runs never (each its own group: a batch must finish, a set split into two runs as well).
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'q' || '' }}${{ inputs.mutations && format('m{0}', github.run_id) || '' }}
-  cancel-in-progress: true
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ inputs.typecheck && 't' || '' }}${{ inputs.suites && 's' || '' }}${{ inputs.shape && 'f' || '' }}${{ (inputs.mutations || startsWith(github.ref, 'refs/heads/gate/')) && format('r{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/heads/gate/') }}
 
 jobs:
   test:
     if: ${{ github.ref != 'refs/heads/main' && !inputs.mutations }}
-    name: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
-    runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }}
+    name: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 'Quick check' || (startsWith(github.ref, 'refs/heads/gate/') && 'Test and build' || 'Test') }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-2025-vs2026' || 'ubuntu-26.04') }})
+    runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-2025-vs2026' || 'ubuntu-26.04') }}
     timeout-minutes: ${{ (inputs.suites || inputs.typecheck || inputs.shape) && 10 || (startsWith(github.ref, 'refs/heads/gate/') && 30 || 20) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci --no-audit --no-fund
+      - uses: ./.github/actions/npm-ci
       # Quick manual run (D-188): the type check of the app and of the tests and/or the chosen suites, all
       # at once; each part's output is printed whole when it ends. Inputs only through the environment.
       - name: Quick check
@@ -113,6 +110,7 @@ jobs:
           name: format-shape
           path: tests/fixtures/format-shape.json
           if-no-files-found: error
+          retention-days: 3
       # Type check of the app first, so a type error fails in seconds, not after the suites.
       - if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape }}
         run: npm run typecheck
@@ -128,10 +126,72 @@ jobs:
     with:
       mutations: ${{ inputs.mutations }}
 
+  # Workflow check (actionlint): when .github differs from main, on every check/** and gate/** run, so
+  # a broken workflow never reaches main. Pinned release, its archive checked against SHA-256.
+  workflows:
+    if: ${{ github.ref != 'refs/heads/main' && !inputs.suites && !inputs.typecheck && !inputs.shape && !inputs.mutations }}
+    name: Workflow check
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        shell: bash
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          # Shell scripts in the workflows: warnings and errors only (no style notes).
+          SHELLCHECK_OPTS: --severity=warning
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do git fetch --no-tags --depth=1 origin main && break; [ "$i" = 3 ] && exit 1; sleep 15; done
+          if git diff --quiet FETCH_HEAD HEAD -- .github; then echo "Bez změny v .github – kontrola workflow se přeskakuje."; exit 0; fi
+          url="https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
+          curl -sSfL --retry 3 --retry-delay 15 --retry-all-errors -o "$RUNNER_TEMP/actionlint.tgz" "$url"
+          echo "$SHA256  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+
+  # Only on main (rust-cache.yml): writes npm's download cache (Linux and Windows) and Playwright's
+  # Chromium, which every other branch only reads.
+  caches:
+    if: github.ref == 'refs/heads/main'
+    name: Caches (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        os: [ubuntu-26.04, windows-2025-vs2026]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/npm-ci
+      - id: pw
+        if: runner.os == 'Linux'
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+      - if: runner.os == 'Linux' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: |
+          for i in 1 2 3; do npx playwright install --only-shell chromium && exit 0; [ "$i" -lt 3 ] && sleep 20; done
+          exit 1
+      - if: runner.os == 'Linux' && steps.pw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
   # Decides on a cheap Linux runner whether the Windows Rust job is needed at all.
   changes:
     if: ${{ !inputs.suites && !inputs.typecheck && !inputs.shape && !inputs.mutations }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
@@ -153,13 +213,22 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    name: Rust tests (windows-latest)
-    runs-on: windows-latest
+    name: Rust tests (windows-2025-vs2026)
+    runs-on: windows-2025-vs2026
     timeout-minutes: 30
+    env:
+      # Exact Rust (the image's own version when pinned): a new stable on GitHub's side cannot change the
+      # gate in the middle of work. Raise it on purpose, together with the image (and mutate.yml).
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          for i in 1 2 3; do rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update && break; [ "$i" = 3 ] && exit 1; sleep 20; done
+          rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri

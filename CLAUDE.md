@@ -100,6 +100,16 @@ Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. 
 
 GitHub jen přes `gh api` (REST); `gh issue` / `gh pr` tu nefungují.
 
+## Když GitHub nejde
+
+- **403 s limitem dotazů** (`API rate limit exceeded`, `secondary rate limit`): počkej na obnovu (`gh api rate_limit` ukáže `reset`; limit je společný pro celý účet), mezitím GitHub nevolej a příkaz neopakuj.
+- **401** (`gh` nepřihlášené, `Bad credentials`): napiš EZDBot; přihlášení ani tokeny neobcházej a nic nenastavuj sám.
+- **5xx nebo výpadek** (`gh` vrací 500/502/503, Actions nereagují): stav na githubstatus.com, čekej; nic nezkoušej opakovaně a nepouštěj lokálně bez svolení.
+- **Běh dlouho ve frontě** (`queued`): účet má nejvýš 20 souběžných jobů a dávky `gate/**` mají přednost – čekej; po 30 min ve frontě se podívej na githubstatus.com a napiš EZDBot.
+- **Krok spadl na síti** (stahování, `npm ci`, `ECONNRESET`, `ETIMEDOUT`; kroky už samy zkoušejí 3×): běh zopakuj jednou (`gh run rerun <id> --failed`), podruhé už ne – napiš EZDBot.
+- **Push odmítnutý ochranou tajných údajů** (`GH013`, push protection): neobcházej, tajný údaj z historie nepushuj ani nepovoluj – napiš EZDBot.
+- **422 u ručního běhu**: vstupy dohromady nad 65 535 znaků; rozděl data do více běhů (u mutací dvě sady), nic nezkracuj potají.
+
 ## Trvalé znalosti
 
 Do `docs/decisions.md`, `docs/product/ideas.md` a `docs/research/competitors.md` zapisuje jen koordinátor, a to po souhlasu uživatele (rozhodnutí, stav nápadů, výsledky výzkumu s datem a zdroji).
