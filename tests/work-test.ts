@@ -252,6 +252,15 @@ const PETR = { n: 'Petr' };
   setBoardMark(b, seqKey('q3'), { s: 'st' });
   h2.undo(b);
   eq('the act and its marked sequence stay', [b.acts.some((a) => a.id === 'actN'), 'q3' in b.canvas.seq!, boardMark(b, seqKey('q3'))], [true, true, { s: 'st' }]);
+  // An act added in a step; the collaborator assigns the act itself: it stays with the mark.
+  const h4 = new BoardHistory();
+  h4.reset(boardEntries(b));
+  h4.record();
+  b.acts.push({ ...b.acts[0], id: 'actM', name: 'Označený akt' });
+  h4.commit(boardEntries(b));
+  setBoardMark(b, actKey('actM'), { a: JANA });
+  h4.undo(b);
+  eq('the act assigned by the collaborator stays', [b.acts.some((a) => a.id === 'actM'), boardMark(b, actKey('actM'))], [true, { a: JANA }]);
   // Without a collaborator's mark the undo goes through.
   const h3 = new BoardHistory();
   h3.reset(boardEntries(b));
