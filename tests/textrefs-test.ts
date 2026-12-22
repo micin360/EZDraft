@@ -55,7 +55,7 @@ function project(): Project {
 
 // ---- the grammar
 {
-  eq('a mark: hint, source, place', textCites('Ráno [@Novák, 2020|r1, s. 12] přijde.'), [{ start: 5, end: 30, hint: 'Novák, 2020', ref: 'r1', locator: 's. 12' }]);
+  eq('a mark: hint, source, place', textCites('Ráno [@Novák, 2020|r1, s. 12] přijde.'), [{ start: 5, end: 29, hint: 'Novák, 2020', ref: 'r1', locator: 's. 12' }]);
   eq('without a place; two marks in order', textCites('[@A|r1] a [@B|r2]').map((c) => [c.ref, c.locator ?? null, c.start]), [['r1', null, 0], ['r2', null, 10]]);
   eq('an empty hint is allowed (the id decides)', textCites('[@|r1]').map((c) => c.ref), ['r1']);
   eq('a comma without a space before the place', textCites('[@A|r1,12]')[0]?.locator, '12');
