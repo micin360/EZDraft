@@ -2453,7 +2453,7 @@ function refresh() {
   tEl.hidden = target === undefined;
   tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
   const pBtn = $('#st-pages-btn');
-  pBtn.title = `${statusTargetLabel(pag.pageCount, target)}${state.project.pageLock ? ' · strany zamčené' : ''} (Soubor › Stránky › Cílový počet stran…)`;
+  pBtn.title = `${statusTargetLabel(pag.pageCount, target)} (Soubor › Stránky › Cílový počet stran…)${state.project.pageLock ? ' · strany jsou zamčené (Soubor › Stránky › Odemknout strany…)' : ''}`;
   pBtn.classList.toggle('pages-locked', !!state.project.pageLock);
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
