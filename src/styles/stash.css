@@ -1,0 +1,125 @@
+/* ------------------------------------------------------------------ stash and omitted scenes (#355, D-173) */
+/* The panel: the same frame as the Alternativy – the column next to the script, over it in a narrow window. */
+#stash-panel {
+  grid-column: 3;
+  grid-row: 1;
+  width: var(--panel-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+}
+#stash-panel[hidden] {
+  display: none;
+}
+#stash-panel > .sn-head {
+  min-height: var(--ctxbar-h);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  gap: var(--sp-2);
+}
+#stash-panel > .sn-head > strong {
+  font-size: var(--fs-head);
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  #stash-panel {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    box-shadow: var(--sh-panel-r);
+  }
+}
+.stash-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.stash-filter {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.stash-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.stash-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2);
+  border-radius: var(--r-2);
+  background: var(--bg-hover);
+}
+.stash-item[draggable='true'] {
+  cursor: grab;
+}
+.stash-title {
+  width: 100%;
+  font-weight: 600;
+}
+.stash-meta,
+.stash-empty,
+.stash-help {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.stash-help {
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+.stash-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+}
+.stash-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+/* An item's small document: the script's elements, narrowed into the panel (indents scaled, no page). */
+.script.stash-doc {
+  width: auto;
+  min-height: 4rem;
+  margin: 0;
+  padding: var(--sp-2);
+  font-size: 12px;
+  box-shadow: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  cursor: text;
+}
+.stash-doc .el {
+  width: auto;
+  margin-left: calc(var(--indent) * 0.35);
+}
+/* The heading of an omitted scene in the script (its content is in the stash). */
+.script .el[data-type='scene'][data-omitted] {
+  color: #666;
+}
+.script .el[data-type='scene'][data-omitted]::after {
+  content: ' · v odkladišti';
+  font-weight: 400;
+  text-transform: none;
+  font-size: 0.85em;
+  -webkit-user-select: none;
+  user-select: none;
+}
+@media print {
+  .script .el[data-type='scene'][data-omitted]::after {
+    content: none;
+  }
+}

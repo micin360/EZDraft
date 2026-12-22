@@ -581,6 +581,11 @@ export interface Project {
    * deletes anything (sync, merge). Synchronised as `alt`.
    */
   alts?: Alt[];
+  /**
+   * The stash of discarded material and omitted scenes (#355, D-173). Absent = unknown (an older file): its
+   * absence never deletes anything (sync, merge). Synchronised as `stash` (items) and `sblk` (paragraphs).
+   */
+  stash?: ProjectStash;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1149,6 +1154,91 @@ export function cleanAlts(raw: unknown): Alt[] | undefined {
  * were applied (as researchPartial): their pushes write, never delete, alternates.
  */
 export const altsPartial = new WeakSet<object>();
+
+// ------------------------------------------------------------------ stash and omitted scenes (#355, D-173; see stash.ts)
+
+/**
+ * An item of the stash (#355, D-173): discarded material with an optional title, its paragraphs apart
+ * (`StashPara.s`). `omit` = the id of the heading of an omitted scene (it stays in the script as OMITTED –
+ * its number and every link to it stay), `heading` = that heading's text before it was omitted.
+ */
+export interface StashItem {
+  id: string;
+  title: string;
+  /** Created (Unix ms). */
+  at: number;
+  /** Place among the items. */
+  o: number;
+  omit?: string;
+  heading?: string;
+}
+/** A paragraph of a stash item: as a script paragraph (its id kept from the script), `s` = its item, `o` = its place. */
+export interface StashPara {
+  id: string;
+  s: string;
+  type: ElementType;
+  text: string;
+  o: number;
+  synopsis?: string;
+  color?: string;
+  dual?: 1;
+}
+export interface ProjectStash {
+  items: StashItem[];
+  paras: StashPara[];
+}
+/** Limits (D-173): no new item / paragraph past them (refused, said – never cut); reading cuts only past twice as many. */
+export const STASH_ITEMS_MAX = 2_000;
+export const STASH_PARAS_MAX = 50_000;
+export const STASH_TITLE_MAX = 200;
+
+export function cleanStashItem(v: unknown): StashItem | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const out: StashItem = { id, title: shortOpt(v.title, STASH_TITLE_MAX) ?? '', at: Math.max(0, num(v.at, 0)), o: num(v.o, 0) };
+  const omit = okId(v.omit);
+  if (omit) {
+    out.omit = omit;
+    out.heading = str(v.heading);
+  }
+  return out;
+}
+
+export function cleanStashPara(v: unknown): StashPara | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const s = okId(v.s);
+  if (!id || !s || typeof v.text !== 'string') return null;
+  const out: StashPara = { id, s, type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action', text: v.text, o: num(v.o, 0) };
+  if (str(v.synopsis)) out.synopsis = str(v.synopsis);
+  if (str(v.color)) out.color = str(v.color);
+  if (v.dual === 1 && out.type === 'character') out.dual = 1;
+  return out;
+}
+
+/** The stash of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanStash(raw: unknown): ProjectStash | undefined {
+  if (!isObj(raw)) return undefined;
+  const items = cleanList(raw.items, cleanStashItem, 2 * STASH_ITEMS_MAX);
+  const paras = cleanList(raw.paras, cleanStashPara, 2 * STASH_PARAS_MAX);
+  // Paragraphs whose item is gone (deleted on one device, edited on another – the edit wins): their item again,
+  // untitled, at the top – never text nobody can see.
+  const have = new Set(items.map((x) => x.id));
+  const top = items.reduce((m, x) => Math.min(m, x.o), 0);
+  for (const x of paras) {
+    if (have.has(x.s)) continue;
+    have.add(x.s);
+    items.push({ id: x.s, title: '', at: 0, o: top - 1 });
+  }
+  return { items, paras };
+}
+
+/**
+ * Projects whose stash was unknown (an older file) and got its first item before the shared document's stash
+ * was applied (as researchPartial): their pushes write, never delete, the stash.
+ */
+export const stashPartial = new WeakSet<object>();
 
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
@@ -2120,5 +2210,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
     ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
+    ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
   };
 }

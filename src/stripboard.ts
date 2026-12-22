@@ -5,7 +5,7 @@
  */
 import { BannerKind, pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { pageRules } from './paginate';
-import { scenePlotLine, type SceneInfo } from './scenes';
+import { OMITTED, scenePlotLine, type SceneInfo } from './scenes';
 import {
   addBanner,
   addDay,
@@ -443,7 +443,8 @@ export class Stripboard {
     el.append(
       num,
       h('span', 'strip-ie', ie),
-      h('span', 'strip-set', f.location || s.heading),
+      // An omitted scene (#355, D-173 Q2 a): „Vypuštěno“, 0 pages.
+      h('span', 'strip-set', f.location || (s.heading === OMITTED ? 'Vypuštěno' : s.heading)),
       h('span', 'strip-dn', dn),
       pages,
       h('span', 'strip-cast', f.cast.join(', ')),

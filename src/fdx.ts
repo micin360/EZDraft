@@ -7,7 +7,7 @@
  * instructions and CDATA markers (CDATA text is kept), and stops at the limits below. Only the screenplay
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
-import { lockScenes, sceneLabels } from './scenes';
+import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { dualPairs } from './dual';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
@@ -508,6 +508,8 @@ const para = (type: string, text: string, extra = '', inner = '') => `    <Parag
 /** The screenplay as Final Draft XML. Locked scene numbers go out as `Number`. */
 export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): string {
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
+  // An omitted scene (#355, D-173 Q2 a) always has its number („12 OMITTED 12“), also unlocked.
+  const plain = labels ? null : sceneLabels(blocks);
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>', '<FinalDraft DocumentType="Script" Template="No" Version="5">', '  <Content>'];
   // Dual dialogues (#350, D-170): both speeches in one <DualDialogue>, as Final Draft writes them.
   const pairs = new Map(dualPairs(blocks).map((d) => [d.start, d.end]));
@@ -526,7 +528,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
     // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
     if (b.type === 'note') continue;
     if (b.type === 'scene') {
-      const no = labels?.get(b.id);
+      const no = labels?.get(b.id) ?? (isOmittedHeading(b) ? plain?.get(b.id) : undefined);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
       out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
     } else {

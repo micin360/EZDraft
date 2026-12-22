@@ -14,6 +14,14 @@ export const FOUNTAIN_SCENE_RE = /^(?:INT\.?\/EXT|EXT\.?\/INT|INT|EXT|EST|I\/E)[
 export const SCENE_PREFIXES = ['INT. ', 'EXT. ', 'INT./EXT. ', 'GAMEPLAY. ', 'CINEMATIC. '];
 const PREFIX_RE = SCENE_PREFIX_RE;
 
+/**
+ * The heading of an omitted scene (#355, D-173): the industry's word, as (MORE) / (CONT'D). The scene's content
+ * is in the stash; the heading keeps its id – its number and every link to it stay.
+ */
+export const OMITTED = 'OMITTED';
+/** Whether a scene heading is an omitted scene's („OMITTED“, whatever the case and spaces). */
+export const isOmittedHeading = (b: Pick<Block, 'type' | 'text'>): boolean => b.type === 'scene' && stripInvisible(b.text).trim().toUpperCase() === OMITTED;
+
 export interface HeadingParts {
   prefix: string;
   location: string;
@@ -180,7 +188,8 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
       // Shown outside the script (sidebar, Beat Board, breakdown, plan, reports): without invisible
       // characters (D-120); the script's text itself stays as it is.
       const text = stripInvisible(b.text);
-      const h = parseHeading(text);
+      // An omitted scene (#355) has no place nor time of day (no „OMITTED“ location in the Bible or the plan).
+      const h = isOmittedHeading(b) ? { prefix: '', location: '', time: '' } : parseHeading(text);
       cur = {
         index: scenes.length,
         number: scenes.length + 1,

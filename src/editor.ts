@@ -548,6 +548,48 @@ export class ScriptEditor {
    * Colours of the script (#278, D-147): a block's colour by id (a heading by the rules, a character's
    * dialogue); `--hl` the tint behind it, `--hl-mark` the solid colour of its edge mark (paper.css).
    */
+  /**
+   * The selection as two places in the script (#355: moved into the stash) – paragraph ids and offsets, in the
+   * order they were made (anchor, focus); a caret is both. Null = no selection in the script.
+   */
+  selectionPoints(): { a: { id: string; offset: number }; b: { id: string; offset: number } } | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode) || !this.root.contains(sel.focusNode)) return null;
+    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+    const b = this.pointFor(sel.focusNode, sel.focusOffset);
+    if (!a || !b) return null;
+    for (const p of [a, b]) if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { a: { id: a.el.dataset.id!, offset: a.offset }, b: { id: b.el.dataset.id!, offset: b.offset } };
+  }
+
+  /** The place in the script under a point of the screen (#355: an item dropped into the script); null = none. */
+  pointAt(x: number, y: number): { id: string; offset: number } | null {
+    const d = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    let node: Node | null = null;
+    let off = 0;
+    const pos = d.caretPositionFromPoint?.(x, y);
+    if (pos) [node, off] = [pos.offsetNode, pos.offset];
+    else {
+      const r = document.caretRangeFromPoint?.(x, y);
+      if (r) [node, off] = [r.startContainer, r.startOffset];
+    }
+    const p = node && this.root.contains(node) ? this.pointFor(node, off) : null;
+    if (!p) return null;
+    if (!p.el.dataset.id) p.el.dataset.id = uid();
+    return { id: p.el.dataset.id, offset: p.offset };
+  }
+
+  /** Marks the headings of omitted scenes (#355, D-173) – their content is in the stash. */
+  applyOmitted(ids: ReadonlySet<string>) {
+    for (const el of this.els()) {
+      const on = el.dataset.type === 'scene' && ids.has(el.dataset.id ?? '');
+      if (on !== (el.dataset.omitted === '1')) {
+        if (on) el.dataset.omitted = '1';
+        else delete el.dataset.omitted;
+      }
+    }
+  }
+
   applyColors(colors: ReadonlyMap<string, string>) {
     this.colors = colors;
     for (const el of this.els()) this.paintEl(el);

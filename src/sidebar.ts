@@ -19,6 +19,8 @@ export interface SidebarEvents {
   beatsOf?(sceneId: string): { id: string; title: string; line?: string }[];
   /** Putting right a card whose line differs from the scene's (D-132): menu items, the history ↶ reaches. */
   lineFix?(sceneId: string): MenuItem[];
+  /** „Vypustit scénu“ / „Obnovit scénu“ (#355, D-173). */
+  stashMenu?(sceneId: string): MenuItem[];
   /** Opens a card on the Beat Board. */
   openBeat?(beatId: string): void;
   /** Sets the scene's plot line (undefined = none) – the same as its chips on the Nástěnka (#195). */
@@ -138,6 +140,7 @@ export class Sidebar {
       });
     }
     items.push(...(this.ev.lineFix?.(s.id) ?? []));
+    items.push(...(this.ev.stashMenu?.(s.id) ?? []));
     items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) });
     showContextMenu(x, y, items);
   }

@@ -5,7 +5,7 @@
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
 import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules } from './paginate';
 import { dualPairs, dualWidth } from './dual';
-import { parseHeading, SceneInfo } from './scenes';
+import { isOmittedHeading, parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
 
 /** Id of the scene bank in drag & drop (days use their own ids). */
@@ -25,6 +25,8 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
  * D-148) – the schedule's eighths; none = standard pages (runtime, the Beat Board's minutes).
  */
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
+  // An omitted scene (#355, D-173 Q2 a): a strip with 0 pages – nothing of it is shot.
+  if (blocks[scene.start] && isOmittedHeading(blocks[scene.start])) return 0;
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
   // Working notes (#341, D-165) take no room on the page.
