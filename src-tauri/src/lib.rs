@@ -289,14 +289,20 @@ fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::Sta
     launches.take(window.label()).to_json()
 }
 
-/// Nové okno (Ctrl+Shift+N): a further window with the Hub, a step from this one.
+/// Nové okno (Ctrl+Shift+N): a further window with the Hub – or with `file` (an absolute path of one of the
+/// app's types; opened there as from Otevřít…, nothing granted), a step from this one. Async: building a
+/// window in a synchronous command blocks the app on Windows.
 #[tauri::command]
-fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>) -> Result<(), String> {
+async fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>, file: Option<String>) -> Result<(), String> {
+    let file = match file {
+        Some(f) => Some(windows::app_file(&f, None).ok_or("tento soubor v novém okně otevřít nejde")?),
+        None => None,
+    };
     #[cfg(desktop)]
-    return windows::open(&app, None, Some(&window));
+    return windows::open(&app, file, Some(&window));
     #[cfg(mobile)]
     {
-        let _ = (app, window);
+        let _ = (app, window, file);
         Err("více oken tu není".into())
     }
 }

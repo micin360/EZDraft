@@ -82,16 +82,26 @@ impl Launches {
 /// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`) and the
 /// program itself are skipped; a missing file is still given (the window says it can't be opened).
 pub fn launch_file(args: &[String], cwd: &Path) -> Option<String> {
-    args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty()).find_map(|a| {
-        let p = Path::new(a);
-        let ext = p.extension()?.to_str()?.to_ascii_lowercase();
-        if !EXTENSIONS.contains(&ext.as_str()) {
+    args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty()).find_map(|a| app_file(a, Some(cwd)))
+}
+
+/// A path to one of the app's file types as a plain absolute path; relative only with `cwd`. Never a device
+/// or a `\\?\` path (`\\.\pipe\…`, `\\?\GLOBALROOT\…`): only a drive (`C:\…`), a share (`\\server\share\…`)
+/// or a Unix path.
+pub fn app_file(arg: &str, cwd: Option<&Path>) -> Option<String> {
+    let p = Path::new(arg);
+    let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+    if !EXTENSIONS.contains(&ext.as_str()) {
+        return None;
+    }
+    let full = if p.is_absolute() { p.to_path_buf() } else { cwd?.join(p) };
+    if let Some(Component::Prefix(prefix)) = full.components().next() {
+        if !matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::UNC(..)) {
             return None;
         }
-        let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
-        let plain = lexical(&full)?;
-        plain.is_absolute().then(|| plain.to_str().map(str::to_owned)).flatten()
-    })
+    }
+    let plain = lexical(&full)?;
+    plain.is_absolute().then(|| plain.to_str().map(str::to_owned)).flatten()
 }
 
 /// `.` and `..` resolved without the file system (the path may not exist); never above the root.
@@ -161,17 +171,22 @@ pub fn current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::We
 }
 
 /// A second start of the app: a new window (with its file) – or, when that fails, the running one shown.
+/// Made off the plugin's callback (on Windows a window message handled on the main thread): building a
+/// window there would wait for the very thread it blocks.
 #[cfg(desktop)]
 pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<String>, cwd: String) {
     let file = launch_file(&args, Path::new(&cwd));
-    let near = current(app);
-    if open(app, file, near.as_ref()).is_err() {
-        if let Some(w) = near {
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let near = current(&app);
+        if open(&app, file, near.as_ref()).is_err() {
+            if let Some(w) = near {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -216,12 +231,25 @@ mod tests {
         {
             assert_eq!(launch_file(&args(&[r"D:\Scénáře\.\Film.json"]), cwd), Some(r"D:\Scénáře\Film.json".into()));
             assert_eq!(launch_file(&args(&[r"D:\..\..\Film.json"]), cwd), None, "never above the root");
+            assert_eq!(launch_file(&args(&[r"\\server\share\Film.json"]), cwd), Some(r"\\server\share\Film.json".into()), "a share");
+            assert_eq!(launch_file(&args(&[r"C:Film.json"]), cwd), None, "relative to a drive's current folder");
+            for device in [r"\\.\pipe\x.json", r"\\?\GLOBALROOT\Device\x.json", r"\\?\C:\x.json", r"\\?\UNC\server\share\x.json"] {
+                assert_eq!(launch_file(&args(&[device]), cwd), None, "{device}");
+            }
         }
         #[cfg(not(windows))]
         {
             assert_eq!(launch_file(&args(&["/srv/./film.json"]), cwd), Some("/srv/film.json".into()));
             assert_eq!(launch_file(&args(&["/../film.json"]), cwd), None, "never above the root");
         }
+    }
+
+    /// A file the page passes (Nové okno for a file): absolute only, one of the app's types.
+    #[test]
+    fn a_file_from_the_page_is_absolute() {
+        assert_eq!(app_file("Film.json", None), None);
+        assert_eq!(app_file(&abs("Film.json"), None), Some(abs("Film.json")));
+        assert_eq!(app_file(&abs("Film.exe"), None), None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { BackupData, slotKey, WindowBackups } from '../src/local/backup';
 import { lockName } from '../src/local/projectlock';
 // The import-only types (src/importcmd.ts IMPORT_ONLY – not loaded here: it pulls the PDF worker in).
 const IMPORT_ONLY = /\.(pdf|docx|dotx|md|markdown)$/i;
-import { openNewWindow, parseLaunch, PLAIN_LAUNCH, startPlan, takeLaunch, type Invoke } from '../src/windows';
+import { afterRestore, openNewWindow, parseLaunch, PLAIN_LAUNCH, startPlan, takeLaunch, type Invoke } from '../src/windows';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -29,9 +29,11 @@ for (const bad of [null, undefined, 'x', 3, [], { file: 7 }]) eq(`W1 unexpected 
 // ------------------------------------------------------------------ W2 – asking for it
 {
   const asked: string[] = [];
+  const args: unknown[] = [];
   const invoke = (answer: unknown, fail = false): Invoke =>
-    (async (cmd: string) => {
+    (async (cmd: string, a?: Record<string, unknown>) => {
       asked.push(cmd);
+      args.push(a);
       if (fail) throw new Error('no command');
       return answer;
     }) as Invoke;
@@ -40,8 +42,12 @@ for (const bad of [null, undefined, 'x', 3, [], { file: 7 }]) eq(`W1 unexpected 
   eq('W2 asked by its command', asked, ['take_launch']);
   eq('W2 a failed command (an older app): plain, the start goes on', await takeLaunch(true, invoke(null, true)), PLAIN_LAUNCH);
   asked.length = 0;
+  args.length = 0;
   await openNewWindow(invoke(undefined));
-  eq('W2 Nové okno: its command', asked, ['new_window']);
+  eq('W2 Nové okno: its command, no file (the Hub)', [asked, args], [['new_window'], [{ file: null }]]);
+  args.length = 0;
+  await openNewWindow(invoke(undefined), 'C:\\a.json');
+  eq('W2 a new window for a file', args, [{ file: 'C:\\a.json' }]);
   let thrown = false;
   await openNewWindow(invoke(undefined, true)).catch(() => (thrown = true));
   eq('W2 Nové okno that fails: thrown to be told', thrown, true);
@@ -56,6 +62,21 @@ for (const f of ['/d/a.pdf', '/d/a.DOCX', '/d/a.md', '/d/a.markdown']) eq(`W3 ${
 for (const f of ['/d/a.json', '/d/a.fdx', '/d/a.txt', '/d/a.cau']) eq(`W3 ${f}: opened`, startPlan({ file: f, fresh: true }, IMPORT_ONLY).open?.how, 'open');
 
 eq('W3 the import-only types are those of importcmd.ts', readFileSync('src/importcmd.ts', 'utf8').includes(`export const IMPORT_ONLY = ${String(IMPORT_ONLY)};`), true);
+
+// ------------------------------------------------------------------ W3b – after the restore
+{
+  const file = startPlan({ file: '/d/Film.json', fresh: false }, IMPORT_ONLY);
+  const none = startPlan({ file: null, fresh: false }, IMPORT_ONLY);
+  const s = (o: Partial<Parameters<typeof afterRestore>[1]> = {}) => ({ restored: false as boolean | 'stale', showingSample: true, collab: false, keep: false, ...o });
+  eq('W3b nothing restored: the Hub, the file here', afterRestore(file, s()), { hub: true, open: file.open, newWindow: false });
+  eq('W3b no file: just the Hub', afterRestore(none, s()), { hub: true, open: null, newWindow: false });
+  eq('W3b a saved project restored: the file here (the project is saved when left)', afterRestore(file, s({ restored: true, showingSample: false })).newWindow, false);
+  eq('W3b a restored project with unsaved work or a note: the file in a new window (no question about a project not seen)', afterRestore(file, s({ restored: true, showingSample: false, keep: true })), { hub: true, open: file.open, newWindow: true });
+  eq('W3b the user opened a project during the start: no Hub, the file in a new window', afterRestore(file, s({ restored: 'stale', showingSample: false })), { hub: false, open: file.open, newWindow: true });
+  eq('W3b stale but still the sample: the Hub, the file here', afterRestore(file, s({ restored: 'stale' })), { hub: true, open: file.open, newWindow: false });
+  eq('W3b the collaboration test mode: no Hub', afterRestore(none, s({ collab: true })).hub, false);
+  eq('W3b keep without a file: nothing to open', afterRestore(none, s({ restored: true, keep: true })), { hub: true, open: null, newWindow: false });
+}
 
 // ------------------------------------------------------------------ W4 – backups of further windows
 const bk = (title: string): BackupData => ({
@@ -102,6 +123,21 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   const t = await M.b.start();
   eq('W4 the first window still restores the abandoned backup', titleOf(t?.data), 'A');
   t?.abandon();
+}
+
+// ------------------------------------------------------------------ W5 – without Web Locks (old WebKit)
+{
+  // The single key is the first window's, live: a further window never takes it (bytes untouched).
+  const ls = new FakeStorage({});
+  const first = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: null, newId: () => 'x1' });
+  await first.start();
+  await first.write(bk('Hlavní'));
+  const keys = JSON.stringify(ls.snapshot());
+  const further = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: null, newId: () => 'x2' });
+  eq('W5 no locks: a further window takes nothing', await further.start({ abandoned: false }), null);
+  eq('W5 … the first window\'s backup untouched', JSON.stringify(ls.snapshot()), keys);
+  const next = new WindowBackups({ storage: ls, session: new FakeStorage(), locks: null, newId: () => 'x3' });
+  eq('W5 the first window of a start: the single key as before', titleOf((await next.start())?.data), 'Hlavní');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

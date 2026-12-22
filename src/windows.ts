@@ -47,9 +47,9 @@ export async function takeLaunch(desktop: boolean, invoke: Invoke = tauriInvoke)
   }
 }
 
-/** Nové okno: a further window with the Hub. Throws what failed (the caller tells it). */
-export async function openNewWindow(invoke: Invoke = tauriInvoke): Promise<void> {
-  await invoke<void>('new_window');
+/** Nové okno: a further window with the Hub – or with `file` (absolute). Throws what failed (the caller tells it). */
+export async function openNewWindow(invoke: Invoke = tauriInvoke, file: string | null = null): Promise<void> {
+  await invoke<void>('new_window', { file });
 }
 
 /** What the start of a window does, in this order. */
@@ -58,6 +58,29 @@ export interface StartPlan {
   readonly restore: { readonly abandoned: boolean };
   /** Then this file (opened or imported), or none. */
   readonly open: { readonly path: string; readonly how: 'open' | 'import' } | null;
+}
+
+/** What the start does once the restore is over. */
+export interface AfterRestore {
+  /** Show the Hub (the start page). */
+  readonly hub: boolean;
+  /** The file the window was started with, or none. */
+  readonly open: StartPlan['open'];
+  /**
+   * Open it in a new window instead of this one: the restored project has unsaved work or something to tell
+   * about its backup (D-073, D-098), or the user opened another project during the start – it stays, never
+   * left for the file (no question about a project not seen yet).
+   */
+  readonly newWindow: boolean;
+}
+
+export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; showingSample: boolean; collab: boolean; keep: boolean }): AfterRestore {
+  const userOpened = s.restored === 'stale' && !s.showingSample;
+  return {
+    hub: !userOpened && !s.collab,
+    open: plan.open,
+    newWindow: !!plan.open && (userOpened || (s.restored === true && s.keep)),
+  };
 }
 
 /**

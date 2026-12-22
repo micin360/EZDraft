@@ -444,7 +444,9 @@ export class WindowBackups {
   }
 
   private async doStart(abandoned: boolean): Promise<Taken | null> {
-    if (!this.supported) return this.single(); // as before: the single key
+    // As before: the single key – but never in a further window of the desktop app (D-161): that key is the
+    // first window's, live (it writes into it as two tabs without locks do).
+    if (!this.supported) return abandoned ? this.single() : null;
     // A reload: this tab's own backup. The page before may still hold its lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait and gets a new id.
     let hint: string | null = null;

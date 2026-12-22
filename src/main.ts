@@ -84,7 +84,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
-import { openNewWindow, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, openNewWindow, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -2947,8 +2947,19 @@ async function cmdNewWindow() {
   }
 }
 
-/** A file the window was started with (D-161): as from Otevřít… – what fails is told there. */
-async function openLaunched(o: NonNullable<StartPlan['open']>) {
+/**
+ * A file the window was started with (D-161): as from Otevřít… – what fails is told there. `newWindow`: in a
+ * further window (this one keeps its project); a window that can't be made – here.
+ */
+async function openLaunched(o: NonNullable<StartPlan['open']>, newWindow = false) {
+  if (newWindow) {
+    try {
+      await openNewWindow(undefined, o.path);
+      return;
+    } catch {
+      /* here then */
+    }
+  }
   try {
     if (o.how === 'import') await scriptImport.fromPath(o.path);
     else await openFromPath(o.path);
@@ -4126,9 +4137,10 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.shiftKey && letter === 'n' && desktopWindows) {
-    // Ctrl/⌘+Shift+N – Nové okno (D-161), desktop only (the browser keeps the key for itself).
+    // Ctrl/⌘+Shift+N – Nové okno (D-161), desktop only (in the browser the key is Nový projekt as before –
+    // where the browser lets it through). Once per press: a held key opens no row of windows.
     e.preventDefault();
-    void cmdNewWindow();
+    if (!e.repeat) void cmdNewWindow();
     return;
   }
   if (e.shiftKey && letter === 'o') {
@@ -4273,8 +4285,11 @@ void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   // What this window was opened for (D-161): a further window restores only its own project after a
   // reload; a file it was started with is opened after the restore.
-  const plan = startPlan(await takeLaunch(desktopWindows), IMPORT_ONLY);
-  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), plan.restore);
+  // Asked alongside: the restore holds the writer from its first step (a project opened meanwhile is never
+  // replaced by the backup) and takes the answer when it needs it.
+  const planned = takeLaunch(desktopWindows).then((l) => startPlan(l, IMPORT_ONLY));
+  const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
+  const plan = await planned;
   // Set after loading (loading a project clears it).
   if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}), ...(stay ? { stay } : {}) };
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
@@ -4287,18 +4302,17 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  if (restored === 'stale' && !writer.showingSample) {
-    if (plan.open) await openLaunched(plan.open);
-    return;
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: new URLSearchParams(location.search).has('collab'), keep: state.dirty || restoredNote !== null });
+  if (restored !== 'stale' || writer.showingSample) {
+    // Start page (not in the two-window collaboration test mode)
+    if (next.hub) hub.show();
+    else {
+      editor.focusStart();
+      showRestoredNote();
+    }
   }
-  // Start page (not in the two-window collaboration test mode)
-  if (!new URLSearchParams(location.search).has('collab')) hub.show();
-  else {
-    editor.focusStart();
-    showRestoredNote();
-  }
-  // The file the window was started with: opening it leaves the Hub; failed or cancelled – the Hub stays.
-  if (plan.open) await openLaunched(plan.open);
+  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
+  if (next.open) await openLaunched(next.open, next.newWindow);
 })();
 
 // Debug handle for development builds only (npm run dev).
