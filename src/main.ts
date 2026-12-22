@@ -2483,6 +2483,8 @@ function loadProject(p: Project) {
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
   conflictPanel.discardPending();
+  // Typing into an alternate belongs to the previous project (#346): ended before the project changes.
+  altsView.endTyping();
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);
@@ -2490,6 +2492,7 @@ function loadProject(p: Project) {
   beatBoard.load(p.beatBoard);
   shotView.load();
   researchView.load();
+  altsView.load();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -4175,10 +4178,11 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.shiftKey && (letter === 'l' || e.code === 'Period' || e.code === 'Comma')) {
     // Ctrl/⌘+Shift+L / . / , – save the paragraph as an alternate, the next / previous one into the script
-    // (#346, D-172); where the script is on screen, not under a dialog, a menu or the hub.
+    // (#346, D-172); where the script is on screen, not under a dialog, a menu or the hub, nor in a text field.
     e.preventDefault();
     const c = keyContext(document, null);
     if (c.hubOpen || c.modalOpen || !scriptOnScreen(layoutOf(state.view, state.split))) return;
+    if ((e.target as HTMLElement).closest?.('input, textarea, select')) return;
     if (letter === 'l') altsView.save();
     else altsView.cycle(e.code === 'Period' ? 1 : -1);
     return;

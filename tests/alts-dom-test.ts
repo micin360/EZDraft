@@ -5,7 +5,7 @@
 import { settle } from './dom-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
-const { AltsView } = await import('../src/altsview');
+const { AltsView, ALT_GONE_MSG } = await import('../src/altsview');
 const { newProject } = await import('../src/types');
 const { altsFor } = await import('../src/alts');
 const { getScenes } = await import('../src/scenes');
@@ -18,7 +18,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 
-const p: Project = newProject([
+let p: Project = newProject([
   { id: 's1', type: 'scene', text: 'INT. BYT - NOC' },
   { id: 'c1', type: 'character', text: 'HANA' },
   { id: 'd1', type: 'dialogue', text: 'Kde jsi byl?' },
@@ -152,13 +152,67 @@ search.value = 'petre';
 search.dispatchEvent(new Event('input', { bubbles: true }));
 eq('search without diacritics finds the alternate', [panel.querySelector('.alt-count')?.textContent, panel.querySelectorAll('.alt-go').length], ['Nalezeno: 1 z 2', 1]);
 
+// ---- ↶ / ↷ of the toolbar while typing into an alternate (no blur): Znovu stays (G4)
+caret = 'd1';
+view.open(true, 'block');
+const field = () => panel.querySelector<HTMLTextAreaElement>('.alt-edit')!;
+const type = (t: string) => {
+  const f = field();
+  f.focus();
+  f.value = t;
+  f.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const typedBefore = alts('d1')[0];
+type('Píšu a hned vracím.');
+undo();
+eq('↶ while typing: the typing undone', alts('d1'), [typedBefore]);
+redo();
+eq('↷ right after: the typing back (Znovu not lost)', alts('d1'), ['Píšu a hned vracím.']);
+undo();
+await new Promise((r) => setTimeout(r, 1700));
+redo();
+eq('…also after the typing pause ran out', alts('d1'), ['Píšu a hned vracím.']);
+
+// ---- typing into an alternate a collaborator took away meanwhile: the text kept as a new alternate
+view.render();
+const gone = altsFor(p, 'd1')[0].id;
+field().focus();
+p.alts = p.alts!.filter((a) => a.id !== gone);
+type('Moje rozepsaná verze.');
+eq('typed into a gone alternate: a new one with the text, said', [alts('d1'), said.pop()], [['Moje rozepsaná verze.'], ALT_GONE_MSG]);
+type('Moje rozepsaná verze, dopsaná.');
+eq('…typing on goes into that one (no more new ones)', alts('d1'), ['Moje rozepsaná verze, dopsaná.']);
+field().dispatchEvent(new Event('blur'));
+
+// ---- another project while typing: nothing of it gets into the other project's history
+view.render();
+type('Rozepsáno v A.');
+const a = p;
+const b2: Project = newProject([{ id: 'x1', type: 'action', text: 'Jiný projekt.' }]);
+b2.alts = [{ id: 'bk', b: 'x1', type: 'action', text: 'Alternativa B', at: 0, o: 0 }];
+view.endTyping();
+p = b2;
+ed.load(p.blocks);
+view.load();
+await new Promise((r) => setTimeout(r, 1700));
+undo();
+eq('project B: its alternates untouched, nothing of A', [p.alts!.map((x) => x.id), p.alts!.some((x) => x.text.includes('v A'))], [['bk'], false]);
+p = a;
+ed.load(p.blocks);
+view.load();
+
 // ---- read-only: nothing changes
 ro = true;
 const before = JSON.stringify(p.alts);
 view.save();
 view.cycle(1);
 view.open(true, 'block');
-eq('read-only: nothing saved or switched; the buttons disabled', [JSON.stringify(p.alts) === before, panel.querySelector<HTMLButtonElement>('[data-focus="save"]')?.disabled], [true, true]);
+const f2 = panel.querySelector<HTMLTextAreaElement>('.alt-edit');
+if (f2) {
+  f2.value = 'Nesmí se uložit.';
+  f2.dispatchEvent(new Event('input', { bubbles: true }));
+}
+eq('read-only: nothing saved, switched or typed; the buttons disabled', [JSON.stringify(p.alts) === before, panel.querySelector<HTMLButtonElement>('[data-focus="save"]')?.disabled], [true, true]);
 eq('every change told the host (saved and sent)', changes > 0, true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

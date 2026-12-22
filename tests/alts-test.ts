@@ -12,18 +12,20 @@ import {
   diffAlts,
   discardAlt,
   ensureAlts,
+  keepEdit,
   orphanAlts,
   promoteAlt,
   restoreOrphan,
   saveAsAlt,
   searchAlts,
+  tooLong,
   updateAltText,
 } from '../src/alts';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel, resolveConflict, withoutMarkers } from '../src/conflicts';
 import { getScenes } from '../src/scenes';
-import { ALTS_PER_BLOCK, altsPartial, cleanAlt, cleanAlts, newProject, normalizeProject, type Alt, type Block, type Project } from '../src/types';
+import { ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, cleanAlts, newProject, normalizeProject, type Alt, type Block, type Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -98,8 +100,24 @@ function project(): Project {
 {
   const p = project();
   p.alts = [{ id: 'm', b: 'a1', type: 'shot', text: 'DETAIL – HRNEC', at: 1, o: 0, src: { k: 'merge', l: 'Větev B' } }];
-  put(p, 'a1', cycleAlt(p, blk(p, 'a1'), 1, 5));
-  eq('a merge’s alternate in: its type and text; the old version without the origin', [blk(p, 'a1'), p.alts], [B('a1', 'shot', 'DETAIL – HRNEC'), [{ id: 'm', b: 'a1', type: 'action', text: 'Petr vaří.', at: 5, o: 0 }]]);
+  put(p, 'a1', cycleAlt(p, blk(p, 'a1'), 1, 5, 'n'));
+  eq('a merge’s alternate in: its type and text; the old version a new alternate without the origin', [blk(p, 'a1'), p.alts], [B('a1', 'shot', 'DETAIL – HRNEC'), [{ id: 'n', b: 'a1', type: 'action', text: 'Petr vaří.', at: 5, o: 0 }]]);
+}
+
+// ---- a paragraph too long, the total, an edit of an alternate that is gone
+{
+  const p = project();
+  const long = 'x'.repeat(ALT_TEXT_MAX + 1);
+  blk(p, 'a1').text = long;
+  eq('too long: not saved (never cut)', ['error' in saveAsAlt(p, blk(p, 'a1')), tooLong(blk(p, 'a1'))], [true, true]);
+  p.alts = [{ id: 'k', b: 'a1', type: 'action', text: 'krátké', at: 0, o: 0 }];
+  eq('too long: not switched nor made main – the text stays whole', [cycleAlt(p, blk(p, 'a1'), 1), promoteAlt(p, blk(p, 'a1'), 'k'), blk(p, 'a1').text.length, texts(p, 'a1')], [null, null, ALT_TEXT_MAX + 1, ['krátké']]);
+  const q = project();
+  q.alts = Array.from({ length: Math.ceil(ALTS_TEXT_TOTAL / ALT_TEXT_MAX) }, (_, i) => ({ id: `t${i}`, b: `x${i}`, type: 'action' as const, text: 'y'.repeat(ALT_TEXT_MAX), at: 0, o: 0 }));
+  eq('past the total text of alternates: refused', 'error' in saveAsAlt(q, blk(q, 'a1')), true);
+  const r = project();
+  eq('typing into a gone alternate: kept as a new one', [keepEdit(r, { b: 'd1', type: 'dialogue' }, 'Napsáno.', 1, 'g')?.id, texts(r, 'd1')], ['g', ['Napsáno.']]);
+  eq('…not twice, not empty', [keepEdit(r, { b: 'd1', type: 'dialogue' }, 'Napsáno.'), keepEdit(r, { b: 'd1', type: 'dialogue' }, ' ')], [null, null]);
 }
 
 // ---- the per-paragraph limit
@@ -165,16 +183,32 @@ function project(): Project {
   eq('undo save: gone; redo: back', [applyAltStep(p, save, 'undo'), texts(p, 'd1'), applyAltStep(p, save, 'redo'), texts(p, 'd1')], ['applied', [], 'applied', ['Dobré ráno.']]);
   const e1 = altEntries(p);
   blk(p, 'd1').text = 'Nové.';
-  put(p, 'd1', cycleAlt(p, blk(p, 'd1'), 1, 2));
+  put(p, 'd1', cycleAlt(p, blk(p, 'd1'), 1, 2, 'n1'));
   const cyc = diffAlts(e1, altEntries(p))!;
-  eq('a switch rewrites one alternate only', cyc.before.size, 1);
+  eq('a switch removes the alternate taken in and adds the script’s version – no other alternate touched', [...cyc.before.keys()].sort(), ['alt:k', 'alt:n1']);
   applyAltStep(p, cyc, 'undo');
   eq('undo switch: the alternate as before (the editor puts the text back)', texts(p, 'd1'), ['Dobré ráno.']);
   applyAltStep(p, cyc, 'redo');
-  // A collaborator edits the alternate meanwhile: undo keeps theirs and adds the step's version.
-  updateAltText(p, 'k', 'Nové – kolega.');
+  // A collaborator edits the alternate meanwhile: undo keeps theirs (and the step's version is back too).
+  updateAltText(p, 'n1', 'Nové – kolega.');
   let n = 0;
-  eq('undo over a collaborator’s edit: kept, both versions there', [applyAltStep(p, cyc, 'undo', () => `n${n++}`), texts(p, 'd1').sort()], ['kept', ['Dobré ráno.', 'Nové – kolega.']]);
+  eq('undo over a collaborator’s edit: kept, both versions there', [applyAltStep(p, cyc, 'undo', () => `x${n++}`), texts(p, 'd1').sort()], ['kept', ['Dobré ráno.', 'Nové – kolega.']]);
+  // Repeated Zpět / Znovu over it never piles up copies.
+  for (let i = 0; i < 3; i++) {
+    applyAltStep(p, cyc, 'redo', () => `x${n++}`);
+    applyAltStep(p, cyc, 'undo', () => `x${n++}`);
+  }
+  eq('repeated Zpět / Znovu: no copies piled up', texts(p, 'd1').sort(), ['Dobré ráno.', 'Nové – kolega.']);
+  const q0 = project();
+  saveAsAlt(q0, blk(q0, 'a1'), 1, 'k');
+  blk(q0, 'a1').text = 'Petr jí.';
+  const h0 = altEntries(q0);
+  updateAltText(q0, 'k', 'Petr vaří oběd.');
+  const ed = diffAlts(h0, altEntries(q0))!;
+  updateAltText(q0, 'k', 'Kolega.');
+  applyAltStep(q0, ed, 'undo', () => 'c1');
+  applyAltStep(q0, ed, 'undo', () => 'c2');
+  eq('undo of an edit over a collaborator’s, twice: one copy only', texts(q0, 'a1').sort(), ['Kolega.', 'Petr vaří.']);
   // Undo of a save whose alternate a collaborator edited: the alternate stays.
   const q = project();
   const f0 = altEntries(q);
@@ -212,15 +246,15 @@ function project(): Project {
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const got = b.read(project());
   eq('read back', got.alts!.slice().sort((x, y) => (x.id < y.id ? -1 : 1)), p.alts);
-  // A collaborator switches d1: only its alternate's item is written.
+  // A collaborator switches d1: only the alternate taken in (removed) and the new one are written.
   const q = clone(got);
   const writes: string[] = [];
   b.doc.getMap('alt').observe((ev) => writes.push(...ev.keysChanged));
-  put(q, 'd1', ((x) => x)(cycleAlt(q, blk(q, 'd1'), 1, 5)));
+  put(q, 'd1', cycleAlt(q, blk(q, 'd1'), 1, 5, 'n1'));
   b.pushData(q);
-  eq('a switch writes one alternate', writes, ['k1']);
+  eq('a switch writes two items (taken in, taken out) – no other', writes.sort(), ['k1', 'n1']);
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
-  eq('…and arrives', a.read(p).alts!.find((x) => x.id === 'k1')!.text, 'Dobré ráno.');
+  eq('…and arrives', a.read(p).alts!.map((x) => x.id).sort(), ['k2', 'n1']);
   // Unknown alternates (an older file) delete nothing.
   const old = a.read(p);
   delete old.alts;
@@ -237,6 +271,30 @@ function project(): Project {
   del.alts = del.alts!.filter((x) => x.id !== 'k3');
   a.pushData(del);
   eq('discarding deletes the item', a.doc.getMap('alt').size, 2);
+}
+
+// ---- live: one switches a paragraph while another edits the alternate taken in – nothing lost
+{
+  const p = project();
+  saveAsAlt(p, blk(p, 'd1'), 1, 'k1');
+  blk(p, 'd1').text = 'T0';
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  const b = new SyncEngine('inline');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const pa = a.read(project());
+  const pb = b.read(project());
+  put(pa, 'd1', cycleAlt(pa, blk(pa, 'd1'), 1, 5, 'n1'));
+  a.pushData(pa);
+  updateAltText(pb, 'k1', 'Dobré ráno, Petře.');
+  b.pushData(pb);
+  Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const ra = a.read(project());
+  const rb = b.read(project());
+  const all = (x: Project) => [blk(x, 'd1').text, ...x.alts!.map((y) => y.text)];
+  eq('both see the same', JSON.stringify(ra.alts!.slice().sort((x, y) => (x.id < y.id ? -1 : 1))), JSON.stringify(rb.alts!.slice().sort((x, y) => (x.id < y.id ? -1 : 1))));
+  eq('the script’s old version and the colleague’s edit both kept', ['T0', 'Dobré ráno, Petře.'].every((t) => all(ra).includes(t)), true);
 }
 
 // ---- file merges: by fields; a text edited on both sides = a conflict in the list

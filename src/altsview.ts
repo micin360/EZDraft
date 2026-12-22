@@ -6,7 +6,8 @@
  *
  * Every change is one step of the script's Zpět / Znovu (D-140): switching changes the paragraph's text and
  * the alternate taken in together; the other changes only the alternates (the script stays as it is).
- * Typing into an alternate is one step until a pause or leaving the field.
+ * Typing into an alternate is one step until a pause or leaving the field – recorded when the typing starts
+ * (its end is kept up to date), so nothing is ever put into the history later (Znovu stays).
  */
 import type { Project } from './types';
 import { ELEMENT_LABELS } from './types';
@@ -22,11 +23,14 @@ import {
   cycleAlt,
   diffAlts,
   discardAlt,
+  keepEdit,
   orphanAlts,
   promoteAlt,
   restoreOrphan,
   saveAsAlt,
   searchAlts,
+  tooLong,
+  TOO_LONG_MSG,
   updateAltText,
   type AltStep,
 } from './alts';
@@ -54,7 +58,9 @@ export interface AltsHost {
 }
 
 /** Said when undo / redo kept a version a collaborator changed meanwhile. */
-export const ALT_KEPT_MSG = 'Alternativu mezitím změnil kolega – jeho i vaše verze zůstaly mezi alternativami.';
+export const ALT_KEPT_MSG = 'Alternativa se mezitím změnila – obě verze zůstaly mezi alternativami.';
+/** Said when an alternate being typed into was taken into the script or discarded meanwhile. */
+export const ALT_GONE_MSG = 'Alternativa, do které píšete, se mezitím přesunula do scénáře nebo zahodila – napsaný text zůstal jako nová alternativa.';
 /** Typing into an alternate: one step until this pause (as the research fields). */
 const TYPING_MS = 1500;
 /** Items listed in „Všechny“ (the panel stays quick with very many). */
@@ -90,8 +96,10 @@ export class AltsView {
   private marks: HTMLElement;
   /** The paragraph the panel shows (the caret's when it was last in the script). */
   private blockId: string | null = null;
-  /** Typing into an alternate: the entries before it, the alternate's id and the pause timer. */
-  private typing: { before: Map<string, string>; id: string; timer: number } | null = null;
+  /** Typing into an alternate: its step (recorded at the start, its end kept up to date), the project and the pause timer. */
+  private typing: { id: string; project: Project; step: AltStep; timer: number } | null = null;
+  /** Alternates being typed into that were gone and kept as new ones (#346, G4): old id -> new id. */
+  private moved = new Map<string, string>();
 
   constructor(
     private panel: HTMLElement,
@@ -122,6 +130,15 @@ export class AltsView {
     this.open(!this.isOpen);
   }
 
+  /** Another project opened: nothing of the previous one is kept (typing, the paragraph, the search). */
+  load() {
+    this.endTyping();
+    this.moved.clear();
+    this.blockId = null;
+    this.query = '';
+    this.refresh();
+  }
+
   /** The caret moved to another paragraph: the panel follows it (not while typing into an alternate). */
   caret() {
     if (!this.isOpen || this.panel.contains(document.activeElement)) return;
@@ -137,7 +154,8 @@ export class AltsView {
     this.renderMarks();
     if (!this.isOpen) return;
     // Typing into an alternate: its field stays as it is (only an alternate that is gone ends it).
-    if (this.typing && altsOf(this.host.project()).some((a) => a.id === this.typing!.id) && this.panel.contains(document.activeElement)) return;
+    const editing = (document.activeElement as HTMLElement | null)?.dataset?.focus?.startsWith('edit:');
+    if (editing && this.panel.contains(document.activeElement)) return;
     this.render();
   }
 
@@ -201,8 +219,9 @@ export class AltsView {
   cycle(dir: 1 | -1, id?: string) {
     if (this.host.refused()) return;
     const b = this.current(id);
-    if (!b) return this.host.say('Nejdřív klikněte do odstavce scénáře.');
+    if (!b || !this.host.editor.blockEl(b.id)) return this.host.say('Nejdřív klikněte do odstavce scénáře.');
     if (!altsFor(this.host.project(), b.id).length) return this.host.say(`Odstavec nemá žádnou alternativu – uložte ji (${ALT_KEYS.save}).`);
+    if (tooLong(b)) return this.host.say(TOO_LONG_MSG);
     this.blockId = b.id;
     this.step((p) => {
       const v = cycleAlt(p, b, dir);
@@ -212,7 +231,8 @@ export class AltsView {
 
   private promote(blockId: string, altId: string) {
     const b = this.current(blockId);
-    if (!b) return;
+    if (!b || !this.host.editor.blockEl(b.id)) return;
+    if (tooLong(b)) return this.host.say(TOO_LONG_MSG);
     this.step((p) => {
       const v = promoteAlt(p, b, altId);
       return v ? { blockId: b.id, ...v } : false;
@@ -243,28 +263,55 @@ export class AltsView {
     this.host.changed();
   }
 
-  /** Typing into an alternate: the project follows at once, the step is recorded at a pause or on leaving. */
-  private input(altId: string, text: string) {
+  /**
+   * Typing into an alternate: the project follows at once; the step is recorded when the typing starts and its
+   * end follows the typing until a pause or leaving the field. An alternate gone meanwhile (a collaborator took
+   * it into the script or discarded it) keeps the typed text as a new alternate – never lost.
+   */
+  private input(field: { id: string; b: string; type: Project['blocks'][number]['type'] }, text: string) {
     if (this.host.readOnly()) return;
     const p = this.host.project();
-    if (!this.typing || this.typing.id !== altId) {
+    const altId = this.moved.get(field.id) ?? field.id;
+    const key = `alt:${altId}`;
+    let t = this.typing;
+    if (t && (t.id !== altId || t.project !== p)) {
       this.endTyping();
-      this.typing = { before: altEntries(p), id: altId, timer: 0 };
+      t = null;
     }
-    if (!updateAltText(p, altId, text)) return;
-    clearTimeout(this.typing.timer);
-    this.typing.timer = window.setTimeout(() => this.endTyping(), TYPING_MS);
+    if (!altsOf(p).some((a) => a.id === altId)) {
+      this.endTyping();
+      const before = altEntries(p);
+      const kept = keepEdit(p, field, text);
+      if (!kept) return;
+      this.moved.set(field.id, kept.id);
+      const step = diffAlts(before, altEntries(p));
+      if (step) this.host.editor.recordSide(this.side(step));
+      this.host.say(ALT_GONE_MSG);
+      this.host.changed();
+      return;
+    }
+    if (!t) {
+      const before = altEntries(p);
+      if (!updateAltText(p, altId, text)) return;
+      const step = diffAlts(before, altEntries(p));
+      if (!step) return;
+      t = this.typing = { id: altId, project: p, step, timer: 0 };
+      this.host.editor.recordSide(this.side(step));
+    } else {
+      if (!updateAltText(p, altId, text)) return;
+      t.step.after.set(key, altEntries(p).get(key));
+    }
+    clearTimeout(t.timer);
+    t.timer = window.setTimeout(() => this.endTyping(), TYPING_MS);
     this.host.changed();
   }
 
-  /** Ends typing into an alternate: its change becomes one step of Zpět / Znovu. */
+  /** Ends typing into an alternate: the next keystroke starts a step of its own (its step is in the history already). */
   endTyping() {
     const t = this.typing;
     if (!t) return;
     this.typing = null;
     clearTimeout(t.timer);
-    const step = diffAlts(t.before, altEntries(this.host.project()));
-    if (step) this.host.editor.recordSide(this.side(step));
   }
 
   // ------------------------------------------------------------------ drawing
@@ -373,7 +420,7 @@ export class AltsView {
       ta.readOnly = ro;
       ta.setAttribute('aria-label', `Alternativa ${i + 1}`);
       ta.dataset.focus = `edit:${a.id}`;
-      ta.addEventListener('input', () => this.input(a.id, ta.value));
+      ta.addEventListener('input', () => this.input(a, ta.value));
       ta.addEventListener('blur', () => this.endTyping());
       const acts = h('div', 'alt-acts');
       const use = btn('btn', 'Použít jako hlavní', 'Použít jako hlavní – verze ve scénáři se stane alternativou');

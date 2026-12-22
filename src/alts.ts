@@ -8,15 +8,16 @@
  * it. A missing section is UNKNOWN (an older file): nothing is deleted on its behalf; the first change creates
  * it and marks it partial (altsPartial) until the shared document's alternates are applied.
  *
- * Nothing is ever lost by switching: the version taken out of the script becomes an alternate. Switching
- * re-uses the record of the alternate taken in (one record written – a collaborator's other alternates stay
- * as they are). Alternates of a deleted paragraph stay („Bez odstavce“) until put back or discarded.
+ * Nothing is ever lost by switching: the version taken out of the script becomes an alternate of its own (a
+ * new record), the alternate taken in is removed – a collaborator's concurrent edit of it survives the removal
+ * (a concurrent write wins over a deletion in the shared document), so it stays as an alternate. Alternates of
+ * a deleted paragraph stay („Bez odstavce“) until put back or discarded.
  *
  * History (as research's, D-149): alternates are flattened into entries, a step remembers only the ones it
  * changed. Undo / redo never loses a version: an alternate a collaborator changed meanwhile is kept, the
  * step's version is added next to it (`kept`).
  */
-import { ALTS_MAX, ALTS_PER_BLOCK, ALT_TEXT_MAX, altsPartial, cleanAlt, uid, type Alt, type Block, type ElementType, type Project } from './types';
+import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, uid, type Alt, type Block, type ElementType, type Project } from './types';
 import { stableStringify } from './cloud/engine';
 import type { SceneInfo } from './scenes';
 
@@ -57,61 +58,78 @@ export function altCounts(p: Pick<Project, 'alts'>): Map<string, number> {
   return out;
 }
 
+/** A paragraph too long to become an alternate (it would be cut – never: it is refused, said). */
+export const tooLong = (b: Pick<Block, 'text'>): boolean => b.text.length > ALT_TEXT_MAX;
+export const TOO_LONG_MSG = `Odstavec je delší než ${ALT_TEXT_MAX.toLocaleString('cs')} znaků – alternativy u něj nejdou uložit ani přepnout.`;
+
 export type SaveResult = { alt: Alt } | { error: string };
 
 /** The script's version of a paragraph saved as a new alternate (the script stays as it is). */
 export function saveAsAlt(p: Project, block: Block, now = Date.now(), id = uid()): SaveResult {
   if (!block.text.trim()) return { error: 'Prázdný odstavec nejde uložit jako alternativu.' };
-  const text = block.text.slice(0, ALT_TEXT_MAX);
+  if (tooLong(block)) return { error: TOO_LONG_MSG };
   const own = altsFor(p, block.id);
-  if (own.some((a) => a.text === text && a.type === block.type)) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
+  if (own.some((a) => a.text === block.text && a.type === block.type)) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
   if (own.length >= ALTS_PER_BLOCK) return { error: `Odstavec má už ${ALTS_PER_BLOCK} alternativ – nějakou nejdřív zahoďte.` };
-  if (altsOf(p).length >= ALTS_MAX) return { error: `Projekt má už ${ALTS_MAX} alternativ – nějaké nejdřív zahoďte.` };
-  const alt: Alt = { id, b: block.id, type: block.type, text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  if (altsOf(p).length >= ALTS_MAX) return { error: `Projekt má už ${ALTS_MAX.toLocaleString('cs')} alternativ – nějaké nejdřív zahoďte.` };
+  if (altsOf(p).reduce((n, a) => n + a.text.length, block.text.length) > ALTS_TEXT_TOTAL) return { error: 'Alternativy projektu mají dohromady příliš mnoho textu – nějaké nejdřív zahoďte.' };
+  const alt: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
   ensureAlts(p).push(alt);
   return { alt };
 }
 
-/** Puts the script's version into an alternate's record (the record now holds what the script had). */
-function takeOut(rec: Alt, block: Block, o: number, now: number) {
-  rec.type = block.type;
-  rec.text = block.text.slice(0, ALT_TEXT_MAX);
-  rec.at = now;
-  rec.o = o;
-  delete rec.src;
+/**
+ * The alternate `rec` taken into the script: it is removed and the script's version becomes a new alternate at
+ * place `o` (never rewriting `rec` – a collaborator editing it at the same time keeps their edit). The version
+ * for the script.
+ */
+function swapIn(p: Project, rec: Alt, block: Block, o: number, now: number, id: string): Version {
+  const next: Version = { type: rec.type, text: rec.text };
+  discardAlt(p, rec.id);
+  ensureAlts(p).push({ id, b: block.id, type: block.type, text: block.text, at: now, o });
+  return next;
 }
 
 /**
  * The next (1) / previous (-1) alternate taken into the script, round: next = the first alternate becomes the
  * paragraph and the paragraph's version goes last; previous = the last one, the paragraph's version goes
- * first. The new version for the script, or null (no alternate).
+ * first. The new version for the script, or null (no alternate, or the paragraph is too long – tooLong).
  */
-export function cycleAlt(p: Project, block: Block, dir: 1 | -1, now = Date.now()): Version | null {
+export function cycleAlt(p: Project, block: Block, dir: 1 | -1, now = Date.now(), id = uid()): Version | null {
   const own = altsFor(p, block.id);
-  if (!own.length) return null;
+  if (!own.length || tooLong(block)) return null;
   const rec = dir === 1 ? own[0] : own[own.length - 1];
-  const next: Version = { type: rec.type, text: rec.text };
   const o = own.length === 1 ? rec.o : dir === 1 ? own[own.length - 1].o + 1 : own[0].o - 1;
-  takeOut(rec, block, o, now);
-  return next;
+  return swapIn(p, rec, block, o, now, id);
 }
 
-/** An alternate made the main version: it and the paragraph's version swap places. Null = no such alternate. */
-export function promoteAlt(p: Project, block: Block, altId: string, now = Date.now()): Version | null {
+/** An alternate made the main version: it and the paragraph's version swap places. Null = no such alternate (or too long). */
+export function promoteAlt(p: Project, block: Block, altId: string, now = Date.now(), id = uid()): Version | null {
   const rec = p.alts?.find((a) => a.id === altId && a.b === block.id);
-  if (!rec) return null;
-  const next: Version = { type: rec.type, text: rec.text };
-  takeOut(rec, block, rec.o, now);
-  return next;
+  if (!rec || tooLong(block)) return null;
+  return swapIn(p, rec, block, rec.o, now, id);
 }
 
-/** An alternate's text edited; false = no such alternate or the same text. */
+/** An alternate's text edited; false = no such alternate or the same text (see also keepEdit). */
 export function updateAltText(p: Project, id: string, text: string): boolean {
   const rec = p.alts?.find((a) => a.id === id);
   const t = text.slice(0, ALT_TEXT_MAX);
   if (!rec || rec.text === t) return false;
   rec.text = t;
   return true;
+}
+
+/**
+ * Typing into an alternate that is gone meanwhile (a collaborator took it into the script or discarded it): the
+ * text typed becomes a new alternate of the same paragraph – never lost. The new alternate, or null (nothing to keep).
+ */
+export function keepEdit(p: Project, gone: Pick<Alt, 'b' | 'type'>, text: string, now = Date.now(), id = uid()): Alt | null {
+  if (!text.trim()) return null;
+  const own = altsFor(p, gone.b);
+  if (own.some((a) => a.text === text)) return null;
+  const alt: Alt = { id, b: gone.b, type: gone.type, text: text.slice(0, ALT_TEXT_MAX), at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  ensureAlts(p).push(alt);
+  return alt;
 }
 
 /** An alternate discarded; false = no such alternate. */
@@ -225,6 +243,10 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   const list = ensureAlts(p);
   const index = new Map<string, number>(list.map((a, i) => [`alt:${a.id}`, i]));
   const cur = altEntries(p);
+  const has = (a: Alt) =>
+    list.some((x) => x.b === a.b && x.type === a.type && x.text === a.text) ||
+    add.some((x) => x.b === a.b && x.type === a.type && x.text === a.text) ||
+    p.blocks.some((b) => b.id === a.b && b.type === a.type && b.text === a.text);
   let kept = false;
   const remove = new Set<string>();
   const add: Alt[] = [];
@@ -236,7 +258,8 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
       // Changed meanwhile: what is there stays; the step's version is added beside it (unless it is a removal).
       if (want === undefined) continue;
       const a = parse(want);
-      if (!a) continue;
+      // Added only when the version is nowhere yet (repeated Zpět / Znovu never piles up copies).
+      if (!a || has(a)) continue;
       if (now === undefined) add.push(a);
       else add.push({ ...a, id: newId() });
       continue;

@@ -1098,6 +1098,10 @@ export interface Alt {
 export const ALTS_MAX = 10_000;
 export const ALTS_PER_BLOCK = 50;
 export const ALT_TEXT_MAX = 50_000;
+/** All alternates' text together: no new alternate past it (a project must always stay small enough to save). */
+export const ALTS_TEXT_TOTAL = 5_000_000;
+/** Reading cuts only past this (an undo or a merge may go a little past ALTS_MAX – never dropped then). */
+const ALTS_READ_MAX = 2 * ALTS_MAX;
 
 export function cleanAlt(v: unknown): Alt | null {
   if (!isObj(v)) return null;
@@ -1124,7 +1128,7 @@ export function cleanAlt(v: unknown): Alt | null {
 export function cleanAlts(raw: unknown): Alt[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   // ALTS_PER_BLOCK limits only new alternates (alts.ts): reading never drops one a merge or an undo kept.
-  return cleanList(raw, cleanAlt, ALTS_MAX);
+  return cleanList(raw, cleanAlt, ALTS_READ_MAX);
 }
 
 /**
