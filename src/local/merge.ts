@@ -79,7 +79,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
   // pid: the project's id (D-163) keys only device preferences – two sides' ids never make a conflict record.
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent' },
+  // Intro pages are text merged as text; „i na první straně“ is a switch (#344).
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent', intro: 'long', hfFirst: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };

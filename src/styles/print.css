@@ -45,40 +45,7 @@
     top: 0.5in;
     right: calc(var(--page-w) - 7.5in);
   }
-  .title-page .tp-center {
-    position: absolute;
-    top: 3.3in;
-    left: 1.5in;
-    right: calc(var(--page-w) - 7.5in);
-    text-align: center;
-  }
-  .tp-title {
-    font-weight: 700;
-    text-transform: uppercase;
-    text-decoration: underline;
-    white-space: pre-wrap;
-  }
-  .tp-credit {
-    margin-top: calc(var(--line) * 4);
-  }
-  .tp-author,
-  .tp-source {
-    margin-top: var(--line);
-    white-space: pre-wrap;
-  }
-  .tp-contact {
-    position: absolute;
-    left: 1.5in;
-    bottom: 1in;
-    white-space: pre-wrap;
-  }
-  .tp-date {
-    position: absolute;
-    right: calc(var(--page-w) - 7.5in);
-    bottom: 1in;
-    text-align: right;
-    white-space: pre-wrap;
-  }
+  /* The title page, intro pages, header and footer: titlepage.css (shared with the dialog's preview, #344) */
   #print-root {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
