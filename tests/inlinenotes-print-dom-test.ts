@@ -55,6 +55,14 @@ eq('on: numbered boxes in script order', texts('.pmn-full'), ['1: OVĚŘIT rok v
 eq('… never in the text of the page', [...root.querySelectorAll('.print-page')].some((pg) => [...pg.children].filter((c) => !c.classList.contains('pmn')).some((c) => c.textContent!.includes('OVĚŘIT'))), false);
 eq('… on the page of the text that follows', [...root.querySelectorAll('.print-page')].findIndex((pg) => pg.textContent!.includes('2: ZKRÁTIT')), [...root.querySelectorAll('.print-page')].findIndex((pg) => pg.textContent!.includes('EXT. LES - NOC')));
 eq('… nothing left over', root.querySelectorAll('.print-wnotes').length, 0);
+{
+  // #374: a note just before a heading – its box goes right below the scene number's line, no lines to spare.
+  const { paginate } = await import('../src/paginate');
+  const pag = paginate(noted.blocks, noted.pageSize);
+  const s2 = noted.blocks.findIndex((b) => b.id === 's2');
+  const box = [...root.querySelectorAll<HTMLElement>('.pmn-full')].find((e) => e.textContent!.startsWith('2:'))!;
+  eq('… the box right under the scene number', Number(box.style.getPropertyValue('--y')), pag.blockLine![s2] + 1);
+}
 
 // Many long notes in one spot: the margin has no room for all – each one is in full somewhere.
 {

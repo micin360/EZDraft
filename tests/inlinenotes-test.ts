@@ -214,6 +214,11 @@ eq('the other shortcuts unchanged', ['scene', 'act'].map((t) => typeShortcut(t a
   eq('… notes without any box are counted in „+ n“ at the bottom', none ? lay.more?.n : null, none || null);
   if (lay.more) eq('… „+ n“ below every box', placed.every((p) => bottom(p) <= lay.more!.y + 1e-9), true);
   eq('every note is either in full or in the appendix (none lost)', lay.places.length, many.length);
+  // A scene number on the last lines: „+ n“ goes above it, the boxes above „+ n“.
+  const atNum = layoutMargin(many, 55, [[54, 55]]);
+  const lb = (p: { y: number; lines: number }) => p.y + p.lines * atNum.font.lh;
+  eq('„+ n“ never over a scene number', !!atNum.more && (atNum.more.y + atNum.font.lh <= 54 + 1e-9), true);
+  eq('… the boxes above it, off the number', atNum.places.filter((p) => p.mode !== 'none').every((p) => lb(p) <= atNum.more!.y + 1e-9 && lb(p) <= 54 + 1e-9), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
