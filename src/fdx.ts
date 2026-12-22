@@ -9,12 +9,12 @@
  */
 import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
-import { elementStyle } from './scriptformats';
+import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
 import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type StoredFormat, type TitleMeta } from './types';
+import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
 
 /** Limits of an imported file. */
@@ -44,6 +44,13 @@ export interface ParsedFdx {
   revisions?: RevisionState | null;
   /** Bold, italic, underline, strikeout and highlights of the text runs (#353, D-175); none = undefined. */
   textMarks?: TextMark[];
+  /**
+   * The format template (#356, D-178) the file's element settings are exactly (as EZDraft exports it); none =
+   * a film. `otherLayout`: the settings are clearly not a film's, yet no template – the user is told where to
+   * choose one (a guess is never applied).
+   */
+  format?: StoredFormat;
+  otherLayout?: boolean;
 }
 
 /** A cheap check before the real parse (the extension alone is not enough for renamed files). */
@@ -417,7 +424,60 @@ export function parseFdx(src: string): ParsedFdx {
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
   const textMarks = fmts.size ? flatMarks(fmts, blocks) : undefined;
-  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks), ...(textMarks ? { textMarks } : {}) };
+  const layout = fdxLayout(fd);
+  return {
+    meta,
+    blocks,
+    sceneLock,
+    plainNumbers: plain,
+    numbered,
+    scenes,
+    unknown,
+    revisions: readRevisions(fd, marks),
+    ...(textMarks ? { textMarks } : {}),
+    ...(layout.format ? { format: layout.format } : {}),
+    ...(layout.other ? { otherLayout: true } : {}),
+  };
+}
+
+/** The element settings a format template is told by (the ones its templates differ in). */
+const LAYOUT_TYPES: [string, ElementType][] = [
+  ['Scene Heading', 'scene'],
+  ['Action', 'action'],
+  ['Character', 'character'],
+  ['Parenthetical', 'parenthetical'],
+  ['Dialogue', 'dialogue'],
+];
+
+/**
+ * The format template of a file by its element settings (#356, D-178): a stored template only when every one
+ * of LAYOUT_TYPES has exactly its indents and alignment (to 0.01") – what EZDraft writes for it. Settings
+ * clearly unlike a film (a centred cue, a cue near the margin, dialogue 5" or wider) without such a match =
+ * `other`; anything else (no settings, Final Draft's or EZDraft's film) = a film.
+ */
+export function fdxLayout(fd: XNode): { format?: StoredFormat; other: boolean } {
+  const spec = new Map<string, { align: string; left: number; right: number }>();
+  for (const es of kids(fd, 'ElementSettings')) {
+    const ps = kid(es, 'ParagraphSpec');
+    const name = es.attrs.Type ?? '';
+    if (!ps || spec.has(name)) continue;
+    spec.set(name, { align: ps.attrs.Alignment ?? 'Left', left: Number(ps.attrs.LeftIndent), right: Number(ps.attrs.RightIndent) });
+  }
+  if (!LAYOUT_TYPES.every(([n]) => spec.has(n))) return { other: false };
+  const near = (a: number, b: number) => Number.isFinite(a) && Math.abs(a - b) < 0.006;
+  const ALIGN = { left: 'Left', center: 'Center', right: 'Right' } as const;
+  for (const id of STORED_FORMATS) {
+    const hit = LAYOUT_TYPES.every(([n, t]) => {
+      const e = elementStyle(t, id);
+      const x = spec.get(n)!;
+      return x.align === ALIGN[e.align] && near(x.left, 1.5 + e.indent) && near(x.right, 1.5 + e.indent + e.width);
+    });
+    if (hit) return { format: id, other: false };
+  }
+  const cue = spec.get('Character')!;
+  const dlg = spec.get('Dialogue')!;
+  const other = cue.align === 'Center' || (Number.isFinite(cue.left) && cue.left < 2.5) || (Number.isFinite(dlg.right - dlg.left) && dlg.right - dlg.left >= 5);
+  return { other };
 }
 
 /**
@@ -439,6 +499,8 @@ export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>
 export function importNote(p: ParsedFdx): string | null {
   const parts: string[] = [];
   if (p.numbered > 0 && !p.sceneLock && !p.plainNumbers) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} scén${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
+  if (p.format) parts.push(`Úprava ze souboru: šablona formátu ${formatSpec(p.format).name} (změníte ji v Soubor › Stránky › Šablona formátu).`);
+  else if (p.otherLayout) parts.push('Úprava prvků v souboru neodpovídá filmu (např. divadelní hra) – šablonu formátu zvolíte v Soubor › Stránky › Šablona formátu.');
   if (p.unknown > 0) parts.push(p.unknown === 1 ? '1 odstavec neznámého typu je ve scénáři jako akce.' : `${p.unknown} ${p.unknown < 5 ? 'odstavce' : 'odstavců'} neznámého typu ${p.unknown < 5 ? 'jsou' : 'je'} ve scénáři jako akce.`);
   return parts.length ? parts.join('\n') : null;
 }

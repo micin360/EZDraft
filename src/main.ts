@@ -93,7 +93,7 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
+import { cleanPageLock, metaWithPid, newPid, projectPid, STANDARD_GEOMETRY } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -3340,6 +3340,7 @@ async function importVersionFile(): Promise<string | null> {
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks;
+      if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // its format template (#356)
       p = normalizeProject(JSON.parse(JSON.stringify(p)));
     } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';

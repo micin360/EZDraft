@@ -255,6 +255,12 @@ body.scenes-locked .script .el[data-type='scene']::after {
   user-select: none;
   -webkit-user-select: none;
 }
+/* An underlined element starting a page (an act; a format template's own – scriptformats.ts formatCss): the
+   page number floats, because an underline reaches the block boxes inside an element, not its floats (#356).
+   The float is wider than the column, so the element's text stays under it, where the block put it. */
+.script .el[data-type='act'][data-break]::before {
+  float: left;
+}
 
 /* A page break inside an element (#298, editor.ts splitMark): the rest of the page (with „(MORE)“ when a
    speech goes on), the gap between sheets, the top margin with the page number and the repeated cue

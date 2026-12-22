@@ -159,6 +159,8 @@ export function formatCss(): string {
       out.push(
         `${root} .el[data-type='${t}'] { text-transform: ${e.caps ? 'uppercase' : 'none'}; font-weight: ${e.bold ? 700 : 400}; font-style: ${e.italic ? 'italic' : 'normal'}; text-decoration: ${e.underline ? 'underline' : 'none'}; }`,
       );
+      // Underlined and starting a page: the page number floats, so it is not underlined too (paper.css).
+      if (e.underline) out.push(`${root} .el[data-type='${t}'][data-break]::before { float: left; }`);
     }
     // The other scenes on the pages of Sides stay crossed out (print.css .sides-cut).
     out.push(`${root} .sides-cut .el { text-decoration: line-through; }`);

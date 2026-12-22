@@ -17,7 +17,8 @@ import {
 import { GEOMETRY, geometryOf, lineWidth, pageRules, paginate, runtimeMinutes, SPACE_BEFORE, spaceBefore, STANDARD_RULES } from '../src/paginate';
 import { cleanPageLayout, ELEMENT_ORDER, emptyMeta, normalizeProject, STORED_FORMATS, type Block, type ElementType, type PageSize, type Project } from '../src/types';
 import { scriptText } from '../src/scripttext';
-import { toFdx } from '../src/fdx';
+import { importNote, parseFdx, toFdx } from '../src/fdx';
+import { importedProject, parseImport } from '../src/scriptimport';
 import { sceneEighths } from '../src/schedule';
 import { checkScript } from '../src/scriptcheck';
 import { existsSync, readFileSync } from 'node:fs';
@@ -162,6 +163,11 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
     const at = css.indexOf(`[data-format='${id}'] .sides-cut .el { text-decoration: line-through; }`);
     return at > css.lastIndexOf(`[data-format='${id}'] .el[data-type=`);
   }), true);
+  // An underlined element starting a page: its page number floats (an underline does not reach a float), only there.
+  const floats = [...css.matchAll(/\[data-format='(\w+)'\] \.el\[data-type='(\w+)'\]\[data-break\]::before \{ float: left; \}/g)].map((m) => `${m[1]} ${m[2]}`).sort();
+  const underlined = STORED_FORMATS.flatMap((id) => (Object.keys(formatSpec(id).el) as ElementType[]).filter((t) => formatSpec(id).el[t].underline).map((t) => `${id} ${t}`)).sort();
+  eq('the page number floats on exactly the underlined elements of a template', [floats, floats.length > 0], [underlined, true]);
+  eq('the film act (underlined in paper.css) too', /\.script \.el\[data-type='act'\]\[data-break\]::before \{\s*float: left;/.test(readStyle('paper.css')), true);
   // The CSS geometry is the table's, for every element the template lays out.
   for (const id of STORED_FORMATS) {
     for (const t of ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'] as ElementType[]) {
@@ -197,6 +203,20 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   eq('FDX, play: the cue centred over the whole width', [/Alignment="Center"/.test(settings(playFdx, 'Character')), /LeftIndent="1.50" RightIndent="7.50"/.test(settings(playFdx, 'Character'))], [true, true]);
   eq('FDX, play: stage directions italic, indented', [/Style="Italic"/.test(settings(playFdx, 'Action')), /LeftIndent="3.50"/.test(settings(playFdx, 'Action'))], [true, true]);
   eq('FDX: the text of the script is the same', filmFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, ''), playFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, ''));
+  // Import (#356): a template only when the element settings are exactly it; clearly not a film = a notice, no guess.
+  const back = (fdx: string) => { const r = parseFdx(fdx); return [r.format ?? null, !!r.otherLayout]; };
+  eq('FDX import: film and both stage templates back as exported', [back(filmFdx), back(playFdx), back(toFdx(emptyMeta(), blocks, undefined, undefined, undefined, 'playcz'))], [[null, false], ['play', false], ['playcz', false]]);
+  eq('FDX import: no element settings = a film', back(filmFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, '')), [null, false]);
+  const shifted = playFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?LeftIndent=")1\.50"/, '$11.60"');
+  eq('FDX import: almost a play (dialogue 0.1" off) = no template, only the notice', back(shifted), [null, true]);
+  eq('FDX import: a centred cue alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?Alignment=")Left"/, '$1Center"')), [null, true]);
+  eq('FDX import: Final Draft\'s film settings = a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?LeftIndent=")3\.70"/, '$13.50"')), [null, false]);
+  const note = (fdx: string) => importNote(parseFdx(fdx)) ?? '';
+  eq('FDX import notice: the template found, or where to choose one', [/šablona formátu Divadelní hra \(mezinárodní\)/.test(note(playFdx)), /neodpovídá filmu/.test(note(shifted)), note(filmFdx)], [true, true, '']);
+  const imp = await parseImport({ name: 'hra.fdx', bytes: new TextEncoder().encode(playFdx) });
+  eq('FDX import: the new project has the template, A4 and standard margins', [imp.template, cleanPageLayout(importedProject(imp, undefined, 'T').pageLayout)?.format, importedProject(imp, undefined, 'T').pageSize], ['play', 'play', 'a4']);
+  const filmImp = await parseImport({ name: 'film.fdx', bytes: new TextEncoder().encode(filmFdx) });
+  eq('FDX import: a film project has no layout of its own', [filmImp.template, importedProject(filmImp, undefined, 'T').pageLayout], [undefined, undefined]);
 }
 
 // ---- Kontrola scénáře: a stage play's scenes have no INT./EXT. and no time of day
