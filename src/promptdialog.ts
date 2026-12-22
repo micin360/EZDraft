@@ -17,8 +17,12 @@ export function promptText(title: string, label: string, value: string, ok: stri
     actions.className = 'dlg-actions';
     const cancel = document.createElement('button');
     cancel.className = 'btn';
+    // Not a submit button: Enter in the field submits with the first submit button – that must be the
+    // confirming one, never „Zrušit“ (a typed name thrown away). Esc closes the dialog as before.
+    cancel.type = 'button';
     cancel.value = 'cancel';
     cancel.textContent = 'Zrušit';
+    cancel.addEventListener('click', () => d.close());
     const okBtn = document.createElement('button');
     okBtn.className = 'btn primary';
     okBtn.value = 'ok';
