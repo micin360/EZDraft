@@ -16,7 +16,7 @@ import { beatsByAct, cardTypeOf, fmtMin } from './story';
 import { scenesOfBeat } from './beatscenes';
 import { cardEntities, extraLines, roleLabel, tagsOf, valueLabel } from './beattags';
 import { groupBySequence, seqRanges } from './sequences';
-import { paginate } from './paginate';
+import { pageRules, paginate } from './paginate';
 import type { SceneInfo } from './scenes';
 import type { PageDoc } from './printpages';
 
@@ -134,7 +134,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
   const blocks: Block[] = p.blocks;
   const hasText = blocks.some((b) => b.text.trim());
   // Always paginated (an empty heading still starts on page 1); the page count says 0 for an empty script.
-  const pag = paginate(blocks, p.pageSize, pageGeometry(p));
+  const pag = paginate(blocks, p.pageSize, pageGeometry(p), pageRules(p));
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   const item = (beat: Beat): OutlineBeat => {

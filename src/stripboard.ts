@@ -4,6 +4,7 @@
  * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
  */
 import { BannerKind, pageGeometry, Project, ShootingDay, StripItem } from './types';
+import { pageRules } from './paginate';
 import { scenePlotLine, type SceneInfo } from './scenes';
 import {
   addBanner,
@@ -148,7 +149,7 @@ export class Stripboard {
 
   private factsOf(scene: SceneInfo, override?: number): SceneFacts {
     const p = this.host.project();
-    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override, pageGeometry(p));
+    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override, pageGeometry(p), pageRules(p));
   }
 
   private changed(rerender = true) {

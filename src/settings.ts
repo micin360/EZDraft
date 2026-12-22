@@ -66,6 +66,10 @@ const DEFS = {
   // Smart typing in the script (#299): device preferences, on by default; only new typing.
   autoCapitalize: { key: 'aidraft.script.autoCapitalize', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   smartPunctuation: { key: 'aidraft.script.smartPunctuation', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  // The one-time message that the pages now break as the industry standard (#298): told once on this device.
+  paginationNotice: { key: 'aidraft.notice.pagination', def: 'new', parse: oneOf<'new' | 'seen'>('new', 'seen'), write: (v: 'new' | 'seen') => v } as Def<'new' | 'seen'>,
+  // The live word count in the status bar (#300): a view preference of this device, shown by default.
+  statusWords: { key: 'aidraft.status.words', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   // The command palette's recently used commands (#302): ids, newest first – this device only.
   recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
