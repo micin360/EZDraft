@@ -271,6 +271,22 @@ export class ScriptEditor {
   }
 
   /**
+   * One element's type and text replaced as one step of Zpět / Znovu (#346: an alternate taken into the
+   * script), with other data changed in the same step (`side`); the caret goes to its end. False = no such element.
+   */
+  setBlock(id: string, type: ElementType, text: string, side?: StepSide): boolean {
+    const el = this.blockEl(id);
+    if (!el) return false;
+    this.record();
+    if (side) this.undoStack[this.undoStack.length - 1].side = side;
+    el.dataset.type = type;
+    this.setText(el, text);
+    this.focusEl(el, text.length);
+    this.changed();
+    return true;
+  }
+
+  /**
    * Najít a nahradit (#340, D-166): spans of elements' text and of synopses replaced in one step of Zpět /
    * Znovu (D-140), the way typing changes them (no smart typing). A span that no longer says what it
    * expects (the script changed since the search) is left as it is. `caret`: where Zpět puts the caret.

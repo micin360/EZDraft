@@ -71,6 +71,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   wtask: { text: 'short', done: 'value', a: 'silent', due: 'value', ref: 'silent', created: 'silent', by: 'silent' },
   wst: { name: 'short', color: 'value' },
   word: { o: 'silent' },
+  // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
+  // time and origin silently.
+  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -491,6 +494,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.research && !remote.research) delete merged.research;
   // Assignments, statuses and tasks neither side knows stay unknown (D-174).
   if (!local.work && !remote.work) delete merged.work;
+  // Alternates neither side knows (both older files) stay unknown (D-172).
+  if (!local.alts && !remote.alts) delete merged.alts;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

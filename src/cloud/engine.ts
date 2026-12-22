@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -51,7 +51,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -286,6 +286,9 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
     }
     for (const [k, m] of Object.entries(w.marks)) e.set(`wmark/${k}`, s(m));
   }
+  // Paragraph alternates (#346, D-172): one item each (its place among the paragraph's in `o`); switching
+  // rewrites only the alternate taken in; unknown alternates write nothing.
+  for (const a of p.alts ?? []) e.set(`alt/${a.id}`, s(a));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -633,6 +636,8 @@ export class SyncEngine {
           marks: Object.fromEntries(items<{ id: string }>('wmark').map(({ id, ...v }) => [id, v])),
           tasks: placed('wtask'),
         },
+        // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
+        alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -900,6 +905,8 @@ export class SyncEngine {
       keep.add('wtask');
       keep.add('word');
     }
+    // Unknown alternates (an older file, D-172) delete nothing either.
+    if (!p.alts || altsPartial.has(p)) keep.add('alt');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
