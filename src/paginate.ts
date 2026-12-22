@@ -1,3 +1,4 @@
+import { imageBox } from './scriptimages';
 import { Block, cleanPageLayout, ElementType, PageGeometry, PageSize, Project } from './types';
 import { dualPairs, dualSides, dualWidth, type DualPair } from './dual';
 
@@ -17,6 +18,7 @@ export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = 
   general: { indent: 0, width: 6 },
   act: { indent: 0, width: 6 },
   note: { indent: 0, width: 6 },
+  image: { indent: 0, width: 6 },
 };
 
 /** Blank lines before an element (when it is not first on the page). */
@@ -31,6 +33,7 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
   general: 1,
   act: 1,
   note: 1,
+  image: 1,
 };
 
 /** An act break's text that ends an act („KONEC AKTU“, „END OF ACT ONE“): it closes the act's last page. */
@@ -148,6 +151,9 @@ function wrap(text: string, width: number, starts?: number[]): number {
 /** Lines of an element on the page; a working note (#341, D-165) takes none. */
 export function blockLines(b: Block, rules: PageRules = STANDARD_RULES): number {
   if (b.type === 'note') return 0;
+  // An image paragraph (#359, D-177): its picture's box, then the caption (an empty one keeps its line, as
+  // any empty element). Never broken across pages (not in SPLITS).
+  if (b.type === 'image') return imageBox(b.img).lines + wrap(b.text, lineWidth(b.type, rules));
   return wrap(b.text, lineWidth(b.type, rules));
 }
 

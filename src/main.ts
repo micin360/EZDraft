@@ -116,6 +116,8 @@ import { menuCommands, registeredCommand, registerCommand, registerCommands, reg
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
 import { captureErrors, closeRefused, shellMenu, startDesktopShell } from './desktopshell';
+import { ScriptImages, sizeLabel } from './scriptimageview';
+import { IMAGE_SIZES, keptImages } from './scriptimages';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -190,6 +192,8 @@ const editor = new ScriptEditor($('#script'), {
   // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
   smartTyping: () => smartTypingFor(state.project),
   lockEnded: (why) => focusView.lockEnded(why),
+  // Pictures of image paragraphs (#359, D-177).
+  imageUrl: (src) => scriptImageUi.urlOf(src),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -206,6 +210,18 @@ const editor = new ScriptEditor($('#script'), {
     cloud.caret();
     breakdown.refresh();
     altsView.caret();
+  },
+});
+
+// Image paragraphs (#359, D-177): inserting, their width, replacing and removing; the pictures the editor draws.
+const scriptImageUi = new ScriptImages({
+  editor,
+  images: () => state.project.scriptImages,
+  addImages: (add) => void (state.project.scriptImages = { ...state.project.scriptImages, ...add }),
+  readOnly: () => isReadOnly() || keyContext(document, null).modalOpen,
+  notify: (msg) => showNotice(msg, 0),
+  showScript: () => {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
 });
 
@@ -2320,7 +2336,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
+  // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
+  if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages };
   editor.applyExternal(p.blocks, keepHistory);
+  editor.refreshImages();
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();
   pr.meta = p.meta;
@@ -2588,7 +2607,7 @@ const scriptImport = createScriptImport({
   notify: (msg) => void notify(msg),
   openProjectFile: (f) => void opener.openChosen(() => openChosenFile(f)).catch(() => undefined),
 });
-installFileDrop({ accepts: () => !keyContext(document, null).modalOpen, dropped: (f, n) => void scriptImport.fromFile(f, n) });
+installFileDrop({ accepts: () => !keyContext(document, null).modalOpen, dropped: (f, n) => void scriptImport.fromFile(f, n), images: scriptImageUi.dropHost });
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 function scheduleAutosave() {
   writer.schedule();
@@ -2651,7 +2670,11 @@ function backupFile(id: string): Prepared | string {
 
 function currentProject(): Project {
   // The old list of plot lines is only ever written derived from the lines (D-132).
-  return { ...state.project, blocks: editor.getBlocks(), plotLines: plotMirror(state.project.beatBoard.lanes) };
+  const blocks = editor.getBlocks();
+  // Only the pictures the script shows (#359, D-177) – a removed one isn't saved (Zpět has the session's copy).
+  const { scriptImages: _all, ...rest } = state.project;
+  const pics = keptImages(blocks, state.project.scriptImages);
+  return { ...rest, blocks, plotLines: plotMirror(state.project.beatBoard.lanes), ...(pics ? { scriptImages: pics } : {}) };
 }
 
 function loadProject(p: Project) {
@@ -4239,6 +4262,7 @@ const actions: Record<string, () => void> = {
     showContextMenu(r.left, r.bottom + 4, colorsMenu(), { opener: b });
   },
   notes: () => scriptNotes.toggle(),
+  insertImage: () => void scriptImageUi.pick(),
   hub: () => hub.show(),
   revisions: () =>
     revisions.openDialog(() => {
@@ -4291,6 +4315,11 @@ registerCommands([
   { id: 'zoomOut', label: 'Oddálit stránku', group: 'Zobrazení', keys: 'Ctrl+−', when: SCRIPT_ONLY, run: () => stepZoom(-0.1) },
   { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },
   { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
+  // Image paragraphs (#359, D-177): no shortcut of their own (Ctrl+Shift+I / P belong to the browser).
+  { id: 'insertImage', label: 'Vložit obrázek…', group: 'Scénář', keywords: 'obrázek fotka image picture vložit', when: SCRIPT_EDIT, run: () => void scriptImageUi.pick() },
+  ...IMAGE_SIZES.map((s): Command => ({ id: `image.size${s}`, label: `Obrázek: ${sizeLabel(s)}`, group: 'Scénář', keywords: 'obrázek velikost šířka', when: SCRIPT_EDIT, enabled: () => !!editor.imageAtCaret()?.img, run: () => scriptImageUi.setSize(s) })),
+  { id: 'image.replace', label: 'Obrázek: vyměnit…', group: 'Scénář', keywords: 'obrázek nahradit', when: SCRIPT_EDIT, enabled: () => !!editor.imageAtCaret(), run: () => void scriptImageUi.replace() },
+  { id: 'image.remove', label: 'Obrázek: odstranit', group: 'Scénář', keywords: 'obrázek smazat', when: SCRIPT_EDIT, enabled: () => !!editor.imageAtCaret(), run: () => scriptImageUi.remove() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
@@ -4565,6 +4594,14 @@ $('#script').addEventListener('contextmenu', (e) => {
             restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
           });
       });
+      return;
+    }
+    // An image paragraph (#359, D-177): its width, replace, remove – for the one clicked.
+    const pic = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="image"]');
+    if (pic?.dataset.id) {
+      e.preventDefault();
+      editor.focusBlock(pic.dataset.id);
+      showContextMenu(e.clientX, e.clientY, scriptImageUi.menuItems(), { label: 'Obrázek', restore: (reason) => reason !== 'item' && editor.restoreCaret() });
       return;
     }
     const head = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="scene"]');

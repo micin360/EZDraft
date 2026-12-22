@@ -10,6 +10,8 @@
  *      `beatimg/<id>` JSON address, or null (the beat has no image)
  *      `shotimg/<id>` JSON address, or null (the shot has no image – #271, D-144; like a beat)
  *      `img/<h>`      the data: URL itself (raw, not JSON)
+ *    An image paragraph of the script (#359, D-177) always works this way: its element in `blocks` carries
+ *    `img` = JSON { src: address, w, h, size? }, the picture is in `img/<h>`.
  *    An address is `1.` + the first 128 bits of the SHA-256 of the data: URL (hex). It is checked on
  *    every read: an image whose content does not give its address is never used.
  *
@@ -77,9 +79,14 @@ export const rotateAddresses = () => cache.rotate();
 /** `raw` stored under `h` is a valid image: a data: URL whose content gives exactly that address. */
 export const validImage = (h: string, raw: unknown): raw is string => isAddress(h) && isImageData(raw) && imageAddress(raw) === h;
 
-/** Every data: URL image of a project (Bible, beats and shots) by address – the local copy to repair from. */
-export function imagesByAddress(p: { bible: { entities: { images?: unknown }[] }; beatBoard: { beats: { image?: unknown }[] }; shots?: { image?: unknown }[] }): Map<string, string> {
+/**
+ * Every data: URL image of a project (Bible, beats, shots and the script's image paragraphs – #359, D-177) by
+ * address – the local copy to repair from, and what the cleanup never removes.
+ */
+export function imagesByAddress(p: { bible: { entities: { images?: unknown }[] }; beatBoard: { beats: { image?: unknown }[] }; shots?: { image?: unknown }[]; scriptImages?: Readonly<Record<string, string>> }): Map<string, string> {
   const out = new Map<string, string>();
+  // Taken as they are (the address is checked before one is written into the document).
+  for (const [h, s] of Object.entries(p.scriptImages ?? {})) if (isAddress(h) && isImageData(s)) out.set(h, s);
   for (const e of p.bible.entities) if (Array.isArray(e.images)) for (const s of e.images) if (isImageData(s)) out.set(imageAddress(s), s);
   for (const b of p.beatBoard.beats) if (isImageData(b.image)) out.set(imageAddress(b.image), b.image);
   for (const x of p.shots ?? []) if (isImageData(x.image)) out.set(imageAddress(x.image), x.image);

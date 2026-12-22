@@ -1,10 +1,16 @@
 import { cleanShortText, stripInvisible } from './shorttext';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
+import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note' | 'image';
 
 /** Order used for Ctrl/Cmd + 1…9 and 0 (the tenth, the working note – #341, D-165). */
 export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act', 'note'];
+/**
+ * Every element type a script may have: the ten above and the image paragraph (#359, D-177 – inserted, never
+ * switched to, so it has no number and no button of the types).
+ */
+export const ELEMENT_TYPES: readonly ElementType[] = [...ELEMENT_ORDER, 'image'];
 
 /**
  * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
@@ -34,6 +40,7 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   general: 'Obecný',
   act: 'Nový akt',
   note: 'Pracovní poznámka',
+  image: 'Obrázek',
 };
 
 export interface Block {
@@ -46,6 +53,8 @@ export interface Block {
   color?: string;
   /** 1 = this cue's speech stands in the right column next to the speech before it (dual dialogue, #350, D-170). */
   dual?: 1;
+  /** The picture of an image paragraph (#359, D-177; only on type `image` – its text is the caption). */
+  img?: BlockImage;
 }
 
 export interface TitleMeta {
@@ -608,6 +617,11 @@ export interface Project {
    * deletes anything (sync, merge). Synchronised as `alt`.
    */
   alts?: Alt[];
+  /**
+   * The pictures of the script's image paragraphs by content address (#359, D-177; scriptimages.ts): each
+   * once, only those the script shows when saved. Absent = none. Synchronised in `img/<address>` (D-084).
+   */
+  scriptImages?: Record<string, string>;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -2104,7 +2118,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   }
   const blocks: Block[] = [];
   (p.blocks as unknown[]).forEach((b, i) => {
-    if (!isObj(b) || !ELEMENT_ORDER.includes(b.type as ElementType)) return;
+    if (!isObj(b) || !ELEMENT_TYPES.includes(b.type as ElementType)) return;
     const block: Block = {
       id: str(b.id) || autoId('block', i),
       type: b.type as ElementType,
@@ -2114,6 +2128,9 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     if (str(b.color)) block.color = str(b.color);
     // Dual dialogue (#350, D-170): only on a cue.
     if (b.dual === 1 && block.type === 'character') block.dual = 1;
+    // An image paragraph's picture (#359, D-177); a broken reference leaves a placeholder, never a lost paragraph.
+    const img = block.type === 'image' ? cleanBlockImage(b.img) : undefined;
+    if (img) block.img = img;
     blocks.push(block);
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
@@ -2155,5 +2172,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
     ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
     ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
+    ...((x) => (x ? { scriptImages: x } : {}))(cleanScriptImages(p.scriptImages)),
   };
 }

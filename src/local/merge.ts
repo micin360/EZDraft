@@ -22,6 +22,7 @@ import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, next
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { imageKey, keptImages, sameImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
 
@@ -572,6 +573,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
     if (dual === 1 && m.type === 'character') m.dual = 1;
     else delete m.dual;
+    // An image paragraph's picture (#359, D-177): the side that changed it wins (one value – a replaced
+    // picture or another width; both changing it: the local one).
+    const img = !sameImage(l.img, o?.img) ? l.img : r.img;
+    if (img && m.type === 'image') m.img = img;
+    else delete m.img;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -633,6 +639,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     record(g.id, 'text', g.other);
   }
 
+  // The pictures the merged script shows (#359, D-177): from either version (one address = one picture).
+  const pics = keptImages(merged.blocks, { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
+  if (pics) merged.scriptImages = pics;
+  else delete merged.scriptImages;
   const report = recordConflicts(merged, cands, opts, known);
   // Conflict copies another device made, new here (#29): in neither the base nor the local list.
   const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
@@ -727,7 +737,7 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0]));
+  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0, ...(x.img ? [imageKey(x.img)] : [])]));
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);

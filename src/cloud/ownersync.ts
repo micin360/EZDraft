@@ -10,6 +10,7 @@
 import { hash53 } from '../conflicts';
 import { linesBeforeJoin, type Project } from '../types';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasCollection } from './engine';
+import { imageKey } from '../scriptimages';
 
 /**
  * The work print of a project: its shared content without the conflict list (a difference only in the
@@ -63,7 +64,8 @@ export function decideOwnerOf(
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
   // A dual dialogue's mark (#350) only when there is one: the prints of projects without it stay as stored.
-  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', ...(x.dual === 1 ? [1] : [])]);
+  // An image paragraph's picture (#359, D-177) likewise.
+  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', ...(x.dual === 1 ? [1] : []), ...(x.img ? [imageKey(x.img)] : [])]);
   const entries = new Map<string, string>();
   const skip = (k: string) => (CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, k.indexOf('/')));
   if (fill?.keep.size) for (const [k, v] of fill.entries) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);

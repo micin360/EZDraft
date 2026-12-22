@@ -2,7 +2,8 @@
  * Real-time sync engine on top of Yjs (CRDT).
  *
  * Document layout:
- *  - `blocks`: Y.Array of Y.Map { id, type, text: Y.Text, synopsis, color } – the script itself;
+ *  - `blocks`: Y.Array of Y.Map { id, type, text: Y.Text, synopsis, color, dual, img } – the script itself
+ *    (`img`: an image paragraph's picture reference, the picture in `img/<address>` – #359, D-177);
  *    text is merged character by character, so two people can type in the same line.
  *  - `f`: shared settings (meta, plot lines, page size, note tags, revision list, scene lock flag)
  *  - `beats`, `acts`, `lanes`, `notes`, `revmarks`, `scenenums`, …: one JSON value per item (last writer wins per item)
@@ -16,7 +17,8 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
+import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -61,7 +63,19 @@ function blockToMap(b: Block): Y.Map<unknown> {
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);
+  // An image paragraph's picture (#359, D-177): only the reference – the picture is in `img/<address>`.
+  if (b.img && b.type === 'image') m.set('img', stableStringify(b.img));
   return m;
+}
+
+/** An element's picture reference as stored (a JSON string); a broken one = none. */
+function imgOf(v: unknown): Block['img'] {
+  if (typeof v !== 'string') return undefined;
+  try {
+    return cleanBlockImage(JSON.parse(v));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Id of an element of the script array; '' for anything that isn't a proper element (written by a faulty client). */
@@ -76,7 +90,7 @@ function mapToBlock(m: Y.Map<unknown>): Block {
   const text = m.get('text');
   const b: Block = {
     id: blockId(m),
-    type: ELEMENT_ORDER.includes(t) ? t : 'action',
+    type: ELEMENT_TYPES.includes(t) ? t : 'action',
     text: text instanceof Y.Text ? text.toString() : typeof text === 'string' ? text : '',
   };
   const syn = m.get('synopsis');
@@ -85,6 +99,8 @@ function mapToBlock(m: Y.Map<unknown>): Block {
   if (typeof col === 'string' && col) b.color = col;
   // Dual dialogue (#350, D-170): only on a cue.
   if (m.get('dual') === 1 && b.type === 'character') b.dual = 1;
+  const img = b.type === 'image' ? imgOf(m.get('img')) : undefined;
+  if (img) b.img = img;
   return b;
 }
 
@@ -373,7 +389,7 @@ const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), re
  * anything else = RW_UNREADABLE – a newer app's).
  */
 /** An element's type, synopsis and colour as one value (#140). */
-const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}\u0000${b.dual === 1 ? '1' : ''}`;
+const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}\u0000${b.dual === 1 ? '1' : ''}\u0000${imageKey(b.img)}`;
 
 export function docWriteLevel(doc: Y.Doc): number {
   const f = doc.getMap<unknown>('f');
@@ -439,6 +455,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       this.blocks.push(p.blocks.map(blockToMap));
+      this.writeScriptImages(p.blocks, p.scriptImages, true);
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;
@@ -638,6 +655,8 @@ export class SyncEngine {
         },
         // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
         alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
+        // The pictures of the image paragraphs (#359, D-177): from `img/<address>`, else this window's own copy.
+        scriptImages: this.scriptImagesOf(blocks, base),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -778,6 +797,8 @@ export class SyncEngine {
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
+      // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
+      const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();
@@ -799,6 +820,8 @@ export class SyncEngine {
         if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
         // A mark left on an element that is no cue now (a type and a mark changed at once, D-170): removed.
         else if (b.type !== 'character' && m.get('type') === b.type && m.has('dual')) m.delete('dual');
+        // An image paragraph's picture (#359, D-177): the reference as one value (the last writer wins).
+        if (mine(4, imageKey(b.img), imageKey(imgOf(m.get('img'))))) b.img ? m.set('img', stableStringify(b.img)) : m.delete('img');
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
@@ -813,6 +836,8 @@ export class SyncEngine {
           this.shadowText.set(b.id, b.text);
         }
       }
+      // The pictures the elements now show and the document lacks – in the same update as the reference.
+      if (fresh.length) this.writeScriptImages(fresh, undefined, true);
       if (tr.changed.size) {
         this.edited = true; // structure, type, synopsis or colour (D-132)
         // D-185 (as D-153 G4 for the new element types): the format number in the same update as the edit –
@@ -993,6 +1018,7 @@ export class SyncEngine {
         }
       }
       this.repairImages(p);
+      this.writeScriptImages(p.blocks, p.scriptImages, false);
       if (this.converting) this.cleanImages(p, dropped);
       // A deleted conflict's record is dropped on purpose (its `cgone` mark stays and wins).
       for (const c of p.mergeConflicts ?? []) {
@@ -1059,7 +1085,8 @@ export class SyncEngine {
       if (own && !this.repaired.has(h)) st.repairs.set(h, own);
       return own;
     };
-    const used = new Set<string>();
+    // A picture an image paragraph shows (#359, D-177) is no orphan.
+    const used = this.scriptRefs();
     /** Addresses joined once already: a first occurrence costs nothing (its bytes are in the document). */
     const once = new Set<string>();
     let joined = 0;
@@ -1172,6 +1199,54 @@ export class SyncEngine {
     return true;
   }
 
+  /** Addresses of the pictures the script's elements in the document show (#359, D-177). */
+  private scriptRefs(): Set<string> {
+    const out = new Set<string>();
+    for (const m of this.blocks) if (m instanceof Y.Map && m.get('type') === 'image') {
+      const img = imgOf(m.get('img'));
+      if (img) out.add(img.src);
+    }
+    return out;
+  }
+
+  /**
+   * The pictures of a script read from the document (#359, D-177): each a valid `img/<address>` (its content
+   * gives the address), else the open project's or this window's own copy (written back by the next push).
+   * Undefined = none.
+   */
+  private scriptImagesOf(blocks: readonly Block[], base: Project): Record<string, string> | undefined {
+    const out: Record<string, string> = {};
+    let n = 0;
+    for (const h of usedAddresses(blocks)) {
+      const d = this.image(h) ?? base.scriptImages?.[h] ?? rememberedImage(h);
+      if (!d) continue;
+      rememberImage(h, d);
+      out[h] = d;
+      n++;
+    }
+    return n ? out : undefined;
+  }
+
+  /**
+   * Writes the pictures `blocks` show that the document lacks (#359, D-177) – from `images` or this window's
+   * own copy, only when the content gives the address. `always`: an element just inserted or changed (the
+   * reference and the picture in one update); otherwise (a repair) once per address and session – a
+   * collaborator deleting it over and over never makes every editor upload it again (as D-084, G4 Z5).
+   */
+  private writeScriptImages(blocks: readonly Block[], images: Readonly<Record<string, string>> | undefined, always: boolean) {
+    const imgs = this.doc.getMap<string>(IMG_MAP);
+    for (const h of usedAddresses(blocks)) {
+      if (this.image(h)) continue;
+      if (!always && this.repaired.has(h)) continue;
+      const d = images?.[h] ?? rememberedImage(h);
+      if (!d || imageAddress(d) !== h) continue;
+      if (!always) this.repaired.add(h);
+      imgs.set(h, d);
+      const gone = this.doc.getMap<unknown>(GONE_MAP);
+      if (gone.has(h)) gone.delete(h);
+    }
+  }
+
   /** Images the document lacks that the local project still has (taken by the last read) are written back. */
   private repairImages(p: Project) {
     if (!this.img.repairs.size) return;
@@ -1203,7 +1278,8 @@ export class SyncEngine {
       for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
     }
     if (!candidates.size) return;
-    const used = new Set<string>();
+    // Pictures of the script's image paragraphs (#359, D-177) are used while an element shows them.
+    const used = this.scriptRefs();
     for (const col of IMAGE_COLLECTIONS) {
       const refCol = refCollection(col);
       for (const [key, raw] of this.map(refCol).entries()) {

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import * as Y from 'yjs';
 import { FORMAT_LEVEL } from '../src/format';
 import { APP_LEVEL, contentLevel, copyRev, NewerVersion, nextRev, tooNew, tooNewJson, withContentLevelJson, writeLevelOf } from '../src/caps';
-import { ELEMENT_ORDER, newProject, normalizeProject, type Project } from '../src/types';
+import { ELEMENT_TYPES, newProject, normalizeProject, type Project } from '../src/types';
 import { COLLECTIONS, docWriteLevel, projectEntries, SyncEngine } from '../src/cloud/engine';
 import { IMAGE_COLLECTIONS, REF_COLLECTIONS } from '../src/cloud/doclayout';
 import { merge3 } from '../src/local/merge';
@@ -166,7 +166,7 @@ function docShape(): Shape {
     'doc.collections': [...COLLECTIONS, ...REF_COLLECTIONS, ...IMAGE_COLLECTIONS].filter((c, i, a) => a.indexOf(c) === i).sort(),
     'doc.f': [...new Set([...engine.matchAll(/'f\/(\w+)'/g)].map((m) => m[1]))].sort(),
     'doc.entries': [...new Set([...projectEntries(newProject([{ id: 'a', type: 'action', text: 'x' }])).keys()].map((k) => k.split('/')[0]))].sort(),
-    'elements': [...ELEMENT_ORDER].sort(),
+    'elements': [...ELEMENT_TYPES].sort(),
   };
 }
 {

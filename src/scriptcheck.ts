@@ -79,6 +79,8 @@ const severityOf = (k: CheckKind) => CHECKS.find((c) => c.kind === k)!.severity;
 const h36 = (s: string) => hash53(s.normalize('NFC')).toString(36);
 /** Empty – also a parenthetical of only its brackets, as the editor takes it (`()`). */
 const blank = (b: Block) => {
+  // An image paragraph is content, its caption or not (#359, D-177).
+  if (b.type === 'image') return false;
   const t = stripInvisible(b.text).trim();
   return !t || (b.type === 'parenthetical' && /^\(\s*\)$/.test(t));
 };

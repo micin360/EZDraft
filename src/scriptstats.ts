@@ -119,7 +119,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
     const b = blocks[i];
     // A working note (#341, D-165) is not part of the script: no words, and a speech goes on past it.
     if (b.type === 'note') continue;
-    const w = countWords(b.text);
+    // A picture's caption is no script text (#359, D-177): no words (its lines are on the page – the pages count them).
+    const w = b.type === 'image' ? 0 : countWords(b.text);
     words += w;
     if (b.type === 'dialogue') dialogueWords += w;
     else if (isDescription(b.type)) actionWords += w;

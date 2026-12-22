@@ -36,6 +36,7 @@ import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
 import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
 import { headerFooter, headerFooterEls, introPageEls, metaField, titlePageEl } from './titlepage';
+import { imageBox, rememberedImage, type BlockImage } from './scriptimages';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -74,6 +75,24 @@ export interface PrintContext {
   sides?: { sceneIds: ReadonlySet<string>; label: string };
   /** Block colours to print (#278, D-147: scriptcolors.ts colorMap); absent = none. */
   colors?: ReadonlyMap<string, string>;
+}
+
+/**
+ * The picture of an image paragraph (#359, D-177): `--img-w` inches wide and `--img-lines` lines tall, the
+ * picture centred in it with its proportions (print.css); a picture that is not there – a frame saying so.
+ */
+export function imageEl(img: BlockImage | undefined, images: Readonly<Record<string, string>> | undefined): HTMLElement {
+  const box = imageBox(img);
+  const data = img ? (images?.[img.src] ?? rememberedImage(img.src)) : undefined;
+  const el = data ? document.createElement('img') : document.createElement('div');
+  el.className = 'pimg';
+  el.style.setProperty('--img-w', `${box.width}in`);
+  el.style.setProperty('--img-lines', String(box.lines));
+  if (data) {
+    (el as HTMLImageElement).src = data;
+    (el as HTMLImageElement).alt = '';
+  } else el.textContent = 'Obrázek není k dispozici';
+  return el;
 }
 
 function div(cls: string, text?: string): HTMLDivElement {
@@ -329,6 +348,12 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         const page = pageAt(p);
         const el = div('el', text);
         el.dataset.type = b.type;
+        // An image paragraph (#359, D-177): the picture in its box (the lines the pagination counted), the caption under it.
+        if (b.type === 'image') {
+          // An empty caption keeps its line, as the pagination counts it.
+          if (!text) el.textContent = '\u00a0';
+          el.prepend(imageEl(b.img, project.scriptImages));
+        }
         if (hl) {
           el.dataset.hl = hl;
           el.style.setProperty('--hl', tint(hl, b.type === 'scene' ? 0.22 : 0.14));

@@ -288,6 +288,9 @@ export function hasTitlePage(meta: TitleMeta): boolean {
   return !!(meta.title.trim() || meta.author.trim() || meta.contact.trim() || meta.subtitle?.trim() || meta.contactR?.trim());
 }
 
+/** The word an image paragraph is written as in Fountain (#359, D-177): „[[Obrázek: caption]]“. */
+export const FOUNTAIN_IMAGE = 'Obrázek';
+
 export function toFountain(meta: TitleMeta, blocks: Block[]): string {
   const out: string[] = [];
 
@@ -320,6 +323,14 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
   let prev: ElementType | undefined;
   for (let k = 0; k < blocks.length; k++) {
     const b = blocks[k];
+    // An image paragraph (#359, D-177): Fountain has no pictures – a note saying where one is, with its caption.
+    if (b.type === 'image') {
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      const cap = b.text.replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
+      out.push(`[[${FOUNTAIN_IMAGE}${cap ? `: ${cap}` : ''}]]`);
+      prev = b.type;
+      continue;
+    }
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
     // A working note inside a speech stays in it (no blank line – that would end the speech).
