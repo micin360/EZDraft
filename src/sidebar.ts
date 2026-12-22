@@ -25,6 +25,14 @@ export interface SidebarEvents {
   openBeat?(beatId: string): void;
   /** Sets the scene's plot line (undefined = none) – the same as its chips on the Nástěnka (#195). */
   plotLine?(sceneId: string, lineId: string | undefined): void;
+  /** Assignments and statuses of scenes (#348, D-174): the menu items „Přiřadit“ / „Stav“. */
+  workMenus?(sceneId: string): MenuItem[];
+  /** The scene's assignment and status as chips (null = none) and in words (for screen readers). */
+  workChips?(sceneId: string): HTMLElement | null;
+  workWords?(sceneId: string): string;
+  /** The options of the filter „Přiřazení a stav“ (none = the filter is hidden) and whether a scene passes one. */
+  workFilters?(): { value: string; label: string }[];
+  workPasses?(sceneId: string, filter: string): boolean;
 }
 
 export class Sidebar {
@@ -32,6 +40,7 @@ export class Sidebar {
   private q: HTMLInputElement;
   private charSel: HTMLSelectElement;
   private locSel: HTMLSelectElement;
+  private workSel: HTMLSelectElement;
   private count: HTMLElement;
   private scenes: SceneInfo[] = [];
   private plot: PlotLine[] = [];
@@ -48,6 +57,7 @@ export class Sidebar {
             <select class="sb-char" aria-label="Filtrovat podle postavy"><option value="">Všechny postavy</option></select>
             <select class="sb-loc" aria-label="Filtrovat podle lokace"><option value="">Všechny lokace</option></select>
           </div>
+          <select class="sb-work" aria-label="Filtrovat podle přiřazení a stavu" hidden><option value="">Všechny scény</option></select>
         </div>
       </div>
       <ul class="scene-list" aria-label="Seznam scén"></ul>`;
@@ -55,6 +65,8 @@ export class Sidebar {
     this.q = host.querySelector('.sb-q')!;
     this.charSel = host.querySelector('.sb-char')!;
     this.locSel = host.querySelector('.sb-loc')!;
+    this.workSel = host.querySelector('.sb-work')!;
+    this.workSel.addEventListener('change', () => this.renderList());
     this.count = host.querySelector('.sb-count')!;
 
     this.q.addEventListener('input', () => this.renderList());
@@ -140,6 +152,7 @@ export class Sidebar {
       });
     }
     items.push(...(this.ev.lineFix?.(s.id) ?? []));
+    items.push(...(this.ev.workMenus?.(s.id) ?? []));
     items.push(...(this.ev.stashMenu?.(s.id) ?? []));
     items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) });
     showContextMenu(x, y, items);
@@ -152,12 +165,29 @@ export class Sidebar {
     if (isSorting(this.list)) return; // re-rendered after the drop
     this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
     this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
+    this.fillWork();
     this.renderList();
   }
 
-  /** Re-renders the list (the card links under each scene changed). */
+  /** Re-renders the list (the card links under each scene changed; assignments, statuses). */
   refresh() {
-    if (!isSorting(this.list)) this.renderList();
+    if (isSorting(this.list)) return;
+    this.fillWork();
+    this.renderList();
+  }
+
+  /** The filter „Přiřazení a stav“ (#348, D-174): shown only when there is something to filter by. */
+  private fillWork() {
+    const opts = this.ev.workFilters?.() ?? [];
+    const sel = this.workSel;
+    const key = JSON.stringify(opts);
+    if (sel.dataset.key !== key) {
+      sel.dataset.key = key;
+      const current = sel.value;
+      sel.replaceChildren(new Option('Všechny scény', ''), ...opts.map((o) => new Option(o.label, o.value)));
+      sel.value = opts.some((o) => o.value === current) ? current : '';
+    }
+    sel.hidden = !opts.length;
   }
 
   setActive(index: number) {
@@ -188,6 +218,7 @@ export class Sidebar {
       (s) =>
         (!ch || s.characters.includes(ch)) &&
         (!loc || s.location === loc) &&
+        (!this.workSel.value || !this.ev.workPasses || this.ev.workPasses(s.id, this.workSel.value)) &&
         (!q ||
           s.heading.includes(q) ||
           s.characters.some((c) => c.includes(q)) ||
@@ -239,6 +270,10 @@ export class Sidebar {
       main.append(heading);
       if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
       if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
+      const chips = this.ev.workChips?.(s.id);
+      if (chips) top.insertBefore(chips, reorder);
+      const words = this.ev.workWords?.(s.id);
+      if (words) main.setAttribute('aria-description', words);
 
       li.append(top, main);
       const beats = this.ev.beatsOf?.(s.id) ?? [];
