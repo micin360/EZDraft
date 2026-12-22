@@ -410,7 +410,7 @@ function project(): Project {
   {
     const long = 'x'.repeat(20_000);
     const { a, b } = run('Jedou.', long);
-    const texts2 = (q: Project) => q.blocks.filter((x) => x.text === 'Jedou.' || x.text === long).map((x) => x.text.length).sort();
+    const texts2 = (q: Project) => q.blocks.filter((x) => x.text === 'Jedou.' || x.text === long).map((x) => x.text.length).sort((x, y) => x - y);
     eq('Z4: a copy too long for a record stays in the script under a new id (both texts, ids unique)', [texts2(a), texts2(b), new Set(a.blocks.map((x) => x.id)).size === a.blocks.length, a.mergeConflicts?.length ?? 0], [[6, 20_000], [6, 20_000], true, 0]);
   }
 }
