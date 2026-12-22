@@ -20,6 +20,7 @@ import { boardWorkPartial, workPartial } from '../workdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, pushFormat, readSpans } from './textfmt';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
@@ -1097,6 +1098,14 @@ export class SyncEngine {
           const trace = JSON.stringify({ chosen });
           this.map(col).set(key, trace);
           this.shadowKV.set(k, trace);
+          continue;
+        }
+        // Locked pages (#345): anchors moved by typing never undo a colleague's unlock nor overwrite their anchors.
+        if (k === 'f/pageLock') {
+          const send = lockToSend(this.shadowKV.get(k), v, this.map('f').get('pageLock') as string | undefined, stableStringify);
+          if (send === null) continue;
+          this.map(col).set(key, send);
+          this.shadowKV.set(k, send);
           continue;
         }
         if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {

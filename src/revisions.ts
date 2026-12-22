@@ -14,17 +14,12 @@ import type { ScriptEditor } from './editor';
 import { ask } from './fileio';
 import { nextRevision, revisionColorOf, revisionLook, settleColors } from './revpalette';
 import { carryAnchors, shiftAnchors } from './pagelock';
+import { textDiff } from './textdiff';
 
 // ------------------------------------------------------------------ pure logic
 
-export function textDiff(a: string, b: string): { p: number; oldEnd: number; newEnd: number } {
-  const max = Math.min(a.length, b.length);
-  let p = 0;
-  while (p < max && a.charCodeAt(p) === b.charCodeAt(p)) p++;
-  let s = 0;
-  while (s < max - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
-  return { p, oldEnd: a.length - s, newEnd: b.length - s };
-}
+// textDiff lives in textdiff.ts (pure – the locked pages use it without this module); re-exported here.
+export { textDiff };
 
 /** Removes [s, e) from all ranges (splitting where needed). */
 export function subtract(marks: [number, number, string][], s: number, e: number): [number, number, string][] {

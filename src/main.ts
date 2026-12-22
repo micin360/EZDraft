@@ -79,7 +79,7 @@ import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
 import { revisionLook } from './revpalette';
-import { lastPageNumber, lockPages, pageLabel, pagesOf } from './pagelock';
+import { lastPageNumber, lockedPagesNotice, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import type { PrintOptions } from './print';
@@ -1063,6 +1063,7 @@ function layoutChanged() {
 function pageLayoutStep(s: LayoutStep): boolean {
   if (layoutLocked()) return false;
   refresh(); // typing not yet tracked goes into its own step first
+  const before = state.pagination?.labels;
   if (applyLayoutStep(state.project, s, 'redo') !== 'applied') return false;
   // Zpět / Znovu change only the fields the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
@@ -1074,7 +1075,19 @@ function pageLayoutStep(s: LayoutStep): boolean {
   // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
   pageTarget.recorded();
   layoutChanged();
+  sayLockedPages(before);
   return true;
+}
+
+/** The latest notice of a paper / layout change with locked pages (#345) – the target dialog adds it to its own message. */
+let lockedNote: string | null = null;
+/** After a change of the paper or the layout with locked pages: the A-pages it added said (D-169, #345). */
+function sayLockedPages(before: readonly string[] | undefined) {
+  lockedNote = state.project.pageLock ? lockedPagesNotice(before, state.pagination?.labels) : null;
+  if (!lockedNote) return;
+  showNotice(lockedNote, 0);
+  // Only for a message said right after this change (in the same task), never a later one.
+  queueMicrotask(() => (lockedNote = null));
 }
 
 const pageTarget = new PageTargetView({
@@ -1082,7 +1095,11 @@ const pageTarget = new PageTargetView({
   pages: () => state.pagination?.pageCount ?? 1,
   locked: layoutLocked,
   step: (s) => pageLayoutStep(s),
-  say: (t) => showNotice(t, 0),
+  // The A-pages a change just added (#345) stay said next to the dialog's own message.
+  say: (t) => {
+    showNotice(lockedNote ? `${t}\n${lockedNote}` : t, 0);
+    lockedNote = null;
+  },
   openSettings: () => openSettings('pages'),
   flush: () => refresh(),
   undo: () => editor.undo(),
@@ -2161,7 +2178,12 @@ document.addEventListener('keydown', (e) => {
 const cloud = new CloudController({
   editor,
   paperWrap: $('#paper-wrap'),
-  project: () => state.project,
+  // Typing not yet tracked (refresh runs 200 ms after the last key) goes into the revision marks and the locked
+  // pages' anchors first (#345): what is sent – also right before a colleague's change is read – carries it.
+  project: () => {
+    if (state.localEdit) revisions.track(editor.getBlocks(), !state.noRevision);
+    return state.project;
+  },
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
@@ -3038,7 +3060,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks));
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions);
   return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
@@ -3759,7 +3781,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks))
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions)
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
@@ -4313,6 +4335,7 @@ function titleStep(next: MetaValues, size: PageSize): boolean {
   refresh(); // typing not yet tracked goes into its own step first
   const s = metaStep(state.project, next, size);
   if (!s) return true;
+  const before = state.pagination?.labels;
   applyMetaStep(state.project, s, 'redo');
   const run = (dir: 'undo' | 'redo') => {
     if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
@@ -4320,6 +4343,8 @@ function titleStep(next: MetaValues, size: PageSize): boolean {
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
   titleChanged();
+  // The paper changed with locked pages (#345): the A-pages it added said.
+  sayLockedPages(before);
   return true;
 }
 
