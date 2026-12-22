@@ -203,7 +203,13 @@ export const INVITE_TITLE_MAX = 200;
 /** A project's title as an invitation carries it: plain text without invisible characters, at most 200 characters. */
 export function inviteTitle(title: unknown): string {
   const t = stripInvisible(String(title ?? '')).trim() || 'Bez názvu';
-  return Array.from(t).slice(0, INVITE_TITLE_MAX).join('').slice(0, INVITE_TITLE_MAX);
+  // At most 200 UTF-16 units (never more characters, however the rules count), never half a character.
+  let out = '';
+  for (const ch of t) {
+    if (out.length + ch.length > INVITE_TITLE_MAX) break;
+    out += ch;
+  }
+  return out;
 }
 
 /**

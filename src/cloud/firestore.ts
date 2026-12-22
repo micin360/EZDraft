@@ -319,30 +319,60 @@ export async function joinCloudProject(user: CloudUser, pid: string, confirm?: (
   return { info, role };
 }
 
-/** Ends sharing: deletes the temporary live copy (updates, snapshot, presence, project doc). Owner only. */
+/**
+ * Ending sharing failed (deleteCloudProject). `accessEnded`: the colleagues' access had ended already – the
+ * link was switched off and the people (with their invitations) removed – only the rest of the live copy
+ * was not deleted; running it again finishes it. Otherwise the people still have access (D-191).
+ */
+export class StopSharingError extends Error {
+  constructor(
+    readonly accessEnded: boolean,
+    readonly reason: unknown,
+  ) {
+    super(reason instanceof Error ? reason.message : String(reason));
+    this.name = 'StopSharingError';
+  }
+}
+
+/**
+ * Ends sharing: deletes the temporary live copy (updates, snapshot, presence, project doc). Owner only.
+ * Access ends first – the link switched off, the waiting invitations deleted (nothing left to accept), then
+ * the people – and only then is the rest deleted (D-191). Safe to run again: it finishes what is left. A
+ * failure is a StopSharingError that says whether the colleagues' access had ended already.
+ */
 export async function deleteCloudProject(pid: string) {
   const { db, F } = await firebase();
-  // The waiting invitations first (D-191): their rules ask the project and the team who may remove them.
-  const team = await readTeam(pid).catch(() => ({}));
-  const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
-  for (let i = 0; i < waiting.length; i += 400) {
-    const batch = F.writeBatch(db);
-    for (const p of waiting.slice(i, i + 400)) batch.delete(F.doc(db, 'invites', inviteId(pid, p.email)));
-    await batch.commit();
-  }
-  // Then the team: its rules ask the project who the owner is (none = may not be removed any more).
-  await F.deleteDoc(F.doc(db, 'teams', pid)).catch((e: unknown) => {
-    if (errCode(e) !== 'permission-denied') throw e; // rules older than D-183: there is no team
-  });
-  for (const sub of ['updates', 'state', 'presence']) {
-    const docs = (await F.getDocs(F.collection(db, 'projects', pid, sub))).docs;
-    for (let i = 0; i < docs.length; i += 400) {
+  let accessEnded = false;
+  try {
+    // The link off: nobody opens it through the link any more (a project already gone is fine).
+    await F.updateDoc(F.doc(db, 'projects', pid), { link: 'off' }).catch((e: unknown) => {
+      if (errCode(e) !== 'not-found') throw e;
+    });
+    // The waiting invitations (D-191): their rules ask the project and the team who may remove them.
+    const team = await readTeam(pid);
+    const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
+    for (let i = 0; i < waiting.length; i += 400) {
       const batch = F.writeBatch(db);
-      for (const d of docs.slice(i, i + 400)) batch.delete(d.ref);
+      for (const p of waiting.slice(i, i + 400)) batch.delete(F.doc(db, 'invites', inviteId(pid, p.email)));
       await batch.commit();
     }
+    // Then the team: its rules ask the project who the owner is (none = may not be removed any more).
+    await F.deleteDoc(F.doc(db, 'teams', pid)).catch((e: unknown) => {
+      if (errCode(e) !== 'permission-denied') throw e; // rules older than D-183: there is no team
+    });
+    accessEnded = true;
+    for (const sub of ['updates', 'state', 'presence']) {
+      const docs = (await F.getDocs(F.collection(db, 'projects', pid, sub))).docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = F.writeBatch(db);
+        for (const d of docs.slice(i, i + 400)) batch.delete(d.ref);
+        await batch.commit();
+      }
+    }
+    await F.deleteDoc(F.doc(db, 'projects', pid));
+  } catch (e) {
+    throw new StopSharingError(accessEnded, e);
   }
-  await F.deleteDoc(F.doc(db, 'projects', pid));
 }
 
 export async function setLinkAccess(pid: string, link: LinkAccess) {

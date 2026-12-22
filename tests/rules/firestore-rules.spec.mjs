@@ -127,10 +127,10 @@ await check('people: an editor keeps the bookkeeping', updateDoc(doc(edi, 'proje
 await check('people: a viewer adds itself to visitors', updateDoc(doc(rea, 'projects/q1'), { visitors: ['old', 'rea'] }), true);
 await check('people: a viewer writes no version', updateDoc(doc(rea, 'projects/q1'), { stateVersion: 'v9' }), false);
 await check('people: a viewer writes no snapshot', setDoc(doc(rea, 'projects/q1/state/v9_0'), { v: 'v9', i: 0, n: 1, data: b(1) }), false);
+const q1joined = { joined: ['adm@example.com', 'edi@example.com', 'rea@example.com'] };
 const team = (list, extra = {}) => ({ people: list.map((x) => x[0]), roles: Object.fromEntries(list), ...extra });
 await check('people: an editor may not change people', updateDoc(doc(edi, 'teams/q1'), team([['adm@example.com', 'admin'], ['edi@example.com', 'admin'], ['rea@example.com', 'viewer']], q1joined)), false);
 await check('people: an editor may not switch the link', updateDoc(doc(edi, 'projects/q1'), { link: 'edit' }), false);
-const q1joined = { joined: ['adm@example.com', 'edi@example.com', 'rea@example.com'] };
 await check('people: a Správce adds a person', setDoc(doc(adm, 'teams/q1'), team([['adm@example.com', 'admin'], ['edi@example.com', 'editor'], ['rea@example.com', 'viewer'], ['new@example.com', 'viewer']], { ...q1joined, updatedAt: serverTimestamp() })), true);
 await check('people: a Správce switches the link', updateDoc(doc(adm, 'projects/q1'), { link: 'view' }), true);
 await check('people: a Správce renames like an editor (D-120, plan #347)', updateDoc(doc(adm, 'projects/q1'), { title: 'X' }), true);

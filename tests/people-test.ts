@@ -1,7 +1,7 @@
 // D-183: people a shared project is shared with by e-mail (roles, verified e-mail only, the list's
 // changes and „Vrátit“, people of another project), the role from the project document, Czech texts of
 // Firebase Auth errors, the password rules and the dev-only emulator switch.
-import { addError, canManage, isEmail, MAX_PEOPLE, memberRole, mergePeople, normEmail, peopleFields, readPeople, restorePerson, verifiedEmail, withoutPerson, withPerson, type Person } from '../src/cloud/people';
+import { addError, canManage, inviteId, inviteMail, invitesGone, inviteTitle, isEmail, MAX_PEOPLE, memberRole, mergePeople, newlyInvited, normEmail, peopleFields, readPeople, reinvited, restorePerson, statusOf, verifiedEmail, withoutPerson, withPerson, withRole, type Person } from '../src/cloud/people';
 import { authErrorText } from '../src/cloud/autherrors';
 import { lengthError, MIN_PASSWORD, SCORE_LABEL, strengthOf } from '../src/cloud/password';
 import { emulatorOn } from '../src/cloud/emulator';
@@ -21,16 +21,18 @@ eq('isEmail: plausible ones', ['a@b.test', 'jan.novak+x@sub.example.com'].map(is
 eq('isEmail: not addresses', ['', 'a@b', 'a b@c.test', '@b.test', 'a@@b.test', 'a@.test', 'a@b..test'].map(isEmail), [false, false, false, false, false, false, false]);
 
 // ---- the stored form
-const doc = { owner: 'o', people: ['a@example.com', 'e@example.com', 'v@example.com', 'junk@example.com', 'a@example.com', 7], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer', 'junk@example.com': 'owner' } };
+const doc = { owner: 'o', people: ['a@example.com', 'e@example.com', 'v@example.com', 'junk@example.com', 'a@example.com', 7], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer', 'junk@example.com': 'owner' }, joined: ['a@example.com', 'e@example.com', 'v@example.com', 5] };
 const people = readPeople(doc);
 eq('readPeople: known roles only, no duplicates, stored order', people, [
-  { email: 'a@example.com', role: 'admin' },
-  { email: 'e@example.com', role: 'editor' },
-  { email: 'v@example.com', role: 'viewer' },
+  { email: 'a@example.com', role: 'admin', status: 'joined' },
+  { email: 'e@example.com', role: 'editor', status: 'joined' },
+  { email: 'v@example.com', role: 'viewer', status: 'joined' },
 ]);
 eq('readPeople: a document without people', readPeople({}), []);
+eq('D-191 readPeople: the status from joined / declined (else waiting)', readPeople({ ...doc, joined: ['a@example.com'], declined: ['v@example.com'] }).map(statusOf), ['joined', 'pending', 'declined']);
 eq('readPeople: malformed fields', readPeople({ people: 'a@example.com', roles: null }), []);
-eq('peopleFields: people and roles agree', peopleFields(people), { people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' } });
+eq('peopleFields: people and roles agree', peopleFields(people), { people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' }, joined: ['a@example.com', 'e@example.com', 'v@example.com'], declined: [] });
+eq('D-191 peopleFields: who waits is in neither list', peopleFields([{ email: 'w@example.com', role: 'viewer' }, { email: 'd@example.com', role: 'viewer', status: 'declined' }]), { people: ['w@example.com', 'd@example.com'], roles: { 'w@example.com': 'viewer', 'd@example.com': 'viewer' }, joined: [], declined: ['d@example.com'] });
 eq('peopleFields → readPeople round trip', readPeople(peopleFields(people)), people);
 
 // ---- whose role (verified e-mail only)
@@ -38,6 +40,9 @@ eq('verifiedEmail: only a verified one', [verifiedEmail({ email: 'A@example.com'
 eq('memberRole: listed + verified', memberRole(doc, { email: 'E@Example.com', verified: true }), 'editor');
 eq('memberRole: listed but not verified = none', memberRole(doc, { email: 'e@example.com', verified: false }), null);
 eq('memberRole: not listed', memberRole(doc, { email: 'z@example.com', verified: true }), null);
+eq('D-191 memberRole: invited, not accepted = none', memberRole({ ...doc, joined: [] }, { email: 'e@example.com', verified: true }), null);
+eq('D-191 memberRole: declined = none', memberRole({ ...doc, joined: [], declined: ['e@example.com'] }, { email: 'e@example.com', verified: true }), null);
+eq('D-191 canManage: a Správce not accepted yet manages nothing', canManage({ ...doc, joined: [] }, { uid: 'u', email: 'a@example.com', verified: true }), false);
 eq('canManage: owner, Správce; not editor nor unverified Správce', [
   canManage(doc, { uid: 'o' }),
   canManage(doc, { uid: 'u', email: 'a@example.com', verified: true }),
@@ -56,10 +61,13 @@ const full: Person[] = Array.from({ length: MAX_PEOPLE }, (_, i) => ({ email: `p
 eq('addError: at most 50', addError(full, 'new@example.com', []), 'Projekt jde sdílet nejvýš s 50 lidmi.');
 eq('addError: a new one may be added', addError(people, 'new@example.com', ['me@example.com']), null);
 eq('withPerson: added at the end (normalized)', withPerson(people, ' New@Example.com', 'viewer').map((p) => p.email), ['a@example.com', 'e@example.com', 'v@example.com', 'new@example.com']);
-eq('withPerson: an existing one changes role in place', withPerson(people, 'v@example.com', 'admin')[2], { email: 'v@example.com', role: 'admin' });
+eq('withPerson: an existing one changes role in place (status kept)', withPerson(people, 'v@example.com', 'admin')[2], { email: 'v@example.com', role: 'admin', status: 'joined' });
+eq('D-191 withPerson: a new one waits', statusOf(withPerson(people, 'new@example.com', 'viewer')[3]), 'pending');
+eq('D-191 withRole: the status kept', withRole(people, 'e@example.com', 'viewer')[1], { email: 'e@example.com', role: 'viewer', status: 'joined' });
+eq('D-191 reinvited: only a declined one waits again', reinvited([{ email: 'd@example.com', role: 'viewer', status: 'declined' }, { email: 'j@example.com', role: 'viewer', status: 'joined' }], 'D@example.com').map(statusOf), ['pending', 'joined']);
 eq('withoutPerson', withoutPerson(people, 'E@example.com').map((p) => p.email), ['a@example.com', 'v@example.com']);
 const removed = withoutPerson(people, 'e@example.com');
-eq('restorePerson: back at its place with its role', restorePerson(removed, people[1], 1), people);
+eq('restorePerson: back at its place with its role – invited again (D-191)', restorePerson(removed, people[1], 1), [people[0], { email: 'e@example.com', role: 'editor', status: 'pending' }, people[2]]);
 eq('restorePerson: added again meanwhile = unchanged', restorePerson(people, { email: 'e@example.com', role: 'viewer' }, 0), people);
 eq('restorePerson: a place past the end = at the end', restorePerson(removed, people[1], 99).map((p) => p.email), ['a@example.com', 'v@example.com', 'e@example.com']);
 
@@ -80,6 +88,25 @@ eq('restorePerson: a place past the end = at the end', restorePerson(removed, pe
   const near = full.slice(0, MAX_PEOPLE - 1);
   const m2 = mergePeople(near, from, []);
   eq('mergePeople: never over 50', [m2.list.length, m2.added, m2.over], [MAX_PEOPLE, 1, 3]);
+  eq('D-191 mergePeople: the ones brought are invited (never accepted for them)', m.list.slice(3).map(statusOf), ['pending', 'pending']);
+}
+
+// ---- D-191: which invitations to write and to delete
+{
+  const now: Person[] = [
+    { email: 'w@example.com', role: 'viewer' },
+    { email: 'j@example.com', role: 'editor', status: 'joined' },
+    { email: 'd@example.com', role: 'viewer', status: 'declined' },
+    { email: 'r@example.com', role: 'viewer' },
+  ];
+  const next = [...reinvited(withoutPerson(withoutPerson(now, 'r@example.com'), 'j@example.com'), 'd@example.com'), { email: 'n@example.com', role: 'viewer' as const, status: 'pending' as const }];
+  eq('newlyInvited: the new and the invited again – never one waiting already', newlyInvited(now, next), ['d@example.com', 'n@example.com']);
+  eq('invitesGone: only waiting ones removed (an accepted one has none)', invitesGone(now, next), ['r@example.com']);
+  eq('invitesGone: one no longer waiting loses it', invitesGone(now, now.map((p) => (p.email === 'w@example.com' ? { ...p, status: 'joined' as const } : p))), ['w@example.com']);
+  eq('inviteId: the project and the e-mail', inviteId('p1', ' A@Example.com'), 'p1~a@example.com');
+  eq('inviteTitle: plain text, at most 200 characters, never empty', [inviteTitle('Film\u202e'), inviteTitle('x'.repeat(300)).length, inviteTitle(''), inviteTitle('😀'.repeat(150)) === '😀'.repeat(100)], ['Film', 200, 'Bez názvu', true]);
+  const mail = inviteMail(' Jan@Example.com', 'Film');
+  eq('inviteMail: to the person, the title, no link', [mail.to, mail.subject, mail.body.includes('„Film“'), /aidraft:|https?:/.test(mail.body)], ['jan@example.com', 'Pozvánka do projektu v EZDraftu', true, false]);
 }
 
 // ---- Firebase Auth errors in Czech, never telling whether the e-mail has an account

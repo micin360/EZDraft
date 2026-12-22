@@ -328,5 +328,51 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 
+// Invitations (D-191): only the title and who invites (verified e-mail); „Přijmout“ / „Odmítnout“ (asked in
+// the card); offline nothing to press; an invitation no longer valid is said; the lists are read again.
+{
+  const c = cloud as unknown as { listInvites: () => Promise<unknown[]>; answerInvite: (pid: string, a: string) => Promise<void>; online: boolean };
+  let waiting: unknown[] = [{ pid: 'pInv1', title: 'Smlouva', from: 'ota@example.com', at: AT }];
+  const answered: string[] = [];
+  let answerFails: Error | null = null;
+  c.listInvites = async () => waiting;
+  c.answerInvite = async (pid, a) => {
+    answered.push(`${pid}:${a}`);
+    if (answerFails) throw answerFails;
+    waiting = [];
+  };
+  c.online = true;
+  await hub.show();
+  const sec = () => document.querySelector<HTMLElement>('.hub-invites');
+  const card = () => document.querySelector<HTMLElement>('.hub-invite');
+  const btns = () => [...(card()?.querySelectorAll<HTMLButtonElement>('button') ?? [])];
+  eq('D-191 Hub: the invitation – its title, who invites, two buttons', [sec()?.querySelector('h2')?.textContent, card()?.querySelector('.hub-title')?.textContent, card()?.querySelector('.hub-path')?.textContent?.startsWith('zve vás ota@example.com'), btns().map((b) => [b.textContent, b.disabled])], [
+    'Pozvánky', 'Smlouva', true, [['Přijmout', false], ['Odmítnout', false]],
+  ]);
+  btns()[1].click();
+  eq('D-191 Hub: „Odmítnout“ asks first (nothing answered yet)', [answered.length, card()?.querySelector('.hub-confirm-text')?.textContent?.startsWith('Odmítnout pozvánku do „Smlouva“')], [0, true]);
+  [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Zpět')!.click();
+  answerFails = Object.assign(new Error('Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.'), { name: 'InviteGoneError' });
+  btns()[0].click();
+  await settle(30);
+  eq('D-191 Hub: no longer valid – said', [answered, document.querySelector('.hub-invite-msg')?.textContent], [['pInv1:joined'], 'Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.']);
+  answerFails = null;
+  btns()[0].click();
+  await settle(30);
+  eq('D-191 Hub: accepted – the card gone, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv1:joined', null, 'Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).']);
+  waiting = [{ pid: 'pInv2', title: 'Druhý', from: 'ota@example.com', at: AT }];
+  c.online = false;
+  await hub.show();
+  eq('D-191 Hub: offline – nothing to press, the message of before gone', [btns().map((b) => b.disabled), document.querySelector('.hub-invite-msg')], [[true, true], null]);
+  c.online = true;
+  await hub.show();
+  btns()[1].click();
+  [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Odmítnout')!.click();
+  await settle(30);
+  eq('D-191 Hub: declined after asking', [answered.at(-1), card()], ['pInv2:declined', null]);
+  waiting = [];
+  c.listInvites = async () => [];
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -32,6 +32,7 @@ import {
   deleteCloudProject,
   FirestoreTransport,
   joinCloudProject,
+  StopSharingError,
   LinkAccess,
   listCloudProjects,
   parseShareLink,
@@ -1468,12 +1469,26 @@ export class CloudController {
     // a failure leaves everything as it was (#60).
     if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
     await this.leave();
-    try {
-      await deleteCloudProject(pid);
-    } catch (e) {
-      void notify(`Ukončení sdílení se nepodařilo dokončit – sdílení dál trvá.\n${errMsg(e)}`);
-      void this.reconnect();
-      return;
+    // Run again on request after a part failed (D-191): it finishes what is left.
+    for (;;) {
+      try {
+        await deleteCloudProject(pid);
+        break;
+      } catch (e) {
+        if (!(e instanceof StopSharingError) || !e.accessEnded) {
+          void notify(`Sdílení se nepodařilo ukončit – kolegové mají k projektu přístup dál. Zkontrolujte připojení k internetu a zkuste to znovu.\n${errMsg(e)}`);
+          void this.reconnect();
+          return;
+        }
+        const again = await ask(
+          'Přístup kolegů k projektu skončil, ale sdílenou kopii se nepodařilo úplně smazat z Firebase (třeba kvůli připojení).\n\nZopakovat úklid teď? Jinak ho dokončíte později znovu volbou „Ukončit sdílení“.',
+          { ok: 'Zopakovat', cancel: 'Později' },
+        ).catch(() => false);
+        if (!again || !connectivity.online) {
+          void this.reconnect();
+          return;
+        }
+      }
     }
     // Only the project whose sharing ended – another one may have been opened during the deletion (D-033).
     if (this.host.project().share?.pid === pid) this.host.setShare(null);
