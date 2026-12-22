@@ -222,6 +222,17 @@ const findBar = new FindBar({
   replaced: () => {
     if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
   },
+  // Zpět / Znovu of a replacement give its elements' revision marks back exactly (not the undone text as new).
+  revisions: {
+    marks: () => state.project.revisions.marks,
+    track: () => {
+      if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+    },
+    changed: () => {
+      setDirty(true);
+      revisions.paint();
+    },
+  },
   canEdit: () => !isReadOnly(),
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
