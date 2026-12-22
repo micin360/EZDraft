@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main AIDraft window (desktop + iPadOS).",
-  "windows": ["main"],
+  "description": "Permissions for the AIDraft windows: main and the further windows of the one instance, w-<n> (D-161; desktop + iPadOS).",
+  "windows": ["main", "w-*"],
   "permissions": [
     "core:default",
     "core:window:allow-set-title",
@@ -21,6 +21,8 @@
     "allow-local-rename",
     "allow-pick-folder",
     "allow-grant-folder",
+    "allow-take-launch",
+    "allow-new-window",
     {
       "identifier": "fs:scope",
       "allow": [

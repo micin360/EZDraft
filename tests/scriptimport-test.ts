@@ -2,6 +2,7 @@
 // Word documents through our ZIP reader (zip bomb, encrypted, damaged), Markdown, limits, the preview's
 // counts and the project an import becomes.
 import { deflateRawSync } from 'node:zlib';
+import { cpuMs } from './cputime';
 import { flatToFountain, readDocx } from '../src/docx';
 import { layoutToScript, looksLaidOut, splitSceneNumber, textLines, type LayoutLine } from '../src/layoutimport';
 import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
@@ -335,9 +336,9 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   // Many lines: nothing quadratic (a 3000-line script in well under a second).
   const big: LayoutLine[] = [];
   for (let i = 0; i < 3000; i++) big.push({ text: ['Akce.', 'PETR', 'Ahoj.'][i % 3], indent: [15, 37, 25][i % 3], blank: i % 3 !== 2 });
-  const t = Date.now();
+  const t = cpuMs();
   const r = layoutToScript(big);
-  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, Date.now() - t < 3000], [3000, true]);
+  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, cpuMs() - t < 3000], [3000, true]);
 }
 
 
@@ -442,14 +443,14 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
     ['front matter', `---\na${spaces}\n---\n`],
   ];
   for (const [name, text] of inputs) {
-    const t = Date.now();
+    const t = cpuMs();
     let ok = true;
     try {
       await parseImport({ name: name.startsWith('txt') ? 'a.txt' : name.startsWith('fountain') ? 'a.fountain' : 'a.md', bytes: enc(text) });
     } catch (e) {
       ok = e instanceof ImportError;
     }
-    eq(`hostile ${name}: quick, no crash`, [ok, Date.now() - t < 3000], [true, true]);
+    eq(`hostile ${name}: quick, no crash`, [ok, cpuMs() - t < 3000], [true, true]);
   }
   await rejects('a line longer than an element is refused', () => parseImport({ name: 'a.txt', bytes: enc('a'.repeat(200_001)) }), 'dlouhý řádek');
   eq('front matter: an Object key never becomes a title key', (await parseImport({ name: 'a.md', bytes: enc('---\nconstructor: X\ntoString: Y\n---\n\nText.') })).meta, {});
@@ -458,25 +459,27 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 }
 {
   // The zip bomb is fed in small pieces: inflating stops long before the whole data is written.
+  // A stand-in inflater (every compressed byte becomes 100 bytes, more than the cap per 16 kB piece) keeps this
+  // deterministic: how much Node's own zlib takes in ahead of the reader depends on the machine (failed on Linux
+  // runners, D-186). The real inflater and its cap are checked by "zip bomb: stopped at the cap" above.
   const Real = globalThis.DecompressionStream;
   let fed = 0;
-  class Spy {
+  class Inflater {
     readable: ReadableStream<Uint8Array>;
     writable: WritableStream<BufferSource>;
-    constructor(f: CompressionFormat) {
-      const real = new Real(f);
-      const ts = new TransformStream<BufferSource, BufferSource>({
+    constructor() {
+      const ts = new TransformStream<BufferSource, Uint8Array>({
         transform(c, ctl) {
-          fed += (c as Uint8Array).byteLength;
-          ctl.enqueue(c);
+          const n = (c as Uint8Array).byteLength;
+          fed += n;
+          ctl.enqueue(new Uint8Array(n * 100));
         },
       });
-      void ts.readable.pipeTo(real.writable).catch(() => undefined);
       this.writable = ts.writable;
-      this.readable = real.readable as ReadableStream<Uint8Array>;
+      this.readable = ts.readable;
     }
   }
-  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Spy;
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Inflater;
   const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
   await rejects('zip bomb fed in pieces: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
   eq('zip bomb: only a small part of the data was fed', [fed < bomb.length / 2, bomb.length > 100_000], [true, true]);

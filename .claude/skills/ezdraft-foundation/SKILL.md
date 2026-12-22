@@ -10,7 +10,7 @@ description: Společná pravidla, produktové zásady, mapa projektu a formát z
 EZDraft (v souborech a identifikátorech zatím „AIDraft“ – **název ani identifikátor aplikace neměň**) je editor filmových, seriálových a herních scénářů a nástroj pro přípravu natáčení.
 
 - **Technologie:** Tauri v2 (Rust backend + systémový WebView), Vite 6, TypeScript strict, **bez UI frameworku** (čisté DOM API). Yjs (CRDT) pro spolupráci, Dexie (IndexedDB) pro offline data, Firebase (Auth + Firestore) a Google Drive volitelně.
-- **Testy:** `npm test` = `tsc -p tests && node tests/run.mjs`; každý `tests/*-test.ts` se sbalí esbuildem a běží v samostatném Node procesu (`tests/offline-setup.ts` = prohlížečové globály, `fake-indexeddb`). Build: `npm run build`.
+- **Testy:** `npm test` = `node tests/run.mjs --typecheck` (`tsc -p tests` souběžně se sadami); všechny `tests/*-test.ts` se sbalí jedním voláním esbuildu a každá běží v samostatném Node procesu, několik najednou (`EZDRAFT_TEST_JOBS`, výchozí polovina logických procesorů, nejméně 2 a nejvýš 4; výběr `node tests/run.mjs store` = jen sada s tím celým názvem, jiná část názvu = všechny shody; výpočetní časové limity měř `cpuMs()` z `tests/cputime.ts`, ne hodinami – #363) (`tests/offline-setup.ts` = prohlížečové globály, `fake-indexeddb`). Build: `npm run build`.
 - **Jazyk:** UI a zprávy česky, komentáře v kódu anglicky.
 
 ### Mapa modulů (`src/`)

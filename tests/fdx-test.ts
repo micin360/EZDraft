@@ -1,6 +1,7 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
 import { FDX_LIMITS, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { cpuMs } from './cputime';
 import { sceneLabels } from '../src/scenes';
 import { emptyMeta, normalizeProject, newProject, type Block } from '../src/types';
 
@@ -187,9 +188,9 @@ const xmlOf = (nums: string[]) =>
   throws('too long paragraph', () => parseFdx(`<FinalDraft><Content><Paragraph><Text>${'x'.repeat(FDX_LIMITS.paragraphChars + 1)}</Text></Paragraph></Content></FinalDraft>`), 'dlouhý odstavec');
   const many = `<FinalDraft><Content>${'<Paragraph><Text>a</Text></Paragraph>'.repeat(1000)}</Content></FinalDraft>`;
   eq('1000 paragraphs read', parseFdx(many).blocks.length, 1000);
-  const t = Date.now();
+  const t = cpuMs();
   parseFdx(`<FinalDraft><Content>${'<Paragraph Type="Action"><Text>Věta textu, která je docela dlouhá.</Text></Paragraph>'.repeat(50_000)}</Content></FinalDraft>`);
-  eq('50 000 paragraphs in under 8 s', Date.now() - t < 8000, true);
+  eq('50 000 paragraphs in under 8 s', cpuMs() - t < 8000, true);
   eq('control characters out of the script text', parseFdx('<FinalDraft><Content><Paragraph><Text>a\u0001b\tc</Text></Paragraph></Content></FinalDraft>').blocks[0].text, 'ab c');
 }
 
@@ -202,9 +203,9 @@ const xmlOf = (nums: string[]) =>
   eq('Type="constructor" & co.: action, counted as unknown', [shape(proto.blocks), proto.unknown], [[['action', 'a'], ['action', 'b'], ['action', 'c']], 3]);
   const huge = 'x'.repeat(190_000) + '\u200B';
   const many = Array.from({ length: 50 }, () => `<Paragraph><Text>${huge}</Text></Paragraph>`).join('');
-  const t = Date.now();
+  const t = cpuMs();
   const big = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary>${many}</Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content><TitlePage><Content><Paragraph Alignment="Center"><Text>T</Text></Paragraph>${many.replaceAll('<Paragraph>', '<Paragraph Alignment="Left">')}</Content></TitlePage></FinalDraft>`);
-  eq('a huge summary and contact: cut first, quickly', [big.blocks[0].synopsis?.length, big.meta.contact?.length, Date.now() - t < 8000], [10_000, 2000, true]);
+  eq('a huge summary and contact: cut first, quickly', [big.blocks[0].synopsis?.length, big.meta.contact?.length, cpuMs() - t < 8000], [10_000, 2000, true]);
   const emoji = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary><Paragraph><Text>${'😀'.repeat(12_000)}</Text></Paragraph></Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content></FinalDraft>`);
   eq('never half an emoji at the end', /[\uD800-\uDBFF]$/.test(emoji.blocks[0].synopsis ?? ''), false);
   const lower = parseFdx('<FinalDraft><Content><Paragraph Type="Scene Heading" Number="12a"><Text>INT. A</Text></Paragraph><Paragraph Type="Scene Heading" Number="12b"><Text>INT. B</Text></Paragraph></Content></FinalDraft>');

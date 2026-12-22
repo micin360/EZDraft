@@ -45,6 +45,7 @@ import {
   zoomAt,
 } from '../src/canvas';
 import { Gestures, LONG_PRESS_MS, type GestureEnv, type Intent, type PointerKind, type PointerSample } from '../src/gesture';
+import { cpuMs } from './cputime';
 import { newBeat } from '../src/story';
 import { emptyBoard, BeatBoardData, hasOwn } from '../src/types';
 import { stableStringify } from '../src/cloud/engine';
@@ -274,12 +275,12 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
 {
   const b = emptyBoard();
   for (let i = 0; i < 2000; i++) newBeat(b, `lane${(i % 3) + 1}`, (i * 7) % 100);
-  const t0 = performance.now();
+  const t0 = cpuMs();
   const l = layout(b);
-  const t1 = performance.now();
+  const t1 = cpuMs();
   idsInRect(l, { x: 0, y: 0, w: 3000, h: 3000 });
   visibleIds(l, { x: 0, y: 0, zoom: 0.5 }, 1400, 900, 400);
-  const t2 = performance.now();
+  const t2 = cpuMs();
   console.log(`     (layout of 2000 cards: ${(t1 - t0).toFixed(1)} ms, lasso + culling: ${(t2 - t1).toFixed(1)} ms)`);
   eq('layout of 2000 cards under 500 ms (loose: slow machines)', t1 - t0 < 500, true);
 }
