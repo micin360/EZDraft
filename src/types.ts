@@ -44,6 +44,21 @@ export interface TitleMeta {
   source: string;
   draftDate: string;
   contact: string;
+  // Optional text fields (#344, D-168, titlepage.ts): absent = empty.
+  subtitle?: string;
+  /** The contact block on the right (`contact` is the left one). */
+  contactR?: string;
+  /** Intro pages before page 1, separated by a line „===“. */
+  intro?: string;
+  /** Header / footer templates: left, centre, right. */
+  hdrL?: string;
+  hdrC?: string;
+  hdrR?: string;
+  ftrL?: string;
+  ftrC?: string;
+  ftrR?: string;
+  /** „1“ = header and footer on the script's first page too. */
+  hfFirst?: string;
 }
 
 export interface PlotLine {

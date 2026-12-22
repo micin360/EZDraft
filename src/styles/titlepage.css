@@ -1,0 +1,175 @@
+/* ------------------------------------------------------------------ title page, intro pages, header and footer
+   (#344, D-168). The page content is not scoped to print: the same elements are printed (#print-root is
+   hidden on screen) and drawn in the dialog's preview (.tpv-paper). */
+.title-page .tp-center {
+  position: absolute;
+  top: 3.3in;
+  left: 1.5in;
+  right: calc(var(--page-w) - 7.5in);
+  text-align: center;
+}
+.tp-title {
+  font-weight: 700;
+  text-transform: uppercase;
+  text-decoration: underline;
+  white-space: pre-wrap;
+}
+.tp-subtitle {
+  margin-top: var(--line);
+  white-space: pre-wrap;
+}
+.tp-credit {
+  margin-top: calc(var(--line) * 4);
+}
+.tp-author,
+.tp-source {
+  margin-top: var(--line);
+  white-space: pre-wrap;
+}
+.tp-contact {
+  position: absolute;
+  left: 1.5in;
+  bottom: 1in;
+  max-width: 3in;
+  white-space: pre-wrap;
+}
+/* The right contact block, the draft date under it */
+.tp-right {
+  position: absolute;
+  right: calc(var(--page-w) - 7.5in);
+  bottom: 1in;
+  max-width: 3in;
+  text-align: right;
+  white-space: pre-wrap;
+}
+.tp-right .tp-date:not(:first-child) {
+  margin-top: var(--line);
+}
+/* Intro pages: the text column of the action */
+.intro-page .intro-body {
+  position: absolute;
+  top: 1in;
+  left: 1.5in;
+  right: calc(var(--page-w) - 7.5in);
+}
+.intro-line {
+  min-height: var(--line);
+  white-space: pre-wrap;
+}
+.intro-line.center {
+  text-align: center;
+}
+/* Header and footer: three parts in the top / bottom margin, the text column's width */
+.phf {
+  position: absolute;
+  left: 1.5in;
+  right: calc(var(--page-w) - 7.5in);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 0.2in;
+  white-space: nowrap;
+}
+.phf > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.phf-top {
+  top: max(0.25in, calc(var(--mt) - 0.5in));
+}
+.phf-bottom {
+  bottom: max(0.25in, calc(var(--mb) - 0.5in));
+}
+.phf-c {
+  text-align: center;
+}
+.phf-r {
+  text-align: right;
+}
+/* A revised page with a header: the revision's line under it */
+.has-hf .prev-head {
+  top: calc(max(0.25in, calc(var(--mt) - 0.5in)) + var(--line));
+}
+
+/* ------------------------------------------------------------------ the dialog (titlepageview.ts) */
+.tpv-dialog {
+  width: min(980px, 96vw);
+}
+.tpv-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+}
+.tpv-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(62vh, 640px);
+  overflow: auto;
+}
+.tpv-fields[hidden] {
+  display: none;
+}
+.tpv-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.tpv-hf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.tpv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tpv-intro-page {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+}
+.tpv-intro-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tpv-intro-head > span {
+  flex: 1;
+}
+.tpv-intro-page textarea {
+  font-family: 'Courier Prime', 'Courier New', Courier, monospace;
+}
+.tpv-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+}
+.tpv-frame {
+  position: relative;
+  overflow: hidden;
+  width: calc(var(--page-w) * 0.36);
+  height: calc(var(--page-h) * 0.36);
+  border: 1px solid var(--border);
+}
+.tpv-paper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--page-w);
+  height: var(--page-h);
+  overflow: hidden;
+  background: var(--paper);
+  transform: scale(0.36);
+  transform-origin: top left;
+}
+@media (max-width: 760px) {
+  .tpv-cols {
+    grid-template-columns: 1fr;
+  }
+}

@@ -12,8 +12,9 @@
  * „(MORE)“ / „JMÉNO (CONT'D)“ – the same pages as the editor.
  * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
  * sources in the project's style; nothing is inserted into the script's pages.
+ * Title page, intro pages, header and footer templates (#344, D-168): titlepage.ts.
  */
-import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
+import { pageGeometry, Project, revisionColor } from './types';
 import { MORE_TEXT, pageRules, paginate } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -24,6 +25,7 @@ import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
 import { sourcesPage } from './researchreport';
+import { headerFooter, headerFooterEls, introPageEls, metaField, titlePageEl } from './titlepage';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -35,9 +37,11 @@ export interface PrintOptions {
   colors: boolean;
   /** A „Zdroje“ page with the script's citations and the cited sources (#284, D-149). */
   sources: boolean;
+  /** The intro pages before page 1 (#344, D-168). */
+  intro: boolean;
 }
 
-export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false };
+export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false, intro: true };
 
 export interface PrintContext {
   labels: Map<string, string>;
@@ -57,19 +61,6 @@ function div(cls: string, text?: string): HTMLDivElement {
   d.className = cls;
   if (text !== undefined) d.textContent = text;
   return d;
-}
-
-function titlePage(m: TitleMeta): HTMLElement {
-  const page = div('print-page screenplay title-page');
-  const center = div('tp-center');
-  center.append(div('tp-title', m.title || 'Bez názvu'));
-  if (m.credit.trim()) center.append(div('tp-credit', m.credit));
-  if (m.author.trim()) center.append(div('tp-author', m.author));
-  if (m.source.trim()) center.append(div('tp-source', m.source));
-  page.append(center);
-  if (m.contact.trim()) page.append(div('tp-contact', m.contact));
-  if (m.draftDate.trim()) page.append(div('tp-date', m.draftDate));
-  return page;
 }
 
 function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
@@ -126,11 +117,16 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
     const current = rs.current;
-    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
+    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePageEl(project.meta));
+    // Intro pages (#344): unnumbered, before page 1.
+    if (!sides && opts.intro && !opts.onlyRevised) root.append(...introPageEls(metaField(project.meta, 'intro'), project.pageSize));
 
     const geo = pageGeometry(project);
     const rules = pageRules(project);
     const pag = paginate(project.blocks, project.pageSize, geo, rules);
+    // Header and footer templates (#344): the placeholders' values; no template = the page number as before.
+    const curRev = rs.list.find((x) => x.id === current);
+    const hfValues = (pg: number) => ({ pg, pages: pag.pageCount, title: project.meta.title, rev: curRev?.name ?? '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     const pageAt = (p: number) => {
@@ -142,7 +138,11 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         // The width preset (#298): Modern = full-width lines of 61 characters.
         setRulesVars(page, rules);
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
-        if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
+        const hf = sides ? null : headerFooter(project.meta, hfValues(n));
+        if (hf) {
+          page.classList.add('has-hf');
+          page.append(...headerFooterEls(hf));
+        } else if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);

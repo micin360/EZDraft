@@ -13,7 +13,7 @@ import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -66,6 +66,8 @@ import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
+import { TitlePageView, type TitleTab } from './titlepageview';
+import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
@@ -3086,6 +3088,7 @@ function cmdPrint() {
   const form = $<HTMLFormElement>('#form-print');
   const el = (n: string) => form.elements.namedItem(n);
   (el('titlePage') as HTMLInputElement).checked = o.titlePage;
+  (el('intro') as HTMLInputElement).checked = o.intro;
   (el('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
   (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
   (el('colors') as HTMLInputElement).checked = o.colors;
@@ -3112,6 +3115,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
   const el = (n: string) => form.elements.namedItem(n);
   const opts: PrintOptions = {
     titlePage: (el('titlePage') as HTMLInputElement).checked,
+    intro: (el('intro') as HTMLInputElement).checked,
     sceneNumbers: (el('sceneNumbers') as HTMLInputElement).checked,
     onlyRevised: (el('onlyRevised') as HTMLInputElement).checked,
     revisions: ((el('revisions') as RadioNodeList).value || 'stripe') as PrintOptions['revisions'],
@@ -3640,34 +3644,41 @@ function setSplit(on: boolean) {
   showView('beats');
 }
 
-function openTitleDialog() {
-  const dlg = $<HTMLDialogElement>('#dlg-title');
-  const form = $<HTMLFormElement>('#form-title');
-  const m = state.project.meta;
-  for (const key of Object.keys(m) as (keyof TitleMeta)[]) {
-    const input = form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement | null;
-    if (input) input.value = m[key];
-  }
-  (form.elements.namedItem('pageSize') as HTMLSelectElement).value = state.project.pageSize;
-  dlg.showModal();
+// Title page, intro pages, header and footer (#344, D-168): the dialog is titlepageview.ts; saving is one step of Zpět / Znovu.
+const titleView = new TitlePageView($<HTMLDialogElement>('#dlg-title'), {
+  project: () => state.project,
+  locked: () => (isReadOnly() ? 'Projekt je jen pro čtení – titulní stranu ani záhlaví nejde měnit.' : null),
+  save: (next, size) => titleStep(next, size),
+  revName: () => state.project.revisions.list.find((r) => r.id === state.project.revisions.current)?.name ?? '',
+  pages: () => state.pagination?.pageCount ?? 1,
+});
+
+function openTitleDialog(tab?: TitleTab) {
+  titleView.open(tab);
 }
 
-$<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
-  const dlg = $<HTMLDialogElement>('#dlg-title');
-  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
-  if (submitter?.value !== 'save') return;
-  if (refused()) return;
-  const form = e.target as HTMLFormElement;
-  const data = new FormData(form);
-  const meta = { ...state.project.meta };
-  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
-  state.project.meta = meta;
-  state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
+/** The title page / document changed: paged and drawn again, saved and sent. */
+function titleChanged() {
   document.body.dataset.pageSize = state.project.pageSize;
   setDirty(true);
   refresh();
-  dlg.close();
-});
+}
+
+/** Saving the dialog: applied now and recorded as one step of Zpět / Znovu (only its fields – D-140). */
+function titleStep(next: MetaValues, size: PageSize): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const s = metaStep(state.project, next, size);
+  if (!s) return true;
+  applyMetaStep(state.project, s, 'redo');
+  const run = (dir: 'undo' | 'redo') => {
+    if (applyMetaStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else titleChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  titleChanged();
+  return true;
+}
 
 // Statistics (#181, D-124): the dialog and its numbers live in statsview.ts / scriptstats.ts.
 const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
@@ -3928,6 +3939,8 @@ registerCommands([
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
+  { id: 'introPages', label: 'Úvodní strany…', group: 'Soubor', keywords: 'titulní strana motto intro pages', run: () => openTitleDialog('intro') },
+  { id: 'headerFooter', label: 'Záhlaví a zápatí…', group: 'Soubor', keywords: 'hlavička patička číslo strany header footer', run: () => openTitleDialog('hf') },
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },

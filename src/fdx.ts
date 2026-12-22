@@ -465,10 +465,12 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
   out.push('  </Content>');
   const tp: [string, string][] = [
     ['Center', meta.title],
+    ['Center', meta.subtitle ?? ''],
     ['Center', meta.credit],
     ['Center', meta.author],
     ['Center', meta.source],
     ['Right', meta.draftDate],
+    ['Right', meta.contactR ?? ''],
     ['Left', meta.contact],
   ];
   // A title page only with something more than the credit (every project has „Scénář“ by default).

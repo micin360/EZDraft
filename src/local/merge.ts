@@ -70,7 +70,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
+  // Intro pages are text merged as text; „i na první straně“ is a switch (#344).
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', intro: 'long', hfFirst: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };
