@@ -29,6 +29,8 @@ export interface Change {
   old?: string;
   /** The element in the newer version (to jump to); none for 'del'. */
   id?: string;
+  /** 'chg' of a cue whose dual dialogue mark changed (#350, D-170): the mark now. */
+  dual?: boolean;
 }
 
 export interface SceneChanges {
@@ -56,7 +58,9 @@ export const MAX_EDITS = 2000;
 /** Words compared inside one changed element (beyond: the whole text replaced). */
 const MAX_WORDS = 400;
 
-const keyOf = (b: Block) => `${b.type}\u0000${b.text}`;
+/** A cue's dual dialogue mark (#350, D-170) is part of what an element is: turned on or off = changed. */
+const markOf = (b: Block) => b.type === 'character' && b.dual === 1;
+const keyOf = (b: Block) => `${b.type}\u0000${b.text}${markOf(b) ? '\u0000^' : ''}`;
 
 /** Myers' diff: pairs of matched indices (a[i] equals b[j]), or null when more than `max` edits are needed. */
 export function matchSequences(a: readonly string[], b: readonly string[], max = MAX_EDITS): [number, number][] | null {
@@ -329,7 +333,7 @@ export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS): V
       cur.changes.push({ kind: 'del', type: s.a.type, text: s.a.text });
       diff.deleted++;
     } else {
-      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, id: s.b.id });
+      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, id: s.b.id, ...(markOf(s.a) !== markOf(s.b) ? { dual: markOf(s.b) } : {}) });
       diff.changed++;
     }
   }

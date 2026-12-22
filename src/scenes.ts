@@ -233,6 +233,9 @@ export function deleteScene(blocks: Block[], index: number): Block[] {
   return [...blocks.slice(0, s.start), ...blocks.slice(s.end)];
 }
 
+/** Words of the script – without its working notes (#341, D-165: no part of the script). */
+export const scriptWords = (blocks: readonly Block[]): number => blocks.reduce((n, b) => (b.type === 'note' ? n : n + countWords(b.text)), 0);
+
 export function countWords(s: string): number {
   const m = s.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
   return m ? m.length : 0;
@@ -275,6 +278,7 @@ export function characterStats(blocks: Block[]): CharacterStat[] {
         if (speaker) speaker.stat.words += countWords(b.text);
         break;
       case 'parenthetical':
+      case 'note': // a working note (#341, D-165) doesn't end a speech
         break;
       default:
         speaker = null;

@@ -45,40 +45,7 @@
     top: 0.5in;
     right: calc(var(--page-w) - 7.5in);
   }
-  .title-page .tp-center {
-    position: absolute;
-    top: 3.3in;
-    left: 1.5in;
-    right: calc(var(--page-w) - 7.5in);
-    text-align: center;
-  }
-  .tp-title {
-    font-weight: 700;
-    text-transform: uppercase;
-    text-decoration: underline;
-    white-space: pre-wrap;
-  }
-  .tp-credit {
-    margin-top: calc(var(--line) * 4);
-  }
-  .tp-author,
-  .tp-source {
-    margin-top: var(--line);
-    white-space: pre-wrap;
-  }
-  .tp-contact {
-    position: absolute;
-    left: 1.5in;
-    bottom: 1in;
-    white-space: pre-wrap;
-  }
-  .tp-date {
-    position: absolute;
-    right: calc(var(--page-w) - 7.5in);
-    bottom: 1in;
-    text-align: right;
-    white-space: pre-wrap;
-  }
+  /* The title page, intro pages, header and footer: titlepage.css (shared with the dialog's preview, #344) */
   #print-root {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
@@ -200,5 +167,51 @@
   .pn-reply {
     padding-left: 12pt;
   }
+  /* Watermark (#335, D-162): one fixed element – the print engine repeats it on every page, across the
+     page diagonally, light grey above the text (the text stays readable through it) */
+  .print-watermark {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    z-index: 5;
+    width: 140%;
+    transform: translate(-50%, -50%) rotate(-45deg);
+    font-family: 'Courier Prime', 'Courier New', monospace;
+    font-size: var(--wm-size, 72pt);
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: center;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: rgba(0, 0, 0, 0.13);
+    pointer-events: none;
+  }
+  /* Working notes in the left margin (#341, D-165, marginnotes.ts): the script's monospaced face, so the
+     lines are the ones the layout counts; positions in script lines (--y), never over the text column. */
+  .pmn {
+    position: absolute;
+    left: 0.3in;
+    top: calc(var(--mt) + var(--line) * var(--y, 0));
+    width: var(--bw, 1.1in);
+    font-size: var(--fs, 6.5pt);
+    line-height: calc(var(--line) * var(--lh, 0.6));
+    font-style: italic;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    background: var(--paper-note-bg);
+    color: var(--paper-note-ink);
+  }
+  .pmn-short {
+    font-style: normal;
+    font-weight: 700;
+  }
+  .print-wnotes .pn-item {
+    --tag: var(--paper-note-line);
+  }
+  .print-wnotes .pn-head {
+    color: var(--paper-note-ink);
+  }
+  .print-wnotes .pn-text {
+    white-space: pre-wrap;
+  }
 }
-

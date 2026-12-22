@@ -1122,8 +1122,9 @@ const BASES_MAX = 4;
  * How far two versions of a project are apart (#117): blocks only in one of them, other parts that differ.
  * The known version nearest to one this window never showed is taken as what that version was made from.
  */
-function distance(a: Project, b: Project): number {
-  const key = (x: { id: string; type: string; text: string }) => `${x.id}\u0000${x.type}\u0000${x.text}`;
+export function distance(a: Project, b: Project): number {
+  // A cue's dual dialogue mark (#350, D-170) makes another block.
+  const key = (x: Project['blocks'][number]) => `${x.id}\u0000${x.type}\u0000${x.text}${x.dual === 1 ? '\u0000^' : ''}`;
   const ka = new Set(a.blocks.map(key));
   const kb = new Set(b.blocks.map(key));
   let d = 0;
@@ -2873,7 +2874,15 @@ export class ProjectStore {
 
   /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
   private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
-    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+  }
+
+  /** A colour / dual mark of a joined or deleted element in either merge (#350): summed, left out when none. */
+  private static lostFields(report: MergeReport | undefined, more: MergeReport | undefined): Pick<NoticeDetail, 'lostFields'> {
+    const a = report?.lostFields;
+    const b = more?.lostFields;
+    if (!a && !b) return {};
+    return { lostFields: { here: (a?.here ?? 0) + (b?.here ?? 0), there: (a?.there ?? 0) + (b?.there ?? 0), records: (a?.records ?? 0) + (b?.records ?? 0), color: !!(a?.color || b?.color), dual: !!(a?.dual || b?.dual) } };
   }
 
   /**

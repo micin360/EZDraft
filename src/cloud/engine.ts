@@ -15,9 +15,10 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, ELEMENTS_LEVEL, hasNewElements, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
+import { boardWorkPartial, workPartial } from '../workdata';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
-import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
+import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -50,7 +51,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -59,6 +60,7 @@ function blockToMap(b: Block): Y.Map<unknown> {
   m.set('text', new Y.Text(b.text));
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
+  if (b.dual === 1) m.set('dual', 1);
   return m;
 }
 
@@ -81,6 +83,8 @@ function mapToBlock(m: Y.Map<unknown>): Block {
   const col = m.get('color');
   if (typeof syn === 'string' && syn) b.synopsis = syn;
   if (typeof col === 'string' && col) b.color = col;
+  // Dual dialogue (#350, D-170): only on a cue.
+  if (m.get('dual') === 1 && b.type === 'character') b.dual = 1;
   return b;
 }
 
@@ -105,9 +109,11 @@ export function stableStringify(v: unknown): string {
  * Collections of places kept stable (#284, D-149): `rord/<n|r|c>:<id>` = `{ o }` – the place of a research note,
  * source or citation, apart from its record (a move never rewrites a record's content, nor a neighbour's).
  */
-export const STABLE_ORDER = ['rord'] as const;
+export const STABLE_ORDER = ['rord', 'word'] as const;
 /** The key prefix of a research collection's places in `rord`. */
 const RORD = { rnote: 'n', rref: 'r', rcite: 'c' } as const;
+/** The key prefix of a status' and a task's place in `word` (#348, D-174 – kept stable as research's). */
+const WORD = { wst: 's', wtask: 't' } as const;
 
 /** `col/id` -> the item's `o` as the shared document has it (what stable orders keep). */
 export type PrevOrder = ReadonlyMap<string, number>;
@@ -225,6 +231,15 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // Tags of cards (D-143): one item per card, apart from the beat; only for cards that exist.
   const tags = p.beatBoard.canvas?.tags;
   if (tags) for (const [id, t] of Object.entries(tags)) if (ids.has(id)) e.set(`btag/${id}`, s(t));
+  // Marks of cards, acts and sequences (#348, D-174): one item each; only for items that exist (as tags).
+  const work = p.beatBoard.canvas?.work;
+  if (work) {
+    for (const [k, m] of Object.entries(work)) {
+      const id = k.slice(2);
+      const there = k[0] === 'c' ? ids.has(id) : k[0] === 'a' ? actIds.has(id) : !!seq?.[id] && actIds.has(seq[id].a);
+      if (there) e.set(`bwork/${k}`, s(m));
+    }
+  }
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -259,6 +274,24 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
     }
     if (r.style) e.set('f/rstyle', s(r.style));
   }
+  // Assignments, statuses and tasks (#348, D-174): a status, a mark, a task one item each; the places of
+  // statuses and tasks kept stable in `word` (as research's); an unknown section writes nothing.
+  const w = p.work;
+  if (w) {
+    for (const [col, list] of [['wst', w.statuses], ['wtask', w.tasks]] as const) {
+      const keys = list.map((x) => `${WORD[col]}:${x.id}`);
+      const o = stableOrder('word', keys, prev);
+      list.forEach((x, i) => {
+        const { id: _id, ...rest } = x;
+        e.set(`${col}/${x.id}`, s(rest));
+        e.set(`word/${keys[i]}`, s({ o: o[i] }));
+      });
+    }
+    for (const [k, m] of Object.entries(w.marks)) e.set(`wmark/${k}`, s(m));
+  }
+  // Paragraph alternates (#346, D-172): one item each (its place among the paragraph's in `o`); switching
+  // rewrites only the alternate taken in; unknown alternates write nothing.
+  for (const a of p.alts ?? []) e.set(`alt/${a.id}`, s(a));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -343,7 +376,7 @@ const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), re
  * anything else = RW_UNREADABLE – a newer app's).
  */
 /** An element's type, synopsis and colour as one value (#140). */
-const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}`;
+const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}\u0000${b.dual === 1 ? '1' : ''}`;
 
 export function docWriteLevel(doc: Y.Doc): number {
   const f = doc.getMap<unknown>('f');
@@ -407,7 +440,7 @@ export class SyncEngine {
   /** Fills an empty document from a local project (creating a cloud project / hosting a session). */
   seed(p: Project) {
     this.doc.transact(() => {
-      this.raiseWriteLevel(p); // #140: the level of the project shared
+      this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
@@ -508,9 +541,9 @@ export class SyncEngine {
         const o = (v as { o?: unknown } | undefined)?.o;
         return typeof o === 'number' && Number.isFinite(o) ? o : Infinity;
       };
-      const placed = <T extends { id: string }>(col: keyof typeof RORD) =>
+      const placed = <T extends { id: string }>(col: keyof typeof RORD | keyof typeof WORD) =>
         items<T>(col)
-          .map((x) => ({ x, o: placeOf(values.get(`rord/${RORD[col]}:${x.id}`)) }))
+          .map((x) => ({ x, o: placeOf(values.get(col in WORD ? `word/${WORD[col as keyof typeof WORD]}:${x.id}` : `rord/${RORD[col as keyof typeof RORD]}:${x.id}`)) }))
           .sort((a, b) => (a.o === b.o ? 0 : a.o < b.o ? -1 : 1) || (a.x.id < b.x.id ? -1 : 1))
           .map(({ x }) => { const { o: _o, ...rest } = x as T & { o?: unknown }; return rest as T; });
       const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
@@ -573,6 +606,7 @@ export class SyncEngine {
             chrono: Object.fromEntries(items<{ id: string }>('bchr').map(({ id, ...v }) => [id, v])),
             seq: Object.fromEntries(items<{ id: string }>('bseq').map(({ id, ...v }) => [id, v])),
             tags: Object.fromEntries(items<{ id: string }>('btag').map(({ id, ...v }) => [id, v])),
+            work: Object.fromEntries(items<{ id: string }>('bwork').map(({ id, ...v }) => [id, v])),
           },
           view: base.beatBoard.view,
         },
@@ -601,6 +635,14 @@ export class SyncEngine {
           cites: placed('rcite'),
           style: get('f/rstyle', undefined),
         },
+        // Always known here (the document is the shared truth – D-174).
+        work: {
+          statuses: placed('wst'),
+          marks: Object.fromEntries(items<{ id: string }>('wmark').map(({ id, ...v }) => [id, v])),
+          tasks: placed('wtask'),
+        },
+        // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
+        alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -634,9 +676,9 @@ export class SyncEngine {
     // A research item without its place (a concurrent deletion of the place, D-149): its place as read here
     // counts as the document's – nothing is written for it and nothing is reported as not sent.
     for (const [k, v] of entries) {
-      if (!k.startsWith('rord/') || kv.has(k)) continue;
+      if (!(k.startsWith('rord/') || k.startsWith('word/')) || kv.has(k)) continue;
       const [kind, id] = [k.slice(5, 6), k.slice(7)];
-      const col = kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
+      const col = k.startsWith('word/') ? (kind === 's' ? 'wst' : 'wtask') : kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
       if (kv.has(`${col}/${id}`)) shadow.set(k, v);
     }
     // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
@@ -701,11 +743,12 @@ export class SyncEngine {
   }
 
   /**
-   * Raises `f/rw` to the project's write level (#140), at least that of one list of lines (D-132 – what
-   * this app writes is one list): only from 2 up, never lowered or deleted.
+   * Raises `f/rw` (#140) to this app's format number (D-185 – before it the level the project's content
+   * needed), or the project's own level when higher: in the transaction of this app's own write, so an older
+   * client never sees what it writes before the lock. Never lowered or deleted.
    */
-  private raiseWriteLevel(p: Project) {
-    const rw = Math.max(writeLevelOf(p), LINES_LEVEL, contentLevel(p));
+  private raiseWriteLevel(p?: Project) {
+    const rw = Math.max(APP_LEVEL, writeLevelOf(p));
     if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
   }
 
@@ -740,11 +783,6 @@ export class SyncEngine {
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
-      // A new element type (D-153, G4): the write level goes up in the same update as the type – an older
-      // client never sees the type before the lock (it would read it as action and could write that back).
-      // Only in a document already at one list of lines: below it the level comes with the join (pushData).
-      const lv = this.writeLevel();
-      if (lv >= LINES_LEVEL && lv < ELEMENTS_LEVEL && hasNewElements({ blocks: dom })) this.map('f').set('rw', JSON.stringify(ELEMENTS_LEVEL));
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();
@@ -762,6 +800,10 @@ export class SyncEngine {
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
+        // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
+        if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
+        // A mark left on an element that is no cue now (a type and a mark changed at once, D-170): removed.
+        else if (b.type !== 'character' && m.get('type') === b.type && m.has('dual')) m.delete('dual');
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
@@ -776,7 +818,13 @@ export class SyncEngine {
           this.shadowText.set(b.id, b.text);
         }
       }
-      if (tr.changed.size) this.edited = true; // structure, type, synopsis or colour (D-132)
+      if (tr.changed.size) {
+        this.edited = true; // structure, type, synopsis or colour (D-132)
+        // D-185 (as D-153 G4 for the new element types): the format number in the same update as the edit –
+        // an older client never sees it before the lock. Only in a document already at one list of lines:
+        // below it the level comes with the join (pushData).
+        if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+      }
     }, LOCAL_ORIGIN);
   }
 
@@ -840,6 +888,7 @@ export class SyncEngine {
     if (!canvas?.chrono) keep.add('bchr');
     if (!canvas?.seq) keep.add('bseq');
     if (!canvas?.tags) keep.add('btag');
+    if (!canvas?.work || boardWorkPartial.has(canvas.work)) keep.add('bwork');
     // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
     if (!p.shots || shotsPartial.has(p)) keep.add('shots');
     // Unknown colours of the script (an app before colours, D-147) delete nothing either.
@@ -854,13 +903,22 @@ export class SyncEngine {
       keep.add('rcite');
       keep.add('rord');
     }
+    // An unknown section of assignments, statuses and tasks (a file from before it, D-174) deletes nothing either.
+    if (!p.work || workPartial.has(p)) {
+      keep.add('wst');
+      keep.add('wmark');
+      keep.add('wtask');
+      keep.add('word');
+    }
+    // Unknown alternates (an older file, D-172) delete nothing either.
+    if (!p.alts || altsPartial.has(p)) keep.add('alt');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
     // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
     // (the shadow); a colleague's concurrent write stays.
     const goneBeats = new Set<string>();
-    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr') || keep.has('btag')) {
+    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr') || keep.has('btag') || keep.has('bwork')) {
       for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
     }
     /** Links (as seen by this window) of a deleted beat – they go with it, also from a protected section. */
@@ -895,8 +953,6 @@ export class SyncEngine {
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
     this.doc.transact((tr) => {
-      // In the local transaction: sent like any other edit (#140).
-      this.raiseWriteLevel(p);
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
@@ -930,7 +986,7 @@ export class SyncEngine {
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
@@ -949,6 +1005,10 @@ export class SyncEngine {
         this.map('conflicts').delete(c.id);
         this.shadowKV.delete(`conflicts/${c.id}`);
       }
+      // D-185: a write of this app raises the level to its format number, in the same update (#140); merely
+      // having the document open writes nothing and raises nothing. A project of a higher level (a newer
+      // app's state – in tests, a newer client) carries its level as before.
+      if (tr.changed.size || writeLevelOf(p) > APP_LEVEL) this.raiseWriteLevel(p);
       // The owner's first real write says its version reads the split layout (never a write of its own:
       // opening a project writes nothing). Conversion starts with the next push.
       if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);

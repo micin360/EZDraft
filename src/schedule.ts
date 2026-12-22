@@ -3,7 +3,8 @@
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
-import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules } from './paginate';
+import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules } from './paginate';
+import { dualPairs, dualWidth } from './dual';
 import { parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
 import { catInfo, sceneItems } from './breakdowntags';
@@ -27,7 +28,22 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
 export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
   let lines = 0;
   // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
-  for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i], rules);
+  // Working notes (#341, D-165) take no room on the page.
+  // A dual dialogue (#350, D-170): as tall as its taller column.
+  const part = blocks.slice(scene.start, scene.end);
+  const pairs = new Map(dualPairs(part).map((d) => [d.start, d]));
+  const col = (from: number, to: number) => {
+    let n = 0;
+    for (let k = from; k < to; k++) if (part[k].type !== 'note') n += textLines(part[k].text, dualWidth(part[k].type));
+    return n;
+  };
+  for (let k = 0; k < part.length; k++) {
+    const d = pairs.get(k);
+    if (d) {
+      lines += (k ? SPACE_BEFORE.character : 0) + Math.max(col(d.start, d.mid), col(d.mid, d.end));
+      k = d.end - 1;
+    } else if (part[k].type !== 'note') lines += (k ? SPACE_BEFORE[part[k].type] : 0) + blockLines(part[k], rules);
+  }
   return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }
 

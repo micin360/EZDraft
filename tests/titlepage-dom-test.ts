@@ -1,0 +1,197 @@
+// Title page, intro pages, header and footer in the print DOM and the dialog (#344, D-168). The app's
+// modules are imported after the DOM is installed (never reordered before it).
+import { settle } from './dom-setup';
+import { readProjectFile } from './css-util';
+const { printProject, DEFAULT_PRINT } = await import('../src/print');
+const { getScenes } = await import('../src/scenes');
+const { newProject } = await import('../src/types');
+const { TitlePageView } = await import('../src/titlepageview');
+const { applyMetaStep, metaStep } = await import('../src/titlepage');
+type Block = import('../src/types').Block;
+type MetaValues = import('../src/titlepage').MetaValues;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+(window as unknown as { print: () => void }).print = () => {};
+const root = document.createElement('div');
+root.id = 'print-root';
+document.body.append(root);
+
+const B = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
+const p = newProject([B('s1', 'scene', 'INT. BYT - DEN'), ...Array.from({ length: 90 }, (_, i) => B(`a${i}`, 'action', `Akce ${i} pro posun stránky dál.`))]);
+p.meta.title = 'Ruiny';
+p.meta.draftDate = '2. verze';
+const scenes = getScenes(p.blocks);
+const ctx = { labels: new Map(scenes.map((s) => [s.id, s.label])), scenes, blockOrder: new Map(p.blocks.map((b, i) => [b.id, i])) };
+const script = () => [...root.querySelectorAll<HTMLElement>('.print-page:not(.title-page):not(.intro-page)')];
+
+// ---- as before without the new fields
+printProject(p, DEFAULT_PRINT, ctx);
+await settle();
+const pages = script();
+eq('several script pages', pages.length >= 2, true);
+eq('without templates: page 1 unnumbered, then „2.“ top right', [pages[0].querySelector('.pnum'), pages[1].querySelector('.pnum')?.textContent, root.querySelectorAll('.phf').length], [null, '2.', 0]);
+eq('the title page as before', [root.querySelector('.title-page .tp-title')?.textContent, root.querySelector('.tp-right .tp-date')?.textContent, root.querySelector('.tp-subtitle')], ['Ruiny', '2. verze', null]);
+eq('no intro pages', root.querySelectorAll('.intro-page').length, 0);
+
+// ---- the new fields
+Object.assign(p.meta, { subtitle: 'Příběh', contact: 'Vlevo', contactR: 'Vpravo', intro: '>MOTTO<\n===\nPostavy', hdrL: '{{title}}', hdrR: '{{pg}}/{{pages}}', ftrC: '{{draft}} · {{rev}}' });
+p.revisions.list = [{ id: 'r1', name: 'Modrá', colorIndex: 0, date: '2026-12-20', locked: false } as never];
+p.revisions.current = 'r1';
+printProject(p, DEFAULT_PRINT, ctx);
+await settle();
+const all = [...root.querySelectorAll<HTMLElement>('.print-page')];
+eq('order: title page, two intro pages, then the script', all.slice(0, 4).map((x) => (x.classList.contains('title-page') ? 'title' : x.classList.contains('intro-page') ? 'intro' : 'script')), ['title', 'intro', 'intro', 'script']);
+eq('the title page: subtitle, both contacts', [root.querySelector('.tp-subtitle')?.textContent, root.querySelector('.tp-contact')?.textContent, root.querySelector('.tp-right .tp-contact-r')?.textContent], ['Příběh', 'Vlevo', 'Vpravo']);
+eq('the intro: a centred line, no number, no header', [root.querySelector('.intro-page .intro-line.center')?.textContent, root.querySelector('.intro-page .pnum, .intro-page .phf')], ['MOTTO', null]);
+const sp = script();
+const n = sp.length;
+eq('page 1 without header and footer (not „i na první straně“)', [sp[0].querySelector('.phf'), sp[0].querySelector('.pnum')], [null, null]);
+eq('page 2: header left and right, footer in the middle, no plain number', [sp[1].querySelector('.phf-top .phf-l')?.textContent, sp[1].querySelector('.phf-top .phf-r')?.textContent, sp[1].querySelector('.phf-bottom .phf-c')?.textContent, sp[1].querySelector('.pnum')], ['Ruiny', `2/${n}`, '2. verze · Modrá', null]);
+eq('a page with a header is marked (the revision line goes under it)', sp[1].classList.contains('has-hf'), true);
+p.meta.hfFirst = '1';
+printProject(p, DEFAULT_PRINT, ctx);
+eq('„i na první straně“: page 1 has them', script()[0].querySelector('.phf-top .phf-r')?.textContent, `1/${n}`);
+
+// ---- leaving out the title page and the intro pages
+printProject(p, { ...DEFAULT_PRINT, titlePage: false, intro: false }, ctx);
+eq('without title page and intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 0]);
+printProject(p, { ...DEFAULT_PRINT, titlePage: false, intro: true }, ctx);
+eq('only the intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 2]);
+printProject(p, { ...DEFAULT_PRINT, onlyRevised: true }, ctx);
+eq('only revised pages: no title or intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 0]);
+printProject(p, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s1']), label: 'SIDES' } });
+eq('sides: their own header, no templates', [root.querySelectorAll('.phf').length, root.querySelector('.pnum')?.textContent], [0, '1.']);
+eq('sides: no title page, no intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 0]);
+
+// ---- the export dialog (#335, D-162): the title and intro pages don't depend on the page range; the watermark covers them
+printProject(p, { ...DEFAULT_PRINT, range: [{ from: 2, to: 2 }], watermark: 'KONCEPT' }, ctx);
+eq('a page range: the title and intro pages still printed', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [1, 2]);
+eq('…and one watermark for every printed page', root.querySelectorAll('.print-watermark').length, 1);
+// 56 lines: one A4 sheet (58 lines), two Letter sheets (54) – the intro pages follow the paper of this export.
+{
+  const keep = p.meta.intro;
+  p.meta.intro = Array.from({ length: 56 }, (_, i) => `Řádek ${i + 1}`).join('\n');
+  const sheets = (paper: 'a4' | 'letter') => {
+    printProject({ ...p, pageSize: 'a4' }, { ...DEFAULT_PRINT, paper }, ctx);
+    return root.querySelectorAll('.intro-page').length;
+  };
+  eq('the intro pages on the paper of the export (A4 project: A4 1 sheet, Letter 2)', [sheets('a4'), sheets('letter')], [1, 2]);
+  p.meta.intro = keep;
+}
+// A header-less template (only a footer): the revision line stays where it was.
+{
+  const keep = { ...p.meta };
+  Object.assign(p.meta, { hdrL: '', hdrR: '', hdrC: '', ftrC: '{{pg}}' });
+  printProject(p, DEFAULT_PRINT, ctx);
+  eq('only a footer: the page is not marked as having a header', [script()[1].classList.contains('has-hf'), script()[1].querySelector('.phf-bottom .phf-c')?.textContent], [false, '2']);
+  p.meta = keep;
+}
+
+// ---- markup in a template stays text
+p.meta.hdrL = '<img src=x onerror=alert(1)>{{title}}';
+printProject(p, DEFAULT_PRINT, ctx);
+eq('a template is text, never markup', [root.querySelectorAll('img').length, script()[1].querySelector('.phf-l')?.textContent], [0, '<img src=x onerror=alert(1)>Ruiny']);
+
+// ---- CSS: the page parts are styled outside @media print (the dialog's preview uses them)
+const css = readProjectFile('src/styles/titlepage.css');
+eq('the page parts and the preview have their rules', ['.tp-subtitle', '.tp-right', '.intro-line.center', '.phf-top', '.phf-bottom', '.has-hf .prev-head', '.tpv-paper'].every((s) => css.includes(s)), true);
+eq('the stylesheet is imported', readProjectFile('src/styles.css').includes("@import './styles/titlepage.css';"), true);
+eq('the print dialog has the intro option', readProjectFile('index.html').includes('name="intro"'), true);
+
+// ---- the dialog
+{
+  const q = newProject([B('a', 'action', 'x')]);
+  Object.assign(q.meta, { title: 'Film', intro: 'Jedna\n===\nDvě', hdrR: '{{pg}}.' });
+  (q.meta as unknown as Record<string, string>).pid = 'keep-me'; // another feature's field (D-163)
+  const dlg = document.createElement('dialog');
+  document.body.append(dlg);
+  (q.meta as unknown as Record<string, string>).lang = 'en'; // the script's language (#303)
+  let saved: { next: MetaValues; size: string; lang: string } | null = null;
+  let locked: string | null = null;
+  const view = new TitlePageView(dlg, {
+    project: () => q,
+    locked: () => locked,
+    save: (next, size, lang) => {
+      saved = { next, size, lang };
+      return true;
+    },
+    revName: () => 'Modrá',
+    pages: () => 12,
+  });
+  view.open('title');
+  await settle();
+  const field = (name: string) => dlg.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  eq('the fields are filled in', [field('title').value, field('hdrR').value, field('subtitle').value], ['Film', '{{pg}}.', '']);
+  eq('the script’s language is shown', dlg.querySelector<HTMLSelectElement>('select[name="lang"]')?.value, 'en');
+  dlg.querySelector<HTMLSelectElement>('select[name="lang"]')!.value = 'cs';
+  eq('three tabs, the first selected', [...dlg.querySelectorAll('[role=tab]')].map((t) => t.getAttribute('aria-selected')), ['true', 'false', 'false']);
+  eq('the title page in the preview', dlg.querySelector('.tpv-paper .tp-title')?.textContent, 'Film');
+  field('subtitle').value = 'Nový podtitul';
+  field('subtitle').dispatchEvent(new Event('input', { bubbles: true }));
+  eq('the preview follows typing', dlg.querySelector('.tpv-paper .tp-subtitle')?.textContent, 'Nový podtitul');
+  view.select('intro');
+  const tas = () => [...dlg.querySelectorAll<HTMLTextAreaElement>('#tpv-panel-intro textarea')];
+  eq('two intro pages', tas().map((t) => t.value), ['Jedna', 'Dvě']);
+  const btn = (label: string) => [...dlg.querySelectorAll<HTMLButtonElement>('#tpv-panel-intro button')].find((b) => b.getAttribute('aria-label') === label)!;
+  btn('Posunout stranu dozadu 1').click();
+  eq('moved', tas().map((t) => t.value), ['Dvě', 'Jedna']);
+  [...dlg.querySelectorAll<HTMLButtonElement>('#tpv-panel-intro > button')][0].click();
+  tas()[2].value = 'Tři';
+  btn('Odebrat tuto úvodní stranu (vrátí ji Zrušit) 1').click();
+  eq('added and removed', tas().map((t) => t.value), ['Jedna', 'Tři']);
+  view.select('hf');
+  eq('the header in the preview (page 2)', dlg.querySelector('.tpv-paper .phf-top .phf-r')?.textContent, '2.');
+  field('ftrC').focus();
+  [...dlg.querySelectorAll<HTMLButtonElement>('.tpv-chips button')].find((b) => b.textContent === 'Název')!.click();
+  eq('a placeholder goes into the focused field', field('ftrC').value, '{{title}}');
+  eq('…and the preview shows it filled in', dlg.querySelector('.tpv-paper .phf-bottom .phf-c')?.textContent, 'Film');
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  const s = saved as unknown as { next: MetaValues; size: string; lang: string };
+  eq('only the changed fields are sent', Object.keys(s.next).sort(), ['ftrC', 'intro', 'subtitle']);
+  eq('the language is saved apart from the step', [s.lang, 'lang' in s.next], ['cs', false]);
+  eq('saved values', [s.next.subtitle, s.next.intro, s.next.ftrC, s.next.hfFirst, s.size], ['Nový podtitul', 'Jedna\n===\nTři', '{{title}}', undefined, 'a4']);
+  eq('another feature’s field is never among the values (it stays as it is)', 'pid' in s.next, false);
+  eq('closed after saving', dlg.open, false);
+  saved = null;
+  locked = 'Jen pro čtení';
+  view.open('hf');
+  eq('read-only: Uložit disabled, the reason shown', [dlg.querySelector<HTMLButtonElement>('.btn.primary')!.disabled, dlg.textContent?.includes('Jen pro čtení')], [true, true]);
+  eq('opened on the asked tab', dlg.querySelector('[role=tab][aria-selected=true]')?.textContent, 'Záhlaví a zápatí');
+  eq('cancel changes nothing', saved, null);
+  dlg.querySelector<HTMLButtonElement>('.dlg-actions button:not(.primary)')!.click();
+  eq('Zrušit closes, nothing saved', [dlg.open, saved], [false, null]);
+  locked = null;
+
+  // A colleague's change that comes while the dialog is open stays (D-140): only the writer's own fields are a step.
+  view.open('title');
+  q.meta = { ...q.meta, hdrR: 'B', intro: 'Od kolegy' };
+  q.pageSize = 'letter';
+  field('title').value = 'Můj název';
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  const c = saved as unknown as { next: MetaValues; size: 'a4' | 'letter'; lang: string };
+  const step = metaStep(q, c.next, c.size)!;
+  applyMetaStep(q, step, 'redo');
+  eq('the colleague’s fields and paper stay, the writer’s title saved, other fields kept', [q.meta.hdrR, q.meta.intro, q.pageSize, q.meta.title, (q.meta as unknown as Record<string, string>).pid], ['B', 'Od kolegy', 'letter', 'Můj název', 'keep-me']);
+
+  // Opened and saved without a change: no step, even for an intro text the dialog would write otherwise.
+  q.meta = { ...q.meta, intro: '\n\nA  \n=====\n\nB', hfFirst: 'x' };
+  saved = null;
+  view.open('intro');
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  const u = saved as unknown as { next: MetaValues; size: 'a4' | 'letter' };
+  eq('saved untouched: nothing sent, no step', [Object.keys(u.next).length, metaStep(q, u.next, u.size)], [0, null]);
+}
+
+// The export dialog's checkbox (exportdialog.ts) needs RadioNodeList.value, which happy-dom can't set: checked in the browser (/browser).
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

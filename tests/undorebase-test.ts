@@ -2,6 +2,7 @@
 // after the step, mine = before it (what Zpět goes back to), theirs = the script now (base + collaborators).
 // A step is put back only where it still applies; anything that meets a collaborator's change skips it whole.
 import { mergeText, rebaseStep, sameBlocks } from '../src/undorebase';
+import { cpuMs } from './cputime';
 import type { Block } from '../src/types';
 
 let fails = 0;
@@ -226,7 +227,7 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
   const big: Block[] = [];
   for (let i = 0; big.length < 3000; i++) for (const b of sampleBlocks()) big.push({ ...b, id: `${b.id}-${i}` });
   let cur = big;
-  const t0 = performance.now();
+  const t0 = cpuMs();
   let ok = 0;
   for (let k = 0; k < 300; k++) {
     const i = (k * 7) % big.length;
@@ -237,7 +238,7 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
     if (r && r[i].text === mine[i].text && r[(i + 1) % big.length].text.endsWith(' jejich')) ok++;
     cur = theirs;
   }
-  const ms = performance.now() - t0;
+  const ms = cpuMs() - t0;
   console.log(`     P1: 300 steps × ${big.length} elements in ${ms.toFixed(0)} ms`);
   eq('P1 300 steps of a long script: all applied', ok, 300);
   eq('P1 … within 5 s (generous)', ms < 5000, true);

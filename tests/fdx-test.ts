@@ -1,6 +1,7 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
 import { FDX_LIMITS, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { cpuMs } from './cputime';
 import { sceneLabels } from '../src/scenes';
 import { emptyMeta, normalizeProject, newProject, type Block } from '../src/types';
 
@@ -187,9 +188,9 @@ const xmlOf = (nums: string[]) =>
   throws('too long paragraph', () => parseFdx(`<FinalDraft><Content><Paragraph><Text>${'x'.repeat(FDX_LIMITS.paragraphChars + 1)}</Text></Paragraph></Content></FinalDraft>`), 'dlouhý odstavec');
   const many = `<FinalDraft><Content>${'<Paragraph><Text>a</Text></Paragraph>'.repeat(1000)}</Content></FinalDraft>`;
   eq('1000 paragraphs read', parseFdx(many).blocks.length, 1000);
-  const t = Date.now();
+  const t = cpuMs();
   parseFdx(`<FinalDraft><Content>${'<Paragraph Type="Action"><Text>Věta textu, která je docela dlouhá.</Text></Paragraph>'.repeat(50_000)}</Content></FinalDraft>`);
-  eq('50 000 paragraphs in under 8 s', Date.now() - t < 8000, true);
+  eq('50 000 paragraphs in under 8 s', cpuMs() - t < 8000, true);
   eq('control characters out of the script text', parseFdx('<FinalDraft><Content><Paragraph><Text>a\u0001b\tc</Text></Paragraph></Content></FinalDraft>').blocks[0].text, 'ab c');
 }
 
@@ -202,9 +203,9 @@ const xmlOf = (nums: string[]) =>
   eq('Type="constructor" & co.: action, counted as unknown', [shape(proto.blocks), proto.unknown], [[['action', 'a'], ['action', 'b'], ['action', 'c']], 3]);
   const huge = 'x'.repeat(190_000) + '\u200B';
   const many = Array.from({ length: 50 }, () => `<Paragraph><Text>${huge}</Text></Paragraph>`).join('');
-  const t = Date.now();
+  const t = cpuMs();
   const big = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary>${many}</Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content><TitlePage><Content><Paragraph Alignment="Center"><Text>T</Text></Paragraph>${many.replaceAll('<Paragraph>', '<Paragraph Alignment="Left">')}</Content></TitlePage></FinalDraft>`);
-  eq('a huge summary and contact: cut first, quickly', [big.blocks[0].synopsis?.length, big.meta.contact?.length, Date.now() - t < 8000], [10_000, 2000, true]);
+  eq('a huge summary and contact: cut first, quickly', [big.blocks[0].synopsis?.length, big.meta.contact?.length, cpuMs() - t < 8000], [10_000, 2000, true]);
   const emoji = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary><Paragraph><Text>${'😀'.repeat(12_000)}</Text></Paragraph></Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content></FinalDraft>`);
   eq('never half an emoji at the end', /[\uD800-\uDBFF]$/.test(emoji.blocks[0].synopsis ?? ''), false);
   const lower = parseFdx('<FinalDraft><Content><Paragraph Type="Scene Heading" Number="12a"><Text>INT. A</Text></Paragraph><Paragraph Type="Scene Heading" Number="12b"><Text>INT. B</Text></Paragraph></Content></FinalDraft>');
@@ -253,6 +254,37 @@ const xmlOf = (nums: string[]) =>
   eq('a summary of two paragraphs: two lines', real.blocks[0].synopsis, 'První řádek\nDruhý řádek');
   const multi = parseFdx(toFdx(emptyMeta(), [{ id: 's', type: 'scene', text: 'INT. A', synopsis: 'jedna\ndvě' }, { id: 'd', type: 'dialogue', text: 'řádek 1\nřádek 2' }]));
   eq('round trip: lines in a synopsis and a dialogue', [multi.blocks[0].synopsis, multi.blocks[1].text], ['jedna\ndvě', 'řádek 1\nřádek 2']);
+}
+
+
+// ---- export settings (#335, D-162): Courier Final Draft 12 pt, the standard tab stops, still readable back
+{
+  const blocks: Block[] = [
+    { id: 's', type: 'scene', text: 'INT. A' },
+    { id: 'c', type: 'character', text: 'Petr' },
+    { id: 'p', type: 'parenthetical', text: '(tiše)' },
+    { id: 'd', type: 'dialogue', text: 'Ahoj.' },
+    { id: 't', type: 'transition', text: 'střih na:' },
+  ];
+  const meta = { ...emptyMeta(), title: 'Dům', author: 'Petr' };
+  const xml = toFdx(meta, blocks);
+  const settings = [...xml.matchAll(/<ElementSettings Type="([^"]+)"><FontSpec [^>]*Font="([^"]+)"[^>]*Size="(\d+)"/g)].map((m) => [m[1], m[2], m[3]]);
+  const types = settings.map((x) => x[0]);
+  eq('element settings for every exported type', ['Scene Heading', 'Action', 'Character', 'Parenthetical', 'Dialogue', 'Transition'].every((t) => types.includes(t)), true);
+  eq('every element in Courier Final Draft 12 pt', settings.every((x) => x[1] === 'Courier Final Draft' && x[2] === '12'), true);
+  const indents = (t: string) => /<ElementSettings Type="([^"]+)">.*?LeftIndent="([\d.]+)" RightIndent="([\d.]+)"/.exec(xml.slice(xml.indexOf(`<ElementSettings Type="${t}">`)))?.slice(2);
+  eq('indents from the page edge as the editor lays out (action, character, dialogue)', [indents('Action'), indents('Character'), indents('Dialogue')], [['1.50', '7.50'], ['3.70', '7.50'], ['2.50', '6.00']]);
+  eq('a new act starts a page, the end of an act does not', [/<ElementSettings Type="New Act">.*?StartsNewPage="Yes"/.test(xml), /<ElementSettings Type="End of Act">.*?StartsNewPage="No"/.test(xml)], [true, true]);
+  eq('shot and general text have settings (capitals for the shot)', [/<ElementSettings Type="Shot"><FontSpec [^>]*Style="AllCaps"/.test(xml), /<ElementSettings Type="General"><FontSpec [^>]*Style=""/.test(xml)], [true, true]);
+  eq('a line before an action, none before a dialogue', [/<ElementSettings Type="Action">.*?SpaceBefore="12"/.test(xml), /<ElementSettings Type="Dialogue">.*?SpaceBefore="0"/.test(xml)], [true, true]);
+  eq('no page number on the first page', /<HeaderAndFooter [^>]*HeaderFirstPage="No"/.test(xml), true);
+  eq('transitions right-aligned', /<ElementSettings Type="Transition">.*?Alignment="Right"/.test(xml), true);
+  eq('cues and headings in capitals', /<ElementSettings Type="Character"><FontSpec [^>]*Style="AllCaps"/.test(xml) && /<ElementSettings Type="Scene Heading"><FontSpec [^>]*Style="AllCaps"/.test(xml), true);
+  eq('header with the tab stops centre 4.25" and right 7.25"', /<Header>.*<Tabstop Position="4\.25" Type="Center"\/><Tabstop Position="7\.25" Type="Right"\/>.*<DynamicLabel Type="Page #"\/>/.test(xml), true);
+  eq('title page paragraphs carry the tab stops', /<TitlePage>[\s\S]*<Paragraph Alignment="Center" Type="General"><Tabstops>/.test(xml), true);
+  const back = parseFdx(xml);
+  eq('a file with settings reads back the same script and title page', [shape(back.blocks), back.meta.title, back.meta.author], [shape(blocks.map((b) => ({ ...b, text: b.type === 'transition' || b.type === 'character' ? b.text.toUpperCase() : b.text }))), 'Dům', 'Petr']);
+  eq('the header and settings are no paragraphs of the script', back.blocks.length, blocks.length);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

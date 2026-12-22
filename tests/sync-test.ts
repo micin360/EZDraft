@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
+import { APP_LEVEL } from '../src/caps';
 import { newProject, Block, Project } from '../src/types';
 import { SyncEngine as SyncEngineV1, LOCAL_ORIGIN as LOCAL_V1 } from './fixtures/engine-v1';
 
@@ -407,7 +408,7 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     const firstPush = updates(fresh, () => fresh.pushData(rf));
     const editPush = updates(fresh, () => fresh.pushData({ ...rf, pageSize: 'letter' }));
     const againPush = updates(fresh, () => fresh.pushData(fresh.read({ ...rf, pageSize: 'letter' })));
-    eq('document of an old version: new version reads, writes nothing until an edit, which takes the join of the lines along once', [firstPush, editPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [0, 1, 0, 5, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} }]);
+    eq('document of an old version: new version reads, writes nothing until an edit, which takes the join of the lines along once', [firstPush, editPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [0, 1, 0, APP_LEVEL, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} }]);
     const relay = new Y.Doc();
     Y.applyUpdate(relay, Y.encodeStateAsUpdate(n.doc));
     const again = new SyncEngine();
