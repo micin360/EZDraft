@@ -147,7 +147,7 @@ function build(): HTMLDialogElement {
             ).join('')}
           </fieldset>
           <fieldset class="set-radios">
-            <legend>Dělení akce a dialogu přes stranu</legend>
+            <legend>Dělení akce, obecného textu a dialogu přes stranu</legend>
             ${BREAKS.map(
               ([v, title, hint]) =>
                 `<label class="set-radio"><input type="radio" name="pageBreak" value="${v ? 'any' : 'sentence'}"><span><b>${title}</b><small>${hint}</small></span></label>`,
