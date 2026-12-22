@@ -431,7 +431,16 @@ const FDX_TYPE: Record<ElementType, string> = {
   shot: 'Shot',
   general: 'General',
   act: 'New Act',
+  // Never written (#341, D-165): Final Draft has no paragraph for a working note.
+  note: 'Action',
 };
+
+/** What an export to FDX leaves out (#341, D-165, Q2 a): the working notes – a sentence to say so, or null. */
+export function fdxLeftOut(blocks: readonly Block[]): string | null {
+  const n = blocks.filter((b) => b.type === 'note' && b.text.trim()).length;
+  if (!n) return null;
+  return `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.`;
+}
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */
 export function xmlText(s: string): string {
@@ -451,6 +460,8 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>', '<FinalDraft DocumentType="Script" Template="No" Version="5">', '  <Content>'];
   for (const b of blocks) {
+    // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
+    if (b.type === 'note') continue;
     if (b.type === 'scene') {
       const no = labels?.get(b.id);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
