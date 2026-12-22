@@ -65,6 +65,7 @@ const SAMPLE: Record<ElementType, string> = {
   shot: 'DETAIL RUKY',
   general: 'Titulek na začátku.',
   act: 'AKT 2',
+  note: 'Ověřit rok výstavby.',
 };
 
 // ---- every element type: at the start, in the middle, at the end – the element keeps its id
