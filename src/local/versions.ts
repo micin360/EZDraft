@@ -65,7 +65,7 @@ export const VER = 'ver:';
 export const VINF = 'vinf:';
 export const VIMG = 'vimg:';
 export const VDRV = 'vdrv:';
-const IMG_REF = 'ezver-img:';
+export const IMG_REF = 'ezver-img:';
 /**
  * A version's content is never read past this many bytes (unpacked): a damaged or planted gzip that
  * unpacks without end stops here (D-125).
