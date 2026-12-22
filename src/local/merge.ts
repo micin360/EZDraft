@@ -74,6 +74,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
   alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
+  // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -531,6 +535,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.work && !remote.work) delete merged.work;
   // Alternates neither side knows (both older files) stay unknown (D-172).
   if (!local.alts && !remote.alts) delete merged.alts;
+  // A stash neither side knows (both older files) stays unknown (D-173).
+  if (!local.stash && !remote.stash) delete merged.stash;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

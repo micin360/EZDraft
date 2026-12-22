@@ -1,5 +1,5 @@
 import { ElementType } from './types';
-import { characterName, parseHeading, SCENE_PREFIXES, SCENE_PREFIX_RE as PREFIX_RE, SCENE_RE } from './scenes';
+import { characterName, isOmittedHeading, parseHeading, SCENE_PREFIXES, SCENE_PREFIX_RE as PREFIX_RE, SCENE_RE } from './scenes';
 
 export const DEFAULT_TIMES = ['DEN', 'NOC', 'RÁNO', 'VEČER', 'KONTINUÁLNÍ'];
 export const DEFAULT_TRANSITIONS = ['STŘIH NA:', 'ROZETMÍVÁNÍ:', 'ZATMÍVÁNÍ.', 'PROLÍNAČKA NA:', 'CUT TO:', 'FADE OUT.'];
@@ -33,7 +33,8 @@ export function suggestions(type: ElementType, text: string, others: Other[]): S
     if (!m) return { items: [], exact: false };
     const prefix = m[1];
     const rest = m[2];
-    const headings = others.filter((o) => o.type === 'scene').map((o) => parseHeading(o.text));
+    // An omitted scene's „OMITTED“ (#355) is no place to offer.
+    const headings = others.filter((o) => o.type === 'scene' && !isOmittedHeading(o)).map((o) => parseHeading(o.text));
     const locs = uniq(headings.map((h) => h.location));
     const times = uniq([...DEFAULT_TIMES, ...headings.map((h) => h.time)]);
     const out: string[] = [];

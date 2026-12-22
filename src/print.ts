@@ -29,7 +29,7 @@ import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
 import { formatDate, formatDay } from './identity';
-import type { SceneInfo } from './scenes';
+import { isOmittedHeading, type SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
@@ -181,12 +181,11 @@ function marginNotes(
     // Scene numbers in the left margin (on the heading's first line – the lines printed are the lines counted,
     // #374): the boxes go around them.
     const blocked: [number, number][] = [];
-    if (opts.sceneNumbers) {
-      project.blocks.forEach((b, i) => {
-        const at = pag.blockLine?.[i] ?? 0;
-        if (b.type === 'scene' && pag.blockPage[i] === p) blocked.push([at, at + 1]);
-      });
-    }
+    project.blocks.forEach((b, i) => {
+      const at = pag.blockLine?.[i] ?? 0;
+      // An omitted scene's heading is always numbered (#355, D-173).
+      if (b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b)) && pag.blockPage[i] === p) blocked.push([at, at + 1]);
+    });
     const lay = layoutMargin(list, pag.linesPerPage + 1, blocked);
     const box = (y: number, text: string, cls: string) => {
       const d = div(`pmn ${cls}`, text);
@@ -339,7 +338,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
           el.style.setProperty('--hl', tint(hl, b.type === 'scene' ? 0.22 : 0.14));
           el.style.setProperty('--hl-mark', hl);
         }
-        if (opts.sceneNumbers && b.type === 'scene') {
+        // An omitted scene is always numbered – „12 OMITTED 12“ (#355, D-173 Q2 a).
+        if (b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b))) {
           const label = ctx.labels.get(b.id) ?? '';
           el.append(div('psn psn-l', label), div('psn psn-r', label));
         }
