@@ -78,6 +78,8 @@ eq('cueName: without the extension', [cueName('PETR (V.O.)'), cueName('JANA (POK
   eq('known: a 3-letter name is no stem (Eva would accept „Evropa“, „Evxx“)', [short.has('Eva'), short.has('EVA'), short.has('Evxx'), short.has('Evropa')], [true, true, false, false]);
   eq('known (en): names, no Czech declension', [en.has('Kuba'), en.has('Kubovi')], [true, false]);
   eq('wordsToCheck: distinct unknown words in checker form', wordsToCheck([B('a', 'Kuba šel šel do hospody. Don’t.')], k), ['šel', 'do', 'hospody', "Don't"]);
+  // Every element type is text to check – the newer ones too (D-153: Záběr, Obecný text, Nový akt).
+  eq('wordsToCheck: Záběr, Obecný text and Nový akt are checked like the rest', wordsToCheck([B('s', 'DETAIL hrnku', 'shot'), B('g', 'titulek', 'general'), B('n', 'KONEC aktu', 'act')], k), ['DETAIL', 'hrnku', 'titulek', 'KONEC', 'aktu']);
 }
 
 // ---------------------------------------------------------------- misses and stepping

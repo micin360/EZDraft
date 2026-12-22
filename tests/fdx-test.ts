@@ -80,7 +80,7 @@ const xmlOf = (nums: string[]) =>
     ['dialogue', 'Kde je & <Jana> 😀 A?'],
     ['transition', 'STŘIH NA:'],
     ['scene', 'EXT. ULICE - NOC'],
-    ['action', 'Text <v> CDATA'],
+    ['general', 'Text <v> CDATA'],
     ['character', 'JANA'],
     ['dialogue', 'Ahoj.'],
     ['character', 'PETR'],

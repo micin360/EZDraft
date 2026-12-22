@@ -8,6 +8,7 @@
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
 import { lockScenes, sceneLabels } from './scenes';
+import { ACT_END_RE } from './paginate';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 
@@ -248,16 +249,41 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
 const TYPE: Record<string, ElementType> = {
   'Scene Heading': 'scene',
   Action: 'action',
-  General: 'action',
-  Shot: 'action',
+  General: 'general',
+  Shot: 'shot',
   'Cast List': 'action',
-  'New Act': 'action',
-  'End of Act': 'action',
+  'New Act': 'act',
+  'End of Act': 'act',
   Character: 'character',
   Parenthetical: 'parenthetical',
   Dialogue: 'dialogue',
   Transition: 'transition',
 };
+
+/** A parenthetical's text in brackets, as the editor keeps it (#297): „beat“ → „(beat)“; empty stays empty. */
+export function inParens(text: string): string {
+  const t = text.trim();
+  if (!t || (t.startsWith('(') && t.endsWith(')'))) return text;
+  return `${t.startsWith('(') ? '' : '('}${t}${t.endsWith(')') ? '' : ')'}`;
+}
+
+/**
+ * Revision marks of a parenthetical moved onto its text in brackets (inParens): the leading spaces gone, an
+ * added „(“ before it; clipped to the new text (a mark on the trimmed spaces only goes).
+ */
+export function parenRevs(revs: [number, number, string][], raw: string, text: string): [number, number, string][] {
+  const lead = raw.length - raw.trimStart().length;
+  const min = raw.trim().startsWith('(') ? 0 : 1;
+  const shift = min - lead;
+  const max = text.length - (raw.trim().endsWith(')') ? 0 : 1);
+  const out: [number, number, string][] = [];
+  for (const [a, b, r] of revs) {
+    const s = Math.max(min, Math.min(max, a + shift));
+    const e = Math.max(min, Math.min(max, b + shift));
+    if (e > s) out.push([s, e, r]);
+  }
+  return out;
+}
 
 const SYNOPSIS_MAX = 10_000;
 const CONTACT_MAX = 2_000;
@@ -342,9 +368,11 @@ export function parseFdx(src: string): ParsedFdx {
       type = 'action';
       unknown++;
     }
-    const { text, revs } = paraRuns(p, type === 'scene');
+    const { text: raw, revs } = paraRuns(p, type === 'scene');
+    // A parenthetical in brackets, as the editor keeps it (#297); revision marks shift with the opening one.
+    const text = type === 'parenthetical' ? inParens(raw) : raw;
     const b: Block = { id: uid(), type, text };
-    if (revs.length) marks.set(b.id, revs);
+    if (revs.length) marks.set(b.id, text === raw ? revs : parenRevs(revs, raw, text));
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -400,6 +428,9 @@ const FDX_TYPE: Record<ElementType, string> = {
   parenthetical: 'Parenthetical',
   dialogue: 'Dialogue',
   transition: 'Transition',
+  shot: 'Shot',
+  general: 'General',
+  act: 'New Act',
 };
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */
@@ -425,9 +456,10 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
       out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
     } else {
-      // Cues and transitions in capitals, as the editor shows them (other programs may not set AllCaps).
-      const text = b.type === 'character' || b.type === 'transition' ? b.text.toUpperCase() : b.text;
-      out.push(para(FDX_TYPE[b.type] ?? 'Action', text));
+      // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
+      const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
+      // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text));
     }
   }
   out.push('  </Content>');

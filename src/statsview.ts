@@ -219,6 +219,9 @@ export class StatsDialog {
       ['Scén INT/EXT', nf(s.settings['INT/EXT'])],
     ];
     if (s.settings.jiné) tiles.push(['Scén jiných', nf(s.settings.jiné)]);
+    // Shots and act breaks (#297) only when the script has them.
+    if (s.shots) tiles.push(['Záběrů', nf(s.shots)]);
+    if (s.acts) tiles.push(['Aktů', nf(s.acts)]);
     const box = h('div', 'stats-summary');
     for (const [k, v] of tiles) {
       const d = h('div', 'stat');

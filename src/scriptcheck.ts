@@ -23,7 +23,8 @@ export type CheckKind =
   | 'similar-character'
   | 'similar-location'
   | 'heading-time'
-  | 'bible-unused';
+  | 'bible-unused'
+  | 'shot-no-scene';
 
 export type Severity = 'error' | 'warn' | 'tip';
 
@@ -45,6 +46,7 @@ export const CHECKS: { kind: CheckKind; title: string; severity: Severity; hint?
   { kind: 'similar-location', title: 'Různé zápisy místa', severity: 'warn', hint: 'Jde-li o jedno místo, sjednoťte záhlaví, nebo přidejte druhý zápis jako přezdívku lokace v Bibli.' },
   { kind: 'heading-time', title: 'Záhlaví bez denní doby', severity: 'tip' },
   { kind: 'bible-unused', title: 'Postava z Bible bez repliky', severity: 'tip' },
+  { kind: 'shot-no-scene', title: 'Záběr před první scénou', severity: 'tip', hint: 'Záběr patří do scény – před ním chybí záhlaví scény.', fix: 'Na akci', fixHint: 'Změnit záběr na akci' },
 ];
 
 export interface Finding {
@@ -302,6 +304,8 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
   let onlyBlankSince = false;
   /** An empty script has no extra lines (a new project's first empty element). */
   const anyText = blocks.some((b) => !blank(b));
+  /** A scene heading came already (a shot before the first one is a tip, #297). */
+  let seenScene = false;
 
   const textChecks = (b: Block) => {
     const label = ELEMENT_LABELS[b.type];
@@ -319,6 +323,7 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (b.type === 'scene') {
+      seenScene = true;
       closeScene();
       inDialogue = false;
       afterCue = false;
@@ -355,6 +360,18 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
       if (h.location) note(places, h.location, b.id, where);
       continue;
     }
+    if (b.type === 'act') {
+      // An act break (#297, D-153) ends the scene before it: it is no content of that scene.
+      closeScene();
+      sceneHead = null;
+      inDialogue = false;
+      afterCue = false;
+      prevKey = '';
+      if (!blank(b)) textChecks(b);
+      else if (b.id !== opts.caretBlockId) blanks.push(mk('blank-line', b, where, `Prázdný řádek (${ELEMENT_LABELS[b.type]}).`));
+      continue;
+    }
+    if (b.type === 'shot' && !seenScene && !blank(b)) add('shot-no-scene', b, where, `Záběr ${iso(snippet(b.text))} je před první scénou.`);
     if (blank(b)) {
       if (!(b.type === 'dialogue' && afterCue) && b.id !== opts.caretBlockId) blanks.push(mk('blank-line', b, where, `Prázdný řádek (${ELEMENT_LABELS[b.type]}).`));
     } else {
@@ -472,6 +489,10 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
       // As the editor changes the type (Ctrl+2): the brackets around the whole text go.
       const m = /^\s*\(([\s\S]*)\)\s*$/.exec(b.text);
       return { blocks: put({ ...b, type: 'action', text: m ? m[1].trim() : b.text }), focus: b.id };
+    }
+    case 'shot-no-scene': {
+      if (b.type !== 'shot') return null;
+      return { blocks: put({ ...b, type: 'action' }) };
     }
     case 'dup-heading': {
       if (b.type !== 'scene') return null;

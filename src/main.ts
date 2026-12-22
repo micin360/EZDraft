@@ -12,6 +12,7 @@ import { SprintView, sprintKey } from './sprintview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
+import { elementBar, type ElementBar } from './elementbar';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -39,7 +40,7 @@ import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, copyRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -93,6 +94,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
+import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
@@ -165,6 +167,8 @@ const versionClock = {
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
+  smartTyping: () => smartTypingFor(state.project),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -1992,7 +1996,8 @@ const hub = new ProjectsHub({
   },
   deleteDropped: (d) => store.deleteDropped(d.key, d.at),
   deviceCopies: () => listDeviceCopies(currentAccount()),
-  readDeviceCopy: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+  // A project copy downloaded with its stamp raised (#297 G4); an image (data URL) stays as it is.
+  readDeviceCopy: async (key) => ((c) => (c === null ? null : withContentLevelJson(c)))((await readDeviceCopy(key, currentAccount()))?.content ?? null),
   openDeviceCopy: (key) => openDeviceCopy(key),
   deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
   confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
@@ -2048,7 +2053,8 @@ async function openAsUnsaved(content: string, title: string): Promise<string | n
 
 /** A project's content as a file to save (Hub „Stáhnout“, two steps – #115). */
 function projectFile(content: string, title: string): Prepared {
-  return { name: `${sanitizeName(title)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
+  // The stamp raised to what the content needs (#297 G4): an older app opens such a copy read-only.
+  return { name: `${sanitizeName(title)}.aidraft.json`, content: withContentLevelJson(content), filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
 }
 
 const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> = {
@@ -2287,11 +2293,12 @@ function sceneAt(blockIndex: number): number {
   return found;
 }
 
+/** The element type buttons (#297): set up with the toolbar's wiring below. */
+let elButtons: ElementBar | null = null;
+
 function updateTypeIndicator(type: ElementType) {
   $('#st-type').textContent = ELEMENT_LABELS[type];
-  for (const b of Array.from(document.querySelectorAll<HTMLElement>('#el-buttons [data-type]'))) {
-    b.setAttribute('aria-pressed', String(b.dataset.type === type));
-  }
+  elButtons?.setCurrent(type);
 }
 
 /** Something changed: autosave to the project's location (+ live sharing). */
@@ -3054,6 +3061,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
@@ -3894,23 +3902,14 @@ function keepFocus(el: HTMLElement) {
   el.addEventListener('mousedown', (e) => e.preventDefault());
 }
 
-const elButtons = $('#el-buttons');
-elButtons.replaceChildren(
-  ...ELEMENT_ORDER.map((t, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn el-btn';
-    b.dataset.type = t;
-    b.textContent = ELEMENT_LABELS[t];
-    b.setAttribute('aria-pressed', 'false');
-    b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (Ctrl/⌘+${i + 1})`);
-    keepFocus(b);
-    b.addEventListener('click', () => {
-      if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
-      editor.setTypeAtCaret(t);
-    });
-    return b;
-  }),
+elButtons = elementBar(
+  $('#el-buttons'),
+  $('#context-bar'),
+  (t) => {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
+    editor.setTypeAtCaret(t);
+  },
+  keepFocus,
 );
 
 const actions: Record<string, () => void> = {
@@ -4013,6 +4012,8 @@ registerCommands([
   { id: 'spell.prev', label: 'Předchozí chyba v pravopisu', group: 'Pravopis', keys: SPELL_KEYS.prev, keywords: 'kontrola pravopisu překlepy spellcheck', run: () => void checkFromAnywhere(() => spell.start(-1)) },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
+// Smart typing's toggles (#299) under stable ids – their menu items (Soubor › Psaní scénáře) then show once.
+registerSmartTypingCommands((msg) => showNotice(msg, 0));
 registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];

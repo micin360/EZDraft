@@ -24,7 +24,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 const brief = (lanes: StoryLane[]) => lanes.map((l) => [l.id, l.name, l.color, l.aka ?? []]);
-const scene = (id: string, color?: string): Block => ({ id, type: 'scene', text: `INT. ${id} - DEN`, ...(color ? { color } : {}) });
+const scene = (id: string, color?: string): v4.Block => ({ id, type: 'scene', text: `INT. ${id} - DEN`, ...(color ? { color } : {}) });
 /** A project as the app before one list of lines saved it (level 4): its own validation, its own stamp. */
 const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizeProject({ ...v4.newProject([scene('s1', 'a'), scene('s2', 'b'), scene('s3', 'e')]), ...patch }));
 
