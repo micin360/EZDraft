@@ -200,12 +200,45 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   }
   {
     const { a, b } = run([fn(5, 'f1', 'Rychle.')], []);
-    eq('D2 a copy differing in a footnote is another copy: both stay, ids unique, the footnote kept on both devices', [copies(a).length, copies(b).length, new Set(a.blocks.map((x) => x.id)).size === a.blocks.length, notes(a), notes(b)], [2, 2, true, ['Rychle.'], ['Rychle.']]);
+    eq('D2 a copy differing in a footnote: one paragraph (never twice), the footnote kept on both devices', [copies(a).length, copies(b).length, notes(a), notes(b)], [1, 1, ['Rychle.'], ['Rychle.']]);
   }
   {
-    const { a } = run([bold(0, 5)], [fn(5, 'f2', 'Pomalu.')]);
-    eq('D3 different formatting and footnotes: both stay with theirs', [copies(a).length, notes(a), (a.textMarks ?? []).some((m) => m.kind === 'bold')], [2, ['Pomalu.'], true]);
+    const { a, b } = run([bold(0, 5)], [fn(5, 'f2', 'Pomalu.')]);
+    const bolds = (q: Project) => (q.textMarks ?? []).filter((m) => m.kind === 'bold').length;
+    eq('D3 different formatting and footnotes: one paragraph with both', [copies(a).length, notes(a), bolds(a), notes(b), bolds(b)], [1, ['Pomalu.'], 1, ['Pomalu.'], 1]);
   }
+  {
+    const { a } = run([fn(5, 'f1', 'Rychle.')], [fn(5, 'f1', 'Pomalu.')]);
+    eq('D4 one footnote id with two texts: one of them, never two footnotes on one character', [copies(a).length, notes(a).length], [1, 1]);
+  }
+
+  // A footnote the project renamed (two with one id in the document) removed here: removed in the document too.
+  const e = new SyncEngine('inline');
+  const p0 = newProject([B('a', 'Petr sedí.'), B('b', 'Jana sedí.')]);
+  e.seed(p0);
+  const r0 = e.read(clone(p0));
+  e.pushBlocks(r0.blocks.map((x) => ({ ...x })), new Map([['a', [fn(3, 'n1', 'A')]], ['b', [fn(3, 'n1', 'B')]]]));
+  const r1 = e.read(clone(r0));
+  const ofB = (q: Project) => notesOf(groupMarks(q.textMarks).get('b'));
+  eq('D5 two footnotes with one id in the document: the second renamed in the project', [ofB(r1).length, ofB(r1)[0]?.startsWith('n1-')], [1, true]);
+  e.pushBlocks(r1.blocks.map((x) => ({ ...x })), new Map([['a', [fn(3, 'n1', 'A')]]]));
+  const r2 = e.read(clone(r1));
+  eq('D6 … removed here: gone from the document (never back on the next read)', [ofB(r2), notesOf(groupMarks(r2.textMarks).get('a'))], [[], ['n1@3:A']]);
+}
+
+// ---- merge3: two sides move paragraphs at once (copies in the document), one formats one of them
+{
+  const blocks = [B('H', 'INT. BYT - DEN', 'scene'), B('A', 'Petr sedí.'), B('B', 'Jana čte.'), B('C', 'Konec.')];
+  const pick = (order: string[]) => order.map((id) => ({ ...blocks.find((x) => x.id === id)! }));
+  const base = proj(pick(['H', 'A', 'B', 'C']));
+  const local = proj(pick(['H', 'C', 'A', 'B']), { A: [bold(0, 4), fn(3, 'fa', 'Petr.')] });
+  const remote = proj(pick(['H', 'B', 'A', 'C']));
+  const m1 = merge3(clone(base), clone(local), clone(remote)).project;
+  const m2 = merge3(clone(base), clone(local), clone(remote)).project;
+  eq('G1 every paragraph once, its id kept', m1.blocks.map((x) => x.id).sort(), ['A', 'B', 'C', 'H']);
+  eq('G2 the formatting and footnote of the moved paragraph kept', groupMarks(m1.textMarks).get('A'), [bold(0, 4), fn(3, 'fa', 'Petr.')]);
+  eq('G3 the same result twice (deterministic)', JSON.stringify([m1.blocks, m1.textMarks]) === JSON.stringify([m2.blocks, m2.textMarks]), true);
+}
 }
 
 // ---- a merge with a conflict in a paragraph keeps every footnote of the affected text

@@ -686,7 +686,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         const gone = new Set(skip);
         for (const n of fmtBase.get(m.id) ?? []) {
           if (n.k !== 'footnote' || !n.n || !o) continue;
-          const ctx = o.text.slice(Math.max(0, n.s - 7), n.s + 1);
+          // Its character with the words around it (at least 8 characters – near the start of the text too).
+          const ctx = o.text.slice(Math.max(0, n.s - 7), Math.max(n.s + 1, 8));
           if (!ctx.trim()) continue;
           if ((l && !localNotes.has(n.n.id) && l.text.includes(ctx)) || (r && !remoteNotes.has(n.n.id) && r.text.includes(ctx))) gone.add(n.n.id);
         }

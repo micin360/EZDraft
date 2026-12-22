@@ -13,7 +13,7 @@
 import type { Block } from './types';
 import { textDiff } from './revisions';
 import { imageFromKey, imageKey } from './scriptimages';
-import { keepNotes, noteIds, shift, shiftMany, sameSpans, tidy, type Span } from './textmarks';
+import { keepNotes, noteIds, shiftMany, sameSpans, tidy, type Span } from './textmarks';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
@@ -227,8 +227,8 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
       const bm = of(base, id, bt);
       const mm = of(mine, id, mt);
       const tm = of(theirs, id, tt);
-      const mineChanged = !sameSpans(shift(bm, bt, mt), mm);
-      const theirsChanged = !sameSpans(shift(bm, bt, tt), tm);
+      const mineChanged = !sameSpans(shiftMany(bm, bt, mt), mm);
+      const theirsChanged = !sameSpans(shiftMany(bm, bt, tt), tm);
       if (mineChanged && theirsChanged && !(mt === tt && sameSpans(mm, tm))) return null;
       spans = mineChanged ? shiftMany(mm, mt, r.text) : shiftMany(tm, tt, r.text);
       if (mineChanged) {
