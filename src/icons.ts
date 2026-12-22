@@ -37,6 +37,8 @@ const PATHS = {
   // Quotation marks: the Rešerše workspace and citations (#284).
   quote: 'M3 11.75c1.6-.6 2.5-1.9 2.5-3.75V4.25H2.75V7.5H5.5M9.5 11.75c1.6-.6 2.5-1.9 2.5-3.75V4.25H9.25V7.5H12',
   camera: 'M2.25 4.75h8c.4 0 .75.35.75.75v5c0 .4-.35.75-.75.75h-8a.75.75 0 0 1-.75-.75v-5c0-.4.35-.75.75-.75ZM11 7l3.25-1.75v5.5L11 9',
+  // Paragraph alternates (#346): two opposite arrows – one version for another.
+  swap: 'M2.75 5.5h10.5M10.5 2.75l2.75 2.75-2.75 2.75M13.25 10.5H2.75M5.5 7.75 2.75 10.5l2.75 2.75',
 } as const;
 
 export type IconName = keyof typeof PATHS;

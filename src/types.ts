@@ -566,6 +566,11 @@ export interface Project {
    * `rcite` and `f/rstyle`.
    */
   research?: ProjectResearch;
+  /**
+   * Alternate versions of script paragraphs (#346, D-172). Absent = unknown (an older file): its absence never
+   * deletes anything (sync, merge). Synchronised as `alt`.
+   */
+  alts?: Alt[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1064,6 +1069,69 @@ export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
   const r = p.research;
   return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0);
 };
+
+// ------------------------------------------------------------------ paragraph alternates (#346, D-172; see alts.ts)
+
+/**
+ * Where an alternate came from (#346): `merge` = a conflict of a merge kept as an alternate (branches, feature 9),
+ * `l` = what was merged (a branch's or a version's name). Unknown kinds of newer versions are kept.
+ */
+export interface AltSource {
+  k: string;
+  l?: string;
+}
+/**
+ * An alternate version of a script paragraph (#346, D-172): its own type and text, anchored to the paragraph's
+ * id (`b`) – the script's text is always the active version. `o` orders the alternates of one paragraph.
+ */
+export interface Alt {
+  id: string;
+  b: string;
+  type: ElementType;
+  text: string;
+  /** Created / last taken out of the script (Unix ms). */
+  at: number;
+  o: number;
+  src?: AltSource;
+}
+/** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
+export const ALTS_MAX = 10_000;
+export const ALTS_PER_BLOCK = 50;
+export const ALT_TEXT_MAX = 50_000;
+
+export function cleanAlt(v: unknown): Alt | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const b = str(v.b);
+  if (!id || !b || b.length > 64 || typeof v.text !== 'string') return null;
+  const out: Alt = {
+    id,
+    b,
+    type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action',
+    text: v.text.slice(0, ALT_TEXT_MAX),
+    at: Math.max(0, num(v.at, 0)),
+    o: num(v.o, 0),
+  };
+  if (isObj(v.src) && typeof v.src.k === 'string' && v.src.k && v.src.k.length <= 20) {
+    out.src = { k: v.src.k };
+    const l = shortOpt(v.src.l, 200);
+    if (l) out.src.l = l;
+  }
+  return out;
+}
+
+/** The alternates of a file: unknown (undefined) when the file has none – never „empty“ (as research). Idempotent. */
+export function cleanAlts(raw: unknown): Alt[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  // ALTS_PER_BLOCK limits only new alternates (alts.ts): reading never drops one a merge or an undo kept.
+  return cleanList(raw, cleanAlt, ALTS_MAX);
+}
+
+/**
+ * Projects whose alternates were unknown (an older file) and got their first one before the shared document's
+ * were applied (as researchPartial): their pushes write, never delete, alternates.
+ */
+export const altsPartial = new WeakSet<object>();
 
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
@@ -2007,5 +2075,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
+    ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
   };
 }

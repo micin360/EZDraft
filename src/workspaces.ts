@@ -143,6 +143,7 @@ export const TOOLS = [
   { id: 'check', bar: 'context', show: SCRIPT },
   { id: 'colors', bar: 'context', show: SCRIPT },
   { id: 'cite', bar: 'context', show: SCRIPT },
+  { id: 'alts', bar: 'context', show: SCRIPT },
   // The views' own bars, drawn by their modules into slots of the context bar (D-088).
   { id: 'beatTools', bar: 'context', show: ['beats', 'beats+script'] },
   { id: 'bibleTools', bar: 'context', show: ['bible'] },

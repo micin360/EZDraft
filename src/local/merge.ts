@@ -66,6 +66,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
+  // time and origin silently.
+  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -483,6 +486,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
   // Research neither side knows (both saved by an app before research) stays unknown (D-149).
   if (!local.research && !remote.research) delete merged.research;
+  // Alternates neither side knows (both older files) stay unknown (D-172).
+  if (!local.alts && !remote.alts) delete merged.alts;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

@@ -206,6 +206,22 @@ export class ScriptEditor {
   }
 
   /**
+   * One element's type and text replaced as one step of Zpět / Znovu (#346: an alternate taken into the
+   * script), with other data changed in the same step (`side`); the caret goes to its end. False = no such element.
+   */
+  setBlock(id: string, type: ElementType, text: string, side?: StepSide): boolean {
+    const el = this.blockEl(id);
+    if (!el) return false;
+    this.record();
+    if (side) this.undoStack[this.undoStack.length - 1].side = side;
+    el.dataset.type = type;
+    this.setText(el, text);
+    this.focusEl(el, text.length);
+    this.changed();
+    return true;
+  }
+
+  /**
    * A scene's synopsis / plot-line colour (kept beside the text). `history` = whether Zpět can undo it
    * (#193): 'step' one step (a colour), 'typing' grouped like keystrokes (a synopsis being typed),
    * 'none' not recorded (default – e.g. part of a change recorded elsewhere).

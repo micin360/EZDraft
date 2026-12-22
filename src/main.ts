@@ -54,6 +54,8 @@ import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { CiteMarks, CITE_KEY } from './citeview';
+import { AltsView } from './altsview';
+import { ALT_KEYS } from './alts';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -187,6 +189,7 @@ const editor = new ScriptEditor($('#script'), {
     sidebar.setActive(sceneAt(index));
     cloud.caret();
     breakdown.refresh();
+    altsView.caret();
   },
 });
 
@@ -603,6 +606,34 @@ const citeMarks = new CiteMarks({
   openResearch: () => void switchWorkspace('research'),
 });
 
+// Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
+const altsView: AltsView = new AltsView($('#alts-panel'), {
+  editor,
+  paperWrap: $('#paper-wrap'),
+  project: () => state.project,
+  scenes: () => state.scenes,
+  refused,
+  readOnly: isReadOnly,
+  sync: () => refresh(),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+    altsView.refresh();
+  },
+  say: (t) => showNotice(t, 0),
+  caretBlockId: () => editor.blockIdAt(state.caretIndex) ?? null,
+  showPanel: (open) => {
+    $('#alts-panel').hidden = !open;
+    $('#btn-alts').setAttribute('aria-pressed', String(open));
+    if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && scriptCheck.isOpen) scriptCheck.open(false);
+    if (open && conflictPanel.isOpen) conflictPanel.open(false);
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+  restoreCaret: () => void (scriptOnScreen(layoutOf(state.view, state.split)) && editor.restoreCaret()),
+  showScript: () => void (scriptOnScreen(layoutOf(state.view, state.split)) || showView('editor')),
+});
+
 /** The project's citation style chosen outside the Rešerše (print dialog): a step of the script's history. */
 function setStyleFromScript(style: CiteStyle) {
   if (citeStyleOf(state.project) === style) return;
@@ -869,6 +900,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
+    if (open && altsView.isOpen) altsView.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   readOnly: isReadOnly,
@@ -891,6 +923,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     $('#btn-check').setAttribute('aria-pressed', String(open));
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
+    if (open && altsView.isOpen) altsView.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   restoreCaret: () => {
@@ -1023,6 +1056,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && scriptCheck.isOpen) scriptCheck.open(false);
+    if (open && altsView.isOpen) altsView.open(false);
     // The panel covers the bar's message – but not how to update (#127): that stays until closed.
     if (open && !notices.shown?.update) hideNotice();
     if (!open) {
@@ -1230,6 +1264,11 @@ function goToConflict(c: MergeConflict) {
     const c = state.project.research?.cites.find((x) => x.id === pl.item);
     showView('editor');
     if (c) editor.focusBlock(c.blockId);
+  } else if (pl.col === 'alt') {
+    const a = state.project.alts?.find((x) => x.id === pl.item);
+    showView('editor');
+    if (a && editor.blockEl(a.b)) editor.focusBlock(a.b);
+    altsView.open(true, a && editor.blockEl(a.b) ? 'block' : 'all');
   }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
@@ -1286,6 +1325,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     shotView.refresh();
     researchView.refresh();
     citeMarks.refresh();
+    altsView.refresh();
     updateRevisionButton();
     updateLockButton();
   }
@@ -2227,6 +2267,7 @@ function refresh() {
   shotView.refresh();
   researchView.refresh();
   citeMarks.refresh();
+  altsView.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -2993,6 +3034,17 @@ function fileMenu(): MenuItem[] {
         { label: 'Hledat v rešerši', hint: RESEARCH_KEYS.find, disabled: !here, action: () => researchView.run('find') },
       ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
     },
+    {
+      // Paragraph alternates (#346, D-172) with their keys; where the script is on screen.
+      label: 'Alternativy odstavců',
+      submenu: ((script, ro) => [
+        { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: !script || ro, action: () => altsView.save() },
+        { label: 'Další alternativa do scénáře', hint: ALT_KEYS.next, disabled: !script || ro, action: () => altsView.cycle(1) },
+        { label: 'Předchozí alternativa do scénáře', hint: ALT_KEYS.prev, disabled: !script || ro, action: () => altsView.cycle(-1) },
+        { label: 'Alternativy odstavce', action: () => altsView.open(true, 'block') },
+        { label: 'Všechny alternativy a hledání', action: () => altsView.open(true, 'all') },
+      ])(scriptOnScreen(layoutOf(state.view, state.split)), isReadOnly()),
+    },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
@@ -3028,8 +3080,14 @@ function fileMenu(): MenuItem[] {
   ];
 }
 
+/** Alternates (#346, D-172) are not carried into Fountain / Final Draft: said when the project has any. */
+function altsNotCarried(into: string) {
+  if (state.project.alts?.length) showNotice(`Do ${into} se exportuje jen verze ve scénáři – alternativy odstavců se nepřenášejí (jsou v PDF jako příloha).`, 0);
+}
+
 /** Final Draft XML (#177, D-122). */
 async function cmdExportFdx() {
+  altsNotCarried('Final Draftu');
   try {
     const content = serialize('fdx');
     if (!isTauri()) return downloadText(suggestName('fdx'), content);
@@ -3041,6 +3099,7 @@ async function cmdExportFdx() {
 }
 
 async function cmdExportFountain() {
+  altsNotCarried('Fountainu');
   try {
     const content = serialize('fountain');
     if (!isTauri()) return downloadText(suggestName('fountain'), content);
@@ -3090,6 +3149,7 @@ function cmdPrint() {
   (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
   (el('colors') as HTMLInputElement).checked = o.colors;
   (el('sources') as HTMLInputElement).checked = o.sources;
+  (el('alts') as HTMLInputElement).checked = o.alts;
   // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
   const style = el('citeStyle') as HTMLSelectElement;
   if (!style.options.length) for (const x of CITE_STYLES) {
@@ -3118,6 +3178,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
     notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
     colors: (el('colors') as HTMLInputElement).checked,
     sources: (el('sources') as HTMLInputElement).checked,
+    alts: (el('alts') as HTMLInputElement).checked,
   };
   const style = (el('citeStyle') as HTMLSelectElement).value as CiteStyle;
   if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
@@ -3250,7 +3311,7 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   } catch {
     /* ignore */
   }
-  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors, sources: false };
+  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors, sources: false, alts: false };
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
     const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
@@ -3511,6 +3572,7 @@ function showView(v: View) {
   researchView.setVisible(v === 'research');
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
+  if (v !== 'editor' && !split && altsView.isOpen) altsView.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   if (v === 'board') {
@@ -3530,6 +3592,7 @@ function showView(v: View) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    altsView.refresh();
     cloud.layout();
   });
 }
@@ -3699,6 +3762,7 @@ function setZoom(z: number) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    altsView.refresh();
     cloud.layout();
   });
   try {
@@ -3864,6 +3928,7 @@ const actions: Record<string, () => void> = {
   viewShots: () => switchWorkspace('shots'),
   viewResearch: () => switchWorkspace('research'),
   cite: () => citeMarks.insert(),
+  alts: () => altsView.toggle(),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
@@ -4101,6 +4166,16 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) citeMarks.insert();
     return;
   }
+  if (e.shiftKey && (letter === 'l' || e.code === 'Period' || e.code === 'Comma')) {
+    // Ctrl/⌘+Shift+L / . / , – save the paragraph as an alternate, the next / previous one into the script
+    // (#346, D-172); where the script is on screen, not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (c.hubOpen || c.modalOpen || !scriptOnScreen(layoutOf(state.view, state.split))) return;
+    if (letter === 'l') altsView.save();
+    else altsView.cycle(e.code === 'Period' ? 1 : -1);
+    return;
+  }
   if (e.shiftKey && letter === 'o') {
     // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
     e.preventDefault();
@@ -4156,6 +4231,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: isReadOnly(), action: () => altsView.save() },
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
     { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },
@@ -4173,6 +4249,7 @@ window.addEventListener('resize', () => {
   layoutTimer = window.setTimeout(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    altsView.refresh();
     cloud.layout();
   }, 120);
 });

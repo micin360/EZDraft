@@ -1,0 +1,256 @@
+/**
+ * Paragraph alternates (#346, D-172): further versions of a script paragraph – saved, taken in turn into the
+ * script, edited, discarded, made the main one, searched and listed for an export. Pure logic (no DOM),
+ * testable in Node.
+ *
+ * Alternates are a section of the project (`alts`), anchored to a paragraph's id (stable ids, D-159). The
+ * script's text is always the active version: pagination, statistics, the schedule and every export see only
+ * it. A missing section is UNKNOWN (an older file): nothing is deleted on its behalf; the first change creates
+ * it and marks it partial (altsPartial) until the shared document's alternates are applied.
+ *
+ * Nothing is ever lost by switching: the version taken out of the script becomes an alternate. Switching
+ * re-uses the record of the alternate taken in (one record written – a collaborator's other alternates stay
+ * as they are). Alternates of a deleted paragraph stay („Bez odstavce“) until put back or discarded.
+ *
+ * History (as research's, D-149): alternates are flattened into entries, a step remembers only the ones it
+ * changed. Undo / redo never loses a version: an alternate a collaborator changed meanwhile is kept, the
+ * step's version is added next to it (`kept`).
+ */
+import { ALTS_MAX, ALTS_PER_BLOCK, ALT_TEXT_MAX, altsPartial, cleanAlt, uid, type Alt, type Block, type ElementType, type Project } from './types';
+import { stableStringify } from './cloud/engine';
+import type { SceneInfo } from './scenes';
+
+/** Shortcuts (tooltips, the File menu, the palette). */
+export const ALT_KEYS = { save: 'Ctrl+Shift+L', next: 'Ctrl+Shift+.', prev: 'Ctrl+Shift+,' } as const;
+
+/** What a paragraph is: its type and text (the script's version or an alternate's). */
+export interface Version {
+  type: ElementType;
+  text: string;
+}
+
+const EMPTY: readonly Alt[] = Object.freeze([]) as readonly Alt[];
+
+/** The project's alternates; none (read-only) when unknown. */
+export const altsOf = (p: Pick<Project, 'alts'>): readonly Alt[] => p.alts ?? EMPTY;
+
+/** The project's alternates, made known when they were unknown (an older file). */
+export function ensureAlts(p: Project): Alt[] {
+  if (!p.alts) {
+    p.alts = [];
+    altsPartial.add(p);
+  }
+  return p.alts;
+}
+
+const byOrder = (a: Alt, b: Alt) => a.o - b.o || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** The alternates of one paragraph in their order. */
+export function altsFor(p: Pick<Project, 'alts'>, blockId: string): Alt[] {
+  return altsOf(p).filter((a) => a.b === blockId).sort(byOrder);
+}
+
+/** How many alternates each paragraph has. */
+export function altCounts(p: Pick<Project, 'alts'>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const a of altsOf(p)) out.set(a.b, (out.get(a.b) ?? 0) + 1);
+  return out;
+}
+
+export type SaveResult = { alt: Alt } | { error: string };
+
+/** The script's version of a paragraph saved as a new alternate (the script stays as it is). */
+export function saveAsAlt(p: Project, block: Block, now = Date.now(), id = uid()): SaveResult {
+  if (!block.text.trim()) return { error: 'Prázdný odstavec nejde uložit jako alternativu.' };
+  const text = block.text.slice(0, ALT_TEXT_MAX);
+  const own = altsFor(p, block.id);
+  if (own.some((a) => a.text === text && a.type === block.type)) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
+  if (own.length >= ALTS_PER_BLOCK) return { error: `Odstavec má už ${ALTS_PER_BLOCK} alternativ – nějakou nejdřív zahoďte.` };
+  if (altsOf(p).length >= ALTS_MAX) return { error: `Projekt má už ${ALTS_MAX} alternativ – nějaké nejdřív zahoďte.` };
+  const alt: Alt = { id, b: block.id, type: block.type, text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  ensureAlts(p).push(alt);
+  return { alt };
+}
+
+/** Puts the script's version into an alternate's record (the record now holds what the script had). */
+function takeOut(rec: Alt, block: Block, o: number, now: number) {
+  rec.type = block.type;
+  rec.text = block.text.slice(0, ALT_TEXT_MAX);
+  rec.at = now;
+  rec.o = o;
+  delete rec.src;
+}
+
+/**
+ * The next (1) / previous (-1) alternate taken into the script, round: next = the first alternate becomes the
+ * paragraph and the paragraph's version goes last; previous = the last one, the paragraph's version goes
+ * first. The new version for the script, or null (no alternate).
+ */
+export function cycleAlt(p: Project, block: Block, dir: 1 | -1, now = Date.now()): Version | null {
+  const own = altsFor(p, block.id);
+  if (!own.length) return null;
+  const rec = dir === 1 ? own[0] : own[own.length - 1];
+  const next: Version = { type: rec.type, text: rec.text };
+  const o = own.length === 1 ? rec.o : dir === 1 ? own[own.length - 1].o + 1 : own[0].o - 1;
+  takeOut(rec, block, o, now);
+  return next;
+}
+
+/** An alternate made the main version: it and the paragraph's version swap places. Null = no such alternate. */
+export function promoteAlt(p: Project, block: Block, altId: string, now = Date.now()): Version | null {
+  const rec = p.alts?.find((a) => a.id === altId && a.b === block.id);
+  if (!rec) return null;
+  const next: Version = { type: rec.type, text: rec.text };
+  takeOut(rec, block, rec.o, now);
+  return next;
+}
+
+/** An alternate's text edited; false = no such alternate or the same text. */
+export function updateAltText(p: Project, id: string, text: string): boolean {
+  const rec = p.alts?.find((a) => a.id === id);
+  const t = text.slice(0, ALT_TEXT_MAX);
+  if (!rec || rec.text === t) return false;
+  rec.text = t;
+  return true;
+}
+
+/** An alternate discarded; false = no such alternate. */
+export function discardAlt(p: Project, id: string): boolean {
+  const i = p.alts?.findIndex((a) => a.id === id) ?? -1;
+  if (i < 0) return false;
+  p.alts!.splice(i, 1);
+  return true;
+}
+
+/** Alternates whose paragraph is not in the script (deleted) – grouped by paragraph, in their order. */
+export function orphanAlts(p: Pick<Project, 'alts'>, blockIds: ReadonlySet<string>): Alt[] {
+  const out = altsOf(p).filter((a) => !blockIds.has(a.b));
+  const first = new Map<string, number>();
+  out.forEach((a, i) => first.has(a.b) || first.set(a.b, i));
+  return out.sort((a, b) => first.get(a.b)! - first.get(b.b)! || byOrder(a, b));
+}
+
+/**
+ * An alternate of a deleted paragraph put back into the script: the paragraph again (its id, so the other
+ * alternates of it are back with it) with this version; the alternate is removed. Null = no such alternate,
+ * or its paragraph is in the script.
+ */
+export function restoreOrphan(p: Project, altId: string, blockIds: ReadonlySet<string>): Block | null {
+  const rec = p.alts?.find((a) => a.id === altId);
+  if (!rec || blockIds.has(rec.b)) return null;
+  discardAlt(p, altId);
+  return { id: rec.b, type: rec.type, text: rec.text };
+}
+
+/** Lower case without diacritics – for searching. */
+const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
+
+/** Alternates whose text contains the query (without regard to case and diacritics); empty query = all. */
+export function searchAlts(p: Pick<Project, 'alts'>, query: string): Alt[] {
+  const q = fold(query.trim());
+  const list = altsOf(p);
+  return q ? list.filter((a) => fold(a.text).includes(q)) : [...list];
+}
+
+// ------------------------------------------------------------------ export
+
+/** A paragraph with alternates as an export lists it. */
+export interface AltRow {
+  blockId: string;
+  /** „Scéna 12 – INT. BYT – NOC“ / „Před první scénou“. */
+  scene: string;
+  /** Page of the paragraph (0 = unknown). */
+  page: number;
+  main: Version;
+  alts: Alt[];
+}
+
+/** The paragraphs of the script with alternates, in the script's order (alternates of deleted paragraphs are not part of the script). */
+export function altRows(p: Pick<Project, 'alts' | 'blocks'>, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number): AltRow[] {
+  if (!altsOf(p).length) return [];
+  const out: AltRow[] = [];
+  p.blocks.forEach((b, i) => {
+    const alts = altsFor(p, b.id);
+    if (!alts.length) return;
+    let scene = 'Před první scénou';
+    for (const s of scenes) if (s.start <= i) scene = `Scéna ${s.label} – ${s.heading}`;
+    out.push({ blockId: b.id, scene, page: pageOf(i), main: { type: b.type, text: b.text }, alts });
+  });
+  return out;
+}
+
+// ------------------------------------------------------------------ history (Zpět / Znovu)
+
+/** key -> value: `alt:<id>` (JSON). */
+export type AltEntries = Map<string, string>;
+type Change = Map<string, string | undefined>;
+export interface AltStep {
+  before: Change;
+  after: Change;
+}
+
+export function altEntries(p: Pick<Project, 'alts'>): AltEntries {
+  const e: AltEntries = new Map();
+  for (const a of altsOf(p)) e.set(`alt:${a.id}`, stableStringify(a));
+  return e;
+}
+
+export function diffAlts(a: AltEntries, b: AltEntries): AltStep | null {
+  const before: Change = new Map();
+  const after: Change = new Map();
+  for (const k of new Set([...a.keys(), ...b.keys()])) {
+    if (a.get(k) === b.get(k)) continue;
+    before.set(k, a.get(k));
+    after.set(k, b.get(k));
+  }
+  return before.size ? { before, after } : null;
+}
+
+const parse = (v: string): Alt | null => {
+  try {
+    return cleanAlt(JSON.parse(v));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Undoes / redoes a step on the project as it is now. Never loses a version: where an alternate was changed
+ * meanwhile (a collaborator), what is there now stays and the step's version is added as an alternate of its
+ * own (`kept`); a removal of a changed alternate is left out. 'applied' = exactly the step.
+ */
+export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', newId: () => string = uid): 'applied' | 'kept' {
+  const from = dir === 'undo' ? step.after : step.before;
+  const to = dir === 'undo' ? step.before : step.after;
+  const list = ensureAlts(p);
+  const index = new Map<string, number>(list.map((a, i) => [`alt:${a.id}`, i]));
+  const cur = altEntries(p);
+  let kept = false;
+  const remove = new Set<string>();
+  const add: Alt[] = [];
+  for (const [k, want] of to) {
+    const now = cur.get(k);
+    if (now === want) continue;
+    if (now !== from.get(k)) {
+      kept = true;
+      // Changed meanwhile: what is there stays; the step's version is added beside it (unless it is a removal).
+      if (want === undefined) continue;
+      const a = parse(want);
+      if (!a) continue;
+      if (now === undefined) add.push(a);
+      else add.push({ ...a, id: newId() });
+      continue;
+    }
+    if (want === undefined) remove.add(k);
+    else {
+      const a = parse(want);
+      if (!a) continue;
+      const i = index.get(k);
+      if (i === undefined) add.push(a);
+      else list[i] = a;
+    }
+  }
+  if (remove.size) p.alts = list.filter((a) => !remove.has(`alt:${a.id}`));
+  if (add.length) p.alts!.push(...add);
+  return kept ? 'kept' : 'applied';
+}
