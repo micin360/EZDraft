@@ -280,7 +280,8 @@ const snippet = (t: string) => {
  * an extra line yet: reported once the caret leaves it (#245).
  */
 export function checkScript(p: Project, opts: { caretBlockId?: string | null } = {}): CheckResult {
-  const blocks = p.blocks;
+  // Working notes (#341, D-165) are not part of the script: the check reads it as if they weren't there.
+  const blocks = p.blocks.filter((b) => b.type !== 'note');
   const out: Finding[] = [];
   const mk = (kind: CheckKind, b: Block, where: string, text: string): Finding =>
     ({ id: `${kind}:${b.id}:${h36(b.type + '\n' + b.text)}`, kind, severity: severityOf(kind), blockId: b.id, where, text });
@@ -479,7 +480,8 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
     case 'cue-no-dialogue': {
       if (b.type !== 'character') return null;
       let j = i + 1;
-      while (j < blocks.length && blocks[j].type === 'parenthetical') j++;
+      // Working notes (D-165) are passed over, as the check does.
+      while (j < blocks.length && (blocks[j].type === 'parenthetical' || blocks[j].type === 'note')) j++;
       if (j < blocks.length && blocks[j].type === 'dialogue') return null;
       const reply: Block = { id: uid(), type: 'dialogue', text: '' };
       return { blocks: [...blocks.slice(0, j), reply, ...blocks.slice(j)], focus: reply.id };
@@ -497,14 +499,16 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
     case 'dup-heading': {
       if (b.type !== 'scene') return null;
       let h = i - 1;
-      while (h >= 0 && blocks[h].type !== 'scene' && blank(blocks[h])) h--;
+      while (h >= 0 && blocks[h].type !== 'scene' && (blank(blocks[h]) || blocks[h].type === 'note')) h--;
       const first = blocks[h];
       if (!first || first.type !== 'scene' || !headingKey(b.text) || headingKey(first.text) !== headingKey(b.text)) return null;
       // The second heading and the empty elements between go; its content joins the first scene. Its
       // synopsis is kept (added to the first's), its plot line only where the first has none.
       const synopsis = [first.synopsis, b.synopsis].filter(Boolean).join('\n');
       const merged: Block = { ...first, ...(synopsis ? { synopsis } : {}), ...(first.color || b.color ? { color: first.color || b.color } : {}) };
-      return { blocks: [...blocks.slice(0, h), merged, ...blocks.slice(i + 1)], merged: { from: b.id, to: first.id } };
+      // Working notes between them stay (D-165), under the first heading.
+      const notes = blocks.slice(h + 1, i).filter((x) => x.type === 'note' && !blank(x));
+      return { blocks: [...blocks.slice(0, h), merged, ...notes, ...blocks.slice(i + 1)], merged: { from: b.id, to: first.id } };
     }
     default:
       return null;

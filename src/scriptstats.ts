@@ -113,6 +113,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   let speaker: { row: CharacterRow; lines: number; scenes: Set<number> } | null = null;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
+    // A working note (#341, D-165) is not part of the script: no words, and a speech goes on past it.
+    if (b.type === 'note') continue;
     const w = countWords(b.text);
     words += w;
     if (b.type === 'dialogue') dialogueWords += w;
