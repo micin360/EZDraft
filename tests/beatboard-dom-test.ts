@@ -228,14 +228,15 @@ eq('chain card gone: highlight off, nothing dimmed, told', [board['hl'], dimmed(
     await settle();
   };
   eq('tags select: groups only for what cards carry (no script characters, a Bible name on no card left out)', [...sel2().querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]), [
-    ['Postavy ze štítků', ['Zvýraznit postavu (štítek): Anna']],
+    ['Postavy', ['Zvýraznit postavu: Anna']],
     ['Místa ze štítků', ['Zvýraznit místo: Byt']],
     ['Hodnota příběhu', ['Zvýraznit hodnotu: \u2212 záporná', 'Zvýraznit hodnotu: \u00b1 smíšená']],
     ['Linky (i další)', ['Zvýraznit linku: A-linka', 'Zvýraznit linku: B-linka']],
   ]);
   eq('tags select: the first option and the label', [sel2().options[0].textContent, sel2().getAttribute('aria-label'), sel2().disabled], ['Zvýraznit: nic', 'Zvýraznit – ostatní kartičky se ztlumí', false]);
-  await pick('e:anna');
-  eq('character tag: chip, dimmed, reason', [chip2(), dim2(), h2.querySelector<HTMLElement>(`.tl-beat[data-beat="${Q.id}"]`)!.title.includes('Mimo zvýraznění: kartička nemá tento štítek (postava Anna (štítek))')], ['Zvýrazněno: postava Anna (štítek) (1 z 3 kartiček)', [Q.id, R.id].sort(), true]);
+  // One choice per character (#296): a Bible character lights its scenes and its tags – no „(štítek)“.
+  await pick('p:anna');
+  eq('character (tag): chip, dimmed, reason', [chip2(), dim2(), h2.querySelector<HTMLElement>(`.tl-beat[data-beat="${Q.id}"]`)!.title.includes('Mimo zvýraznění: kartička nemá scénu ve scénáři ani štítek postavy Anna.')], ['Zvýrazněno: postava Anna (1 z 3 kartiček)', [Q.id, R.id].sort(), true]);
   await pick('e:byt');
   eq('place tag: chip and dimmed', [chip2(), dim2()], ['Zvýrazněno: místo Byt (štítek) (1 z 3 kartiček)', [P.id, R.id].sort()]);
   await pick('v:-');

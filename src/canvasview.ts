@@ -1150,7 +1150,7 @@ export class CanvasView {
       group('Myš', ['Tažení prázdné plochy = výběr lasem', 'Kolečko = posun, Ctrl + kolečko = přiblížení', 'Mezerník + tažení nebo prostřední tlačítko = posun', 'Dvojklik do plochy = nová kartička', 'Pravé tlačítko = menu', 'Alt při přesunu vypne přichycení k mřížce']),
       group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
       group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
-      group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'H / Shift+H = hodnota příběhu (+ − ±)', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc, s Alt bez přichycení)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
+      group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'H / Shift+H = hodnota příběhu (+ − ±)', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc, s Alt bez přichycení)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Ctrl+Enter nebo Shift+F10 = menu kartičky', 'Esc = zrušit výběr']),
       group('Vazby', [
         'Tažení z úchytu vybrané kartičky na jinou kartičku = nová vazba',
         'Klepnutí na úchyt a pak na kartičku = vazba prstem',

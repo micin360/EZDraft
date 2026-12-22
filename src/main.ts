@@ -3771,6 +3771,17 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
     if (!raf) raf = requestAnimationFrame(update);
   };
   bar.addEventListener('scroll', later, { passive: true });
+  // Its scroll bar is hidden: a mouse wheel over the bar scrolls it sideways, so no tool is out of reach
+  // (#291). Never Ctrl + the wheel (zoom), nor a sideways wheel / touchpad (it scrolls on its own).
+  bar.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || bar.scrollWidth <= bar.clientWidth) return;
+      e.preventDefault();
+      bar.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1);
+    },
+    { passive: false },
+  );
   window.addEventListener('resize', later);
   new MutationObserver(later).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   later();
@@ -3922,6 +3933,10 @@ registerCommandSource(() => {
   const w = WORKSPACES.find((x) => x.id === state.view);
   return w ? barCommands($('#context-bar').querySelector(`.ctx-slot:not([hidden])`), `${w.label} – lišta`, `bar:${w.id}`) : [];
 });
+// The Beat Board's tools that went into „Další ▾“ (#291) are not laid out in the bar – offered from its menu,
+// in the same group; and the selected card's menu (#294, D-157).
+registerCommandSource(() => (state.view === 'beats' ? menuCommands(beatBoard.overflowItems(), 'Beat Board – lišta', 'bar:beats') : []));
+registerCommand({ id: 'beats.cardMenu', label: 'Menu kartičky', group: 'Beat Board', keys: 'Ctrl+Enter', keywords: 'kontextová nabídka Shift+F10 beat', when: { views: ['beats'] }, enabled: () => beatBoard.canCardMenu(), run: () => beatBoard.cardMenu() });
 // Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
 // them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
