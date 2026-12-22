@@ -66,6 +66,11 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  // Assignments, statuses and tasks (D-174): a task's text and a status' name are short texts; who, when and
+  // what it points at are whole values (both changed = the local one, a person never mixed of two); places as research's.
+  wtask: { text: 'short', done: 'value', a: 'silent', due: 'value', ref: 'silent', created: 'silent', by: 'silent' },
+  wst: { name: 'short', color: 'value' },
+  word: { o: 'silent' },
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
   alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
@@ -88,7 +93,7 @@ const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol
  * card (D-143) – one side's value must not drop the other side's characters; its lists (further lines,
  * characters and places) are united like sets (additions of both sides kept).
  */
-const SILENT_FIELD_COLS = new Set(['bchr', 'btag']);
+const SILENT_FIELD_COLS = new Set(['bchr', 'btag', 'wmark', 'bwork']);
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 
@@ -429,7 +434,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
   // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
-  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') ? JSON.parse(v) : null]));
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') || k.startsWith('word/') ? JSON.parse(v) : null]));
   const eb = projectEntries(base, placesOf);
   const el = projectEntries(local, placesOf);
   const er = projectEntries(remote, placesOf);
@@ -478,7 +483,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const) {
+  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'work'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   // A shot list neither side knows (both saved by an app before shots) stays unknown (D-144).
@@ -487,6 +492,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
   // Research neither side knows (both saved by an app before research) stays unknown (D-149).
   if (!local.research && !remote.research) delete merged.research;
+  // Assignments, statuses and tasks neither side knows stay unknown (D-174).
+  if (!local.work && !remote.work) delete merged.work;
   // Alternates neither side knows (both older files) stay unknown (D-172).
   if (!local.alts && !remote.alts) delete merged.alts;
   a.doc.destroy();
