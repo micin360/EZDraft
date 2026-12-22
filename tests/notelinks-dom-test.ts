@@ -299,7 +299,7 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   const q = newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]);
   addNote(q, { title: 'Kronika', text: 'Viz [[Dopis]].', kind: 'location' });
   addNote(q, { title: 'Šablona', text: 'Tajná šablona', tpl: true });
-  const body = researchDocs(q, getScenes(q.blocks, q.sceneLock))[0].blocks.map((b) => b.textContent).join('\n');
+  const body = researchDocs(q, getScenes(q.blocks, q.sceneLock))[0].blocks.map((b) => (b instanceof HTMLElement ? b.textContent : '')).join('\n');
   eq('PDF: [[Dopis]] printed as Dopis, the kind, no template', [body.includes('Viz Dopis.'), body.includes('[['), body.includes('Místo'), body.includes('Tajná šablona')], [true, false, true, false]);
 }
 
