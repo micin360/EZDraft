@@ -272,6 +272,9 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  // The scene breakdown (D-171)
+  bd: 'kategorie rozpisu',
+  entityId: 'položka rozpisu',
   // The page layout (D-148)
   target: 'cílový počet stran',
   top: 'horní okraj',
@@ -350,6 +353,8 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'notes') root = byId(p.notes, item);
   else if (col === 'bible') root = byId(p.bible.entities, item);
   else if (col === 'blinks') root = byId(p.bible.links, item);
+  else if (col === 'bmark') root = byId(p.bible.marks, item);
+  else if (col === 'bcat') root = byId(p.bible.cats, item);
   else if (col === 'budget') root = byId(p.budget.items, item);
   else if (col === 'shots') root = byId(p.shots, item);
   else if (col === 'rnote') root = byId(p.research?.notes, item);
@@ -437,6 +442,10 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Bible · ${name(p.bible.entities as never)} · ${sub}`;
     case 'blinks':
       return 'Bible · vazba · poznámka';
+    case 'bmark':
+      return 'Rozpis scény · značka v textu';
+    case 'bcat':
+      return `Rozpis scény · vlastní kategorie „${name(p.bible.cats)}“`;
     case 'budget':
       return `Rozpočet · ${name(p.budget.items as never)} · ${sub}`;
     case 'shots':

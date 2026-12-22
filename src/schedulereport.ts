@@ -126,7 +126,8 @@ function sceneRow(s: SceneInfo, f: SceneFacts): ReportRow {
     ie,
     location: f.location || h.location || s.heading,
     time: h.time,
-    desc: shortText(s.synopsis || s.preview || '', 140),
+    // The scene's items of the breakdown (D-171) after its description: what the day needs on set.
+    desc: [shortText(s.synopsis || s.preview || '', 140), shortText((f.items ?? []).map((g) => `${g.label}: ${g.names.join(', ')}`).join(' · '), 220)].filter(Boolean).join(' — '),
     cast: f.cast.join(', '),
     pages: formatEighths(f.eighths),
     dur: formatScreenTime(f.std ?? f.eighths),

@@ -6,6 +6,7 @@ import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, S
 import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules } from './paginate';
 import { parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
+import { catInfo, sceneItems } from './breakdowntags';
 
 /** Id of the scene bank in drag & drop (days use their own ids). */
 export const BANK = 'bank';
@@ -205,6 +206,8 @@ export interface SceneFacts {
   /** Display names. */
   location: string;
   cast: string[];
+  /** Further items of the scene breakdown (D-171), by category in its order: „Rekvizity: pistole, kufr“. */
+  items?: { cat: string; label: string; names: string[] }[];
 }
 
 /** Display name of a location / character: from the Bible when known, else from the script. */
@@ -220,14 +223,24 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
   };
   for (const c of scene.characters) add(bibleName(bible, 'character', c));
   let location = scene.location ? bibleName(bible, 'location', scene.location) : '';
-  for (const l of bible.links) {
-    if (l.sceneId !== scene.id) continue;
-    const e = bible.entities.find((x) => x.id === l.entityId);
-    if (e?.kind === 'character') add(e.name);
-    if (e?.kind === 'location' && !location) location = e.name;
+  // Assigned in the Rozpis scény or marked in the text (D-171): characters join the cast, the rest is listed by category.
+  const items: NonNullable<SceneFacts['items']> = [];
+  for (const it of sceneItems({ blocks, bible }, scene)) {
+    const e = it.entity;
+    if (e.kind === 'character') {
+      if (it.linked || it.marks) add(e.name);
+      continue;
+    }
+    if (e.kind === 'location') {
+      if (!location) location = e.name;
+      continue;
+    }
+    let g = items.find((x) => x.cat === it.cat);
+    if (!g) items.push((g = { cat: it.cat, label: catInfo(it.cat, bible)?.label ?? it.cat, names: [] }));
+    if (!g.names.includes(e.name)) g.names.push(e.name || 'Bez jména');
   }
   const eighths = override ?? sceneEighths(blocks, scene, size, g, rules);
-  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast };
+  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast, ...(items.length ? { items } : {}) };
 }
 
 export interface DaySummary {

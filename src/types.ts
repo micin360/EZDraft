@@ -402,8 +402,28 @@ export interface BibleEntity {
   images: string[];
   /** Daily rate for the budget (characters = actor's fee, locations = rental); multiplied by shooting days. */
   dayRate?: number;
+  /** Category of the scene breakdown (D-171): a built-in id or a project's own (`bible.cats`); missing = from the kind and `category`. */
+  bd?: string;
   updatedAt: number;
 }
+
+/** Tagged text in the script (D-171): anchored like a citation – element id, offsets and the tagged text. */
+export interface BreakdownMark {
+  id: string;
+  blockId: string;
+  start: number;
+  end: number;
+  quote: string;
+  entityId: string;
+}
+/** A project's own category of the scene breakdown (D-171). */
+export interface BreakdownCat {
+  id: string;
+  name: string;
+}
+export const BD_MARKS_MAX = 3000;
+export const BD_CATS_MAX = 40;
+export const BD_CAT_NAME_MAX = 40;
 
 export type Character = BibleEntity & { kind: 'character' };
 export type Location = BibleEntity & { kind: 'location' };
@@ -420,6 +440,10 @@ export interface SceneEntityLink {
 export interface ProjectBible {
   entities: BibleEntity[];
   links: SceneEntityLink[];
+  /** Tagged text of the scene breakdown (D-171); missing = none. */
+  marks?: BreakdownMark[];
+  /** The project's own breakdown categories (D-171); missing = none. */
+  cats?: BreakdownCat[];
 }
 
 export const emptyBible = (): ProjectBible => ({ entities: [], links: [] });
@@ -1220,6 +1244,7 @@ function normalizeBible(raw: unknown): ProjectBible {
           aliases: Array.isArray(e.aliases) ? e.aliases.map((a) => txt(a)).filter(Boolean) : [],
           images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
           ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
+          ...(okId(e.bd) ? { bd: okId(e.bd) } : {}),
           updatedAt: num(e.updatedAt, 0),
         }))
     : [];
@@ -1229,7 +1254,28 @@ function normalizeBible(raw: unknown): ProjectBible {
         .filter((l) => l && ids.has(str(l.entityId)) && l.sceneId)
         .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: txt(l.note) }))
     : [];
-  return { entities, links };
+  // Scene breakdown (D-171): marks of entities that exist, own categories; empty lists are not kept.
+  const marks = cleanList(b.marks, cleanBreakdownMark, BD_MARKS_MAX).filter((m) => ids.has(m.entityId));
+  const cats = cleanList(b.cats, cleanBreakdownCat, BD_CATS_MAX);
+  return { entities, links, ...(marks.length ? { marks } : {}), ...(cats.length ? { cats } : {}) };
+}
+
+export function cleanBreakdownMark(v: unknown): BreakdownMark | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const entityId = str(v.entityId);
+  const blockId = str(v.blockId);
+  if (!id || !entityId || !blockId || blockId.length > 64) return null;
+  const start = Math.max(0, Math.floor(num(v.start, 0)));
+  const end = Math.max(start, Math.floor(num(v.end, start)));
+  return { id, blockId, start, end, quote: str(v.quote).slice(0, RNOTE_QUOTE_MAX), entityId };
+}
+
+export function cleanBreakdownCat(v: unknown): BreakdownCat | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const name = cleanShortText(txt(v.name), BD_CAT_NAME_MAX);
+  return id && name ? { id, name } : null;
 }
 
 function normalizeRevisions(raw: unknown): RevisionState {

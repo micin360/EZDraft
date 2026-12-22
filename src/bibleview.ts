@@ -1,13 +1,14 @@
 /**
- * Project Bible view: tabs Postavy / Lokace / Rekvizity, real-time search + category filter,
+ * Project Bible view: tabs Postavy / Lokace / Produkční položky (D-171), real-time search + category filter,
  * quick editing (name, category, description, aliases, images), scenes the entity appears in,
  * and suggestions for characters / locations found in the script but missing in the Bible.
  */
 import { backlinks } from './research';
 import { noteName } from './researchview';
-import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
+import { BibleEntity, BibleKind, BIBLE_KINDS, Project, type ProjectBible } from './types';
 import { shortcutLetter } from './keys';
 import type { SceneInfo } from './scenes';
+import { allCats, catInfo, catOf, setCategory } from './breakdowntags';
 import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, removeEntity, scenesOf, titleCase, unknownInScript } from './bible';
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
@@ -67,12 +68,15 @@ interface Draft {
   images: string[];
   /** Day rate as typed ("12 500"). */
   dayRate: string;
+  /** Category of the scene breakdown (D-171). */
+  bd: string;
 }
 
 type DraftField = Exclude<keyof Draft, 'id'>;
-const DRAFT_FIELDS: DraftField[] = ['name', 'category', 'description', 'aliases', 'images', 'dayRate'];
+const DRAFT_FIELDS: DraftField[] = ['name', 'category', 'description', 'aliases', 'images', 'dayRate', 'bd'];
 
-const toDraft = (e: BibleEntity): Draft => ({
+const toDraft = (e: BibleEntity, bible?: ProjectBible): Draft => ({
+  bd: catOf(e, bible),
   id: e.id,
   name: e.name,
   category: e.category,
@@ -253,6 +257,9 @@ export class BibleView {
       if (rate > 0) e.dayRate = rate;
       else delete e.dayRate;
     }
+    // The breakdown category (D-171): the kind follows, so the item may move to another tab.
+    if (!sameField(d, o, 'bd')) setCategory(this.bible, e.id, d.bd);
+    this.tab = e.kind;
     e.updatedAt = Date.now();
     this.draft = this.orig = null;
     this.host.change();
@@ -318,8 +325,16 @@ export class BibleView {
   private renderCategories() {
     const used = this.bible.entities.filter((e) => e.kind === this.tab).map((e) => e.category).filter(Boolean);
     const all = [...new Set([...BIBLE_CATEGORIES[this.tab], ...used])];
-    if (this.category && !all.includes(this.category)) this.category = '';
-    this.catSel.replaceChildren(new Option('Všechny kategorie', ''), ...all.map((c) => new Option(c, c, false, c === this.category)));
+    // Categories of the scene breakdown of this kind (D-171) as `bd:<id>`.
+    const bd = allCats(this.bible).filter((c) => c.kind === this.tab).map((c) => `bd:${c.id}`);
+    if (this.category && !all.includes(this.category) && !bd.includes(this.category)) this.category = '';
+    const group = h('optgroup');
+    group.label = 'Rozpis scény';
+    group.append(...bd.map((v) => new Option(catInfo(v.slice(3), this.bible)?.label ?? v, v, false, v === this.category)));
+    const own = h('optgroup');
+    own.label = 'Vlastní kategorie';
+    own.append(...all.map((c) => new Option(c, c, false, c === this.category)));
+    this.catSel.replaceChildren(new Option('Všechny kategorie', ''), ...(bd.length > 1 ? [group] : []), own);
   }
 
   private renderSuggestions() {
@@ -365,7 +380,7 @@ export class BibleView {
     const q = this.query.trim().toLocaleLowerCase('cs');
     return this.bible.entities
       .filter((e) => e.kind === this.tab)
-      .filter((e) => !this.category || e.category === this.category)
+      .filter((e) => !this.category || (this.category.startsWith('bd:') ? catOf(e, this.bible) === this.category.slice(3) : e.category === this.category))
       .filter((e) => !q || [e.name, e.description, e.category, ...e.aliases].join(' ').toLocaleLowerCase('cs').includes(q))
       .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
   }
@@ -381,7 +396,7 @@ export class BibleView {
           this.query || this.category
             ? 'Nic nenalezeno.'
             : this.tab === 'prop'
-              ? 'Zatím žádné rekvizity. Přidejte je tlačítkem nahoře nebo v Rozpisu scény.'
+              ? 'Zatím žádné produkční položky (rekvizity, kostýmy, vozidla …). Přidejte je tlačítkem nahoře, nebo je označte ve scénáři v režimu rozpisu (Rozpis scény).'
               : `Zatím prázdné. Přidejte ${this.tab === 'character' ? 'postavu' : 'lokaci'} tlačítkem nahoře, nebo je převezměte ze scénáře.`,
         ),
       );
@@ -393,7 +408,8 @@ export class BibleView {
         const item = btn('bible-item' + (e.id === this.selected ? ' selected' : ''), '');
         item.setAttribute('role', 'listitem');
         const text = h('span', 'bible-item-text');
-        text.append(h('strong', '', e.name || 'Bez jména'), h('span', 'muted small', [e.category, `${n} ${n === 1 ? 'scéna' : n >= 2 && n <= 4 ? 'scény' : 'scén'}`].filter(Boolean).join(' · ')));
+        const bdLabel = e.kind === 'location' ? '' : catInfo(catOf(e, this.bible), this.bible)?.label ?? '';
+        text.append(h('strong', '', e.name || 'Bez jména'), h('span', 'muted small', [bdLabel !== e.category ? bdLabel : '', e.category, `${n} ${n === 1 ? 'scéna' : n >= 2 && n <= 4 ? 'scény' : 'scén'}`].filter(Boolean).join(' · ')));
         item.append(avatar(e), text);
         item.addEventListener('click', async () => {
           if (e.id === this.selected || !(await this.confirmLeave())) return;
@@ -432,8 +448,8 @@ export class BibleView {
     const ro = this.host.readOnly();
     if (ro || this.draft?.id !== e.id) this.draft = this.orig = null;
     if (!this.draft) {
-      this.draft = toDraft(e);
-      this.orig = toDraft(e);
+      this.draft = toDraft(e, this.bible);
+      this.orig = toDraft(e, this.bible);
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
@@ -474,6 +490,16 @@ export class BibleView {
     field('Kategorie', cat);
     d.append(dl);
 
+    // The category of the scene breakdown (D-171); another kind's category moves the item to its tab.
+    const bdSel = h('select', 'bible-input');
+    bdSel.disabled = ro;
+    for (const c of allCats(this.bible)) bdSel.append(new Option(c.label, c.id, false, c.id === dr.bd));
+    bdSel.addEventListener('change', () => {
+      dr.bd = bdSel.value;
+      edited();
+    });
+    field('Kategorie rozpisu scény', bdSel);
+
     const desc = h('textarea', 'bible-input');
     desc.rows = 5;
     desc.value = dr.description;
@@ -487,13 +513,13 @@ export class BibleView {
     field('Popis', desc);
 
     // Day rate for the Production Budget (× shooting days the entity appears in).
-    if (e.kind !== 'prop') {
+    {
       const rate = h('input', 'bible-input');
       rate.name = 'dayRate';
       rate.inputMode = 'decimal';
       rate.value = dr.dayRate;
       rate.disabled = ro;
-      rate.placeholder = e.kind === 'character' ? 'Honorář herce za natáčecí den' : 'Pronájem lokace za natáčecí den';
+      rate.placeholder = e.kind === 'character' ? 'Honorář herce za natáčecí den' : e.kind === 'location' ? 'Pronájem lokace za natáčecí den' : 'Pronájem nebo cena za natáčecí den';
       rate.addEventListener('input', () => {
         dr.dayRate = rate.value;
         edited();
@@ -501,16 +527,16 @@ export class BibleView {
       field(`Denní sazba (${this.host.project().budget.currency}) – pro rozpočet × natáčecí dny`, rate);
     }
 
-    if (e.kind !== 'prop') {
+    {
       const al = h('input', 'bible-input');
       al.value = dr.aliases;
       al.disabled = ro;
-      al.placeholder = e.kind === 'character' ? 'Jak se postava píše ve scénáři: PETR, PETŘÍK' : 'Jak se lokace píše v záhlaví: KAVÁRNA U MOSTU';
+      al.placeholder = e.kind === 'character' ? 'Jak se postava píše ve scénáři: PETR, PETŘÍK' : e.kind === 'location' ? 'Jak se lokace píše v záhlaví: KAVÁRNA U MOSTU' : 'Jak se píše ve scénáři: revolver, bouchačka';
       al.addEventListener('input', () => {
         dr.aliases = al.value;
         edited();
       });
-      field(e.kind === 'character' ? 'Jména ve scénáři (aliasy)' : 'Názvy v záhlaví scén (aliasy)', al);
+      field(e.kind === 'character' ? 'Jména ve scénáři (aliasy)' : e.kind === 'location' ? 'Názvy v záhlaví scén (aliasy)' : 'Názvy ve scénáři (aliasy)', al);
     }
 
     // Images (first = avatar) – also part of the draft
