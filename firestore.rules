@@ -144,5 +144,14 @@ service cloud.firestore {
         && (project(pid).owner == request.auth.uid || roleIn(resource.data) == 'admin');
       allow delete: if signedIn() && project(pid).owner == request.auth.uid;
     }
+
+    // What of the notifications an account read and how it mutes projects (#357, D-182): the account's own
+    // document, read and written only by it – only the marks per project (`p`: key -> { r, m, t }), at most 500.
+    match /notifyState/{uid} {
+      allow get, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['p'])
+        && request.resource.data.p is map && request.resource.data.p.size() <= 500;
+    }
   }
 }

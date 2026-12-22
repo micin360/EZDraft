@@ -50,6 +50,9 @@ const PATHS = {
   swap: 'M2.75 5.5h10.5M10.5 2.75l2.75 2.75-2.75 2.75M13.25 10.5H2.75M5.5 7.75 2.75 10.5l2.75 2.75',
   // The stash (#355): a box with a lid – material put aside.
   archive: 'M2 3.25h12v2.5H2zM3 5.75v6.5c0 .4.35.75.75.75h8.5c.4 0 .75-.35.75-.75v-6.5M6.5 8.25h3',
+  // The chat (#357): two speech bubbles; notifications: a bell.
+  chat: 'M2.75 3.25h7.5c.4 0 .75.35.75.75v4.5c0 .4-.35.75-.75.75H6l-2.25 2v-2h-1a.75.75 0 0 1-.75-.75V4c0-.4.35-.75.75-.75ZM11 6.25h2.25c.4 0 .75.35.75.75v4.25c0 .4-.35.75-.75.75h-.75v1.75l-2-1.75H8.5c-.4 0-.75-.35-.75-.75v-1',
+  bell: 'M4.25 11.25V7.5a3.75 3.75 0 0 1 7.5 0v3.75l1.25 1.25H3l1.25-1.25ZM6.75 13.25a1.25 1.25 0 0 0 2.5 0',
   // A footnote (#359, D-177): lines of text with a raised „1“ after the first.
   footnote: 'M2.75 5h6.5M2.75 8.5h10.5M2.75 12h10.5M11.25 3.25 12.5 2.5v3.75',
 } as const;

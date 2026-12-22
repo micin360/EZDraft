@@ -1,0 +1,369 @@
+/* ------------------------------------------------------------------ chat and notifications (#357, D-182) */
+/* The bell and the chat in the top bar: the count over the icon. */
+.btn-badged {
+  position: relative;
+}
+.btn-badged > .badge {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* The chat: a panel at the right edge over every workspace (not modal), under the top bar. */
+.chat-panel {
+  position: fixed;
+  z-index: 40;
+  top: calc(var(--bar-h) + 4px);
+  right: 0;
+  bottom: 28px;
+  width: min(380px, 100vw);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--sh-panel-r);
+}
+.chat-panel[hidden] {
+  display: none;
+}
+.chat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.chat-head h2,
+.notify-head h2 {
+  margin: 0;
+  font-size: var(--fs-head);
+  font-weight: 600;
+}
+.chat-lock {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--notice-weak);
+  color: var(--notice-ink);
+  font-size: var(--fs-sm);
+}
+.chat-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  list-style: none;
+}
+.chat-empty {
+  margin: var(--sp-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.chat-empty[hidden] {
+  display: none;
+}
+.chat-day {
+  margin: var(--sp-2) 0;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  text-align: center;
+}
+.chat-msg {
+  margin: 0 0 var(--sp-2);
+  padding: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-elevated);
+}
+.chat-msg.mine {
+  border-color: var(--accent-weak);
+  background: var(--accent-weak);
+}
+.chat-msg.report {
+  border-style: dashed;
+}
+.chat-msg:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.chat-msg.chat-flash {
+  outline: 2px solid var(--accent);
+}
+.chat-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+.chat-meta time,
+.chat-tag {
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+}
+.chat-text {
+  margin: var(--sp-1) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.chat-gone {
+  color: var(--text-2);
+  font-style: italic;
+}
+.chat-mention {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.chat-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  margin: var(--sp-1) 0 0;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-left: 3px solid var(--border-ctl);
+  border-radius: var(--r-1);
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button.chat-quote:not(:disabled) {
+  cursor: pointer;
+}
+.chat-acts {
+  display: flex;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+.chat-act {
+  min-height: 0;
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-micro);
+}
+.chat-act.danger {
+  color: var(--danger);
+}
+.chat-form {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--border);
+}
+.chat-quote-box {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-1);
+}
+.chat-quote-box[hidden] {
+  display: none;
+}
+.chat-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 2.5em;
+  max-height: 40vh;
+  font: inherit;
+}
+.chat-send {
+  align-self: flex-end;
+}
+.chat-sugg {
+  position: absolute;
+  left: var(--sp-3);
+  bottom: 100%;
+  z-index: 1;
+  min-width: 12rem;
+  margin: 0;
+  padding: var(--sp-1) 0;
+  list-style: none;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  box-shadow: var(--sh-2);
+}
+.chat-sugg[hidden] {
+  display: none;
+}
+.chat-sugg-item {
+  padding: var(--sp-1) var(--sp-3);
+  cursor: pointer;
+}
+.chat-sugg-item[aria-selected='true'] {
+  background: var(--bg-active);
+}
+
+/* The notification centre: a panel under the bell. */
+.notify-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(380px, calc(100vw - 16px));
+  max-height: min(70vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  box-shadow: var(--sh-3);
+}
+.notify-pop[hidden] {
+  display: none;
+}
+.notify-head,
+.notify-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+.notify-foot {
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-sm);
+}
+.notify-tabs {
+  display: flex;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.notify-tab {
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.notify-tab[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text-1);
+  font-weight: 600;
+}
+.notify-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--sp-1) 0;
+  list-style: none;
+}
+.notify-item {
+  display: grid;
+  width: 100%;
+  gap: 2px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.notify-item:hover {
+  background: var(--bg-hover);
+}
+.notify-item.unread {
+  color: var(--text-1);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.notify-item.unread .notify-top {
+  font-weight: 600;
+}
+.notify-text {
+  overflow-wrap: anywhere;
+}
+.notify-time {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+.notify-empty {
+  padding: var(--sp-3);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+/* Přehled postupu */
+.progress-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.pg-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.pg-custom[hidden] {
+  display: none;
+}
+.pg-out {
+  max-height: 40vh;
+  overflow: auto;
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+}
+.pg-acts {
+  display: flex;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.pg-check {
+  display: block;
+  margin: var(--sp-2) 0;
+}
+.pg-rem {
+  display: grid;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+}
+.pg-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.pg-goal {
+  width: 7em;
+}
+.pg-today {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+
+/* The writing reminder: a bar at the bottom right (only in the app – nothing goes out of it). */
+.reminder-bar {
+  position: fixed;
+  z-index: 70;
+  right: var(--sp-4);
+  bottom: calc(28px + var(--sp-3));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: min(520px, calc(100vw - 32px));
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  box-shadow: var(--sh-3);
+}

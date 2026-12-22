@@ -17,6 +17,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
+import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
@@ -57,7 +58,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'chat', ...CONFLICT_COLLECTIONS] as const;
 
 /**
  * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
@@ -347,6 +348,9 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   for (const x of p.stash?.paras ?? []) e.set(`sblk/${x.id}`, s(x));
   // Branches of the project (#358, D-179): one record each; unknown branches write nothing.
   for (const x of p.branches ?? []) e.set(`brn/${x.id}`, s(x));
+  // The chat (#357, D-182): a message one record; the options one setting; an unknown chat writes nothing.
+  for (const x of p.chat ?? []) e.set(`chat/${x.id}`, s(x));
+  if (p.chatOpts) e.set('f/chatOpts', s(p.chatOpts));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -727,6 +731,9 @@ export class SyncEngine {
         stash: ((it, pa) => (it.length || pa.length || base.stash ? { items: it, paras: pa } : undefined))(items('stash'), items('sblk')),
         // Branches (D-179): known here as alternates are; a project that never had one stays without them.
         branches: ((b) => (b.length || base.branches ? b : undefined))(items('brn')),
+        // The chat (D-182): known here as branches are; a project that never had any stays without it.
+        chat: ((c) => (c.length || base.chat ? c : undefined))(items('chat')),
+        chatOpts: get('f/chatOpts', undefined),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -1086,6 +1093,8 @@ export class SyncEngine {
     }
     // Unknown branches (an older file, D-179) delete nothing either.
     if (!p.branches || branchesPartial.has(p)) keep.add('brn');
+    // An unknown chat (an older file, D-182) deletes nothing either.
+    if (!p.chat || chatPartial.has(p)) keep.add('chat');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected

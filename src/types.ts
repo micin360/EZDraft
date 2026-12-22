@@ -2,6 +2,7 @@ import { cleanShortText, stripInvisible } from './shorttext';
 import { cleanTextMarks, type TextMark } from './textmarks';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
+import { cleanChat, cleanChatOpts, type ChatMessage, type ChatOpts } from './chatdata';
 
 export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note' | 'image';
 
@@ -761,6 +762,13 @@ export interface Project {
    * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
    */
   branches?: BranchRecord[];
+  /**
+   * The project's chat (#357, D-182; see chatdata.ts), oldest first. Absent = unknown (an older file): its absence
+   * never deletes anything (sync, merge). Synchronised as `chat`.
+   */
+  chat?: ChatMessage[];
+  /** Options of the chat (the weekly progress report – D-182). Absent = off. Synchronised as `f/chatOpts`. */
+  chatOpts?: ChatOpts;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -2509,5 +2517,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
+    ...((x) => (x ? { chat: x } : {}))(cleanChat(p.chat)),
+    ...((x) => (x ? { chatOpts: x } : {}))(cleanChatOpts(p.chatOpts)),
   };
 }

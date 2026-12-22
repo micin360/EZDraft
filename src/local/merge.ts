@@ -98,7 +98,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
 /** Whole collections that are positions / derived data – never reported (local). */
 // bedge: causal links (D-111), a concurrent edit of one link is merged silently; hrule / ccol: a heading rule and a
 // character's colour (D-147) – cosmetic: rules of both sides united, one changed on both sides = the local one, no record
-const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol']);
+// chat (D-182): a message is never edited, only deleted – one side's deletion wins over the other's unchanged copy
+// (3-way), a deletion on both sides is the same; never a conflict record (nothing of a message is merged in parts).
+const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol', 'chat']);
 /**
  * Collections merged field by field, every field silently (local wins only where both sides changed it):
  * the chronology (D-119) – one side's first ordering must not drop the other side's label; the tags of a
@@ -555,6 +557,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.stash && !remote.stash) delete merged.stash;
   // Branches neither side knows stay unknown (D-179).
   if (!local.branches && !remote.branches) delete merged.branches;
+  // A chat neither side knows stays unknown (D-182).
+  if (!local.chat && !remote.chat) delete merged.chat;
   a.doc.destroy();
   b.doc.destroy();
   // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).
