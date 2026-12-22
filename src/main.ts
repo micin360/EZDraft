@@ -3236,7 +3236,7 @@ async function readByKey(key: string): Promise<string> {
   if (access) {
     const a = await access.file(path, { auto: false });
     if (a.kind === 'cancel') throw new Error('přístup k souboru nebyl povolen.');
-    path = a.path;
+    if (a.kind === 'other') path = a.path;
   }
   return store.peekLocal(path);
 }

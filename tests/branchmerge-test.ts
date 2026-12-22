@@ -149,7 +149,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   const b0 = base();
   const main = clone(b0);
   const br = clone(b0);
-  br.bible.entities.push({ id: 'e1', category: 'character', name: 'Petr', description: 'Hlavní postava.', scenes: [] } as never);
+  br.bible.entities.push({ id: 'e1', kind: 'character', category: '', aliases: [], images: [], updatedAt: 0, name: 'Petr', description: 'Hlavní postava.', scenes: [] } as never);
   main.budget.currency = 'EUR';
   const pl = plan(b0, normalizeProject(clone(main)), normalizeProject(clone(br)));
   eq('the script did not change', pl.items, []);

@@ -42,7 +42,7 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   eq('a project without branches has no section (unknown, never empty)', ['branch' in p, 'branches' in p], [false, false]);
   eq('an empty list stays known (a project whose branches were all removed)', normalizeProject({ ...clone(p), branches: [] }).branches, []);
   eq('a record: unknown state = active, bad times = 0, a long name cut', cleanBranchRecord({ id: 'r1', name: 'x'.repeat(200), state: 'weird', at: 'no', st: -5 }), { id: 'r1', name: 'x'.repeat(80), at: 0, state: 'active', st: 0 });
-  eq('a record without a safe id is dropped', cleanBranches([{ id: '' }, { id: 'a/b' }, { id: 'ok', state: 'merged', m: 7 }]), [{ id: 'ok', name: '', at: 0, state: 'merged', st: 0, m: 7 }]);
+  eq('a record without a safe id is dropped', cleanBranches([{ id: '' }, { id: '__proto__' }, { id: 'ok', state: 'merged', m: 7 }]), [{ id: 'ok', name: '', at: 0, state: 'merged', st: 0, m: 7 }]);
   eq('records: duplicates dropped, at most BRANCHES_MAX', cleanBranches(Array.from({ length: BRANCHES_MAX + 10 }, (_, i) => rec(`r${i % (BRANCHES_MAX + 5)}`)))!.length, BRANCHES_MAX);
   eq('a link: name, main version, time, base (a non-string base = unknown)', cleanBranchLink({ id: 'b1', name: ' Konec ', of: 'Film', at: 5, base: 7 }), { id: 'b1', name: 'Konec', of: 'Film', at: 5, base: '' });
   eq('a link without an id is no link', cleanBranchLink({ name: 'x', base: '{}' }), undefined);
