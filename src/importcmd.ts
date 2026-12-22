@@ -49,6 +49,17 @@ function chooseFile(accept: string): Promise<File | null> {
 }
 
 export function createScriptImport(h: ImportCmdHost) {
+  /** One import at a time (a PDF can take a while to read; a second drop or Ctrl+Shift+O waits for nothing). */
+  let busy = false;
+  const once = async (run: () => Promise<void>) => {
+    if (busy) return void h.notify('Import scénáře už probíhá – počkejte, až se dokončí.');
+    busy = true;
+    try {
+      await run();
+    } finally {
+      busy = false;
+    }
+  };
   const preview = (extra: string[]) => async (src: ImportSource) => {
     const first = await parseImport(src, 'auto', deps);
     first.notes.unshift(...extra);
@@ -76,7 +87,7 @@ export function createScriptImport(h: ImportCmdHost) {
     },
     /** A file on this device (desktop). */
     fromPath(path: string) {
-      return h.opener.openImport(() => h.opener.readImportPath(path), preview([]));
+      return once(() => h.opener.openImport(() => h.opener.readImportPath(path), preview([])));
     },
     /** A File (browser picker, a drop). `count`: how many files were dropped (only the first is imported). */
     fromFile(f: File, count = 1) {
@@ -86,7 +97,7 @@ export function createScriptImport(h: ImportCmdHost) {
         return void h.openProjectFile(f);
       }
       const extra = count > 1 ? [`Přetáhli jste ${count} ${count < 5 ? 'soubory' : 'souborů'} – importuje se jen „${f.name}“.`] : [];
-      return h.opener.openImport(() => fromFile(f), preview(extra));
+      return once(() => h.opener.openImport(() => fromFile(f), preview(extra)));
     },
     chooseFile,
   };

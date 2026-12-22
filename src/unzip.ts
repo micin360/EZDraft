@@ -58,15 +58,22 @@ function directory(b: Uint8Array): Map<string, Entry> {
   return map;
 }
 
+/** Compressed bytes written at once (deflate inflates ~1032× at most: ≤ ~16 MB per piece). */
+const INFLATE_CHUNK = 16 * 1024;
+
 /** Inflates raw deflate data, stopping as soon as more than `max` bytes come out. */
 async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') throw new ZipError('Tento systém neumí rozbalit dokument (chybí DecompressionStream) – aktualizujte ho.');
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  // Written without waiting: the reader below pulls the output and stops early.
-  void writer.write(data as unknown as BufferSource).catch(() => undefined);
-  void writer.close().catch(() => undefined);
   const reader = ds.readable.getReader();
+  // Fed in small pieces while the output is read: a stream inflates a whole written chunk before anything can be
+  // read, so one big write would inflate a zip bomb completely (G4). A piece of 16 kB inflates to ~16 MB at most.
+  let stopped = false;
+  void (async () => {
+    for (let i = 0; i < data.byteLength && !stopped; i += INFLATE_CHUNK) await writer.write(data.subarray(i, i + INFLATE_CHUNK) as unknown as BufferSource);
+    if (!stopped) await writer.close();
+  })().catch(() => undefined);
   const parts: Uint8Array[] = [];
   let total = 0;
   try {
@@ -78,7 +85,9 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
       parts.push(value);
     }
   } catch (e) {
+    stopped = true;
     void reader.cancel().catch(() => undefined);
+    void writer.abort().catch(() => undefined);
     if (e instanceof ZipError) throw e;
     throw new ZipError('Dokument je poškozený (data nejde rozbalit).');
   }

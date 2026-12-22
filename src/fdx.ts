@@ -16,6 +16,9 @@ export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_
 
 export class FdxError extends Error {}
 
+/** Revision sets imported from one file (#301). */
+export const FDX_REVISIONS_MAX = 100;
+
 export interface ParsedFdx {
   meta: Partial<TitleMeta>;
   blocks: Block[];
@@ -221,7 +224,8 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
   if (!used.size) return null;
   const sets = kids(kid(fd, 'Revisions') ?? { name: '', attrs: {}, children: [] }, 'Revision');
   const byId = new Map(sets.map((r) => [(r.attrs.ID ?? '').trim(), r]));
-  const ids = [...used].sort((a, b) => (Number(a) || 0) - (Number(b) || 0) || a.localeCompare(b));
+  // At most FDX_REVISIONS_MAX sets (the lowest ids); marks of others are left out (a hostile file, G4).
+  const ids = [...used].sort((a, b) => (Number(a) || 0) - (Number(b) || 0) || a.localeCompare(b)).slice(0, FDX_REVISIONS_MAX);
   const date = new Date().toISOString();
   const map = new Map<string, Revision>();
   ids.forEach((id, i) => {
@@ -234,7 +238,10 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
   const current = map.get(active) ?? map.get(ids[ids.length - 1])!;
   current.locked = false;
   const out: Record<string, BlockRevision> = {};
-  for (const [blockId, m] of marks) out[blockId] = { m: m.map(([a, b, id]) => [a, b, map.get(id)!.id]) };
+  for (const [blockId, m] of marks) {
+    const kept = m.filter(([, , id]) => map.has(id)).map(([a, b, id]): [number, number, string] => [a, b, map.get(id)!.id]);
+    if (kept.length) out[blockId] = { m: kept };
+  }
   return { active: false, current: current.id, list: [...map.values()], marks: out };
 }
 

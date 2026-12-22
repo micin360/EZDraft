@@ -2227,7 +2227,7 @@ const opener: ProjectOpener = new ProjectOpener({
 const scriptImport = createScriptImport({
   opener,
   notify: (msg) => void notify(msg),
-  openProjectFile: (f) => void opener.openChosen(async () => ({ path: null, name: f.name, content: await f.text() })).catch(() => undefined),
+  openProjectFile: (f) => void opener.openChosen(() => openChosenFile(f)).catch(() => undefined),
 });
 installFileDrop({ accepts: () => !keyContext(document, null).modalOpen, dropped: (f, n) => void scriptImport.fromFile(f, n) });
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */

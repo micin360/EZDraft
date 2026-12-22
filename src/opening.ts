@@ -1057,7 +1057,8 @@ export class ProjectOpener {
     }
     if (isJson) return { kind: 'project', project: normalizeProject(JSON.parse(f.content)) };
     // Plain text laid out like a printed screenplay (#301): elements by their indentation, else Fountain.
-    const lines = /\.txt$/i.test(f.name) ? textLines(f.content) : null;
+    // Only up to the import limit (20 MB, D-150); a larger text is read as Fountain as before.
+    const lines = /\.txt$/i.test(f.name) && f.content.length <= IMPORT_MAX_BYTES.txt ? textLines(f.content) : null;
     if (lines && looksLaidOut(lines)) {
       const r = layoutToScript(lines);
       const p = newProject(r.blocks.length ? r.blocks : undefined);

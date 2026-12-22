@@ -12,10 +12,13 @@ import { kid, kids, parseXml, type XNode } from './fdx';
 import { isAllCaps, looksLaidOut, type LayoutLine } from './layoutimport';
 import { SCENE_RE } from './scenes';
 import { openZip } from './unzip';
+
+/** Characters of one paragraph (as IMPORT_MAX_CHARS – no import from scriptimport, it imports this module). */
+const IMPORT_LINE_MAX = 200_000;
 import type { ElementType } from './types';
 
 /** Unpacked size caps (bytes) of the parts read. */
-export const DOCX_LIMITS = { document: 40 * 1024 * 1024, styles: 8 * 1024 * 1024 };
+export const DOCX_LIMITS = { document: 24 * 1024 * 1024, styles: 8 * 1024 * 1024 };
 
 export interface DocxContent {
   /** Paragraphs with their layout. */
@@ -176,7 +179,8 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxContent> {
     }
     const { text: raw, caps, pageBreak } = paraText(p);
     const lead = /^[ \t]*/.exec(raw)![0];
-    const text = raw.slice(lead.length).replace(/\t/g, ' ').replace(/\s+$/, '');
+    if (raw.length > IMPORT_LINE_MAX) throw new Error('Dokument obsahuje příliš dlouhý odstavec.');
+    const text = raw.slice(lead.length).replace(/\t/g, ' ').trimEnd();
     const ind = kid(ppr, 'w:ind');
     const indent = (twipsToChars(attr(ind, 'left') ?? attr(ind, 'start')) ?? st.indent ?? 0) + [...lead].reduce((n, ch) => n + (ch === '\t' ? 5 : 1), 0);
     if (text) {

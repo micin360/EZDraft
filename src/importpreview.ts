@@ -47,6 +47,8 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
   return new Promise((resolve) => {
     let result = first;
     let mode: TextMode = 'auto';
+    /** Only the latest reading counts (a slower earlier one never overwrites it). */
+    let reading = 0;
     const d = el('dialog', 'prompt-dialog import-preview');
     d.setAttribute('aria-labelledby', 'import-preview-title');
     const form = el('form');
@@ -77,14 +79,18 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
         r.addEventListener('change', async () => {
           if (!r.checked) return;
           mode = m;
+          const mine = ++reading;
           okBtn.disabled = true;
           summary.textContent = 'Načítám…';
+          let next: ImportResult;
           try {
-            result = await reparse(m);
+            next = await reparse(m);
           } catch (e) {
-            summary.textContent = e instanceof Error ? e.message : String(e);
+            if (mine === reading) summary.textContent = e instanceof Error ? e.message : String(e);
             return;
           }
+          if (mine !== reading) return;
+          result = next;
           okBtn.disabled = false;
           render();
         });

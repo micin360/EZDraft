@@ -65,7 +65,7 @@ dialog.import-preview {
   background: var(--paper);
   color: var(--ink);
   font-family: 'Courier Prime', 'Courier New', Courier, monospace;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   line-height: 1.35;
 }
 .ip-list:focus-visible {
@@ -80,7 +80,7 @@ dialog.import-preview {
 }
 .ip-type {
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--paper-muted);
   text-align: right;
   padding-top: 2px;

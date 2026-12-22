@@ -26,6 +26,8 @@ const stripEmphasis = (s: string) => s.replace(/(\*{1,3}|_)(.+?)\1/g, '$2');
 const stripSceneNumber = (s: string) => s.replace(/\s*#[^#]*#\s*$/, '');
 
 function isCharacterCue(t: string): boolean {
+  // A cue is short; a long line is never matched by the patterns below (a hostile file, G4).
+  if (t.length > 200) return false;
   const name = t
     .replace(/\s*\^$/, '')
     .replace(/\(.*\)\s*$/, '')
@@ -40,21 +42,53 @@ export interface ParsedFountain {
   notes: { blockId: string; text: string }[];
 }
 
-/** A note's place in the text while parsing (private-use characters, never in a script). */
-const NOTE_AT = /\uE010(\d+)\uE011/g;
-const HAS_NOTE = /\uE010\d+\uE011/;
 /** Characters of one imported note. */
 const NOTE_MAX = 10_000;
+/** Notes kept from one file (a hostile file must not make millions, G4). */
+export const FOUNTAIN_NOTES_MAX = 5_000;
+
+const countNl = (s: string) => {
+  let n = 0;
+  for (let i = s.indexOf('\n'); i >= 0; i = s.indexOf('\n', i + 1)) n++;
+  return n;
+};
+
+/**
+ * `open … close` sections cut out of the text (boneyard, notes) in one pass – unclosed ones stay as text (as the
+ * patterns did). `found` gets each section's inner text and the line it started on in the text that remains.
+ */
+function cutOut(text: string, open: string, close: string, found?: (inner: string, line: number) => void): string {
+  const out: string[] = [];
+  let at = 0;
+  let line = 0;
+  for (;;) {
+    const s = text.indexOf(open, at);
+    if (s < 0) break;
+    const e = text.indexOf(close, s + open.length);
+    // No close after this open: none after any later open either.
+    if (e < 0) break;
+    let before = text.slice(at, s);
+    // "jde [[x]] domů" → "jde domů" (one space left).
+    if (found && before.endsWith(' ') && text[e + close.length] === ' ') before = before.slice(0, -1);
+    out.push(before);
+    line += countNl(before);
+    found?.(text.slice(s + open.length, e), line);
+    at = e + close.length;
+  }
+  out.push(text.slice(at));
+  return out.join('');
+}
 
 export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
-  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/[\uE010\uE011]/g, '');
-  text = text.replace(/\/\*[\s\S]*?\*\//g, ''); // boneyard
-  const found: string[] = [];
-  // Notes: dropped, or (an import, #301) kept as a mark where they were – one line, so the layout of the rest stays.
-  text = text.replace(/\[\[([\s\S]*?)\]\]/g, (_, n: string) => {
-    if (!opts.notes) return '';
+  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+  text = cutOut(text, '/*', '*/'); // boneyard
+  // Notes: out of the text as before (so every element is recognised the same); on an import (#301) kept with the
+  // line they were on – then given to the element of that line (or the one before it).
+  const found: { text: string; line: number }[] = [];
+  text = cutOut(text, '[[', ']]', (n, line) => {
+    if (!opts.notes || found.length >= FOUNTAIN_NOTES_MAX) return;
     const t = n.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
-    return t ? `\uE010${found.push(t) - 1}\uE011` : '';
+    if (t) found.push({ text: t, line });
   });
   const lines = text.split('\n');
   const meta: Partial<TitleMeta> = {};
@@ -62,21 +96,21 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
 
   // ---- Title page ----
   const first = lines.findIndex((l) => l.trim() !== '');
-  const tm = first >= 0 ? lines[first].match(/^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
+  const tm = first >= 0 && lines[first].length <= 1000 ? lines[first].match(/^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
   if (tm && KNOWN_KEYS.has(tm[1].toLowerCase())) {
     let key: keyof TitleMeta | null = null;
     for (i = first; i < lines.length; i++) {
       const l = lines[i];
       if (l.trim() === '') break;
-      const m = l.match(/^([A-Za-z][A-Za-z ]*?)\s*:(.*)$/);
+      const m = l.length <= 1000 ? l.match(/^([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
       let value: string;
       if (m && !/^\s/.test(l)) {
-        key = TITLE_KEYS[m[1].toLowerCase()] ?? null;
+        key = Object.prototype.hasOwnProperty.call(TITLE_KEYS, m[1].toLowerCase()) ? TITLE_KEYS[m[1].toLowerCase()] : null;
         value = m[2];
       } else {
         value = l;
       }
-      const v = stripEmphasis(value.replace(NOTE_AT, '').trim());
+      const v = stripEmphasis(value.trim());
       if (key && v) meta[key] = meta[key] ? `${meta[key]}\n${v}` : v;
     }
   }
@@ -92,7 +126,9 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   let inDialogue = false;
   let lastScene: Block | null = null;
 
-  for (; i < lines.length; i++) {
+  // The number of elements once each line is read: a note on that line belongs to the last of them.
+  const upTo: number[] = new Array(lines.length).fill(0);
+  for (; i < lines.length; upTo[i] = blocks.length, i++) {
     const raw = lines[i];
     const t = raw.trim();
     const last = blocks[blocks.length - 1];
@@ -169,29 +205,10 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   }
 
   const notes: ParsedFountain['notes'] = [];
-  if (found.length) {
-    // The marks out of the text; a note alone on its line belongs to the element before it (else after).
-    const kept: Block[] = [];
-    let orphan: number[] = [];
-    for (const b of blocks) {
-      const at: number[] = [];
-      const clean = (t: string) => t.replace(NOTE_AT, (_, i: string) => (at.push(Number(i)), '')).replace(/[ ]{2,}/g, ' ').replace(/^[ \n]+|[ \n]+$/g, '');
-      const had = HAS_NOTE.test(b.text) || (b.synopsis !== undefined && HAS_NOTE.test(b.synopsis));
-      if (had) {
-        b.text = clean(b.text);
-        if (b.synopsis !== undefined) b.synopsis = clean(b.synopsis);
-      }
-      if (had && !b.text && b.type !== 'scene') {
-        const prev = kept[kept.length - 1];
-        if (prev) for (const i of at) notes.push({ blockId: prev.id, text: found[i] });
-        else orphan.push(...at);
-        continue;
-      }
-      kept.push(b);
-      for (const i of [...orphan, ...at]) notes.push({ blockId: b.id, text: found[i] });
-      orphan = [];
-    }
-    blocks.splice(0, blocks.length, ...kept);
+  for (const n of found) {
+    // Before the first element (title page): the first one.
+    const b = blocks[Math.max(0, (upTo[n.line] ?? blocks.length) - 1)];
+    if (b) notes.push({ blockId: b.id, text: n.text });
   }
   return { meta, blocks, notes };
 }

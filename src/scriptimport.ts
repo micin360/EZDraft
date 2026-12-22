@@ -115,6 +115,8 @@ export function decodeText(b: Uint8Array): string {
 
 /** Inline Markdown → plain text: links keep their text, images and HTML tags go, emphasis marks go. */
 export function mdInline(s: string): string {
+  // A very long line stays as it is (the patterns are not for megabytes, G4).
+  if (s.length > 5_000) return s;
   const esc: string[] = [];
   let t = s.replace(/\\([\\`*_{}[\]()#+\-.!>~|<])/g, (_, c: string) => `\uE000${esc.push(c) - 1}\uE001`);
   t = t
@@ -144,8 +146,8 @@ export function markdownToFountain(src: string): string {
     const end = lines.findIndex((l, j) => j > 0 && /^(---|\.\.\.)\s*$/.test(l));
     if (end > 0) {
       for (const l of lines.slice(1, end)) {
-        const m = /^\s*([\p{L}][\p{L} ]*?)\s*:\s*(.*)$/u.exec(l);
-        const key = m ? FRONT_KEYS[m[1].toLowerCase()] : undefined;
+        const m = l.length <= 1000 ? /^\s*([\p{L}][\p{L} ]*?)\s*:\s*(.*)$/u.exec(l) : null;
+        const key = m && Object.prototype.hasOwnProperty.call(FRONT_KEYS, m[1].toLowerCase()) ? FRONT_KEYS[m[1].toLowerCase()] : undefined;
         if (key && m![2].trim()) title.push(`${key}: ${m![2].trim().replace(/^["']|["']$/g, '')}`);
       }
       i = end + 1;
@@ -166,9 +168,14 @@ export function markdownToFountain(src: string): string {
       out.push(raw);
       continue;
     }
-    const h = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw);
+    const h = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(raw);
     if (h) {
-      const text = mdInline(h[2]).trim();
+      // Closing #s by hand (a pattern here was slow on long lines, G4).
+      let body = h[2].trimEnd();
+      let k = body.length;
+      while (k > 0 && body[k - 1] === '#') k--;
+      if (k < body.length && (k === 0 || body[k - 1] === ' ' || body[k - 1] === '\t')) body = body.slice(0, k).trimEnd();
+      const text = mdInline(body).trim();
       if (!text) continue;
       if (/^(INT|EXT|EST|I\/E|INT\.?\/EXT|EXT\.?\/INT|GAMEPLAY|CINEMATIC)[.\s]/i.test(text)) out.push('', `.${text}`, '');
       else if (h[1] === '#' && !seen && !title.some((t) => t.startsWith('Title:'))) title.unshift(`Title: ${text}`);
@@ -181,7 +188,7 @@ export function markdownToFountain(src: string): string {
       continue;
     }
     let t = raw;
-    const q = /^\s{0,3}>\s?(.*)$/.exec(t);
+    const q = /^ {0,3}>[ ]?(.*)$/.exec(t);
     // A quote loses its mark; "> CUT TO:" and ">centered<" stay Fountain.
     if (q && !/^[^a-z]*:$/u.test(q[1].trim()) && !/<\s*$/.test(q[1])) t = q[1];
     t = t.replace(/^(\s*)[-*+]\s+(?=\S)/, '$1');
@@ -220,9 +227,18 @@ const plural = (n: number, one: string, few: string, many: string) => `${n} ${n 
  */
 export async function parseImport(src: ImportSource, mode: TextMode = 'auto', deps: ImportDeps = {}): Promise<ImportResult> {
   const format = importFormat(src.name, src.bytes);
+  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${src.name.slice(-120)}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
   if (!format) throw new ImportError('Tento soubor nejde importovat jako scénář. Podporované formáty: Final Draft (.fdx), Fountain, prostý text (.txt), Markdown (.md), Word (.docx) a PDF.');
   const max = IMPORT_MAX_BYTES[format];
   if (src.bytes.byteLength > max) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(max / (1024 * 1024))} MB).`);
+  const longLine = (text: string) => {
+    // A line longer than an element may be is refused before anything parses it (G4).
+    for (let at = 0, nl = 0; at < text.length; at = nl + 1) {
+      nl = text.indexOf('\n', at);
+      if (nl < 0) nl = text.length;
+      if (nl - at > IMPORT_MAX_CHARS) throw new ImportError('Soubor obsahuje příliš dlouhý řádek.');
+    }
+  };
   const notes: string[] = [];
   try {
     if (format === 'fdx') {
@@ -250,6 +266,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       return { format, meta: f.meta, blocks: finish(f.blocks), sceneLock: null, notes, layout, modes: true, revisions: null, scriptNotes: f.notes };
     }
     const text = decodeText(src.bytes);
+    longLine(text);
     if (format === 'md') {
       const f = parseFountain(markdownToFountain(text), { notes: true });
       return { format, meta: f.meta, blocks: finish(f.blocks), sceneLock: null, notes, layout: false, modes: false, revisions: null, scriptNotes: f.notes };

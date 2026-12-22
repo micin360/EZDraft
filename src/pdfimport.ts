@@ -68,17 +68,22 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     const lh = median(deltas, 12);
     lines.forEach((l, li) => {
       const its = l.items.sort((a, b) => a.x - b.x);
-      const segs: Seg[] = [];
+      // Pieces collected in arrays (never a growing string tested again and again – a hostile page has many, G4).
+      const segs: (Seg & { parts: string[]; endsSpace: boolean })[] = [];
       for (const it of its) {
         const s = segs[segs.length - 1];
         const gap = s ? it.x - s.x1 : 0;
-        if (!s || gap > 2.5 * cw) segs.push({ x0: it.x, x1: it.x + Math.max(it.w, 0), text: it.str });
+        const startsSpace = it.str.length > 0 && it.str[0].trim() === '';
+        const endsSpace = it.str.length > 0 && it.str[it.str.length - 1].trim() === '';
+        if (!s || gap > 2.5 * cw) segs.push({ x0: it.x, x1: it.x + Math.max(it.w, 0), text: '', parts: [it.str], endsSpace });
         else {
-          const space = gap > 0.3 * cw && !/\s$/.test(s.text) && !/^\s/.test(it.str);
-          s.text += (space ? ' ' : '') + it.str;
+          if (gap > 0.3 * cw && !s.endsSpace && !startsSpace) s.parts.push(' ');
+          s.parts.push(it.str);
+          s.endsSpace = endsSpace;
           s.x1 = Math.max(s.x1, it.x + Math.max(it.w, 0));
         }
       }
+      for (const s of segs) s.text = s.parts.join('');
       // Revision marks: a lone asterisk at the right edge.
       const kept = segs.filter((s) => !(s.text.trim() === '*' && s.x0 > p.width * 0.75)).map((s) => ({ ...s, text: s.text.replace(/\s+/g, ' ').trim() }));
       if (!kept.length) return;
@@ -92,8 +97,13 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     const x = Math.round(l.segs[0].x0 / cw);
     lefts.set(x, (lefts.get(x) ?? 0) + 1);
   }
-  const many = [...lefts.entries()].filter(([, n]) => n > 2).map(([x]) => x);
-  const margin = (many.length ? Math.min(...many) : Math.min(...lefts.keys(), 0)) * cw;
+  let many = Infinity;
+  let least = Infinity;
+  for (const [x, n] of lefts) {
+    least = Math.min(least, x);
+    if (n > 2) many = Math.min(many, x);
+  }
+  const margin = (Number.isFinite(many) ? many : Number.isFinite(least) ? least : 0) * cw;
 
   const out: LayoutLine[] = [];
   let dual: { left: number; right: number } | null = null;
