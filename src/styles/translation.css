@@ -23,6 +23,9 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
+}
+.tr-head,
+.tr-list {
   max-width: 1400px;
   margin: 0 auto;
 }
@@ -39,6 +42,9 @@
 .tr-list {
   display: flex;
   flex-direction: column;
+}
+.tr-list > .tr-row {
+  width: 100%;
 }
 .tr-row {
   padding: 6px 0;
