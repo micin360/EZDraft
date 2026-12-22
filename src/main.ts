@@ -2022,7 +2022,7 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  // A writing sprint counts what was typed here so far, never what this brings (#300, D-150).
+  // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
