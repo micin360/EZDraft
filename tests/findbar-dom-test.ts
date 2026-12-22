@@ -1,0 +1,194 @@
+// Najít a nahradit (#340, D-166) in the real ScriptEditor and FindBar: Nahradit and Nahradit vše are one step
+// of Zpět / Znovu each (D-140, text and synopses together), a stale span is left, read-only never changes
+// anything, the keys open the bar only where the script is on screen, the options survive a restart (device
+// setting), the commands are in the registry with their shortcuts.
+import { settle } from './dom-setup';
+import type { Block } from '../src/types';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { FindBar } = await import('../src/findbar');
+const { getCommand } = await import('../src/commands');
+const { getSetting, storageChanged } = await import('../src/settings');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const B = (id: string, text: string, type: Block['type'] = 'action', synopsis?: string): Block => ({ id, type, text, ...(synopsis ? { synopsis } : {}) });
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+let changes = 0;
+const root = document.createElement('div');
+root.contentEditable = 'true';
+const mount = document.createElement('div');
+mount.append(root);
+document.body.append(mount);
+const ed = new ScriptEditor(root, { change: () => changes++, caret: () => {} });
+const start = [B('s1', 'INT. KAVÁRNA – DEN', 'scene', 'Petr čeká.'), B('a1', 'Petr sedí. PETR vstane, petrklíč.'), B('c1', 'PETR', 'character'), B('d1', 'Ahoj.', 'dialogue')];
+const texts = () => ed.getBlocks().map((b) => `${b.id}:${b.text}${b.synopsis ? `|${b.synopsis}` : ''}`);
+ed.load(start.map((b) => ({ ...b })));
+await settle();
+const startTexts = texts();
+
+// ---- the editor's step
+{
+  changes = 0;
+  const n = ed.replaceSpans(
+    [
+      { blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Petr', text: 'Jan' },
+      { blockId: 'a1', field: 'text', start: 11, end: 15, expect: 'PETR', text: 'JAN' },
+      { blockId: 's1', field: 'synopsis', start: 0, end: 4, expect: 'Petr', text: 'Jan' },
+      { blockId: 'c1', field: 'text', start: 0, end: 4, expect: 'PAVEL', text: 'X' }, // stale: left
+      { blockId: 'gone', field: 'text', start: 0, end: 1, expect: 'x', text: 'y' }, // no such element
+    ],
+    { blockId: 'a1', offset: 0 },
+  );
+  eq('E1 replaced spans counted (stale and missing left)', n, 3);
+  eq('E1 … text and synopsis changed', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:PETR', 'd1:Ahoj.']);
+  eq('E1 … one change event', changes, 1);
+  ed.undo();
+  eq('E2 one Zpět gives back all of it (synopsis too)', texts(), startTexts);
+  ed.redo();
+  eq('E3 one Znovu redoes all of it', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:PETR', 'd1:Ahoj.']);
+  ed.undo();
+  eq('E4 nothing to replace = no step (Zpět then does nothing more)', ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Nic', text: 'x' }]), 0);
+  ed.undo();
+  eq('E4 … the script as at the start', texts(), startTexts);
+  root.contentEditable = 'false';
+  eq('E5 read-only: nothing replaced', ed.replaceSpans([{ blockId: 'a1', field: 'text', start: 0, end: 4, expect: 'Petr', text: 'Jan' }]), 0);
+  root.contentEditable = 'true';
+  eq('E5 … the script unchanged', texts(), startTexts);
+}
+
+// ---- the bar
+let available = true;
+let canEdit = true;
+const bar = new FindBar({ editor: ed, mount, available: () => available, canEdit: () => canEdit, mac: false });
+const q = <T extends Element>(sel: string) => bar.host.querySelector<T>(sel)!;
+const input = () => bar.host.querySelectorAll<HTMLInputElement>('.find-input')[0];
+const replaceInput = () => bar.host.querySelectorAll<HTMLInputElement>('.find-input')[1];
+const key = (k: string, init: KeyboardEventInit = {}, target: EventTarget = document) => {
+  const e = new KeyboardEvent('keydown', { key: k, code: k.length === 1 ? `Key${k.toUpperCase()}` : k, bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(e);
+  return e;
+};
+const type = async (el: HTMLInputElement, text: string) => {
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(20);
+};
+const counter = () => q('.find-count').textContent;
+const total = () => counter()?.replace(/^\d+ /, '');
+/** F3 until the first match is current. */
+const toFirst = () => {
+  for (let i = 0; i < 10 && !counter()?.startsWith('1 z'); i++) key('F3');
+};
+const buttons = () => [...bar.host.querySelectorAll<HTMLButtonElement>('button')];
+const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
+{
+  eq('B0 the bar starts closed', bar.isOpen, false);
+  available = false;
+  const off = key('f', { ctrlKey: true });
+  eq('B1 Ctrl+F where the script is not on screen: not ours (the browser / Rešerše keep it)', [bar.isOpen, off.defaultPrevented], [false, false]);
+  available = true;
+  // No caret in the script: the bar starts at the first match (otherwise at the first after the caret).
+  window.getSelection()?.removeAllRanges();
+  const on = key('f', { ctrlKey: true });
+  eq('B2 Ctrl+F opens the bar and takes the key', [bar.isOpen, on.defaultPrevented], [true, true]);
+  eq('B2 … the replace row hidden', q<HTMLElement>('.find-replace-row').hidden, true);
+  await type(input(), 'petr');
+  eq('B3 counter (text and synopsis, case-insensitive)', counter(), '1 z 5');
+  key('Enter', {}, input());
+  eq('B4 Enter = next', counter(), '2 z 5');
+  key('Enter', { shiftKey: true }, input());
+  key('Enter', { shiftKey: true }, input());
+  eq('B4 Shift+Enter twice = previous, round to the last', counter(), '5 z 5');
+  key('F3');
+  eq('B4 F3 = next (round to the first)', counter(), '1 z 5');
+  // Celá slova: petrklíč out.
+  buttons().find((b) => b.textContent === 'Slova')!.click();
+  eq('B5 whole words: 4 matches (the current one stays)', total(), 'z 4');
+  eq('B5 … the option is stored on the device', getSetting('findOptions').wholeWord, true);
+  eq('B5 … pressed', buttons().find((b) => b.textContent === 'Slova')!.getAttribute('aria-pressed'), 'true');
+  // A restart: the stored value is read again.
+  storageChanged(null);
+  eq('B6 after a restart the options are still there', getSetting('findOptions').wholeWord, true);
+  // Only the character type (Kde ▾).
+  q<HTMLButtonElement>('.find-where').click();
+  const labels = [...bar.host.querySelectorAll('.find-check')].map((l) => l.textContent?.trim());
+  eq('B7 the types come from the registry (Záběr, Obecný, Nový akt too)', ['Záběr', 'Obecný', 'Nový akt'].every((t) => labels.includes(t)), true);
+  const checkOf = (t: string) => [...bar.host.querySelectorAll<HTMLLabelElement>('.find-check')].find((l) => l.textContent?.trim() === t)!.querySelector('input')!;
+  for (const t of ['Scéna', 'Akce', 'Poznámka', 'Dialog', 'Přechod', 'Záběr', 'Obecný', 'Nový akt']) {
+    const c = checkOf(t);
+    c.checked = false;
+    c.dispatchEvent(new Event('change'));
+  }
+  eq('B7 … only Postava: the cue and the synopsis', total(), 'z 2');
+  checkOf('Synopse scén').checked = false;
+  checkOf('Synopse scén').dispatchEvent(new Event('change'));
+  eq('B7 … without synopses: the cue only', total(), 'z 1');
+  btn('Všechny typy').click();
+  checkOf('Synopse scén').checked = true;
+  checkOf('Synopse scén').dispatchEvent(new Event('change'));
+  eq('B7 … all types and the synopses again', total(), 'z 4');
+  key('Escape', {}, checkOf('Scéna'));
+  eq('B8 Esc in the popover closes the popover only', [q<HTMLElement>('.find-where-pop').hidden, bar.isOpen], [true, true]);
+}
+
+// ---- replacing
+{
+  key('h', { ctrlKey: true });
+  eq('R1 Ctrl+H shows the replace row', q<HTMLElement>('.find-replace-row').hidden, false);
+  replaceInput().value = 'jan';
+  // The first match is the synopsis (s1); Nahradit replaces it and moves on.
+  toFirst();
+  btn('Nahradit').click();
+  eq('R2 Nahradit: the current one (case kept: Petr → Jan), the next is current', [texts()[0], counter()], ['s1:INT. KAVÁRNA – DEN|Jan čeká.', '1 z 3']);
+  key('Enter', {}, replaceInput());
+  eq('R3 Enter in the replacement = Nahradit (the next one: Petr in a1)', texts()[1], 'a1:Jan sedí. PETR vstane, petrklíč.');
+  ed.undo();
+  ed.undo();
+  eq('R4 two Zpět = both single replacements back', texts(), startTexts);
+  await wait(200);
+  btn('Nahradit vše').click();
+  eq('R5 Nahradit vše: every whole word, case kept', texts(), ['s1:INT. KAVÁRNA – DEN|Jan čeká.', 'a1:Jan sedí. JAN vstane, petrklíč.', 'c1:JAN', 'd1:Ahoj.']);
+  eq('R5 … said, with how to undo it', /Nahrazeno: 4 výskyty/.test(q('.find-status').textContent ?? ''), true);
+  ed.undo();
+  eq('R6 one Zpět = all of them back', texts(), startTexts);
+  ed.redo();
+  eq('R6 … one Znovu = all again', texts()[2], 'c1:JAN');
+  ed.undo();
+  // A replacement that contains the query is not found again (Nahradit moves past it).
+  await type(input(), 'Ahoj');
+  replaceInput().value = 'Ahoj, ahoj';
+  btn('Nahradit').click();
+  eq('R7 a replacement containing the query: replaced once', texts()[3], 'd1:Ahoj, ahoj.');
+  ed.undo();
+}
+
+// ---- read-only
+{
+  canEdit = false;
+  bar.refresh();
+  await wait(200);
+  eq('O1 read-only: the replace row and its toggle hidden', [q<HTMLElement>('.find-replace-row').hidden, q<HTMLElement>('.find-toggle-replace').hidden], [true, true]);
+  key('h', { ctrlKey: true });
+  eq('O2 Ctrl+H in read-only: searching only', q<HTMLElement>('.find-replace-row').hidden, true);
+  canEdit = true;
+}
+
+// ---- close, commands
+{
+  key('Escape', {}, input());
+  eq('C1 Esc closes the bar', bar.isOpen, false);
+  eq('C2 the commands with their shortcuts', ['find.open', 'find.replace', 'find.next', 'find.prev'].map((id) => getCommand(id)?.keys), ['Ctrl+F', 'Ctrl+H', 'F3', 'Shift+F3']);
+  eq('C3 replace needs a writable project', getCommand('find.replace')?.when, { script: true, write: true });
+  getCommand('find.open')!.run();
+  eq('C4 the command opens the bar', bar.isOpen, true);
+  eq('C5 the tooltips name the shortcuts', ['Hledat ve scénáři (Ctrl+F)', 'Další výskyt (Enter, F3)'].every((t) => [...bar.host.querySelectorAll('[title]')].some((e) => e.getAttribute('title') === t)), true);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

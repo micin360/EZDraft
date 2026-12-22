@@ -15,6 +15,7 @@ import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from
 import { rebaseStep, sameBlocks } from './undorebase';
 import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
+import { applyEdits, type SpanEdit } from './findreplace';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -203,6 +204,42 @@ export class ScriptEditor {
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();
+  }
+
+  /**
+   * Najít a nahradit (#340, D-166): spans of elements' text and of synopses replaced in one step of Zpět /
+   * Znovu (D-140), the way typing changes them (no smart typing). A span that no longer says what it
+   * expects (the script changed since the search) is left as it is. `caret`: where Zpět puts the caret.
+   * The focus stays where it is (the find bar). Returns how many spans were replaced (0 = no step).
+   */
+  replaceSpans(edits: readonly SpanEdit[], caret?: { blockId: string; offset: number }): number {
+    if (this.root.contentEditable === 'false') return 0; // read-only
+    const groups = new Map<string, SpanEdit[]>();
+    for (const e of edits) {
+      const k = `${e.field}:${e.blockId}`;
+      const list = groups.get(k);
+      if (list) list.push(e);
+      else groups.set(k, [e]);
+    }
+    const apply: (() => void)[] = [];
+    let applied = 0;
+    for (const list of groups.values()) {
+      const { blockId, field } = list[0];
+      const el = this.blockEl(blockId);
+      if (!el) continue;
+      const r = applyEdits(field === 'text' ? textOf(el) : (this.meta.get(blockId)?.synopsis ?? ''), list);
+      if (!r.applied) continue;
+      applied += r.applied;
+      apply.push(field === 'text' ? () => this.setText(el, r.text) : () => this.setMeta(blockId, { synopsis: r.text }));
+    }
+    if (!applied) return 0;
+    this.record();
+    const at = caret ? this.blockEl(caret.blockId) : null;
+    if (caret && at) this.undoStack[this.undoStack.length - 1].caret = { id: caret.blockId, index: this.els().indexOf(at), offset: caret.offset };
+    for (const f of apply) f();
+    this.popup.hide();
+    this.changed();
+    return applied;
   }
 
   /**

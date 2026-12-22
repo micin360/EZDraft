@@ -6,6 +6,7 @@
 
 import { parseZoom } from './contentzoom';
 import { parseRecent } from './commands';
+import { DEFAULT_FIND_OPTIONS, parseFindOptions, writeFindOptions, type FindOptions } from './findreplace';
 
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
@@ -66,6 +67,8 @@ const DEFS = {
   // Smart typing in the script (#299): device preferences, on by default; only new typing.
   autoCapitalize: { key: 'aidraft.script.autoCapitalize', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   smartPunctuation: { key: 'aidraft.script.smartPunctuation', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  /** The find bar's options (#340, D-166); the query itself is never stored. */
+  findOptions: { key: 'aidraft.script.findOptions', def: { ...DEFAULT_FIND_OPTIONS }, parse: parseFindOptions, write: writeFindOptions } as Def<FindOptions>,
   // The one-time message that the pages now break as the industry standard (#298): told once on this device.
   paginationNotice: { key: 'aidraft.notice.pagination', def: 'new', parse: oneOf<'new' | 'seen'>('new', 'seen'), write: (v: 'new' | 'seen') => v } as Def<'new' | 'seen'>,
   // The live word count in the status bar (#300): a view preference of this device, shown by default.
