@@ -75,6 +75,7 @@ eq('… the same for two selected cards', [both.disabled, labels(both.submenu!)]
 
 // The locked canvas (D-090): the card's menu as the inspector – no „Přiřadit“ / „Stav“ menu, only why; nothing
 // added (not even the suggested statuses, which are the project's, not the canvas').
+const opened = statusMenu(); // a card's menu opened before the canvas gets locked
 board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
 await settle();
 const lockedItems = (board['tagMenus']([A.id, B.id]) as MenuItem[]).filter((m) => m.label === 'Přiřadit' || m.label === 'Stav');
@@ -87,6 +88,19 @@ await settle();
 host.querySelector<HTMLButtonElement>('.bb-work-sec [data-tag-key="wk-status"]')!.click();
 await settle();
 eq('… the inspector\'s „Stav ▾“ the same: no menu, nothing added', [document.querySelector('.ctx-menu'), names(), side.length], [null, [], 0]);
+const lockNotice = () => (board['notice'] as HTMLElement).textContent ?? '';
+board['lockedAt'] = 0; // said at most once per 4 s
+(board['notice'] as HTMLElement).textContent = '';
+lockedItems[0].action!();
+eq('… „Přiřadit“ says why too, nothing written', [lockNotice().includes('Plátno je zatím zamčené'), mark()], [true, undefined]);
+board['lockedAt'] = 0;
+(board['notice'] as HTMLElement).textContent = '';
+opened.find((i) => i.label === SUG)!.action!();
+await settle();
+eq('… a menu opened before the lock: „Přidat navržené stavy“ refused, said, nothing added', [lockNotice().includes('Plátno je zatím zamčené'), names(), side.length], [true, [], 0]);
+board.setReadOnly(true);
+eq('locked and read-only: „Přiřadit“ / „Stav“ off (read-only first)', (board['tagMenus']([A.id]) as MenuItem[]).filter((m) => m.label === 'Přiřadit' || m.label === 'Stav').map((m) => [m.label, !!m.disabled, !!m.submenu]), [['Přiřadit', true, false], ['Stav', true, false]]);
+board.setReadOnly(false);
 board.setCanvasLock(null);
 await settle();
 eq('unlocked: the card menu again', labels((board['tagMenus']([A.id]) as MenuItem[]).find((m) => m.label === 'Stav')!.submenu!), [SUG, 'Bez stavu', 'Upravit stavy…']);

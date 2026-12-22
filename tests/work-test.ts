@@ -467,7 +467,8 @@ const PETR = { n: 'Petr' };
   const pb = b.read(project());
   // Offline at the same time: A adds them on the Beat Board and picks one for a card; B picks „Hotovo (navržený)“
   // for the script and adds the rest for another card.
-  eq('A adds the suggested statuses', addSuggestedStatuses(pa.work!), true);
+  const addA = editWork(pa, (w) => addSuggestedStatuses(w))!;
+  eq('A adds the suggested statuses (one step)', [!!addA, pa.work!.statuses.length], [true, 3]);
   const aReview = pa.work!.statuses.find((s) => s.name === 'K revizi')!.id;
   setBoardMark(pa.beatBoard, cardKey('b1'), { s: aReview });
   const bDone = pickStatus(pb.work!, { name: 'Hotovo', color: '#2fbf71' });
@@ -481,8 +482,20 @@ const PETR = { n: 'Petr' };
   for (const [who, p] of [['A', a.read(start)], ['B', b.read(project())]] as const) {
     const w = p.work!;
     eq(`${who}: each suggested status once`, w.statuses.map((s) => s.name).sort(), ['Hotovo', 'K revizi', 'Rozpracováno']);
+    eq(`${who}: the same order on both devices`, w.statuses.map((s) => s.id), a.read(start).work!.statuses.map((s) => s.id));
     eq(`${who}: every pick kept and shown`, [statusOf(w, boardMark(p.beatBoard, cardKey('b1'))?.s)?.name, statusOf(w, boardMark(p.beatBoard, cardKey('b2'))?.s)?.name, statusOf(w, w.marks.p?.s)?.name], ['K revizi', 'Rozpracováno', 'Hotovo']);
   }
+  eq('the shared document: each suggested status one item', [...a.doc.getMap('wst').keys()].sort(), ['st-sug-done', 'st-sug-review', 'st-sug-wip']);
+  // Zpět of A's addition after B added the same ones (the same items now): they go on both devices – the marks
+  // keep their ids (shown „Bez stavu“), the suggested statuses added again show them again (known, D-174).
+  const pa2 = a.read(start);
+  eq('A: Zpět of the addition', applyWorkStep(pa2, addA, 'undo'), 'applied');
+  a.pushData(pa2);
+  net();
+  const pb2 = b.read(project());
+  eq('… B: no statuses, its marks keep their ids', [pb2.work!.statuses.length, pb2.work!.marks.p?.s, boardMark(pb2.beatBoard, cardKey('b2'))?.s], [0, 'st-sug-done', 'st-sug-wip']);
+  addSuggestedStatuses(pb2.work!);
+  eq('… added again: B\'s picks shown again', [statusOf(pb2.work!, pb2.work!.marks.p?.s)?.name, statusOf(pb2.work!, boardMark(pb2.beatBoard, cardKey('b2'))?.s)?.name], ['Hotovo', 'Rozpracováno']);
   // Two copies of a file (merge of files): the same.
   const base = project();
   delete base.work;

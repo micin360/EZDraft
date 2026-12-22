@@ -3819,8 +3819,25 @@ export class BeatBoard {
   }
 
   /** „Přiřadit“ and „Stav“ for cards / acts / sequences (their mark keys) – the card menu, the inspector. */
-  private workMenus(keys: string[]): MenuItem[] {
+  /**
+   * The menus' WorkUi: „Přidat navržené stavy“ of a menu opened before the canvas got locked is refused as well
+   * (as every change from the Beat Board while it is locked, D-090) – said, nothing added.
+   */
+  private menuWorkUi(): WorkUi | undefined {
     const ui = this.ev.workUi?.();
+    if (!ui) return undefined;
+    return {
+      ...ui,
+      addSuggested: () => {
+        if (!this.canvasLock) return ui.addSuggested();
+        this.lockedAttempt();
+        return false;
+      },
+    };
+  }
+
+  private workMenus(keys: string[]): MenuItem[] {
+    const ui = this.menuWorkUi();
     if (!ui || !keys.length) return [];
     const off = this.readOnly;
     const marks = keys.map((k) => boardMark(this.data, k));
@@ -3876,7 +3893,7 @@ export class BeatBoard {
 
   /** „Práce“ in the inspector of a card, an act or a sequence: who it is assigned to and its status. */
   private workSection(key: string): HTMLElement | null {
-    const ui = this.ev.workUi?.();
+    const ui = this.menuWorkUi();
     if (!ui) return null;
     const sec = h('section', 'bb-work-sec');
     sec.setAttribute('aria-label', 'Přiřazení a stav');
