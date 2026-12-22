@@ -5,8 +5,8 @@
  * ≈ 15, character cues ≈ 22, transitions ≈ 40+ characters. Capitals tell cues, headings and transitions
  * from the rest. Pure functions – no DOM, no file access.
  *
- * Mapped to the six element types EZDraft has today; a new type (#10, #297) gets its own branch in
- * `classify` (e.g. a Shot is now action).
+ * By layout mapped to the six classic element types; shot, general text and act break (#297, D-153) only
+ * from a paragraph style that names them (Word).
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { SCENE_RE } from './scenes';
@@ -125,8 +125,8 @@ interface DualLine {
 function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: boolean, openParen: boolean): ElementType {
   const t = l.text.trim();
   const caps = l.caps || isAllCaps(t);
-  if (l.hint && l.hint !== 'general') return l.hint;
-  if (l.hint === 'general') return 'action';
+  // A style naming an element (Word) wins – also shot, general text and act break (#297, D-153).
+  if (l.hint) return l.hint;
   const inDialogue = joined && (prev === 'character' || prev === 'parenthetical' || prev === 'dialogue');
   if (r < 12 && SCENE_RE.test(splitSceneNumber(t).text)) return 'scene';
   if (caps && t.length <= 60 && (TRANSITION.test(t) ? r >= 25 || /(?:TO|NA):$/u.test(t) || /^FADE /.test(t) : r >= 40)) return 'transition';

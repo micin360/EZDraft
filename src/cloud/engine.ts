@@ -15,7 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, ELEMENTS_LEVEL, hasNewElements, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -735,6 +735,11 @@ export class SyncEngine {
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
+      // A new element type (D-153, G4): the write level goes up in the same update as the type – an older
+      // client never sees the type before the lock (it would read it as action and could write that back).
+      // Only in a document already at one list of lines: below it the level comes with the join (pushData).
+      const lv = this.writeLevel();
+      if (lv >= LINES_LEVEL && lv < ELEMENTS_LEVEL && hasNewElements({ blocks: dom })) this.map('f').set('rw', JSON.stringify(ELEMENTS_LEVEL));
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();

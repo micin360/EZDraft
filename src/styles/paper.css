@@ -29,7 +29,7 @@
   user-select: text;
 }
 
-/* The six screenplay elements – geometry must match GEOMETRY / SPACE_BEFORE in paginate.ts */
+/* The screenplay elements – geometry must match GEOMETRY / SPACE_BEFORE in paginate.ts */
 .el {
   --indent: 0in;
   /* --full-w: the width preset of the project (#298): Standard 6in = 60 characters, Modern 6.1in = 61 */
@@ -72,6 +72,16 @@
 .el[data-type='transition'] {
   text-transform: uppercase;
   text-align: right;
+}
+/* Shot, general text, act break (#297, D-153): full width like action. An act break always starts a new
+   page (paginate.ts breaksPage) – centred, upper case, underlined, as in industry scripts. */
+.el[data-type='shot'] {
+  text-transform: uppercase;
+}
+.el[data-type='act'] {
+  text-transform: uppercase;
+  text-align: center;
+  text-decoration: underline;
 }
 
 /* Colours of the script (#278, D-147): a tint behind a coloured heading / a character's dialogue, a solid

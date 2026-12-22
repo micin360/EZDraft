@@ -24,6 +24,9 @@ export const ENTER_NEXT: Record<ElementType, ElementType> = {
   parenthetical: 'dialogue',
   dialogue: 'action',
   transition: 'scene',
+  shot: 'action',
+  general: 'general',
+  act: 'scene',
 };
 
 /** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
@@ -34,6 +37,9 @@ const EMPTY_ENTER: Record<ElementType, ElementType> = {
   parenthetical: 'dialogue',
   scene: 'action',
   transition: 'scene',
+  shot: 'action',
+  general: 'action',
+  act: 'scene',
 };
 
 /** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
@@ -44,6 +50,9 @@ const TAB_NEXT: Record<ElementType, ElementType> = {
   transition: 'action',
   scene: 'action',
   dialogue: 'parenthetical',
+  shot: 'action',
+  general: 'action',
+  act: 'action',
 };
 const TAB_PREV: Record<ElementType, ElementType> = {
   action: 'transition',
@@ -52,10 +61,13 @@ const TAB_PREV: Record<ElementType, ElementType> = {
   transition: 'parenthetical',
   scene: 'action',
   dialogue: 'character',
+  shot: 'action',
+  general: 'action',
+  act: 'action',
 };
 
 const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
-const SUGGEST_TYPES: ElementType[] = ['scene', 'character', 'transition'];
+const SUGGEST_TYPES: ElementType[] = ['scene', 'character', 'transition', 'shot'];
 const UNDO_LIMIT = 300;
 
 interface Caret {
@@ -1095,7 +1107,7 @@ export class ScriptEditor {
     }
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     // e.code is layout independent: Ctrl+1 works on Czech keyboards where the key produces "+"/"ě".
-    const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code);
+    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
     if (mod && digit) {
       e.preventDefault();
       this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
