@@ -1,5 +1,5 @@
 {
- "level": 25,
+ "level": 26,
  "shape": {
   "Project": [
    "alts",
@@ -528,10 +528,12 @@
    "color",
    "end",
    "kind",
+   "note",
    "start"
   ],
   "Project.textMarks.kind=": [
    "bold",
+   "footnote",
    "highlight",
    "italic",
    "strike",
@@ -544,6 +546,10 @@
    "pink",
    "violet",
    "yellow"
+  ],
+  "Project.textMarks.note": [
+   "id",
+   "text"
   ],
   "Project.work": [
    "marks",
