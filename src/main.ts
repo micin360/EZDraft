@@ -88,7 +88,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
-import { afterRestore, openNewWindow, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, openNewWindow, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -2384,6 +2384,8 @@ const backups = new WindowBackups({
   storage: storageOf('localStorage'),
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
+  // The desktop app marks the windows open now: the next start restores them (#369).
+  track: isTauri() && !mobileApp,
 });
 /** Every opening has a number: only the latest one may load or bind anything (F8). */
 const attempts: OpenAttempts = new OpenAttempts({ project: () => state.project, store });
@@ -4422,7 +4424,12 @@ if (isTauri()) {
         return;
       }
       // One of more windows (D-161): only this window closes (the app with its last one).
-      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) e.preventDefault();
+      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) {
+        e.preventDefault();
+        return;
+      }
+      // Closed by the user while another window runs: not restored at the next start (#369).
+      await backups.closing().catch(() => undefined);
     }),
   );
 }
@@ -4485,6 +4492,8 @@ void (async () => {
       showRestoredNote();
     }
   }
+  // The other windows the last run ended with (#369, the first window of a start): each in a new window.
+  if (desktopWindows) void backups.lastRunOthers().then((ids) => reopenWindows(ids));
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
   if (next.open) await openLaunched(next.open, next.newWindow);
 })();

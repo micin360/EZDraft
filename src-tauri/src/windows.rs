@@ -26,6 +26,8 @@ const EXTENSIONS: &[&str] = &["json", "fountain", "fdx", "txt", "cau", "md", "ma
 pub struct Launch {
     /// A file given on the command line (absolute); the page opens it like Otevřít….
     pub file: Option<String>,
+    /// A window of the last run to restore (#369): the id of its backup (D-073); the page takes exactly that one.
+    pub backup: Option<String>,
     /// A window opened next to others (a second start, Nové okno): it never restores another window's
     /// project – only its own after a reload. The first window restores the last project as before.
     pub fresh: bool,
@@ -34,7 +36,7 @@ pub struct Launch {
 impl Launch {
     /// For the page (src/windows.ts `parseLaunch`).
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({ "file": self.file, "fresh": self.fresh })
+        serde_json::json!({ "file": self.file, "backup": self.backup, "fresh": self.fresh })
     }
 }
 
@@ -49,18 +51,18 @@ struct State {
 
 impl Launches {
     /// A new window's label, with what it was opened for kept until its page asks.
-    pub fn add(&self, file: Option<String>) -> Option<String> {
+    pub fn add(&self, file: Option<String>, backup: Option<String>) -> Option<String> {
         let mut s = self.0.lock().ok()?;
         s.next += 1;
         let label = format!("{PREFIX}{}", s.next);
-        s.pending.insert(label.clone(), Launch { file, fresh: true });
+        s.pending.insert(label.clone(), Launch { file, backup, fresh: true });
         Some(label)
     }
 
     /// The first window's file (the app started with a path).
     pub fn set_main(&self, file: Option<String>) {
         if let (Some(file), Ok(mut s)) = (file, self.0.lock()) {
-            s.pending.insert(MAIN.into(), Launch { file: Some(file), fresh: false });
+            s.pending.insert(MAIN.into(), Launch { file: Some(file), backup: None, fresh: false });
         }
     }
 
@@ -74,7 +76,7 @@ impl Launches {
     /// Once: a reload of the page gets no file again (it restores its own backup instead).
     pub fn take(&self, label: &str) -> Launch {
         let kept = self.0.lock().ok().and_then(|mut s| s.pending.remove(label));
-        kept.unwrap_or(Launch { file: None, fresh: label != MAIN })
+        kept.unwrap_or(Launch { file: None, backup: None, fresh: label != MAIN })
     }
 }
 
@@ -104,6 +106,12 @@ pub fn app_file(arg: &str, cwd: Option<&Path>) -> Option<String> {
     plain.is_absolute().then(|| plain.to_str().map(str::to_owned)).flatten()
 }
 
+/// A window backup's id as the page names it (src/local/backup.ts `ID_RE`, never the old single key `v1`).
+pub fn backup_id(id: &str) -> Option<String> {
+    let ok = (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) && id != "v1";
+    ok.then(|| id.to_owned())
+}
+
 /// `.` and `..` resolved without the file system (the path may not exist); never above the root.
 fn lexical(p: &Path) -> Option<PathBuf> {
     let mut out = PathBuf::new();
@@ -122,12 +130,13 @@ fn lexical(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Opens a new window for `file` (None = the Hub), placed a step below and right of `near`.
+/// Opens a new window for `file` or a window `backup` of the last run (both None = the Hub), placed a step
+/// below and right of `near`.
 #[cfg(desktop)]
-pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, near: Option<&tauri::WebviewWindow<R>>) -> Result<(), String> {
+pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, backup: Option<String>, near: Option<&tauri::WebviewWindow<R>>) -> Result<(), String> {
     use tauri::Manager;
     let launches = app.state::<Launches>();
-    let label = launches.add(file).ok_or("okno nejde otevřít")?;
+    let label = launches.add(file, backup).ok_or("okno nejde otevřít")?;
     // The first window's settings from tauri.conf.json (size, minimum, title, no drag and drop), a new label.
     let mut config = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned().ok_or("chybí nastavení okna")?;
     config.label = label.clone();
@@ -179,7 +188,7 @@ pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<Stri
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let near = current(&app);
-        if open(&app, file, near.as_ref()).is_err() {
+        if open(&app, file, None, near.as_ref()).is_err() {
             if let Some(w) = near {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -252,25 +261,44 @@ mod tests {
         assert_eq!(app_file(&abs("Film.exe"), None), None);
     }
 
+    fn launch(file: Option<&str>, backup: Option<&str>, fresh: bool) -> Launch {
+        Launch { file: file.map(String::from), backup: backup.map(String::from), fresh }
+    }
+
     #[test]
     fn a_launch_is_taken_once() {
         let l = Launches::default();
         // The first window: what it was started with, once; then (a reload) nothing – and never fresh.
         l.set_main(Some("C:/a.json".into()));
-        assert_eq!(l.take(MAIN), Launch { file: Some("C:/a.json".into()), fresh: false });
-        assert_eq!(l.take(MAIN), Launch { file: None, fresh: false });
-        // Further windows: their own file, fresh also after a reload.
-        let a = l.add(Some("C:/b.json".into())).unwrap();
-        let b = l.add(None).unwrap();
-        assert_ne!(a, b);
-        assert!(a.starts_with(PREFIX) && b.starts_with(PREFIX));
-        assert_eq!(l.take(&b), Launch { file: None, fresh: true });
-        assert_eq!(l.take(&a), Launch { file: Some("C:/b.json".into()), fresh: true });
-        assert_eq!(l.take(&a), Launch { file: None, fresh: true });
+        assert_eq!(l.take(MAIN), launch(Some("C:/a.json"), None, false));
+        assert_eq!(l.take(MAIN), launch(None, None, false));
+        // Further windows: their own file / backup, fresh also after a reload.
+        let a = l.add(Some("C:/b.json".into()), None).unwrap();
+        let b = l.add(None, None).unwrap();
+        let r = l.add(None, Some("k3x9".into())).unwrap();
+        assert!(a != b && b != r && a != r);
+        assert!(a.starts_with(PREFIX) && b.starts_with(PREFIX) && r.starts_with(PREFIX));
+        assert_eq!(l.take(&b), launch(None, None, true));
+        assert_eq!(l.take(&a), launch(Some("C:/b.json"), None, true));
+        assert_eq!(l.take(&a), launch(None, None, true));
+        // A window of the last run (#369): its backup once – a reload restores its own backup, not that one again.
+        assert_eq!(l.take(&r), launch(None, Some("k3x9"), true));
+        assert_eq!(l.take(&r), launch(None, None, true));
+        assert_eq!(launch(None, Some("k3x9"), true).to_json(), serde_json::json!({ "file": null, "backup": "k3x9", "fresh": true }));
         // A window that could not be made leaves nothing behind.
-        let c = l.add(Some("C:/c.json".into())).unwrap();
+        let c = l.add(Some("C:/c.json".into()), None).unwrap();
         l.drop_label(&c);
-        assert_eq!(l.take(&c), Launch { file: None, fresh: true });
+        assert_eq!(l.take(&c), launch(None, None, true));
+    }
+
+    /// #369: a backup id from the page is only what the page's backups are named (never a path, the old key).
+    #[test]
+    fn a_backup_id_is_plain() {
+        assert_eq!(backup_id("k3x9mq0"), Some("k3x9mq0".into()));
+        assert_eq!(backup_id(&"a".repeat(40)), Some("a".repeat(40)));
+        for bad in ["", "v1", "K3X9", "a-b", "../x", "a b", "č1", &"a".repeat(41)] {
+            assert_eq!(backup_id(bad), None, "{bad}");
+        }
     }
 
     /// Every window label this module makes is one the capabilities grant (main, w-*).
@@ -282,6 +310,6 @@ mod tests {
             let windows: Vec<&str> = cap["windows"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
             assert_eq!(windows, [MAIN, "w-*"], "{name}");
         }
-        assert_eq!(Launches::default().add(None).unwrap(), "w-1");
+        assert_eq!(Launches::default().add(None, None).unwrap(), "w-1");
     }
 }

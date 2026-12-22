@@ -46,6 +46,13 @@ const SLOT_PREFIX = `${LEGACY_KEY}:`;
  * such a backup over again (the Hub shows it) – until it changes (another `at`). Outside the backups' prefix.
  */
 export const TOLD_KEY = 'aidraft.backupTold';
+/**
+ * The windows open now (the desktop app, #369): a key per window, `aidraft.openWindow:<its backup id>` – no shared
+ * list two windows could overwrite. A window marks the backup it continues in; closed by the user while another
+ * window runs, it unmarks itself. What stays marked when the app ends (the last window closed, a crash) are the
+ * windows the next start restores. Outside the backups' prefix.
+ */
+export const OPEN_PREFIX = 'aidraft.openWindow:';
 /** sessionStorage: the id of this tab's backup before a reload. */
 export const WINDOW_HINT = 'aidraft.window';
 export const ID_RE = /^[a-z0-9]{1,40}$/;
@@ -136,6 +143,8 @@ export interface BackupOptions {
   reloadWaitMs?: number;
   /** The clock (tests). */
   now?: () => number;
+  /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
+  track?: boolean;
 }
 
 const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -214,6 +223,10 @@ export class WindowBackups {
   private holding = new Set<string>();
   /** Web Locks are there but refuse this window: the single key as before (never no backup at all). */
   private failed = false;
+  /** The windows open at the end of the last run (#369), read by the first window of a start; null = none read. */
+  private lastRun: Set<string> | null = null;
+  /** Their backups are never cleaned up by this window (each waits for its own window to take it). */
+  private keep = new Set<string>();
 
   constructor(private o: BackupOptions) {}
 
@@ -369,6 +382,9 @@ export class WindowBackups {
   }
 
   private bind(id: string, release: () => void, last: string | null) {
+    // The window open now is in this backup, no longer in the one before (#369).
+    if (this.slot !== id) this.mark(this.slot, false);
+    this.mark(id, true);
     this.slot = id;
     this.releaseSlot = release;
     this.last = last;
@@ -404,11 +420,73 @@ export class WindowBackups {
    * Startup, once: this window's own backup (a reload), otherwise at most one abandoned backup to
    * restore (its lock held: `adopt` / `abandon` it). Null = nothing to restore. `abandoned: false` – a
    * further window of the desktop app (D-161): only its own backup after a reload, never another one (those
-   * wait in the Hub); the first call decides.
+   * wait in the Hub); `only` – a window of the last run (#369): exactly that backup. The first call decides.
+   * With `track`, the first window of a start restores the best of the windows open at the end of the last run
+   * (when that is known – otherwise as before); `lastRunOthers` names the rest.
    */
-  start(o: { abandoned?: boolean } = {}): Promise<Taken | null> {
-    this.started ??= this.doStart(o.abandoned !== false);
+  start(o: { abandoned?: boolean; only?: string } = {}): Promise<Taken | null> {
+    this.started ??= this.doStart(o.abandoned !== false, o.only);
     return this.started;
+  }
+
+  /** Marks / unmarks a backup as a window open now (#369; never the old single key). */
+  private mark(id: string | null, on: boolean) {
+    if (!this.o.track || !id || id === LEGACY_ID || !ID_RE.test(id)) return;
+    if (on) this.put(OPEN_PREFIX + id, '1');
+    else this.remove(OPEN_PREFIX + id);
+  }
+
+  /** The backups marked as windows open now (keys collected first: removing shifts the indexes). */
+  private marked(): string[] {
+    const s = this.o.storage;
+    const ids: string[] = [];
+    try {
+      for (let i = 0; i < (s?.length ?? 0); i++) {
+        const k = s!.key(i);
+        const id = k?.startsWith(OPEN_PREFIX) ? k.slice(OPEN_PREFIX.length) : null;
+        if (id && ID_RE.test(id) && id !== LEGACY_ID) ids.push(id);
+      }
+    } catch {
+      return [];
+    }
+    return ids;
+  }
+
+  /**
+   * The start of the app (#369): no other window runs (no backup lock held) – the windows marked are the last
+   * run's; read once and unmarked (the windows of this run mark themselves). Another window runs (a reload of
+   * the first window next to others): nothing is read.
+   */
+  private async readLastRun() {
+    const { backups } = await this.held();
+    if (backups.size) return;
+    const ids = this.marked();
+    for (const id of ids) this.remove(OPEN_PREFIX + id);
+    if (!ids.length) return;
+    this.lastRun = new Set(ids);
+    this.keep = new Set(ids);
+  }
+
+  /**
+   * The other windows of the last run to restore (#369), best first: their backups abandoned, not the old single
+   * key changed lately (#103), not told about (#66). Once (then none); none without a record of the last run.
+   */
+  async lastRunOthers(): Promise<string[]> {
+    const last = this.lastRun;
+    this.lastRun = null;
+    if (!last || !this.supported) return [];
+    return (await this.abandoned()).filter((e) => last.has(e.info.id) && !e.info.recent && !this.isTold(e.info.id, e.info.at)).map((e) => e.info.id);
+  }
+
+  /**
+   * The user closes this window (#369): while another window runs it is unmarked – not restored next time (its
+   * backup waits in the Hub). The last window stays marked: closing it ends the app.
+   */
+  async closing(): Promise<void> {
+    if (!this.o.track || !this.slot || !this.supported) return;
+    const { backups } = await this.held();
+    const others = [...backups].some((id) => id !== this.slot && !this.holding.has(id));
+    if (others) this.mark(this.slot, false);
   }
 
   /** Without (working) Web Locks: the single key, as before – this window continues in it. */
@@ -443,10 +521,12 @@ export class WindowBackups {
     return at > 0 && this.toldMap()[id] === at;
   }
 
-  private async doStart(abandoned: boolean): Promise<Taken | null> {
+  private async doStart(abandoned: boolean, only?: string): Promise<Taken | null> {
     // As before: the single key – but never in a further window of the desktop app (D-161): that key is the
     // first window's, live (it writes into it as two tabs without locks do).
     if (!this.supported) return abandoned ? this.single() : null;
+    // The first window of a start (#369): which windows the last run ended with – before this window marks itself.
+    if (abandoned && this.o.track) await this.readLastRun();
     // A reload: this tab's own backup. The page before may still hold its lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait and gets a new id.
     let hint: string | null = null;
@@ -507,11 +587,17 @@ export class WindowBackups {
         return { ...own, own: true };
       }
     }
+    // A window of the last run (#369): exactly its backup – also when its file is open in another window (the
+    // same file in two windows, D-161); judged as at startup (#103, #66). No clean-up here: the backups of the
+    // other windows of the last run wait for their windows.
+    if (only) return ID_RE.test(only) && only !== LEGACY_ID ? this.takeFirst([{ info: { id: only } }], true) : null;
     // The old single key changed lately: its window may still run (#103) – the Hub shows it instead. A backup
-    // the user was told about (its changes aren't in its file – #66) waits in the Hub too.
+    // the user was told about (its changes aren't in its file – #66) waits in the Hub too. The windows the last
+    // run ended with known (#369): only those – a window the user closed before stays in the Hub.
+    const last = this.lastRun;
     const taken = abandoned
       ? await this.takeFirst(
-          (await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)),
+          (await this.abandoned()).filter((e) => (!last || last.has(e.info.id)) && !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)),
           true,
         )
       : null;
@@ -524,7 +610,7 @@ export class WindowBackups {
    * old single key is judged again as read under its lock – an older tab may have written it since the list
    * was read (#103); so is a backup told about (#66 – another window may have told it meanwhile).
    */
-  private async takeFirst(list: { info: BackupInfo }[], atStart = false): Promise<Taken | null> {
+  private async takeFirst(list: { info: Pick<BackupInfo, 'id'> }[], atStart = false): Promise<Taken | null> {
     for (const e of list) {
       const t = await this.take(e.info.id);
       if (t && atStart && (recentLegacy(t.info.id, t.info.at, this.clock()) || this.isTold(t.info.id, t.info.at))) {
@@ -752,7 +838,7 @@ export class WindowBackups {
     const infos = all.map((e) => e.info);
     let n = 0;
     for (const e of infos) {
-      if (alive.has(e.id) || e.id === this.slot || this.holding.has(e.id) || !superseded(e, infos)) continue;
+      if (alive.has(e.id) || e.id === this.slot || this.holding.has(e.id) || this.keep.has(e.id) || !superseded(e, infos)) continue;
       const release = await this.hold(lockName.backup(e.id), { ifAvailable: true });
       if (!release) continue;
       // Still what was judged (another window may have taken it over and written meanwhile).
