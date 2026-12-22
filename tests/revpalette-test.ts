@@ -96,7 +96,9 @@ const old = (): RevisionState => ({
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  eq('markFor: dark (luminance < 0.45) for every default colour', REVISION_COLORS.every((c) => lum(markFor(c.paper)) < 0.45), true);
+  // White's mark is the mid grey (its own case below); every coloured paper gets a dark mark.
+  eq('markFor: dark (luma < 0.45) for every default coloured paper', REVISION_COLORS.filter((c) => c.paper !== '#ffffff' && lum(markFor(c.paper)) >= 0.45).map((c) => `${c.name} ${markFor(c.paper)}`), []);
+  eq('markFor: the same hue family (yellow stays yellow: red and green over blue)', ((m) => m[0] > m[2] && m[1] > m[2])([1, 3, 5].map((i) => parseInt(markFor('#fff6c2').slice(i, i + 2), 16))), true);
   eq('markFor: white → grey', /^#([0-9a-f]{2})\1\1$/.test(markFor('#ffffff')), true);
   eq('markFor: not a colour → grey', markFor('nope'), '#8b8d98');
   eq('makeColor: empty name → „Barva“, bad colour → white', makeColor('  ', 'red'), { name: 'Barva', paper: '#ffffff', mark: markFor('#ffffff') });
