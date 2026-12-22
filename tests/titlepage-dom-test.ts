@@ -6,6 +6,8 @@ const { printProject, DEFAULT_PRINT } = await import('../src/print');
 const { getScenes } = await import('../src/scenes');
 const { newProject } = await import('../src/types');
 const { TitlePageView } = await import('../src/titlepageview');
+const { applyMetaStep, metaStep } = await import('../src/titlepage');
+const { createExportDialog } = await import('../src/exportdialog');
 type Block = import('../src/types').Block;
 type MetaValues = import('../src/titlepage').MetaValues;
 
@@ -66,13 +68,31 @@ printProject(p, { ...DEFAULT_PRINT, onlyRevised: true }, ctx);
 eq('only revised pages: no title or intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 0]);
 printProject(p, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s1']), label: 'SIDES' } });
 eq('sides: their own header, no templates', [root.querySelectorAll('.phf').length, root.querySelector('.pnum')?.textContent], [0, '1.']);
+eq('sides: no title page, no intro pages', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [0, 0]);
 
 // ---- the export dialog (#335, D-162): the title and intro pages don't depend on the page range; the watermark covers them
 printProject(p, { ...DEFAULT_PRINT, range: [{ from: 2, to: 2 }], watermark: 'KONCEPT' }, ctx);
 eq('a page range: the title and intro pages still printed', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [1, 2]);
 eq('…and one watermark for every printed page', root.querySelectorAll('.print-watermark').length, 1);
-printProject(p, { ...DEFAULT_PRINT, paper: p.pageSize === 'a4' ? 'letter' : 'a4' }, ctx);
-eq('another paper: the intro pages still there', root.querySelectorAll('.intro-page').length, 2);
+// 56 lines: one A4 sheet (58 lines), two Letter sheets (54) – the intro pages follow the paper of this export.
+{
+  const keep = p.meta.intro;
+  p.meta.intro = Array.from({ length: 56 }, (_, i) => `Řádek ${i + 1}`).join('\n');
+  const sheets = (paper: 'a4' | 'letter') => {
+    printProject({ ...p, pageSize: 'a4' }, { ...DEFAULT_PRINT, paper }, ctx);
+    return root.querySelectorAll('.intro-page').length;
+  };
+  eq('the intro pages on the paper of the export (A4 project: A4 1 sheet, Letter 2)', [sheets('a4'), sheets('letter')], [1, 2]);
+  p.meta.intro = keep;
+}
+// A header-less template (only a footer): the revision line stays where it was.
+{
+  const keep = { ...p.meta };
+  Object.assign(p.meta, { hdrL: '', hdrR: '', hdrC: '', ftrC: '{{pg}}' });
+  printProject(p, DEFAULT_PRINT, ctx);
+  eq('only a footer: the page is not marked as having a header', [script()[1].classList.contains('has-hf'), script()[1].querySelector('.phf-bottom .phf-c')?.textContent], [false, '2']);
+  p.meta = keep;
+}
 
 // ---- markup in a template stays text
 p.meta.hdrL = '<img src=x onerror=alert(1)>{{title}}';
@@ -135,8 +155,9 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
   const s = saved as unknown as { next: MetaValues; size: string; lang: string };
+  eq('only the changed fields are sent', Object.keys(s.next).sort(), ['ftrC', 'intro', 'subtitle']);
   eq('the language is saved apart from the step', [s.lang, 'lang' in s.next], ['cs', false]);
-  eq('saved values', [s.next.subtitle, s.next.intro, s.next.ftrC, s.next.hfFirst, s.size], ['Nový podtitul', 'Jedna\n===\nTři', '{{title}}', '', 'a4']);
+  eq('saved values', [s.next.subtitle, s.next.intro, s.next.ftrC, s.next.hfFirst, s.size], ['Nový podtitul', 'Jedna\n===\nTři', '{{title}}', undefined, 'a4']);
   eq('another feature’s field is never among the values (it stays as it is)', 'pid' in s.next, false);
   eq('closed after saving', dlg.open, false);
   saved = null;
@@ -145,6 +166,48 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('read-only: Uložit disabled, the reason shown', [dlg.querySelector<HTMLButtonElement>('.btn.primary')!.disabled, dlg.textContent?.includes('Jen pro čtení')], [true, true]);
   eq('opened on the asked tab', dlg.querySelector('[role=tab][aria-selected=true]')?.textContent, 'Záhlaví a zápatí');
   eq('cancel changes nothing', saved, null);
+  dlg.querySelector<HTMLButtonElement>('.dlg-actions button:not(.primary)')!.click();
+  eq('Zrušit closes, nothing saved', [dlg.open, saved], [false, null]);
+  locked = null;
+
+  // A colleague's change that comes while the dialog is open stays (D-140): only the writer's own fields are a step.
+  view.open('title');
+  q.meta = { ...q.meta, hdrR: 'B', intro: 'Od kolegy' };
+  q.pageSize = 'letter';
+  field('title').value = 'Můj název';
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  const c = saved as unknown as { next: MetaValues; size: 'a4' | 'letter'; lang: string };
+  const step = metaStep(q, c.next, c.size)!;
+  applyMetaStep(q, step, 'redo');
+  eq('the colleague’s fields and paper stay, the writer’s title saved, other fields kept', [q.meta.hdrR, q.meta.intro, q.pageSize, q.meta.title, (q.meta as unknown as Record<string, string>).pid], ['B', 'Od kolegy', 'letter', 'Můj název', 'keep-me']);
+
+  // Opened and saved without a change: no step, even for an intro text the dialog would write otherwise.
+  q.meta = { ...q.meta, intro: '\n\nA  \n=====\n\nB', hfFirst: 'x' };
+  saved = null;
+  view.open('intro');
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  const u = saved as unknown as { next: MetaValues; size: 'a4' | 'letter' };
+  eq('saved untouched: nothing sent, no step', [Object.keys(u.next).length, metaStep(q, u.next, u.size)], [0, null]);
+}
+
+// ---- the export dialog (#335): the intro option is read, remembered and given to the export
+{
+  const html = readProjectFile('index.html');
+  const m = /<dialog id="dlg-print"[\s\S]*?<\/dialog>/.exec(html)!;
+  document.body.insertAdjacentHTML('beforeend', m[0]);
+  localStorage.setItem('aidraft.print', JSON.stringify({ intro: false }));
+  let ran: { intro: boolean } | null = null;
+  const ex = createExportDialog({ projectSize: () => 'a4', pageCount: () => 3, run: (o) => void (ran = o) });
+  ex.open('pdf');
+  const box = document.querySelector<HTMLInputElement>('#form-print [name="intro"]')!;
+  eq('export dialog: a stored „off“ shown', box.checked, false);
+  box.checked = true;
+  document.querySelector<HTMLButtonElement>('#form-print button[value="print"]')!.click();
+  await settle();
+  eq('export dialog: the option goes to the export and is remembered', [(ran as unknown as { intro: boolean })?.intro, JSON.parse(localStorage.getItem('aidraft.print') ?? '{}').intro], [true, true]);
+  localStorage.removeItem('aidraft.print');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

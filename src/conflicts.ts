@@ -257,6 +257,9 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
     if (x.quote && has(x.quote)) x.quote = strip(x.quote);
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
+  // The intro pages (#344, D-168) merge as a longer text: printed without markers.
+  const intro = (out.meta as { intro?: string }).intro;
+  if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
   return out;
 }
 

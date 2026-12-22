@@ -8,6 +8,7 @@ import { linesPerPage } from '../src/paginate';
 import { newProject, normalizeProject, type Project, type TitleMeta } from '../src/types';
 import { SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
+import { withoutMarkers } from '../src/conflicts';
 import { toFountain, parseFountain, hasTitlePage } from '../src/fountain';
 import { FDX_TABS, toFdx } from '../src/fdx';
 import { scriptText } from '../src/scripttext';
@@ -146,12 +147,22 @@ const V: HfValues = { pg: 7, pages: 92, title: 'Jméno', rev: 'Modrá', draft: '
   r2.meta.hdrL = 'B';
   const m2 = merge3(base, l2, r2);
   eq('the same template changed on both sides: a conflict record, nothing lost', [m2.project.meta.hdrL, m2.report.found.some((c) => c.place?.field === 'hdrL' && c.other === 'B')], ['A', true]);
+  // The same intro line changed on both sides: both versions kept in the text, never printed with the markers (D-063).
+  const l3 = clone(base);
+  const r3 = clone(base);
+  l3.meta.intro = 'Motto podle Petra\n===\nPostavy';
+  r3.meta.intro = 'Motto podle Jany\n===\nPostavy';
+  const m3 = merge3(base, l3, r3);
+  const merged = m3.project.meta.intro ?? '';
+  const clean = withoutMarkers(m3.project).meta.intro ?? '';
+  eq('a conflict in the intro pages: both versions in the merged text', [merged.includes('Petra'), merged.includes('Jany')], [true, true]);
+  eq('…and the copy for printing has no markers, the own version kept', [/⟦/.test(clean), clean.includes('Petra')], [false, true]);
 }
 
 // ---- exports
 {
   const p = project();
-  Object.assign(p.meta, { subtitle: 'Podtitul', contact: 'Vlevo', contactR: 'Vpravo' });
+  Object.assign(p.meta, { subtitle: 'Podtitul', contact: 'Vlevo', contactR: 'Vpravo', draftDate: 'Verze 3' });
   const f = toFountain(p.meta, p.blocks);
   eq('Fountain: the subtitle as the title’s second line', /Title:\n {4}Jméno\n {4}Podtitul/.test(f), true);
   eq('Fountain: both contacts in its one contact block', /Contact:\n {4}Vlevo\n {4}Vpravo/.test(f), true);
@@ -160,6 +171,7 @@ const V: HfValues = { pg: 7, pages: 92, title: 'Jméno', rev: 'Modrá', draft: '
   const x = toFdx(p.meta, p.blocks).split(FDX_TABS).join(''); // the tab stops of every paragraph aside
   eq('FDX: the subtitle centred under the title', /Alignment="Center" Type="General"><Text>Jméno<\/Text><\/Paragraph>\n\s*<Paragraph Alignment="Center" Type="General"><Text>Podtitul</.test(x), true);
   eq('FDX: the right contact right-aligned', x.includes('<Paragraph Alignment="Right" Type="General"><Text>Vpravo</Text>'), true);
+  eq('FDX: the right contact above the date, as in the PDF', x.indexOf('>Vpravo<') < x.indexOf('>Verze 3<') && x.indexOf('>Verze 3<') > 0, true);
   const t = scriptText({ meta: p.meta, blocks: p.blocks, size: 'a4', labels: new Map() }, { titlePage: true, sceneNumbers: false, paginated: false, range: null }).split('\r\n');
   eq('plain text: the subtitle centred, the right contact right-aligned', [t.some((l) => l.trim() === 'Podtitul' && l.startsWith(' ')), t.some((l) => /^ {20,}Vpravo$/.test(l))], [true, true]);
 }

@@ -120,6 +120,15 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
+/* The fields fit their column (an input's own width would push the third one out). */
+.tpv-hf-grid label {
+  min-width: 0;
+}
+.tpv-hf-grid input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
 .tpv-chips {
   display: flex;
   flex-wrap: wrap;

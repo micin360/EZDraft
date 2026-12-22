@@ -76,6 +76,8 @@ export class TitlePageView {
   private hfTarget: HTMLInputElement | null = null;
   /** The intro page the preview shows (the last one focused). */
   private introShown = 0;
+  /** The values as the dialog opened: saving sends only what the writer changed since (a colleague's change meanwhile stays). */
+  private initial: { values: MetaValues; size: PageSize; lang: ScriptLang } = { values: {}, size: 'a4', lang: 'cs' };
 
   constructor(
     private dlg: HTMLDialogElement,
@@ -235,7 +237,8 @@ export class TitlePageView {
       if (submitter && submitter !== this.saveBtn) return;
       e.preventDefault();
       if (this.host.locked()) return;
-      if (this.host.save(this.values(), this.size(), this.lang())) this.dlg.close('save');
+      const c = this.changes();
+      if (this.host.save(c.next, c.size, c.lang)) this.dlg.close('save');
     });
   }
 
@@ -260,6 +263,7 @@ export class TitlePageView {
     this.lockNote.hidden = !locked;
     this.saveBtn.disabled = !!locked;
     this.hfTarget = null;
+    this.initial = { values: this.values(), size: this.size(), lang: this.lang() };
     if (!this.dlg.open) this.dlg.showModal();
     this.select(tab, false);
     this.panels.get(tab)?.querySelector<HTMLElement>('input, textarea, button')?.focus();
@@ -346,6 +350,22 @@ export class TitlePageView {
     return this.sizeSel.value === 'letter' ? 'letter' : 'a4';
   }
 
+  /**
+   * What saving sends: only the fields changed since the dialog opened; the page size and the language the
+   * project's own when untouched (so a colleague's change that came meanwhile is never put back – D-140).
+   */
+  changes(): { next: MetaValues; size: PageSize; lang: ScriptLang } {
+    const p = this.host.project();
+    const now = this.values();
+    const next: MetaValues = {};
+    for (const f of Object.keys(now) as EditField[]) if (now[f] !== this.initial.values[f]) next[f] = now[f];
+    return {
+      next,
+      size: this.size() !== this.initial.size ? this.size() : p.pageSize,
+      lang: this.lang() !== this.initial.lang ? this.lang() : scriptLang(p),
+    };
+  }
+
   /** The values of every field as they would be stored (invisible characters removed – D-120). */
   values(): MetaValues {
     const out: MetaValues = {};
@@ -363,16 +383,23 @@ export class TitlePageView {
   private preview() {
     const meta = { ...this.host.project().meta, ...this.values() } as TitleMeta;
     const size = this.size();
-    this.paper.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
-    this.paper.style.setProperty('--page-h', size === 'a4' ? '11.69in' : '11in');
+    // The frame and the sheet both follow the chosen paper (not the project's, set on the body).
+    for (const el of [this.paper, this.paper.parentElement]) {
+      el?.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
+      el?.style.setProperty('--page-h', size === 'a4' ? '11.69in' : '11in');
+    }
     let page: HTMLElement;
     if (this.tab === 'title') {
       page = titlePageEl(meta, 'screenplay title-page');
       this.caption.textContent = 'Náhled titulní strany';
     } else if (this.tab === 'intro') {
-      const pages = introPageEls(meta.intro ?? '', size, 'screenplay intro-page');
-      page = pages[Math.min(this.introShown, pages.length - 1)] ?? h('div', 'screenplay');
-      this.caption.textContent = pages.length ? `Náhled úvodní strany (${pages.length} ${pages.length === 1 ? 'list' : pages.length < 5 ? 'listy' : 'listů'})` : 'Bez úvodních stran';
+      // The focused page's first sheet (a long page goes on over more sheets).
+      const all = this.introValues();
+      const i = Math.min(this.introShown, all.length - 1);
+      const sheets = i >= 0 ? introPageEls(joinIntro([all[i]]), size, 'screenplay intro-page') : [];
+      page = sheets[0] ?? h('div', 'screenplay');
+      const more = sheets.length > 1 ? ` – pokračuje na ${sheets.length} listech` : '';
+      this.caption.textContent = sheets.length ? `Náhled úvodní strany ${i + 1}${more}` : 'Bez úvodních stran';
     } else {
       page = h('div', 'screenplay');
       const pg = metaField(meta, 'hfFirst') === '1' ? 1 : 2;

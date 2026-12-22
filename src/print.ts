@@ -242,7 +242,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
         const hf = sides ? null : headerFooter(project.meta, hfValues(n));
         if (hf) {
-          page.classList.add('has-hf');
+          // Only a header with text moves the revision line under it.
+          if (hf.header.left || hf.header.center || hf.header.right) page.classList.add('has-hf');
           page.append(...headerFooterEls(hf));
         } else if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));

@@ -1335,7 +1335,7 @@ function goToConflict(c: MergeConflict) {
   }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
-  else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
+  else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog(pl.field === 'intro' ? 'intro' : /^(hdr|ftr|hfFirst)/.test(pl.field ?? '') ? 'hf' : 'title');
   else showView('editor');
 }
 
