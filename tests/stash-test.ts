@@ -24,8 +24,13 @@ import {
   stashItems,
   takeSelection,
   unomitScene,
+  deleteSceneNote,
+  stashExportNote,
+  typedIntoStashed,
   type ScriptResult,
 } from '../src/stash';
+import { sidesCharacters, sidesScenes } from '../src/sides';
+import { cardsForScenes, coverage } from '../src/beatscenes';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { placeLabel, withoutMarkers } from '../src/conflicts';
@@ -365,6 +370,48 @@ function project(): Project {
   const typed = [...p.blocks.slice(0, at), B('t', 'action', 'Někdo sem psal.'), ...p.blocks.slice(at)];
   const s2 = getScenes(typed).find((s) => s.id === 's2')!;
   eq('a scene titled OMITTED with text in it is an ordinary scene (its pages count)', [isOmittedScene(typed, s2), sceneEighths(typed, s2, 'a4') >= 1], [false, true]);
+}
+
+// ---- follow-ups (#355): sides, the Beat Board, the export and delete texts, text typed while stashed (Z6)
+{
+  const p = project();
+  p.blocks = ok(omitScene(p, p.blocks, 's2', 1, nid)).script;
+  const scenes = getScenes(p.blocks);
+  eq('an omitted scene is marked in the scene list (only it)', scenes.map((s) => !!s.omitted), [false, true, false]);
+  eq('…never among the scenes of sides', sidesScenes(scenes).map((s) => s.id), ['s1', 's3']);
+  p.bible.entities.push({ id: 'e1', kind: 'character', name: 'Jana', description: '', category: '', aliases: [], images: [], updatedAt: 0 });
+  p.bible.links.push({ id: 'l1', entityId: 'e1', sceneId: 's2', note: '' });
+  eq('…a character linked only to it has no sides', sidesCharacters(sidesScenes(scenes), p.bible).some((c) => c.name === 'Jana'), false);
+  eq('…not „without a card“ on the Beat Board', coverage(p.beatBoard, scenes).scenes.some((s) => s.id === 's2'), false);
+  const cards = cardsForScenes(p.beatBoard, scenes, scenes.map((_, i) => ({ start: i * 10, length: 10 })), 60);
+  eq('…no card made for it (no card titled OMITTED)', [cards.some((c) => c.sceneId === 's2'), cards.some((c) => c.title === OMITTED)], [false, false]);
+  eq('…a scene titled OMITTED with text is an ordinary one', getScenes([B('h', 'scene', OMITTED), B('x', 'action', 'Text.')])[0].omitted, undefined);
+  eq('the export says the stash stays out', stashExportNote(p), 'Odkladiště (1 položka) se neexportuje – zůstává jen v projektu. Vypuštěné scény mají ve výstupu jen řádek s číslem a „OMITTED“.');
+  eq('…nothing to say without a stash', stashExportNote(project()), '');
+  eq('…an OMITTED heading without a stash: only the line about it', stashExportNote({ blocks: [B('h', 'scene', OMITTED)] }), 'Vypuštěné scény mají ve výstupu jen řádek s číslem a „OMITTED“.');
+  eq('…a heading typed as OMITTED by hand (nothing in the stash): deleting it deletes all of it', deleteSceneNote({ blocks: [B('h', 'scene', OMITTED), B('x', 'action', 'Text.')] }, 'h').startsWith('Smaže se záhlaví i celý obsah scény'), true);
+  eq('deleting an omitted scene: its content stays in the stash', deleteSceneNote(p, 's2').startsWith('Smaže se jen záhlaví OMITTED. Obsah scény zůstane v odkladišti'), true);
+  eq('…an ordinary scene: all of it, nothing into the stash', deleteSceneNote(p, 's1').startsWith('Smaže se záhlaví i celý obsah scény (do odkladiště se nepřesune'), true);
+}
+{
+  // Z6: a collaborator moved a paragraph into the stash while this device typed into it.
+  const before = project();
+  const mine = before.blocks.map((b) => (b.id === 'a1' ? { ...b, text: 'Petr vaří kávu a píská.' } : { ...b }));
+  const theirs = clone(before);
+  theirs.blocks = cutRange(theirs.blocks, { id: 'a1', offset: 0 }, { id: 'a1', offset: 0 }, nid)!.script;
+  ensureStash(theirs);
+  addItem(theirs, [B('a1', 'action', 'Petr vaří kávu.')], '', 1, 'i1');
+  const typed = typedIntoStashed(mine, before, theirs);
+  eq('Z6: my text of a paragraph stashed meanwhile is found', typed.map((b) => [b.id, b.text]), [['a1', 'Petr vaří kávu a píská.']]);
+  eq('…not when I typed nothing into it', typedIntoStashed(before.blocks, before, theirs), []);
+  eq('…not for a paragraph that was in the stash already (my own move)', typedIntoStashed(mine, theirs, theirs), []);
+  eq('…not for a paragraph still in the script', typedIntoStashed(mine, before, { blocks: mine, stash: theirs.stash }), []);
+  // Kept as a new item with fresh ids: their stashed paragraph untouched, both texts survive.
+  const r = addItem(theirs, typed, 'Psáno během odložení', 2, 'i2');
+  const full = project();
+  ensureStash(full).items.push(...Array.from({ length: STASH_ITEMS_MAX }, (_, i) => ({ id: `f${i}`, title: '', at: 0, o: i })));
+  eq('…a full stash refuses a move, but takes the typed text (force – it exists nowhere else)', ['error' in addItem(full, typed, '', 3, 'x1'), 'item' in addItem(full, typed, '', 3, 'x2', true), normalizeProject(clone(full)).stash!.paras.some((x) => x.s === 'x2')], [true, true, true]);
+  eq('…kept as a new item, theirs untouched (nothing overwritten)', ['item' in r, texts(itemBlocks(theirs, 'i1')), texts(itemBlocks(theirs, 'i2')), new Set(theirs.stash!.paras.map((x) => x.id)).size], [true, ['Petr vaří kávu.'], ['Petr vaří kávu a píská.'], 2]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
