@@ -24,7 +24,7 @@ const base = (): Project => {
     { id: 'a1', type: 'action', text: 'Petr vstane.' },
   ]);
   p.meta.title = 'Film';
-  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: 'Text karty', color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5 });
+  p.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: 'Text karty', color: '', laneId: p.beatBoard.lanes[0]?.id ?? '', start: 0, length: 5, comments: [] });
   return p;
 };
 
@@ -192,8 +192,5 @@ for (const [ca, cb] of [
   eq('findOverwrites on a first load: nothing', found, 0);
 }
 
-if (fails) {
-  console.log(`\n${fails} FAILED`);
-  process.exit(1);
-}
-console.log('\nAll overwrites tests passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

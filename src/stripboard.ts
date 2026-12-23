@@ -153,6 +153,29 @@ export class Stripboard {
     return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override, pageGeometry(p), pageRules(p));
   }
 
+  /**
+   * The day / strip as the project has it now (#564): a collaborator's edit replaces the schedule while a field
+   * here is still being written (the re-render waits), so what is written goes into the current day – never into
+   * the object of the last render, which nothing saves any more. Gone (deleted meanwhile) = nothing to change.
+   */
+  private dayNow(id: string): ShootingDay | undefined {
+    return this.schedule.days.find((x) => x.id === id);
+  }
+
+  private stripNow(id: string): StripItem | undefined {
+    for (const d of this.schedule.days) {
+      const it = d.items.find((x) => x.id === id);
+      if (it) return it;
+    }
+    return undefined;
+  }
+
+  /** Removes a strip from its day as the project has it now (#564). */
+  private dropStrip(dayId: string, id: string) {
+    const day = this.dayNow(dayId);
+    if (day) day.items = day.items.filter((y) => y.id !== id);
+  }
+
   private changed(rerender = true) {
     this.host.change();
     if (rerender) this.render();
@@ -198,7 +221,7 @@ export class Stripboard {
     if (!ro) {
       const add = btn('btn primary', '+ Natáčecí den');
       add.addEventListener('click', () => {
-        const d = addDay(sched);
+        const d = addDay(this.schedule);
         this.changed();
         requestAnimationFrame(() => this.root.querySelector(`[data-day="${d.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
       });
@@ -300,8 +323,10 @@ export class Stripboard {
     date.setAttribute('aria-label', `Datum dne ${i + 1}`);
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
     date.addEventListener('change', () => {
-      d.date = date.value;
-      wd.textContent = weekday(d.date);
+      const day = this.dayNow(d.id);
+      if (!day) return;
+      day.date = date.value;
+      wd.textContent = weekday(day.date);
       this.changed(false);
     });
     const title = h('input', 'bible-input sched-day-title');
@@ -309,7 +334,9 @@ export class Stripboard {
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
     title.disabled = ro;
     title.addEventListener('change', () => {
-      d.title = stripInvisible(title.value).trim(); // D-120
+      const day = this.dayNow(d.id);
+      if (!day) return;
+      day.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
     const call = h('input', 'bible-input sched-call');
@@ -319,7 +346,9 @@ export class Stripboard {
     call.title = 'Sraz štábu (Call Time)';
     call.setAttribute('aria-label', `Sraz štábu – den ${i + 1}`);
     call.addEventListener('change', () => {
-      d.callTime = call.value;
+      const day = this.dayNow(d.id);
+      if (!day) return;
+      day.callTime = call.value;
       this.changed(false);
     });
     const notes = h('input', 'bible-input sched-day-title');
@@ -327,7 +356,9 @@ export class Stripboard {
     notes.placeholder = 'Poznámky / počasí (pro call sheet)';
     notes.disabled = ro;
     notes.addEventListener('change', () => {
-      d.notes = stripInvisible(notes.value).trim();
+      const day = this.dayNow(d.id);
+      if (!day) return;
+      day.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
@@ -337,7 +368,9 @@ export class Stripboard {
     if (!ro) {
       const lunch = btn('btn small-btn', '+ Oběd', 'Přidat pauzu na oběd na konec dne');
       lunch.addEventListener('click', () => {
-        addBanner(d, 'lunch');
+        const day = this.dayNow(d.id);
+        if (!day) return;
+        addBanner(day, 'lunch');
         this.changed();
       });
       const more = menuButton(btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač'));
@@ -346,7 +379,9 @@ export class Stripboard {
         const add = (kind: BannerKind): MenuItem => ({
           label: BANNER_LABELS[kind],
           action: () => {
-            addBanner(d, kind);
+            const day = this.dayNow(d.id);
+            if (!day) return;
+            addBanner(day, kind);
             this.changed();
           },
         });
@@ -355,20 +390,26 @@ export class Stripboard {
       const up = btn('btn small-btn', '▲', 'Posunout den dříve');
       up.disabled = i === 0;
       up.addEventListener('click', () => {
-        sched.days.splice(i - 1, 0, ...sched.days.splice(i, 1));
+        const days = this.schedule.days;
+        const j = days.findIndex((x) => x.id === d.id);
+        if (j < 1) return;
+        days.splice(j - 1, 0, ...days.splice(j, 1));
         this.changed();
       });
       const down = btn('btn small-btn', '▼', 'Posunout den později');
       down.disabled = i === sched.days.length - 1;
       down.addEventListener('click', () => {
-        sched.days.splice(i + 1, 0, ...sched.days.splice(i, 1));
+        const days = this.schedule.days;
+        const j = days.findIndex((x) => x.id === d.id);
+        if (j < 0 || j >= days.length - 1) return;
+        days.splice(j + 1, 0, ...days.splice(j, 1));
         this.changed();
       });
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
       del.addEventListener('click', async () => {
-        const n = d.items.filter((x) => x.sceneId).length;
+        const n = (this.dayNow(d.id) ?? d).items.filter((x) => x.sceneId).length;
         if (n && !(await ask(`Smazat den ${i + 1}? ${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`))) return;
-        removeDay(sched, d.id);
+        removeDay(this.schedule, d.id);
         this.changed();
       });
       head.append(lunch, more, up, down, del);
@@ -467,7 +508,7 @@ export class Stripboard {
         label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
         disabled: !!item && d.items.includes(item),
         action: () => {
-          moveStrip(sched, item ? item.id : s.id, d.id, d.items.length);
+          moveStrip(this.schedule, item ? item.id : s.id, d.id, d.items.length);
           this.changed();
         },
       }));
@@ -477,7 +518,7 @@ export class Stripboard {
         items.push({
           label: 'Vrátit do banky',
           action: () => {
-            moveStrip(sched, item.id, BANK, 0);
+            moveStrip(this.schedule, item.id, BANK, 0);
             this.changed();
           },
         });
@@ -487,7 +528,8 @@ export class Stripboard {
           items.push({
             label: `Délka podle scénáře (${formatEighths(f.eighths)})`,
             action: () => {
-              delete item.pageCountEighths;
+              const now = this.stripNow(item.id);
+              if (now) delete now.pageCountEighths;
               this.changed();
             },
           });
@@ -512,8 +554,11 @@ export class Stripboard {
       if (save) {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
-        if (!t || v === f.eighths) delete item.pageCountEighths;
-        else if (v && v > 0) item.pageCountEighths = v;
+        const now = this.stripNow(item.id);
+        if (!now) {
+          /* deleted meanwhile (#564) */
+        } else if (!t || v === f.eighths) delete now.pageCountEighths;
+        else if (v && v > 0) now.pageCountEighths = v;
         this.host.change();
       }
       input.blur();
@@ -544,14 +589,16 @@ export class Stripboard {
     label.disabled = ro;
     label.setAttribute('aria-label', `Text oddělovače ${BANNER_LABELS[kind]}`);
     label.addEventListener('change', () => {
-      it.label = stripInvisible(label.value).trim();
+      const now = this.stripNow(it.id);
+      if (!now) return;
+      now.label = stripInvisible(label.value).trim();
       this.changed(false);
     });
     el.append(label);
     if (!ro) {
       const x = btn('banner-del', '×', `Odebrat ${BANNER_LABELS[kind]}`);
       x.addEventListener('click', () => {
-        d.items = d.items.filter((y) => y !== it);
+        this.dropStrip(d.id, it.id);
         this.changed();
       });
       el.append(x);
@@ -567,7 +614,7 @@ export class Stripboard {
     if (!this.host.readOnly()) {
       const x = btn('banner-del', '×', 'Odebrat z plánu');
       x.addEventListener('click', () => {
-        d.items = d.items.filter((y) => y !== it);
+        this.dropStrip(d.id, it.id);
         this.changed();
       });
       el.append(x);
