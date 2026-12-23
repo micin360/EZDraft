@@ -66,6 +66,19 @@ const edit = (e: SyncEngine, q: string, tag: string) => {
   const { b } = pair(1, 2);
   eq('the first load of a document: no record', open(b.read(base())).length, 0);
 }
+// A first load that holds both concurrent versions (raw updates of two devices merged): nothing looked for there –
+// such a replacement was found when it happened (and a big document's first load stays cheap).
+{
+  const { a, b, q } = pair(1, 2);
+  const sa = Y.encodeStateVector(a.doc);
+  const sb = Y.encodeStateVector(b.doc);
+  edit(a, q, 'x');
+  edit(b, q, 'y');
+  const raw = Y.mergeUpdates([Y.encodeStateAsUpdate(a.doc), Y.encodeStateAsUpdate(b.doc, sb), Y.encodeStateAsUpdate(a.doc, sa)]);
+  const c = device(3);
+  Y.applyUpdate(c.doc, raw, REMOTE_ORIGIN);
+  eq('a first load with both versions in it: no record', [c.overwrites.size, open(c.read(base())).length], [0, 0]);
+}
 
 // Both orders of the edits (the offline one earlier / later), both orders of arrival, either device's version winning.
 for (const [ca, cb] of [
@@ -160,13 +173,15 @@ for (const [ca, cb] of [
   send(a, b);
   const ra = a.read(base());
   const id = open(ra).find((x) => x.place?.col === 'bseq')!.id;
+  // Deleted from the list (as deleteConflicts and the push do it): the record goes, its mark stays.
+  a.doc.getMap('conflicts').delete(id);
   a.doc.getMap('cgone').set(id, '{}');
-  // A third device that had a's version gets b's now: it finds the same replacement.
-  send(b, c);
-  c.read(base());
+  // A third device that had a's version gets b's now (with the deletion): it finds the same replacement.
   send(a, c);
+  eq('another device finds the same replacement', c.overwrites.has(id), true);
   const rc = c.read(base());
-  eq('a deleted record stays deleted when another device finds the same', rc.mergeConflicts?.find((x) => x.id === id)?.state, 'gone');
+  eq('a deleted record is not written again', c.doc.getMap('conflicts').has(id), false);
+  eq('… it stays deleted', rc.mergeConflicts?.find((x) => x.id === id)?.state, 'gone');
 }
 
 // Only the reported fields: positions and order are no edit to offer.
