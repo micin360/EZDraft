@@ -21,7 +21,11 @@ interface Other {
 
 const uniq = (arr: string[]) => [...new Set(arr.filter(Boolean))];
 
-export function suggestions(type: ElementType, text: string, others: Other[]): Suggestions {
+/**
+ * Suggestions for an element being typed. `known` = character names known besides the script (the project's
+ * Bible – its own characters and a season's ones in an episode, #518): offered after the script's names.
+ */
+export function suggestions(type: ElementType, text: string, others: Other[], known: readonly string[] = []): Suggestions {
   const up = text.toUpperCase();
 
   if (type === 'scene') {
@@ -59,7 +63,7 @@ export function suggestions(type: ElementType, text: string, others: Other[]): S
       const n = characterName(o.text);
       if (n) counts.set(n, (counts.get(n) ?? 0) + 1);
     }
-    const names = [...counts.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+    const names = uniq([...[...counts.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]), ...known.map(characterName)]);
     const cur = up.trim();
     return {
       items: names.filter((n) => n.startsWith(cur) && n !== cur).slice(0, MAX_ITEMS),

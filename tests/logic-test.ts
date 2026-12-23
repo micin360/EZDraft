@@ -99,6 +99,13 @@ eq('ac times', suggestions('scene', 'INT. SKLEP - ', others).items, ['INT. SKLEP
 eq('ac times prefix', suggestions('scene', 'INT. SKLEP - N', others).items, ['INT. SKLEP - NOC']);
 eq('ac character', suggestions('character', 'j', others).items, ['JANA']);
 eq('ac character exact', suggestions('character', 'Petr', others), { items: [], exact: true });
+// #518: the Bible's characters (its own and, in an episode, the season's – D-180) are offered before they first
+// speak, after the script's names, each once; their aliases too; written as cues are (capitals, no extension).
+eq('#518 ac Bible character not yet in the script', suggestions('character', 'e', others, ['Eva']).items, ['EVA']);
+eq('#518 ac script names first, then the Bible\'s, each once', suggestions('character', '', others, ['Olga', 'Petr', 'Jana (V.O.)', 'Petřík']).items, ['PETR', 'JANA', 'OLGA', 'PETŘÍK']);
+eq('#518 ac a Bible name typed whole: exact', suggestions('character', 'olga', others, ['Olga']), { items: [], exact: true });
+eq('#518 ac no Bible names: as before', suggestions('character', 'o', others).items, []);
+eq('#518 ac Bible names only for cues', suggestions('transition', 'E', others, ['Eva']).items.includes('EVA'), false);
 
 // game prefixes
 eq('ac prefixes empty', suggestions('scene', '', others).items, ['INT. ', 'EXT. ', 'INT./EXT. ', 'GAMEPLAY. ', 'CINEMATIC. ']);

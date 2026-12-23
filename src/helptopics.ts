@@ -67,8 +67,8 @@ const TOPICS: HelpTopic[] = [
     title: 'Překlad',
     keywords: 'překlad jazyk pravopis kontrola slovník translation',
     lines: [
-      'Pole překladu kontroluje pravopis kontrolou systému zařízení, a to jen tehdy, když je jazyk překladu mezi jazyky zařízení; v jiném jazyce je kontrola vypnutá a pracoviště Překlad to řekne nad poli (česká kontrola nad cizím textem by označila i správná slova).',
-      'Přibalené slovníky aplikace (čeština, angličtina) kontrolují jen scénář v Editoru (Soubor › Pravopis).',
+      'Pole překladu kontroluje pravopis kontrola systému zařízení. Ta kontroluje jen v jednom jazyce – v jazyce zařízení (jazyk zobrazení systému), ať je text v jakémkoli jazyce. Proto se pole kontrolují jen u překladu do jazyka zařízení; u jiného jazyka (např. angličtina na českém zařízení) je kontrola vypnutá a pracoviště Překlad to řekne nad poli (česká kontrola nad cizím textem by označila i správná slova).',
+      'Přibalené slovníky aplikace (čeština, angličtina) kontrolují jen scénář v Editoru (Soubor › Pravopis); kde vlastní kontrola neběží, podtrhává scénář kontrola zařízení – také jen v jazyce zařízení.',
     ],
   },
   {

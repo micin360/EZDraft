@@ -235,11 +235,19 @@ export class Revisions {
    */
   private orig = new Map<string, { text: string; marks: string; now: string }>();
   private origOf: { project: Project; rev: string | null } | null = null;
+  /**
+   * Zpět / Znovu put the locked pages' anchors back as they were with the text it restores (#519, D-169): the
+   * next tracking takes them as they are – it does not move them again. Set by a step's side, used up by `track`.
+   */
+  private lockReplayed: { project: Project; changed: boolean } | null = null;
+  /** The editor's moves through the history at the last tracking (#519): a change from Zpět / Znovu is no new step. */
+  private seenMoves: number;
   private layer: HTMLElement;
   private styleEl: HTMLStyleElement;
   private names = new Set<string>();
 
   constructor(private host: RevisionsHost) {
+    this.seenMoves = host.editor.historyMoves;
     this.layer = h('div', 'rev-layer');
     host.paperWrap.append(this.layer);
     this.styleEl = h('style');
@@ -251,6 +259,8 @@ export class Revisions {
     // A change not tracked here (a collaborator's, a project loaded): its element's earlier text is no way back.
     for (const b of blocks) if (this.last.has(b.id) && this.last.get(b.id) !== b.text) this.orig.delete(b.id);
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
+    this.lockReplayed = null;
+    this.seenMoves = this.host.editor.historyMoves;
   }
 
   /**
@@ -265,8 +275,15 @@ export class Revisions {
       this.orig.clear();
       this.origOf = { project: p, rev: rs.current ?? null };
     }
-    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements.
-    const lock = this.host.project().pageLock;
+    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements. Text put back
+    // by Zpět / Znovu came with its anchors (#519): none moved again.
+    const replayed = this.lockReplayed?.project === p ? this.lockReplayed : null;
+    this.lockReplayed = null;
+    // Text changed by Zpět / Znovu (its own anchors put back or not – a collaborator's lock): no step to add to.
+    const fromHistory = this.host.editor.historyMoves !== this.seenMoves;
+    this.seenMoves = this.host.editor.historyMoves;
+    const lock = replayed ? undefined : p.pageLock;
+    const lockBefore = lock ? JSON.stringify(lock) : null;
     let changed = carryAnchors(lock, this.last, blocks, 'split');
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
@@ -293,8 +310,33 @@ export class Revisions {
       if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
+    if (replayed?.changed) changed = true;
+    if (lock && lockBefore !== null && !fromHistory && JSON.stringify(lock) !== lockBefore) this.lockStep(p, lockBefore, JSON.stringify(lock));
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
     return changed;
+  }
+
+  /**
+   * Anchors of locked pages moved by a local edit (#519): part of the edit's step of Zpět / Znovu (D-169, D-140) –
+   * undone and redone with its text, so the pages get their numbers back. Only the anchors the step moved, and
+   * only while each is as the step left it: an anchor of them a collaborator moved meanwhile (or pages locked anew
+   * or unlocked) = this part skipped whole, the text is then tracked as any other edit; their other anchors stay.
+   */
+  private lockStep(p: Project, before: string, after: string) {
+    const put = (from: string, to: string) => {
+      const cur = this.host.project() === p ? p.pageLock : undefined;
+      if (!cur) return;
+      const f = JSON.parse(from) as PageLock;
+      const t = JSON.parse(to) as PageLock;
+      const pages = (l: PageLock) => l.pages.map((a) => a.p).join(' ');
+      if (pages(cur) !== pages(f) || pages(t) !== pages(f)) return;
+      const same = (a: PageLock['pages'][number], b: PageLock['pages'][number]) => a.b === b.b && a.o === b.o;
+      const moved = f.pages.flatMap((a, i) => (same(a, t.pages[i]) ? [] : [i]));
+      if (!moved.length || moved.some((i) => !same(cur.pages[i], f.pages[i]))) return;
+      for (const i of moved) cur.pages[i] = { ...t.pages[i] };
+      this.lockReplayed = { project: p, changed: true };
+    };
+    this.host.editor.addSide({ undo: () => put(after, before), redo: () => put(before, after) });
   }
 
   currentRevision(): Revision | undefined {
