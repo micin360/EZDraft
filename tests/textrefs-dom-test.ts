@@ -192,6 +192,36 @@ f.value = 'X [@x|gone]';
 f.setSelectionRange(0, f.value.length);
 eq('copy of only a missing source’s mark: the text as it is', clip('copy').store['text/plain'], 'X [@x|gone]');
 
+// ---- a selection starting inside a mark takes the whole mark
+f.value = 'Ráno [@x|r1, 12] přijde.';
+f.setSelectionRange(8, f.value.length);
+eq('a selection from inside a mark: the whole mark', clip('copy').store['text/plain'], '(Novák, 2020, s. 12) přijde.');
+
+// ---- read-only: cut and paste leave the field
+ro = true;
+f.value = 'Ráno [@x|r1, 12] přijde.';
+f.setSelectionRange(0, f.value.length);
+c = clip('cut');
+eq('read-only cut: copied, the field unchanged', [c.store['text/plain'], f.value], ['Ráno (Novák, 2020, s. 12) přijde.', 'Ráno [@x|r1, 12] přijde.']);
+eq('read-only paste: not taken', clip('paste', { [CITE_MIME]: 'X' }).prevented, false);
+ro = false;
+
+// ---- ⌘ on a Mac
+f.value = 'Abc';
+f.setSelectionRange(3, 3);
+key('K', { metaKey: true, shiftKey: true });
+eq('⌘+Shift+K opens the dialog', dialog() !== null, true);
+dialog()?.close();
+
+// ---- the field changed while the dialog was open (still in the page): the mark at the end
+f.value = 'Abc';
+f.setSelectionRange(0, 1);
+key('K', { ctrlKey: true, shiftKey: true });
+const dch = dialog()!;
+f.value = 'Abc def';
+submit(dch, 'r1');
+eq('changed meanwhile: at the end, never in a wrong place', value, 'Abc def [@Novák, 2020|r1]');
+
 // ---- read-only meanwhile (a dialog open): nothing written
 f.value = 'Text';
 f.setSelectionRange(4, 4);
@@ -245,6 +275,13 @@ p.research!.refs = saved;
   eq('treatment: missing counted', treatmentMissing(t, DEFAULT_TREATMENT), 1);
   const beatsOnly = { ...DEFAULT_TREATMENT, characters: false, places: false, lines: false };
   eq('only the exported parts’ sources', [treatmentSources(t, beatsOnly)?.entries.length, treatmentMissing(t, beatsOnly)], [1, 0]);
+  // A place with a citation: in the places part only.
+  q.bible.entities.push({ id: 'e2', kind: 'location', name: 'ARCHIV', description: 'Sklep [@w|r2, 3].', category: '', aliases: [], images: [], updatedAt: 1 } as never);
+  q.bible.entities[0].description = 'Archivářka.';
+  const tp = buildTreatment({ title: 'Film', board: q.beatBoard, blocks: q.blocks, scenes, entities: q.bible.entities, research: q });
+  const placesOnly = { ...DEFAULT_TREATMENT, beats: false, characters: false, lines: false };
+  const charsOnly = { ...DEFAULT_TREATMENT, beats: false, places: false, lines: false };
+  eq('a place’s citation counts in the places part, not the characters', [treatmentSources(tp, placesOnly)?.entries.length, treatmentSources(tp, charsOnly)], [1, null]);
   const docs = treatmentDocs(t, DEFAULT_TREATMENT);
   const els = (bs: readonly unknown[]) => bs.filter((b): b is HTMLElement => b instanceof HTMLElement);
   const all = els(docs[0].blocks).map((b) => b.textContent).join('\n');
@@ -262,10 +299,20 @@ p.research!.refs = saved;
   const o = buildOutline(q, scenes);
   const ot = outlineText(o);
   eq('outline: written out, the list at the end', [ot.includes('Hana najde kroniku (Novák, 2020, s. 12).'), /SEZNAM ZDROJŮ\n-+\n\nNOVÁK/.test(ot), ot.includes('Svoboda')], [true, true, false]);
-  eq('outline PDF: the list', els(outlineDocs(o)[0].blocks).map((b) => b.textContent).join('\n').includes('Seznam zdrojů'), true);
+  eq('outline PDF: the list with its first entry', els(outlineDocs(o)[0].blocks).map((b) => b.textContent).join('\n').includes('Seznam zdrojůNOVÁK, Jan'), true);
   deleteRef(q, 'r1');
   const o2 = buildOutline(q, scenes);
   eq('outline: a missing source left out and counted', [outlineText(o2).includes('Hana najde kroniku.'), o2.missing, o2.sources], [true, 1, undefined]);
+}
+
+// ---- the list of only cited sources counts citations in cards and the Bible
+{
+  const { bibliographyText } = await import('../src/researchreport');
+  const q: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);
+  ensureResearch(q).refs.push({ id: 'r1', type: 'book', title: 'Kronika', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' }, { id: 'r2', type: 'book', title: 'Necitovaná', authors: [{ family: 'Svoboda', given: 'Petr' }], year: '2019' });
+  q.bible.entities.push({ id: 'e1', kind: 'character', name: 'HANA', description: 'Viz [@x|r1].', category: '', aliases: [], images: [], updatedAt: 1 } as never);
+  const txt = bibliographyText(q, true);
+  eq('only cited: the source cited in the Bible, not the uncited one', [txt.includes('Kronika'), txt.includes('Necitovaná')], [true, false]);
 }
 
 // ---- the team report writes citations out

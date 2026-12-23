@@ -11,7 +11,6 @@ import {
   citeHint,
   citeMark,
   citePieces,
-  cutText,
   GONE_LABEL,
   insertCite,
   missingNotice,
@@ -80,6 +79,8 @@ function project(): Project {
     '[@A|r1, s. [12]]', // a bracket in the place
     '[@A|<img src=x>]', // no markup as an id
     '[@A|r1|r2]',
+    '[@A|r1, 1\n2]', // a line break in the place
+    '[@A|]', // no id
   ];
   eq('broken or forged marks are plain text', broken.map((t) => textCites(t).length), broken.map(() => 0));
   eq('a mark inside brackets of other text still found whole', textCites('[[Petr]] [@A|r1]').map((c) => c.ref), ['r1']);
@@ -118,7 +119,7 @@ function project(): Project {
   eq('a missing source: dropped with the space before it, counted', [plainCites(p, text).text, plainCites(p, text).missing], ['Ráno (Dvořák, 2020, s. 12) přijde dopis.', 1]);
   eq('a missing source: label „Smazaný zdroj“', citePieces(p, text).filter((x) => 'cite' in x).map((x) => ('label' in x ? x.label : '')), ['(Dvořák, 2020, s. 12)', GONE_LABEL]);
   eq('a text without marks is unchanged', plainCiteText(p, 'Bez [citací] a [[odkazů]].'), 'Bez [citací] a [[odkazů]].');
-  eq('the notice of missing ones', [missingNotice(0), missingNotice(1), missingNotice(3), missingNotice(7)], ['', '1 citace vede na smazaný zdroj – v exportu chybí.', '3 citace vedou na smazaný zdroj – v exportu chybí.', '7 citací vede na smazaný zdroj – v exportu chybí.']);
+  eq('the notice of missing ones', [missingNotice(0), missingNotice(1), missingNotice(3), missingNotice(4), missingNotice(5), missingNotice(7)], ['', '1 citace vede na smazaný zdroj – v exportu chybí.', '3 citace vedou na smazaný zdroj – v exportu chybí.', '4 citace vedou na smazaný zdroj – v exportu chybí.', '5 citací vede na smazaný zdroj – v exportu chybí.', '7 citací vede na smazaný zdroj – v exportu chybí.']);
   // Two works of one author and year: the letters as everywhere in the project.
   const q = project();
   q.research!.refs.push(ref('r3', { title: 'Abeceda' }));
@@ -133,6 +134,8 @@ function project(): Project {
   const b = col.text('C [@x|r2] [@x|gone].');
   eq('texts as they read', [a, b], ['A (Svoboda, 2019) b (Novák, 2020).', 'C (Svoboda, 2019).']);
   eq('sources in the order of first citation, missing counted', [col.refs, col.missing], [['r2', 'r1'], 1]);
+  col.text('[@q|gone2] [@q|gone3]');
+  eq('missing ones add up over texts', col.missing, 3);
   const s = col.sources()!;
   eq('the list: the style’s heading and order (alphabetical)', [s.title, s.entries.map((e) => plain(e).split('.')[0])], ['Seznam zdrojů', ['NOVÁK, Jan', 'SVOBODA, Petr']]);
   eq('nothing cited: no list', new CiteCollector(p).sources(), null);
@@ -147,23 +150,20 @@ function project(): Project {
   eq('only on its line', openCite('[@x\nRáno', 8), null);
   eq('not inside a written mark', openCite('[@A|r1]', 3), null);
   eq('closed: none', openCite('[@A] dál', 7), null);
+  const q60 = 'x'.repeat(CITE_HINT_MAX);
+  eq('a query as long as a hint is still open, longer not', [openCite(`[@${q60}`, 2 + q60.length)?.query.length, openCite(`[@${q60}x`, 3 + q60.length)], [CITE_HINT_MAX, null]);
   const m = '[@Novák, 2020|r1]';
   eq('insert in place of [@query (and a ] typed after)', insertCite('Ráno [@Nov] dál', m, 10, { open: { start: 5 } }), { text: `Ráno ${m} dál`, caret: 5 + m.length });
   eq('insert at the caret, a space before when touching a word', insertCite('Ráno.', m, 5), { text: `Ráno. ${m}`, caret: 6 + m.length });
   eq('insert after a selection (the cited text stays)', insertCite('Ráno přijde', m, 0, { selEnd: 4 }).text, `Ráno ${m} přijde`);
   eq('never inside another mark: after it', insertCite('[@A|r2] x', m, 3).text, `[@A|r2] ${m} x`);
+  eq('right before a mark: before it', insertCite('[@A|r2] x', m, 0).text, `${m}[@A|r2] x`);
+  eq('at the start: no space before', insertCite('abc', m, 0).text, `${m}abc`);
   eq('remove with the space before it', [removeCite('Ráno [@A|r1].', textCites('Ráno [@A|r1].')[0]), removeCite('Ráno [@A|r1] dál', textCites('Ráno [@A|r1] dál')[0])], ['Ráno.', 'Ráno dál']);
+  eq('remove at the end of the text (with the space before it)', removeCite('Ráno [@A|r1]', textCites('Ráno [@A|r1]')[0]), 'Ráno');
   eq('replace (edited)', replaceCite('x [@A|r1] y', textCites('x [@A|r1] y')[0], '[@A|r2, 5]'), 'x [@A|r2, 5] y');
   const p = project();
   eq('suggestion by author, title, year (no diacritics)', [suggestRefs(p, 'svob').map((r) => r.id), suggestRefs(p, 'strih').map((r) => r.id), suggestRefs(p, '2020').map((r) => r.id), suggestRefs(p, '').map((r) => r.id)], [['r2'], ['r2'], ['r1'], ['r1', 'r2']]);
-}
-
-// ---- previews never cut a mark
-{
-  const t = 'Ráno [@Novák, 2020|r1, 12] přijde.';
-  eq('a cut inside a mark leaves the mark out whole', cutText(t, 10), 'Ráno ');
-  eq('a cut after a mark keeps it', cutText(t, 28), t.slice(0, 28));
-  eq('short text unchanged', cutText('abc', 10), 'abc');
 }
 
 // ---- where sources are cited

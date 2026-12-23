@@ -312,19 +312,6 @@ export function removeCite(text: string, c: Pick<TextCite, 'start' | 'end'>): st
 /** The mark at [c.start, c.end) replaced by `mark` (edited citation). */
 export const replaceCite = (text: string, c: Pick<TextCite, 'start' | 'end'>, mark: string): string => text.slice(0, c.start) + mark + text.slice(c.end);
 
-/**
- * At most `max` code points of a text, never ending inside a citation mark (a mark that would be cut is left
- * out whole) – for short previews of a card.
- */
-export function cutText(text: string, max: number): string {
-  const cps = Array.from(text);
-  if (cps.length <= max) return text;
-  let end = cps.slice(0, max).join('').length;
-  const cut = textCites(text).find((c) => end > c.start && end < c.end);
-  if (cut) end = cut.start;
-  return text.slice(0, end);
-}
-
 /** Sources the `[@` suggestion offers for the typed text (author, title, year; no diacritics, any case). */
 export function suggestRefs(p: Pick<Project, 'research'>, query: string, limit = 8): Reference[] {
   const q = fold(query.trim());
