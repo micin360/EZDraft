@@ -80,6 +80,26 @@ body.table-reading #statusbar [data-tool='hint'] {
 .tr-table {
   width: 100%;
   border-collapse: collapse;
+  /* #524: the columns don't follow their content – the voices come in a moment after the dialog opens
+     (longer „Automaticky – …“ labels) and the „Vyzkoušet“ buttons would move under the pointer. */
+  table-layout: fixed;
+}
+.tr-table thead th:first-child {
+  width: 24%;
+}
+.tr-table thead th:nth-child(3) {
+  width: 11rem;
+}
+.tr-table thead th:last-child {
+  width: 8rem;
+}
+.tr-table select {
+  width: 100%;
+}
+@media (max-width: 520px) {
+  .tr-table {
+    table-layout: auto;
+  }
 }
 .tr-table th,
 .tr-table td {

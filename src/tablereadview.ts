@@ -47,6 +47,13 @@ import { registerCommands } from './commands';
 export const TABLE_READ_KEY = 'Ctrl+Shift+Mezerník';
 /** How long a piece may take to start before the voice is taken as not answering. */
 export const START_TIMEOUT_MS = 10000;
+/**
+ * How long a `speak()` waits after our own `cancel()` (#524). Chromium (WebView2 on Windows too) may take
+ * an utterance spoken right after a cancel as begun – `onstart` comes, `speaking` is true – and yet say
+ * nothing (crbug.com/924503; the same reported for Firefox, bug 1522074): resuming after a pause, skipping
+ * or a sample stayed silent. The cancel settles first; a speak long after it goes at once.
+ */
+export const CANCEL_SETTLE_MS = 300;
 /** How long the voices may take to load (they come asynchronously – verified in WebView2). */
 const VOICES_WAIT_MS = 2000;
 /** The script's language when the host doesn't tell it. */
@@ -69,6 +76,9 @@ export interface SynthLike {
   speak(u: UtteranceLike): void;
   cancel(): void;
   getVoices(): (VoiceInfo & SpeechSynthesisVoice)[];
+  /** Whether something is spoken or waits to be (unknown = taken as yes). */
+  readonly speaking?: boolean;
+  readonly pending?: boolean;
   addEventListener?(type: 'voiceschanged', fn: () => void): void;
   removeEventListener?(type: 'voiceschanged', fn: () => void): void;
 }
@@ -104,6 +114,8 @@ export interface SpeechApi {
   touchPoints?: number;
   /** How long a piece may take to start (START_TIMEOUT_MS; shorter in the tests). */
   startTimeoutMs?: number;
+  /** How long a speak waits after a cancel (CANCEL_SETTLE_MS; 0 in most tests). */
+  settleMs?: number;
 }
 
 /** The app deleted the project at a place (moved to the Drive trash): its voices on this device go too (D-163). */
@@ -140,6 +152,8 @@ export class TableReadView {
   /** Bumped on every stop / pause / skip: events of an older utterance are ignored. */
   private gen = 0;
   private watchdog: ReturnType<typeof setTimeout> | 0 = 0;
+  /** When our last `cancel()` was (Date.now()): a speak waits until it settles (CANCEL_SETTLE_MS). */
+  private lastCancel = -Infinity;
   private lit: HTMLElement | null = null;
   /** Voices chosen by hand in a project that has no id and can't get one (read-only): until it is closed. */
   private session: ProjectVoices = { t: 0, chars: {} };
@@ -336,8 +350,8 @@ export class TableReadView {
       this.host.say('Od kurzoru už není co číst.');
       return;
     }
-    // Whatever this app's voice still says (a sample) ends first.
-    this.halt();
+    // Whatever this app's voice still says (a sample) ends first – no cancel when nothing does (#524).
+    this.halt(true);
     this.touchProject();
     this.state = 'playing';
     this.begin(item);
@@ -361,7 +375,9 @@ export class TableReadView {
   /** Goes on from the start of the piece that was interrupted. */
   resume(): void {
     if (this.state !== 'paused' || !this.cur) return;
-    this.halt(); // a sample of „Vyzkoušet“ still speaking ends first
+    // A sample of „Vyzkoušet“ still speaking ends first; the pause already stopped the voice – no cancel
+    // again right before the speak (#524: the piece would start without a sound).
+    this.halt(true);
     this.state = 'playing';
     // The element may have been edited or deleted during the pause: read what is there now.
     const blocks = this.host.blocks();
@@ -630,7 +646,18 @@ export class TableReadView {
       this.stop();
       this.host.say('Hlas zařízení neodpovídá – čtená zkouška se zastavila. Zkuste jiný hlas v „Hlasy čtené zkoušky“.');
     }, this.speech.startTimeoutMs ?? START_TIMEOUT_MS);
-    this.speech.synth.speak(u);
+    this.send(u, () => g === this.gen && this.state === 'playing');
+  }
+
+  /** Speaks an utterance, after our last cancel has settled (CANCEL_SETTLE_MS); `still` = it is still wanted then. */
+  private send(u: UtteranceLike, still: () => boolean) {
+    const speech = this.speech;
+    if (!speech) return;
+    const wait = (speech.settleMs ?? CANCEL_SETTLE_MS) - (Date.now() - this.lastCancel);
+    if (wait <= 0) return speech.synth.speak(u);
+    setTimeout(() => {
+      if (still()) speech.synth.speak(u);
+    }, wait);
   }
 
   /** The device voice of a pick; null = none here now (never an online voice). */
@@ -659,15 +686,21 @@ export class TableReadView {
     this.begin(item);
   }
 
-  /** Stops the voice now (pause, stop, skip): the utterance's own events no longer count. */
-  private halt() {
+  /**
+   * Stops the voice now (pause, stop, skip): the utterance's own events no longer count. `ifBusy` = cancels
+   * only when something is spoken or waits (before a speak: a needless cancel would delay it, see send).
+   */
+  private halt(ifBusy = false) {
     this.gen++;
     this.clearWatchdog();
+    const synth = this.speech?.synth;
+    if (!synth || (ifBusy && synth.speaking === false && synth.pending === false)) return;
     try {
-      this.speech?.synth.cancel();
+      synth.cancel();
     } catch {
       /* nothing to stop */
     }
+    this.lastCancel = Date.now();
   }
 
   private clearWatchdog() {
@@ -826,13 +859,15 @@ export class TableReadView {
       this.host.say('Na tomto zařízení teď není hlas, kterým by šlo ukázku přečíst.');
       return;
     }
-    this.halt();
+    this.halt(true);
+    const g = this.gen;
     const u = this.speech.utter(name ? `${name}. Takhle zní můj hlas.` : 'Vypravěč. Takhle zní hlas pro akci a záhlaví scén.');
     u.voice = voice;
     u.lang = voice.lang;
     u.pitch = pick?.pitch ?? 1;
     u.rate = this.prefs().rate;
     u.onstart = u.onend = u.onerror = null;
-    this.speech.synth.speak(u);
+    // Right after the pause above: said once the cancel has settled (#524), unless reading went on meanwhile.
+    this.send(u, () => g === this.gen);
   }
 }
