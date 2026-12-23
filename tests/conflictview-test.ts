@@ -2,7 +2,7 @@
 import { DELETED_EDIT_MSG, bulkResolve, bulkTargets, canDeleteConflict, keepDeletedEdit, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
 import { plural, summaryNote, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
-import { Block, newProject, Project } from '../src/types';
+import { Block, newProject, normalizeProject, Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -352,6 +352,21 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   p.schedule.days.push({ ...was, notes: 'Teď', items: [] });
   eq('deleted item back: its text of now, said that it is back', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('vrátila do projektu')], ['Teď', true]);
   eq('an item that is there: nothing recorded', keepDeletedEdit(p, at, was, 'Další'), false);
+  // A footnote (#359): no item of its own – in the script's marks, or with a paragraph put away.
+  const f = clone(base);
+  const fn = { id: 'fn1', text: 'Viz archiv' };
+  const fat = { col: 'footnote', item: 'fn1', field: 'text' };
+  f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { ...fn } }];
+  eq('footnote in the script: nothing recorded', keepDeletedEdit(f, fat, fn, 'Delší text'), false);
+  const away = clone(base);
+  away.alts = [{ id: 'al1', b: 'a1', type: 'action', text: 'Petr sedí.', at: 1, o: 0, fm: [{ s: 1, e: 2, k: 'footnote', n: { ...fn } }] }];
+  eq('footnote with a paragraph put away: nothing recorded', keepDeletedEdit(away, fat, fn, 'Delší text'), false);
+  f.textMarks = [];
+  eq('footnote deleted: its text recorded', [keepDeletedEdit(f, fat, fn, 'Viz archiv, s. 12'), f.mergeConflicts?.[0].kind, f.mergeConflicts?.[0].other], [true, 'deleted', 'Viz archiv, s. 12']);
+  const fr = normalizeProject(clone(f)).mergeConflicts![0];
+  eq('footnote: the record survives saving, named by its text', [fr.place, placeLabel(f, fr), viewConflict(f, fr).other], [fat, 'Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
+  f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { id: 'fn1', text: 'Vrácená' } }];
+  eq('footnote back: its text of now', [placeLabel(f, fr), viewConflict(f, fr).other], ['Poznámka pod čarou „Viz archiv“ · text', 'Vrácená']);
   eq('the message names the list', DELETED_EDIT_MSG.includes('Konflikty sloučení'), true);
 }
 

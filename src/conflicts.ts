@@ -409,6 +409,7 @@ const ITEM_NAMES: Record<string, string> = {
   brn: 'Větev',
   sdays: 'Natáčecí den',
   strips: 'Natáčecí plán · pruh',
+  footnote: 'Poznámka pod čarou',
 };
 
 /** Said when a text was written into an item a collaborator deleted meanwhile (`keepDeletedEdit` returned true). */
@@ -417,7 +418,7 @@ export const DELETED_EDIT_MSG = 'Položku, do které jste psali, mezitím smazal
 /** An item in words from its data as it was, e.g. „Natáčecí den „Hrad“ · poznámky“ (it may be gone from the project). */
 function deletedLabel(col: string, was: unknown, field: string): string {
   const x = (was && typeof was === 'object' ? was : {}) as Record<string, unknown>;
-  const raw = [x.title, x.name, x.n, x.description, x.label, x.date].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? '';
+  const raw = [x.title, x.name, x.n, x.description, x.label, x.date, col === 'footnote' ? x.text : undefined].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? '';
   const name = raw.replace(/\s+/g, ' ').trim();
   const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
   const sub = /^replies\[/.test(field) ? 'odpověď' : /^comments\[/.test(field) ? 'komentář' : col === 'bseq' && f === 'n' ? 'název' : FIELD_NAMES[f] ?? f;
@@ -446,6 +447,9 @@ function itemThere(p: Project, place: ConflictPlace): boolean {
  * document has them (e.g. `{ col: 'sdays', item: id, field: 'notes' }`), `was` = the item as the view last showed
  * it (its name for the label, the field's old value). True = recorded (the caller saves the project and says
  * DELETED_EDIT_MSG); false = nothing to keep (the item is there, the text empty or unchanged).
+ * A footnote (no item of its own in the shared document, it goes with the script's text): `place` =
+ * `{ col: 'footnote', item: <the footnote's id>, field: 'text' }`, `was` = the FootNote (`{ id, text }`). It is there
+ * also when its paragraph moved to an alternate or the stash.
  */
 export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, text: string, by?: string): boolean {
   if (!text.trim() || itemThere(p, place)) return false;
@@ -453,6 +457,17 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   if (typeof old === 'string' && old === text) return false;
   addConflicts(p, [{ ...deletedRecord(place, was, text, valueHash(text)), ...(by ? { by } : {}) }]);
   return true;
+}
+
+/** A footnote by its id: in the script, else with a paragraph put away (an alternate, the stash). */
+function footnoteOf(p: Project, id: string) {
+  const inScript = p.textMarks?.find((m) => m.note?.id === id)?.note;
+  if (inScript) return inScript;
+  for (const x of [...(p.alts ?? []), ...(p.stash?.paras ?? [])]) {
+    const n = x.fm?.find((s) => s.n?.id === id)?.n;
+    if (n) return n;
+  }
+  return undefined;
 }
 
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
@@ -483,6 +498,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'brn') root = byId(p.branches, item);
   else if (col === 'tr') root = byId(p.translations, item);
   else if (col === 'sdays') root = byId(days, item);
+  else if (col === 'footnote') root = footnoteOf(p, item) as unknown as Record<string, unknown> | undefined;
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
   } else if (col === 'scenenums') return { obj: p.sceneLock.numbers as unknown as Record<string, unknown>, key: item };
@@ -540,7 +556,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
   const pl = c.place;
   if (!pl) return 'Místo není známé';
   // An edit of a deleted item (#571): in words as it was when it is gone.
-  if (c.kind === 'deleted' && c.kept && !itemThere(p, pl)) return c.kept;
+  if (c.kind === 'deleted' && c.kept && (pl.col === 'footnote' || !itemThere(p, pl))) return c.kept;
   const field = (f: string) => FIELD_NAMES[f.replace(/^.*\./, '').replace(/\[.*$/, '')] ?? f;
   if (pl.col === 'blocks') {
     const i = p.blocks.findIndex((b) => b.id === pl.item);
