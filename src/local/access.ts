@@ -38,6 +38,9 @@ export class FileForbidden extends Error {
   }
 }
 
+/** `fsErrorText` of a file or folder that isn't there (os errors 2 and 3). */
+export const FS_MISSING = 'soubor nebo složka neexistuje';
+
 /**
  * A raw failure of the file system – the fs plugin's English „failed to open file at path: … with error: …
  * (os error 2)“ or a bare Rust io error „… (os error 5)“ – as a short Czech reason (#485); null = not one.
@@ -51,7 +54,7 @@ export function fsErrorText(e: unknown): string | null {
   switch (Number(code?.[1])) {
     case 2:
     case 3:
-      return 'soubor nebo složka neexistuje';
+      return FS_MISSING;
     case 5:
       return 'přístup k souboru byl odepřen';
     case 32:

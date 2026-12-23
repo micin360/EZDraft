@@ -7,6 +7,7 @@
  * never shared; on another device a file is picked once („Najít…“) and checked by its ids. Every window writes
  * only its own file; the other file is only read.
  */
+import { errText, FS_MISSING } from './local/access';
 import { getDoc, putDoc } from './local/db';
 import type { SeasonHooks } from './beatboard';
 import { cardLink, columnsToMake, episodeColumns, exchange, makeEpisode, markMade, seasonShows, type ExchangeResult } from './season';
@@ -108,7 +109,11 @@ const button = (text: string, cls = 'btn', title?: string) => {
   if (title) b.title = title;
   return b;
 };
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A raw file system error in Czech, never its English text with the path (#500).
+const errMsg = errText;
+
+/** Why an episode's / the season's file can't be read, as the dialog says it (a file not there: use Najít…, #500). */
+export const unreadable = (why: string) => (why === FS_MISSING ? 'soubor nebyl nalezen – použijte Najít…' : why);
 const plural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
 
 /** What one exchange did, in words (empty = nothing). */
@@ -268,7 +273,7 @@ export class SeasonView {
         const st = this.states.get(c.act.id);
         if (c.made === undefined) li.append(h('span', 'ssn-state', 'Bez scénáře'));
         else {
-          li.append(h('span', 'ssn-state' + (st && st !== 'ok' ? ' warn' : ''), st === 'missing' ? 'Soubor nenalezen' : st && st !== 'ok' ? `Nejde přečíst: ${st}` : 'Scénář vytvořen'));
+          li.append(h('span', 'ssn-state' + (st && st !== 'ok' ? ' warn' : ''), st === 'missing' ? 'Soubor nenalezen' : st && st !== 'ok' ? `Nejde přečíst: ${unreadable(st)}` : 'Scénář vytvořen'));
           const open = button('Otevřít');
           open.addEventListener('click', () => void this.openEpisode(c.act.id, null));
           const find = button('Najít…', 'btn', 'Vybrat soubor scénáře epizody (přesunutý, přejmenovaný, nebo na jiném zařízení)');
@@ -282,7 +287,7 @@ export class SeasonView {
       const st = this.states.get('');
       const box = h('section', 'ssn-this');
       box.append(h('h3', '', `Epizoda série${p.episode.name ? ` „${p.episode.name}“` : ''}`));
-      if (st && st !== 'ok') box.append(h('p', 'ssn-state warn', st === 'missing' ? 'Soubor série v tomto zařízení není známý – najděte ho.' : `Soubor série nejde přečíst: ${st}`));
+      if (st && st !== 'ok') box.append(h('p', 'ssn-state warn', st === 'missing' ? 'Soubor série v tomto zařízení není známý – najděte ho.' : `Soubor série nejde přečíst: ${unreadable(st)}`));
       const acts = h('div', 'ssn-acts');
       const open = button('Otevřít sérii', 'btn primary');
       open.addEventListener('click', () => void this.openSeason(null));
