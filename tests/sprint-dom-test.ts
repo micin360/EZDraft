@@ -40,6 +40,7 @@ const storedIds = () =>
 const views: InstanceType<typeof SprintView>[] = [];
 function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), title: 'Film <b>', words, eighths })) {
   const mine: string[] = [];
+  let gone = 0;
   const bar = document.createElement('footer');
   const chip = document.createElement('button');
   chip.innerHTML = '<span class="st-sprint-text">Sprint</span>';
@@ -52,13 +53,14 @@ function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), tit
       say: (t, stay) => void (said.push(t), mine.push(t), stay && stays.push(t)),
       save: async (name, text) => void saved.push({ name, text }),
       confirm: async (_title, message) => (asked++, (lastAsk = message), answer),
+      gone: () => void gone++,
       now: () => now,
     },
     chip,
     bar,
   );
   views.push(v);
-  return { v, chip, bar, said: mine, report: () => v.report(numbers()) };
+  return { v, chip, bar, said: mine, report: () => v.report(numbers()), gone: () => gone };
 }
 const typed = (v: InstanceType<typeof SprintView>, w: number, e = eighths) => {
   words = w;
@@ -489,8 +491,11 @@ v.init();
   h1.later.report();
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
   eq('…its project opened minutes later: taken from the window holding it, paused, said', [h1.later.v.running?.id, h1.later.v.running?.pausedAt !== null, paused(h1.later.said), h1.a.v.running, storedIds()], [h1.sid, true, true, null, [h1.sid]]);
+  eq('#555 the window that held it: its messages go (said there, maybe still waiting)', [paused(h1.a.said), h1.a.gone(), h1.later.gone()], [true, 1, 0]);
   h1.later.v.stop();
   h1.later.v.dlg.close();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('#555 …ended there: nothing more in the window that held it', [h1.a.gone(), h1.later.gone()], [1, 0]);
   const h2 = heldOnce(2);
   h2.a.v.togglePause(); // run in the window holding it: its own from now on
   eq('run where it is held: stored as that window\'s own, its project still not counted', [h2.a.v.running?.pausedAt, storedIds(), allKeys().some((k) => k.startsWith(`${ACTIVE_KEY}:foreign:`)), h2.a.v.running?.title], [null, [h2.sid], false, 'TC-dlouhy']);
@@ -520,7 +525,7 @@ v.init();
   eq('taken by the window with its project', c.v.running?.id, 'race');
   now += 6000;
   a.v.tick(); // stores „seen“ – before the storage event
-  eq('…never written back by the other window, which lets it go', [storedIds(), a.v.running], [['race'], null]);
+  eq('…never written back by the other window, which lets it go', [storedIds(), a.v.running, a.gone(), c.gone()], [['race'], null, 1, 0]);
   c.v.stop();
   c.v.dlg.close();
   a.bar.remove();

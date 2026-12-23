@@ -82,6 +82,8 @@ export interface SprintHost {
   save(name: string, text: string): Promise<void>;
   /** Asks before something is deleted; true = go on. */
   confirm(title: string, message: string, ok: string): Promise<boolean>;
+  /** The window no longer holds its sprint (taken by, or ended in, another window – #555): its messages go. */
+  gone?(): void;
   now?(): number;
 }
 
@@ -600,6 +602,7 @@ export class SprintView {
       this.held = false;
       this.schedule();
       this.render();
+      this.host.gone?.();
       return;
     }
     this.seenStored = this.active.seen;
@@ -613,11 +616,13 @@ export class SprintView {
     if (this.ending) return;
     this.history = parseHistory(readKey(HISTORY_KEY));
     const a = parseActive(readKey(this.myKey));
+    const had = !!this.active;
     // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
     this.active = a && this.active && a.id === this.active.id ? { ...a, base: this.active.base } : a;
     if (!this.active) this.foreign = this.held = false;
     this.schedule();
     this.render();
+    if (had && !this.active) this.host.gone?.();
   }
 
   /**
@@ -672,7 +677,10 @@ export class SprintView {
     if (free && free.id === this.active.id) {
       writeKey(this.freeKey, null);
       this.store();
-    } else if (!parseActive(readKey(this.myKey))) this.active = null;
+    } else if (!parseActive(readKey(this.myKey))) {
+      this.active = null;
+      this.host.gone?.();
+    }
     this.schedule();
     this.render();
   }
