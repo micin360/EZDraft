@@ -165,6 +165,16 @@ await filter(done);
 board.revealBeat(A.id);
 await settle();
 eq('reveal of a card hidden by the status filter: the filter off, the card shown and selected', [board['statusFilter'], shown().includes(A.id), (board['sel'] as { id?: string } | null)?.id], ['', true, A.id]);
+// A selected card whose status changes under the filter goes out of sight – and out of the selection too.
+await filter(done);
+board['select']({ kind: 'beat', id: B.id });
+await settle();
+board['setMarks']([cardKey(B.id)], { s: review }, 'Stav: K revizi.');
+await settle();
+eq('a selected card given another status under the filter: hidden, no longer selected (no key acts on it)', [shown(), [...(board['selectedBeats']() as Set<string>)]], [[], []]);
+board.undo();
+await settle();
+await filter('');
 board['setMode']('timeline');
 await settle();
 
