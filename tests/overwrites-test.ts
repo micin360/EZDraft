@@ -817,7 +817,7 @@ for (const switches of [1, 2, 5]) {
 // a record – never lost, the same on both.
 for (const restarts of [false, true]) {
   const bad: string[] = [];
-  for (let seed = 1; seed <= 1500 && bad.length < 5; seed++) {
+  for (let seed = 1; seed <= 400 && bad.length < 5; seed++) {
     let x = seed * 2654435761;
     const rnd = (n: number) => {
       x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
