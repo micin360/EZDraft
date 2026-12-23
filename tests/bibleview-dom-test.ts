@@ -53,6 +53,11 @@ function setup() {
   await settle();
   eq('#522: after the merge the names in the script and the image are shown at once', [t.input('Jména ve scénáři (aliasy)').value, t.images()], ['HANKA, HANIČKA', [IMG]]);
   eq('…nothing to save (the detail is the entity as it is)', t.bv.isDirty(), false);
+  // The merged images are the draft's own copy: removing one is an edit to save.
+  t.detail().querySelector<HTMLButtonElement>('.bible-thumb-btn.del')!.click();
+  eq('removing the merged image: unsaved, gone from the detail', [t.bv.isDirty(), t.images()], [true, []]);
+  t.bv.save();
+  eq('…saved: the entity has no image', t.q.bible.entities.find((x) => x.id === 'e1')!.images, []);
   t.root.remove();
 }
 
