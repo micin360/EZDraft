@@ -232,6 +232,10 @@ export class BeatBoard {
   private laneFilter = '';
   /** The status filter (#348, D-174): '' = all, '-' = without a status, else a status id. Only in this session. */
   private statusFilter = '';
+  /** The status filter's select in the toolbar (kept in step with `statusFilter` on every redraw, #525). */
+  private statusFilterEl: HTMLSelectElement | null = null;
+  /** The cards of the last redraw: a new one the status filter would hide turns the filter off (#525). */
+  private knownBeats: Set<string> | null = null;
   /** The filter's select in the bar and what its options show (rebuilt when lanes change, #195). */
   private laneFilterEl: HTMLSelectElement | null = null;
   /**
@@ -364,6 +368,9 @@ export class BeatBoard {
         return x ? this.dimNote(x) : '';
       },
       showAllLanes: () => this.setLaneFilter(''),
+      showAllStatuses: () => this.showAllStatuses(),
+      statusFiltered: () => !!this.statusFilter,
+      actChips: (actId) => this.markChipsOf(actKey(actId)),
       selectLane: (laneId) => this.select({ kind: 'lane', id: laneId }),
       focusInspector: () => this.focusInspector(),
       showTemplates: (anchor, fallback) => this.showTemplateMenu(anchor, fallback),
@@ -502,6 +509,7 @@ export class BeatBoard {
     // The lane ids repeat across projects (lane1 …): the filter of the previous one never carries over.
     this.laneFilter = '';
     this.statusFilter = '';
+    this.knownBeats = null;
     this.playhead = 0;
     this.followed = '';
     this.layerChar = '';
@@ -776,6 +784,26 @@ export class BeatBoard {
   private laneVisible(b: Beat) {
     return this.laneShown(b.laneId) && this.statusShown(b);
   }
+  /**
+   * A card just made here (+ Beat, a double click, the canvas …) is selected; when the status filter would hide
+   * it, the filter goes off with a notice – a new card never vanishes unexplained (#525). A colleague's new
+   * card is not selected and stays filtered.
+   */
+  private newCardFilter() {
+    const known = this.knownBeats;
+    this.knownBeats = new Set(this.data.beats.map((b) => b.id));
+    if (!known || !this.statusFilter || this.sel?.kind !== 'beat' || known.has(this.sel.id)) return;
+    const b = this.beat(this.sel.id);
+    if (!b || this.statusShown(b)) return;
+    this.statusFilter = '';
+    this.showNotice('Nová kartička nemá stav vybraný ve filtru – filtr stavu je vypnutý, zobrazeny jsou kartičky všech stavů.');
+  }
+  /** „Zobrazit všechny stavy“ (the empty canvas under the status filter, #525). */
+  private showAllStatuses() {
+    this.statusFilter = '';
+    this.render();
+    this.phLive.textContent = 'Zobrazeny kartičky všech stavů.';
+  }
   /** The status filter (#348, D-174): the card's own status. */
   private statusShown(b: Beat) {
     const ui = this.ev.workUi?.();
@@ -977,6 +1005,8 @@ export class BeatBoard {
 
   private renderMain() {
     this.syncLaneFilter();
+    this.newCardFilter();
+    if (this.statusFilterEl && this.statusFilterEl.value !== this.statusFilter) this.statusFilterEl.value = this.statusFilter;
     if (this.addActBtn) {
       const ep = !!this.season?.word();
       this.addActBtn.textContent = ep ? '+ Epizoda' : '+ Akt';
@@ -1068,7 +1098,7 @@ export class BeatBoard {
     const scene = sceneLabelOf(this.data, b, this.sceneLabels());
     const selected = this.sel?.kind === 'beat' && (this.sel.id === b.id || this.selectedBeats().has(b.id));
     const sq = place ? null : seqOfBeat(this.data, b);
-    const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}` : '');
+    const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}${this.seqWords(sq)}` : '');
     const text = this.readText(b.text).replace(/\s+/g, ' ').trim();
     const tags = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
     el.setAttribute(
@@ -3524,9 +3554,12 @@ export class BeatBoard {
     if (!b) return;
     if (this.laneFilter && b.laneId !== this.laneFilter) this.laneFilter = '';
     // A card hidden by the status filter is shown as well (#525) – never selected unseen.
-    if (!this.statusShown(b)) this.statusFilter = '';
+    const offStatus = !this.statusShown(b);
+    if (offStatus) this.statusFilter = '';
     this.select({ kind: 'beat', id });
     if (this.mode === 'canvas') this.canvas.reveal(id);
+    // The select and the screen reader say it at once (the manual test of #525: the select kept the old status).
+    if (offStatus) this.phLive.textContent = 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.';
   }
 
   /** A change of the causal links: like positions, not while the canvas is locked (D-090 (4), D-111). */
@@ -4022,6 +4055,11 @@ export class BeatBoard {
     const ui = this.ev.workUi?.();
     return ui ? markWords(ui.work(), boardMark(this.data, key), ui.me()) : '';
   }
+  /** A sequence's assignment and status for a card's name: „ (stav: Hotovo)“; '' = none (#525 – the headings are hidden from screen readers). */
+  private seqWords(id: string): string {
+    const w = this.markWordsOf(seqKey(id));
+    return w ? ` (${w})` : '';
+  }
   /** … and as chips (an act's or a sequence's bar, #525 – as on the cards); null = none. */
   private markChipsOf(key: string): HTMLElement | null {
     const ui = this.ev.workUi?.();
@@ -4118,12 +4156,16 @@ export class BeatBoard {
     const ui = this.ev.workUi?.();
     const list = ui?.work().statuses ?? [];
     if (this.statusFilter && this.statusFilter !== '-' && !list.some((x) => x.id === this.statusFilter)) this.statusFilter = '';
-    if (!list.length && !this.statusFilter) return null;
+    if (!list.length && !this.statusFilter) {
+      this.statusFilterEl = null;
+      return null;
+    }
     const f = h('select', 'bb-field bb-status-filter');
     f.setAttribute('aria-label', 'Zobrazit kartičky se stavem');
     f.title = 'Filtr stavu: ostatní kartičky se skryjí (jako filtr linek)';
     f.append(new Option('Všechny stavy', ''), ...list.map((x) => new Option(`Stav: ${statusName(x)}`, x.id)), new Option('Bez stavu', '-'));
     f.value = this.statusFilter;
+    this.statusFilterEl = f;
     f.addEventListener('change', () => {
       this.statusFilter = f.value;
       // As the lane filter (#195): the cards it hides leave the selection – no key acts on a card unseen (#525).
