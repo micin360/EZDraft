@@ -27,6 +27,19 @@ const P1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAA
 const H1 = imageAddress(P1);
 const H2 = `1.${'b'.repeat(32)}`;
 
+// #535 (as #506): the device's spelling check only in its own language – the note's (the project's) language.
+{
+  const desc = Object.getOwnPropertyDescriptor(navigator, 'language');
+  Object.defineProperty(navigator, 'language', { value: 'cs-CZ', configurable: true });
+  const host = (lang?: string) => ({ image: () => undefined, change: () => {}, images: () => {}, say: () => {}, readOnly: () => false, max: 100, ...(lang ? { lang: () => lang } : {}) });
+  const check = (lang?: string) => new NoteEditor({ text: 'x', spans: [] }, host(lang)).el.spellcheck;
+  eq('#535 Czech device: a Czech note checked, an English one not, no language = Czech', [check('cs'), check('en'), check()], [true, false, true]);
+  if (desc) Object.defineProperty(navigator, 'language', desc);
+  else delete (navigator as unknown as { language?: string }).language;
+  const { readProjectFile } = await import('./css-util');
+  eq('#535 Rešerše gives its notes the script\'s language', /lang: \(\) => scriptLang\(this\.host\.project\(\)\),/.test(readProjectFile('src/researchview.ts')), true);
+}
+
 // ---- a standalone editor
 let ro = false;
 const changes: { d: Doc; step: boolean }[] = [];

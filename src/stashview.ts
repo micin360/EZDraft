@@ -13,6 +13,8 @@ import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
 import { isOmittedHeading } from './scenes';
+import { scriptLang } from './scriptlang';
+import { systemSpellcheck } from './spell/system';
 import {
   addItem,
   applyStashStep,
@@ -467,7 +469,8 @@ export class StashView {
   private newDocRoot(): HTMLElement {
     const root = h('div', 'stash-doc script screenplay');
     root.contentEditable = 'true';
-    root.spellcheck = true;
+    // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts): the script's language.
+    root.spellcheck = systemSpellcheck(scriptLang(this.host.project()));
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.setAttribute('aria-label', 'Text položky odkladiště');
