@@ -493,11 +493,12 @@ v.init();
   h1.later.v.dlg.close();
   const h2 = heldOnce(2);
   h2.a.v.togglePause(); // run in the window holding it: its own from now on
-  eq('run where it is held: stored as that window\'s own, its project still not counted', [h2.a.v.running?.pausedAt, storedIds(), h2.a.v.running?.title], [null, [h2.sid], 'TC-dlouhy']);
+  eq('run where it is held: stored as that window\'s own, its project still not counted', [h2.a.v.running?.pausedAt, storedIds(), allKeys().some((k) => k.startsWith(`${ACTIVE_KEY}:foreign:`)), h2.a.v.running?.title], [null, [h2.sid], false, 'TC-dlouhy']);
+  h2.a.v.togglePause(); // paused again: still that window's own
   cShows = mC();
   h2.later.report();
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
-  eq('…never taken by the window that opens its project then', [h2.later.v.running, h2.a.v.running?.id], [null, h2.sid]);
+  eq('…never taken by the window that opens its project then (also paused again)', [h2.later.v.running, h2.a.v.running?.id], [null, h2.sid]);
   h2.a.v.stop();
   h2.a.v.dlg.close();
   eq('…recorded under its project, nothing left stored', [h2.a.v.records[0]?.id, h2.a.v.records[0]?.title, storedIds()], [h2.sid, 'TC-dlouhy', []]);
