@@ -22,11 +22,12 @@ const forbidden = (name: string) => FORBIDDEN.has(name.toLowerCase()) || /^(prox
 eq('the list: Expect, Host, Proxy-…, Sec-… are forbidden; ezd-expect is not', ['Expect', 'host', 'Proxy-X', 'sec-x', 'ezd-expect', 'path'].map(forbidden), [true, true, true, true, false, false]);
 
 // Every invoke the web part makes, with what it sends (as the IPC script gets it).
-const calls: { cmd: string; headers: Record<string, string> }[] = [];
+const calls: { cmd: string; args: unknown; headers: Record<string, string> }[] = [];
 (globalThis as unknown as { window: unknown }).window = globalThis;
 (globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-  invoke: async (cmd: string, _args: unknown, options?: { headers?: Record<string, string> }) => {
-    calls.push({ cmd, headers: { ...(options?.headers ?? {}) } });
+  invoke: async (cmd: string, args: unknown, options?: { headers?: Record<string, string> }) => {
+    calls.push({ cmd, args, headers: { ...(options?.headers ?? {}) } });
+    if (cmd === 'zotero_get') return { status: 200, body: '[]', version: 3 };
     return { kind: 'written', mtime: '1', atomic: true, copy: null };
   },
   transformCallback: () => 0,
@@ -48,6 +49,30 @@ eq('local_write: no header name the browser drops', sent.flatMap((c) => Object.k
 eq('local_write: every value visible ASCII (else the header is invalid)', sent.flatMap((c) => Object.values(c.headers).filter((v) => !/^[\x20-\x7e]+$/.test(v))), []);
 eq('local_write: folder, file and expected state sent', sent.every((c) => ['ezd-dir', 'ezd-file', 'ezd-expect'].every((k) => k in c.headers)), true);
 
+// Zotero (#285, D-193): `headers:` there belongs to the web's fetch to api.zotero.org only; on the desktop the
+// page calls `zotero_get` with the source, path and query as arguments – no headers, and never the key (the
+// app reads it from the keychain itself). Even a key in the page's web memory never reaches the command.
+{
+  const g = globalThis as unknown as Record<string, unknown>;
+  const tauri = g.__TAURI_INTERNALS__;
+  delete g.__TAURI_INTERNALS__;
+  const { secretStore } = await import('../src/secrets');
+  const FAKE_KEY = 'AbCdEfGhIjKlMnOpQrStUv12'; // made up, the right shape
+  await secretStore().set('zotero', FAKE_KEY); // the web store (no Tauri now)
+  g.__TAURI_INTERNALS__ = tauri;
+  const { desktopTransport, ZoteroClient } = await import('../src/zotero');
+  calls.length = 0;
+  const t = desktopTransport();
+  await t('web', '/users/1/items', [['format', 'json'], ['q', 'Čapek & spol.']]);
+  await t('local', '/users/0/items/top', [['limit', '1']]);
+  await new ZoteroClient(t, 'web').get('/users/1/collections');
+  const z = calls.filter((c) => c.cmd === 'zotero_get');
+  eq('zotero_get: every call of the desktop transport, nothing else', [z.length, calls.length], [3, 3]);
+  eq('zotero_get: no headers from the page', z.map((c) => Object.keys(c.headers).length), [0, 0, 0]);
+  eq('zotero_get: only source, path and query as arguments', z.map((c) => Object.keys(c.args as object).sort().join(',')), ['path,query,source', 'path,query,source', 'path,query,source']);
+  eq('zotero_get: the Zotero key never sent from the page (argument or header)', JSON.stringify(calls).includes(FAKE_KEY), false);
+}
+
 // The source: a new invoke with headers elsewhere must be checked here too (call it above).
 const root = process.cwd();
 const files: string[] = [];
@@ -59,7 +84,7 @@ const walk = (d: string) => {
   }
 };
 walk(join(root, 'src'));
-const CHECKED = ['src/local/localfile.ts'];
+const CHECKED = ['src/local/localfile.ts', 'src/zotero.ts'];
 const withHeaders = files
   .filter((p) => {
     const s = readFileSync(p, 'utf8');
