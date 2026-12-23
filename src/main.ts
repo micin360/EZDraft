@@ -515,6 +515,8 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     setDirty(true);
     scheduleAutosave();
     refreshSceneCards();
+    // A season's „Série · x/y scénářů“ counts its columns: an episode added or removed shows at once (#489).
+    seasonView.boardChanged();
     // The lines changed (one list, D-132): the scenes' views follow – the Nástěnka, the panel of scenes,
     // the plan, the breakdown (the scenes' line keys are worked out again in refresh).
     if (linesSig() !== state.linesShown) scheduleRefresh();
