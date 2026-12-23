@@ -93,7 +93,7 @@ eq('the parts the app builds the link from', [mailParts(log, env).to, mailParts(
 eq('a recipient the app accepts (the same rule as open_mail)', ['', 'podpora@example.org', 'a', 'a@b', 'a@b.org?attach=x', 'a b@c.org', '"a"@b.org'].map(validRecipient), [true, true, false, false, false, false, false]);
 const longUrl = mailtoUrl(many, env);
 const longBody = decodeURIComponent(longUrl.split('&body=')[1]);
-eq(`never longer than ${MAILTO_MAX} characters; those left out are said`, [longUrl.length <= MAILTO_MAX, /záznamů vynecháno|záznam vynechán/.test(longBody), longBody.includes(`m${MAX_ENTRIES + 6}`)], [true, true, true]);
+eq(`never longer than ${MAILTO_MAX} characters; those left out are said`, [longUrl.length <= MAILTO_MAX, /záznamů vynecháno|záznamy vynechány|záznam vynechán/.test(longBody), longBody.includes(`m${MAX_ENTRIES + 6}`)], [true, true, true]);
 const huge = addError([], 'error', { message: 'ž'.repeat(300), where: 'x'.repeat(200), stack: 'y'.repeat(1500) }, '1.0.0', T);
 eq('even one record too long: cut to fit', mailtoUrl(huge, env).length <= MAILTO_MAX, true);
 eq('the start bar (Czech plural)', [unseenText(1), unseenText(3), unseenText(7)].map((t) => t.split(' v aplikaci')[0]), ['Od minula se vyskytla chyba', 'Od minula se vyskytly 3 chyby', 'Od minula se vyskytlo 7 chyb']);

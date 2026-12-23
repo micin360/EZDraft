@@ -3,6 +3,7 @@
  * and iPadOS. When the frontend runs in a plain browser (`npm run dev` without Tauri),
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
+import { errText } from './local/access';
 import { dialogText, stripHidden } from './shorttext';
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -219,7 +220,7 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
         say('Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.');
       }, ANCHOR_MS);
     } catch (e) {
-      say(`Soubor se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
+      say(`Soubor se nepodařilo připravit: ${errText(e)}`);
     } finally {
       // A disabled button loses the focus (a dialog was shown meanwhile): given back when it is still here.
       const lost = !document.activeElement || document.activeElement === document.body;

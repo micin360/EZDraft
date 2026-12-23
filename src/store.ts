@@ -45,7 +45,7 @@ import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
-import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
+import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
@@ -195,9 +195,12 @@ export interface StoreSnapshot {
   pending: boolean;
   savedAt: number;
   error: string | null;
+  /** The version of the file a restored backup was made from (#490). */
+  restoredBase?: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A raw file system error in Czech (#485).
+const errMsg = errText;
 const parse = (s: string) => normalizeProject(JSON.parse(s));
 
 async function fsMtime(path: string): Promise<string> {
@@ -1009,6 +1012,20 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string, a: 
   } catch {
     return false;
   }
+}
+
+/**
+ * Why a window restored from its backup keeps the device's version of the file as a conflict copy
+ * (#490): the backup wasn't made from it (or doesn't tell which version it was made from) – never merged.
+ * Followed by "Uložil jsem ji…": the last feminine noun is the other version.
+ */
+export const RESTORED_COPY_WHY = 'Okno se obnovilo ze zálohy a v zařízení byla jiná verze projektu, než ze které záloha vychází (nebo to záloha neuvádí). Tuto jinou verzi nešlo s obnovenou prací sloučit.';
+
+/** A content's mark (#490): which version a backup was made from. The last one kept – a base changes rarely. */
+let markMemo = { content: '', mark: '' };
+export function contentMark(content: string): string {
+  if (content !== markMemo.content) markMemo = { content, mark: `${content.length}.${valueHash(content)}` };
+  return markMemo.mark;
 }
 
 /** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
@@ -1882,6 +1899,8 @@ export class ProjectStore {
     this.error = null;
     this.copyFailTold = false;
     this.wholeKept.clear();
+    // Told again by the opening that binds a backup (#490).
+    this.restoredBase = null;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -1898,7 +1917,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
+    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase };
   }
 
   /**
@@ -1932,6 +1951,8 @@ export class ProjectStore {
     this.driveAccount = s.driveAccount ?? null;
     this.savedAt = s.savedAt;
     this.error = s.error;
+    // The backup's version of the file (#490): only for that file (a rename meanwhile drops it – a copy, never a loss).
+    this.restoredBase = s.restoredBase ?? null;
     this.pending = false;
     if (this.locks && back && cur !== back) {
       // The other project's state belongs to it: this one's comes back with its own lock.
@@ -2426,6 +2447,36 @@ export class ProjectStore {
   /** Conflict copies `replaceDamaged` made of another instance's version (file + content hash -> records). */
   private wholeKept = new Map<string, MergeConflict[]>();
 
+  /**
+   * A backup bound to the open local file without reading it (#490): the mark of the version the backup
+   * was made from (its window's base). The device's record with that mark is this window's base – the
+   * work shown came from it. `had`: the base this window held for the file before (not what the backup came from).
+   */
+  private restoredBase: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null = null;
+
+  /** The open local file's base as a mark for the window's backup (#490); undefined = not known. */
+  baseMark(): string | undefined {
+    const lk = locKeyOf(this.loc);
+    if (this.loc.kind !== 'local' || !lk) return undefined;
+    const r = this.restoredBase?.lk === lk ? this.restoredBase : null;
+    const b = this.bases.get(lk);
+    if (b && (!r || b !== r.had)) return contentMark(b.content);
+    return r?.mark;
+  }
+
+  /** A backup bound to the open local file (the file not read): the mark of the version it was made from, if it has one (#490). */
+  adoptBackupBase(mark: unknown) {
+    const lk = locKeyOf(this.loc);
+    this.restoredBase = this.loc.kind === 'local' && lk && typeof mark === 'string' && mark ? { lk, mark, had: this.bases.get(lk) } : null;
+  }
+
+  /** The device's record as this window's base: the restored backup was made from exactly it (#490). */
+  private restoredFrom(lk: string, shared: { content?: string; version?: string } | undefined): { content: string; version: string } | undefined {
+    const r = this.restoredBase;
+    if (!r || r.lk !== lk || !shared?.content || !shared.version || contentMark(shared.content) !== r.mark) return undefined;
+    return { content: shared.content, version: shared.version };
+  }
+
   /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
   private copyFailTold = false;
 
@@ -2489,8 +2540,10 @@ export class ProjectStore {
       snapshot.rev = nextRev(snapshot);
       this.host.setRev(snapshot.rev);
       let toWrite = snapshot;
-      const mine = this.bases.get(lk);
       const shared = await getDoc(key);
+      // Restored from the backup (no base of this window): the device's version the backup was made from
+      // is its base – the work shown already holds it, nothing to keep as a copy (#490).
+      const mine = this.bases.get(lk) ?? this.restoredFrom(lk, shared);
       // A newer app's version known here (#128): nothing replaced – the save finds it and keeps this work as a copy.
       if (tooNewJson(shared?.content) || tooNewJson(mine?.content)) return { kind: 'changed' } as const;
       const minePrj = mine && tryParse(mine.content);
@@ -2517,7 +2570,7 @@ export class ProjectStore {
       if (newer && !minePrj) {
         // No base of this window (restored from the backup after a crash): another instance's newer
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
-        if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole())) throw new FileBusy();
+        if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole(RESTORED_COPY_WHY))) throw new FileBusy();
       } else if (newer && minePrj) {
         const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag() });
         // As a save's merge (writeLocal): what can't be kept on the device or recorded (D-063) -> the
@@ -2534,9 +2587,10 @@ export class ProjectStore {
           copied = true;
         }
         toWrite = ProjectStore.withCopies(res.project, made);
-        // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0).
-        if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         const more = this.host.applyMerged(snapshot, toWrite) || undefined;
+        // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0). Only once
+        // shown – the window's backup marks the base it holds (#490), never a version the work lacks.
+        if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         if (more?.deviceOnly.length) {
           try {
             await storeDeviceOnly(more, this.imageCtx());

@@ -300,7 +300,7 @@ const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved, RESTORED_COPY_WHY, contentMark } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -4246,6 +4246,30 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#29 replace: merged (the other instance\'s block in), the copy named in the message', [r.kind, n(files.get(path), 'Jiná instance.'), A.notices.length, /„Poskozeny29 \(konflikt\)“/.test(A.notices[0] ?? '')], ['replaced', 1, 1, true]);
   }
   {
+    // #490: the merged version shown failing (D-096) – the base stays the one the work holds (the backup's mark never claims the other).
+    const A = win('D490S');
+    const asked: FileDamaged[] = [];
+    const host = (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void; applyMerged: (s: Project, m: Project) => unknown } }).host;
+    host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Pad490S');
+    const good = JSON.stringify(projectNamed('Pad490S', 'Dobrá verze.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    type(A, 'Psáno.');
+    writeFile(path, good.slice(0, good.length >> 1));
+    await A.store.save();
+    await A.store.damagedOffer;
+    const newer = JSON.parse(good) as Project;
+    newer.blocks.push({ id: 'x490', type: 'action', text: 'Jiná instance.' });
+    newer.rev = { updatedAt: Date.now() + 60_000, version: 99 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'jinde' });
+    host.applyMerged = () => {
+      throw new Error('nešlo zobrazit');
+    };
+    const r = await A.store.replaceDamaged(asked[0]).then((x) => x.kind, (e: Error) => e.message);
+    eq('#490: merge not shown -> nothing replaced, the mark stays the version the work came from', [r === 'replaced', A.store.baseMark()], [false, contentMark(good)]);
+  }
+  {
     // the same time of change (a coarse clock): the command finds the damage, not the merge
     const A = win('D27F');
     const asked: boolean[] = [];
@@ -4303,6 +4327,90 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#29: … the copy recorded in the replacing file (src file) and in the open project', [((JSON.parse(files.get(path)!) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').map((c) => c.copy), (B.shown.mergeConflicts ?? []).some((c) => c.kind === 'copy')], [[{ file: 'Pad (konflikt)', src: 'file' }], true]);
   }
   {
+    // #490: unsaved work over a damaged file, the app killed, the window restored from its backup. The
+    // backup tells which device version it was made from: that one is no other instance's – replaced
+    // without a conflict copy. Another version on the device (or a backup that doesn't tell): kept as a copy (D-065).
+    const path = pathOf('Pad490');
+    const loc = { kind: 'local', dir: `${ROOT}/Pad490`, file: 'Pad490.aidraft.json' } as const;
+    writeFile(path, JSON.stringify(projectNamed('Pad490', 'Poslední dobrá.')));
+    const A = win('D490A');
+    await openIn(A, path);
+    eq('#490: no backup restored – the mark is the window\'s base (the file read)', A.store.baseMark(), contentMark(files.get(path)!));
+    type(A, 'Uloženo před pádem.');
+    eq('#490: saved – the device knows the version written', await A.store.save(), true);
+    const saved = (await getDoc(`base:local:${path}`))!;
+    const cut = files.get(path)!.slice(0, 40);
+    writeFile(path, cut);
+    type(A, 'Neuloženo.');
+    await A.store.save(); // damaged: nothing written
+    await A.store.damagedOffer;
+    const mark = A.store.baseMark();
+    eq('#490: the backup\'s mark is the version last written (the damaged file never replaces it)', [mark === contentMark(saved.content!), files.get(path) === cut], [true, true]);
+    eq('#490: no local file – no mark', win('D490M').store.baseMark(), undefined);
+    const backup = JSON.stringify(A.shown);
+    const restore = async (id: string, m: unknown) => {
+      const B = win(id);
+      const asked: FileDamaged[] = [];
+      const kept: { p: string; why?: string }[] = [];
+      const host = B.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void; saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string }> } };
+      host.host.fileDamaged = (d) => void asked.push(d);
+      host.host.saveConflictCopy = async (p, why) => (kept.push({ p: JSON.stringify(p), why }), { name: `Pad490 (konflikt ${kept.length})`, content: JSON.stringify(p) });
+      // ProjectOpener.openBackupData: the file can't be loaded -> the backup is shown and bound to it
+      await B.store.openLocal(path).catch(() => undefined);
+      B.shown = JSON.parse(backup) as Project;
+      B.store.set(loc, 'Pad490');
+      B.store.adoptBackupBase(m);
+      B.store.changed();
+      await B.store.save();
+      await B.store.damagedOffer;
+      return { B, asked, kept };
+    };
+    // Another instance wrote another version meanwhile (the device's record): the backup wasn't made from it.
+    const other = projectNamed('Pad490', 'Jiná instance.');
+    other.rev = { updatedAt: Date.now() + 60_000, version: 50 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(other), version: 'jinde' });
+    const C = await restore('D490C', mark);
+    eq('#490: restored, mark kept for the next backup; another version on the device -> offered', [C.B.store.baseMark(), C.asked.length], [mark, 1]);
+    // Opening another project fails: back to the restored backup – the version it came from with it.
+    const snap = C.B.store.snapshot();
+    C.B.store.set({ kind: 'local', dir: `${ROOT}/Pad490`, file: 'Jiny.aidraft.json' }, 'Jiny');
+    const elsewhere = C.B.store.baseMark();
+    C.B.store.restoreAfterFailedOpen(snap, false);
+    eq('#490: another file bound -> no mark; a failed opening returns it', [elsewhere, C.B.store.baseMark()], [undefined, mark]);
+    const rc = await C.B.store.replaceDamaged(C.asked[0]);
+    eq('#490: another version on the device -> kept whole as a copy, said why (not "more conflicts than the list holds")', [rc.kind, C.kept.length, n(C.kept[0]?.p, 'Jiná instance.'), C.kept[0]?.why, n(files.get(path), 'Neuloženo.')], ['replaced', 1, 1, RESTORED_COPY_WHY, 1]);
+    // The same again, the device's record being the version the backup was made from (the bug's case).
+    writeFile(path, cut);
+    await putDoc({ key: `base:local:${path}`, content: saved.content!, version: saved.version! });
+    const B = await restore('D490B', mark);
+    eq('#490: restored from the backup – replacing offered', [B.asked.length, files.get(path) === cut], [1, true]);
+    const r = await B.B.store.replaceDamaged(B.asked[0]);
+    const fin = files.get(path);
+    eq('#490: the backup came from the device\'s version -> replaced, no conflict copy, nothing lost', [r.kind, B.kept.length, n(fin, 'Uloženo před pádem.'), n(fin, 'Neuloženo.'), n(fin, 'Poslední dobrá.')], ['replaced', 0, 1, 1, 1]);
+    eq('#490: … no copy recorded, the base is the file written', [((JSON.parse(fin!) as Project).mergeConflicts ?? []).length, (await getDoc(`base:local:${path}`))?.content === fin, B.B.store.baseMark()], [0, true, contentMark(fin!)]);
+    // A window that held the file's base before a backup was bound to it: the backup's mark, not that base.
+    {
+      const G = win('D490G');
+      await openIn(G, path);
+      const held = G.store.baseMark();
+      G.store.set(loc, 'Pad490');
+      G.store.adoptBackupBase('5.zzz');
+      eq('#490: the base held before the backup was bound is not what the backup came from', [held, G.store.baseMark()], [contentMark(files.get(path)!), '5.zzz']);
+      G.store.set({ kind: 'memory' }, 'x');
+    }
+    // A backup of an older version (no mark), or the mark of another version: never taken for the device's.
+    writeFile(path, cut);
+    await putDoc({ key: `base:local:${path}`, content: saved.content!, version: saved.version! });
+    for (const [id, m] of [['D490D', undefined], ['D490E', contentMark('{"blocks":[]}')], ['D490F', 7]] as const) {
+      const D = await restore(id, m);
+      eq(`#490: backup mark ${String(m)} -> not the device's version: no mark taken over`, D.B.store.baseMark(), typeof m === 'string' ? m : undefined);
+      const rd = await D.B.store.replaceDamaged(D.asked[0]);
+      eq(`#490: backup mark ${String(m)} -> the device's version kept as a copy`, [rd.kind, D.kept.length, D.kept[0]?.why, n(D.kept[0]?.p, 'Uloženo před pádem.'), n(D.kept[0]?.p, 'Neuloženo.')], ['replaced', 1, RESTORED_COPY_WHY, 1, 0]);
+      writeFile(path, cut);
+      await putDoc({ key: `base:local:${path}`, content: saved.content!, version: saved.version! });
+    }
+  }
+  {
     // G4 C6: a retry with ANOTHER version of the other instance on the device keeps that one too (never the old copy reused).
     const path = pathOf('Pad7');
     const good = JSON.stringify(projectNamed('Pad7', 'Poslední dobrá.'));
@@ -4352,7 +4460,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.store.save();
     await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
-    hostB.host.saveConflictCopy = async (p, why) => ({ name: why ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
+    // The whole other version kept because the backup wasn't made from it (#490) vs. the image's version.
+    hostB.host.saveConflictCopy = async (p, why) => ({ name: why !== RESTORED_COPY_WHY ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
     let reported = false;
     hostB.host.applyMerged = (_s, m) => {
       B.shown = m;
@@ -4388,12 +4497,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
     hostB.host.saveConflictCopy = async (p, why) => {
-      if (why) {
+      if (why !== RESTORED_COPY_WHY) {
         // Another project opened meanwhile (the window shows it now).
         B.store.set({ kind: 'memory' }, 'Jiný');
         B.shown = projectNamed('Jiný', 'Jiný projekt.');
       }
-      return { name: why ? 'Pad6 (obrázek)' : `Pad6 (konflikt ${++nCopies})`, content: JSON.stringify(p) };
+      return { name: why !== RESTORED_COPY_WHY ? 'Pad6 (obrázek)' : `Pad6 (konflikt ${++nCopies})`, content: JSON.stringify(p) };
     };
     let reported = false;
     hostB.host.applyMerged = (_s, m) => {

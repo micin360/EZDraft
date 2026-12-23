@@ -12,6 +12,7 @@ import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionE
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
 import { diffVersions, wordDiff, type Change, type VersionDiff } from './versiondiff';
+import { plural, pluralForm } from './workspacestatus';
 import type { TextMark } from './textmarks';
 
 export interface VersionsHost {
@@ -145,7 +146,12 @@ export function summaryText(d: VersionDiff): string {
   return `Od této verze: ${parts.join(', ')} · scén se změnou: ${d.scenes.length}.`;
 }
 
-const statsText = (s: { pages: number; scenes: number; words: number }) => `${s.pages} str. · ${s.scenes} scén · ${s.words.toLocaleString('cs-CZ')} slov`;
+/** „12 str. · 1 scéna · 2 slova“ (#485). */
+export const statsText = (s: { pages: number; scenes: number; words: number }) =>
+  `${s.pages} str. · ${plural(s.scenes, 'scéna', 'scény', 'scén')} · ${s.words.toLocaleString('cs-CZ')} ${pluralForm(s.words, 'slovo', 'slova', 'slov')}`;
+
+/** Images of a version no longer on the device: „1 obrázek této verze už v zařízení není“ … (#485). */
+export const missingImagesText = (n: number) => `${plural(n, 'obrázek', 'obrázky', 'obrázků')} této verze už v zařízení ${n >= 2 && n <= 4 ? 'nejsou' : 'není'}`;
 
 /** A version is a project of its own: never bound to the sharing it came from (as when restored). */
 export function withoutShare(content: string): string {
@@ -564,7 +570,7 @@ export class VersionsDialog {
     const r = await this.host.read(v.key);
     if (r === null) return 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
     const content = withoutShare(r.content);
-    if (r.missing) this.say(`Pozor: ${r.missing} obrázků této verze už v zařízení není – soubor je bez nich.`);
+    if (r.missing) this.say(`Pozor: ${missingImagesText(r.missing)} – soubor je bez nich.`);
     // The file name is made safe by the download itself (safeFileName).
     return { name: `${cleanShortText(`${v.title || 'Projekt'} – ${versionLabel(v)}`, 120)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
   }
@@ -692,7 +698,7 @@ export class VersionsDialog {
     try {
       const r = await this.host.read(v.key);
       if (r === null) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
-      if (r.missing && !(await this.host.confirm(`Verzi ${iso(versionLabel(v))} chybí ${r.missing} obrázků (v zařízení už nejsou). Obnovit ji i tak bez nich?`, 'Obnovit bez obrázků'))) return;
+      if (r.missing && !(await this.host.confirm(`Verzi ${iso(versionLabel(v))} chybí ${plural(r.missing, 'obrázek', 'obrázky', 'obrázků')} (v zařízení už nejsou). Obnovit ji i tak bez nich?`, 'Obnovit bez obrázků'))) return;
       const why = await this.host.restore(v, r.content);
       if (why === null) this.el.close();
       else if (why) this.say(why);

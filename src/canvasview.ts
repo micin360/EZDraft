@@ -59,6 +59,7 @@ import { buttonName } from './btnname';
 import { sceneLabelOf } from './beatscenes';
 import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
 import { chronoRanks, hasChrono } from './chrono';
+import { plural, pluralForm } from './workspacestatus';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -127,6 +128,15 @@ const TYPE_ICON: Record<CardType, string> = {
   note: 'M3 2h7l3 3v9H3zM10 2v3h3M5.5 8.5h5M5.5 11h5',
   turn: 'M9.5 1.5L3.5 9H8l-1.5 5.5L12.5 7H8z',
 };
+
+/** „1 kartičku“, „2 kartičky“, „5 kartiček“ – after a verb (Smazat, Uspořádat; #485). */
+export const cardsAcc = (n: number) => plural(n, 'kartičku', 'kartičky', 'kartiček');
+
+/** A verb in the past with the cards: („Vybrán“) „Vybrána 1 kartička“, „Vybrány 2 kartičky“, „Vybráno 5 kartiček“ (#485). */
+export const cardsDone = (stem: string, n: number) => `${stem}${pluralForm(n, 'a', 'y', 'o')} ${plural(n, 'kartička', 'kartičky', 'kartiček')}`;
+
+/** What a lasso selected: „Vybrána 1 kartička.“ … (#485). */
+export const selectedText = (n: number) => `${cardsDone('Vybrán', n)}.`;
 
 /** Card type icon (inline SVG, no icon library); used by all three views. */
 export function typeIcon(t: CardType, cls = 'bb-ico'): SVGSVGElement {
@@ -478,7 +488,7 @@ export class CanvasView {
     if (this.host.canvasLock()) return this.host.lockedAttempt();
     const sel = [...this.host.selection()];
     this.host.mutate((d) => arrange(d, sel.length ? sel : undefined));
-    this.say(sel.length ? `Uspořádáno ${sel.length} ${sel.length === 1 ? 'kartička' : sel.length <= 4 ? 'kartičky' : 'kartiček'}.` : 'Uspořádány všechny kartičky.');
+    this.say(sel.length ? `${cardsDone('Uspořádán', sel.length)}.` : 'Uspořádány všechny kartičky.');
   }
 
   /** Keys while the canvas has the focus; true = handled. */
@@ -813,7 +823,7 @@ export class CanvasView {
       el.setAttribute('aria-selected', String(sel.has(id)));
       const act = d.acts[actIndexAt(d, b.start)];
       const tags = this.host.tagsText(id);
-      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
+      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${act?.name || 'akt'}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}`);
       el.style.setProperty('--c', beatColor(d, b));
       const head = h('div', 'cv-card-head');
       head.append(typeIcon(t), h('strong', 'cv-card-title' + (b.title ? '' : ' untitled'), b.title || 'Bez názvu'));
@@ -1419,7 +1429,7 @@ export class CanvasView {
           const ids = it.ids;
           // The data may have been replaced by collaborators meanwhile: layout of the CURRENT data.
           this.host.mutate((d) => moveCards(d, layout(d), ids, it.dx, it.dy, it.free));
-          this.say(`Přesunuto ${ids.length} ${ids.length === 1 ? 'kartička' : ids.length <= 4 ? 'kartičky' : 'kartiček'}.`);
+          this.say(`${cardsDone('Přesunut', ids.length)}.`);
           ended = true;
           break;
         }
@@ -1441,7 +1451,7 @@ export class CanvasView {
           const b = toWorld(vp, { x: it.rect.x + it.rect.w, y: it.rect.y + it.rect.h });
           const ids = idsInRect(this.lay ?? layout(this.host.data()), normRect(a, b), (id) => this.visibleBeat(id));
           this.host.select(ids, it.additive ? 'add' : 'replace');
-          this.say(`Vybráno ${this.host.selection().size} kartiček.`);
+          this.say(selectedText(this.host.selection().size));
           ended = true;
           break;
         }
@@ -1506,8 +1516,8 @@ export class CanvasView {
           action: () => this.linkEdit(() => addLink(this.host.data(), hit, undefined, 'setup'), 'Příprava označena – čeká na vyplacení.'),
         });
       }
-      if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: frozen, action: () => this.arrangeCards() });
-      items.push({ label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
+      if (ids.length > 1) items.push({ label: `Uspořádat ${cardsAcc(ids.length)}`, disabled: frozen, action: () => this.arrangeCards() });
+      items.push({ label: ids.length > 1 ? `Smazat ${cardsAcc(ids.length)}` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
     } else {
       const at = toWorld(this.vp(), { x, y });
       for (const t of CARD_TYPES) {

@@ -91,6 +91,11 @@ export interface BackupData {
   at?: number;
   /** Changes not yet saved to the file / sent (the store's `pending`). */
   pending?: boolean;
+  /**
+   * A local file: the mark of the file's version the window's work came from (#490; older versions leave
+   * it out). Restored, that version on the device isn't taken for another instance's.
+   */
+  base?: string;
 }
 
 export interface BackupInfo {

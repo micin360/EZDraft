@@ -610,6 +610,8 @@ eq('and stops it', main.active, false);
   eq('menu: „Čtená zkouška“ with the key', /label: 'Čtená zkouška'[\s\S]{0,400}hint: TABLE_READ_KEY/.test(src), true);
   eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks[,)]/.test(src), true);
   eq('the refresh puts the highlight back', /tableRead\.repaint\(\)/.test(src), true);
+  // #487: the Bible (and every other workspace without the script) stopped nothing – only the Board's refresh did.
+  eq('every workspace switch checks the script is still on screen (reading stops on leaving it), after the view changed', /function showView\(v: View\) \{(?:(?!\n\}\n)[\s\S])*\n  state\.view = v;\n(?:(?!\n\}\n)[\s\S])*\n  \/\/ Čtená zkouška stops[^\n]*\n  tableRead\.repaint\(\);\n/.test(src), true);
   // The dialog is titlepageview.ts since #344 (D-168): a step of only its fields over a copy of the metadata (titlepage-test checks pid stays).
   eq('the title page dialog changes only its own fields (meta.pid stays)', /applyMetaStep\(state\.project, s, 'redo'\)/.test(src) && /const meta: Meta = \{ \.\.\.p\.meta \};/.test(readProjectFile('src/titlepage.ts')), true);
   eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),/.test(src), true);

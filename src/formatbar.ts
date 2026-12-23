@@ -47,17 +47,18 @@ export type BarMode = 'bottom' | 'bubble' | 'off';
 
 /**
  * Where the bubble goes (pure, tested): centred above the selection, below it when there is no room above,
- * always inside the window.
+ * always inside the window. `view.top` = the top of the script's area (#487): the bars above it are never covered.
  */
 export function bubbleAt(
   sel: { left: number; top: number; bottom: number; width: number },
   bar: { w: number; h: number },
-  view: { w: number; h: number },
+  view: { w: number; h: number; top?: number },
   gap = 8,
 ): { x: number; y: number } {
+  const top = Math.max(0, view.top ?? 0) + gap;
   const x = Math.round(Math.min(Math.max(gap, sel.left + sel.width / 2 - bar.w / 2), Math.max(gap, view.w - bar.w - gap)));
   const above = sel.top - bar.h - gap;
-  const y = Math.round(above >= gap ? above : Math.min(sel.bottom + gap, Math.max(gap, view.h - bar.h - gap)));
+  const y = Math.round(above >= top ? above : Math.min(Math.max(top, sel.bottom + gap), Math.max(top, view.h - bar.h - gap)));
   return { x, y };
 }
 
@@ -139,6 +140,17 @@ export class FormatBar {
         this.hlMore.focus();
       }
     });
+    // The palette's colours from the keyboard (#487, #432): arrows move between them (round), Home / End to the ends.
+    this.pal.addEventListener('keydown', (e) => {
+      const all = Array.from(this.pal.querySelectorAll<HTMLButtonElement>('button'));
+      const at = all.indexOf(document.activeElement as HTMLButtonElement);
+      if (at < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+      const to = ({ ArrowRight: at + 1, ArrowDown: at + 1, ArrowLeft: at - 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 } as Record<string, number | undefined>)[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+      all[(to + all.length) % all.length].focus();
+    });
     document.addEventListener('pointerdown', (e) => {
       if (!this.pal.hidden && !this.el.contains(e.target as Node)) this.openPalette(false);
     });
@@ -216,7 +228,7 @@ export class FormatBar {
       return;
     }
     this.el.hidden = false;
-    const p = bubbleAt(rect, { w: this.el.offsetWidth, h: this.el.offsetHeight }, { w: window.innerWidth, h: window.innerHeight });
+    const p = bubbleAt(rect, { w: this.el.offsetWidth, h: this.el.offsetHeight }, { w: window.innerWidth, h: window.innerHeight, top: this.h.mount.getBoundingClientRect().top });
     this.el.style.left = `${p.x}px`;
     this.el.style.top = `${p.y}px`;
   }

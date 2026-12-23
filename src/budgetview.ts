@@ -9,6 +9,7 @@ import type { SceneInfo } from './scenes';
 import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, entityDays, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
+import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
@@ -431,7 +432,7 @@ export class BudgetView {
     try {
       await saveTextFile(name, budgetCsv(lines, sum, this.budget.currency, p.meta.title), { name: 'CSV (Excel)', extensions: ['csv'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 
