@@ -22,7 +22,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
@@ -71,6 +71,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  pord: { o: 'silent' },
   // Assignments, statuses and tasks (D-174): a task's text and a status' name are short texts; who, when and
   // what it points at are whole values (both changed = the local one, a person never mixed of two); places as research's.
   wtask: { text: 'short', done: 'value', a: 'silent', due: 'value', ref: 'silent', created: 'silent', by: 'silent' },
@@ -92,6 +93,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   ecard: { s: 'silent', t: 'silent', x: 'silent', ot: 'silent', ox: 'silent' },
   season: { id: 'silent' },
   episode: { sid: 'silent', eid: 'silent', name: 'silent' },
+  // Translations (D-181): the text merges as a longer text (both versions kept, never lost); its paragraph,
+  // language and the original's fingerprint silently.
+  tr: { text: 'long', b: 'silent', l: 'silent', h: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -472,8 +476,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const cands: Candidate[] = [];
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
-  // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
-  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') || k.startsWith('word/') ? JSON.parse(v) : null]));
+  // Stable places (D-149, #287 D-192) as both pushes above wrote them: from the base the merge documents were seeded with.
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, hasStablePlaces(k.slice(0, k.indexOf('/'))) ? JSON.parse(v) : null]));
   const eb = projectEntries(base, placesOf);
   const el = projectEntries(local, placesOf);
   const er = projectEntries(remote, placesOf);
@@ -562,6 +566,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.stash && !remote.stash) delete merged.stash;
   // Branches neither side knows stay unknown (D-179).
   if (!local.branches && !remote.branches) delete merged.branches;
+  // Translations neither side knows (both older files) stay unknown (D-181).
+  if (!local.translations && !remote.translations) delete merged.translations;
   a.doc.destroy();
   b.doc.destroy();
   // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).

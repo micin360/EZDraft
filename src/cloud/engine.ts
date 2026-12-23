@@ -7,6 +7,8 @@
  *    text is merged character by character, so two people can type in the same line.
  *  - `f`: shared settings (meta, plot lines, page size, note tags, revision list, scene lock flag)
  *  - `beats`, `acts`, `lanes`, `notes`, `revmarks`, `scenenums`, …: one JSON value per item (last writer wins per item)
+ *  - `pord`: places of the items of the Bible, shots, budget, acts, lanes, heading rules, days and breakdown
+ *    categories, apart from the records (#287, D-192; `rord` / `word` for research and tasks, D-149 / D-174)
  *
  *  - images of Bible items and beats may be stored apart from their item (`bimg`, `beatimg`, `img` –
  *    doclayout.ts, D-084); `read` joins them back, so the project never sees that layout
@@ -18,7 +20,7 @@
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
@@ -57,7 +59,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'sep', 'scard', 'ecard', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'pord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'tr', 'sep', 'scard', 'ecard', ...CONFLICT_COLLECTIONS] as const;
 
 /**
  * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
@@ -156,13 +158,27 @@ export function stableStringify(v: unknown): string {
  * Collections of places kept stable (#284, D-149): `rord/<n|r|c>:<id>` = `{ o }` – the place of a research note,
  * source or citation, apart from its record (a move never rewrites a record's content, nor a neighbour's).
  */
-export const STABLE_ORDER = ['rord', 'word'] as const;
+export const STABLE_ORDER = ['rord', 'word', 'pord'] as const;
+/**
+ * Lists kept in a stable order apart from their records (#287, D-192 – as research's): `pord/<col>:<id>` = `{ o }`.
+ * A document written before has the place in the record (`o` = 0, 1, 2 …): read as it is and never rewritten –
+ * the record keeps its old `o`, a place of its own is written only for an item added or moved (so opening an
+ * old document writes nothing, a deletion only the deletion, a move only one place, never a record).
+ */
+export const RECORD_ORDER = ['bible', 'shots', 'budget', 'acts', 'lanes', 'hrule', 'sdays', 'bcat'] as const;
+export type RecordOrderCol = (typeof RECORD_ORDER)[number];
+const isRecordOrder = (col: string): col is RecordOrderCol => (RECORD_ORDER as readonly string[]).includes(col);
+/** Whether a collection's items have places kept stable: apart (`rord`, `word`, `pord`) or, written before, in the record. */
+export const hasStablePlaces = (col: string): boolean => (STABLE_ORDER as readonly string[]).includes(col) || isRecordOrder(col);
 /** The key prefix of a research collection's places in `rord`. */
 const RORD = { rnote: 'n', rref: 'r', rcite: 'c' } as const;
 /** The key prefix of a status' and a task's place in `word` (#348, D-174 – kept stable as research's). */
 const WORD = { wst: 's', wtask: 't' } as const;
 
-/** `col/id` -> the item's `o` as the shared document has it (what stable orders keep). */
+/**
+ * `col/id` -> the item's `o` as the shared document has it (what stable orders keep); for RECORD_ORDER both the
+ * place apart (`pord/<col>:<id>`) and the old place in the record (`<col>/<id>`).
+ */
 export type PrevOrder = ReadonlyMap<string, number>;
 
 /**
@@ -223,7 +239,7 @@ export function orderOf(values: Iterable<[string, unknown]>): Map<string, number
   const out = new Map<string, number>();
   for (const [k, v] of values) {
     const col = k.slice(0, k.indexOf('/'));
-    if (!(STABLE_ORDER as readonly string[]).includes(col) || !isObj(v)) continue;
+    if (!hasStablePlaces(col) || !isObj(v)) continue;
     const o = (v as { o?: unknown }).o;
     if (typeof o === 'number' && Number.isFinite(o)) out.set(k, o);
   }
@@ -237,6 +253,29 @@ export function orderOf(values: Iterable<[string, unknown]>): Map<string, number
 export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string> {
   const e = new Map<string, string>();
   const s = stableStringify;
+  /**
+   * A list in a stable order (#287, D-192). Without `prev` (files, merges, a new document) as ever: `o` = 0, 1, 2 …
+   * in the record. With it: the record keeps the old `o` the document has (none for a new item), the place is
+   * kept stable apart – written only where it is the document's already or differs from the old `o`.
+   */
+  const ordered = <T extends { id: string }>(col: RecordOrderCol, list: readonly T[], rec: (x: T) => object = (x) => x) => {
+    if (!prev) {
+      list.forEach((x, i) => e.set(`${col}/${x.id}`, s({ ...rec(x), o: i })));
+      return;
+    }
+    const keys = list.map((x) => `${col}:${x.id}`);
+    const at = new Map<string, number>();
+    for (const k of keys) {
+      const v = prev.get(`pord/${k}`) ?? prev.get(`${col}/${k.slice(col.length + 1)}`);
+      if (v !== undefined) at.set(`pord/${k}`, v);
+    }
+    const o = stableOrder('pord', keys, at);
+    list.forEach((x, i) => {
+      const old = prev.get(`${col}/${x.id}`);
+      e.set(`${col}/${x.id}`, s(old === undefined ? rec(x) : { ...rec(x), o: old }));
+      if (prev.has(`pord/${keys[i]}`) || o[i] !== old) e.set(`pord/${keys[i]}`, s({ o: o[i] }));
+    });
+  };
   const { marks, ...revRest } = p.revisions;
   e.set('f/meta', s(p.meta));
   // The old list of plot lines: derived from the lines (D-132), for older apps (read-only for them).
@@ -247,13 +286,11 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   e.set('f/lock', s(p.sceneLock.locked));
   // Beat Board: every beat, act and lane is its own item (beats are positioned by start / lane).
   for (const b of p.beatBoard.beats) e.set(`beats/${b.id}`, s(b));
-  p.beatBoard.acts.forEach((a, i) => e.set(`acts/${a.id}`, s({ ...a, o: i })));
+  ordered('acts', p.beatBoard.acts);
   // A line's aliases (D-132) apart from the line: an older app rewriting the line (it drops fields it
   // doesn't know) never takes them away. Only for lines that exist – deleting a line deletes them too.
-  p.beatBoard.lanes.forEach(({ aka, ...l }, i) => {
-    e.set(`lanes/${l.id}`, s({ ...l, o: i }));
-    if (aka?.length) e.set(`laka/${l.id}`, s({ a: aka }));
-  });
+  ordered('lanes', p.beatBoard.lanes, ({ aka: _aka, ...l }) => l);
+  for (const l of p.beatBoard.lanes) if (l.aka?.length) e.set(`laka/${l.id}`, s({ a: l.aka }));
   // Canvas: position and card type of a beat are separate items (moving a card, editing its text and
   // changing its type never overwrite each other). Only for beats that exist, so deleting a beat
   // deletes them too, in the same transaction. The default type is never stored.
@@ -290,15 +327,15 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
-  p.bible.entities.forEach((x, i) => e.set(`bible/${x.id}`, s({ ...x, o: i })));
+  ordered('bible', p.bible.entities);
   for (const l of p.bible.links) e.set(`blinks/${l.id}`, s(l));
   // Scene breakdown (D-171): a mark of text one item each, an own category one item each (its place in `o`).
   for (const m of p.bible.marks ?? []) e.set(`bmark/${m.id}`, s(m));
-  p.bible.cats?.forEach((c, i) => e.set(`bcat/${c.id}`, s({ ...c, o: i })));
+  ordered('bcat', p.bible.cats ?? []);
   e.set('f/budgetCur', s(p.budget.currency));
-  p.budget.items.forEach((x, i) => e.set(`budget/${x.id}`, s({ ...x, o: i })));
+  ordered('budget', p.budget.items);
   // Shot list (#271, D-144): one item per shot, its position in `o`; an unknown list writes nothing.
-  p.shots?.forEach((x, i) => e.set(`shots/${x.id}`, s({ ...x, o: i })));
+  ordered('shots', p.shots ?? []);
   if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
   // Target page count and fitted layout (#281, D-148): one setting; none = no target, the standard.
   if (p.pageLayout) e.set('f/pageLayout', s(p.pageLayout));
@@ -306,7 +343,7 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   if (p.pageLock) e.set('f/pageLock', s(p.pageLock));
   // Colours of the script (#278, D-147): a heading rule one item each (its place in `o` – two people adding
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
-  p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
+  ordered('hrule', p.scriptColors?.rules ?? []);
   for (const [k, c] of Object.entries(p.scriptColors?.chars ?? {})) e.set(`ccol/${k}`, s({ c }));
   // Research (#284, D-149): a note, a source, a citation one item each; its place one item of `rord`, kept
   // stable (a move or a deletion never rewrites a record – a collaborator's edit of any note stays; at most
@@ -358,10 +395,13 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
     e.set('f/episode', s(link));
     for (const [k, c] of Object.entries(cards)) e.set(`ecard/${k}`, s(c));
   }
+  // Translations (#360, D-181): one record per paragraph and language (`<lang>:<paragraph id>`) – two people
+  // translating different paragraphs never overwrite each other; unknown translations write nothing.
+  for (const x of p.translations ?? []) e.set(`tr/${x.id}`, s(x));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
-  p.schedule.days.forEach((d, i) => {
-    e.set(`sdays/${d.id}`, s({ id: d.id, date: d.date, title: d.title, callTime: d.callTime, notes: d.notes, o: i }));
+  ordered('sdays', p.schedule.days, (d) => ({ id: d.id, date: d.date, title: d.title, callTime: d.callTime, notes: d.notes }));
+  p.schedule.days.forEach((d) => {
     d.items.forEach((it, j) => {
       const { rank, ...rest } = it;
       e.set(`strips/${it.id}`, s({ ...rest, day: d.id, o: rank ?? j + 1 }));
@@ -490,6 +530,11 @@ export class SyncEngine {
   private shadowKV = new Map<string, string>();
   /** Places of the stable-order items in the shadow (parsed once per changed entry). */
   private shadowO = new Map<string, { raw: string; o: number | undefined }>();
+  /**
+   * Records of the stable lists this session has seen in the document (#287, D-192): only the place of one of them
+   * can be left over from a deletion – a record not seen yet may still be on its way (its place came first).
+   */
+  private seenRec = new Set<string>();
   /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
   private parsed = new Map<string, { raw: string; value: unknown }>();
   /**
@@ -599,6 +644,7 @@ export class SyncEngine {
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
+    let places = new Map<string, number>();
     let entries = new Map<string, string>();
     let level = 1;
     try {
@@ -611,11 +657,20 @@ export class SyncEngine {
         for (const [k, v] of values) if (k.startsWith(col + '/') && isObj(v)) out.push({ ...v, id: k.slice(col.length + 1) } as T);
         return out;
       };
-      const ord = (x: { o?: unknown }) => (typeof x.o === 'number' && Number.isFinite(x.o) ? x.o : 0);
-      const ordered = <T extends { id: string; o?: unknown }>(col: string) =>
+      /**
+       * The place of an item of a stable list (#287, D-192): its own (`pord`), else the old one in the record (a
+       * document written before); none (edited while a collaborator deleted it – the place went) = last.
+       */
+      const placeIn = (col: RecordOrderCol, x: { id: string; o?: unknown }) => {
+        const own = (values.get(`pord/${col}:${x.id}`) as { o?: unknown } | undefined)?.o;
+        const o = typeof own === 'number' && Number.isFinite(own) ? own : x.o;
+        return typeof o === 'number' && Number.isFinite(o) ? o : Infinity;
+      };
+      const ordered = <T extends { id: string; o?: unknown }>(col: RecordOrderCol) =>
         items<T>(col)
-          .sort((a, b) => ord(a) - ord(b) || (a.id < b.id ? -1 : 1))
-          .map(({ o: _o, ...x }) => x);
+          .map((x) => ({ x, o: placeIn(col, x) }))
+          .sort((a, b) => (a.o === b.o ? 0 : a.o < b.o ? -1 : 1) || (a.x.id < b.x.id ? -1 : 1))
+          .map(({ x: { o: _o, ...x } }) => x);
       /**
        * Research items in their places (`rord`, D-149). An item without a place (edited while a collaborator
        * deleted it – the edit keeps it, its place went) comes last, by id: never jumping to the top.
@@ -741,8 +796,15 @@ export class SyncEngine {
         // A season / an episode (D-180): known when the document has its ids.
         season: ((f) => (isObj(f) ? { ...f, eps: Object.fromEntries(items<{ id: string; at?: unknown }>('sep').map((x) => [x.id, x.at])), cards: Object.fromEntries(items<{ id: string }>('scard').map(({ id, ...c }) => [id, c])) } : undefined))(get('f/season', undefined)),
         episode: ((f) => (isObj(f) ? { ...f, cards: Object.fromEntries(items<{ id: string }>('ecard').map(({ id, ...c }) => [id, c])) } : undefined))(get('f/episode', undefined)),
+        // Translations (D-181): known here as alternates are; a project that never had one stays without them.
+        // Only a record stored under its own key (`<lang>:<paragraph>`) – never two of one paragraph – by key.
+        translations: ((t) => (t.length || base.translations ? t : undefined))(
+          items<Translation>('tr')
+            .filter((x) => typeof x.l === 'string' && typeof x.b === 'string' && x.id === trId(x.l, x.b))
+            .sort((a, b) => (a.id < b.id ? -1 : 1)),
+        ),
         schedule: readSchedule(
-          days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
+          days.map((d) => ({ ...d, o: placeIn('sdays', d) })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
         ),
         mergeConflicts,
@@ -754,7 +816,7 @@ export class SyncEngine {
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
-      if (commit) entries = docEntries(projectEntries(result, orderOf(values)), result.meta);
+      if (commit) entries = docEntries(projectEntries(result, (places = orderOf(values))), result.meta);
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -779,6 +841,11 @@ export class SyncEngine {
     // A research item without its place (a concurrent deletion of the place, D-149): its place as read here
     // counts as the document's – nothing is written for it and nothing is reported as not sent.
     for (const [k, v] of entries) {
+      if (k.startsWith('pord/') && !kv.has(k)) {
+        // … as an item of a stable list without its place (#287, D-192).
+        if (kv.has(k.slice(5).replace(':', '/'))) shadow.set(k, v);
+        continue;
+      }
       if (!(k.startsWith('rord/') || k.startsWith('word/')) || kv.has(k)) continue;
       const [kind, id] = [k.slice(5, 6), k.slice(7)];
       const col = k.startsWith('word/') ? (kind === 's' ? 'wst' : 'wtask') : kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
@@ -798,6 +865,12 @@ export class SyncEngine {
       this.metaJoin = new Map([...entries].filter(([k]) => k.startsWith('meta/') && !kv.has(k)));
     }
     this.shadowKV = shadow;
+    // The places in the records as just parsed (#287, D-192): the next push parses no record again.
+    for (const [k, raw] of shadow) {
+      const col = k.slice(0, k.indexOf('/'));
+      if (isRecordOrder(col)) this.shadowO.set(k, { raw, o: places.get(k) });
+    }
+    for (const k of kv.keys()) if (isRecordOrder(k.slice(0, k.indexOf('/')))) this.seenRec.add(k);
     this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
     return result;
   }
@@ -821,7 +894,7 @@ export class SyncEngine {
     const seen = new Set<string>();
     for (const [k, raw] of this.shadowKV) {
       const col = k.slice(0, k.indexOf('/'));
-      if (!(STABLE_ORDER as readonly string[]).includes(col)) continue;
+      if (!hasStablePlaces(col)) continue;
       seen.add(k);
       let hit = this.shadowO.get(k);
       if (!hit || hit.raw !== raw) {
@@ -1114,6 +1187,8 @@ export class SyncEngine {
       keep.add('scard');
     }
     if (!p.episode) keep.add('ecard');
+    // Unknown translations (an older file, D-181) delete nothing either.
+    if (!p.translations || translationsPartial.has(p)) keep.add('tr');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -1198,6 +1273,8 @@ export class SyncEngine {
         // A season's / an episode's ids go with their records (D-180).
         if ((k === 'f/season' && keep.has('sep')) || (k === 'f/episode' && keep.has('ecard'))) continue;
         const [col, key] = splitKey(k);
+        // The place of an item of an unknown list (#287, D-192) is kept with the list.
+        if (col === 'pord' && keep.has(key.slice(0, key.indexOf(':')))) continue;
         if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
@@ -1207,6 +1284,19 @@ export class SyncEngine {
           for (const h of this.img.refs.get(k) ?? []) dropped.add(h);
           this.img.refs.delete(k);
           this.img.unresolved.delete(k);
+        }
+      }
+      // A place whose item is gone (moved while a collaborator deleted it, #287 D-192): removed with a real edit –
+      // only of a record this session saw deleted (not one still on its way) and not of an item this project
+      // still has (a read is to come; removing it now would only be written again by the next push).
+      if (changed) {
+        for (const key of [...this.map('pord').keys()]) {
+          const at = key.indexOf(':');
+          const rec = `${key.slice(0, at)}/${key.slice(at + 1)}`;
+          if (at > 0 && isRecordOrder(key.slice(0, at)) && this.seenRec.has(rec) && !cur.has(`pord/${key}`) && !this.map(key.slice(0, at)).has(key.slice(at + 1))) {
+            this.map('pord').delete(key);
+            this.shadowKV.delete(`pord/${key}`);
+          }
         }
       }
       this.repairImages(p);

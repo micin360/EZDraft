@@ -102,6 +102,7 @@ const PARTS: [string, (p: Project) => unknown][] = [
   ['Rešerše', (p) => p.research ?? null],
   ['Úkoly a stavy', (p) => p.work ?? null],
   ['Odkladiště', (p) => p.stash ?? null],
+  ['Překlady', (p) => p.translations ?? null],
   ['Barvy scénáře', (p) => p.scriptColors ?? null],
   ['Rozvržení a zamčené strany', (p) => [p.pageSize, p.pageLayout ?? null, p.pageLock ?? null]],
   ['Revize a čísla scén', (p) => [{ ...p.revisions, marks: undefined }, p.sceneLock]],
