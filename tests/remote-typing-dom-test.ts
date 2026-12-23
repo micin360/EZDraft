@@ -257,7 +257,7 @@ const div = () => document.body.appendChild(document.createElement('div'));
   remote((q) => void deleteTask(q.work!, u1), () => v.refresh());
   eq('Úkoly: a task\'s text being written is not taken away', t2.isConnected, true);
   await leave(t2);
-  eq('… and goes to its task', p.work!.tasks.map((t) => t.text), ['U2 od B', 'U3', 'rozepsaný']);
+  eq('… and goes to its task', p.work!.tasks.map((t) => t.text), ['rozepsaný', 'U3', 'U2 od B']);
   const t3 = f(`text-${u3}`);
   t3.focus();
   type(t3, 'U3 x');

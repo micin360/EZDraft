@@ -188,6 +188,10 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   eq('a collaborator’s rule: redrawn, the focused field keeps what was typed', [view.rulesDlg.querySelectorAll('.hr-row').length, again.value, document.activeElement === again], [2, 'rozepsan', true]);
   q.scriptColors!.rules.pop();
   view.refresh();
+  // Left without more typing (the browser sends no `change` for a text put back by the redraw): saved (#572).
+  const unsent = steps.length;
+  view.rulesDlg.querySelector<HTMLInputElement>('input[data-text]')!.blur();
+  eq('… and is saved, as one step, when the field is left', [steps.length - unsent, q.scriptColors!.rules[0].text], [1, 'rozepsan']);
   // A colour picked twice in one open picker: one step; picked back to where it was: no step at all.
   const before = steps.length;
   const swatch = () => view.rulesDlg.querySelector<HTMLButtonElement>('.hr-row .swatch')!;
