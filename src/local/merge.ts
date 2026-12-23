@@ -15,7 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, tidy } from '../textmarks';
+import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
@@ -24,6 +24,7 @@ import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
+import { notePictures } from '../notedoc';
 
 // ------------------------------------------------------------------ text
 
@@ -62,8 +63,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Shots (D-144): the description merges as a longer text, the image is an image conflict.
   shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
   // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
-  // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
-  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', readmeAt: 'value', aka: 'value', created: 'silent', updated: 'silent', o: 'silent' },
+  // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's). The formatting of a
+  // note's text (#352 part B) follows the merged text afterwards (noteMarks).
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', readmeAt: 'value', aka: 'value', fm: 'silent', created: 'silent', updated: 'silent', o: 'silent' },
   links: { k: 'silent', id: 'silent' },
   // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
   // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
@@ -236,6 +238,26 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   }
   report('value', stableStringify(local), stableStringify(remote));
   return local; // a really conflicting other value
+}
+
+/**
+ * A research note's formatting (#352 part B, D-176) after both sides changed the note: each side's spans moved
+ * onto the merged text and merged per character against the base (as a script element's, #353); conflict
+ * markers stay unformatted. Only the kinds a note has.
+ */
+function noteMarks(merged: Record<string, unknown>, base: unknown, local: unknown, remote: unknown) {
+  const text = typeof merged.text === 'string' ? merged.text : '';
+  const fit = (side: unknown): Span[] => {
+    if (!isObj(side)) return [];
+    const t = typeof side.text === 'string' ? side.text : '';
+    const fm = cleanSpans(side.fm, t.length);
+    return fm.length ? shiftMarks(fm, t, text) : [];
+  };
+  let spans = mergeSpans(fit(base), fit(local), fit(remote), text);
+  if (/⟦|\{\{/.test(text)) for (const k of findMarkers(text)) spans = clearMarks(spans, text.length, k.start, k.end);
+  const out = spansRecord(spans.filter((m) => m.k === 'bold' || m.k === 'italic' || m.k === 'underline'), text.length);
+  if (out) merged.fm = out;
+  else delete merged.fm;
 }
 
 // ------------------------------------------------------------------ project
@@ -521,6 +543,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
         continue;
       }
+      if (col === 'rnote' && isObj(merged)) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
@@ -781,8 +804,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const at = after === null ? 0 : merged.blocks.findIndex((x) => x.id === after) + 1;
     merged.blocks.splice(at, 0, block);
   }
-  // The pictures the merged script shows (#359, D-177): from either version (one address = one picture).
-  const pics = keptImages([...merged.blocks, ...(merged.stash?.paras ?? [])], { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
+  // The pictures the merged script and research notes show (#359, D-177; #352): from either version (one address = one picture).
+  const pics = keptImages([...merged.blocks, ...(merged.stash?.paras ?? []), ...notePictures(merged.research?.notes)], { ...remote.scriptImages, ...local.scriptImages, ...merged.scriptImages });
   if (pics) merged.scriptImages = pics;
   else delete merged.scriptImages;
   const report = recordConflicts(merged, cands, opts, known);

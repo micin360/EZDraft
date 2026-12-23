@@ -8,6 +8,7 @@
  * links when a note is renamed, and the history of visited notes (Alt+← / Alt+→).
  */
 import { RNOTE_AKA_MAX, RNOTE_TEXT_MAX, type Project, type ResearchLink, type ResearchNote } from './types';
+import { shiftMany } from './textmarks';
 
 /** Lower case without diacritics – for comparing names and searching. */
 export const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
@@ -182,7 +183,10 @@ export function renameLinks(p: Project, id: string, from: string, to: string, no
     });
     // A text the longer name would push over the limit keeps its link (never cut).
     if (hit && text !== n.text && text.length <= RNOTE_TEXT_MAX) {
-      notes[i] = { ...n, text, updated: now };
+      // Its formatting follows each rewritten link (#352 part B): the words between them keep theirs.
+      const fm = n.fm?.length ? shiftMany(n.fm, n.text, text) : undefined;
+      notes[i] = { ...n, text, ...(fm?.length ? { fm } : {}), updated: now };
+      if (!fm?.length) delete notes[i].fm;
       changed.push(n.id);
     }
   }

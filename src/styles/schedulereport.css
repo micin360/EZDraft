@@ -533,6 +533,52 @@
 .rr-text {
   white-space: pre-wrap;
 }
+/* A note's lines (#352 part B): headings, list and checklist items, pictures. */
+.rr-line {
+  min-height: 1em;
+}
+.rr-h1 {
+  font-size: 1.3em;
+  font-weight: 700;
+  margin-top: 4px;
+}
+.rr-h2 {
+  font-size: 1.15em;
+  font-weight: 700;
+  margin-top: 3px;
+}
+.rr-h3 {
+  font-weight: 700;
+}
+.rr-ul,
+.rr-todo,
+.rr-done {
+  padding-left: 1.4em;
+  text-indent: -1.1em;
+}
+.rr-mark {
+  display: inline-block;
+  width: 1.1em;
+  text-indent: 0;
+}
+.rr-done {
+  color: #555;
+}
+.rr-fig {
+  margin: 4px 0;
+  break-inside: avoid;
+}
+.rr-fig img {
+  display: block;
+  max-width: 100%;
+  max-height: 9cm;
+  object-fit: contain;
+}
+.rr-fig figcaption,
+.rr-missing {
+  color: #555;
+  font-size: 0.85em;
+}
 .rr-links {
   color: #555;
   font-size: 0.9em;

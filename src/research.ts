@@ -40,6 +40,7 @@ import { stableStringify } from './cloud/engine';
 import { formatBibliography, formatInText, yearLetters, type Run } from './citations';
 import { rebaseOrder } from './shots';
 import { fold, isLive, textBacklinks } from './notelinks';
+import type { Span } from './textmarks';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
 
@@ -94,7 +95,7 @@ export function updateNote(p: Project, id: string, patch: Partial<Omit<ResearchN
   const cur = list![i];
   const next = cleanResearchNote({ ...cur, ...patch, updated: cur.updated });
   if (!next) return false;
-  for (const k of ['ref', 'quote', 'page', 'kind', 'tpl', 'readme', 'readmeAt', 'aka'] as const) if (k in patch && patch[k] === undefined) delete next[k];
+  for (const k of ['ref', 'quote', 'page', 'kind', 'tpl', 'readme', 'readmeAt', 'aka', 'fm'] as const) if (k in patch && patch[k] === undefined) delete next[k];
   if (stableStringify(next) === stableStringify(cur)) return false;
   next.updated = now;
   list![i] = next;
@@ -219,19 +220,21 @@ export interface NoteSeed {
   title: string;
   text: string;
   kind?: NoteKind;
+  /** The text's formatting (#352 part B). */
+  fm?: Span[];
 }
 
 /** A new note from a template, after `after` (or at the end); null when the research is full. */
 export function addFromTemplate(p: Project, seed: NoteSeed, after?: string): ResearchNote | null {
   if (notesFull(p)) return null;
-  return addNote(p, { title: seed.title, text: seed.text, ...(seed.kind ? { kind: seed.kind } : {}) }, after);
+  return addNote(p, { title: seed.title, text: seed.text, ...(seed.kind ? { kind: seed.kind } : {}), ...(seed.fm?.length ? { fm: seed.fm } : {}) }, after);
 }
 
-/** A note saved as a template of the project (a copy: title, text and kind – no links, source or quotation). */
+/** A note saved as a template of the project (a copy: title, text with its formatting and kind – no links, source or quotation). */
 export function saveAsTemplate(p: Project, id: string): ResearchNote | null {
   const n = noteById(p, id);
   if (!n || n.tpl || notesFull(p)) return null;
-  return addNote(p, { title: n.title, text: n.text, ...(n.kind ? { kind: n.kind } : {}), tpl: true });
+  return addNote(p, { title: n.title, text: n.text, ...(n.kind ? { kind: n.kind } : {}), ...(n.fm?.length ? { fm: n.fm } : {}), tpl: true });
 }
 
 // ------------------------------------------------------------------ sources

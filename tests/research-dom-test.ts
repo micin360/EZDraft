@@ -6,6 +6,7 @@ const { ResearchView, RESEARCH_KEYS, researchKey, namesToText, textToNames } = a
 const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { addRef, addCite, addNote, researchOf } = await import('../src/research');
+const { editorOf } = await import('../src/noteeditor');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -94,7 +95,8 @@ eq('Znovu redoes it', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', 
   const gone = researchOf(p).notes[1];
   researchOf(p).notes.splice(1, 1);
   const before = said.length;
-  type(field<HTMLTextAreaElement>('text'), 'Píšu dál.');
+  // The note's text is the rich-text editor (#352 part B): typed through it.
+  editorOf(field<HTMLElement>('text'))!.replaceRange(0, 0, 'Píšu dál.', undefined, false);
   eq('a deleted note: said, nothing written', [said.slice(before).some((t) => t.includes('mezitím smazal kolega')), researchOf(p).notes.length], [true, 1]);
   researchOf(p).notes.splice(1, 0, gone);
   await blur();

@@ -130,6 +130,7 @@ import type { CommandPalette } from './palette';
 import { captureErrors, closeRefused, shellMenu, startDesktopShell } from './desktopshell';
 import { ScriptImages, sizeLabel } from './scriptimageview';
 import { IMAGE_SIZES, keptImages } from './scriptimages';
+import { notePictures } from './notedoc';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -743,6 +744,9 @@ const researchView = new ResearchView($('#research-view'), {
   // Visited notes and the README read are kept per project on the device (D-176).
   projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
   showWorkspace: () => switchWorkspace('research'),
+  // Pictures in notes (#352 part B): the project's pictures, one map with the script's (D-177).
+  images: () => state.project.scriptImages,
+  addImages: (add) => void (state.project.scriptImages = { ...state.project.scriptImages, ...add }),
 }, $('#ctx-research'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -3019,9 +3023,9 @@ function backupFile(id: string): Prepared | string {
 function currentProject(): Project {
   // The old list of plot lines is only ever written derived from the lines (D-132).
   const blocks = editor.getBlocks();
-  // Only the pictures the script (or its stash) shows (#359, D-177) – a removed one isn't saved (Zpět has the session's copy).
+  // Only the pictures the script (or its stash) or a research note shows (#359, D-177; #352) – a removed one isn't saved (Zpět has the session's copy).
   const { scriptImages: _all, ...rest } = state.project;
-  const pics = keptImages([...blocks, ...(state.project.stash?.paras ?? [])], state.project.scriptImages);
+  const pics = keptImages([...blocks, ...(state.project.stash?.paras ?? []), ...notePictures(state.project.research?.notes)], state.project.scriptImages);
   const out: Project = { ...rest, blocks, plotLines: plotMirror(state.project.beatBoard.lanes), ...(pics ? { scriptImages: pics } : {}) };
   // The formatting of the text (#353, D-175) as the editor has it; none = no section.
   const marks = editor.getTextMarks(blocks);
