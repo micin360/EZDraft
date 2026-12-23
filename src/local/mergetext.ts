@@ -7,6 +7,7 @@
  */
 import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
 import { citeTokenRe } from '../citemark';
+import { textLinks } from '../notelinks';
 
 // ------------------------------------------------------------------ text
 
@@ -127,14 +128,15 @@ function slideRight(a: string[], hs: Hunk[]): Hunk[] {
  * sides – characters can be matched in many equally short ways.
  */
 export function tokens(t: string): string[] {
-  // A conflict marker is one token: never split, never merged into. So is a citation mark of a text field
-  // (#286, D-194) – a merge keeps or drops it whole, never half of it.
+  // A conflict marker is one token: never split, never merged into. So are the marks written in a text field
+  // (#286, D-194): a citation `[@…|id]` and a link of a research note `[[Název]]` (D-176) – a merge keeps or
+  // drops them whole, never half of one.
   const out: string[] = [];
   let last = 0;
-  for (const m of t.matchAll(pieceRe())) {
-    if (m.index! > last) out.push(...(t.slice(last, m.index!).match(WORDS) ?? []));
-    out.push(m[0]);
-    last = m.index! + m[0].length;
+  for (const [s, e] of pieces(t)) {
+    if (s > last) out.push(...(t.slice(last, s).match(WORDS) ?? []));
+    out.push(t.slice(s, e));
+    last = e;
   }
   if (last < t.length) out.push(...(t.slice(last).match(WORDS) ?? []));
   return out;
@@ -142,6 +144,21 @@ export function tokens(t: string): string[] {
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
 /** A conflict marker or a citation mark (markers first – a marker may hold a mark in its text). */
 const pieceRe = (): RegExp => new RegExp(`${markerTokenRe().source}|${citeTokenRe().source}`, 'giu');
+
+/** [start, end) of the pieces never split: markers and citations, then links outside them; in order. */
+function pieces(t: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const m of t.matchAll(pieceRe())) out.push([m.index!, m.index! + m[0].length]);
+  if (t.includes('[[')) {
+    const inside = (s: number, e: number) => out.some(([a, b]) => s < b && e > a);
+    const links = textLinks(t).filter((l) => !inside(l.start, l.end));
+    if (links.length) {
+      out.push(...links.map((l): [number, number] => [l.start, l.end]));
+      out.sort((a, b) => a[0] - b[0]);
+    }
+  }
+  return out;
+}
 
 /** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
 function isSubsequence(a: string[], b: string[]): boolean {

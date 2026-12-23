@@ -2,7 +2,7 @@
 // (hint, source id, place), broken or forged marks stay plain text, labels and exports from the source as it
 // is now, a missing source (left out and counted), writing (insert, remove, edit, the `[@` suggestion), cut
 // previews, where sources are cited, the list of sources of an export, the text merge keeps a mark whole,
-// a mark syncs with its card and a Bible entry, and no new field (the project's shape is unchanged).
+// a mark syncs with its card and a Bible entry, a note's link is one piece in a merge too (D-176), and no new field (the project's shape is unchanged).
 import * as Y from 'yjs';
 import {
   citeAt,
@@ -202,6 +202,17 @@ function project(): Project {
   rp.beatBoard.beats[0].text = r;
   const mp = merge3(b0, lp, rp).project;
   eq('merge3: card and Bible keep their marks whole', [textCites(mp.beatBoard.beats[0].text).length, mp.beatBoard.beats[0].text.includes('balík'), mp.bible.entities[0].description], [1, true, `Nový popis ${mark}.`]);
+}
+
+// ---- one handling of marks in text with linked notes (D-176): a `[[link]]` is one piece in a merge too
+{
+  eq('a link is one token', tokens('Viz [[Petr Novák]] a dál').includes('[[Petr Novák]]'), true);
+  eq('a link and a citation side by side', tokens('[[Petr]][@A|r1]').slice(0, 2), ['[[Petr]]', '[@A|r1]']);
+  eq('a link inside a conflict marker is not a second piece', tokens('a ⟦druhá verze: [[X]]⟧ b').join(''), 'a ⟦druhá verze: [[X]]⟧ b');
+  eq('an empty link [[ ]] is plain text', tokens('[[ ]]').length > 1, true);
+  const base = 'Viz [[Petr]] a dál.';
+  const m = mergeText(base, base.replace('[[Petr]]', '[[Pavel]]'), base.replace('dál', 'tam'));
+  eq('a renamed link and an edit around it merge', [m.text, m.conflict], ['Viz [[Pavel]] a tam.', false]);
 }
 
 // ---- live collaboration: the mark travels with its text
