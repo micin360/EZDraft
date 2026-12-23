@@ -212,6 +212,16 @@ v.init();
   btn(v, '[data-act="clear"]').click();
   await settle();
   eq('confirmed: the history is empty, removed from the device', [v.records.length, localStorage.getItem(HISTORY_KEY)], [0, null]);
+  // „N slov za hodinu“ declined by the number (as #485): 1 slovo, 2 slova, 5 slov.
+  const perHour: string[] = [];
+  for (const w of [1, 2, 5]) {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify([{ id: `ph${w}`, goal: { kind: 'time', minutes: 60 }, started: now - 60 * MIN, ended: now, activeMs: 60 * MIN, words: w, eighths: 0, end: 'time', title: 'Film' }]));
+    window.dispatchEvent(new StorageEvent('storage', { key: HISTORY_KEY }));
+    perHour.push(/· (\d+ \S+) za hodinu/.exec(text(v.dlg.querySelector('.sp-totals')!))?.[1] ?? '');
+  }
+  eq('the words per hour declined', perHour, ['1 slovo', '2 slova', '5 slov']);
+  localStorage.removeItem(HISTORY_KEY);
+  window.dispatchEvent(new StorageEvent('storage', { key: HISTORY_KEY }));
   v.dlg.close();
 }
 {

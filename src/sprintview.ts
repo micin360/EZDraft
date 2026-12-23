@@ -51,6 +51,7 @@ import {
 } from './sprint';
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
+import { pluralForm } from './workspacestatus';
 
 /** A running sprint of an older app version (one per device); now `ACTIVE_KEY:<window>`, `ACTIVE_KEY:free:<window>` (#488). */
 export const ACTIVE_KEY = 'aidraft.sprint.active';
@@ -603,7 +604,7 @@ export class SprintView {
     p.textContent = a?.pausedAt !== null ? 'Pokračovat' : 'Pozastavit';
     const t = totals(this.history);
     this.dlg.querySelector<HTMLElement>('.sp-totals')!.textContent = t.sprints
-      ? `${t.sprints} ${t.sprints === 1 ? 'sprint' : t.sprints <= 4 ? 'sprinty' : 'sprintů'} · ${signed(t.words)} ${wordsWord(t.words)} · ${clock(t.activeMs)} psaní${t.perHour ? ` · ${t.perHour.toLocaleString('cs-CZ')} slov za hodinu` : ''}${t.sprints > SHOWN ? ` · zobrazeno posledních ${SHOWN}` : ''}`
+      ? `${t.sprints} ${t.sprints === 1 ? 'sprint' : t.sprints <= 4 ? 'sprinty' : 'sprintů'} · ${signed(t.words)} ${wordsWord(t.words)} · ${clock(t.activeMs)} psaní${t.perHour ? ` · ${t.perHour.toLocaleString('cs-CZ')} ${pluralForm(Math.abs(t.perHour), 'slovo', 'slova', 'slov')} za hodinu` : ''}${t.sprints > SHOWN ? ` · zobrazeno posledních ${SHOWN}` : ''}`
       : 'Zatím žádné sprinty v tomto zařízení.';
     const body = this.dlg.querySelector('tbody')!;
     body.replaceChildren(
