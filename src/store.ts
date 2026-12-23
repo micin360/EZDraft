@@ -3327,6 +3327,18 @@ export class ProjectStore {
     throw new Error(`Pro „${name}“ se nepodařilo najít volný název složky.`);
   }
 
+  /**
+   * A new project folder <parent>/<name>/ with `p` as it is (stamped by the caller), NOT bound to this window – an
+   * episode made from its season (#361, D-180). Never over an existing folder or file. Its file's path.
+   */
+  async createLocalDetached(name: string, parent: string, p: Project): Promise<string> {
+    const { join } = await import('@tauri-apps/api/path');
+    const u = await this.claimDir(parent, sanitizeName(name));
+    const file = u.name + PROJECT_EXT;
+    await this.writeLocal(u.dir, file, p, true);
+    return join(u.dir, file);
+  }
+
   /** New project folder <parent>/<name>/<name>.aidraft.json, becomes the location. */
   /**
    * A new project folder with the open project. `still`: whether this is still what the user wants (F8)

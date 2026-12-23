@@ -92,6 +92,8 @@ export interface Outline {
   beatCount: number;
   /** Pages of the script (0 = empty script). */
   pageCount: number;
+  /** A TV season's outline (#361, D-180): episodes, no script – no minutes, pages or scenes. */
+  season?: true;
   /** The sources cited in the cards' texts (#286, D-194) for the end of the export; absent = none. */
   sources?: CitedSources;
   /** Citations leading to a missing source (left out – the export says so). */
@@ -183,11 +185,13 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
     pageCount: hasText ? lastPageNumber(pag) : 0,
     ...(sources ? { sources } : {}),
     ...(cites.missing ? { missing: cites.missing } : {}),
+    ...(p.season ? { season: true as const } : {}),
   };
 }
 
 /** „str. 3 · sc. 2 · A-linka“ (only the parts there are). */
-export function beatFacts(b: OutlineBeat): string {
+export function beatFacts(b: OutlineBeat, season = false): string {
+  if (season) return b.lane;
   return [b.scene ? `str. ${b.pageLabel ?? b.page ?? '?'}` : 'bez scény', b.scene ? `sc. ${b.scene}` : '', b.lane].filter(Boolean).join(' · ');
 }
 
@@ -198,17 +202,18 @@ const indent = (s: string, pad: string) => s.split('\n').map((l) => (l ? pad + l
 export function outlineText(o: Outline): string {
   const out: string[] = [];
   const head = `${o.title} – osnova`;
-  out.push(head, '='.repeat(head.length), `Beatů: ${o.beatCount} · Stran scénáře: ${o.pageCount}`, '');
+  out.push(head, '='.repeat(head.length), o.season ? `Epizod: ${o.acts.length} · Beatů: ${o.beatCount}` : `Beatů: ${o.beatCount} · Stran scénáře: ${o.pageCount}`, '');
   if (!o.beatCount) out.push('Beat Board je prázdný.', '');
   for (const a of o.acts) {
-    const t = `${a.name.toUpperCase()} (${actSpan(a)})`;
+    const t = o.season ? a.name.toUpperCase() : `${a.name.toUpperCase()} (${actSpan(a)})`;
     out.push(t, '-'.repeat(t.length), '');
     if (!a.sequences.length) out.push('  (bez beatů)', '');
     for (const s of a.sequences) {
       if (s.name !== null) out.push(`  SEKVENCE: ${s.name || 'Bez názvu'}`, '');
       const pad = s.name !== null ? '    ' : '  ';
       for (const b of s.beats) {
-        out.push(`${pad}• ${b.title || 'Bez názvu'} (${beatFacts(b)})`);
+        const facts = beatFacts(b, !!o.season);
+        out.push(`${pad}• ${b.title || 'Bez názvu'}${facts ? ` (${facts})` : ''}`);
         if (b.tags) out.push(`${pad}  [${b.tags}]`);
         if (b.synopsis) out.push(indent(b.synopsis, `${pad}  `));
         out.push('');
@@ -258,15 +263,16 @@ export function synopsisChunks(text: string, max = CHUNK_MAX, maxLines = CHUNK_L
 }
 
 /** The beat as page blocks: title, page, scene and the first piece of the synopsis, then the rest. */
-function beatEls(b: OutlineBeat, cls: string): HTMLElement[] {
+function beatEls(b: OutlineBeat, cls: string, season = false): HTMLElement[] {
   const el = h('div', cls);
   const row = h('div', 'ol-row');
   // A very long title: its rest goes on as the first piece below (never cut off by the page).
   const [title, ...titleRest] = synopsisChunks(b.title, TITLE_MAX, 1);
-  row.append(h('span', 'ol-title', title || 'Bez názvu'), h('span', 'ol-page', b.scene && b.page !== null ? `str. ${b.pageLabel ?? b.page}` : '—'));
+  row.append(h('span', 'ol-title', title || 'Bez názvu'));
+  if (!season) row.append(h('span', 'ol-page', b.scene && b.page !== null ? `str. ${b.pageLabel ?? b.page}` : '—'));
   el.append(row);
-  const meta = [b.scene ? `scéna ${b.scene}` : 'bez scény', b.lane].filter(Boolean).join(' · ');
-  el.append(h('div', 'ol-meta', meta));
+  const meta = season ? b.lane : [b.scene ? `scéna ${b.scene}` : 'bez scény', b.lane].filter(Boolean).join(' · ');
+  if (meta) el.append(h('div', 'ol-meta', meta));
   if (b.tags) el.append(h('div', 'ol-tags', b.tags));
   const [syn, ...more] = [...(titleRest.length ? [`…${titleRest.join(' ')}`] : []), ...synopsisChunks(b.synopsis)];
   if (syn) el.append(h('div', 'ol-syn', syn));
@@ -288,11 +294,16 @@ export function outlineDocs(o: Outline): PageDoc[] {
   left.append(h('div', 'sr-project', o.title), h('div', 'sr-kind', 'Osnova (Beat Board)'));
   top.append(left);
   const facts = h('div', 'sr-facts');
-  for (const [k, v] of [
-    ['Akty', String(o.acts.length)],
-    ['Beaty', String(o.beatCount)],
-    ['Stran scénáře', String(o.pageCount)],
-  ]) {
+  for (const [k, v] of o.season
+    ? [
+        ['Epizody', String(o.acts.length)],
+        ['Beaty', String(o.beatCount)],
+      ]
+    : [
+        ['Akty', String(o.acts.length)],
+        ['Beaty', String(o.beatCount)],
+        ['Stran scénáře', String(o.pageCount)],
+      ]) {
     const f = h('div', 'sr-fact');
     f.append(h('span', 'sr-fact-k', k), h('span', 'sr-fact-v', v));
     facts.append(f);
@@ -309,7 +320,7 @@ export function outlineDocs(o: Outline): PageDoc[] {
   for (const a of o.acts) {
     // Act heading + its first item (sequence heading and / or beat) = one block.
     let pending: HTMLElement | null = h('div', 'ol-block');
-    pending.append(h('h3', 'ol-act', `${a.name} · ${actSpan(a)}`));
+    pending.append(h('h3', 'ol-act', o.season ? a.name : `${a.name} · ${actSpan(a)}`));
     const put = (el: HTMLElement) => {
       if (pending) {
         pending.append(el);
@@ -319,7 +330,7 @@ export function outlineDocs(o: Outline): PageDoc[] {
     };
     if (!a.sequences.length) put(h('div', 'ol-none', 'Bez beatů'));
     for (const s of a.sequences) {
-      const els = s.beats.flatMap((b) => beatEls(b, s.name !== null ? 'ol-beat ol-in' : 'ol-beat'));
+      const els = s.beats.flatMap((b) => beatEls(b, s.name !== null ? 'ol-beat ol-in' : 'ol-beat', !!o.season));
       if (s.name !== null) {
         // Sequence heading + the start of its first beat = one block.
         const seq = h('div', 'ol-block');

@@ -1,0 +1,107 @@
+/* ------------------------------------------------------------------ TV season outline (#361, D-180) */
+dialog.season-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+dialog.season-dialog[open] {
+  display: flex;
+}
+.ssn-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.ssn-head h2 {
+  flex: 1;
+  margin: 0;
+}
+.ssn-status {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.ssn-body {
+  display: grid;
+  gap: var(--sp-3);
+  overflow-y: auto;
+  min-height: 0;
+}
+.ssn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.ssn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-2);
+}
+.ssn-ep {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-app);
+}
+.ssn-ep strong {
+  flex: 1 1 12rem;
+}
+.ssn-state {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.ssn-state.warn {
+  color: var(--danger);
+}
+.ssn-this {
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-app);
+}
+.ssn-this h3 {
+  margin: 0 0 var(--sp-2);
+}
+/* The Beat Board: a column's script, a linked card, the inspector's part. */
+.ab-ep {
+  display: block;
+  color: var(--text-2);
+}
+.ab-link {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.season-insp {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
+.season-insp p {
+  margin: 0;
+}
+/* The Bible of an episode: an item of the season. */
+.bible-season-note {
+  margin: 0 0 var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-2);
+  background: var(--bg-app);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+/* A season's file: only its board, Bible and research (#361). */
+body[data-season='season'] .ws[data-workspace]:not([data-workspace='beats'], [data-workspace='bible'], [data-workspace='research']) {
+  display: none;
+}
+/* …and no panel of scenes (it has no script). */
+body[data-season='season'] #sidebar {
+  display: none;
+}
