@@ -57,6 +57,8 @@ interface Replaced {
   type: Y.AbstractType<unknown>;
   key: string;
   where: Where;
+  /** The replaced version: its id and value. */
+  id: string;
   other: unknown;
   /** The last version both sides come from: its id, null = the item is new on both, undefined = not known. */
   base: string | null | undefined;
@@ -388,7 +390,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (!cur || cur.deleted) continue;
       const shown = valueOf(cur);
       if (shown === undefined) continue;
-      const later = laterIn(where, [{ id: idKey(verId(cur)), value: shown }, ...list.map((r) => ({ id: r.came.id, value: r.came.value }))]);
+      const later = laterIn(where, [{ id: idKey(verId(cur)), value: shown }, ...list.flatMap((r) => [r.came, { id: r.id, value: r.other }])]);
       const found: Candidate[] = [];
       let value: unknown = shown;
       for (const r of [...list].sort((a, b) => b.depth - a.depth)) {
@@ -566,6 +568,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // (`over`: versions some version of this transaction was written over – no edit of their own any more.)
         const cur = type._map.get(key);
         if (!cur || cur.deleted) continue; // the key deleted: no version shown to keep
+        // A version continuing one that arrived before (a series, not read between): the pending comparison is with
+        // the later one.
+        for (const r of pending.values()) {
+          if (r.type !== type || r.key !== key) continue;
+          for (const it of added) {
+            const [id, value] = [idKey(verId(it)), valueOf(it)];
+            if (value !== undefined && id.split(':')[0] === r.came.id.split(':')[0] && id !== r.came.id && chainOf(doc, it.origin).ids.includes(r.came.id)) r.came = { id, value };
+          }
+        }
         // The version shown before: the last one older than this transaction, if it was shown then.
         let prev: Y.Item | null = null;
         for (let it: Y.Item | null = cur; it; it = it.left) {
@@ -612,6 +623,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const both = [...(at < 0 ? line.ids : line.ids.slice(0, at)), ...(met < 0 ? against.ids : against.ids.slice(0, met))];
           if (!anc.unknown && !both.some((x) => anc.isMine(x))) continue; // the devices that wrote them see to it
           pending.set(id, {
+            id,
             type,
             key,
             where,
