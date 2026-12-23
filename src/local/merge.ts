@@ -721,7 +721,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const bm = v ? partMarks(base, v.src.base, m.id) : base.revisions.marks[m.id];
     // (The base may not be the remote side's ancestor, #548: its marks only for its own text.)
     const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null) && (!unsure || m.text === r.text);
-    const br = fromRemote ? rm : v ? lm : merged.revisions.marks[m.id];
+    // (Not the replay's when the base may not be the remote side's ancestor, #548: it dropped this side's.)
+    const br = fromRemote ? rm : v || unsure ? lm : merged.revisions.marks[m.id];
     const from = fromRemote ? r.text : l.text;
     if (!br) {
       if (v) delete merged.revisions.marks[m.id];
