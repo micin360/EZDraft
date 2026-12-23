@@ -45,7 +45,7 @@ const host: BranchHost = {
   openAsNew: async () => null,
   openKey: async () => false,
   readKey: async (k) => files.get(k)!,
-  pickFile: async () => null,
+  pickFile: async () => ({ content: files.get(KEY)!, key: KEY }),
   rewriteKey: async (k, change) => {
     const next = change(files.get(k)!);
     if (next === null) return 'left';
@@ -80,6 +80,7 @@ const record = () => findBranch(main, 'b1');
 await view.mergeRecord(record()!);
 await settle();
 eq('1st merge: both paragraphs offered (nothing said)', [offered(), said], [['add:n1', 'add:n2'], []]);
+if (!offered().length) console.log('DEBUG', JSON.stringify({ status: document.querySelector('.brn-status')?.textContent, dlg: !!document.querySelector('.merge-dialog'), sum: document.querySelector('.mrg-summary')?.textContent, html: document.querySelector('.merge-dialog')?.innerHTML.slice(0, 600) }));
 const li = document.querySelector<HTMLElement>('.merge-dialog .mrg-item[data-key="add:n1"]')!;
 li.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true }));
 await mergeNow();
