@@ -28,6 +28,7 @@ import {
   researchEntries,
   researchOf,
   researchSkippedMsg,
+  SCRIPT_UNDO_IN_RESEARCH_MSG,
   setCiteStyle,
   updateCite,
   updateNote,
@@ -515,6 +516,27 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   eq('Rešerše’s own skipped step: a colleague only when shared', [researchSkippedMsg(false, 'research').includes('kolega'), researchSkippedMsg(true, 'research').includes('kolega')], [false, true]);
   const main = readFileSync('src/main.ts', 'utf8');
   eq('the app says these (the script’s citation step and the Rešerše workspace)', [main.includes("researchSkippedMsg(!!state.project.share, 'script')"), main.includes("researchSkippedMsg(!!state.project.share, 'research')")], [true, true]);
+}
+
+// ---- Zpět in the script with nothing there after a cited source was deleted in Rešerše (#520): said where it is
+{
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }, { id: 'a1', type: 'action', text: 'Hana čte dopis.' }]);
+  const h = new ResearchHistory(() => 0);
+  eq('#520 nothing in Rešerše’s history: nothing to say', h.undoesCites, false);
+  let before = researchEntries(p);
+  const r = addRef(p, { title: 'Kronika' });
+  addNote(p, { title: 'Dopis', ref: r.id });
+  h.record(before, p);
+  eq('#520 a source and a note added: no citation in the step', h.undoesCites, false);
+  addCite(p, { blockId: 'a1', start: 10, end: 15, quote: 'dopis' }, r.id);
+  before = researchEntries(p);
+  deleteRef(p, r.id);
+  h.record(before, p);
+  eq('#520 the source deleted with its citation: Rešerše’s Zpět brings the citation back', h.undoesCites, true);
+  eq('#520 … and it does', [h.undo(p), researchOf(p).cites.length, h.undoesCites], ['ok', 1, false]);
+  eq('#520 the message: nothing in the script, Zpět in Rešerše (Alt+9), no colleague', [SCRIPT_UNDO_IN_RESEARCH_MSG.includes('Ve scénáři není co vrátit'), SCRIPT_UNDO_IN_RESEARCH_MSG.includes('Zpět v Rešerši (Alt+9'), SCRIPT_UNDO_IN_RESEARCH_MSG.includes('kolega')], [true, true, false]);
+  const main = readFileSync('src/main.ts', 'utf8').replace(/\s+/g, ' ');
+  eq('#520 the script’s empty Zpět says it when Rešerše’s next Zpět changes citations', main.includes('nothingToUndo: () => { if (researchView.history.undoesCites) showNotice(SCRIPT_UNDO_IN_RESEARCH_MSG, 0); }'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
