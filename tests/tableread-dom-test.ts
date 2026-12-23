@@ -611,13 +611,14 @@ eq('and stops it', main.active, false);
   type Ev = { op: 'speak' | 'cancel'; t: number; text?: string };
   const evs: Ev[] = [];
   let q: FakeUtterance[] = [];
+  let waiting = false; // an utterance waits in the engine while none is spoken (`pending` without `speaking`)
   const s2 = {
     // As the browsers: what is spoken or waits tells `speaking` / `pending`.
     get speaking() {
       return q.length > 0;
     },
     get pending() {
-      return q.length > 1;
+      return q.length > 1 || waiting;
     },
     speak(u: UtteranceLike) {
       q.push(u as FakeUtterance);
@@ -666,6 +667,15 @@ eq('and stops it', main.active, false);
   await sleep(SETTLE + 30);
   eq('…and is then said once', [ops().slice(n), evs.at(-1)?.text, (gap() ?? 0) >= SETTLE - 2], [['speak', 'cancel', 'speak'], S1, true]);
 
+  // Two skips in a row while the first next element waits: only the last one is said.
+  const w = evs.length;
+  v.step(1);
+  v.step(1);
+  await sleep(SETTLE + 30);
+  eq('two quick skips: one element said, the second', [evs.slice(w).filter((e) => e.op === 'speak').map((e) => e.text)], [['EXT. ULICE – NOC']]);
+  v.step(-1);
+  await sleep(SETTLE + 30);
+
   // Paused again before the waiting piece went out: it never goes out.
   v.step(1);
   v.pause();
@@ -673,9 +683,16 @@ eq('and stops it', main.active, false);
   await sleep(SETTLE + 30);
   eq('paused while a piece waits: nothing said, still paused', [evs.length - m, v.playing, v.active], [0, false, true]);
 
-  // „Vyzkoušet“ while playing: the reading pauses (a cancel), the sample waits for it to settle.
-  v.resume();
+  // Something still waiting in the engine (`pending`, nothing spoken): resume cancels it first.
   await sleep(SETTLE + 30);
+  waiting = true;
+  const p = evs.length;
+  v.resume();
+  waiting = false;
+  eq('resume with an utterance pending in the engine: cancelled first', ops().slice(p), ['cancel']);
+  await sleep(SETTLE + 30);
+
+  // „Vyzkoušet“ while playing: the reading pauses (a cancel), the sample waits for it to settle.
   v.openVoices();
   const k = evs.length;
   v.dlg.querySelector<HTMLElement>('tr[data-who=""] [data-act="try"]')!.click();
@@ -712,7 +729,7 @@ eq('and stops it', main.active, false);
   eq('the player is never a floating layer (no fixed / absolute position)', /\.tr-bar \{[^}]*position:/.test(css2), false);
   const css = readStyle('tableread.css');
   // #524 point 3: the voices come a moment after the dialog opens – its columns (and the „Vyzkoušet“ buttons) stay put.
-  eq('the voices table has fixed columns', [/\.tr-table \{[^}]*table-layout: fixed/.test(css), /\.tr-table thead th:last-child \{\s*width: \d/.test(css)], [true, true]);
+  eq('the voices table has fixed columns (by its content in a narrow window)', [/\.tr-table \{[^}]*table-layout: fixed/.test(css), /\.tr-table thead th:last-child \{\s*width: \d/.test(css), /@media \(max-width: 680px\) \{\s*\.tr-table \{\s*table-layout: auto/.test(css)], [true, true, true]);
   eq('styles: the highlight with paper tokens only, the bar not printed', [/\.el\.tr-now \{[^}]*var\(--paper-reading-bg\)/.test(css), /var\(--(bg-|text-|accent)[^)]*\)/.test(css.split('.tr-bar {')[0]), /@media print \{\s*\.tr-bar \{\s*display: none/.test(css)], [true, false, true]);
 }
 

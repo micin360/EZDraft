@@ -653,7 +653,9 @@ export class TableReadView {
   private send(u: UtteranceLike, still: () => boolean) {
     const speech = this.speech;
     if (!speech) return;
-    const wait = (speech.settleMs ?? CANCEL_SETTLE_MS) - (Date.now() - this.lastCancel);
+    const settle = speech.settleMs ?? CANCEL_SETTLE_MS;
+    // Never longer than the wait itself (a clock set back meanwhile).
+    const wait = Math.min(settle, settle - (Date.now() - this.lastCancel));
     if (wait <= 0) return speech.synth.speak(u);
     setTimeout(() => {
       if (still()) speech.synth.speak(u);

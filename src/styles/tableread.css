@@ -96,7 +96,9 @@ body.table-reading #statusbar [data-tool='hint'] {
 .tr-table select {
   width: 100%;
 }
-@media (max-width: 520px) {
+/* A narrow window: the fixed columns would leave the voice next to nothing – the table goes by its content
+   (and scrolls in its box) there. */
+@media (max-width: 680px) {
   .tr-table {
     table-layout: auto;
   }
