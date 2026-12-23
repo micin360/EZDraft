@@ -143,14 +143,30 @@ export interface ExchangeResult {
   entities: number;
 }
 
-/** Three-way of one field: the value to keep, the new base, the other version when both changed. */
-export function threeWay(base: string | undefined, mine: string, theirs: string): { value: string; base: string | undefined; other?: string } {
-  if (mine === theirs) return { value: mine, base: mine };
-  if (base !== undefined && theirs === base) return { value: mine, base };
-  if (base !== undefined && mine === base) return { value: theirs, base: theirs };
-  // Both changed (or never agreed): this side's version stays; the other is the new base, so the next exchange
-  // neither reports it again nor takes it – and this side's version travels once it differs from it.
-  return { value: mine, base: theirs, other: theirs };
+/**
+ * Three-way of one field. `agreed` = the value both files last had (this file's record), `otherAgreed` = the
+ * other file's record of it, `reported` = the other version this file already keeps as a conflict. Returns the
+ * value to keep, the new records and – when both sides changed – the other version to report.
+ */
+export function threeWay(
+  agreed: string | undefined,
+  otherAgreed: string | undefined,
+  reported: string | undefined,
+  mine: string,
+  theirs: string,
+): { value: string; agreed: string | undefined; reported?: string; other?: string } {
+  if (mine === theirs) return { value: mine, agreed: mine };
+  // Already a conflict here: kept as it is until one side changes again.
+  if (reported !== undefined && theirs === reported) return { value: mine, agreed, reported };
+  // The other file has not changed it since it last agreed (or it is an older copy): nothing to take.
+  if (otherAgreed !== undefined && theirs === otherAgreed) return { value: mine, agreed };
+  // This file took the reported version, or the other file took this file's value (its record = mine): what
+  // differs now is the other file's change.
+  const base = reported !== undefined && mine === reported ? reported : otherAgreed !== undefined && otherAgreed === mine ? otherAgreed : (agreed ?? otherAgreed);
+  if (base !== undefined && theirs === base) return { value: mine, agreed };
+  if (base !== undefined && mine === base) return { value: theirs, agreed: theirs };
+  // Both changed (or never agreed): this side's version stays, the other one becomes a conflict (once).
+  return { value: mine, agreed, reported: theirs, other: theirs };
 }
 
 type Who = { now?: number; by?: string };
@@ -169,28 +185,31 @@ function conflictOf(beat: string, field: 'title' | 'text', kept: string, other: 
   };
 }
 
-/** Exchanges a pair of linked cards: `own` gets what changed on the other side; returns the new base. */
-function exchangeCard(own: Beat, theirs: Beat, base: { t?: string; x?: string }, who: Who, out: ExchangeResult, found: MergeConflict[]): { t: string; x: string } {
-  const res = { t: own.title, x: own.text };
-  for (const [field, key] of [['title', 't'], ['text', 'x']] as const) {
-    const r = threeWay(base[key], own[field], theirs[field]);
+type CardRec = { t?: string; x?: string; ot?: string; ox?: string };
+
+/** Exchanges a pair of linked cards: `own` gets what changed on the other side; `rec` (this file's) is updated. */
+function exchangeCard(own: Beat, theirs: Beat, rec: CardRec, otherRec: CardRec | undefined, who: Who, out: ExchangeResult, found: MergeConflict[]): boolean {
+  let changed = false;
+  for (const [field, key, rkey] of [['title', 't', 'ot'], ['text', 'x', 'ox']] as const) {
+    const r = threeWay(rec[key], otherRec?.[key], rec[rkey], own[field], theirs[field]);
     if (r.value !== own[field]) {
       own[field] = r.value;
       out.taken++;
       out.changed = true;
     }
     if (r.other !== undefined) found.push(conflictOf(own.id, field, own[field], r.other, who));
-    res[key] = r.base ?? own[field];
+    if (rec[key] !== r.agreed) {
+      if (r.agreed === undefined) delete rec[key];
+      else rec[key] = r.agreed;
+      changed = true;
+    }
+    if (rec[rkey] !== r.reported) {
+      if (r.reported === undefined) delete rec[rkey];
+      else rec[rkey] = r.reported;
+      changed = true;
+    }
   }
-  return res;
-}
-
-/** Sets a base when it differs; true = changed. */
-function setBase(rec: { t?: string; x?: string }, b: { t: string; x: string }): boolean {
-  if (rec.t === b.t && rec.x === b.x) return false;
-  rec.t = b.t;
-  rec.x = b.x;
-  return true;
+  return changed;
 }
 
 /**
@@ -231,8 +250,10 @@ function seasonSide(own: Project, ep: Project, s: SeasonData, link: EpisodeLink,
       rec = s.cards[ec.s] = { e: link.eid, ...(ec.t !== undefined ? { t: ec.t } : {}), ...(ec.x !== undefined ? { x: ec.x } : {}) };
       out.changed = true;
     }
+    // A season card belongs to one episode: the one it was first taken to (never two exchanging it in turns).
+    if (rec.e !== link.eid) continue;
     if (!sb || !eb) continue; // deleted on one side: nothing travels
-    if (setBase(rec, exchangeCard(sb, eb, rec, who, out, found))) out.changed = true;
+    if (exchangeCard(sb, eb, rec, ec, who, out, found)) out.changed = true;
   }
 }
 
@@ -252,13 +273,15 @@ function episodeSide(own: Project, season: Project, link: EpisodeLink, who: Who,
     const sb = theirs.get(ec.s);
     if (!eb || !sb) continue;
     const sc = s.cards[ec.s];
-    const base = ec.t !== undefined || ec.x !== undefined ? ec : { t: sc?.t, x: sc?.x };
-    if (setBase(ec, exchangeCard(eb, sb, base, who, out, found))) out.changed = true;
+    // Taken to another episode first (it was moved to this column later): exchanged there only.
+    if (sc && sc.e !== link.eid) continue;
+    if (exchangeCard(eb, sb, ec, sc, who, out, found)) out.changed = true;
   }
   // New cards of its column: added to the lane „Ze série“ (a card the episode deleted keeps its link – never back).
   const col = columnOf(season, link.eid);
   if (col) {
-    const fresh = col.beats.filter((b) => !linked.has(b.id) && !mine.has(episodeBeatId(b.id)));
+    // Never a card the season has linked to another episode (moved here from its column, its act deleted).
+    const fresh = col.beats.filter((b) => !linked.has(b.id) && !mine.has(episodeBeatId(b.id)) && (!s.cards[b.id] || s.cards[b.id].e === link.eid));
     if (fresh.length) {
       const lane = ensureSeasonLane(own);
       const total = totalLength(own.beatBoard) || 1;

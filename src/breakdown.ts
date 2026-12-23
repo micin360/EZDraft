@@ -30,6 +30,9 @@ import {
   type Suggestion,
 } from './breakdowntags';
 
+/** A season's item could not be merged (#361): its texts are edited in the season. */
+const SEASON_MERGE_MSG = 'Položku ze série nejde sloučit s položkou, která má vlastní jména, popis nebo obrázky – ty se u položky ze série upravují v souboru série. Přeneste je tam a pak slučte.';
+
 export interface BreakdownHost {
   project(): Project;
   scenes(): SceneInfo[];
@@ -351,7 +354,8 @@ export class SceneBreakdown {
         submenu: others.map((o) => ({
           label: o.name || 'Bez jména',
           action: () => {
-            if (this.step((q) => mergeEntities(q, e.id, o.id))) this.host.say(`„${o.name}“ sloučeno do „${e.name}“ (jména jako aliasy, scény, značky a odkazy). Vrátíte přes Zpět (Ctrl+Z).`);
+            if (this.step((q) => mergeEntities(q, e.id, o.id))) this.host.say(o.src && !e.src ? `„${e.name}“ sloučeno do „${o.name}“ ze série (jména jako aliasy, scény, značky a odkazy). Vrátíte přes Zpět (Ctrl+Z).` : `„${o.name}“ sloučeno do „${e.name}“ (jména jako aliasy, scény, značky a odkazy). Vrátíte přes Zpět (Ctrl+Z).`);
+            else if (e.src || o.src) this.host.say(SEASON_MERGE_MSG);
           },
         })),
       },
@@ -492,6 +496,7 @@ export class SceneBreakdown {
       m.title = 'Ostatní položky skupiny se sloučí do první: jejich jména budou aliasy, převezme jejich scény, značky a odkazy';
       m.addEventListener('click', () => {
         if (this.step((q) => g.slice(1).map((x) => mergeEntities(q, g[0].id, x.id)).some(Boolean))) this.host.say(`Sloučeno do „${g[0].name}“. Vrátíte přes Zpět (Ctrl+Z).`);
+        else if (g.some((x) => x.src)) this.host.say(SEASON_MERGE_MSG);
       });
       row.append(m);
       sec.append(row);

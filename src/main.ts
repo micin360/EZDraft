@@ -961,7 +961,7 @@ const seasonView: SeasonView = new SeasonView({
   shown: () => state.project,
   locKey: () => (cloud.isGuest ? null : store.locKey),
   refused: () => isReadOnly(),
-  readKey: (key) => readByKey(key),
+  readKey: (key, auto) => readByKey(key, auto),
   openKey: (key) => openByKey(key),
   pickFile: async () => {
     const f = await openScript().catch(() => null);
@@ -3510,7 +3510,7 @@ async function rewriteByKey(key: string, change: (content: string) => string | n
 }
 
 /** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */
-async function readByKey(key: string): Promise<string> {
+async function readByKey(key: string, auto = false): Promise<string> {
   if (key.startsWith('drive:')) {
     const id = key.slice('drive:'.length);
     const uid = currentAccount();
@@ -3533,7 +3533,7 @@ async function readByKey(key: string): Promise<string> {
   if (!isTauri()) throw new Error('soubor na lokálním disku jde přečíst jen v desktopové aplikaci.');
   let path = pathOfKey(key);
   if (access) {
-    const a = await access.file(path, { auto: false });
+    const a = await access.file(path, { auto });
     if (a.kind === 'cancel') throw new Error('přístup k souboru nebyl povolen.');
     if (a.kind === 'other') path = a.path;
   }
@@ -4502,6 +4502,7 @@ async function cmdExportTeam() {
 function showView(v: View) {
   // A season's file has no script, schedule or budget (#361): its board instead.
   if (!seasonShows(state.project, v)) v = 'beats';
+  if (state.project.season) state.split = false;
   const from = state.view;
   state.view = v;
   const layout = layoutOf(v, state.split);

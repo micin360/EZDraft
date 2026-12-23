@@ -1566,12 +1566,15 @@ export const branchesPartial = new WeakSet<object>();
 
 /**
  * A season card's link (D-180): `e` = its episode (the act / column it was taken to the episode from), `t` / `x` =
- * its title / text as both files last agreed (the base of the next exchange); missing = not exchanged yet.
+ * its title / text as both files last agreed (the base of the next exchange); missing = not exchanged yet;
+ * `ot` / `ox` = the other file's version already kept as a conflict (not reported again).
  */
 export interface SeasonCard {
   e: string;
   t?: string;
   x?: string;
+  ot?: string;
+  ox?: string;
 }
 /** A season file (D-180): its id, the episodes (act ids) whose script was made and when, the cards taken to them. */
 export interface SeasonData {
@@ -1579,11 +1582,13 @@ export interface SeasonData {
   eps: Record<string, number>;
   cards: Record<string, SeasonCard>;
 }
-/** An episode's card taken from the season (D-180): `s` = the season card, `t` / `x` = the base as SeasonCard's. */
+/** An episode's card taken from the season (D-180): `s` = the season card, `t` / `x` / `ot` / `ox` as SeasonCard's. */
 export interface EpisodeCard {
   s: string;
   t?: string;
   x?: string;
+  ot?: string;
+  ox?: string;
 }
 /** An episode's link to its season (D-180): the season's id, its column (act id), the season's name when last seen. */
 export interface EpisodeLink {
@@ -1600,11 +1605,11 @@ export const SEASON_CARDS_MAX = 20_000;
 const baseText = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= SEASON_BASE_MAX ? v : undefined);
 
 /** A card link's base fields (both kinds): only well-formed texts. */
-function cardBase<T extends { t?: string; x?: string }>(out: T, v: Record<string, unknown>): T {
-  const t = baseText(v.t);
-  const x = baseText(v.x);
-  if (t !== undefined) out.t = t;
-  if (x !== undefined) out.x = x;
+function cardBase<T extends { t?: string; x?: string; ot?: string; ox?: string }>(out: T, v: Record<string, unknown>): T {
+  for (const k of ['t', 'x', 'ot', 'ox'] as const) {
+    const t = baseText(v[k]);
+    if (t !== undefined) out[k] = t;
+  }
   return out;
 }
 

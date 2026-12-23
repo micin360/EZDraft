@@ -22,7 +22,8 @@ export interface SeasonHost {
   /** Read-only now (another window, a viewer, a newer app): nothing is changed. */
   refused(): boolean;
   /** A project file's content at a location key, without opening it. */
-  readKey(key: string): Promise<string>;
+  /** `auto`: an automatic exchange – a file access the user declined in this run is not asked for again. */
+  readKey(key: string, auto?: boolean): Promise<string>;
   /** Opens the project at a location key in this window; false = not opened. */
   openKey(key: string): Promise<boolean>;
   /** A project file picked by the user (its location key when known); null = cancelled. */
@@ -291,10 +292,10 @@ export class SeasonView {
 
   // ------------------------------------------------------------------ reading the other side
 
-  private async read(key: string | null): Promise<Read> {
+  private async read(key: string | null, auto = false): Promise<Read> {
     if (!key) return { error: 'soubor není v tomto zařízení známý', missing: true };
     try {
-      return { p: normalizeProject(JSON.parse(await this.host.readKey(key))) };
+      return { p: normalizeProject(JSON.parse(await this.host.readKey(key, auto))) };
     } catch (e) {
       return { error: errMsg(e) };
     }
@@ -323,12 +324,14 @@ export class SeasonView {
       const reads: { id: string; name: string; r: Read }[] = [];
       if (p0.season) {
         const sid = p0.season.id;
-        for (const c of episodeColumns(p0)) {
-          if (c.made === undefined) continue;
-          reads.push({ id: c.act.id, name: c.act.name || `Epizoda ${c.index + 1}`, r: await this.read(await episodePlace(sid, c.act.id)) });
+        // Every made episode – also one whose column was deleted since (its cards still come back here).
+        const cols = new Map(episodeColumns(p0).map((c) => [c.act.id, c]));
+        for (const eid of Object.keys(p0.season.eps)) {
+          const c = cols.get(eid);
+          reads.push({ id: eid, name: c ? c.act.name || `Epizoda ${c.index + 1}` : 'odstraněná epizoda', r: await this.read(await episodePlace(sid, eid), !told) });
         }
       } else if (p0.episode) {
-        reads.push({ id: '', name: p0.episode.name || 'série', r: await this.read(await seasonPlace(p0.episode.sid)) });
+        reads.push({ id: '', name: p0.episode.name || 'série', r: await this.read(await seasonPlace(p0.episode.sid), !told) });
       }
       // Still the same project in this window, still writable.
       if (this.host.locKey() !== key0 || this.host.refused()) return;
@@ -390,6 +393,17 @@ export class SeasonView {
       const snapshot = JSON.parse(JSON.stringify(this.host.project())) as Project;
       const sid = snapshot.season!.id;
       for (const c of todo) {
+        // Made here before, but its record did not reach the season (the window went elsewhere, a crash): that file.
+        const known = await this.read(await episodePlace(sid, c.act.id));
+        if ('p' in known && known.p.episode?.sid === sid && known.p.episode.eid === c.act.id) {
+          made.push(known.p);
+          continue;
+        }
+        // Known here but not readable now (offline, no access): a new file only when the user says so.
+        if ('error' in known && !known.missing && !(await this.host.confirm(`Scénář epizody „${c.act.name || `Epizoda ${c.index + 1}`}“ už byl vytvořen, ale teď nejde přečíst (${known.error}).\n\nVytvořit nový soubor? Starý soubor se pak se sérií přestane propojovat.`, 'Vytvořit nový'))) {
+          failed.push(`„${c.act.name || `Epizoda ${c.index + 1}`}“: ${known.error}`);
+          continue;
+        }
         const ep = makeEpisode(snapshot, c.act.id);
         if (!ep) continue;
         this.sayHere(`Vytvářím „${ep.meta.title}“…`);

@@ -88,10 +88,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // A TV season (D-180): when an episode was made, a card's episode and the bases of the exchange silently –
   // the next exchange compares them again, nothing is lost; the season's name as an episode sees it as a short text.
   sep: { at: 'silent' },
-  scard: { e: 'silent', t: 'silent', x: 'silent' },
-  ecard: { s: 'silent', t: 'silent', x: 'silent' },
+  scard: { e: 'silent', t: 'silent', x: 'silent', ot: 'silent', ox: 'silent' },
+  ecard: { s: 'silent', t: 'silent', x: 'silent', ot: 'silent', ox: 'silent' },
   season: { id: 'silent' },
-  episode: { sid: 'silent', eid: 'silent', name: 'short' },
+  episode: { sid: 'silent', eid: 'silent', name: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },

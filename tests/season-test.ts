@@ -27,6 +27,8 @@ import { resolveConflict, viewConflict } from '../src/conflicts';
 import { actRanges } from '../src/story';
 import { cleanEpisode, cleanSeason, newProject, normalizeProject, type Beat, type BibleEntity, type Project } from '../src/types';
 import { templateProject } from '../src/templates';
+import { mergeEntities } from '../src/breakdowntags';
+import { buildOutline, outlineText } from '../src/outline';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -95,8 +97,11 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
 
 // ---- the exchange
 {
-  eq('three-way: one side changed – it wins; both the same – agreed', [threeWay('a', 'b', 'a'), threeWay('a', 'a', 'c'), threeWay('a', 'x', 'x')], [{ value: 'b', base: 'a' }, { value: 'c', base: 'c' }, { value: 'x', base: 'x' }]);
-  eq('three-way: both changed – mine stays, theirs is the new base and the other version', threeWay('a', 'b', 'c'), { value: 'b', base: 'c', other: 'c' });
+  eq('three-way: one side changed – it wins; both the same – agreed', [threeWay('a', 'a', undefined, 'b', 'a'), threeWay('a', 'a', undefined, 'a', 'c'), threeWay('a', 'a', undefined, 'x', 'x')], [{ value: 'b', agreed: 'a' }, { value: 'c', agreed: 'c' }, { value: 'x', agreed: 'x' }]);
+  eq('three-way: both changed – mine stays, theirs reported once', [threeWay('a', 'a', undefined, 'b', 'c'), threeWay('a', 'a', 'c', 'b', 'c')], [{ value: 'b', agreed: 'a', reported: 'c', other: 'c' }, { value: 'b', agreed: 'a', reported: 'c' }]);
+  eq('three-way: the other took mine and changed it again – taken (no conflict)', threeWay('old', 'X', undefined, 'X', 'Y'), { value: 'Y', agreed: 'Y' });
+  eq('three-way: an older copy (unchanged since it agreed) – never taken', threeWay('new', 'old', undefined, 'new', 'old'), { value: 'new', agreed: 'new' });
+  eq('three-way: the reported version taken here, then changed there – taken', threeWay('a', 'a', 'c', 'c', 'd'), { value: 'd', agreed: 'd' });
 
   const s = season();
   const ep = saved(makeEpisode(s, actId(s, 0), 50)!);
@@ -203,6 +208,76 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
   s.meta.title = 'Grand Hotel';
   exchange(ep, saved(s));
   eq('the season’s name follows into the episode', ep.episode!.name, 'Grand Hotel');
+}
+
+// ---- changes in turns, an older copy, a card moved to another episode
+{
+  const s = season();
+  const ep = saved(makeEpisode(s, actId(s, 0), 50)!);
+  markMade(s, ep, 50);
+  const e1 = episodeBeatId('c1');
+  // The season changes a title, the episode takes it and changes it again before the season's next exchange.
+  beat(s, 'c1').title = 'X';
+  exchange(ep, saved(s));
+  beat(ep, e1).title = 'Y';
+  const r = exchange(s, saved(ep));
+  eq('changes in turns: taken, no conflict', [beat(s, 'c1').title, r.conflicts, (s.mergeConflicts ?? []).length], ['Y', 0, 0]);
+  // …and the other way round: the season takes, changes again; the episode takes it.
+  beat(s, 'c1').title = 'Z';
+  const r2 = exchange(ep, saved(s));
+  eq('…the other way round too', [beat(ep, e1).title, r2.conflicts], ['Z', 0]);
+  // The season changes again before its own exchange: the episode (unchanged since taking) never wins back.
+  beat(s, 'c1').title = 'W';
+  exchange(s, saved(ep));
+  eq('the side that changed again keeps it', beat(s, 'c1').title, 'W');
+  exchange(ep, saved(s));
+  eq('…and it travels', beat(ep, e1).title, 'W');
+
+  // An older copy of the episode (opened instead of it): its old text is never taken.
+  const old = clone(ep);
+  beat(ep, e1).text = 'Nové.';
+  exchange(s, saved(ep));
+  exchange(ep, saved(s));
+  const ro = exchange(s, saved(old));
+  eq('an older copy of the episode: the season keeps the newer text', [beat(s, 'c1').text, ro.taken], ['Nové.', 0]);
+  exchange(ep, saved(s));
+  eq('…and the episode too', beat(ep, e1).text, 'Nové.');
+
+  // A card moved in the season to another episode's column: it stays linked with its first episode only.
+  const ep2 = saved(makeEpisode(s, actId(s, 1), 60)!);
+  markMade(s, ep2, 60);
+  beat(s, 'c1').start = actRanges(s.beatBoard)[1].start + 4;
+  eq('a moved card does not come into the other episode', [exchange(ep2, saved(s)).added, ep2.beatBoard.beats.some((b) => b.id === e1)], [0, false]);
+  beat(ep, e1).text = 'Z epizody 1.';
+  exchange(s, saved(ep));
+  exchange(s, saved(ep2));
+  eq('…its first episode’s change stays in the season (the other episode never takes it back)', beat(s, 'c1').text, 'Z epizody 1.');
+  exchange(s, saved(ep));
+  exchange(s, saved(ep2));
+  eq('…stable', [exchange(s, saved(ep)).changed, exchange(s, saved(ep2)).changed], [false, false]);
+  eq('…the link still opens the first episode', (cardLink(s, 'c1') as { eid?: string } | null)?.eid, actId(s, 0));
+}
+
+// ---- merging a season's item in the episode's Bible
+{
+  const s = season();
+  const ep = saved(makeEpisode(s, actId(s, 0), 50)!);
+  const linked = ep.bible.entities.find((x) => x.src === 'e1')!;
+  const own = { id: 'own1', kind: 'character' as const, name: 'EVA', description: '', category: '', aliases: [], images: [], updatedAt: 3 };
+  ep.bible.entities.push(own);
+  ep.bible.links.push({ id: 'l9', sceneId: ep.blocks[0].id, entityId: 'own1', note: '' });
+  eq('merging a plain duplicate into… it: the season’s item is kept, the scene moves to it', [mergeEntities(ep, 'own1', linked.id), ep.bible.entities.some((x) => x.id === 'own1'), ep.bible.entities.some((x) => x.id === linked.id), ep.bible.links.find((l) => l.id === 'l9')?.entityId], [true, false, true, linked.id]);
+  eq('…its texts unchanged', [linked.name, linked.description, linked.aliases], ['Eva', 'Eva – popis', []]);
+  ep.bible.entities.push({ ...own, id: 'own2', description: 'Vlastní popis.' });
+  eq('a duplicate with its own description: not merged (it would be lost)', [mergeEntities(ep, linked.id, 'own2'), ep.bible.entities.some((x) => x.id === 'own2')], [false, true]);
+  const hotel = ep.bible.entities.find((x) => x.src === 'e2')!;
+  eq('two season items: never merged', mergeEntities(ep, linked.id, hotel.id), false);
+}
+
+// ---- the season's outline (print / export)
+{
+  const text = outlineText(buildOutline(season(), []));
+  eq('a season’s outline: episodes, no minutes, pages or scenes', [text.includes('Epizod: 3'), /min\)|Stran scénáře|bez scény/.test(text), text.includes('EPIZODA 1')], [true, false, true]);
 }
 
 // ---- an episode made on another device
