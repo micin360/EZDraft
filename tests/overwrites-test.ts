@@ -912,6 +912,45 @@ for (const [ca, cb] of [
   }
 }
 
+// Pictures kept apart from their item (D-084), and what goes with a card that stays.
+{
+  const pic = (c: string) => `data:image/png;base64,${c.repeat(40)}`;
+  const start = () => {
+    const p = full();
+    p.beatBoard.beats[0].image = pic('A');
+    p.beatBoard.canvas.pos = { k1: { x: 10, y: 20 } };
+    const { a, b } = pairDev(1, 2, p);
+    a.e.ownerReady();
+    change(a.e, (q) => (q.beatBoard.beats[0].text = 'Začátek')); // the owner's first write
+    change(a.e, (q) => (q.beatBoard.beats[0].text = 'Text')); // … from now on split
+    converge(a.e, b.e);
+    return { a, b, p: clone(a.e.read(base())) };
+  };
+  {
+    const { a, b, p } = start();
+    eq('pictures are apart', a.e.doc.getMap('beatimg').size, 1);
+    change(b.e, (q) => (q.beatBoard.beats[0].image = pic('B')));
+    send(b.e, a.e); // not read yet
+    p.beatBoard.beats[0].title = 'Titulek A';
+    a.e.pushData(p);
+    ends('a title over an unread picture', converge(a.e, b.e));
+    const f = b.e.read(base());
+    eq('a title over an unread picture: both', [f.beatBoard.beats[0].title, f.beatBoard.beats[0].image === pic('B'), open(f).length], ['Titulek A', true, 0]);
+  }
+  {
+    const { a, b, p } = start();
+    change(b.e, (q) => (q.beatBoard.beats[0].image = pic('B')));
+    send(b.e, a.e);
+    p.beatBoard.beats = [];
+    delete p.beatBoard.canvas.pos!.k1;
+    a.e.pushData(p);
+    a.e.pushData(p); // (again before a read)
+    ends('a card with an unread picture deleted', converge(a.e, b.e));
+    const f = a.e.read(base());
+    eq('a card with an unread picture deleted: it stays with its place, told', [f.beatBoard.beats[0]?.image === pic('B'), f.beatBoard.canvas.pos?.k1, open(f).map((c) => [c.kind, c.place?.field, c.other])], [true, { x: 10, y: 20 }, [['deleted', 'image', '(obrázek)']]]);
+  }
+}
+
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
 // device's own field with its last value and no record, and of the field both write no last value lost. In the second
 // round devices also restart (a new document from the local copy, the kept versions from the device's database): the
