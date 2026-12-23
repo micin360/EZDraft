@@ -7,6 +7,7 @@ import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePr
 import { getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
 import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
+import { FORMATS, type FormatId } from './scriptformats';
 
 let dlg: HTMLDialogElement | null = null;
 
@@ -27,6 +28,10 @@ export interface ProjectSettings {
   setBreakAnywhere(anywhere: boolean): Applied;
   /** A dual dialogue may break across pages (#350, D-170). */
   setSplitDual(split: boolean): Applied;
+  /** The format template (#356, D-178); `formatLocked` = why it can't be changed now (locked pages), else null. */
+  format?(): FormatId;
+  formatLocked?(): string | null;
+  setFormat?(id: FormatId): Applied;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -163,6 +168,13 @@ function build(): HTMLDialogElement {
             ).join('')}
           </fieldset>
           <fieldset class="set-radios">
+            <legend>Šablona formátu</legend>
+            ${FORMATS.map(
+              (f) => `<label class="set-radio"><input type="radio" name="pageFormat" value="${f.id}"><span><b>${f.name}</b><small>${f.hint}</small></span></label>`,
+            ).join('')}
+            <p class="muted small set-format-lock" hidden></p>
+          </fieldset>
+          <fieldset class="set-radios">
             <legend>Šířka řádku akce</legend>
             ${WIDTHS.map(
               ([v, title, hint]) =>
@@ -240,6 +252,11 @@ function build(): HTMLDialogElement {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
     r.addEventListener('change', () => {
       if (r.checked) settled(projectSettings?.setKeepStandard(r.value === 'std'));
+    });
+  }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageFormat"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) settled(projectSettings?.setFormat?.(r.value as FormatId));
     });
   }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
@@ -392,6 +409,17 @@ function pageRadios(d: HTMLDialogElement, ro: boolean) {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
     r.checked = r.value === std;
     r.disabled = ro;
+  }
+  const format = projectSettings?.format?.() ?? 'eu';
+  const lock = projectSettings?.formatLocked?.() ?? null;
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageFormat"]')) {
+    r.checked = r.value === format;
+    r.disabled = ro || !!lock;
+  }
+  const lockNote = d.querySelector<HTMLElement>('.set-format-lock');
+  if (lockNote) {
+    lockNote.textContent = lock ?? '';
+    lockNote.hidden = !lock;
   }
   const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {

@@ -307,6 +307,8 @@ const FIELD_NAMES: Record<string, string> = {
   // The rules of the pages (#298)
   width: 'šířka řádku',
   breakAnywhere: 'dělení přes stranu',
+  // The format template (#356, D-178)
+  format: 'šablona formátu',
   title: 'název',
   name: 'jméno',
   description: 'popis',
@@ -405,6 +407,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'stash') root = byId(p.stash?.items, item);
   else if (col === 'sblk') root = byId(p.stash?.paras, item);
   else if (col === 'brn') root = byId(p.branches, item);
+  else if (col === 'tr') root = byId(p.translations, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -513,6 +516,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Položka odkladiště · ${sub}`;
     case 'sblk':
       return `Odstavec v odkladišti · ${sub}`;
+    case 'tr':
+      return `Překlad odstavce · ${sub}`;
     case 'brn':
       return `Větev „${name(p.branches)}“ · ${sub}`;
     case 'sdays':

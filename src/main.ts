@@ -9,6 +9,7 @@ import { WorkApp } from './workapp';
 import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
+import { applyFormatStep, defaultFormat, FORMAT_LOCKED_MSG, FORMATS, formatOf, formatSpec, formatStep, type FormatId } from './scriptformats';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { FocusView } from './focusview';
@@ -18,10 +19,10 @@ import { attachPinch } from './contentzoom';
 import { FindBar } from './findbar';
 import { FormatBar, notifyFormat } from './formatbar';
 import { FootnoteBubble } from './footnoteview';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, altDigit, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -64,6 +65,8 @@ import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { TranslationView, fillTextLangs } from './translationview';
+import { translatedProject, TR_KEYS } from './translation';
 import { CiteMarks, CITE_KEY } from './citeview';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
@@ -92,7 +95,7 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
+import { cleanPageLock, metaWithPid, newPid, projectPid, STANDARD_GEOMETRY } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -749,6 +752,32 @@ const researchView = new ResearchView($('#research-view'), {
   addImages: (add) => void (state.project.scriptImages = { ...state.project.scriptImages, ...add }),
 }, $('#ctx-research'));
 
+// Translation mode (#360, D-181): the Překlad workspace, the original and its translation side by side; its own
+// history of Zpět / Znovu. The text chosen in the export dialog (a translation's language, '' = the original).
+let exportTextLang = '';
+const translationView = new TranslationView($('#translation-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+    updateWorkspaceStatus();
+  },
+  status: () => updateWorkspaceStatus(),
+  readOnly: isReadOnly,
+  skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  say: (t) => showNotice(t, 0),
+  sourceLang: () => scriptLang(state.project),
+  openBlock: (id) => {
+    showView('editor');
+    if (editor.blockEl(id)) editor.focusBlock(id);
+  },
+  exportTranslation: (l) => {
+    exportTextLang = l;
+    cmdExport();
+  },
+}, $('#ctx-translation'));
+
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
 function researchChanged() {
   setDirty(true);
@@ -1115,6 +1144,9 @@ registerProjectSettings({
     const s = dualSplitStep(state.project, split);
     return s ? pageLayoutStep(s) : undefined;
   },
+  format: () => formatOf(state.project),
+  formatLocked: () => (state.project.pageLock ? FORMAT_LOCKED_MSG : null),
+  setFormat: (id) => chooseFormat(id),
   readOnly: isReadOnly,
 });
 
@@ -1231,13 +1263,16 @@ const tableRead = new TableReadView({
 function sprintRemote() {
   sprintView.remote(() => {
     const blocks = editor.getBlocks();
-    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+    // The pages as the status bar counts them (the project's rules and format template, #356).
+    return sprintNumbers(blocks, pagesOf(state.project, blocks));
   });
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
   const p = state.project;
-  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+  // Another format template (#356) is another layout: its pages are not written pages.
+  const format = pageRules(p).format;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -1254,7 +1289,43 @@ function pagesMenu(): MenuItem[] {
       ? { label: 'Odemknout strany…', disabled: isReadOnly(), action: () => void unlockPagesNow() }
       : { label: 'Zamknout strany', disabled: isReadOnly(), action: () => lockPagesNow() },
     { label: 'Dvojitý dialog přes stranu', submenu: pageRulesMenu().duals },
+    { label: 'Šablona formátu', submenu: formatMenu() },
   ];
+}
+
+/** The format templates (#356, D-178): the one in use ticked; none while the pages are locked (D-169). */
+function formatMenu(): MenuItem[] {
+  const p = state.project;
+  const cur = formatOf(p);
+  const off = isReadOnly() || !!p.pageLock;
+  return [
+    ...(p.pageLock ? [{ label: FORMAT_LOCKED_MSG, disabled: true }] : []),
+    ...FORMATS.map((f) => ({ label: f.id === cur ? `${f.name} ✓` : f.name, disabled: off || f.id === cur, action: () => void chooseFormat(f.id) })),
+    { label: `Obnovit výchozí šablonu (${formatSpec(defaultFormat(p)).name})`, disabled: off || cur === defaultFormat(p), action: () => void chooseFormat(defaultFormat(p)) },
+  ];
+}
+
+/** Chooses a format template: one step of Zpět / Znovu (a film sets its paper too); refused while the pages are locked. */
+function chooseFormat(id: FormatId): boolean {
+  if (layoutLocked()) return false;
+  const locked = () => !!state.project.pageLock && (showNotice(FORMAT_LOCKED_MSG, 0), true);
+  if (locked()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const s = formatStep(state.project, id);
+  if (!s) return true;
+  applyFormatStep(state.project, s, 'redo');
+  const run = (dir: 'undo' | 'redo') => {
+    if (locked()) return;
+    if (applyFormatStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else titleChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
+  pageTarget.recorded();
+  titleChanged();
+  // A film changes the paper too: said, so the page count changing is no surprise.
+  if (s.size) showNotice(`Šablona ${formatSpec(id).name} – papír ${s.size.to === 'letter' ? 'US Letter' : 'A4'}. Zpět (Ctrl+Z) vrátí obojí.`, 0);
+  return true;
 }
 
 /**
@@ -1763,6 +1834,10 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     if (a && editor.blockEl(a.b)) editor.focusBlock(a.b);
     altsView.open(true, a && editor.blockEl(a.b) ? 'block' : 'all');
+  } else if (pl.col === 'tr') {
+    // A translation (#360, D-181): its language and field in the Překlad workspace.
+    showView('translation');
+    translationView.focusRecord(pl.item);
   } else if (pl.col === 'stash' || pl.col === 'sblk') {
     // The stash (#355, D-173): its panel.
     showView('editor');
@@ -1818,6 +1893,9 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     researchView.history.seal();
     pr.research = p.research;
     pr.work = p.work;
+    // Translations (a conflict of a translation's text – D-181): typing in progress ends its step first.
+    translationView.history.seal();
+    pr.translations = p.translations;
     // Paragraph alternates (a conflict of an alternate's text – D-172).
     altsView.endTyping();
     pr.alts = p.alts;
@@ -1836,6 +1914,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     bdMode.refresh();
     altsView.refresh();
     stashView.refresh();
+    translationView.refresh();
     updateRevisionButton();
     updateLockButton();
   }
@@ -2101,6 +2180,7 @@ function applyReadOnly() {
   const ro = cloudReadOnly || lock;
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
+  translationView.setReadOnly(ro);
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -2701,6 +2781,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   altsView.endTyping();
   pr.alts = p.alts;
   altsPartial.delete(pr);
+  // Translations (D-181): the shared ones – the local ones are no longer partial; history as research's.
+  if (keepHistory) translationView.history.seal();
+  else translationView.history.clear();
+  pr.translations = p.translations;
+  translationsPartial.delete(pr);
   // The stash (D-173): the shared one; the local one is no longer partial.
   stashView.endTyping();
   pr.stash = p.stash;
@@ -2798,7 +2883,7 @@ function refresh() {
   state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
   setRulesVars($('#paper-wrap'), rules);
-  editor.applyPagination(pag);
+  editor.applyPagination(pag, rules);
   dualUi?.update();
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
@@ -2847,6 +2932,7 @@ function refresh() {
   bdMode.refresh();
   altsView.refresh();
   stashView.refresh();
+  translationView.refresh();
   updateBranchStatus();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
@@ -2896,7 +2982,7 @@ function updateWorkspaceStatus() {
   requestAnimationFrame(() => {
     wsStatusQueued = false;
     const el = $('#st-workspace');
-    if (!el.hidden) el.textContent = workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes);
+    if (!el.hidden) el.textContent = state.view === 'translation' ? translationView.statusText() : workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes);
   });
 }
 
@@ -3083,6 +3169,7 @@ function loadProject(p: Project) {
   beatBoard.load(p.beatBoard);
   shotView.load();
   researchView.load();
+  translationView.load();
   altsView.load();
   stashView.load();
   state.localEdit = false;
@@ -3147,7 +3234,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format);
   return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
@@ -3304,6 +3391,7 @@ async function importVersionFile(): Promise<string | null> {
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks;
+      if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // its format template (#356)
       p = normalizeProject(JSON.parse(JSON.stringify(p)));
     } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
@@ -3824,6 +3912,16 @@ function fileMenu(): MenuItem[] {
       ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
     },
     {
+      // The Překlad workspace (#360, D-181) with its keys.
+      label: 'Překlad',
+      submenu: ((here) => [
+        { label: 'Otevřít pracoviště Překlad', hint: TR_KEYS.open, action: () => switchWorkspace('translation') },
+        { label: 'Další odstavec k překladu', hint: TR_KEYS.next, disabled: !here, action: () => translationView.run('next') },
+        { label: 'Exportovat přeložený scénář…', action: () => translationView.run('export') },
+        { label: 'Smazat překlad jazyka…', disabled: !here || isReadOnly(), action: () => void translationView.deleteLanguage() },
+      ])(state.view === 'translation'),
+    },
+    {
       // Paragraph alternates (#346, D-172) with their keys; where the script is on screen.
       label: 'Alternativy odstavců',
       submenu: ((script, ro) => [
@@ -3935,12 +4033,17 @@ function cmdPrintHere() {
 
 // ------------------------------------------------------------------ script export (#335, D-162)
 
+/** The project as the export dialog chose its text: the original, or its translation (#360, D-181). */
+function exportText(p: Project, lang = ($('#form-print').querySelector<HTMLSelectElement>('select[name="textLang"]')?.value ?? '')): Project {
+  return lang ? translatedProject(p, lang) : p;
+}
+
 const exportDialog = createExportDialog({
   projectSize: () => state.project.pageSize,
   stashNote: () => stashExportNote(state.project),
   pageCount: (size) => {
     refresh();
-    const p = withoutMarkers(currentProject()); // as the export lays it out
+    const p = withoutMarkers(exportText(currentProject())); // as the export lays it out
     // Locked pages (#345): the range is by their numbers – the last one.
     return lastPageNumber(pagesOf(p, p.blocks, pageGeometry(p), pageRules(p), size));
   },
@@ -3955,6 +4058,10 @@ const exportDialog = createExportDialog({
     }
     style.value = citeStyleOf(state.project);
     style.disabled = isReadOnly();
+    // The text: the original or a translation (#360) – chosen from the Překlad workspace, else the original.
+    const lang = form.elements.namedItem('textLang') as HTMLSelectElement;
+    fillTextLangs(lang, state.project, scriptLang(state.project), exportTextLang || (state.view === 'translation' ? translationView.language : ''));
+    exportTextLang = '';
   },
   run: (opts, range, form) => {
     if (opts.format !== 'pdf') return void exportScriptFile(opts, range);
@@ -3964,7 +4071,7 @@ const exportDialog = createExportDialog({
     const print: PrintOptions = { ...opts, range, paper: exportPaper(opts, state.project.pageSize) };
     // Let the dialog close before the system print dialog takes over.
     setTimeout(() => {
-      const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
+      const p = withoutMarkers(exportText(currentProject()), (m, a, b) => applyEdit(m as never, a, b, null));
       printProject(p, print, {
         labels: new Map(state.scenes.map((s) => [s.id, s.label])),
         scenes: state.scenes,
@@ -3995,13 +4102,13 @@ const FILE_FILTERS: Record<Exclude<ExportFormat, 'pdf'>, { name: string; extensi
 async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
   try {
     refresh();
-    const out = withoutMarkers(currentProject());
+    const out = withoutMarkers(exportText(currentProject()));
     // No title page: the exports write one only from a filled title page.
     const meta: TitleMeta = opts.titlePage ? out.meta : { ...out.meta, title: '', subtitle: '', credit: '', author: '', source: '', draftDate: '', contact: '', contactR: '' };
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions)
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format)
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
@@ -4391,6 +4498,7 @@ function showView(v: View) {
   budgetView.setVisible(v === 'budget');
   shotView.setVisible(v === 'shots');
   researchView.setVisible(v === 'research');
+  translationView.setVisible(v === 'translation');
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   if (v !== 'editor' && !split && altsView.isOpen) altsView.open(false);
@@ -4777,6 +4885,7 @@ const actions: Record<string, () => void> = {
   viewBudget: () => switchWorkspace('budget'),
   viewShots: () => switchWorkspace('shots'),
   viewResearch: () => switchWorkspace('research'),
+  viewTranslation: () => switchWorkspace('translation'),
   cite: () => citeMarks.insert(),
   alts: () => altsView.toggle(),
   stash: () => stashView.toggle(),
@@ -4806,6 +4915,7 @@ const actions: Record<string, () => void> = {
     if (owner === 'beatBoard') beatBoard.undo();
     else if (owner === 'shots') shotView.undo();
     else if (owner === 'research') researchView.undo();
+    else if (owner === 'translation') translationView.undo();
     else if (owner === 'editor') editor.undo();
   },
   redo: () => {
@@ -4813,6 +4923,7 @@ const actions: Record<string, () => void> = {
     if (owner === 'beatBoard') beatBoard.redo();
     else if (owner === 'shots') shotView.redo();
     else if (owner === 'research') researchView.redo();
+    else if (owner === 'translation') translationView.redo();
     else if (owner === 'editor') editor.redo();
   },
 };
@@ -4830,7 +4941,7 @@ const SCRIPT_ONLY = { script: true } as const;
 const SCRIPT_EDIT = { script: true, write: true } as const;
 registerCommands([
   { id: 'help', label: 'Nápověda a klávesové zkratky', group: 'Nápověda', keywords: 'help zkratky klávesy', run: () => openPalette('help') },
-  ...WORKSPACES.map((w): Command => ({ id: w.action, label: `Otevřít pracoviště ${w.label}`, group: 'Pracoviště', keys: `Alt+${w.key}`, run: () => switchWorkspace(w.id) })),
+  ...WORKSPACES.map((w): Command => ({ id: w.action, label: `Otevřít pracoviště ${w.label}`, group: 'Pracoviště', keys: `Alt+${altDigit(w)}`, run: () => switchWorkspace(w.id) })),
   { id: 'cycleView', label: 'Přepnout Editor / Nástěnka / Beat Board', group: 'Pracoviště', keys: 'Ctrl+E', run: () => switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor') },
   { id: 'sidebar', label: 'Panel scén', group: 'Zobrazení', keys: 'Ctrl+\\', when: { views: ['editor', 'board', 'beats'] }, run: () => toggleScenePanel() },
   { id: 'undo', label: 'Zpět', group: 'Úpravy', keys: 'Ctrl+Z', keywords: 'undo vrátit', enabled: () => historyOwner(layoutOf(state.view, state.split)) !== null && !isReadOnly(), run: () => actions.undo() },
@@ -4861,6 +4972,13 @@ registerCommands([
   { id: 'stats', label: 'Statistiky scénáře', group: 'Scénář', keywords: 'počet slov stran', when: SCRIPT_ONLY, run: () => openStatsDialog() },
   { id: 'saveAsLocal', label: 'Uložit na lokální disk…', group: 'Soubor', keys: 'Ctrl+Shift+S', keywords: 'uložit jako', run: () => void cmdSaveAs('local') },
   { id: 'printHere', label: 'Tisk / PDF toho, co je na obrazovce', group: 'Soubor', keys: 'Ctrl+P', keywords: 'print export', enabled: () => printHere() !== null, run: () => cmdPrintHere() },
+]);
+// Translation mode (#360, D-181): the Překlad workspace's commands (its bar's buttons come in as a source too).
+registerCommands([
+  { id: 'translation.done', label: 'Překlad: odpovídá změněnému originálu (Hotovo)', group: 'Překlad', keys: TR_KEYS.done, keywords: 'translation hotovo změněný originál', when: { views: ['translation'], write: true }, run: () => translationView.run('done') },
+  { id: 'translation.editor', label: 'Překlad: ukázat odstavec v Editoru', group: 'Překlad', keys: TR_KEYS.editor, keywords: 'translation originál editor', when: { views: ['translation'] }, run: () => translationView.run('editor') },
+  { id: 'translation.export', label: 'Exportovat přeložený scénář…', group: 'Překlad', keywords: 'translation export tisk pdf fountain final draft překlad', run: () => translationView.run('export') },
+  { id: 'translation.delete', label: 'Smazat překlad jazyka…', group: 'Překlad', keywords: 'translation smazat jazyk', when: { views: ['translation'], write: true }, run: () => void translationView.deleteLanguage() },
 ]);
 // Spelling (#303, D-156): the same names as in Soubor ▾ › Pravopis (shown once), with words to find them by.
 registerCommands([
