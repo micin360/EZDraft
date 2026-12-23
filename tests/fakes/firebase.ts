@@ -59,7 +59,7 @@ export const limits = { on: false, docBytes: 1_048_576, commitBytes: 10 * 1_048_
 export const commits: { writes: number; bytes: number; paths: string[] }[] = [];
 /**
  * Decides commit #n (from 1, counted while set): 'ok', 'network' (nothing written, connection error),
- * 'after' (written, then reported as a timeout), 'invalid', 'quota', 'hang' (neither confirmed nor
+ * 'after' (written, then reported as a timeout), 'invalid', 'quota', 'denied' (the rules refuse it), 'hang' (neither confirmed nor
  * failed until `held.release()` – then written and confirmed: the SDK kept sending it).
  */
 export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; n: number } = { fn: null, n: 0 };
@@ -94,6 +94,7 @@ function check(ops: Op[]): 'ok' | 'after' | 'hang' {
   if (how === 'network') throw fail('unavailable', 'Failed to get document because the client is offline.');
   if (how === 'invalid') throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
   if (how === 'quota') throw fail('resource-exhausted', 'Quota exceeded.');
+  if (how === 'denied') throw fail('permission-denied', 'Missing or insufficient permissions.');
   if (limits.on) {
     let bytes = 0;
     for (const o of ops) {
@@ -113,6 +114,20 @@ function check(ops: Op[]): 'ok' | 'after' | 'hang' {
 }
 
 const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void }>();
+/**
+ * Listeners of one document (onSnapshot of a document reference): told after every write of it; one the
+ * rules deny then gets `permission-denied` and ends (as Firestore ends a listener it may no longer serve).
+ */
+const docListeners = new Set<{ path: string; fn: (s: unknown) => void; err?: (e: unknown) => void }>();
+/** Number of live document listeners (tests check that a stopped transport leaves none). */
+export const docListening = () => docListeners.size;
+/** Every document a listener was started on (in order). */
+export const docListened: string[] = [];
+const tellDoc = (l: { path: string; fn: (s: unknown) => void; err?: (e: unknown) => void }) => {
+  if (!denied(l.path)) return l.fn({ ...snap(l.path), metadata: { fromCache: cache.on } });
+  docListeners.delete(l);
+  l.err?.(fail('permission-denied', 'Missing or insufficient permissions.'));
+};
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -157,6 +172,8 @@ function apply(ops: Op[]) {
     const mine = added.filter((p) => parent(p) === l.col && matches(store.get(p) ?? {}, l.where));
     if (mine.length) l.fn(qsnap(l.col, mine, l.where));
   }
+  const written = new Set(ops.map((o) => o.ref.path));
+  for (const l of [...docListeners]) if (written.has(l.path)) tellDoc(l);
 }
 
 function matches(d: Data, w?: Where) {
@@ -197,7 +214,14 @@ const F = {
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },
-  onSnapshot: (c: Col, a: unknown, b?: unknown, _err?: unknown) => {
+  onSnapshot: (c: Col | Ref, a: unknown, b?: unknown, e?: unknown) => {
+    if ('path' in c) {
+      const d = { path: c.path, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void, err: (typeof a === 'function' ? b : e) as ((e: unknown) => void) | undefined };
+      docListeners.add(d);
+      docListened.push(c.path);
+      setTimeout(() => docListeners.has(d) && tellDoc(d), 0);
+      return () => void docListeners.delete(d);
+    }
     const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void };
     listeners.add(l);
     setTimeout(() => {

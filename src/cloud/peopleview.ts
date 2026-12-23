@@ -30,8 +30,14 @@ export interface PeopleOpts {
   /** The account's own e-mails (never added). */
   ownEmails: string[];
   calls: PeopleCalls;
-  /** The list changed (written). */
+  /** The list changed (written, or read again). */
   changed?(list: Person[]): void;
+  /**
+   * The list as the server has it now, read when the dialog opens (#560): `people` may be what the project
+   * was opened with – someone may have accepted or declined since. Shown when it arrives, unless the list
+   * was written meanwhile (the write's answer is newer). A failed read leaves the list as it is.
+   */
+  fresh?: Promise<Person[]>;
 }
 
 // E-mails come from the team document a Správce wrote: shown without invisible characters (D-120).
@@ -79,10 +85,13 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   undo.hidden = true;
   undo.setAttribute('role', 'status');
   let busy = false;
+  /** Writes started – a fresh read that arrives after one is older than the list it wrote. */
+  let writes = 0;
 
   const write = async (change: (now: Person[]) => Person[], resend?: string[]): Promise<boolean> => {
     if (busy) return false;
     busy = true;
+    writes++;
     box.setAttribute('aria-busy', 'true');
     say.textContent = '';
     try {
@@ -148,7 +157,9 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
           const again = btn('btn small', 'Pozvat znovu');
           again.setAttribute('aria-label', `Pozvat znovu ${p.email}`);
           again.addEventListener('click', async () => {
-            if (await write((now) => reinvited(now, p.email))) say.textContent = `${p.email} má novou pozvánku.`;
+            if (!(await write((now) => reinvited(now, p.email)))) return;
+            const now = list.find((q) => q.email === p.email);
+            say.textContent = !now ? `${p.email} mezitím ze seznamu odebral někdo jiný.` : statusOf(now) === 'joined' ? `${p.email} už pozvánku přijal(a).` : `${p.email} má novou pozvánku.`;
           });
           row.append(again);
         }
@@ -157,7 +168,16 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
           resend.setAttribute('aria-label', `Poslat pozvánku znovu ${p.email}`);
           resend.title = 'Pozvánka chybí (třeba po starší verzi aplikace)? Tady ji vytvoříte znovu.';
           resend.addEventListener('click', async () => {
-            if (await write((now) => now, [p.email])) say.textContent = `Pozvánka pro ${p.email} čeká v jeho EZDraftu (Projekty → „Pozvánky“).`;
+            if (!(await write((now) => now, [p.email]))) return;
+            // Said as the server has it now (#560): they may have answered (or been removed) meanwhile.
+            const now = list.find((q) => q.email === p.email);
+            say.textContent = !now
+              ? `${p.email} mezitím ze seznamu odebral někdo jiný.`
+              : statusOf(now) === 'declined'
+                ? `${p.email} pozvánku mezitím odmítl(a) – nová se neposlala. Můžete ho pozvat znovu („Pozvat znovu“).`
+                : statusOf(now) === 'joined'
+                  ? `${p.email} pozvánku mezitím přijal(a).`
+                  : `Pozvánka pro ${p.email} čeká v jeho EZDraftu (Projekty → „Pozvánky“).`;
           });
           row.append(resend);
           if (opts.calls.mail) {
@@ -281,5 +301,21 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     );
   }
   render();
+  if (opts.fresh) {
+    const at = writes;
+    opts.fresh.then(
+      (now) => {
+        if (busy || writes !== at || JSON.stringify(now) === JSON.stringify(list)) return;
+        // The focus stays on the same control when it is still there (rows are drawn anew).
+        const f = document.activeElement;
+        const label = f && rows.contains(f) ? f.getAttribute('aria-label') : null;
+        list = [...now];
+        opts.changed?.(list);
+        render();
+        if (label) Array.from(rows.querySelectorAll<HTMLElement>('[aria-label]')).find((e) => e.getAttribute('aria-label') === label)?.focus();
+      },
+      () => undefined,
+    );
+  }
   return box;
 }
