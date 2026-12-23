@@ -3563,6 +3563,23 @@ for (const role of ['owner', 'editor'] as const) {
     server.delete(pid);
   }
 
+  // f) Edits of this device that wait (another role, no access): the status never says „synchronizováno“ (#559,
+  //    third observation) – a reader is told they are seen only here.
+  {
+    const { syncQueue } = await import('../src/local/syncqueue');
+    const pid = 'pT559status';
+    await open('viewer', project());
+    priv.info = { pid, title: 'Film', role: 'viewer', link: 'off', local: false, ownerName: 'A', people: [], member: 'viewer' };
+    priv.renderStatus();
+    await syncQueue.enqueue('yjs', pid, new Uint8Array([0, 0]), false, 'u1');
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
+    eq('#559 f: a reader with an unsent edit – not „synchronizováno“, said it waits and is seen only here', [statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('neodesláno – 1 změna čeká na odeslání'), statusEl().textContent.includes('vidíte je jen vy')], [false, true, true]);
+    await syncQueue.discard('yjs', pid, () => true);
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
+    eq('#559 f: nothing waits any more – „synchronizováno“ again', statusEl().textContent.includes('synchronizováno'), true);
+    await ctrl.leave();
+  }
+
   // c) #560 point 4: an accepted Správce opens the Sharing dialog from the menu; an editor does not have it.
   {
     await open('editor', project());

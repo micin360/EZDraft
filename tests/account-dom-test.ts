@@ -356,6 +356,24 @@ host.close();
   eq('#560 1: „Poslat znovu“ to someone who declined meanwhile – said so, no false „čeká“', [say().includes('mezitím odmítl(a)'), say().includes('čeká v jeho EZDraftu'), !!box.querySelector('.people-declined')], [true, false, true]);
   box.remove();
 }
+// #566 1: someone left („Opustit projekt“) after the owner opened the project – the dialog no longer lists them.
+{
+  const box = peopleSection({
+    people: [
+      { email: 'b@example.com', role: 'viewer', status: 'joined' },
+      { email: 'c@example.com', role: 'editor', status: 'joined' },
+    ],
+    manage: true,
+    ownEmails: [],
+    calls: { update: async () => [], otherProjects: async () => [] },
+    fresh: Promise.resolve<Person[]>([{ email: 'c@example.com', role: 'editor', status: 'joined' }]),
+  });
+  document.body.append(box);
+  await settle(20);
+  const emails = [...box.querySelectorAll('.people-email')].map((e) => e.textContent);
+  eq('#566 1: the person who left is gone from „Lidé“', [emails, box.textContent!.includes('Lidé (1)')], [['c@example.com'], true]);
+  box.remove();
+}
 // A fresh read that arrives after a write is older than the written list: ignored.
 {
   let server: Person[] = [{ email: 'b@example.com', role: 'editor', status: 'pending' }];
