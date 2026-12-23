@@ -11,6 +11,7 @@ import { fileText, isProjectName } from '../src/fileio';
 import { pluralForm } from '../src/plural';
 import { pluralForm as statusForm } from '../src/workspacestatus';
 import type { Block, ElementType } from '../src/types';
+import { helpTopics } from '../src/helptopics';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -55,6 +56,9 @@ const blocks = (type: ElementType, n: number): Block[] => Array.from({ length: n
   eq('desktop: a version from a file and a recent file too', [io.includes('const content = await readPathText(path);'), io.includes('content: await readPathText(path)'), io.includes('decodeText(await readFile(path))')], [true, true, true]);
   eq('browser: Otevřít… uses fileText', src('main.ts').includes('content: await fileText(f)'), true);
 }
+
+// ---- #509 point 2 (D-153): the help says how a centred Fountain line comes in
+eq('help: a centred Fountain line is an act or an action', helpTopics([], false).find((t) => t.id === 'saving')?.lines.some((l) => l.includes('vystředěný řádek (>text<)') && l.includes('jinak jako Akce bez zarovnání')), true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

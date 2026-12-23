@@ -12,6 +12,7 @@ import type { Project } from './types';
 import type { Layout } from './workspaces';
 
 // Czech plural: 1 / 2–4 / 0, 5+ (kept here for the modules that import it from the workspace status).
+import { plural } from './plural';
 export { plural, pluralForm } from './plural';
 
 /** The text of the workspace summary; '' = the layout shows the script counters instead. */
