@@ -2,11 +2,14 @@
 // or the season's file that can't be found says so in Czech (use Najít…), another read failure gives a
 // short Czech reason; a new episode's file that can't be written too.
 // The app's modules are imported after the DOM is installed (never reordered before it).
-import { settle } from './dom-setup';
+import { settle, win } from './dom-setup';
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
-const { SeasonView, rememberEpisode, rememberSeason, unreadable } = await import('../src/seasonview');
+// fake-indexeddb installs itself on the (happy-dom) window, Dexie looks on globalThis: there too (the device's places).
+const fake = win as unknown as { indexedDB?: IDBFactory; IDBKeyRange?: typeof IDBKeyRange };
+Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, IDBKeyRange: globalThis.IDBKeyRange ?? fake.IDBKeyRange });
+const { episodePlace, SeasonView, rememberEpisode, rememberSeason, unreadable } = await import('../src/seasonview');
 const { newSeason } = await import('../src/season');
 const { newProject } = await import('../src/types');
 type Project = ReturnType<typeof newProject>;
@@ -48,11 +51,12 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
 {
   const p = newSeason('Hotel', 3);
   const sid = p.season!.id;
-  const [a, b, c] = p.beatBoard.acts;
+  const [a, b] = p.beatBoard.acts;
   p.season!.eps[a.id] = 1;
   p.season!.eps[b.id] = 1;
   await rememberEpisode(sid, a.id, 'local:epizoda-a');
   await rememberEpisode(sid, b.id, 'local:epizoda-b');
+  eq('the places are remembered on this device', await episodePlace(sid, a.id), 'local:epizoda-a');
   const season = view(p, async (key) => {
     if (key === 'local:epizoda-a') throw raw(3, 'Systém nemůže nalézt uvedenou cestu.');
     throw new Error(raw(5, 'Přístup byl odepřen.'));
@@ -66,7 +70,6 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
   eq('an episode without a script stays as it was', states[2], 'Bez scénáře');
   eq('no English, no os error, no path anywhere in the dialog', clean(season.el.textContent ?? ''), true);
   eq('the dialog still offers Najít… for both', season.el.querySelectorAll('.ssn-ep button').length >= 4, true);
-  void c;
   season.el.remove();
 }
 
