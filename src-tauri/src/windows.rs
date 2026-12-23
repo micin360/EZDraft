@@ -368,4 +368,18 @@ mod tests {
         assert_eq!(Launches::default().last_label(), None);
         assert_eq!(Launches::default().add(None, None).unwrap(), "w-1");
     }
+
+    /// The native drag and drop is off in the configured window(s) – every new window takes the main one's
+    /// settings (`open`): a drop reaches the web view as HTML events with the file's content, never its path,
+    /// so it needs no access confirmation (#115, #543).
+    #[test]
+    fn the_native_drop_is_off() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json");
+        let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert!(windows.iter().any(|w| w["label"] == MAIN));
+        for w in windows {
+            assert_eq!(w["dragDropEnabled"], serde_json::Value::Bool(false), "{}", w["label"]);
+        }
+    }
 }

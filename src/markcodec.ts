@@ -218,6 +218,13 @@ export function fdxRunAttrs(f: Format): string {
 
 const escHtml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+/**
+ * Word's highlight colours (`mso-highlight`, as Word itself writes HTML) nearest to the palette (#540): yellow,
+ * bright green, turquoise, pink. Orange and violet have no light highlight in Word (its violet and dark yellow
+ * would hide the text) – they go as the exact colour of the background (Word: shading of the characters).
+ */
+const WORD_HL: Partial<Record<HlColor, string>> = { yellow: 'yellow', green: 'lime', blue: 'aqua', pink: 'fuchsia' };
+
 /** Paragraphs with their formatting as HTML for the clipboard (Word, Docs, mail and this app read it). */
 export function toHtml(paras: readonly { text: string; spans: readonly Span[] }[]): string {
   const body = paras
@@ -231,7 +238,8 @@ export function toHtml(paras: readonly { text: string; spans: readonly Span[] }[
           if (r.f.bold) h = `<b>${h}</b>`;
           // Only a palette colour ever gets into the attributes (never a value from elsewhere).
           const hl = HL_COLORS.find((c) => c.id === r.f.highlight);
-          if (hl) h = `<mark data-hl="${hl.id}" style="background-color:${hl.rgb}">${h}</mark>`;
+          // A span with `background` and Word's `mso-highlight` (#540): Word takes no <mark> (HTML5) as a highlight.
+          if (hl) h = `<span data-hl="${hl.id}" style="background:${hl.rgb}${WORD_HL[hl.id] ? `;mso-highlight:${WORD_HL[hl.id]}` : ''}">${h}</span>`;
           // A footnote (#359): on its character, for this app only (elsewhere the character stays plain).
           if (r.f.fn) h = `<span data-fn="${escHtml(r.f.fn.id)}" data-fn-text="${escHtml(r.f.fn.text)}">${h}</span>`;
           return h;
@@ -257,8 +265,9 @@ function elementFormat(el: Element, f: Format, own: boolean): Format {
   if (tag === 'I' || tag === 'EM') out.italic = true;
   if (tag === 'U' || tag === 'INS') out.underline = true;
   if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') out.strike = true;
-  // Only this app's own highlight (its colour id), never a colour from elsewhere.
-  if (tag === 'MARK' && own) {
+  // Only this app's own highlight (its colour id), never a colour from elsewhere: a span (#540) or a <mark> (written
+  // by earlier versions – another window of one may still be open).
+  if ((tag === 'MARK' || tag === 'SPAN') && own && el.hasAttribute('data-hl')) {
     const c = el.getAttribute('data-hl');
     if (isHlColor(c)) out.highlight = c;
   }

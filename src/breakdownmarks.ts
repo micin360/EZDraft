@@ -219,16 +219,16 @@ export class BreakdownMode {
     this.host.say(`${r ? `„${r.mark.quote}“ → ` : ''}${cat?.label ?? ''}: ${name}${r?.created ? ' (nová položka v Bibli)' : ''}${move}. Vrátíte přes Zpět (Ctrl+Z).`);
   }
 
-  /** Marks under the caret / selection (for removing them). */
-  private marksAt(): { id: string; label: string }[] {
+  /** Marks under the caret / selection, or over [lo, hi] of an element (for removing them). */
+  private marksAt(at?: { blockId: string; lo: number; hi: number }): { id: string; label: string }[] {
     const info = this.host.editor.selectionInfo();
-    if (!info) return [];
+    const where = at ?? (info ? { blockId: info.blockId, lo: Math.min(info.start, info.end), hi: Math.max(info.start, info.end) } : null);
+    if (!where) return [];
+    const { blockId, lo, hi } = where;
     const p = this.host.project();
     const ents = new Map(p.bible.entities.map((e) => [e.id, e] as const));
-    const lo = Math.min(info.start, info.end);
-    const hi = Math.max(info.start, info.end);
     return anchoredMarks(p)
-      .filter((a) => a.m.blockId === info.blockId && a.start <= hi && a.end >= lo)
+      .filter((a) => a.m.blockId === blockId && a.start <= hi && a.end >= lo)
       .map((a) => {
         const e = ents.get(a.m.entityId);
         const c = e ? catInfo(catOf(e, p.bible), p.bible) : null;
@@ -247,14 +247,27 @@ export class BreakdownMode {
         submenu: cats.map((c) => ({ label: c.label, hint: this.active && c.key ? c.key : undefined, action: () => this.tag(c.id, anchor) })),
       },
     ];
-    for (const m of this.marksAt().slice(0, 5))
-      items.push({
-        label: `Odebrat značku rozpisu ${m.label}`,
-        disabled: ro,
-        action: () => {
-          if (this.host.step((q) => removeMark(q.bible, m.id))) this.host.say('Značka rozpisu odebrána (text scénáře zůstal). Vrátíte přes Zpět (Ctrl+Z).');
-        },
-      });
+    items.push(...this.removeItems(this.marksAt()));
     return items;
+  }
+
+  /**
+   * A right-click without a selection on a mark drawn in the script (#541): removing the marks at that place of
+   * element `blockId` (offset `offset`); none there, or the marks not drawn (mode off, panel closed) = [].
+   */
+  menuItemsAt(blockId: string, offset: number): MenuItem[] {
+    if (!(this.active || this.host.panelOpen())) return [];
+    return this.removeItems(this.marksAt({ blockId, lo: offset, hi: offset }));
+  }
+
+  private removeItems(marks: { id: string; label: string }[]): MenuItem[] {
+    const ro = this.host.readOnly();
+    return marks.slice(0, 5).map((m) => ({
+      label: `Odebrat značku rozpisu ${m.label}`,
+      disabled: ro,
+      action: () => {
+        if (this.host.step((q) => removeMark(q.bible, m.id))) this.host.say('Značka rozpisu odebrána (text scénáře zůstal). Vrátíte přes Zpět (Ctrl+Z).');
+      },
+    }));
   }
 }
