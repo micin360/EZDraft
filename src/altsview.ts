@@ -38,7 +38,7 @@ import { withKeys } from './commands';
 import { noteIds, renewNotes, spansRecord, type Span } from './textmarks';
 import { marksOf } from './stash';
 import { scriptLang } from './scriptlang';
-import { systemSpellcheck } from './spell/system';
+import { setSpellLang } from './spell/system';
 
 export interface AltsHost {
   editor: ScriptEditor;
@@ -439,8 +439,7 @@ export class AltsView {
       ta.readOnly = ro;
       ta.setAttribute('aria-label', `Alternativa ${i + 1}`);
       // A paragraph of the script (#535, as #506): its language, the device's spelling check only in its own.
-      ta.lang = scriptLang(this.host.project());
-      ta.spellcheck = systemSpellcheck(ta.lang);
+      setSpellLang(ta, scriptLang(this.host.project()));
       ta.dataset.focus = `edit:${a.id}`;
       ta.addEventListener('input', () => this.input(a, ta.value));
       ta.addEventListener('blur', () => this.endTyping());

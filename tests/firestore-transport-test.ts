@@ -6,9 +6,9 @@
 //  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, bytes, failList, reads, rules, store, unavailable } from './fakes/firebase';
+import { afterGetFromServer, auth, bytes, commitHook, docListened, docListening, failList, firebase, reads, rules, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
-import { clientId, NoAccessError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
+import { clientId, NO_ACCESS_INVITED, NO_ACCESS_LINK, NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -259,6 +259,187 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   // Link on again: opened.
   store.set('projects/p60off', { ...store.get('projects/p60off')!, link: 'edit' });
   eq('#60 link on again: opened', await join('p60off'), 'joined');
+}
+
+
+// #559: an accepted person's open session learns at once that the people changed – another role, removed,
+// invited again, sharing ended – through one listener of the team (not only at the next opening).
+{
+  const b = 'b@example.com';
+  const userB = { uid: 'u1', name: 'B', email: b, verified: true } as never;
+  auth.email = b;
+  rules.getMissing = true;
+  const { db, F } = await firebase();
+  const team = (pid: string) => F.doc(db, 'teams', pid);
+  const shared = (pid: string, role = 'editor') => {
+    store.set(`projects/${pid}`, { owner: 'uOwner', ownerName: 'A', link: 'off', visitors: [], title: 'Film', stateVersion: 'v0' });
+    store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(base) });
+    store.set(`teams/${pid}`, { people: [b], roles: { [b]: role }, joined: [b], declined: [] });
+  };
+  const what = (e: unknown) =>
+    e instanceof RoleChangedError ? `role:${e.role}` : e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? `noAccess:${e.message}` : String(e);
+  const watch = async (pid: string, canWrite = true) => {
+    const got: string[] = [];
+    const members: string[] = [];
+    const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
+    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
+    await wait(10);
+    return { t, got, members };
+  };
+  const listening = docListening();
+
+  // a) Editor -> Čtenář: reported once as the new role.
+  shared('p559a');
+  {
+    const { t, got, members } = await watch('p559a');
+    eq('#559 a: an accepted person listens to the team (one listener)', docListening() - listening, 1);
+    await F.updateDoc(team('p559a'), { roles: { [b]: 'viewer' } });
+    eq('#559 a: a role changed by the owner is reported at once', await until(() => got.length > 0), true);
+    eq('#559 a: … as the new role, once', got, ['role:viewer']);
+    // Another change of the people that keeps the role: nothing.
+    await F.updateDoc(team('p559a'), { people: [b, 'c@example.com'], roles: { [b]: 'viewer', 'c@example.com': 'editor' } });
+    await wait(20);
+    eq('#559 a: a change that keeps the role (another person invited) is not reported again', got, ['role:viewer']);
+    // Made a Správce (the same role to the rules as an editor): told as the place among the people, no read.
+    await F.updateDoc(team('p559a'), { roles: { [b]: 'admin', 'c@example.com': 'editor' } });
+    await wait(20);
+    eq('#560 4: the place among the people is told as it changes (Čtenář, then Správce)', members, ['viewer', 'admin']);
+    await t.stop();
+    eq('#559 a: stopped – no listener left', docListening(), listening);
+  }
+
+  // b) Removed: no access now, said as the people (never „the link was switched off“, #560).
+  shared('p559b');
+  {
+    const { t, got } = await watch('p559b');
+    await F.updateDoc(team('p559b'), { people: [], roles: {}, joined: [] });
+    eq('#559 b: a removal is reported at once', await until(() => got.length > 0), true);
+    eq('#559 b: … as no access because of the people', got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    await t.stop();
+  }
+
+  // c) Removed and invited again („Vrátit“): the waiting invitation is named.
+  shared('p559c');
+  {
+    const { t, got } = await watch('p559c');
+    store.set(`invites/p559c~${b}`, { pid: 'p559c', to: b, from: 'a@example.com', title: 'Film', createdAt: 1 });
+    await F.updateDoc(team('p559c'), { joined: [] });
+    eq('#559 c: removed and invited again – the new invitation is named', await until(() => got.length > 0) && got, [`noAccess:${NO_ACCESS_INVITED}`]);
+    await t.stop();
+    // … and so is opening it from the Projects page (#560 point 5): never „the link was switched off“.
+    const why = await joinCloudProject(userB, 'p559c').then(() => 'joined', (e: unknown) => what(e));
+    eq('#560 5: opening a project one was removed from and invited to again names the invitation', why, `noAccess:${NO_ACCESS_INVITED}`);
+    store.delete(`invites/p559c~${b}`);
+    const why2 = await joinCloudProject(userB, 'p559c').then(() => 'joined', (e: unknown) => what(e));
+    eq('#560 5: … and without an invitation, the removal (not the link)', why2, `noAccess:${NO_ACCESS_PEOPLE}`);
+  }
+
+  // d) Sharing ended (the live copy deleted, then the team): gone.
+  shared('p559d');
+  {
+    const { t, got } = await watch('p559d');
+    store.delete('projects/p559d');
+    await F.deleteDoc(team('p559d'));
+    eq('#559 d: the end of sharing is reported at once as gone', await until(() => got.length > 0) && got, ['gone']);
+    await t.stop();
+  }
+
+  // e) A write refused (the change of the people not seen yet): the access is checked and reported.
+  shared('p559e');
+  {
+    const { t, got } = await watch('p559e');
+    store.set('teams/p559e', { people: [b], roles: { [b]: 'viewer' }, joined: [b], declined: [] }); // no listener told
+    commitHook.fn = () => 'denied';
+    const err = await t.sendBatch([{ id: 'e-1', update: x }]).then(() => null, (e: unknown) => e);
+    commitHook.fn = null;
+    commitHook.n = 0;
+    eq('#559 e: the refused write still fails (the queue keeps it)', (err as { code?: string } | null)?.code, 'permission-denied');
+    eq('#559 e: … and the new role is reported', await until(() => got.length > 0) && got, ['role:viewer']);
+    await t.stop();
+  }
+
+  // f) The owner and a link visitor never listen to a team (the owner has none to lose; a visitor may not read it).
+  {
+    store.set('projects/p559f', { owner: 'u1', ownerName: 'B', link: 'off', visitors: [], title: 'Můj', stateVersion: 'v0' });
+    store.set('projects/p559f/state/v0_0', { v: 'v0', i: 0, n: 1, data: bytes(base) });
+    store.set('teams/p559f', { people: ['c@example.com'], roles: { 'c@example.com': 'editor' }, joined: [], declined: [] });
+    const t = new FirestoreTransport('p559f', userB, true);
+    await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
+    await wait(10);
+    eq('#559 f: the owner does not listen to the team', docListening(), listening);
+    await t.stop();
+    store.set('projects/p559g', { owner: 'uOwner', ownerName: 'A', link: 'view', visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
+    store.set('projects/p559g/state/v0_0', { v: 'v0', i: 0, n: 1, data: bytes(base) });
+    const v = new FirestoreTransport('p559g', userB, false);
+    await v.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
+    await wait(10);
+    eq('#559 f: the owner and a link visitor never start a listener of the team', [docListened.includes('teams/p559f'), docListened.includes('teams/p559g')], [false, false]);
+    await v.stop();
+    eq('#559: the link message is unchanged for a visitor', new NoAccessError().message, NO_ACCESS_LINK);
+  }
+
+  // g) Removed while the link still lets the project be read: no access because of the people.
+  shared('p559h');
+  store.set('projects/p559h', { ...store.get('projects/p559h')!, link: 'view' });
+  {
+    const { t, got } = await watch('p559h');
+    await F.updateDoc(team('p559h'), { people: [], roles: {}, joined: [] });
+    eq('#559 g: removed, the link on (never confirmed) – no access because of the people', await until(() => got.length > 0) && got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    await t.stop();
+  }
+
+  // h) Stopped while the access is being checked: nothing reported to a connection that ended.
+  shared('p559i');
+  {
+    const { t, got } = await watch('p559i');
+    afterGetFromServer.fn = () => void t.stop();
+    await F.updateDoc(team('p559i'), { roles: { [b]: 'viewer' } });
+    await wait(50);
+    afterGetFromServer.fn = null;
+    eq('#559 h: stopped during the check – nothing reported', got, []);
+  }
+
+  // i) A reason to check that comes while a check runs is not dropped: checked once more after it (the first
+  //    check read the people before they changed).
+  shared('p559j');
+  {
+    const { t, got } = await watch('p559j');
+    const recheck = () => (t as unknown as { recheck(): Promise<void> }).recheck();
+    // Check 1 reads the project (another reason comes meanwhile) and the people (unchanged); before check 2 reads
+    // the project, the person is removed (silently – no listener told).
+    afterGetFromServer.fn = () => {
+      void recheck();
+      afterGetFromServer.fn = () => {
+        afterGetFromServer.fn = () => void store.set('teams/p559j', { people: [], roles: {}, joined: [], declined: [] });
+      };
+    };
+    await recheck();
+    afterGetFromServer.fn = null;
+    eq('#559 i: a reason that came during a check – checked again after it, the removal reported', got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    await t.stop();
+  }
+
+  // j) A refused write that is not about the access checks at most once per 10 minutes (Spark).
+  shared('p559k');
+  {
+    const { t, got } = await watch('p559k');
+    commitHook.fn = () => 'denied';
+    const n0 = reads.get + reads.list;
+    let fromServer = 0;
+    const count = () => void fromServer++;
+    for (let i = 0; i < 3; i++) {
+      afterGetFromServer.fn = count;
+      await t.sendBatch([{ id: `k-${i}`, update: x }]).catch(() => undefined);
+      await wait(20);
+    }
+    afterGetFromServer.fn = null;
+    commitHook.fn = null;
+    commitHook.n = 0;
+    eq('#559 j: three refused writes, the access unchanged – checked once, nothing reported', [fromServer, got, reads.get + reads.list - n0], [1, [], 0]);
+    await t.stop();
+  }
+  auth.email = '';
+  rules.getMissing = false;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
