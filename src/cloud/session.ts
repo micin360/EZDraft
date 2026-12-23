@@ -196,6 +196,8 @@ export class CollabSession {
   private readonly tagBase = `${clientId}:${randomHex(4)}`;
   /** The account: the local copy and the queued edits are its own (issue #63). */
   private readonly uid: string;
+  /** The transport's last status (a reconnection flushes the outbox, #562). */
+  private lastStatus: 'online' | 'offline' | 'error' | null = null;
 
   constructor(
     private transport: Transport,
@@ -411,6 +413,10 @@ export class CollabSession {
         status: (s, m) => {
           if (this.stopped) return;
           connectivity.report(s !== 'offline');
+          // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
+          // connection was coming back) go now – not after their backoff, while the status already says synchronised.
+          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon();
+          this.lastStatus = s;
           this.ev.status(s, m);
         },
       },

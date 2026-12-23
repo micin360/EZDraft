@@ -53,6 +53,16 @@ import {
 } from './doclayout';
 
 export const LOCAL_ORIGIN = { local: true };
+
+/** Concurrent edits of one item in a session (#562, D-198) – see `overwrites.ts`. */
+export interface ConcurrentHooks {
+  /** The records of versions replaced by another device's concurrent edit, against the values shown now. */
+  peek(): Map<string, string>;
+  /** As `peek`, and forgotten (written by the caller). */
+  take(): Map<string, string>;
+  /** A local edit (`local`) of an item a collaborator changed (`there`) since this session saw it (`seen`): merged. */
+  merge(col: string, key: string, seen: string, local: string, there: string): { value: string; records: Map<string, string> } | null;
+}
 export const REMOTE_ORIGIN = { remote: true };
 
 /**
@@ -75,6 +85,16 @@ export function docEntries(e: Map<string, string>, m: object): Map<string, strin
   out.delete('f/meta');
   for (const [k, v] of Object.entries(m)) if (typeof v === 'string') out.set(`meta/${k}`, JSON.stringify(v));
   return out;
+}
+
+/** A conflict record of an element's key (#562): kept = written here, other = a collaborator's concurrent value. */
+function blockRecord(id: string, field: string, kept: string, other: string): [string, string] {
+  const place = { col: 'blocks', item: id, field };
+  const rec: Record<string, unknown> = { kind: 'value', place, at: new Date().toISOString() };
+  if (kept.length <= CONFLICT_LIMITS.value) rec.kept = kept;
+  if (other.length <= CONFLICT_LIMITS.value) rec.other = other;
+  if (kept.length > CONFLICT_LIMITS.value || other.length > CONFLICT_LIMITS.value) rec.cut = true;
+  return [valueConflictId('value', place, kept, other), stableStringify(rec)];
 }
 
 function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
@@ -530,11 +550,10 @@ export class SyncEngine {
    * duplicated elements either – that would be a write of this session.
    */
   noWrites = false;
-  /**
-   * Conflict records of versions replaced by a concurrent edit (#562, `watchOverwrites`): written on the next
-   * read, as a record found on another device – one already there (or deleted) stays as it is.
-   */
-  readonly overwrites = new Map<string, string>();
+  /** Concurrent edits of one item (#562): set by a session that may write (`watchOverwrites`); none = as before. */
+  concurrent: ConcurrentHooks | null = null;
+  /** The raw value of each item as this session last read or wrote it (#562: has a collaborator changed it since?). */
+  private docSeen = new Map<string, string>();
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
@@ -882,6 +901,7 @@ export class SyncEngine {
       this.metaJoin = new Map([...entries].filter(([k]) => k.startsWith('meta/') && !kv.has(k)));
     }
     this.shadowKV = shadow;
+    this.docSeen = new Map(kv);
     // The places in the records as just parsed (#287, D-192): the next push parses no record again.
     for (const [k, raw] of shadow) {
       const col = k.slice(0, k.indexOf('/'));
@@ -1011,13 +1031,14 @@ export class SyncEngine {
 
   /** The records of `overwrites` into the document (#562): a record there already, or deleted, stays as it is. */
   private writeOverwrites() {
-    if (!this.overwrites.size) return;
-    const recs = [...this.overwrites].filter(([id]) => !this.map('conflicts').has(id) && !this.map('cgone').has(id));
-    this.overwrites.clear();
-    if (!recs.length) return;
-    this.doc.transact(() => {
-      for (const [id, rec] of recs) this.map('conflicts').set(id, rec);
-    }, LOCAL_ORIGIN);
+    const found = this.concurrent?.take();
+    if (!found?.size) return;
+    this.doc.transact(() => this.addRecords(found), LOCAL_ORIGIN);
+  }
+
+  /** Conflict records into the document (in a transaction): one already there, or deleted, stays as it is. */
+  private addRecords(recs: ReadonlyMap<string, string>) {
+    for (const [id, rec] of recs) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
   }
 
   /** Whether `cur` changes something beyond the join of lines not written yet (D-132). */
@@ -1044,6 +1065,7 @@ export class SyncEngine {
         const id = blockId(m);
         if (id) byId.set(id, m as Y.Map<unknown>);
       }
+      const clashes = new Map<string, string>();
       for (const b of dom) {
         const m = byId.get(b.id);
         if (!m) continue;
@@ -1051,6 +1073,15 @@ export class SyncEngine {
         // not shown here yet is never written back (as the text, `applyLocalEdit`).
         const was = this.shadowMeta.get(b.id)?.split('\u0000');
         const mine = (i: number, v: string, cur: unknown) => (was ? was[i] !== v : true) && (cur ?? '') !== v;
+        // Changed here and by a collaborator since the last read (#562): the local value is written, the other one
+        // goes into the conflict list (never replaced without a word).
+        const clash = (i: number, field: string, v: string, cur: unknown) => {
+          const there = typeof cur === 'string' ? cur : '';
+          if (this.concurrent && was && was[i] !== there && was[i] !== v && there !== v) clashes.set(...blockRecord(b.id, field, v, there));
+        };
+        clash(0, 'type', b.type, m.get('type'));
+        clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
+        clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
         if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
@@ -1088,6 +1119,7 @@ export class SyncEngine {
         // below it the level comes with the join (pushData).
         if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       }
+      if (clashes.size) this.addRecords(clashes);
     }, LOCAL_ORIGIN);
   }
 
@@ -1295,7 +1327,21 @@ export class SyncEngine {
           this.shadowKV.set(k, v);
           continue;
         }
+        // Changed in the document since this session saw it – a collaborator's edit not read yet (#562): merged with
+        // it against the version seen, never written over it (the shadow keeps the local value: the next read brings
+        // the merge, a push before it writes nothing again).
+        const there = this.map(col).get(key);
+        const seen = this.docSeen.get(k);
+        const m = this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen && there !== v && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
+        if (m) {
+          this.map(col).set(key, m.value);
+          this.addRecords(m.records);
+          this.docSeen.set(k, m.value);
+          this.shadowKV.set(k, v);
+          continue;
+        }
         this.map(col).set(key, v);
+        this.docSeen.set(k, v);
         this.shadowKV.set(k, v);
       }
       for (const k of [...this.shadowKV.keys()]) {

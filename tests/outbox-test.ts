@@ -4,7 +4,7 @@
 // copy `y:<pid>` written by two windows keeps the edits of both.
 import './offline-setup';
 import * as Y from 'yjs';
-import { NotReady, Refused, SyncQueue } from '../src/local/syncqueue';
+import { NotReady, Refused, SyncQueue, syncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
@@ -799,6 +799,42 @@ let accountNow = false;
   await wait(300);
   eq('… both still queued, the refused one not tried again by any pass (its 30 min)', [rows.map((r) => [r.key, r.payload]), tries['gap-r'] === before, inner.retryAt.get('drive-save\u0000gap-r')! - Date.now() > 29 * 60_000], [[['gap-f', 'F'], ['gap-r', 'R']], true, true]);
   await db.sync_queue.clear();
+}
+
+// ------------------------------------------------------------------ #562: the connection back flushes the outbox
+// An edit queued offline (or a delivery that failed while the connection came back) goes when the transport reports
+// it is connected again – not after its backoff, while the status already says „synchronizováno“. Only on the change
+// to online, only once the session is live; a role that can write watches concurrent overwrites (a viewer never writes).
+{
+  type H = Parameters<Transport['start']>[0];
+  let h: H | null = null;
+  const t = { ...transport(new FakeFS()), async start(handlers: H) { h = handlers; handlers.status('online'); } } as unknown as Transport;
+  const flushes: number[] = [];
+  const orig = syncQueue.flushSoon.bind(syncQueue);
+  syncQueue.flushSoon = () => {
+    flushes.push(1);
+  };
+  try {
+    const s = new CollabSession(t, 'editor', me, ev, 'p562');
+    await s.start();
+    const atStart = flushes.length;
+    eq('#562 start: one flush (the session became live)', atStart, 1);
+    h!.status('online');
+    eq('#562 online again without a change: no flush', flushes.length, atStart);
+    h!.status('offline');
+    h!.status('online');
+    eq('#562 back online: the outbox flushed', flushes.length, atStart + 1);
+    h!.status('error', 'x');
+    h!.status('online');
+    eq('#562 online after an error: flushed', flushes.length, atStart + 2);
+    await s.stop();
+    eq('#562 a role that writes watches concurrent edits', s.engine.concurrent !== null, true);
+    const v = new CollabSession(t, 'viewer', me, ev, 'p562v');
+    eq('#562 a viewer (writes nothing) does not', v.engine.concurrent, null);
+  } finally {
+    syncQueue.flushSoon = orig;
+    await db.sync_queue.clear();
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -274,6 +274,17 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 }
 
 /**
+ * A 3-way merge of one item of the shared document (#562): a local edit pushed over a collaborator's edit not read
+ * yet, against the version this session saw – as a file merge merges an entry (`key`: the setting's name in `f`, else
+ * ''). The conflicts found (the local value kept) as candidates of records.
+ */
+export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown): { value: unknown; found: Candidate[] } {
+  const found: Candidate[] = [];
+  const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report' };
+  return { value: mergeJson(base, local, remote, key, ctx), found };
+}
+
+/**
  * The fields of one item where a version overwritten by a concurrent edit in the shared document (#562) differs
  * from the one kept: each as a value record (kept / other), by the merge's field rules – silent fields
  * (positions, order, stamps) are no edit to report. No base is known (a version replaced in the document is
