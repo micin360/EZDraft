@@ -137,8 +137,12 @@ const RAINBOW = '🏳️\u200D🌈';
 // ------------------------------------------------------------------ G4: dialogs, authors, the script's derived names
 {
   eq('iso: a name isolated, its own controls removed', iso('\u202Eabc\u2069'), '\u2068abc\u2069');
-  eq('dialogText: the isolates of iso kept, everything else invisible removed', dialogText(`Smazat „${iso('\u202Eשלום')}“\u202E?`), 'Smazat „\u2068שלום\u2069“?');
-  eq('dialogText: an unbalanced isolate (a raw name) is removed', [dialogText('a\u2068b'), dialogText('a\u2069b'), dialogText('\u2069\u2068x\u2069\u2068')], ['ab', 'ab', '\u2068x\u2069']);
+  // #542: Windows draws FSI / PDI in its dialogs as visible boxes – an isolate becomes an embedding in the name's
+  // direction between left-to-right marks (drawn by no dialog; the sentence around keeps its order).
+  eq('dialogText: the isolates of iso as an embedding between marks, everything else invisible removed', dialogText(`Smazat „${iso('\u202Eשלום 2')}“\u202E z Bible?`), 'Smazat „\u200E\u202Bשלום 2\u202C\u200E“ z Bible?');
+  eq('dialogText: a left-to-right name (also one with a right-to-left word inside) left to right', [dialogText(`„${iso('Petr')}“`), dialogText(`„${iso('2 Jan שלום')}“`), dialogText(`„${iso('(سلام)')}“`)], ['„\u200E\u202APetr\u202C\u200E“', '„\u200E\u202A2 Jan שלום\u202C\u200E“', '„\u200E\u202B(سلام)\u202C\u200E“']);
+  eq('dialogText: no FSI / PDI left in a system dialog', /[\u2066-\u2069]/.test(dialogText(`${iso('א')} a ${iso('b')}`)), false);
+  eq('dialogText: an unbalanced isolate (a raw name) is removed', [dialogText('a\u2068b'), dialogText('a\u2069b'), dialogText('\u2069\u2068x\u2069\u2068')], ['ab', 'ab', '\u200E\u202Ax\u202C\u200E']);
   eq('author name on records: no invisible characters', [nameTag('\u202EJana\u200B'), nameTag('\u200B')], ['Jana', undefined]);
   eq('characterName: a cue with invisible characters is the same character', characterName('JA\u200BNA\u202E (V.O.)'), 'JANA');
   const sc = getScenes([

@@ -2,7 +2,8 @@
 import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ANCHOR_MS, armDownload, blobFor, confirmOpenSize, downloadNow, LargeFileDeclined, LOCAL_OPEN_MAX, openScript, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
+import { iso } from '../src/shorttext';
+import { ANCHOR_MS, armDownload, ask, blobFor, confirmOpenSize, downloadNow, LargeFileDeclined, LOCAL_OPEN_MAX, openScript, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
 import { checkImageDataUrl, imageBlob, MAX_IMAGE_BYTES, sniffImage } from '../src/imagedata';
 
 let fails = 0;
@@ -164,6 +165,10 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
   eq('#219 above, declined: LargeFileDeclined with the name; asked with the name and its size', [no instanceof LargeFileDeclined, (no as LargeFileDeclined | null)?.fileName, /velky\.json/.test(asked[0] ?? ''), /má 250 MB/.test(asked[0] ?? '')], [true, 'velky.json', true, true]);
   answer = true;
   eq('#219 above, confirmed: goes on', await confirmOpenSize('velky.json', LOCAL_OPEN_MAX + 1).then(() => 'ok', () => 'no'), 'ok');
+  // #542: a system dialog never gets FSI / PDI (Windows draws them as boxes) – the name's direction kept otherwise.
+  await ask(`Smazat „${iso('שלום 2')}“ z Bible?`);
+  const said = asked[asked.length - 1];
+  eq('#542 a system dialog: no isolate controls, the name embedded between marks', [/[\u2066-\u2069]/.test(said), said], [false, 'Smazat „\u200E\u202Bשלום 2\u202C\u200E“ z Bible?']);
   w.confirm = () => {
     throw new Error('dialog selhal');
   };

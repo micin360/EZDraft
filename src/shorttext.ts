@@ -186,19 +186,40 @@ const PDI = '\u2069';
  */
 export const iso = (name: string): string => FSI + stripInvisible(name).replace(/[\r\n\u0085\u001c-\u001e\u2028\u2029]+/g, ' ') + PDI;
 
+const LRM = '\u200E';
+const LRE = '\u202A';
+const RLE = '\u202B';
+const PDF = '\u202C';
+/** The first letter decides a name's direction (as FSI does); a right-to-left script = right to left. */
+const RTL_FIRST = /^[^\p{L}]*[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}]/u;
+
 /**
- * The text of a dialog: invisible characters removed (stripInvisible), except the isolates of `iso`
- * – only balanced FSI … PDI pairs stay, which can't affect anything outside them.
+ * The text of a system dialog (Windows draws FSI and PDI there as visible boxes – #542): invisible characters
+ * removed (stripInvisible) – only balanced FSI … PDI pairs of `iso` count, each written as an embedding in its
+ * name's direction (LRE / RLE … PDF) between left-to-right marks, which the system dialogs never draw and which
+ * keep the words and numbers around the name in their order.
  */
 export function dialogText(s: string): string {
   const parts = s.split(/([\u2068\u2069])/);
-  const keep = new Array<boolean>(parts.length).fill(false);
+  const pair = new Array<number>(parts.length).fill(-1);
   let open: number[] = [];
   parts.forEach((p, i) => {
     if (p === FSI) open.push(i);
-    else if (p === PDI && open.length) keep[open.pop()!] = keep[i] = true;
+    else if (p === PDI && open.length) {
+      const o = open.pop()!;
+      pair[o] = i;
+      pair[i] = o;
+    }
     // An isolate ends with its paragraph: one still open at a paragraph break is not a pair.
     else if (/[\r\n\u0085\u001c-\u001e\u2029]/.test(p)) open = [];
   });
-  return parts.map((p, i) => (p === FSI || p === PDI ? (keep[i] ? p : '') : stripInvisible(p))).join('');
+  return parts
+    .map((p, i) => {
+      if (p !== FSI && p !== PDI) return stripInvisible(p);
+      if (pair[i] < 0) return '';
+      if (p === PDI) return PDF + LRM;
+      const name = parts.slice(i + 1, pair[i]).filter((x) => x !== FSI && x !== PDI).join('');
+      return LRM + (RTL_FIRST.test(name) ? RLE : LRE);
+    })
+    .join('');
 }
