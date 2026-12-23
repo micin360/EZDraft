@@ -2521,7 +2521,7 @@ const cloud = new CloudController({
   mayOpenOwn: () => !store.readOnly,
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
-  hubShown: () => hub.visible,
+  hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
