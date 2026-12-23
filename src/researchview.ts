@@ -73,7 +73,7 @@ import { openSettings } from './settingsview';
 import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
-import { systemSpellcheck } from './spell/system';
+import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -1372,7 +1372,7 @@ export class ResearchView {
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
     // The note's language (#535, as its text): the device's spelling check only in its own language.
-    title.spellcheck = systemSpellcheck(scriptLang(p));
+    setSpellcheck(title, systemSpellcheck(scriptLang(p)));
     // A renamed note: `[[old name]]` in other notes follows the new name – in the same step of Zpět (D-176).
     title.addEventListener('focus', () => {
       if (this.renaming?.id !== id) this.renaming = { id, from: noteById(this.host.project(), id)?.title ?? n.title };
@@ -1473,7 +1473,7 @@ export class ResearchView {
     (page as HTMLInputElement).placeholder = 'např. 12';
     const quote = this.input('quote', n.quote ?? '', 'Citát', ro, RNOTE_QUOTE_MAX, (v) => set({ quote: v || undefined }, `quote:${id}`), true);
     (quote as HTMLTextAreaElement).placeholder = 'Doslovný citát ze zdroje';
-    quote.spellcheck = systemSpellcheck(scriptLang(p));
+    setSpellcheck(quote, systemSpellcheck(scriptLang(p)));
     const row = h('div', 'rs-row');
     row.append(this.field('Zdroj', sel, true), this.field('Strana', page));
     srcBox.append(row, this.field('Citát', quote, true));

@@ -8,7 +8,7 @@ import type { ScriptEditor } from './editor';
 import { FOOTNOTE_MAX } from './textmarks';
 import { FN_CLASS } from './formatdom';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
-import { systemSpellcheck } from './spell/system';
+import { setSpellLang } from './spell/system';
 
 export interface FootnoteHost {
   editor: ScriptEditor;
@@ -131,8 +131,7 @@ export class FootnoteBubble {
     this.label.textContent = no ? `Poznámka pod čarou ${no}` : 'Poznámka pod čarou';
     this.input.value = text;
     // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts).
-    this.input.lang = this.host.lang?.() ?? DEFAULT_SCRIPT_LANG;
-    this.input.spellcheck = systemSpellcheck(this.input.lang);
+    setSpellLang(this.input, this.host.lang?.() ?? DEFAULT_SCRIPT_LANG);
     const ro = this.host.readOnly();
     this.input.readOnly = ro;
     this.removeBtn.disabled = ro;

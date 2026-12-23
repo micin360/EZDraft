@@ -12,7 +12,7 @@ import { runNodes } from './formatdom';
 import { MARK_LIMITS, shift, sliceSpans, toRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
-import { systemSpellcheck } from './spell/system';
+import { setSpellcheck, systemSpellcheck } from './spell/system';
 import {
   backspace,
   contentStart,
@@ -113,7 +113,7 @@ export class NoteEditor {
     el.setAttribute('role', 'textbox');
     el.setAttribute('aria-multiline', 'true');
     // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts).
-    el.spellcheck = systemSpellcheck(host.lang?.() ?? DEFAULT_SCRIPT_LANG);
+    setSpellcheck(el, systemSpellcheck(host.lang?.() ?? DEFAULT_SCRIPT_LANG));
     el.tabIndex = 0;
     el.addEventListener('beforeinput', (e) => this.onBeforeInput(e));
     el.addEventListener('input', () => {

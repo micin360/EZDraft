@@ -24,3 +24,20 @@ export function systemSpellcheck(lang: string, device: string = deviceSpellLang(
   const l = baseLang(lang);
   return !!l && l === baseLang(device);
 }
+
+/**
+ * An element's `spellcheck` set to `on` – written only when it differs. Chromium takes a script's setting of it to
+ * on (even to the value it has) as no user's action and stops the page's pending spelling check
+ * (IdleSpellCheckController::RespondToChangedEnablement → Deactivate – the whole page's, not the element's): set on
+ * every keystroke, the words typed were never underlined (#535 – the stash document); set while drawing a panel, it
+ * stops the check of the field being typed into elsewhere.
+ */
+export function setSpellcheck(el: HTMLElement, on: boolean): void {
+  if (el.spellcheck !== on) el.spellcheck = on;
+}
+
+/** An element's `lang` and its device spelling check by it (`setSpellcheck`): both written only when they differ. */
+export function setSpellLang(el: HTMLElement, lang: string, device?: string): void {
+  if (el.lang !== lang) el.lang = lang;
+  setSpellcheck(el, systemSpellcheck(lang, device));
+}
