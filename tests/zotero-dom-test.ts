@@ -134,8 +134,5 @@ eq('read-only: import and update disabled', menu().slice(0, 2).map((b) => b.disa
 
 await secretStore().remove('zotero');
 setZoteroTransport(null);
-if (fails) {
-  console.log(`\n${fails} FAILED`);
-  process.exit(1);
-}
-console.log('\nzotero-dom: all passed');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

@@ -51,6 +51,12 @@ function button(cls: string, text: string): HTMLButtonElement {
   b.type = 'button';
   return b;
 }
+function option(text: string, value: string): HTMLOptionElement {
+  const o = document.createElement('option');
+  o.textContent = text;
+  o.value = value;
+  return o;
+}
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
 /** The sources this device can read now: the account (a key is in), the local program (desktop, turned on). */
@@ -251,7 +257,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
   const top = el('div', 'zt-top');
   const srcSel = el('select', 'bible-input zt-source');
   srcSel.setAttribute('aria-label', 'Odkud číst');
-  for (const s of sources) srcSel.append(new Option(sourceLabel(s), s));
+  for (const s of sources) srcSel.append(option(sourceLabel(s), s));
   srcSel.hidden = sources.length < 2;
   const libSel = el('select', 'bible-input zt-lib');
   libSel.setAttribute('aria-label', 'Knihovna');
@@ -402,7 +408,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
       return fail(e);
     }
     if (state.closed) return;
-    for (const l of libs) libSel.append(new Option(l.name, l.lib));
+    for (const l of libs) libSel.append(option(l.name, l.lib));
     libSel.hidden = libs.length < 2;
     await openLib();
   };

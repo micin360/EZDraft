@@ -407,8 +407,5 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   eq('… the key lost the group: told, the sources kept', [up[0].lib, !!up[0].error, up[0].entries.length], ['g77', true, 0]);
 }
 
-if (fails) {
-  console.log(`\n${fails} FAILED`);
-  process.exit(1);
-}
-console.log('\nzotero: all passed');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
