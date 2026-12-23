@@ -82,6 +82,9 @@ const FILTERS: { id: TaskFilter; label: string }[] = [
 
 const tasksWord = (n: number) => (n === 1 ? '1 úkol' : n >= 2 && n <= 4 ? `${n} úkoly` : `${n} úkolů`);
 
+/** The tab of the tasks: „Úkoly (1 otevřený)“, „(2 otevřené)“, „(5 otevřených)“ (#485). */
+export const tasksTabLabel = (open: number) => `Úkoly (${open} ${open === 1 ? 'otevřený' : open >= 2 && open <= 4 ? 'otevřené' : 'otevřených'})`;
+
 export class WorkView {
   readonly dlg: HTMLDialogElement;
   private body: HTMLElement;
@@ -253,7 +256,7 @@ export class WorkView {
       });
       return b;
     };
-    tabs.append(tabBtn('tasks', `Úkoly (${w.tasks.filter((x) => !x.done).length} otevřených)`), tabBtn('statuses', `Stavy (${w.statuses.length})`));
+    tabs.append(tabBtn('tasks', tasksTabLabel(w.tasks.filter((x) => !x.done).length)), tabBtn('statuses', `Stavy (${w.statuses.length})`));
     const panel = h('div', 'wk-panel');
     panel.setAttribute('role', 'tabpanel');
     if (this.tab === 'tasks') this.renderTasks(panel, w, ro);

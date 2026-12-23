@@ -215,7 +215,7 @@ host.close();
   eq('people: other projects with people only', opts, ['Jiný (2)']);
   box.querySelector<HTMLButtonElement>('.people-from button')!.click();
   await settle(20);
-  eq('people: from another project only the missing ones come', [server.map((p) => p.email), say()], [['a@example.com', 'e@example.com', 'nova@example.com', 'x@example.com', 'n@example.com'].filter((e) => e !== 'x@example.com'), 'Přidáno 1 člověk.']);
+  eq('people: from another project only the missing ones come', [server.map((p) => p.email), say()], [['a@example.com', 'e@example.com', 'nova@example.com', 'x@example.com', 'n@example.com'].filter((e) => e !== 'x@example.com'), 'Přidán 1 člověk.']);
   box.remove();
 }
 // Another Správce changes the list between this one's look and its write (G4 #347): the change is made to

@@ -117,7 +117,7 @@ g.__TAURI_INTERNALS__ = {
   eq('one call: the service, its languages and the scene’s texts (no notes)', mt.map((c) => [c.args.provider, c.args.source, c.args.target, c.args.texts]), [['deepl', 'CS', 'EN-US', ['INT. KUCHYNĚ - DEN', 'Petr vaří.', 'Dobré ráno.']]]);
   eq('the key never goes to the translation command', JSON.stringify(mt).includes(FAKE_KEY), false);
   eq('translated, the other scene untouched', [trMap(project, 'en').get('d1')?.text, trMap(project, 'en').has('a2'), trMap(project, 'en').has('n1')], ['EN: Dobré ráno.', false, false]);
-  eq('said what happened and how to undo', /Strojově přeloženo 3 odstavce.*Zpět/.test(last()), true);
+  eq('said what happened and how to undo', /Strojově přeloženy 3 odstavce.*Zpět/.test(last()), true);
   eq('the consent remembered for this project (device only, not in the project)', [localStorage.getItem(MT_CONSENT_KEY)?.includes('deepl:local:test-project'), JSON.stringify(project).includes('consent')], [true, false]);
   view.undo();
   eq('one Zpět takes back the whole scene', trMap(project, 'en').size, 0);

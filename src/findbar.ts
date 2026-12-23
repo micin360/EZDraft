@@ -21,8 +21,14 @@ import {
 } from './findreplace';
 import { icon, type IconName } from './icons';
 import { shortcutLetter } from './keys';
+import { plural } from './workspacestatus';
 import { getSetting, setSetting } from './settings';
 import { ELEMENT_LABELS, ELEMENT_ORDER, type Block, type BlockRevision } from './types';
+
+/** The parts of the „Kde hledat“ button: „Scénář“ or „8 typů“ (#485), and „Synopse“. */
+export function whereParts(o: Pick<FindOptions, 'script' | 'synopsis' | 'types'>): string[] {
+  return [o.script ? (o.types.length ? plural(o.types.length, 'typ', 'typy', 'typů') : 'Scénář') : '', o.synopsis ? 'Synopse' : ''].filter(Boolean);
+}
 
 export interface FindHost {
   editor: ScriptEditor;
@@ -555,8 +561,7 @@ export class FindBar {
 
   private syncOptions() {
     for (const [k, b] of this.optBtns) b.setAttribute('aria-pressed', String(!!this.opts[k]));
-    const o = this.opts;
-    const parts = [o.script ? (o.types.length ? `${o.types.length} typy` : 'Scénář') : '', o.synopsis ? 'Synopse' : ''].filter(Boolean);
+    const parts = whereParts(this.opts);
     this.whereBtn.textContent = `${parts.join(' + ')} ▾`;
     this.whereBtn.setAttribute('aria-label', `Kde hledat: ${parts.join(' a ')}`);
   }
