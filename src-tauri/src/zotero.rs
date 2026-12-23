@@ -269,9 +269,9 @@ mod tests {
             assert!(!query_ok(&bad), "{bad:?}");
         }
         let fifty = vec!["ABCD2345"; 50].join(",");
-        assert!(query_ok(&q(&[("itemKey", &fifty)])));
+        assert!(query_ok(&q(&[("itemKey", fifty.as_str())])));
         let fifty_one = vec!["ABCD2345"; 51].join(",");
-        assert!(!query_ok(&q(&[("itemKey", &fifty_one)])));
+        assert!(!query_ok(&q(&[("itemKey", fifty_one.as_str())])));
         let eleven: Vec<(String, String)> = (0..11).map(|i| (format!("k{i}"), "x".into())).collect();
         assert!(!query_ok(&eleven));
     }

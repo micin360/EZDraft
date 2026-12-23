@@ -25,6 +25,8 @@ tauri-plugin-opener = "2"
 tauri-plugin-http = "2"
 # The project check of the local file write (src/localfile.rs, D-075); already used by tauri
 serde_json = "1"
+# The commands' arguments and answers of the keychain and Zotero (src/secrets.rs, src/zotero.rs, D-193); already used by tauri
+serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-oauth = "2"

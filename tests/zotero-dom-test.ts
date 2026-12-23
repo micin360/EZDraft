@@ -10,6 +10,7 @@ const { getSetting } = await import('../src/settings');
 const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { researchOf } = await import('../src/research');
+const { closeContextMenu } = await import('../src/contextmenu');
 type Project = import('../src/types').Project;
 type ZoteroReply = import('../src/zotero').ZoteroReply;
 
@@ -92,6 +93,8 @@ const view = new ResearchView(
 );
 view.setVisible(true);
 const menu = () => {
+  // The menu button toggles: an open menu closed first.
+  closeContextMenu();
   bar.querySelector<HTMLButtonElement>('.rs-zotero')!.click();
   return [...document.querySelectorAll<HTMLButtonElement>('.ctx-menu .ctx-item')];
 };

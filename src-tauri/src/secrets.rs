@@ -50,6 +50,8 @@ pub enum SecretError {
     Invalid,
     Missing,
     Unavailable,
+    /// No keychain on this system (only Windows is supported now).
+    #[cfg_attr(windows, allow(dead_code))]
     Unsupported,
 }
 
