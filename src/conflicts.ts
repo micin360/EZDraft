@@ -5,7 +5,7 @@
  * record: the later state wins, content comes from whichever side has it. This is what keeps a
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
-import { flatMarks, groupMarks, shift as shiftMarks } from './textmarks';
+import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
 import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
@@ -263,7 +263,12 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   for (const i of out.budget.items as unknown as { note?: string }[]) if (has(i.note)) i.note = strip(i.note!);
   for (const x of out.shots ?? []) if (has(x.description)) x.description = strip(x.description);
   for (const x of out.research?.notes ?? []) {
-    if (has(x.text)) x.text = strip(x.text);
+    if (has(x.text)) {
+      const was = x.text;
+      x.text = strip(x.text);
+      // A note's formatting (#352 part B) moves with the removed markers.
+      if (x.fm?.length) x.fm = shiftMany(x.fm, was, x.text);
+    }
     if (x.quote && has(x.quote)) x.quote = strip(x.quote);
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
@@ -606,7 +611,16 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   const text = cur.raw;
   const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
   cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
+  followText(cur.at, text);
   return true;
+}
+
+/** A research note's text changed here (#352 part B): its formatting (`fm`) follows the change. */
+function followText(at: { obj: Record<string, unknown>; key: string }, was: unknown) {
+  const now = at.obj[at.key];
+  const fm = at.obj.fm;
+  if (at.key !== 'text' || typeof was !== 'string' || typeof now !== 'string' || was === now || !Array.isArray(fm) || !fm.length) return;
+  at.obj.fm = shiftMany(fm as Span[], was, now);
 }
 
 /** The image at a record's place now (a card's image), or undefined (#35: shown next to the other version). */
@@ -738,6 +752,7 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
       cur.at.obj[cur.at.key] = next;
       chosen = v.other;
     }
+    if (c.place?.col === 'rnote') followText(cur.at, cur.raw);
   }
   c.state = 'resolved';
   c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };

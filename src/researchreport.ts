@@ -9,7 +9,10 @@
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
 import { anchorCite, citedRefs, citeOf, citeStyleOf, lettersOf, linkLabel, noteKindLabel, refById, researchOf } from './research';
-import { isLive, plainLinks } from './notelinks';
+import { isLive, textLinks } from './notelinks';
+import { contentStart, noteLines, noteSpans, replace, type NoteDoc } from './notedoc';
+import { runNodes } from './formatdom';
+import { sliceSpans, toRuns, type Span } from './textmarks';
 import { bibliography, bibliographyTitle, plain, type Run } from './citations';
 import { CITE_STYLES } from './types';
 import type { PageDoc } from './printpages';
@@ -73,8 +76,51 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: stri
 }
 const runs = (r: readonly Run[]): Node[] => r.map((x) => (x.i ? el('i', '', x.t) : document.createTextNode(x.t)));
 
+/** A note's text without the brackets of its links (`[[Petr]]` → `Petr`, D-176) – its formatting moved along. */
+export function withoutBrackets(text: string, spans: readonly Span[] | undefined): NoteDoc {
+  let d: NoteDoc = { text, spans: noteSpans(spans, text.length) };
+  for (const l of textLinks(text).reverse()) {
+    d = replace(d, l.end - 2, l.end, '');
+    d = replace(d, l.start, l.start + 2, '');
+  }
+  return d;
+}
+
+/**
+ * A note's text as it is printed (#352 part B): headings, list items with bullets, checklist items with their
+ * boxes, pictures, bold / italic / underline; links as their names. `image`: a picture by its address.
+ */
+export function noteBody(text: string, fm: readonly Span[] | undefined, image: (h: string) => string | undefined): HTMLElement {
+  const d = withoutBrackets(text, fm);
+  const box = el('div', 'rr-text');
+  for (const l of noteLines(d.text)) {
+    if (l.kind === 'img') {
+      const fig = el('figure', 'rr-fig');
+      const src = image(l.img!);
+      if (src) {
+        const img = el('img');
+        img.src = src;
+        img.alt = l.alt || 'Obrázek';
+        fig.append(img);
+      } else fig.append(el('div', 'rr-missing', '[obrázek chybí]'));
+      if (l.alt) fig.append(el('figcaption', '', l.alt));
+      box.append(fig);
+      continue;
+    }
+    const row = el('div', `rr-line rr-${l.kind}`);
+    if (l.kind === 'ul') row.append(el('span', 'rr-mark', '•'));
+    if (l.kind === 'todo' || l.kind === 'done') row.append(el('span', 'rr-mark', l.kind === 'done' ? '☑' : '☐'));
+    const c = contentStart(l);
+    const own = d.text.slice(c, l.end);
+    if (own) row.append(...runNodes(toRuns(own, sliceSpans(d.spans, c, l.end))));
+    else row.append(document.createElement('br'));
+    box.append(row);
+  }
+  return box;
+}
+
 /** The PDF of the Rešerše: notes (title, text, quotation with its citation, links), then the sources. */
-export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[] {
+export function researchDocs(p: Project, scenes: readonly SceneInfo[], image: (h: string) => string | undefined = (h) => p.scriptImages?.[h]): PageDoc[] {
   const letters = lettersOf(p);
   const r = researchOf(p);
   // Templates are not notes of the research (D-176): never in its PDF.
@@ -115,11 +161,24 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
       if (ref) q.append(' ', el('span', 'rr-cite', citeOf(p, ref, n.page, letters)));
       box.append(q);
     }
-    // `[[Název]]` printed as the name (D-176).
-    if (n.text) box.append(el('div', 'rr-text', plainLinks(n.text)));
+    // `[[Název]]` printed as the name (D-176); formatted as in the editor (#352 part B). The first line stays with
+    // the title, every next one is a block of its own – a long note (pictures) goes on to the next page.
+    let last = box;
+    if (n.text) {
+      const body = noteBody(n.text, n.fm, image);
+      // The lines after the first move into blocks of their own (out of the body).
+      const rows = Array.from(body.children);
+      box.append(body);
+      blocks.push(box);
+      for (const row of rows.slice(1)) {
+        last = el('div', 'rr-text rr-note-cont');
+        last.append(row);
+        blocks.push(last);
+      }
+    } else blocks.push(box);
     const links = n.links.map((l) => linkLabel(p, l, scenes)).filter((x): x is string => !!x);
-    if (links.length) box.append(el('div', 'rr-links', `Propojeno: ${links.join(' · ')}`));
-    blocks.push(box);
+    if (links.length) last.append(el('div', 'rr-links', `Propojeno: ${links.join(' · ')}`));
+    last.classList.add('rr-note-end');
   }
   if (r.refs.length) {
     blocks.push(el('h3', 'sr-sec-title', bibliographyTitle(style)));

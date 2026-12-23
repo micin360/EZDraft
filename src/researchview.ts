@@ -72,6 +72,12 @@ import { openSettings } from './settingsview';
 import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
 import { NOTE_TEMPLATES } from './notetemplates';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
+import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
+import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
+import { downscale, pickFiles } from './images';
+import { collectImages, dataUrlBytes, type PickedFile } from './imagefit';
+import { MAX_SCRIPT_IMAGE_BYTES, rememberedImage, rememberImage, usedAddresses } from './scriptimages';
+import { imageAddress } from './cloud/doclayout';
 
 export interface ResearchViewHost {
   project(): Project;
@@ -92,7 +98,28 @@ export interface ResearchViewHost {
   projectKey?(): string | null;
   /** Shows the Rešerše workspace (the README's „Otevřít v Rešerši“). */
   showWorkspace?(): void | Promise<void>;
+  /** The project's pictures by address (#352 part B – one map with the script's, D-177). */
+  images?(): Readonly<Record<string, string>> | undefined;
+  /** Pictures added to the project's map (before the note showing them is changed). */
+  addImages?(add: Record<string, string>): void;
 }
+
+/** A field of the workspace that keeps its own keys and is never redrawn under the typing. */
+const FIELD = 'input, textarea, select, .rs-note-text';
+/** A field whose Alt+↑ / ↓ / Delete are its own. */
+const TEXT_FIELD = 'input, textarea, .rs-note-text';
+
+/** The commands of a note's text in Soubor ▾ → Rešerše (and so the palette Ctrl+K). */
+const NOTE_COMMANDS: readonly { c: NoteCommand; label: string; glyph: string }[] = [
+  { c: 'bold', label: 'Tučné', glyph: 'B' },
+  { c: 'italic', label: 'Kurzíva', glyph: 'I' },
+  { c: 'underline', label: 'Podtržení', glyph: 'U' },
+  { c: 'h1', label: 'Nadpis 1', glyph: 'H1' },
+  { c: 'h2', label: 'Nadpis 2', glyph: 'H2' },
+  { c: 'h3', label: 'Nadpis 3', glyph: 'H3' },
+  { c: 'ul', label: 'Seznam s odrážkami', glyph: '•' },
+  { c: 'todo', label: 'Zaškrtávací seznam / zaškrtnout', glyph: '☐' },
+];
 
 /** The key hints (one place: tooltips, menu, tests). */
 export const RESEARCH_KEYS = {
@@ -184,7 +211,7 @@ export function runsToNodes(runs: readonly Run[]): Node[] {
 
 /** A note's name in a list: its title, else the start of its quotation or text. */
 export function noteName(n: ResearchNote): string {
-  const t = n.title || n.quote || n.text.split('\n')[0] || '';
+  const t = n.title || n.quote || plainNote(n.text.split('\n')[0] ?? '') || '';
   return t ? (t.length > 80 ? `${t.slice(0, 80)}…` : t) : 'Bez názvu';
 }
 /** A source's name in a list: „Novák 2020 – Dějiny filmu“. */
@@ -228,7 +255,9 @@ export class ResearchView {
   private readmeShown = false;
   /** The last place of the caret in a note's text (Následovat odkaz from the menu / palette). */
   private caret: { id: string; pos: number } | null = null;
-  private sugg: { box: HTMLElement; items: Suggestion[]; index: number; ta: HTMLTextAreaElement; id: string } | null = null;
+  private sugg: { box: HTMLElement; items: Suggestion[]; index: number; ta: NoteEditor; id: string } | null = null;
+  /** The editor of a note's text last focused (menu commands). */
+  private lastEd: { ed: NoteEditor; id: string } | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -244,7 +273,7 @@ export class ResearchView {
     root.addEventListener('focusout', () =>
       setTimeout(() => {
         const a = document.activeElement;
-        if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
+        if (!a || !this.root.contains(a) || !a.matches(FIELD)) {
           this.history.seal();
           if (this.pending) this.render();
         }
@@ -398,7 +427,7 @@ export class ResearchView {
     const form = document.createElement('form');
     form.method = 'dialog';
     const h2 = h('h2', '', n.title || 'README projektu');
-    const body = h('div', 'rs-readme-text', plainLinks(n.text));
+    const body = h('div', 'rs-readme-text', plainNote(plainLinks(n.text)));
     const acts = h('div', 'dlg-actions');
     const close = btn('btn', 'Zavřít');
     close.addEventListener('click', () => d.close('close'));
@@ -428,7 +457,7 @@ export class ResearchView {
     const items: MenuItem[] = NOTE_TEMPLATES.map((t) => ({ label: t.name, disabled: ro, action: () => this.addFrom(t) }));
     if (own.length) {
       items.push({ label: '', separator: true });
-      for (const t of own) items.push({ label: noteName(t), disabled: ro, action: () => this.addFrom({ title: t.title, text: t.text, kind: t.kind }) });
+      for (const t of own) items.push({ label: noteName(t), disabled: ro, action: () => this.addFrom({ title: t.title, text: t.text, kind: t.kind, fm: t.fm }) });
     }
     items.push({ label: '', separator: true }, { label: 'Uložit vybranou poznámku jako šablonu', disabled: ro || !this.selNote || !!noteById(p, this.selNote ?? '')?.tpl, action: () => this.saveTemplate() });
     return items;
@@ -483,7 +512,51 @@ export class ResearchView {
       ...FILTERS.map((f): MenuItem => ({ label: `Filtr poznámek: ${f.label}`, disabled: !here, action: () => this.setFilter(f.id) })),
       { label: isReadme ? 'Zrušit README projektu u poznámky' : 'Nastavit poznámku jako README projektu', disabled: !here || ro || !n || !!n.tpl, action: () => n && this.setReadmeOf(n.id, !isReadme) },
       { label: 'Zobrazit README projektu', action: () => this.showReadme() },
+      // The text of the note last edited (#352 part B): its format, lines and pictures.
+      ...NOTE_COMMANDS.map((x): MenuItem => ({ label: `Text poznámky: ${x.label}`, hint: NOTE_KEYS[x.c], disabled: !here || ro || !this.edLive(), action: () => this.noteCommand(x.c) })),
+      { label: 'Text poznámky: Vložit obrázek…', disabled: !here || ro || !this.edLive(), action: () => this.pickImage() },
     ];
+  }
+
+  /** The editor of the note last focused, while it is shown. */
+  private edLive(): { ed: NoteEditor; id: string } | null {
+    const l = this.lastEd;
+    if (l && noteById(this.host.project(), l.id)) {
+      // Drawn again meanwhile: the same note's editor now shown.
+      const ed = l.ed.el.isConnected ? l.ed : this.editorFor(l.id);
+      if (ed) return (this.lastEd = { ed, id: l.id });
+    }
+    // None focused yet (the workspace just opened): the text of the note shown on the left.
+    const el = this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="text"]');
+    const ed = editorOf(el);
+    const id = el?.closest<HTMLElement>('[data-note]')?.dataset.note;
+    return ed && id && noteById(this.host.project(), id) ? { ed, id } : null;
+  }
+
+  /** The editor of a note's text now shown (the one focused last when the note is shown twice). */
+  private editorFor(id: string): NoteEditor | undefined {
+    const all = Array.from(this.root.querySelectorAll<HTMLElement>('[data-note]')).filter((w) => w.dataset.note === id);
+    for (const w of all) {
+      const ed = editorOf(w.querySelector('[data-field="text"]'));
+      if (ed) return ed;
+    }
+    return undefined;
+  }
+
+  /** A command of a note's text from the menu / palette: on the note last edited, the focus back in it. */
+  noteCommand(c: NoteCommand) {
+    const l = this.edLive();
+    if (!l || this.host.readOnly()) return;
+    l.ed.focus();
+    l.ed.command(c);
+  }
+
+  /** A picture chosen in a dialog, put in where the caret was in the note last edited. */
+  pickImage() {
+    const l = this.edLive();
+    if (!l || this.host.readOnly()) return;
+    const at = l.ed.selectionStart;
+    void pickFiles(true).then((files) => files && this.addImages(l.ed, l.id, files, at));
   }
 
   private setReadmeOf(id: string, on: boolean) {
@@ -547,7 +620,7 @@ export class ResearchView {
     this.checkReadme();
     if (!this.visible) return;
     const a = document.activeElement;
-    if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
+    if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
       return;
     }
@@ -726,10 +799,11 @@ export class ResearchView {
     const k = researchKey(e);
     if (!k) return;
     const t = e.target as Element | null;
-    const noteText = t instanceof HTMLTextAreaElement && t.dataset.field === 'text' && t.closest<HTMLElement>('[data-note]') ? t : null;
+    const noteEl = t instanceof Element ? t.closest('.rs-note-text') : null;
+    const noteText = editorOf(noteEl) ?? null;
     // In a note's text: Ctrl/⌘+Enter on a link follows it, Alt+Enter opens it beside (D-176).
     if (noteText && (k === 'addNote' || k === 'beside')) {
-      const l = linkAt(noteText.value, noteText.selectionStart ?? 0);
+      const l = linkAt(noteText.value, noteText.selectionStart);
       if (l) {
         e.preventDefault();
         e.stopPropagation();
@@ -742,7 +816,7 @@ export class ResearchView {
       if (this.tab !== 'notes') return;
       // On a note of the list / a link: opens it beside; elsewhere two notes side by side on / off.
       const item = t?.closest?.<HTMLElement>('.rs-item[data-id], [data-beside]');
-      if (t?.closest?.('input, textarea, select') && !item) return;
+      if (t?.closest?.(FIELD) && !item) return;
       e.preventDefault();
       e.stopPropagation();
       const id = item?.dataset.beside ?? (this.tab === 'notes' ? item?.dataset.id : undefined);
@@ -756,7 +830,7 @@ export class ResearchView {
     // Alt+↑ / ↓ / Delete in a text field are the field's – only outside fields. Alt+← / → move by words only
     // on macOS (Option); elsewhere they work in a field too (after following a link the title is focused) and
     // never go back in the web browser's history.
-    if ((k === 'up' || k === 'down' || k === 'del') && t?.closest?.('input, textarea')) return;
+    if ((k === 'up' || k === 'down' || k === 'del') && t?.closest?.(TEXT_FIELD)) return;
     // In the right note: Alt+Delete deletes that one; it is not moved (the list's order is the left one's).
     const rightNote = t?.closest?.<HTMLElement>('[data-pane="right"]')?.dataset.note;
     if (rightNote && (k === 'up' || k === 'down' || k === 'del')) {
@@ -765,7 +839,7 @@ export class ResearchView {
       if (k === 'del') this.deleteBeside(rightNote);
       return;
     }
-    if ((k === 'back' || k === 'fwd') && MAC && t?.closest?.('input, textarea')) return;
+    if ((k === 'back' || k === 'fwd') && MAC && t?.closest?.(TEXT_FIELD)) return;
     e.preventDefault();
     e.stopPropagation();
     this.run(k);
@@ -884,7 +958,7 @@ export class ResearchView {
     const r = researchOf(p);
     if (!r.notes.length && !r.refs.length) return void notify('Rešerše je prázdná. Přidejte poznámky nebo zdroje v pracovišti Rešerše (Alt+9).');
     const title = p.meta.title || 'Bez názvu';
-    await printPages(researchDocs(p, this.host.scenes()), { paper: p.pageSize === 'letter' ? 'letter' : 'a4', orientation: 'portrait', footer: `${title} · Rešerše`, created: new Date() });
+    await printPages(researchDocs(p, this.host.scenes(), (hh) => this.imageOf(hh)), { paper: p.pageSize === 'letter' ? 'letter' : 'a4', orientation: 'portrait', footer: `${title} · Rešerše`, created: new Date() });
   }
 
   private fileBase() {
@@ -925,7 +999,8 @@ export class ResearchView {
     const listScroll = this.root.querySelector('.rs-list')?.scrollTop ?? 0;
     const scroll2 = this.root.querySelector('.rs-main2')?.scrollTop ?? 0;
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
-    const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : null;
+    const fEd = editorOf(f);
+    const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : fEd ? [fEd.selectionStart, fEd.selectionEnd] : null;
     const back = f ? { id: f.dataset.id, field: f.dataset.field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
     if (this.selNote2 && (!noteById(p, this.selNote2) || this.selNote2 === this.selNote || this.tab !== 'notes')) this.selNote2 = this.tab === 'notes' ? null : this.selNote2;
 
@@ -1066,7 +1141,11 @@ export class ResearchView {
         (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
       el?.focus();
       // The caret where it was (Zpět in a note's text keeps the place).
-      if (back.sel && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && back.sel[0] !== null) {
+      const ed = editorOf(el);
+      if (back.sel && ed && back.sel[0] !== null) {
+        const len = ed.value.length;
+        ed.setSelectionRange(Math.min(back.sel[0], len), Math.min(back.sel[1] ?? back.sel[0], len));
+      } else if (back.sel && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && back.sel[0] !== null) {
         const len = el.value.length;
         try {
           el.setSelectionRange(Math.min(back.sel[0], len), Math.min(back.sel[1] ?? back.sel[0], len));
@@ -1108,7 +1187,7 @@ export class ResearchView {
             { label: 'Otevřít', action: () => (this.show(n.id), this.render()) },
             { label: 'Otevřít vedle', hint: RESEARCH_KEYS.beside, action: () => this.openBeside(n.id) },
           ];
-          if (n.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: n.title, text: n.text, kind: n.kind }) });
+          if (n.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: n.title, text: n.text, kind: n.kind, fm: n.fm }) });
           else items.push({ label: 'Uložit jako šablonu', disabled: ro, action: () => this.saveTemplate(n.id) });
           showContextMenu(e.clientX, e.clientY, items, { opener: b });
         });
@@ -1209,7 +1288,7 @@ export class ResearchView {
     if (n.tpl) {
       const use = btn('btn small-btn rs-use-tpl', 'Nová poznámka z této šablony');
       use.disabled = ro;
-      use.addEventListener('click', () => this.addFrom({ title: n.title, text: n.text, kind: n.kind }));
+      use.addEventListener('click', () => this.addFrom({ title: n.title, text: n.text, kind: n.kind, fm: n.fm }));
       const tip = h('div', 'rs-tpl-note');
       tip.append(h('span', 'muted small', 'Šablona projektu – vidí ji všichni, kdo na projektu pracují. '), use);
       meta.append(tip);
@@ -1228,14 +1307,40 @@ export class ResearchView {
     }
     wrap.append(meta);
     const links2 = h('div', 'rs-textlinks');
-    const text = this.input('text', n.text, 'Text poznámky', ro, RNOTE_TEXT_MAX, (v) => {
-      set({ text: v }, `text:${id}`);
-      this.paintTextLinks(links2, id);
-    }, true) as HTMLTextAreaElement;
-    text.placeholder = 'Rešerše, fakta, nápady… [[ odkáže na jinou poznámku';
-    text.title = `[[ = odkaz na poznámku nebo postavu · ${RESEARCH_KEYS.follow} nebo Ctrl+klik = následovat odkaz · ${RESEARCH_KEYS.beside} = otevřít odkaz vedle`;
+    const tools = h('div', 'rs-fmt');
+    tools.setAttribute('role', 'toolbar');
+    tools.setAttribute('aria-label', 'Formát textu poznámky');
+    const text: NoteEditor = new NoteEditor(
+      { text: n.text, spans: n.fm ?? [] },
+      {
+        image: (hh) => this.imageOf(hh),
+        change: (d, step) => {
+          if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
+          // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
+          if (step) this.history.seal();
+          this.edit((q) => updateNote(q, id, { text: d.text, fm: d.spans.length ? d.spans : undefined }), `text:${id}`);
+          if (step) this.history.seal();
+          this.paintTextLinks(links2, id);
+          this.caret = { id, pos: text.selectionStart };
+          this.updateSuggest(text, id);
+          this.paintFormat(tools, text);
+        },
+        images: (files, pos) => void this.addImages(text, id, files.map((f) => ({ name: f.name || 'obrázek', size: f.size, read: async () => f })), pos),
+        say: (t) => this.host.say(t),
+        readOnly: () => ro,
+        max: RNOTE_TEXT_MAX,
+      },
+    );
+    text.el.dataset.field = 'text';
+    text.el.setAttribute('aria-label', 'Text poznámky');
+    text.el.dataset.placeholder = 'Rešerše, fakta, nápady… [[ odkáže na jinou poznámku, # nadpis, - seznam, - [ ] úkol';
+    text.el.title = `[[ = odkaz na poznámku nebo postavu · ${RESEARCH_KEYS.follow} nebo Ctrl+klik = následovat odkaz · ${RESEARCH_KEYS.beside} = otevřít odkaz vedle · obrázek vložíte přetažením nebo ze schránky`;
+    text.el.addEventListener('focus', () => (this.lastEd = { ed: text, id }));
+    if (!ro) this.paintTools(tools, text, id);
     this.wireText(text, id);
-    wrap.append(this.field('Text', text, true));
+    const textField = h('div', 'rs-field wide rs-text-field');
+    textField.append(h('span', 'rs-label', 'Text'), ...(ro ? [] : [tools]), text.el);
+    wrap.append(textField);
     this.paintTextLinks(links2, id);
     wrap.append(this.field('Odkazy v textu', links2, true));
 
@@ -1430,31 +1535,108 @@ export class ResearchView {
     if (!box.childElementCount) box.append(h('span', 'muted small', 'Napište [[ a vyberte poznámku – odkaz se objeví tady.'));
   }
 
-  /** A note's text: the `[[` suggestion, Ctrl/⌘+click on a link, the caret remembered (D-176). */
-  private wireText(ta: HTMLTextAreaElement, id: string) {
-    const remember = () => (this.caret = { id, pos: ta.selectionStart ?? 0 });
-    ta.addEventListener('input', () => {
-      remember();
-      this.updateSuggest(ta, id);
+  /** A picture of a note: the project's or this window's copy (Zpět may bring back one no longer saved). */
+  private imageOf(h: string): string | undefined {
+    return this.host.images?.()?.[h] ?? rememberedImage(h);
+  }
+
+  /**
+   * Pictures put into a note (#352 part B, Q4 a): each downscaled under MAX_IMAGE_BYTES (D-106), at most
+   * NOTE_IMAGES_MAX different ones in a note and MAX_SCRIPT_IMAGE_BYTES of pictures in all notes together;
+   * kept in the project's pictures, a line of the text shows each – one step of Zpět.
+   */
+  private async addImages(ed: NoteEditor, id: string, files: readonly PickedFile<Blob>[], pos: number) {
+    if (this.host.readOnly() || !files.length) return;
+    const { out, refused } = await collectImages(files, (b, name) => downscale(b, NOTE_IMAGE_PX, name));
+    if (refused.length) this.host.say(refused.join('\n'));
+    if (!out.length || !noteById(this.host.project(), id)) return;
+    // The workspace drawn again while the pictures were read (a collaborator's change): the note's editor now.
+    if (!ed.el.isConnected) {
+      const now = this.editorFor(id);
+      if (!now) return void this.host.say('Poznámka se mezitím zavřela – obrázek se nevložil.');
+      ed = now;
+    }
+    const have = new Set(noteImages(ed.value));
+    const fresh: string[] = [];
+    const add: Record<string, string> = {};
+    for (const d of out) {
+      const h = imageAddress(d);
+      if (!add[h]) fresh.push(h);
+      add[h] = d;
+    }
+    const count = new Set([...have, ...fresh]).size;
+    if (count > NOTE_IMAGES_MAX) return void this.host.say(`Do jedné poznámky jde vložit nejvýš ${NOTE_IMAGES_MAX} různých obrázků.`);
+    // All the project's pictures together – the script's and the notes' (each once): one limit of the pictures
+    // a shared document carries (D-084).
+    const p = this.host.project();
+    const all = new Set([...usedAddresses([...p.blocks, ...(p.stash?.paras ?? [])]), ...notePictures(researchOf(p).notes).map((x) => x.img.src)]);
+    let bytes = 0;
+    for (const h of all) bytes += dataUrlBytes(this.imageOf(h) ?? '');
+    for (const h of fresh) if (!all.has(h)) bytes += dataUrlBytes(add[h]);
+    if (bytes > MAX_SCRIPT_IMAGE_BYTES) return void this.host.say(`Obrázky projektu (ve scénáři i v poznámkách) smějí mít dohromady nejvýš ${Math.round(MAX_SCRIPT_IMAGE_BYTES / (1024 * 1024))} MB.`);
+    for (const [h, d] of Object.entries(add)) rememberImage(h, d);
+    this.host.addImages?.(add);
+    ed.focus();
+    ed.applyDoc(insertImages({ text: ed.value, spans: ed.spans }, Math.min(pos, ed.value.length), fresh));
+  }
+
+  /** The toolbar of a note's text: format, lines, a picture – each with its key in the tooltip. */
+  private paintTools(bar: HTMLElement, ed: NoteEditor, id: string) {
+    for (const x of NOTE_COMMANDS) {
+      const b = btn(`rs-fmt-btn rs-fmt-${x.c}`, x.glyph, `${x.label} (${NOTE_KEYS[x.c]})`);
+      b.dataset.cmd = x.c;
+      b.setAttribute('aria-pressed', 'false');
+      // The selection stays in the text.
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => {
+        ed.command(x.c);
+        this.paintFormat(bar, ed);
+      });
+      bar.append(b);
+    }
+    const img = btn('rs-fmt-btn rs-fmt-img', '🖼', 'Vložit obrázek (nebo ho přetáhněte či vložte ze schránky)');
+    img.addEventListener('mousedown', (e) => e.preventDefault());
+    img.addEventListener('click', () => {
+      const at = ed.selectionStart;
+      void pickFiles(true).then((files) => files && this.addImages(ed, id, files, at));
     });
-    ta.addEventListener('keyup', (e) => {
+    bar.append(img);
+    const sync = () => this.paintFormat(bar, ed);
+    for (const ev of ['keyup', 'mouseup', 'focus', 'rs-format']) ed.el.addEventListener(ev, sync);
+  }
+
+  /** The toolbar's buttons pressed by the caret's line and format. */
+  private paintFormat(bar: HTMLElement, ed: NoteEditor) {
+    const kind = ed.kindHere();
+    for (const b of Array.from(bar.querySelectorAll<HTMLElement>('[data-cmd]'))) {
+      const c = b.dataset.cmd as NoteCommand;
+      const on = c === 'bold' || c === 'italic' || c === 'underline' ? ed.hasMark(c) : c === 'todo' ? kind === 'todo' || kind === 'done' : kind === c;
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
+
+  /** A note's text: the `[[` suggestion, Ctrl/⌘+click on a link, the caret remembered (D-176). */
+  private wireText(ta: NoteEditor, id: string) {
+    const remember = () => (this.caret = { id, pos: ta.selectionStart });
+    const el = ta.el;
+    el.addEventListener('keyup', (e) => {
       remember();
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') this.updateSuggest(ta, id);
     });
-    ta.addEventListener('click', (e) => {
+    el.addEventListener('click', (e) => {
       remember();
       if (!(e.ctrlKey || e.metaKey)) return this.updateSuggest(ta, id);
-      const l = linkAt(ta.value, ta.selectionStart ?? 0);
+      const l = linkAt(ta.value, ta.selectionStart);
       if (!l) return;
       e.preventDefault();
       this.followName(l.name, e.shiftKey);
     });
-    ta.addEventListener('blur', () =>
+    el.addEventListener('blur', () =>
       setTimeout(() => {
         if (this.sugg?.ta === ta) this.closeSuggest();
       }, 0),
     );
-    ta.addEventListener('keydown', (e) => {
+    el.addEventListener('keydown', (e) => {
       const sg = this.sugg;
       if (!sg || sg.ta !== ta || e.isComposing) return;
       const move = (d: number) => {
@@ -1471,9 +1653,9 @@ export class ResearchView {
     });
   }
 
-  private updateSuggest(ta: HTMLTextAreaElement, id: string) {
+  private updateSuggest(ta: NoteEditor, id: string) {
     if (this.host.readOnly()) return this.closeSuggest();
-    const o = ta.selectionStart === ta.selectionEnd ? openLink(ta.value, ta.selectionStart ?? 0) : null;
+    const o = ta.selectionStart === ta.selectionEnd ? openLink(ta.value, ta.selectionStart) : null;
     if (!o) return this.closeSuggest();
     const p = this.host.project();
     // A name that does not exist yet: its link is written all the same (following it then creates the note).
@@ -1489,10 +1671,10 @@ export class ResearchView {
       box.setAttribute('role', 'listbox');
       box.id = `rs-suggest-${id}`;
       box.setAttribute('aria-label', 'Odkaz na poznámku – šipky vybírají, Enter vloží, Esc zavře');
-      ta.parentElement?.append(box);
-      ta.setAttribute('aria-controls', box.id);
-      ta.setAttribute('aria-expanded', 'true');
-      ta.setAttribute('aria-autocomplete', 'list');
+      ta.el.parentElement?.append(box);
+      ta.el.setAttribute('aria-controls', box.id);
+      ta.el.setAttribute('aria-expanded', 'true');
+      ta.el.setAttribute('aria-autocomplete', 'list');
     }
     const keep = this.sugg?.ta === ta ? this.sugg.items[this.sugg.index]?.name : undefined;
     const index = Math.max(0, keep ? items.findIndex((x) => x.name === keep) : 0);
@@ -1517,7 +1699,7 @@ export class ResearchView {
       });
       sg.box.append(o);
     });
-    sg.ta.setAttribute('aria-activedescendant', `${sg.box.id}-${sg.index}`);
+    sg.ta.el.setAttribute('aria-activedescendant', `${sg.box.id}-${sg.index}`);
     sg.box.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }
 
@@ -1527,18 +1709,20 @@ export class ResearchView {
     const it = sg?.items[i];
     if (!sg || !it) return;
     const ta = sg.ta;
-    const caret = ta.selectionStart ?? 0;
+    const caret = ta.selectionStart;
     const o = openLink(ta.value, caret);
     this.closeSuggest();
     if (!o) return;
     const r = insertLink(ta.value, o, caret, it.name);
     if (r.text.length > RNOTE_TEXT_MAX) return void this.host.say('Text poznámky je u konce délky – odkaz se už nevejde.');
-    ta.value = r.text;
-    ta.setSelectionRange(r.caret, r.caret);
-    // The link is its own step of Zpět (typing before and after it are others).
-    this.history.seal();
-    ta.dispatchEvent(new Event('input'));
-    this.history.seal();
+    // The link is its own step of Zpět (typing before and after it are others); only the changed piece is
+    // replaced, so the formatting around it stays where it is.
+    const old = ta.value;
+    let a = 0;
+    while (a < old.length && a < r.text.length && old[a] === r.text[a]) a++;
+    let b = 0;
+    while (b < old.length - a && b < r.text.length - a && old[old.length - 1 - b] === r.text[r.text.length - 1 - b]) b++;
+    ta.replaceRange(a, old.length - b, r.text.slice(a, r.text.length - b), r.caret, true);
   }
 
   private closeSuggest() {
@@ -1546,9 +1730,9 @@ export class ResearchView {
     if (!sg) return;
     this.sugg = null;
     sg.box.remove();
-    sg.ta.removeAttribute('aria-activedescendant');
-    sg.ta.removeAttribute('aria-controls');
-    sg.ta.setAttribute('aria-expanded', 'false');
+    sg.ta.el.removeAttribute('aria-activedescendant');
+    sg.ta.el.removeAttribute('aria-controls');
+    sg.ta.el.setAttribute('aria-expanded', 'false');
   }
 
   private follow(l: ResearchLink) {

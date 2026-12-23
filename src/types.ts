@@ -1085,6 +1085,11 @@ export interface ResearchNote {
   readmeAt?: string;
   /** Former titles (newest first, at most 10): in a shared project `[[old name]]` keeps leading here (D-176). */
   aka?: string[];
+  /**
+   * Bold, italic and underline of the text (#352 part B, D-176): spans over `text` (textmarks.ts, D-175), kept
+   * in the note's record. Headings, lists, checklists and pictures are lines of the text itself (notedoc.ts).
+   */
+  fm?: Span[];
   created: string;
   updated: string;
   /** Imported from Zotero (#285, D-193): the annotation or note it came from. */
@@ -1288,6 +1293,9 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
     const aka = v.aka.map((x) => cleanShortText(txt(x), RNOTE_TITLE_MAX)).filter((x) => x && !seen.has(x.toLocaleLowerCase('cs')) && !!seen.add(x.toLocaleLowerCase('cs'))).slice(0, RNOTE_AKA_MAX);
     if (aka.length) out.aka = aka;
   }
+  // Only the kinds a note has (a highlight or footnote from elsewhere is dropped – D-176).
+  const fm = cleanSpans(v.fm, out.text.length).filter((m) => m.k === 'bold' || m.k === 'italic' || m.k === 'underline');
+  if (fm.length) out.fm = fm;
   const z = cleanZoteroLink(v.zotero);
   if (z) out.zotero = z;
   return out;

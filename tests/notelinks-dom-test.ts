@@ -8,6 +8,7 @@ const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { addNote, researchOf, updateNote } = await import('../src/research');
 const { NOTE_TEMPLATES } = await import('../src/notetemplates');
+const { editorOf } = await import('../src/noteeditor');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -50,15 +51,34 @@ const view = new ResearchView(
 view.setVisible(true);
 
 const items = () => [...root.querySelectorAll<HTMLElement>('.rs-item')].map((b) => b.querySelector('.rs-item-name')!.textContent);
-const key = (el: Element, k: string, m: Partial<KeyboardEventInit> = {}) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...m }));
+const key = (el: { dispatchEvent(e: Event): boolean }, k: string, m: Partial<KeyboardEventInit> = {}) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...m }));
 const left = () => root.querySelector<HTMLElement>('[data-pane="left"]');
 const right = () => root.querySelector<HTMLElement>('[data-pane="right"]');
-const text = (pane = left()) => pane!.querySelector<HTMLTextAreaElement>('[data-field="text"]')!;
-const typeAt = (ta: HTMLTextAreaElement, v: string) => {
+// The note's text is the rich-text editor (#352 part B): driven through it as a text field was.
+const text = (pane = left()) => {
+  const el = pane!.querySelector<HTMLElement>('[data-field="text"]')!;
+  const ed = editorOf(el)!;
+  return {
+    el,
+    ed,
+    get value() {
+      return ed.value;
+    },
+    get disabled() {
+      return el.contentEditable !== 'true';
+    },
+    focus: () => el.focus(),
+    blur: () => el.blur(),
+    setSelectionRange: (s: number, e: number) => ed.setSelectionRange(s, e),
+    getAttribute: (n: string) => el.getAttribute(n),
+    dispatchEvent: (e: Event) => el.dispatchEvent(e),
+  };
+};
+type Ta = ReturnType<typeof text>;
+/** Typing that leaves the text `v` (one change, the caret at its end) – as typing into a field. */
+const typeAt = (ta: Ta, v: string) => {
   ta.focus();
-  ta.value = v;
-  ta.setSelectionRange(v.length, v.length);
-  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  ta.ed.replaceRange(0, ta.value.length, v, v.length, false);
 };
 const open = (id: string) => root.querySelector<HTMLElement>(`.rs-item[data-id="${id}"]`)!.click();
 const noteText = (id: string) => researchOf(p).notes.find((n) => n.id === id)!.text;
