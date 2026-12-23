@@ -57,6 +57,7 @@ import {
 } from './research';
 import { formatBibliography, formatInText, plain, type Run } from './citations';
 import { applyImport, detectFormat, findDuplicate, IMPORT_MAX_BYTES, importSummaryText, parseImport, toCslJson, type DuplicateMode } from './refimport';
+import { errText } from './local/access';
 import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
@@ -270,15 +271,38 @@ export class ResearchView {
     // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
     // while it is shown (#304); never in another field, a dialog, a menu or the hub.
     document.addEventListener('keydown', (e) => this.onPageKey(e));
-    root.addEventListener('focusout', () =>
-      setTimeout(() => {
-        const a = document.activeElement;
-        if (!a || !this.root.contains(a) || !a.matches(FIELD)) {
-          this.history.seal();
-          if (this.pending) this.render();
-        }
-      }, 0),
-    );
+    root.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
+    // A press of the mouse (a finger) in progress: its click comes only after the release (#486).
+    document.addEventListener('pointerdown', () => (this.pressed = true), true);
+    const released = () => {
+      this.pressed = false;
+      const f = this.afterPress;
+      this.afterPress = null;
+      // After the click (it is dispatched right after the release, before any timer).
+      if (f) setTimeout(f, 0);
+    };
+    document.addEventListener('pointerup', released, true);
+    document.addEventListener('pointercancel', released, true);
+  }
+
+  private pressed = false;
+  private afterPress: (() => void) | null = null;
+
+  /**
+   * The focus left a field: its typing sealed, a change that came meanwhile drawn. Never while a mouse button
+   * is pressed – the redraw would replace the button under the pointer and its click would be lost (a click on
+   * „+ Poznámka“ right after typing a title only finished the title – #486); drawn after the click instead.
+   */
+  private fieldLeft() {
+    const a = document.activeElement;
+    if (a && this.root.contains(a) && a.matches(FIELD)) return;
+    this.history.seal();
+    if (!this.pending) return;
+    if (this.pressed) {
+      this.afterPress = () => this.fieldLeft();
+      return;
+    }
+    this.render();
   }
 
   /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */
@@ -299,7 +323,8 @@ export class ResearchView {
       if (this.host.project() !== p) return;
       const key = this.memoKey();
       if (key) this.visits = VisitHistory.load(noteMemo(key).visits);
-      const last = this.visits.current;
+      // The last visited note that is still in the project (#501: the newest may be gone after a crash).
+      const last = this.selNote ? null : this.visits.resume(this.exists);
       if (!this.selNote && last && noteById(p, last)) {
         this.selNote = last;
         this.listed(last);
@@ -890,7 +915,7 @@ export class ResearchView {
     try {
       file = await pickTextFile();
     } catch (e) {
-      return void notify(e instanceof Error ? e.message : String(e));
+      return void notify(errText(e));
     }
     if (!file) return;
     const format = detectFormat(file.name, file.content);
@@ -971,7 +996,7 @@ export class ResearchView {
     try {
       await saveTextFile(`${this.fileBase()} – zdroje.txt`, bibliographyText(p), { name: 'Text', extensions: ['txt'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 
@@ -981,7 +1006,7 @@ export class ResearchView {
     try {
       await saveTextFile(`${this.fileBase()} – zdroje.json`, toCslJson(researchOf(p).refs), { name: 'CSL JSON', extensions: ['json'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 

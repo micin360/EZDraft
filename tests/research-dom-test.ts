@@ -128,6 +128,7 @@ addCite(p, { blockId: 'a1', start: 0, end: 4, quote: 'Hana' }, src.id, 's. 12');
 addNote(p, { title: 'Citát', quote: 'Kronika praví…', ref: src.id });
 view.focusRef(src.id);
 eq('the source shows where it is cited', root.querySelector('.rs-use')!.textContent!.includes('„Hana“ (s. 12)'), true);
+eq('„Smazat zdroj“ is in the detail’s row of actions (it sticks above the status bar, #486)', root.querySelector('.rs-detail > .rs-acts .btn.danger')?.textContent, 'Smazat zdroj');
 eq('the preview follows the project style (ISO 690)', root.querySelector('.rs-bib')!.textContent, 'NOVÁK, Jan. Dějiny města. 1990.');
 let asked = '';
 let answer = false;
@@ -244,6 +245,51 @@ root.querySelector<HTMLElement>('[data-tab="notes"]')!.click();
 type(root.querySelector<HTMLInputElement>('.rs-search')!, 'kronika');
 eq('search filters the notes (also by text and quote)', items().sort(), ['Citát', 'Kronika 1891'].sort());
 
+// ---- „+ Poznámka“ clicked right after typing a title (#486): the click is never lost to a redraw
+{
+  await blur();
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  const t = field('title');
+  t.focus();
+  const was = t.value;
+  type(t, 'Dopis');
+  const n0 = researchOf(p).notes.length;
+  const add = bar.querySelector<HTMLButtonElement>('.rs-add-note')!;
+  // As in a browser: the press, the title's change, the app's redraw request, the focus on the button …
+  add.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  t.dispatchEvent(new Event('change', { bubbles: true }));
+  view.refresh();
+  add.focus();
+  await settle();
+  // … then the release and the click (a button replaced under the pointer gets none).
+  add.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  if (add.isConnected) add.click();
+  await settle();
+  eq('the first click on „+ Poznámka“ after a title adds a note', researchOf(p).notes.length, n0 + 1);
+  eq('…its empty title focused (what is typed goes there, never to the renamed one)', [document.activeElement === field('title'), field('title').value], [true, '']);
+  eq('…the renamed note keeps its name', researchOf(p).notes.some((n) => n.title === 'Dopis'), true);
+  await blur();
+  view.undo();
+  view.undo();
+  eq('Zpět: the note and the title back', [researchOf(p).notes.length, researchOf(p).notes.some((n) => n.title === was)], [n0, true]);
+  // A change that came while typing (a colleague's note) is drawn after the press is released, never during it.
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  field('title').focus();
+  const extra = addNote(p, { title: 'Od kolegy' });
+  view.refresh();
+  const zot = bar.querySelector<HTMLButtonElement>('.rs-zotero')!;
+  zot.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  zot.focus();
+  await settle();
+  const during = items().includes('Od kolegy');
+  zot.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  await settle();
+  eq('a change while typing: not drawn while the mouse is pressed, drawn after the release', [during, items().includes('Od kolegy')], [false, true]);
+  researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra.id);
+  await blur();
+  view.refresh();
+}
+
 // ---- read-only (an older app's level, D-114)
 ro = true;
 view.refresh();
@@ -305,6 +351,13 @@ const { CITE_KEY } = await import('../src/citeview');
 const html = readFileSync('index.html', 'utf8');
 eq('the switcher button: Alt+9 in its tooltip', /data-workspace="research"[^>]*aria-keyshortcuts="Alt\+9"[^>]*title="[^"]*\(Alt\+9\)"/.test(html), true);
 eq('the Citace button names its key', html.includes(`id="btn-cite"`) && /id="btn-cite"[^>]*title="[^"]*\(Ctrl\+Shift\+K\)"/.test(html), true);
+// A long source's „Smazat zdroj“ stays in view above the status bar (#486): its row sticks to the bottom.
+const css = readFileSync('src/styles/research.css', 'utf8').replace(/\r\n/g, '\n');
+const acts = /\.rs-detail > \.rs-acts \{([^}]*)\}/.exec(css)?.[1] ?? '';
+eq('the actions of a note / source stick to the bottom of the detail', [/position: sticky;/.test(acts), /bottom: 0;/.test(acts), /background: var\(--bg-app\);/.test(acts)], [true, true, true]);
+// A file's error in Czech (#485, #486): import and export say it through errText, never the raw text.
+const rv = readFileSync('src/researchview.ts', 'utf8');
+eq('Rešerše shows file errors through errText', [rv.includes('`Export se nezdařil.\\n${errText(e)}`'), rv.includes('notify(errText(e))'), rv.includes('e instanceof Error ? e.message')], [true, true, false]);
 const main = readFileSync('src/main.ts', 'utf8');
 eq('Soubor ▾ → Rešerše lists every key', (['addNote', 'addRef', 'up', 'down', 'del', 'find'] as const).every((k) => main.includes(`hint: RESEARCH_KEYS.${k}`)) && main.includes('hint: CITE_KEY'), true);
 eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');

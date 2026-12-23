@@ -145,7 +145,7 @@ eq('… one ticked', [okBtn.disabled, okBtn.textContent], [false, 'Importovat (1
 okBtn.click();
 await settle(80);
 const r = researchOf(p);
-eq('imported: the source with its link, the dialog closed, the summary told', [r.refs.map((x) => [x.title, x.zotero?.lib, x.zotero?.key, x.zotero?.ver]), dlg.isConnected, said.at(-1)], [[['Dějiny filmu', 'u', 'BOOK0001', 5]], false, 'Ze Zotera: přidáno 1 zdroj. Celý import vrátíte jedním Zpět (Ctrl+Z).']);
+eq('imported: the source with its link, the dialog closed, the summary told', [r.refs.map((x) => [x.title, x.zotero?.lib, x.zotero?.key, x.zotero?.ver]), dlg.isConnected, said.at(-1)], [[['Dějiny filmu', 'u', 'BOOK0001', 5]], false, 'Ze Zotera: přidán 1 zdroj. Celý import vrátíte jedním Zpět (Ctrl+Z).']);
 eq('… nothing of the account in the project', JSON.stringify(p).includes('4242'), false);
 view.run('undo');
 eq('… one Zpět takes it back', researchOf(p).refs.length, 0);
@@ -157,7 +157,7 @@ eq('update: nothing new told', said.at(-1), 'Ze Zotera není nic nového.');
 ITEMS[0] = item('BOOK0001', 7, 'Dějiny filmu II');
 pick('Aktualizovat ze Zotera');
 await settle(80);
-eq('update: a newer item updates its source, told', [researchOf(p).refs.map((x) => x.title), said.at(-1)], [['Dějiny filmu II'], 'Ze Zotera: aktualizováno 1 zdroj. Celou aktualizaci vrátíte jedním Zpět (Ctrl+Z).']);
+eq('update: a newer item updates its source, told', [researchOf(p).refs.map((x) => x.title), said.at(-1)], [['Dějiny filmu II'], 'Ze Zotera: aktualizován 1 zdroj. Celou aktualizaci vrátíte jedním Zpět (Ctrl+Z).']);
 view.run('undo');
 eq('… one Zpět takes the update back', researchOf(p).refs.map((x) => [x.title, x.zotero?.ver]), [['Dějiny filmu', 5]]);
 view.run('redo');

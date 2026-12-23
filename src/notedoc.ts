@@ -271,21 +271,31 @@ function setMarks(d: NoteDoc, s: number, e: number, marks: Map<number, string>):
   return { ...cur, s: a, e: b };
 }
 
+/** The kinds of the lines a selection touches (picture lines left out). */
+export function touchedKinds(d: NoteDoc, s: number, e: number): LineKind[] {
+  const lines = noteLines(d.text);
+  return touched(lines, s, e)
+    .map((i) => lines[i].kind)
+    .filter((k) => k !== 'img');
+}
+
 /**
  * A kind set on the lines a selection touches (a heading, a list, a checklist, text). Every touched line
- * already of that kind: back to text. A checklist: lines already in it are ticked / unticked instead (one
- * key for both – D-176). Picture lines stay.
+ * already of that kind: back to text. A checklist: lines already in it are ticked, ticked ones unticked
+ * (one key for both – D-176); `again` = the key has just unticked them – the third press removes the
+ * checklist (#486). Picture lines stay.
  */
-export function setKind(d: NoteDoc, s: number, e: number, kind: SetKind): Edited {
+export function setKind(d: NoteDoc, s: number, e: number, kind: SetKind, again = false): Edited {
   const lines = noteLines(d.text);
   const idx = touched(lines, s, e).filter((i) => lines[i].kind !== 'img');
   if (!idx.length) return { ...d, s, e };
   const kinds = idx.map((i) => lines[i].kind);
   let to: (k: LineKind) => SetKind;
   if (kind === 'todo') {
-    if (kinds.every((k) => k === 'done')) to = () => 'p';
-    else if (kinds.every((k) => k === 'todo' || k === 'done')) to = () => 'done';
-    else to = () => 'todo';
+    if (!kinds.every((k) => k === 'todo' || k === 'done')) to = () => 'todo';
+    else if (again && kinds.every((k) => k === 'todo')) to = () => 'p';
+    else if (kinds.every((k) => k === 'done')) to = () => 'todo';
+    else to = () => 'done';
   } else if (kinds.every((k) => k === kind)) to = () => 'p';
   else to = () => kind;
   const marks = new Map<number, string>();

@@ -188,6 +188,15 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
         const r = b.getBoundingClientRect();
         showContextMenu(r.left, r.bottom + 4, menu(c), { opener: b, label: 'Citace' });
       });
+      // The right button too – the label's own menu, never the card's or the page's (#486).
+      b.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        // The menu key / Shift+F10 (no pointer): under the label.
+        const r = b.getBoundingClientRect();
+        const atPointer = ev.clientX !== 0 || ev.clientY !== 0;
+        showContextMenu(atPointer ? ev.clientX : r.left, atPointer ? ev.clientY : r.bottom + 4, menu(c), { opener: b, label: 'Citace' });
+      });
       chips.append(b);
     }
   };

@@ -91,6 +91,19 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   ed.el.querySelector<HTMLInputElement>('.rs-nl-check')!.click();
   eq('a click on the box ticks it (one step)', [ed.value, ed.el.querySelector<HTMLInputElement>('.rs-nl-check')!.checked, !!ed.el.querySelector('.rs-nl-done'), changes[changes.length - 1].step], ['AhojX\n- [x] bod', true, true, true]);
   eq('…its key is in the box’s tooltip', ed.el.querySelector('.rs-nl-check')!.getAttribute('title')!.includes(NOTE_KEYS.todo), true);
+  // A ticked item: Ctrl+Shift+9 unticks it, the next press removes the checklist (#486).
+  key(ed.el, 'í', { code: 'Digit9', ctrlKey: true, shiftKey: true });
+  eq('Ctrl+Shift+9 on a ticked item unticks it', ed.value, 'AhojX\n- [ ] bod');
+  key(ed.el, 'í', { code: 'Digit9', ctrlKey: true, shiftKey: true });
+  eq('…pressed again: the checklist removed', ed.value, 'AhojX\nbod');
+  // From a new item: ticked, unticked, removed – the third press on the item.
+  key(ed.el, 'í', { code: 'Digit9', ctrlKey: true, shiftKey: true });
+  const seq: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    key(ed.el, 'í', { code: 'Digit9', ctrlKey: true, shiftKey: true });
+    seq.push(ed.value);
+  }
+  eq('an item: ticked, unticked, then removed', seq, ['AhojX\n- [x] bod', 'AhojX\n- [ ] bod', 'AhojX\nbod']);
   ed.el.remove();
 }
 
