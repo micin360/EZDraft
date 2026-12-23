@@ -12,6 +12,7 @@ import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
+import { watchOverwrites } from './overwrites';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
@@ -206,6 +207,8 @@ export class CollabSession {
   ) {
     this.me = me;
     this.uid = me.uid;
+    // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
+    if (this.canWrite) watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN]);
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {

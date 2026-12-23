@@ -530,6 +530,11 @@ export class SyncEngine {
    * duplicated elements either – that would be a write of this session.
    */
   noWrites = false;
+  /**
+   * Conflict records of versions replaced by a concurrent edit (#562, `watchOverwrites`): written on the next
+   * read, as a record found on another device – one already there (or deleted) stays as it is.
+   */
+  readonly overwrites = new Map<string, string>();
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
@@ -621,7 +626,10 @@ export class SyncEngine {
    */
   read(base: Project, commit = true): Project {
     // A peek (commit false) changes nothing: no dedupe, the synchronised state stays as it was.
-    if (commit && !this.noWrites) this.dedupe();
+    if (commit && !this.noWrites) {
+      this.dedupe();
+      this.writeOverwrites();
+    }
     // Elements without an id are left out (an id made up here would differ on every device).
     // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
     const seenIds = new Set<string>();
@@ -998,6 +1006,17 @@ export class SyncEngine {
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) arr.delete(i, 1);
+    }, LOCAL_ORIGIN);
+  }
+
+  /** The records of `overwrites` into the document (#562): a record there already, or deleted, stays as it is. */
+  private writeOverwrites() {
+    if (!this.overwrites.size) return;
+    const recs = [...this.overwrites].filter(([id]) => !this.map('conflicts').has(id) && !this.map('cgone').has(id));
+    this.overwrites.clear();
+    if (!recs.length) return;
+    this.doc.transact(() => {
+      for (const [id, rec] of recs) this.map('conflicts').set(id, rec);
     }, LOCAL_ORIGIN);
   }
 

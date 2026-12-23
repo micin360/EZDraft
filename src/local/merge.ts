@@ -274,6 +274,41 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 }
 
 /**
+ * The fields of one item where a version overwritten by a concurrent edit in the shared document (#562) differs
+ * from the one kept: each as a value record (kept / other), by the merge's field rules – silent fields
+ * (positions, order, stamps) are no edit to report. No base is known (a version replaced in the document is
+ * gone), so every differing field is reported; nothing is merged or written here.
+ */
+export function overwrittenFields(col: string, item: string, kept: unknown, other: unknown): Candidate[] {
+  const out: Candidate[] = [];
+  const top: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out, check: () => 'report' };
+  const enc = (v: unknown) => (v === NONE ? '' : typeof v === 'string' ? v : stableStringify(v));
+  const walk = (k: unknown, o: unknown, key: string, ctx: JsonCtx) => {
+    if (k === o || (k !== NONE && o !== NONE && same(k, o))) return;
+    if (SILENT_FIELD_COLS.has(col) && ctx.path) return;
+    if (fieldKind(ctx, key, k === NONE ? o : k) === 'silent') return;
+    const at = (x: string) => ({ ...ctx, path: ctx.path ? `${ctx.path}.${x}` : x });
+    if (isObj(k) && isObj(o)) {
+      const own = (v: Record<string, unknown>, x: string) => Object.prototype.hasOwnProperty.call(v, x);
+      for (const x of new Set([...Object.keys(k), ...Object.keys(o)])) walk(own(k, x) ? k[x] : NONE, own(o, x) ? o[x] : NONE, x, at(x));
+      return;
+    }
+    if (hasIds(k) && hasIds(o)) {
+      const K = new Map(k.map((x) => [x.id, x]));
+      const O = new Map(o.map((x) => [x.id, x]));
+      const head = ctx.path && key && (ctx.path === key || ctx.path.endsWith('.' + key)) ? ctx.path : `${ctx.path ? ctx.path + '.' : ''}${key}`;
+      for (const id of new Set([...K.keys(), ...O.keys()])) walk(K.has(id) ? K.get(id) : NONE, O.has(id) ? O.get(id) : NONE, '', { ...ctx, scope: key || ctx.scope, path: `${head}[${id}]` });
+      return;
+    }
+    // A field left out on one side is an empty one (a name, a text); another value cleared is no edit to offer.
+    if (o === NONE && typeof k !== 'string') return;
+    ctx.out.push({ kind: 'value', place: { col, item, field: ctx.path || key }, kept: enc(k), other: enc(o) });
+  };
+  walk(kept, other, col === 'f' ? item : '', top);
+  return out;
+}
+
+/**
  * A research note's formatting (#352 part B, D-176) after both sides changed the note: each side's spans moved
  * onto the merged text and merged per character against the base (as a script element's, #353); conflict
  * markers stay unformatted. Only the kinds a note has.
