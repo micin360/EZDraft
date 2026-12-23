@@ -157,8 +157,8 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[], image: (h
     let last = box;
     if (n.text) {
       const body = noteBody(n.text, n.fm, image);
+      // The lines after the first move into blocks of their own (out of the body).
       const rows = Array.from(body.children);
-      body.replaceChildren(...rows.slice(0, 1));
       box.append(body);
       blocks.push(box);
       for (const row of rows.slice(1)) {
