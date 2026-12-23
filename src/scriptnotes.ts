@@ -630,8 +630,8 @@ export class ScriptNotes {
             const answer = await askDelete({
               now: () => this.tagNow(t.id)?.name,
               text: () => {
-                const k = countNow();
-                return `Štítek „${iso(this.tagNow(t.id)!.name)}“ má ${plural(k, 'poznámku', 'poznámky', 'poznámek')}. ${k === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso((this.tagNow(to.id) ?? to).name)}“. Pokračovat?`;
+                const count = countNow();
+                return `Štítek „${iso(this.tagNow(t.id)!.name)}“ má ${plural(count, 'poznámku', 'poznámky', 'poznámek')}. ${count === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso((this.tagNow(to.id) ?? to).name)}“. Pokračovat?`;
               },
               readOnly: () => document.body.classList.contains('read-only'),
             });
