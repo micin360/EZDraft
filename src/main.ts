@@ -42,6 +42,7 @@ import { authorTag } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
+import { zoteroSettingsSection } from './zoteroview';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -2680,6 +2681,8 @@ const hub = new ProjectsHub({
 });
 // Nastavení → Knihovny projektů (D-164), on the desktop.
 if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg: (e) => errMsg(e) }));
+// Nastavení → Zotero (#285, D-193): the read-only key, the local program on the desktop.
+registerSettingsSection(zoteroSettingsSection());
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
 async function detachDamaged(fileId: string): Promise<boolean> {

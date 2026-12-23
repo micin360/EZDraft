@@ -1087,6 +1087,24 @@ export interface ResearchNote {
   aka?: string[];
   created: string;
   updated: string;
+  /** Imported from Zotero (#285, D-193): the annotation or note it came from. */
+  zotero?: ZoteroLink;
+}
+/**
+ * Where a source or a quotation came from in Zotero (#285, D-193) – for „Aktualizovat ze Zotera“ only. Never
+ * anything that identifies the account: `lib` is 'u' (the user's own library, whichever account or the local
+ * program) or 'g<number>' (a group); `key` the item's key; `ver` its version when written; `sum` a hash of what
+ * was written (an edit here = another hash: the user's edit wins over Zotero's, D-193); `coll` the collection
+ * imported whole (its new items come with an update); `lv` the library's version when written (an item of that
+ * collection newer than every `lv` / `ver` is new – one deleted here doesn't come back).
+ */
+export interface ZoteroLink {
+  lib: string;
+  key: string;
+  ver: number;
+  sum: string;
+  coll?: string;
+  lv?: number;
 }
 /** At most this many former titles of a note (D-176). */
 export const RNOTE_AKA_MAX = 10;
@@ -1127,6 +1145,8 @@ export interface Reference {
   isbn?: string;
   accessed?: string;
   lang?: string;
+  /** Imported from Zotero (#285, D-193). */
+  zotero?: ZoteroLink;
 }
 /**
  * A citation in the script: anchored like a ScriptNote (element id + offsets + the cited text, found again
@@ -1194,6 +1214,25 @@ const shortOpt = (v: unknown, max: number): string | undefined => {
   return t ? t : undefined;
 };
 
+/** Zotero's keys of items and collections (8 characters), a library ('u' or 'g' + a group's number). */
+export const ZOTERO_KEY_RE = /^[A-Z0-9]{8}$/;
+export const ZOTERO_LIB_RE = /^(u|g[1-9][0-9]{0,11})$/;
+
+/** A link to Zotero (D-193): an invalid one is dropped (the item stays, it only no longer updates). */
+export function cleanZoteroLink(v: unknown): ZoteroLink | undefined {
+  if (!isObj(v)) return undefined;
+  const lib = str(v.lib);
+  const key = str(v.key);
+  const ver = v.ver;
+  const sum = str(v.sum);
+  if (!ZOTERO_LIB_RE.test(lib) || !ZOTERO_KEY_RE.test(key) || typeof ver !== 'number' || !Number.isSafeInteger(ver) || ver < 0 || !/^[0-9a-z]{1,16}$/.test(sum)) return undefined;
+  const out: ZoteroLink = { lib, key, ver, sum };
+  const coll = str(v.coll);
+  if (ZOTERO_KEY_RE.test(coll)) out.coll = coll;
+  if (typeof v.lv === 'number' && Number.isSafeInteger(v.lv) && v.lv > 0) out.lv = v.lv;
+  return out;
+}
+
 function cleanName(v: unknown): RefName | null {
   if (!isObj(v)) return null;
   const out: RefName = {};
@@ -1249,6 +1288,8 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
     const aka = v.aka.map((x) => cleanShortText(txt(x), RNOTE_TITLE_MAX)).filter((x) => x && !seen.has(x.toLocaleLowerCase('cs')) && !!seen.add(x.toLocaleLowerCase('cs'))).slice(0, RNOTE_AKA_MAX);
     if (aka.length) out.aka = aka;
   }
+  const z = cleanZoteroLink(v.zotero);
+  if (z) out.zotero = z;
   return out;
 }
 
@@ -1268,6 +1309,8 @@ export function cleanReference(v: unknown): Reference | null {
     const t = shortOpt(v[f], f === 'container' ? REF_TITLE_MAX : REF_FIELD_MAX);
     if (t) out[f] = t;
   }
+  const z = cleanZoteroLink(v.zotero);
+  if (z) out.zotero = z;
   return out;
 }
 
