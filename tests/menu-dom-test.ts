@@ -451,7 +451,9 @@ async function main() {
   {
     const css = rules(readStyle('contextmenu.css')).find((r) => r.path.join(' ') === '.ctx-menu');
     eq('.ctx-menu scrolls inside itself (overflow-y: auto)', declMap(css?.body ?? '').get('overflow-y'), 'auto');
-    eq('.ctx-menu: the cap includes its padding and border (box-sizing: border-box)', declMap(css?.body ?? '').get('box-sizing'), 'border-box');
+    const d = declMap(css?.body ?? '');
+    eq('.ctx-menu: the cap includes its padding and border (box-sizing: border-box), the width as before (190 + 2 × 4 + 2 × 1)', [d.get('box-sizing'), d.get('min-width')], ['border-box', '200px']);
+    eq('.ctx-menu: a scroll at its end does not go on to the page (which would close it)', d.get('overscroll-behavior'), 'contain');
     const op = await open();
     eq('the menu is never taller than the window (800 − 2 × 8)', menus()[0].style.maxHeight, '784px');
     item('Exportovat').focus();
@@ -470,6 +472,24 @@ async function main() {
     dispatch('scroll', doc.body);
     eq('a scroll elsewhere closes the menu', menus().length, 0);
     op.remove();
+    // Three levels: a scroll closes every level above the scrolled one; the focus back in the scrolled one.
+    const deep = (): MenuItem[] => [{ label: 'Hloubka', submenu: [{ label: 'Druhá', submenu: [{ label: 'Třetí' }] }, { label: 'Vedle' }] }, { label: 'Konec' }];
+    const op3 = await open(deep(), {}, 'opener-3');
+    key('ArrowRight');
+    key('ArrowRight');
+    eq('three levels open by the keyboard, the focus in the third', [menus().length, active()], [3, 'Třetí']);
+    dispatch('scroll', menus()[0]);
+    eq('the root scrolled, the focus in the third level: one menu left, the focus on the root item', [menus().length, active(), item('Hloubka').getAttribute('aria-expanded')], [1, 'Hloubka', 'false']);
+    key('ArrowRight');
+    pointer('pointerenter', item('Druhá'));
+    eq('the third level opened by the mouse, the focus in the second', [menus().length, active()], [3, 'Druhá']);
+    dispatch('scroll', menus()[1]);
+    eq('the second level scrolled: only the third closes, the focus stays', [menus().length, active()], [2, 'Druhá']);
+    pointer('pointerenter', item('Druhá'));
+    dispatch('scroll', menus()[0]);
+    eq('the root scrolled, the focus in the second level: one menu left, the focus on the root item', [menus().length, active()], [1, 'Hloubka']);
+    closeContextMenu();
+    op3.remove();
     const h = win.innerHeight;
     win.innerHeight = 600;
     showContextMenu(10, 10, fileMenu());

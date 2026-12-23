@@ -279,7 +279,8 @@ function onScroll(e: Event) {
       const opener = openers[level + 1];
       const inside = stack.slice(level + 1).some((m) => m.contains(document.activeElement));
       removeLevels(level + 1);
-      if (inside) opener?.focus();
+      // preventScroll: the wheel keeps scrolling – the next arrow key brings the item into view.
+      if (inside) opener?.focus({ preventScroll: true });
     }
     return;
   }
