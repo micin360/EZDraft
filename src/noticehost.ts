@@ -31,6 +31,16 @@ function openModals(): HTMLDialogElement[] {
   return modal.length ? modal : open;
 }
 
+/**
+ * A part of the bar (#491), found in the bar itself: a dialog holding it that is re-rendered or taken out of
+ * the page takes the bar out with it until `update()` brings it back – a lookup in the page misses it then.
+ */
+export function barPart<T extends HTMLElement = HTMLElement>(bar: HTMLElement, sel: string): T {
+  const el = bar.querySelector<T>(sel);
+  if (!el) throw new Error(`Missing element ${sel}`);
+  return el;
+}
+
 export class NoticeHost {
   private home: Node;
   private next: Node | null;
@@ -61,7 +71,10 @@ export class NoticeHost {
     return this.stack[this.stack.length - 1] ?? null;
   }
 
-  /** Brings the bar to where it belongs now (also called by the observer). */
+  /**
+   * Brings the bar to where it belongs now – called by the observer, and before the bar is shown (#491: the
+   * observer runs only after the task that re-rendered or removed the dialog holding it).
+   */
   update() {
     const open = openModals();
     const was = this.stack.length > 0;

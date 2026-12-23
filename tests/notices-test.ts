@@ -38,6 +38,36 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   eq('another project: nothing shown, nothing waiting', [q.shown, q.pending, q.close()], [null, 0, null]);
 }
 
+// #491: messages of one kind (a writing sprint's) – a newer one replaces the older one at once, shown or
+// waiting; an out-of-date one is never shown later. Other messages that stay are still never replaced unread.
+{
+  const sprint = (text: string, stay = false) => ({ text, conflicts: 0, copies: 0, kind: 'sprint', ...(stay ? { stay } : {}) });
+  const q = new NoticeQueue();
+  q.offer(sprint('skončil 20 slov', true));
+  eq('#491 a sprint’s summary stays until closed', [sticky(q.shown!), q.shown?.text], [true, 'skončil 20 slov']);
+  eq('#491 … a newer sprint message replaces it at once (not queued behind it)', [q.offer(sprint('začal 15 min')), q.shown?.text, q.pending], ['show', 'začal 15 min', 0]);
+  eq('#491 … and the next one replaces that one', [q.offer(sprint('začal 1 min')), q.offer(sprint('skončil čas', true)), q.shown?.text, q.pending], ['show', 'show', 'skončil čas', 0]);
+  eq('#491 closed: nothing out of date shown afterwards', [q.close(), q.shown], [null, null]);
+
+  const k = new NoticeQueue();
+  k.offer(sprint('skončil', true));
+  eq('#491 a sprint’s summary is not replaced by a message of another kind', [k.offer(withConflicts('k')), k.offer(plain('p')), k.shown?.text, k.pending], ['wait', 'wait', 'skončil', 2]);
+  eq('#491 … a newer sprint one replaces it; the others keep waiting in order', [k.offer(sprint('začal')), k.shown?.text, k.pending, k.close()?.text, k.close()?.text], ['show', 'začal', 2, 'k', 'p']);
+
+  const r = new NoticeQueue();
+  r.offer(withConflicts('konflikty'));
+  eq('#491 behind other unread conflicts a sprint message waits', [r.offer(sprint('začal 15 min')), r.pending], ['wait', 1]);
+  eq('#491 … a newer one drops the older waiting one (never shown late)', [r.offer(plain('jiná')), r.offer(sprint('skončil', true)), r.pending], ['wait', 'wait', 2]);
+  eq('#491 … conflicts still not replaced by a sprint message; the order of the rest kept', [r.shown?.text, r.close()?.text, r.close()?.text, r.close()], ['konflikty', 'jiná', 'skončil', null]);
+
+  const o = new NoticeQueue();
+  o.offer(withConflicts('konflikty'));
+  o.offer(plain('a'));
+  eq('#491 messages without a kind are never dropped by each other', [o.offer(plain('b')), o.pending], ['wait', 2]);
+  o.close();
+  eq('#491 a sprint message replaces a shown one that doesn’t stay as before', [o.offer(sprint('začal')), o.shown?.text, o.pending], ['show', 'začal', 1]);
+}
+
 // #127: an older app saved the project – a message that stays, after unread conflicts, for its project only.
 {
   const older = (loc: string) => ({ text: olderNoticeText(loc), conflicts: 0, copies: 0, update: true });
