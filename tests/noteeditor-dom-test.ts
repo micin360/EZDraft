@@ -129,6 +129,7 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   eq('a composition read back; the formatting after it moves along', [ed.value.split('\n')[0], ed.spans], ['Mapaétučně', [{ s: 5, e: 10, k: 'bold' }]]);
   const before = ed.value;
   const small = mk('abc', [], 4);
+  small.setSelectionRange(3, 3);
   typeText(small, 'de');
   eq('over the limit: refused and said', [small.value, said[said.length - 1].includes('u konce délky')], ['abcd', true]);
   small.el.remove();
