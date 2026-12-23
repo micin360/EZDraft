@@ -837,5 +837,44 @@ let accountNow = false;
   }
 }
 
+// ------------------------------------------------------------------ #571: the common versions survive a restart
+// What a device's edit wrote over is stored with the outbox: a restarted device still merges its offline edit with
+// the collaborator's edit of another field; the shared copy's end removes the rows (another project's stay).
+{
+  const rowsOf = (pid: string) => db.docs.where('key').startsWith(`anc:u1:${pid}:`).toArray();
+  const p0 = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p0.schedule.days.push({ id: 'd1', date: '2027-01-01', title: 'Den', callTime: '', notes: '', items: [] });
+  const server = new SyncEngine();
+  server.seed(p0);
+  const seed = Y.encodeStateAsUpdate(server.doc);
+  const s = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571');
+  await s.loadPersisted();
+  Y.applyUpdate(s.engine.doc, seed, REMOTE_ORIGIN);
+  const mine = s.engine.read(p0);
+  mine.schedule.days[0].notes = 'Offline poznámka';
+  s.engine.pushData(mine);
+  const kept = await until(async () => (await rowsOf('p571')).some((r) => (r.info as { k?: string }).k === 'sdays/d1/'));
+  eq('#571 the version written over is stored on the device', kept, true);
+  const local = Y.encodeStateAsUpdate(s.engine.doc);
+  await s.stop();
+  // The collaborator, meanwhile.
+  const theirs = server.read(p0);
+  theirs.schedule.days[0].title = 'Nový název';
+  server.pushData(theirs);
+  // The restarted device: the stored versions, its local copy, then the collaborator's edit.
+  await putDoc({ key: 'y:u1:p571', state: local, updatedAt: Date.now() } as never);
+  const s2 = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571');
+  eq('#571 the local copy is there after a restart', await s2.loadPersisted(), true);
+  s2.engine.read(p0);
+  Y.applyUpdate(s2.engine.doc, Y.encodeStateAsUpdate(server.doc), REMOTE_ORIGIN);
+  const got = s2.engine.read(p0);
+  eq('#571 after a restart: both fields, no record', [got.schedule.days[0].title, got.schedule.days[0].notes, got.mergeConflicts ?? []], ['Nový název', 'Offline poznámka', []]);
+  await s2.stop();
+  await putDoc({ key: 'anc:u1:p571x:1:1', info: { id: '1:1', k: 'x', v: '1', t: 1 }, updatedAt: 1 } as never);
+  await CollabSession.forget('p571', 'u1');
+  eq('#571 the copy forgotten: its rows gone, another project\'s stay', [(await rowsOf('p571')).length, (await rowsOf('p571x')).length], [0, 1]);
+  await deleteDocs('anc:u1:p571x:1:1');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

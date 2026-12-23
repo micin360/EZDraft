@@ -1,13 +1,17 @@
 // A version in the shared document replaced by a concurrent edit (#562, D-198): the same field changed on two devices,
 // one of them offline, leaves a conflict record ("Konflikty sloučení") with both versions – in either order of the edits
 // and of their arrival, on the device whose version was replaced and on the other one, the same record on both. An
-// ordinary later edit (made after seeing the other one) and the first load of a document leave none.
+// ordinary later edit (made after seeing the other one) and the first load of a document leave none. Different fields
+// of one item merge, an edit of a deleted item is told, an unfinished typing leaves no record (#571, D-199); a section
+// started here deletes what it wrote itself (#573).
 import * as Y from 'yjs';
-import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
-import { findOverwrites, watchOverwrites } from '../src/cloud/overwrites';
+import { COLLECTIONS, REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow, type Ancestors } from '../src/cloud/overwrites';
 import { overwrittenFields } from '../src/local/merge';
 import { addSequence, renameSequence } from '../src/sequences';
 import { resolveConflict } from '../src/conflicts';
+import { altsFor, cycleAlt, saveAsAlt, updateAltText } from '../src/alts';
+import { addItem, removeItem } from '../src/stash';
 import { newProject, type Project } from '../src/types';
 
 let fails = 0;
@@ -176,9 +180,9 @@ for (const [ca, cb] of [
   // Deleted from the list (as deleteConflicts and the push do it): the record goes, its mark stays.
   a.doc.getMap('conflicts').delete(id);
   a.doc.getMap('cgone').set(id, '{}');
-  // A third device that had a's version gets b's now (with the deletion): it finds the same replacement.
+  // A third device wrote neither version: it has nothing to report, and the deleted record stays deleted.
   send(a, c);
-  eq('another device finds the same replacement', c.concurrent!.peek().has(id), true);
+  eq('a device that wrote neither version reports nothing', c.concurrent!.peek().size, 0);
   const rc = c.read(base());
   eq('a deleted record is not written again', c.doc.getMap('conflicts').has(id), false);
   eq('… it stays deleted', rc.mergeConflicts?.find((x) => x.id === id)?.state, 'gone');
@@ -199,12 +203,6 @@ for (const [ca, cb] of [
   edit(b, q, 'n');
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(a.doc)));
   eq('another origin: no record', open(a.read(base())).length, 0);
-  // (findOverwrites itself is what the watcher calls – a doc without earlier content finds nothing.)
-  const d = new SyncEngine();
-  let found = -1;
-  d.doc.on('afterTransaction', (tr: Y.Transaction) => (found = findOverwrites(d, tr).found.size));
-  Y.applyUpdate(d.doc, Y.encodeStateAsUpdate(a.doc));
-  eq('findOverwrites on a first load: nothing', found, 0);
 }
 
 // An offline device's edits arriving one update at a time (the server's update documents, applied one by one): only
@@ -365,6 +363,387 @@ for (const [ca, cb] of [
   pa.beatBoard.beats[0].title = 'A';
   a.pushData(pa);
   eq('no hooks: no record, the local value written', [a.doc.getMap('conflicts').size, a.read(base()).beatBoard.beats[0].title], [0, 'A']);
+}
+
+
+// ------------------------------------------------------------------ #571, #573 (D-199)
+
+/** A device whose kept versions outlive it (rows as in the device's database). */
+interface Dev {
+  e: SyncEngine;
+  anc: Ancestors;
+  rows: Map<string, AncestorRow>;
+}
+const dev = (client: number, rows = new Map<string, AncestorRow>()): Dev => {
+  const e = new SyncEngine();
+  e.doc.clientID = client;
+  const { ancestors } = watchOverwrites(e, [REMOTE_ORIGIN], {
+    put: (l) => l.forEach((x) => rows.set(x.id, clone(x))),
+    del: (ids) => ids.forEach((i) => rows.delete(i)),
+  });
+  return { e, anc: ancestors, rows };
+};
+/** The device restarted: a new document and client, the kept versions read first, then its local copy. */
+const restart = (d: Dev, client: number, rows = d.rows): Dev => {
+  const n = dev(client, rows);
+  n.anc.load([...rows.values()]);
+  Y.applyUpdate(n.e.doc, Y.encodeStateAsUpdate(d.e.doc), REMOTE_ORIGIN);
+  n.e.read(base());
+  return n;
+};
+const full = (): Project => {
+  const p = base();
+  p.schedule.days.push({ id: 'd1', date: '2027-01-01', title: 'Den', callTime: '07:00', notes: '', items: [{ id: 'b1', isBanner: true, bannerKind: 'note', label: 'Oběd' } as never] });
+  p.schedule.days.push({ id: 'd2', date: '2027-01-02', title: 'Druhý', callTime: '07:00', notes: '', items: [] });
+  return p;
+};
+const pairDev = (ca: number, cb: number, p = full()) => {
+  const a = dev(ca);
+  a.e.seed(p);
+  a.e.pushData(p);
+  const b = dev(cb);
+  send(a.e, b.e);
+  a.e.read(base());
+  b.e.read(base());
+  return { a, b };
+};
+const change = (e: SyncEngine, f: (p: Project) => void) => {
+  const p = clone(e.read(base()));
+  f(p);
+  e.pushBlocks(p.blocks);
+  e.pushData(p);
+};
+/** Everything exchanged and read until nothing more is written; the rounds needed (99 = it never ends). */
+const converge = (...es: SyncEngine[]): number => {
+  for (let n = 0; n < 12; n++) {
+    let writes = 0;
+    const offs = es.map((e) => {
+      const f = () => void writes++;
+      e.doc.on('update', f);
+      return () => e.doc.off('update', f);
+    });
+    for (const x of es) for (const y of es) if (x !== y) send(x, y);
+    for (const e of es) {
+      const p = clone(e.read(base()));
+      // The app's next push of what it was just shown writes nothing.
+      const before = writes;
+      e.pushBlocks(p.blocks);
+      e.pushData(p);
+      if (writes !== before) {
+        fails++;
+        console.log('FAIL a push of what was just read writes');
+      }
+    }
+    offs.forEach((o) => o());
+    if (!writes) return n;
+  }
+  return 99;
+};
+const content = (e: SyncEngine) => {
+  const out: Record<string, unknown> = { blocks: e.blocks.toJSON() };
+  for (const c of [...COLLECTIONS, 'f']) out[c] = Object.fromEntries(Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)));
+  return out;
+};
+const same = (name: string, ...es: SyncEngine[]) => es.slice(1).forEach((e, i) => eq(`${name}: device ${i + 2} has the same document`, content(e), content(es[0])));
+const ends = (name: string, n: number) => eq(`${name}: the exchange ends`, n < 8, true);
+const day1 = (p: Project) => p.schedule.days.find((x) => x.id === 'd1');
+const values = (p: Project) => open(p).map((c) => [c.kind, `${c.place?.col}/${c.place?.field}`, [c.kept, c.other].sort().join(' | ')]).sort();
+
+// Point 1: different fields of one item, one device offline – both stay, nothing to decide; also after the offline
+// device was restarted before it connected.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  for (const bFirst of [true, false]) {
+    for (const restarted of [false, true]) {
+      const name = `other fields, clients ${ca}/${cb}, ${bFirst ? 'offline' : 'online'} arrives first${restarted ? ', restarted' : ''}`;
+      const { a, b: b0 } = pairDev(ca, cb);
+      let b = b0;
+      change(a.e, (p) => {
+        p.beatBoard.beats[0].title = 'Titulek A';
+        day1(p)!.title = 'Den A';
+      });
+      change(b.e, (p) => (p.beatBoard.beats[0].text = 'Text B1'));
+      change(b.e, (p) => {
+        p.beatBoard.beats[0].text = 'Text B2';
+        day1(p)!.notes = 'Poznámka B';
+      });
+      if (restarted) b = restart(b, cb + 10);
+      if (bFirst) send(b.e, a.e);
+      else send(a.e, b.e);
+      a.e.read(base());
+      b.e.read(base());
+      ends(name, converge(a.e, b.e));
+      same(name, a.e, b.e);
+      const p = a.e.read(base());
+      eq(`${name}: both edits of the card and of the day`, [p.beatBoard.beats[0].title, p.beatBoard.beats[0].text, day1(p)?.title, day1(p)?.notes], ['Titulek A', 'Text B2', 'Den A', 'Poznámka B']);
+      eq(`${name}: no record`, values(p), []);
+    }
+  }
+}
+
+// The same field and another one: the other one merged, the same field a record (whole, no mark in the text).
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  const name = `one field the same, clients ${ca}/${cb}`;
+  const { a, b } = pairDev(ca, cb);
+  change(a.e, (p) => {
+    p.beatBoard.beats[0].title = 'Titulek A';
+    p.beatBoard.beats[0].text = 'Úplně jiný text od A.';
+  });
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Zcela nový text od B.'));
+  ends(name, converge(a.e, b.e));
+  same(name, a.e, b.e);
+  const p = a.e.read(base());
+  eq(`${name}: the other field merged`, p.beatBoard.beats[0].title, 'Titulek A');
+  eq(`${name}: a record of the text only`, values(p), [['value', 'beats/text', 'Zcela nový text od B. | Úplně jiný text od A.']]);
+  eq(`${name}: kept = what is shown, no mark in it`, open(p)[0].kept, p.beatBoard.beats[0].text);
+}
+
+// Neither device knows the common version (its storage lost): every differing field is a record, nothing lost.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Titulek A'));
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Text B'));
+  const a2 = dev(11);
+  const b2 = dev(12);
+  for (const [n, o] of [
+    [a2, a],
+    [b2, b],
+  ] as const) {
+    n.anc.unknown = true;
+    Y.applyUpdate(n.e.doc, Y.encodeStateAsUpdate(o.e.doc), REMOTE_ORIGIN);
+    n.e.read(base());
+  }
+  ends('no common version', converge(a2.e, b2.e));
+  same('no common version', a2.e, b2.e);
+  eq('no common version: a record of each differing field', values(a2.e.read(base())).map((v) => v[1]), ['beats/text', 'beats/title']);
+}
+
+// An item new on both sides under one key (the metadata's field set for the first time on both).
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.meta.author = 'Jana'));
+  change(b.e, (p) => (p.meta.author = 'Petr'));
+  ends('new on both sides', converge(a.e, b.e));
+  same('new on both sides', a.e, b.e);
+  eq('new on both sides: one record', values(a.e.read(base())), [['value', 'f/author', 'Jana | Petr']]);
+}
+
+// Point 2: the offline device's typing arrives in parts and is read between them – a record of the final value only.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  for (const parts of [2, 4]) {
+    for (const readBetween of [true, false]) {
+      for (const lost of [false, true]) {
+        const name = `typing in ${parts} parts, clients ${ca}/${cb}${readBetween ? ', read between' : ''}${lost ? ', common version unknown' : ''}`;
+        const { a, b } = pairDev(ca, cb);
+        const ups: Uint8Array[] = [];
+        b.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && ups.push(u)));
+        change(a.e, (p) => (p.beatBoard.beats[0].title = 'Alfa'));
+        for (let n = 1; n <= parts; n++) change(b.e, (p) => (p.beatBoard.beats[0].title = n === parts ? 'Sekvence' : 'Sekvence'.slice(0, n)));
+        let to = a;
+        if (lost) {
+          to = dev(ca + 20);
+          to.anc.unknown = true;
+          Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+          to.e.read(base());
+        }
+        for (const u of ups.slice()) {
+          Y.applyUpdate(to.e.doc, u, REMOTE_ORIGIN);
+          if (readBetween) to.e.read(base());
+        }
+        ends(name, converge(to.e, b.e));
+        same(name, to.e, b.e);
+        const p = to.e.read(base());
+        eq(`${name}: one record, with the final value`, values(p), [['value', 'beats/title', 'Alfa | Sekvence']]);
+        eq(`${name}: … kept = what is shown`, open(p)[0]?.kept, p.beatBoard.beats[0].title);
+      }
+    }
+  }
+}
+
+// Three devices, the third only watching: it writes nothing and has the same.
+{
+  const { a, b } = pairDev(1, 2);
+  const c = dev(3);
+  send(a.e, c.e);
+  c.e.read(base());
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Titulek A'));
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Text B'));
+  send(a.e, c.e);
+  c.e.read(base());
+  send(b.e, c.e);
+  let wrote = 0;
+  c.e.doc.on('update', () => void wrote++);
+  c.e.read(base());
+  eq('a third device writes nothing about it', wrote, 0);
+  ends('three devices', converge(a.e, b.e, c.e));
+  same('three devices', a.e, b.e, c.e);
+  const p = c.e.read(base());
+  eq('three devices: both edits, no record', [p.beatBoard.beats[0].title, p.beatBoard.beats[0].text, values(p)], ['Titulek A', 'Text B', []]);
+}
+
+// Point 3: an item edited offline, deleted on the other device – it comes back with the edit, and the list says so.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  for (const restarted of [false, true]) {
+    const name = `edited × deleted, clients ${ca}/${cb}${restarted ? ', the deleting device restarted' : ''}`;
+    const { a: a0, b } = pairDev(ca, cb);
+    let a = a0;
+    change(a.e, (p) => (p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd2')));
+    if (restarted) a = restart(a, ca + 10);
+    change(b.e, (p) => (p.schedule.days[1].notes = 'Vzít deštník'));
+    ends(name, converge(a.e, b.e));
+    same(name, a.e, b.e);
+    const p = a.e.read(base());
+    eq(`${name}: the day is back with the note`, p.schedule.days.find((x) => x.id === 'd2')?.notes, 'Vzít deštník');
+    eq(`${name}: a record says it was deleted`, open(p).map((c) => [c.kind, c.place, c.kept, c.other]), [['deleted', { col: 'sdays', item: 'd2', field: 'notes' }, 'Natáčecí den „Druhý“ · poznámky', 'Vzít deštník']]);
+  }
+}
+// A deletion taken back (Zpět): no edit, no record.
+{
+  const { a, b } = pairDev(1, 2);
+  const day = clone(a.e.read(base()).schedule.days[1]);
+  change(a.e, (p) => (p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd2')));
+  send(a.e, b.e);
+  b.e.read(base());
+  change(a.e, (p) => p.schedule.days.push(day));
+  ends('a deletion taken back', converge(a.e, b.e));
+  const p = b.e.read(base());
+  eq('a deletion taken back: the day there, no record', [p.schedule.days.map((x) => x.id).sort(), values(p)], [['d1', 'd2'], []]);
+}
+// Deleted here over the collaborator's edit not read yet; edited here over their deletion not read yet.
+{
+  const { a, b } = pairDev(1, 2);
+  const pa = clone(a.e.read(base()));
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Úprava B'));
+  send(b.e, a.e);
+  pa.beatBoard.beats = [];
+  a.e.pushData(pa);
+  ends('deleted over an unread edit', converge(a.e, b.e));
+  same('deleted over an unread edit', a.e, b.e);
+  const p = a.e.read(base());
+  eq('deleted over an unread edit: the card stays with the edit, a record', [p.beatBoard.beats[0]?.text, open(p).map((c) => [c.kind, c.other])], ['Úprava B', [['deleted', 'Úprava B']]]);
+}
+{
+  const { a, b } = pairDev(1, 2);
+  const pa = clone(a.e.read(base()));
+  change(b.e, (p) => (p.beatBoard.beats = []));
+  send(b.e, a.e);
+  pa.beatBoard.beats[0].text = 'Úprava A';
+  a.e.pushData(pa);
+  ends('edited over an unread deletion', converge(a.e, b.e));
+  same('edited over an unread deletion', a.e, b.e);
+  const p = b.e.read(base());
+  eq('edited over an unread deletion: the card back with the edit, a record', [p.beatBoard.beats[0]?.text, open(p).map((c) => [c.kind, c.other])], ['Úprava A', [['deleted', 'Úprava A']]]);
+}
+// A deletion nobody edited against: the item goes, no record.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.beatBoard.beats = []));
+  change(b.e, (p) => (p.meta.title = 'Jiný'));
+  ends('a plain deletion', converge(a.e, b.e));
+  eq('a plain deletion: gone, no record', [b.e.read(base()).beatBoard.beats.length, values(b.e.read(base()))], [0, []]);
+}
+// A banner edited offline, its whole day deleted: the day stays deleted, the banner's text is in the record.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  const name = `a banner of a deleted day, clients ${ca}/${cb}`;
+  const { a, b } = pairDev(ca, cb);
+  change(a.e, (p) => (p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd1')));
+  change(b.e, (p) => ((p.schedule.days[0].items[0] as { label?: string }).label = 'Oběd ve 13:15'));
+  ends(name, converge(a.e, b.e));
+  same(name, a.e, b.e);
+  const p = b.e.read(base());
+  eq(name, [p.schedule.days.map((x) => x.id), open(p).map((c) => [c.kind, c.place?.col, c.other])], [['d2'], [['deleted', 'strips', 'Oběd ve 13:15']]]);
+}
+
+// #573: the first alternate of the project, taken into the script and back before anything is read – one alternate on
+// both devices, whatever the number of switches.
+for (const switches of [1, 2, 5]) {
+  const { a, b } = pairDev(1, 2);
+  const p = clone(a.e.read(base()));
+  const push = () => {
+    a.e.pushBlocks(p.blocks);
+    a.e.pushData(p);
+  };
+  const blk = p.blocks[1];
+  saveAsAlt(p, blk);
+  push();
+  blk.text = 'Petr vstane a jde.';
+  push();
+  for (let n = 0; n < switches; n++) {
+    const v = cycleAlt(p, blk, 1)!;
+    blk.text = v.text;
+    push();
+  }
+  send(a.e, b.e);
+  eq(`#573 ${switches}× switched: one alternate at the colleague`, altsFor(b.e.read(base()), 'a1').length, 1);
+  eq(`#573 ${switches}× switched: one alternate here after a read`, altsFor(a.e.read(base()), 'a1').length, 1);
+  ends('#573', converge(a.e, b.e));
+  same('#573', a.e, b.e);
+}
+// … the stash the same way (put away, returned).
+{
+  const { a, b } = pairDev(1, 2);
+  const p = clone(a.e.read(base()));
+  const r = addItem(p, [{ id: 'x1', type: 'action', text: 'Odložené.' }]) as { item: { id: string } };
+  a.e.pushData(p);
+  removeItem(p, r.item.id);
+  a.e.pushData(p);
+  send(a.e, b.e);
+  eq('#573 stash: an item put away and returned is not left at the colleague', [b.e.doc.getMap('stash').size, b.e.doc.getMap('sblk').size], [0, 0]);
+}
+// … and a section started here still deletes nothing it did not write.
+{
+  const { a, b } = pairDev(1, 2);
+  const p = clone(a.e.read(base()));
+  change(b.e, (q) => void saveAsAlt(q, q.blocks[1]));
+  send(b.e, a.e); // arrives, not read yet
+  saveAsAlt(p, p.blocks[0]);
+  a.e.pushData(p);
+  p.alts = [];
+  a.e.pushData(p);
+  eq('#573 a collaborator\'s alternate not read yet is never deleted', altsFor(a.e.read(base()), 'a1').length, 1);
+}
+// An alternate deleted here while a collaborator's edit of it was not read yet: it stays (D-172).
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => void saveAsAlt(p, p.blocks[1]));
+  send(a.e, b.e);
+  const pa = clone(a.e.read(base()));
+  change(b.e, (p) => void updateAltText(p, p.alts![0].id, 'Přepsaná alternativa'));
+  send(b.e, a.e);
+  pa.alts = [];
+  a.e.pushData(pa);
+  eq('an alternate edited meanwhile stays', a.e.read(base()).alts?.map((x) => x.text), ['Přepsaná alternativa']);
+}
+
+// The kept versions: the device's own intermediate ones go first, the one its edits started from stays.
+{
+  const { a, b } = pairDev(1, 2);
+  const start = a.e.doc.getMap<string>('beats').get('k1');
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'B'));
+  const pa = clone(a.e.read(base()));
+  for (let n = 0; n < 4_300; n++) {
+    pa.beatBoard.beats[0].title = `T${n}`;
+    a.e.pushData(pa);
+  }
+  eq('kept versions: limited', a.rows.size <= 4_010, true);
+  eq('… the one the edits started from is there', [...a.rows.values()].some((x) => x.v === start), true);
+  ends('a long session', converge(a.e, b.e));
+  const p = a.e.read(base());
+  eq('… and the other device\'s edit is merged with it', [p.beatBoard.beats[0].title, p.beatBoard.beats[0].text, values(p)], ['T4299', 'B', []]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

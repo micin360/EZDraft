@@ -2,7 +2,7 @@
 // field is being written, and the collaborator's edit replaces the project's schedule – what is written then goes
 // into the day as the project has it now (found by id), never into the object of the last render (saved by no one).
 // „Smazání jiného dne × psaní poznámky“ and the other fields of a day, its banners and its strips; a day deleted
-// meanwhile takes nothing.
+// meanwhile takes nothing – the text goes into „Konflikty sloučení“ and it is said (#571, D-199).
 import { settle } from './dom-setup';
 import 'fake-indexeddb/auto';
 import type { Block, Project } from '../src/types';
@@ -10,6 +10,7 @@ import type { Block, Project } from '../src/types';
 const { Stripboard } = await import('../src/stripboard');
 const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
+const { DELETED_EDIT_MSG } = await import('../src/conflicts');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -29,10 +30,11 @@ p.schedule.days.push(day(1), day(2), day(3), day(4));
 p.schedule.days[3].items.push({ id: 'b4', isBanner: true, bannerKind: 'note', label: 'L4' } as never);
 const scenes = getScenes(p.blocks);
 let changes = 0;
+const said: string[] = [];
 
 const root = document.createElement('div');
 document.body.append(root);
-const sb = new Stripboard(root, { project: () => p, scenes: () => scenes, change: () => changes++, openScene: () => {}, readOnly: () => false, exportPdf: () => {} });
+const sb = new Stripboard(root, { project: () => p, scenes: () => scenes, change: () => changes++, openScene: () => {}, readOnly: () => false, exportPdf: () => {}, say: (t) => said.push(t) });
 sb.setVisible(true);
 await settle();
 
@@ -103,7 +105,13 @@ const d = (id: string) => p.schedule.days.find((x) => x.id === id);
   const notes = fields('d4')[1];
   notes.focus();
   remote((s) => (s.days = s.days.filter((x) => x.id !== 'd4')));
+  const before = changes;
+  write(notes, 'D4 a text od B');
+  eq('an unchanged text: nothing to say', [said.length, p.mergeConflicts], [0, undefined]);
   write(notes, 'pozdě');
+  const rec = p.mergeConflicts?.[0];
+  eq('the text written into the deleted day is in the conflict list', [p.mergeConflicts?.length, rec?.kind, rec?.state, rec?.place, rec?.kept, rec?.other], [1, 'deleted', 'open', { col: 'sdays', item: 'd4', field: 'notes' }, 'Natáčecí den „T4“ · poznámky', 'pozdě']);
+  eq('… said, and saved (a change reported)', [said, changes > before], [[DELETED_EDIT_MSG], true]);
   eq('a day deleted meanwhile is not brought back', p.schedule.days.map((x) => x.id), ['d3']);
   notes.blur();
   await settle();

@@ -1373,7 +1373,8 @@ export class SyncEngine {
         const seen = this.docSeen.get(k);
         if (this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen) {
           const told = this.concurrent.deletedEdits(col, key, seen, there);
-          if (told.size) {
+          // (An alternate a collaborator edited stays without a record – D-172: it is there to be read.)
+          if (told.size || col === 'alt') {
             this.addRecords(told);
             this.shadowKV.delete(k);
             stay.add(k);

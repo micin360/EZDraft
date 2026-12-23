@@ -1,5 +1,5 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { bulkResolve, bulkTargets, canDeleteConflict, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { DELETED_EDIT_MSG, bulkResolve, bulkTargets, canDeleteConflict, keepDeletedEdit, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
 import { plural, summaryNote, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
@@ -333,6 +333,26 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
       eq(`#112 ${dev}: ${how === 'other' ? 'use the other' : 'keep mine'} for both narrow markers`, [ok, m.blocks[0].text], [[true, true], want]);
     }
   }
+}
+
+// An edit of an item a collaborator deleted (#571, D-199): recorded, readable whether the item is gone or back.
+{
+  const p = clone(base);
+  const was = { id: 'd9', date: '2027-01-09', title: 'Hrad', callTime: '', notes: 'Staré' };
+  const at = { col: 'sdays', item: 'd9', field: 'notes' };
+  eq('deleted item: empty or unchanged text – nothing recorded', [keepDeletedEdit(p, at, was, ' '), keepDeletedEdit(p, at, was, 'Staré'), p.mergeConflicts], [false, false, undefined]);
+  eq('deleted item: the text recorded', [keepDeletedEdit(p, at, was, 'Nové', 'Jana'), p.mergeConflicts?.length, p.mergeConflicts?.[0].by], [true, 1, 'Jana']);
+  eq('deleted item: another text – another record, the same one – none', [keepDeletedEdit(p, at, was, 'Jiné'), keepDeletedEdit(p, at, was, 'Nové'), p.mergeConflicts?.length], [true, true, 2]);
+  const c = p.mergeConflicts!.find((x) => x.other === 'Nové')!;
+  const v = viewConflict(p, c);
+  eq('deleted item: label and text shown, nothing to choose', [placeLabel(p, c), v.other, v.canUseOther, v.status, v.why?.includes('zůstal jen tady')], ['Natáčecí den „Hrad“ · poznámky', 'Nové', false, 'info', true]);
+  eq('deleted item: the other version cannot be used from the list', resolveConflict(clone(p), c.id, 'other').ok, false);
+  const q = clone(p);
+  eq('deleted item: marked resolved', [resolveConflict(q, c.id, 'done').ok, q.mergeConflicts!.find((x) => x.id === c.id)?.state], [true, 'resolved']);
+  p.schedule.days.push({ ...was, notes: 'Teď', items: [] });
+  eq('deleted item back: its text of now, said that it is back', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('vrátila do projektu')], ['Teď', true]);
+  eq('an item that is there: nothing recorded', keepDeletedEdit(p, at, was, 'Další'), false);
+  eq('the message names the list', DELETED_EDIT_MSG.includes('Konflikty sloučení'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

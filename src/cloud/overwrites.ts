@@ -384,7 +384,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (shown === undefined) continue;
       const later = laterIn(where, [{ id: idKey(verId(cur)), value: shown }, ...list.map((r) => ({ id: r.came.id, value: r.came.value }))]);
       const found: Candidate[] = [];
-      let value = shown;
+      let value: unknown = shown;
       for (const r of [...list].sort((a, b) => b.depth - a.depth)) {
         const b = typeof r.base === 'string' ? anc.get(r.base) : undefined;
         const known = r.base === null || b !== undefined;
