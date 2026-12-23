@@ -26,6 +26,8 @@ const blocks: Block[] = [
   { id: 'a2', type: 'action', text: 'Petr nese kávu.' },
   { id: 's3', type: 'scene', text: 'INT. BYT - NOC' },
   { id: 'a3', type: 'action', text: 'Ticho.' },
+  { id: 's4', type: 'scene', text: 'EXT. LES - DEN' },
+  { id: 'a4', type: 'action', text: 'Vítr.' },
 ];
 const p = newProject(blocks);
 const scenes = getScenes(p.blocks);
@@ -34,7 +36,7 @@ const coffee = newEntity('prop', 'Kávu');
 p.bible.entities.push(coffee);
 link(p.bible, 's1', coffee.id);
 link(p.bible, 's2', coffee.id);
-p.schedule.days.push({ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'i1', sceneId: 's2' }] } as (typeof p.schedule.days)[number]);
+p.schedule.days.push({ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'i1', sceneId: 's2' }, { id: 'i2', sceneId: 's4' }] } as (typeof p.schedule.days)[number]);
 const before = JSON.stringify(p);
 
 const root = document.createElement('div');
@@ -45,7 +47,7 @@ await settle();
 const strip = (id: string) => root.querySelector<HTMLElement>(`.strip[data-scene="${id}"]`)!;
 const inBank = (id: string) => !!strip(id).closest('.sched-bank-list');
 
-eq('the scene in the bank and the scene in the day', [inBank('s1'), inBank('s2'), inBank('s3')], [true, false, true]);
+eq('the scene in the bank and the scene in the day', [inBank('s1'), inBank('s2'), inBank('s3'), inBank('s4')], [true, false, true, false]);
 eq('the tooltip lists the items by category – in the bank and in the day', [strip('s1').title.includes('Rekvizity: Kávu'), strip('s2').title.includes('Rekvizity: Kávu')], [true, true]);
 
 const search = root.querySelector<HTMLInputElement>('.sched-search')!;
@@ -54,7 +56,7 @@ search.value = 'kávu';
 search.dispatchEvent(new Event('input', { bubbles: true }));
 await settle();
 eq('„kávu“: the bank\'s strip with the item stays, the other is hidden', [strip('s1').hidden, strip('s3').hidden], [false, true]);
-eq('„kávu“: the day keeps its strip (the plan is never narrowed)', strip('s2').hidden, false);
+eq('„kávu“: the day keeps all its strips, also one without the item (the plan is never narrowed)', [strip('s2').hidden, strip('s4').hidden], [false, false]);
 search.value = 'KÁVU';
 search.dispatchEvent(new Event('input', { bubbles: true }));
 await settle();

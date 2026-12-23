@@ -139,6 +139,32 @@ cv().dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbl
 await settle();
 eq('canvas: Ctrl+A with „Bez stavu“ selects only the shown card', [...(board['multi'] as Set<string>)].sort(), [C.id]);
 await filter('');
+
+// The selection (#525, as the lane filter #195): the cards the filter hides leave it – no key on the canvas
+// (Delete, arrows, H, 1–3) acts on a card unseen.
+cv().dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true, cancelable: true }));
+await settle();
+eq('canvas: Ctrl+A with all statuses selects all three', [...(board['multi'] as Set<string>)].sort(), all);
+await filter(done);
+eq('canvas: „Stav: Hotovo“ – the hidden cards leave the selection', [[...(board['selectedBeats']() as Set<string>)], (board['sel'] as { id?: string } | null)?.id], [[B.id], B.id]);
+cv().dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+await settle();
+await settle();
+{
+  const has = (id: string) => (board['data'] as typeof data).beats.some((b) => b.id === id);
+  eq('canvas: Delete deletes only the shown card, never a hidden one', [has(B.id), has(A.id), has(C.id)], [false, true, true]);
+}
+board.undo();
+await settle();
+await filter('');
+eq('… all three cards back', (board['data'] as typeof data).beats.map((b) => b.id).sort(), all);
+
+// A card hidden by the status filter shown from outside (the panel of scenes, „Přejít na kartičku“): the filter
+// goes off, the card is seen and selected (#525).
+await filter(done);
+board.revealBeat(A.id);
+await settle();
+eq('reveal of a card hidden by the status filter: the filter off, the card shown and selected', [board['statusFilter'], shown().includes(A.id), (board['sel'] as { id?: string } | null)?.id], ['', true, A.id]);
 board['setMode']('timeline');
 await settle();
 
@@ -161,9 +187,10 @@ eq('timeline: the act\'s bar shows „Rozpracováno“, the sequence\'s „Hotov
 eq('timeline: the chips are hidden from screen readers, the bars say them', [
   actBar().querySelector('.wk-chips')?.getAttribute('aria-hidden'),
   actBar().title.includes('stav: Rozpracováno'),
+  actBar().querySelector('.bb-sr')?.textContent,
   seqBar().getAttribute('aria-label')?.includes('přiřazeno: Jana Nová, stav: Hotovo'),
   seqBar().title.includes('stav: Hotovo'),
-], ['true', true, true, true]);
+], ['true', true, ', stav: Rozpracováno', true, true]);
 eq('timeline: the other acts have no chip', [...tl().querySelectorAll('.tl-act')].filter((x) => x.querySelector('.wk-chips')).length, 1);
 
 board['setMode']('acts');

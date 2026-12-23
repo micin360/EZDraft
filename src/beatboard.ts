@@ -781,6 +781,10 @@ export class BeatBoard {
     const ui = this.ev.workUi?.();
     return !this.statusFilter || !ui || passesStatus(ui.work(), boardMark(this.data, cardKey(b.id)), this.statusFilter);
   }
+  private statusShownId(id: string) {
+    const b = this.beat(id);
+    return !b || this.statusShown(b);
+  }
   /** The lane filter (#195): one lane shown in every view, or all of them. */
   private laneShown(laneId: string) {
     return !this.laneFilter || laneId === this.laneFilter;
@@ -889,12 +893,17 @@ export class BeatBoard {
   /**
    * Selected beats: several on the canvas, else the selected beat. `sel` is the truth: `multi` counts
    * only while it contains the selected beat (code that sets `sel` directly – "+ Beat", templates … –
-   * thereby drops an old multi-selection). Beats hidden by the lane filter are never selected.
+   * thereby drops an old multi-selection). Beats hidden by the lane or the status filter are never selected (#525).
    */
   private selectedBeats(): Set<string> {
     if (this.sel?.kind !== 'beat') return new Set();
     const ids = this.multi.has(this.sel.id) ? [...this.multi] : [this.sel.id];
-    return new Set(ids.filter((id) => !this.laneFilter || this.beat(id)?.laneId === this.laneFilter));
+    return new Set(
+      ids.filter((id) => {
+        const b = this.beat(id);
+        return (!this.laneFilter || b?.laneId === this.laneFilter) && (!b || this.statusShown(b));
+      }),
+    );
   }
 
   private selectBeats(ids: string[], mode: 'replace' | 'add' | 'toggle') {
@@ -1575,6 +1584,7 @@ export class BeatBoard {
       const ap = paces[r.index];
       if (ap) a.append(this.actPaceEl(ap.real, ap.over, 'tl-act-real'));
       const words = this.markWordsOf(actKey(r.act.id));
+      if (words) a.append(h('span', 'bb-sr', `, ${words}`));
       a.title = `${r.act.name} · ${fmtMin(r.act.length)} min${ap ? ` · ${this.actPaceText(ap.real, ap.plan, ap.over)}` : ''}${words ? ` · ${words}` : ''} – kliknutím upravíte, tažením za pravý okraj změníte délku`;
       if (!ro) {
         const edge = h('span', 'tl-act-edge');
@@ -3508,6 +3518,8 @@ export class BeatBoard {
     const b = this.beat(id);
     if (!b) return;
     if (this.laneFilter && b.laneId !== this.laneFilter) this.laneFilter = '';
+    // A card hidden by the status filter is shown as well (#525) – never selected unseen.
+    if (!this.statusShown(b)) this.statusFilter = '';
     this.select({ kind: 'beat', id });
     if (this.mode === 'canvas') this.canvas.reveal(id);
   }
@@ -3565,7 +3577,7 @@ export class BeatBoard {
     const lit = shown.filter((b) => set.ids.has(b.id)).length;
     const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
     if (short) return `${name} (${lit}/${shown.length}${hidden ? ` +${hidden} ${pluralForm(hidden, 'skrytá', 'skryté', 'skrytých')}` : ''})`;
-    const more = hidden ? ` (${pluralForm(hidden, 'další', 'další', 'dalších')} ${plural(hidden, 'skrytá', 'skryté', 'skrytých')} filtrem linek)` : '';
+    const more = hidden ? ` (${pluralForm(hidden, 'další', 'další', 'dalších')} ${plural(hidden, 'skrytá', 'skryté', 'skrytých')} filtrem ${this.statusFilter ? (this.laneFilter ? 'linek a stavu' : 'stavu') : 'linek'})` : '';
     return `Zvýrazněno: ${what} (${lit} z ${shown.length} ${shown.length === 1 ? 'kartičky' : 'kartiček'})${more}`;
   }
 
@@ -4109,6 +4121,14 @@ export class BeatBoard {
     f.value = this.statusFilter;
     f.addEventListener('change', () => {
       this.statusFilter = f.value;
+      // As the lane filter (#195): the cards it hides leave the selection – no key acts on a card unseen (#525).
+      if (f.value) {
+        for (const b of [...this.multi]) if (!this.statusShownId(b)) this.multi.delete(b);
+        if (this.sel?.kind === 'beat' && !this.statusShownId(this.sel.id)) {
+          const rest = [...this.multi].pop();
+          this.sel = rest ? { kind: 'beat', id: rest } : null;
+        }
+      }
       this.render();
       const st = list.find((x) => x.id === f.value);
       this.phLive.textContent = !f.value ? 'Zobrazeny kartičky všech stavů.' : st ? `Zobrazeny jen kartičky se stavem ${statusName(st)}.` : 'Zobrazeny jen kartičky bez stavu.';
