@@ -14,7 +14,7 @@ import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
-import { systemSpellcheck } from './spell/system';
+import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
 import {
   addItem,
   applyStashStep,
@@ -429,7 +429,7 @@ export class StashView {
       title.placeholder = itemLabel(p, { ...it, title: '' });
       title.readOnly = ro;
       title.setAttribute('aria-label', 'Název položky (nepovinný)');
-      title.spellcheck = systemSpellcheck(scriptLang(p));
+      setSpellcheck(title, systemSpellcheck(scriptLang(p)));
       title.addEventListener('change', () => this.rename(it.id, title.value));
       title.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') title.blur();
@@ -479,11 +479,9 @@ export class StashView {
     const lang = scriptLang(this.host.project());
     const on = systemSpellcheck(lang);
     const root = this.docEditor?.root;
-    if (root) {
-      if (root.lang !== lang) root.lang = lang;
-      root.spellcheck = on;
-    }
-    for (const t of this.panel.querySelectorAll<HTMLInputElement>('.stash-title')) t.spellcheck = on;
+    // Written only when they differ (setSpellcheck): this runs on every keystroke in the document.
+    if (root) setSpellLang(root, lang);
+    for (const t of this.panel.querySelectorAll<HTMLInputElement>('.stash-title')) setSpellcheck(t, on);
   }
 
   private newDocRoot(): HTMLElement {

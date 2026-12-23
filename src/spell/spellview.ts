@@ -12,7 +12,7 @@ import { SCRIPT_LANGS, isScriptLang, scriptLangLabel, type ScriptLang } from '..
 import type { MenuItem } from '../contextmenu';
 import { SpellClient, type WorkerLike } from './client';
 import { DICTS, SPELL_NOTICES, SPELL_WASM } from './dicts';
-import { systemSpellcheck } from './system';
+import { setSpellcheck, systemSpellcheck } from './system';
 import {
   checkForm,
   findMisses,
@@ -178,7 +178,8 @@ export class SpellCheck {
     if (this.host.script.lang !== lang) this.host.script.lang = lang;
     const own = this.active(lang) && this.clients.get(lang)?.state === 'ready';
     // The device's check only in its own language (#506, system.ts): never a Czech check over an English script.
-    this.host.script.spellcheck = !own && this.enabled && systemSpellcheck(lang);
+    // Written only when it differs (#535, setSpellcheck): this runs after every edit.
+    setSpellcheck(this.host.script, !own && this.enabled && systemSpellcheck(lang));
   }
 
   /** After an edit, another project or language: checked again a moment later (now = at once). */
