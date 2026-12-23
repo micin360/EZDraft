@@ -131,6 +131,10 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
     [['value', { col: 'beats', item: 'c1', field: 'text' }, 'Verze série.', 'Verze epizody.', 'open']],
   ]);
   eq('…reported again never (the same exchange once more)', exchange(s, saved(ep), { now: 210 }), { changed: false, taken: 0, conflicts: 0, added: 0, entities: 0 });
+  eq('the reported version survives a save', saved(s).season!.cards.c1.ox, 'Verze epizody.');
+  const lost = clone(s);
+  delete lost.season!.cards.c1.ox;
+  eq('…its record lost (a merge): the open conflict is not added twice', [exchange(lost, saved(ep), { now: 210 }).conflicts, lost.mergeConflicts!.length], [0, 1]);
   const r4 = exchange(ep, saved(s), { now: 220 });
   eq('the episode keeps its version too, the season’s as its conflict', [beat(ep, e1).text, r4.conflicts], ['Verze epizody.', 1]);
   eq('stable afterwards on both sides', [exchange(s, saved(ep)).changed, exchange(ep, saved(s)).changed], [false, false]);
@@ -256,6 +260,16 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
   exchange(s, saved(ep2));
   eq('…stable', [exchange(s, saved(ep)).changed, exchange(s, saved(ep2)).changed], [false, false]);
   eq('…the link still opens the first episode', (cardLink(s, 'c1') as { eid?: string } | null)?.eid, actId(s, 0));
+  // The other episode linked it too (made on a device that did not know the first link): exchanged with neither of them.
+  const elsewhere = clone(s);
+  delete elsewhere.season!.cards.c1;
+  const ep3 = saved(makeEpisode(elsewhere, actId(s, 1), 70)!);
+  eq('…made elsewhere, the other episode has it', ep3.beatBoard.beats.some((b) => b.id === e1), true);
+  beat(ep3, e1).text = 'Z jiné epizody.';
+  beat(s, 'c1').title = 'Jen série';
+  exchange(s, saved(ep3));
+  exchange(ep3, saved(s));
+  eq('…its changes never travel through the other episode', [beat(s, 'c1').text, beat(ep3, e1).title], ['Z epizody 1.', 'W']);
 }
 
 // ---- merging a season's item in the episode's Bible
@@ -272,6 +286,8 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
   eq('a duplicate with its own description: not merged (it would be lost)', [mergeEntities(ep, linked.id, 'own2'), ep.bible.entities.some((x) => x.id === 'own2')], [false, true]);
   const hotel = ep.bible.entities.find((x) => x.src === 'e2')!;
   eq('two season items: never merged', mergeEntities(ep, linked.id, hotel.id), false);
+  ep.bible.entities.push({ ...linked, id: 'sb-twin', src: 'e9' });
+  eq('…not even two with the same texts', [mergeEntities(ep, linked.id, 'sb-twin'), ep.bible.entities.some((x) => x.id === 'sb-twin')], [false, true]);
 }
 
 // ---- the season's outline (print / export)
