@@ -12,7 +12,7 @@ import { projectPid, uid, type Project } from './types';
 import type { WorkPerson } from './workdata';
 import { knownPeople, personOf } from './work';
 import type { ChatQuote } from './chatdata';
-import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, newMessage, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
+import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, newMessage, ownsProject, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
 import { ChatView, CHAT_KEYS } from './chatview';
 import { badgeCount, baseline, isUnread, kindText, notificationsOf, projectKey, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
@@ -48,6 +48,8 @@ export interface ChatAppHost {
   readOnly(): string | null;
   /** The account signed in now. */
   user(): { uid: string } | null;
+  /** A colleague's shared project is open (this account is not its owner – #563). */
+  guest?(): boolean;
   /** People connected to the shared project now. */
   peers(): WorkPerson[];
   /** The project's data changed: saved, sent. */
@@ -181,8 +183,7 @@ export class ChatApp {
 
   /** The project's owner (moderates the chat – D-182 Q2): the account that shares it; a project not shared is the user's own. */
   isOwner(): boolean {
-    const s = this.host.project().share;
-    return !s || (!!s.owner && s.owner === this.host.user()?.uid);
+    return ownsProject(this.host.project().share, this.host.user()?.uid ?? null, !!this.host.guest?.());
   }
 
   private names(): string[] {

@@ -341,6 +341,8 @@ export class CloudController {
     connectivity.onChange((on) => {
       if (on && this.canvasLock() === 'connect') void this.reconnect().catch(() => undefined);
     });
+    // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
+    syncQueue.subscribe(() => this.countUnsent());
   }
 
   async init() {
@@ -1162,6 +1164,7 @@ export class CloudController {
       this.host.stateChanged();
       this.renderStatus();
       this.renderAccount();
+      this.countUnsent(); // what waits from before (another role, no access, offline – #559)
       return true;
     } catch (e) {
       // A stale opening never touches the newer session or the project open now.
@@ -1567,15 +1570,45 @@ export class CloudController {
     this.renderStatus();
   }
 
+  /** Edits of the open shared project this device has not sent yet (this account's, #559). */
+  private unsentHere = 0;
+  private unsentTimer = 0;
+
+  /** Counts them again (shortly after the queue changed; one local query) and shows the status when it changed. */
+  private countUnsent() {
+    clearTimeout(this.unsentTimer);
+    this.unsentTimer = window.setTimeout(async () => {
+      const pid = this.info && !this.info.local ? this.info.pid : null;
+      const n = pid ? await this.unsentFor(pid).catch(() => 0) : 0;
+      if ((this.info && !this.info.local ? this.info.pid : null) !== pid || n === this.unsentHere) return;
+      this.unsentHere = n;
+      this.renderStatus();
+    }, 250);
+  }
+
   private renderStatus() {
     const el = this.statusEl;
     if (!this.info) {
       el.hidden = true;
+      this.unsentHere = 0;
       return;
     }
     const role = this.info.role === 'viewer' || this.session?.noAccess ? 'jen pro čtení' : this.info.role === 'owner' ? 'sdílíte' : 'úpravy';
     const where = this.info.local ? 'Lokální spolupráce' : this.info.role === 'owner' ? 'Sdíleno živě' : `Sdílí ${this.info.ownerName || 'kolega'}`;
-    const st = this.status === 'online' ? 'synchronizováno' : this.status === 'offline' ? 'offline – změny se odešlou po připojení' : `chyba: ${this.statusMsg}`;
+    // Connected, but edits of this device still wait (#559): never „synchronizováno“ – the shared project does
+    // not have them. Without the right to edit they are seen only here until it is given back.
+    const n = this.unsentHere;
+    const waits = `${n} ${n === 1 ? 'změna čeká' : n < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`;
+    const st =
+      this.status === 'online'
+        ? n
+          ? this.info.role === 'viewer' || this.session?.noAccess
+            ? `neodesláno – ${waits} (vidíte je jen vy, odešlou se, až budete mít právo úprav)`
+            : waits
+          : 'synchronizováno'
+        : this.status === 'offline'
+          ? 'offline – změny se odešlou po připojení'
+          : `chyba: ${this.statusMsg}`;
     el.hidden = false;
     el.textContent = `👥 ${where} · ${role} · ${st}`;
     el.title = this.statusDetail;

@@ -38,6 +38,16 @@ export function canDelete(m: ChatMessage, me: WorkPerson | null, owner: boolean)
   return !m.del && (owner || isMineMsg(m, me));
 }
 
+/**
+ * The open project's owner (moderates the chat – D-182 Q2): its own project (not shared, or shared by this
+ * account). Never a colleague who opened someone else's shared project (#563): the project shown to them
+ * carries no share of its own, so it would look like their own.
+ */
+export function ownsProject(share: { owner?: string } | null | undefined, uid: string | null, guest: boolean): boolean {
+  if (guest) return false;
+  return !share || (!!share.owner && share.owner === uid);
+}
+
 /** What a reply quotes: one line of the beginning of the text. */
 export function quoteOf(m: ChatMessage): ChatQuote {
   const one = m.t.replace(/\s+/g, ' ').trim();

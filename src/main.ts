@@ -1121,6 +1121,8 @@ chatApp = new ChatApp({
   project: () => state.project,
   readOnly: () => (!isReadOnly() ? null : cloud.session?.role === 'viewer' ? 'Máte k projektu jen čtení – chat vidíte, psát mohou vlastník a lidé s právem úprav.' : 'Projekt je jen pro čtení – chat můžete číst, ale ne psát.'),
   user: () => cloud.user,
+  // A colleague's project open: never its owner (the chat's moderation, #563).
+  guest: () => cloud.isGuest,
   peers: () => (cloud.session?.peers ?? []).map((x) => ({ n: x.name, u: x.uid })),
   changed: () => {
     setDirty(true);
