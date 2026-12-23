@@ -473,13 +473,13 @@ const { followProject } = await import('../src/livefield');
 {
   const { citeField } = await import('../src/textrefsview');
   const ta = div().appendChild(document.createElement('textarea'));
-  let text = 'Hrad [@r9] stojí.';
+  let text = 'Hrad [@Novák, 2020|r9] stojí.';
   ta.value = text;
   ta.addEventListener('input', () => (text = ta.value));
   const cf = citeField(ta, { project: () => p, readOnly: () => false, say: () => {}, openRef: () => {}, openResearch: () => {} });
   followProject(ta, () => text);
   document.body.append(cf.row);
-  text = 'Starý hrad [@r9] stojí dál.';
+  text = 'Starý hrad [@Novák, 2020|r9] stojí dál.';
   cf.row.querySelector<HTMLButtonElement>('.tcite-chip')!.click();
   [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes('Odstranit citaci'))!.click();
   eq('a citation removed by its label: from the collaborator\'s text', text, 'Starý hrad stojí dál.');
