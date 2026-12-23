@@ -377,8 +377,16 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     window.dispatchEvent(new Event('offline'));
     eq('#566 2: offline now – nothing to press, the reason in the tooltip', answers(), [['Přijmout', true, true], ['Odmítnout', true, true]]);
     btns()[1].click();
-    eq('#566 2: offline – the question’s „Odmítnout“ can’t be pressed either', answers(), [['Odmítnout', true, true]]);
+    eq('#566 2: offline – „Odmítnout“ asks nothing', card()!.querySelector('.hub-backup-confirm'), null);
+    // The question asked online, the connection lost while it is shown: its „Odmítnout“ can't be pressed.
+    c.online = true;
+    window.dispatchEvent(new Event('online'));
+    btns()[1].click();
+    c.online = false;
+    window.dispatchEvent(new Event('offline'));
+    eq('#566 2: offline during the question – its „Odmítnout“ can’t be pressed', answers(), [['Odmítnout', true, true]]);
     [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Zpět')!.click();
+    eq('#566 2: „Zpět“ offline – the card’s answers still can’t be pressed', answers(), [['Přijmout', true, true], ['Odmítnout', true, true]]);
     c.online = true;
     window.dispatchEvent(new Event('online'));
     await settle(10);

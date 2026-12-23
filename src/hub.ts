@@ -145,6 +145,8 @@ export class ProjectsHub {
   /** The script's status filter (#348, D-174): '' = all, else a status' name as this device remembers it. */
   private statusQ = '';
   private filter: HubFilter = 'all';
+  /** The invitations' answer buttons drawn now (#566 2): they follow the connection. */
+  private answerBtns = new Set<HTMLButtonElement>();
   private local: LocalProject[] = [];
   private network: LocalProject[] = [];
   /** Projects in the project libraries (D-164) and their folders. */
@@ -628,6 +630,7 @@ export class ProjectsHub {
   private renderLists() {
     const lists = this.body.querySelector<HTMLElement>('.hub-lists');
     if (!lists) return;
+    this.answerBtns.clear();
     const c = this.host.cloud;
     const store = this.host.store;
     const out: HTMLElement[] = [];
@@ -1594,6 +1597,7 @@ export class ProjectsHub {
 
   /** An invitation's answer button: offline (or while another answer is sent) it can't be pressed and says why. */
   private answerState(b: HTMLButtonElement) {
+    this.answerBtns.add(b);
     const offline = !this.host.cloud.online;
     b.disabled = this.inviteBusy || offline;
     if (offline) b.title = 'Pozvánku přijmete nebo odmítnete po připojení k internetu.';
@@ -1602,7 +1606,8 @@ export class ProjectsHub {
 
   /** The connection changed while the invitations are shown (#566 2): their answer buttons follow it. */
   private syncInviteButtons() {
-    for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-invite .hub-answer'))) this.answerState(b);
+    // Also the card's buttons put aside while its question is shown (they come back with „Zpět“).
+    for (const b of this.answerBtns) this.answerState(b);
   }
 
   /** „Přijmout“ / „Odmítnout“ (D-191): one at a time; the lists are read again (the project moves over). */
