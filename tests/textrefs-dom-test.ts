@@ -148,14 +148,14 @@ f.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyK', ctrlKey: 
 eq('the physical K printing another letter does not', dialog(), null);
 
 // ---- Enter after the caret left the `[@…`: no suggestion taken, the key stays the field's
-f.value = 'Viz [@nov a dál';
+f.value = 'Viz [@nov\na dál';
 f.setSelectionRange(9, 9);
 f.dispatchEvent(new Event('input', { bubbles: true }));
 eq('the suggestion is open', (cf.row.querySelector('.tcite-suggest') as HTMLElement).hidden, false);
 f.setSelectionRange(f.value.length, f.value.length);
 const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
 f.dispatchEvent(enter);
-eq('Enter elsewhere: not taken, the suggestion closed', [enter.defaultPrevented, (cf.row.querySelector('.tcite-suggest') as HTMLElement).hidden, f.value], [false, true, 'Viz [@nov a dál']);
+eq('Enter elsewhere: not taken, the suggestion closed', [enter.defaultPrevented, (cf.row.querySelector('.tcite-suggest') as HTMLElement).hidden, f.value], [false, true, 'Viz [@nov\na dál']);
 
 // ---- a field redrawn while the dialog was open (a colleague's change): never written
 {
@@ -177,6 +177,38 @@ eq('Enter elsewhere: not taken, the suggestion closed', [enter.defaultPrevented,
 f.value = 'A [@x|r1]';
 f.dispatchEvent(new Event('input', { bubbles: true }));
 eq('a label: its name without the quote sign, the labels a group', [cf.row.querySelector('.tcite-chip')?.getAttribute('aria-label'), cf.row.querySelector('.tcite-chips')?.getAttribute('role'), f.getAttribute('aria-autocomplete')], ['Citace: (Novák, 2020)', 'group', 'list']);
+
+// ---- the clipboard: nothing selected = the browser's own; a paste never lands inside a mark
+f.value = 'A [@x|r1] b';
+f.setSelectionRange(4, 4);
+eq('copy with nothing selected: not taken', clip('copy').prevented, false);
+c = clip('paste', { [CITE_MIME]: '[@y|r2]' });
+eq('paste with the caret inside a mark: after it', [c.prevented, value], [true, 'A [@x|r1][@y|r2] b']);
+f.value = 'A [@x|r1] b';
+f.setSelectionRange(0, 4);
+clip('paste', { [CITE_MIME]: 'Z' });
+eq('paste over a selection ending inside a mark: the mark taken whole', value, 'Z b');
+f.value = 'X [@x|gone]';
+f.setSelectionRange(0, f.value.length);
+eq('copy of only a missing source’s mark: the text as it is', clip('copy').store['text/plain'], 'X [@x|gone]');
+
+// ---- read-only meanwhile (a dialog open): nothing written
+f.value = 'Text';
+f.setSelectionRange(4, 4);
+const before = inputs;
+key('K', { ctrlKey: true, shiftKey: true });
+const dro = dialog()!;
+ro = true;
+submit(dro, 'r1');
+eq('read-only meanwhile: nothing written, said why', [inputs, f.value, said.pop()?.includes('jen pro čtení')], [before, 'Text', true]);
+ro = false;
+
+// ---- a source whose id a mark cannot hold: said
+p.research!.refs.push({ id: 'odd id', type: 'book', title: 'Zvláštní', authors: [], year: '2000' });
+key('K', { ctrlKey: true, shiftKey: true });
+submit(dialog()!, 'odd id');
+eq('an odd id: not inserted, said why', [f.value, said.pop()?.includes('neobvyklé označení')], ['Text', true]);
+p.research!.refs.pop();
 
 // ---- a missing source
 f.value = 'X [@x|gone]';

@@ -53,6 +53,8 @@ export interface CiteField {
 }
 
 let seq = 0;
+/** A source whose id a mark cannot hold (a file from elsewhere): said, never silently nothing. */
+const ODD_ID = 'Tento zdroj má neobvyklé označení a v textu ho citovat nejde – citujte ho ve scénáři, nebo ho v Rešerši vytvořte znovu.';
 
 /** Makes a textarea (or input) write citations; the field's value is changed only through its `input` event. */
 export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteFieldHost): CiteField {
@@ -69,6 +71,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
   row.append(sug, chips);
   let active = 0;
   let offered: { id: string; name: string }[] = [];
+  let lastQuery = '';
 
   /**
    * The field's new value, as typing: its own input event records and saves it. Only the changed part is
@@ -79,6 +82,11 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
   const write = (text: string, caret: number): boolean => {
     if (!f.isConnected) {
       host.say('Text se mezitím změnil – citaci prosím vložte znovu.');
+      return false;
+    }
+    // The project became read-only while a dialog was open (a role changed, a lock): nothing is written.
+    if (host.readOnly() || f.disabled || f.readOnly) {
+      host.say('Projekt je jen pro čtení – citaci teď změnit nejde.');
       return false;
     }
     const old = f.value;
@@ -136,6 +144,8 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const open = f.selectionStart === f.selectionEnd ? openCite(f.value, caret) : null;
     const refs = open ? suggestRefs(host.project(), open.query) : [];
     if (!open || !refs.length) return closeSug();
+    if (open.query !== lastQuery) active = 0;
+    lastQuery = open.query;
     offered = refs.map((r) => ({ id: r.id, name: refName(r) }));
     active = Math.min(active, offered.length - 1);
     sug.hidden = false;
@@ -220,6 +230,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
       const now = findNow(c, raw);
       const r = refById(host.project(), got.ref);
       const mark = r && citeMark(host.project(), r, got.locator);
+      if (r && !mark) return host.say(ODD_ID);
       if (!now || !mark) return host.say('Citace se mezitím změnila – zkuste to znovu.');
       write(replaceCite(f.value, now, mark), now.start + mark.length);
     });
@@ -242,6 +253,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
       if (!got) return;
       const r = refById(host.project(), got.ref);
       const mark = r && citeMark(host.project(), r, got.locator);
+      if (r && !mark) return host.say(ODD_ID);
       if (!mark) return;
       // The field changed while the dialog was open (a colleague): at the end rather than in a wrong place.
       const same = f.value === before;
@@ -298,11 +310,15 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     return [s, e];
   };
   const out = (ev: ClipboardEvent, cut: boolean) => {
+    // Nothing selected: what the browser does (never a whole mark under the caret).
+    if ((f.selectionStart ?? 0) === (f.selectionEnd ?? 0)) return;
     const [s, e] = span();
     const sel = f.value.slice(s, e);
     if (!ev.clipboardData || !textCites(sel).length) return;
     ev.preventDefault();
-    ev.clipboardData.setData('text/plain', plainCiteText(host.project(), sel));
+    // Only marks of missing sources: the text as it is rather than nothing.
+    const readable = plainCiteText(host.project(), sel);
+    ev.clipboardData.setData('text/plain', readable.trim() ? readable : sel);
     ev.clipboardData.setData(CITE_MIME, sel);
     if (cut && !host.readOnly() && !f.readOnly && !f.disabled) write(f.value.slice(0, s) + f.value.slice(e), s);
   };
@@ -313,8 +329,16 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const raw = d?.getData(CITE_MIME);
     if (!raw || host.readOnly() || f.readOnly || f.disabled) return;
     ev.preventDefault();
-    const s = f.selectionStart ?? f.value.length;
-    const e = f.selectionEnd ?? s;
+    let s = f.selectionStart ?? f.value.length;
+    let e = f.selectionEnd ?? s;
+    // Never into the middle of a mark: a caret inside one pastes after it, a selection through one takes it whole.
+    for (const c of textCites(f.value)) {
+      if (s === e && s > c.start && s < c.end) s = e = c.end;
+      else {
+        if (c.start < s && c.end > s) s = c.start;
+        if (c.start < e && c.end > e) e = c.end;
+      }
+    }
     const text = f instanceof HTMLTextAreaElement ? raw : raw.replace(/\s*\n\s*/g, ' ');
     write(f.value.slice(0, s) + text + f.value.slice(e), s + text.length);
   });

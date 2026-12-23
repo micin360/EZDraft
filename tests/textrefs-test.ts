@@ -28,8 +28,14 @@ import {
   CITE_HINT_MAX,
 } from '../src/textrefs';
 import { addRef, deleteRef, ensureResearch, setCiteStyle } from '../src/research';
-import { tokens } from '../src/local/mergetext';
-import { merge3, mergeText } from '../src/local/merge';
+import { mergeMarked, tokens as wordTokens, withWholeMarks } from '../src/local/mergetext';
+/** Tokens of a field with marks (a card's or Bible entry's description, a research note). */
+const tokens = (t: string) => withWholeMarks(() => wordTokens(t));
+const mergeField = (b: string, l: string, r: string) => {
+  const m = mergeMarked(b, l, r, undefined, { marks: true });
+  return { text: m.text, conflict: m.found.length > 0 };
+};
+import { merge3 } from '../src/local/merge';
 import { SyncEngine } from '../src/cloud/engine';
 import { plain } from '../src/citations';
 import { newProject, normalizeProject, type Beat, type Project, type Reference } from '../src/types';
@@ -186,10 +192,10 @@ function project(): Project {
   // One side edits the place, the other the text around: both kept, the mark whole.
   const l = base.replace('s. 12', 's. 14');
   const r = base.replace('dopis', 'balík');
-  const m = mergeText(base, l, r);
+  const m = mergeField(base, l, r);
   eq('edits around a mark merge, the mark whole', [m.text.includes('balík'), textCites(m.text).length, m.conflict || m.text.includes('[@Novák, 2020|r1, s. 14]')], [true, 1, true]);
   // Both sides change the same mark differently: a conflict, never half of each.
-  const m2 = mergeText(base, base.replace('|r1', '|r2'), base.replace('s. 12', 's. 99'));
+  const m2 = mergeField(base, base.replace('|r1', '|r2'), base.replace('s. 12', 's. 99'));
   eq('the same mark changed on both sides: never a broken mark', textCites(m2.text.replace(/⟦[^⟧]*⟧/g, '')).length >= 1 && !/\[@[^\]]*$/.test(m2.text.replace(/⟦[^⟧]*⟧/g, '')), true);
   // Whole projects: a card's and a Bible entry's descriptions.
   const b0 = project();
@@ -210,8 +216,23 @@ function project(): Project {
   eq('a link and a citation side by side', tokens('[[Petr]][@A|r1]').slice(0, 2), ['[[Petr]]', '[@A|r1]']);
   eq('a link inside a conflict marker is not a second piece', tokens('a ⟦druhá verze: [[X]]⟧ b').join(''), 'a ⟦druhá verze: [[X]]⟧ b');
   eq('an empty link [[ ]] is plain text', tokens('[[ ]]').length > 1, true);
+  // Elsewhere (the script: `[[…]]` is a Fountain note there) marks stay words, as before.
+  eq('outside such fields a link and a citation are words', [wordTokens('a [[Petr Novák]] b').includes('[[Petr Novák]]'), wordTokens('[@A|r1]').length > 1], [false, true]);
+  eq('tokens join back to the text either way', [wordTokens('a [[X]] [@A|r1] ⟦druhá verze: y⟧').join(''), tokens('x\u0000[[a\u0000b]]').join('')], ['a [[X]] [@A|r1] ⟦druhá verze: y⟧', 'x\u0000[[a\u0000b]]']);
+  eq('no whole piece over the separator of joined elements', tokens('[@A|r1]\u0000[@B|r2]').filter((x) => x.startsWith('[@')).length, 2);
+  // A random check: pieces always join back exactly (markers, marks, links, surrogates, separators).
+  const abc = ['[', ']', '@', '|', ',', ' ', '⟦', '⟧', '{', '}', '\u0000', '\n', 'druhá verze: ', 'r1', 'a', '😀', 'x'];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  let bad = 0;
+  for (let i = 0; i < 400; i++) {
+    let t = '';
+    for (let j = 0; j < 30; j++) t += abc[Math.floor(rnd() * abc.length)];
+    if (tokens(t).join('') !== t || wordTokens(t).join('') !== t) bad++;
+  }
+  eq('random texts: tokens always join back', bad, 0);
   const base = 'Viz [[Petr]] a dál.';
-  const m = mergeText(base, base.replace('[[Petr]]', '[[Pavel]]'), base.replace('dál', 'tam'));
+  const m = mergeField(base, base.replace('[[Petr]]', '[[Pavel]]'), base.replace('dál', 'tam'));
   eq('a renamed link and an edit around it merge', [m.text, m.conflict], ['Viz [[Pavel]] a tam.', false]);
 }
 
