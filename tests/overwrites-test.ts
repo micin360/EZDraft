@@ -441,7 +441,7 @@ const converge = (...es: SyncEngine[]): number => {
 };
 const content = (e: SyncEngine) => {
   const out: Record<string, unknown> = { blocks: e.blocks.toJSON() };
-  for (const c of [...COLLECTIONS, 'f']) out[c] = Object.fromEntries(Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)));
+  for (const c of [...COLLECTIONS, 'f', 'mv']) out[c] = Object.fromEntries(Object.entries(e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)));
   return out;
 };
 const same = (name: string, ...es: SyncEngine[]) => es.slice(1).forEach((e, i) => eq(`${name}: device ${i + 2} has the same document`, content(e), content(es[0])));
@@ -993,6 +993,8 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
       const o = side[1 - i];
       // (Returned to what the other side knew: nothing changed.)
       if (d.hist.slice(o.seenAtWrite, d.wrote).includes(d.shared)) return false;
+      // (The other side wrote the same value itself, then changed it: both agreed before, it was changed knowingly.)
+      if (o.hist.slice(d.seenAtWrite + 1, o.wrote).includes(d.shared)) return false;
       return d.wrote > 0 && d.shared !== day.callTime && !told.includes(d.shared) && o.seenAtWrite < d.wrote;
     });
     const has = (f: string, v: string) => open(p).some((c) => c.place?.field === f && (c.kept === v || c.other === v));
@@ -1002,7 +1004,7 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
       side[0].own && day.title !== side[0].own && !(restarts && has('title', side[0].own)) && `title ${day.title} ≠ ${side[0].own}`,
       side[1].own && day.notes !== side[1].own && !(restarts && (has('notes', side[1].own) || day.notes.startsWith(`${side[1].own} ⟦`))) && `notes ${day.notes} ≠ ${side[1].own}`,
       !restarts && open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
-      lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()}; marks ${JSON.stringify(side[0].e.doc.getMap('mv').toJSON())})`,
+      lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()})`,
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
   }
