@@ -264,7 +264,6 @@ function fixture() {
 {
   const p = newProject([
     { id: 'k1', type: 'scene', text: 'INT. KŮLNA - DEN' },
-    { id: 'a1', type: 'action', text: 'Ticho.' },
     { id: 'k2', type: 'scene', text: 'INT. KŮLNA - DEN' },
     { id: 'c1', type: 'character', text: 'JANA' },
     { id: 'd1', type: 'dialogue', text: 'Kde jsi?' },
