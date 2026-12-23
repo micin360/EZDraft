@@ -1,13 +1,7 @@
-Courier Prime (volný font pod licencí SIL Open Font License, autor Quote-Unquote Apps)
-
-Pokud font není nainstalovaný v systému, stáhněte ho z https://quoteunquoteapps.com/courierprime/
-(nebo z Google Fonts) a vložte sem tyto soubory:
-
-  CourierPrime-Regular.ttf
-  CourierPrime-Bold.ttf
-  CourierPrime-Italic.ttf
-
-Aplikace je pak přibalí do instalačky (a do iPad buildu). Bez nich se použije Courier New.
+Courier Prime (SIL Open Font License 1.1, The Courier Prime Project Authors – licence v OFL-CourierPrime.txt)
+je přibalené písmo scénáře (#356, D-178): CourierPrime-{Regular,Bold,Italic,BoldItalic}-{latin,latin-ext}.woff2
+(latinka a rozšířená latinka – čeština), staženo z Google Fonts (verze v11) 2026-12-22. Má stejnou šířku znaků
+jako Courier New (10 znaků na palec), takže stránkování se nemění.
 
 Inter (SIL Open Font License 1.1, The Inter Project Authors – licence v OFL-Inter.txt) je přibalené
 písmo rozhraní (D-089): Inter-latin.woff2 a Inter-latin-ext.woff2 (proměnná tloušťka 400–700,
