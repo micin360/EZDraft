@@ -37,7 +37,8 @@ await rememberPlaces('b1', { branch: KEY, main: 'local:/projekty/Film.aidraft.js
 
 const sides: StepSideLike[] = [];
 const said: string[] = [];
-let elsewhere: boolean | null = false;
+let elsewhere: boolean | null | 'throw' = false;
+const askedFor: string[] = [];
 let writes = 0;
 const host: BranchHost = {
   project: () => main,
@@ -56,7 +57,11 @@ const host: BranchHost = {
     writes++;
     return 'written';
   },
-  openElsewhere: async () => elsewhere,
+  openElsewhere: async (k) => {
+    askedFor.push(k);
+    if (elsewhere === 'throw') throw new Error('locks');
+    return elsewhere;
+  },
   keepVersion: async () => true,
   applyMerged: (p, side) => {
     main = clone(p);
@@ -136,6 +141,21 @@ await view.mergeRecord(record()!);
 await settle();
 await mergeNow();
 eq('#507: the branch open in another window – merged, the file not written, said', [texts().includes('Třetí z větve.'), files.get(KEY) === was, writes - w0, /otevřený v jiném okně/.test(said.at(-1) ?? '')], [true, true, 0, true]);
+eq('#507: asked about the branch file itself', askedFor.at(-1), KEY);
+
+// Can't be told (no Web Locks / the query failed): as before #507 – the file written, the base moved.
+for (const how of [null, 'throw'] as const) {
+  elsewhere = how;
+  const b = JSON.parse(files.get(KEY)!) as Project;
+  b.blocks.push(B(`x${how}`, 'action', `Další z větve (${how}).`));
+  files.set(KEY, JSON.stringify(b));
+  await settle(5);
+  const w1 = writes;
+  await view.mergeRecord(record()!);
+  await settle();
+  await mergeNow();
+  eq(`#507: open elsewhere unknown (${how}) – the base moved as before`, [writes - w1, JSON.parse(files.get(KEY)!).branch.mt === record()?.m], [1, true]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

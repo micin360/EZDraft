@@ -1382,6 +1382,17 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   await wait(0);
   const key = (f: string) => `local:/doc/AIDraft/x/${f}`;
   eq('#507 otevřeno jinde: soubor jiného okna ano, vlastní ne, neotevřený ne, Disk upravovaný jinde ano', [await A.b.openElsewhere(key('vetev.aidraft.json')), await A.b.openElsewhere(key('hlavni.aidraft.json')), await A.b.openElsewhere(key('jiny.aidraft.json')), await A.b.openElsewhere('drive:D7')], [true, false, false, true]);
+  eq('#507 otevřeno jinde: tentýž soubor zapsaný jinými písmeny a oddělovači', await A.b.openElsewhere('local:\\DOC\\AIDraft\\x\\Vetev.aidraft.json'), true);
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      request: l.request,
+      query: async () => {
+        throw new Error('query failed');
+      },
+    }),
+  });
+  await C.b.start();
+  eq('#507 zámky nejdou zjistit: nevíme (null), ne „neotevřeno“', await C.b.openElsewhere(key('vetev.aidraft.json')), null);
   locks.crash('b');
   release();
   await wait(0);

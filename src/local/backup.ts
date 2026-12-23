@@ -21,7 +21,7 @@
  *
  * Storage and locks are passed in (tests use in-memory fakes); this module never touches `window`.
  */
-import { lockName, type LockApi } from './projectlock';
+import { localLockKey, lockName, type LockApi } from './projectlock';
 
 /** The part of localStorage used here. */
 export interface KV {
@@ -370,8 +370,8 @@ export class WindowBackups {
    * edit lock of the project in this window's backup counts as this window's. `skip`: a backup whose lock
    * this call holds (not a running window).
    */
-  private async openFiles(all: { info: BackupInfo }[], skip?: string): Promise<{ alive: Set<string>; open: Set<string>; mine: Set<string> }> {
-    const { backups: alive, edited, by } = await this.held();
+  private async openFiles(all: { info: BackupInfo }[], skip?: string): Promise<{ alive: Set<string>; open: Set<string>; mine: Set<string>; ok: boolean }> {
+    const { backups: alive, edited, by, ok } = await this.held();
     const me = this.slot ? by.get(lockName.backup(this.slot)) : undefined;
     const ownBackup = (this.slot && all.find((e) => e.info.id === this.slot)?.info.locKey) || null;
     const mine = new Set<string>();
@@ -389,7 +389,7 @@ export class WindowBackups {
       if (me && by.get(lockName.backup(e.info.id)) === me) continue;
       open.add(k);
     }
-    return { alive, open, mine };
+    return { alive, open, mine, ok };
   }
 
   /** The abandoned backups, best first; `elsewhere` / `here` set from the running windows. */
@@ -838,18 +838,25 @@ export class WindowBackups {
   }
 
   /**
+   * A project file (`local:<path>` / `drive:<id>`) open in another running window of this device (#507): its
+   * backup is held by that window, or it holds the project's edit lock (D-071). A local file is matched however
+   * its path is written (letter case, separators – as its locks are). null = can't be told (no Web Locks, or
+   * the browser didn't say which locks are held).
+   */
+  async openElsewhere(locKey: string): Promise<boolean | null> {
+    if (!this.supported) return null;
+    const { open, ok } = await this.openFiles(this.all());
+    if (!ok) return null;
+    const same = (k: string) => (k.startsWith('local:') ? localLockKey(k.slice('local:'.length), '') : k);
+    const want = same(locKey);
+    return [...open].some((k) => same(k) === want);
+  }
+
+  /**
    * The abandoned backups for the Hub (none without Web Locks): work that isn't anywhere else – a project
    * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup (the
    * old single key changed lately excepted: startup leaves it, the Hub shows it – #103).
    */
-  /**
-   * A project file (`local:<path>` / `drive:<id>`) open in another running window of this device (#507): its
-   * backup is held by that window, or it holds the project's edit lock (D-071). null = can't be told (no Web Locks).
-   */
-  async openElsewhere(locKey: string): Promise<boolean | null> {
-    if (!this.supported) return null;
-    return (await this.openFiles(this.all())).open.has(locKey);
-  }
 
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];

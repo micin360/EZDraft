@@ -72,20 +72,18 @@ export interface BranchStep {
 }
 const json = (r: BranchRecord | undefined) => (r ? JSON.stringify(r) : undefined);
 
-/** A record (or none) the same as a step's JSON (or none): by its fields, in one order (#507). */
-function sameRecord(r: BranchRecord | undefined, step: string | undefined): boolean {
-  const canon = (v: unknown) => {
-    const c = v === undefined ? null : cleanBranchRecord(v);
-    return c ? JSON.stringify(c) : undefined;
-  };
-  let want: string | undefined;
+/** A step's record (JSON) as validated; undefined = none (or unreadable). */
+function stepRecord(step: string | undefined): BranchRecord | undefined {
+  if (step === undefined) return undefined;
   try {
-    want = step === undefined ? undefined : canon(JSON.parse(step));
+    return cleanBranchRecord(JSON.parse(step)) ?? undefined;
   } catch {
-    return false;
+    return undefined;
   }
-  return canon(r) === want;
 }
+
+/** What a step of Zpět / Znovu changes of a record that stays (#507): its state and its last merge – never its name. */
+const stateOf = (r: BranchRecord) => JSON.stringify([r.state, r.st, r.m ?? 0]);
 
 /**
  * Sets a branch's state (`merged` also records the merge's time). Returns the step, or null when nothing
@@ -125,14 +123,16 @@ export function applyBranchStep(p: Project, step: BranchStep, dir: 'undo' | 'red
   const to = dir === 'undo' ? step.before : step.after;
   const list = ensureBranches(p);
   const i = list.findIndex((b) => b.id === step.id);
-  // Compared as records, never as text (#507): a record that came through the shared document or a merge has
-  // its fields in another order – the same record, not a collaborator's change.
-  if (!sameRecord(list[i], from)) return 'kept';
-  const rec = to ? cleanBranchRecord(JSON.parse(to)) : null;
-  if (rec) {
-    if (i < 0) list.push(rec);
-    else list[i] = rec;
-  } else if (i >= 0) list.splice(i, 1);
+  const cur = i < 0 ? undefined : list[i];
+  const a = stepRecord(from);
+  const b = stepRecord(to);
+  // Only when the record's state and last merge are still what the step left (#507); a name given meanwhile
+  // (a collaborator, the dialog) never makes the merge's undo skip the record – and it stays.
+  if (!cur !== !a || (cur && a && stateOf(cur) !== stateOf(a))) return 'kept';
+  if (!b) {
+    if (i >= 0) list.splice(i, 1);
+  } else if (!cur) list.push(b);
+  else list[i] = cleanBranchRecord({ ...cur, state: b.state, st: b.st, m: b.m }) ?? b;
   return 'applied';
 }
 
@@ -178,6 +178,8 @@ export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): st
 export const MERGED_BASE = 'brbase:';
 /** Earlier merges' bases kept on this device per branch (the newest; the file has the last one). */
 export const MERGED_BASES_KEPT = 3;
+/** A larger base isn't kept on the device (the storage is shared with unsent work); its merge's undo then offers more. */
+export const MERGED_BASE_MAX = 8 * 1024 * 1024;
 const mergedBaseKey = (id: string, mt: number) => `${MERGED_BASE}${id}:${mt}`;
 
 /**
@@ -186,7 +188,8 @@ const mergedBaseKey = (id: string, mt: number) => `${MERGED_BASE}${id}:${mt}`;
  * base the branch was made with (offers more, never hides a change the main version doesn't have).
  */
 export async function mergeBaseFor(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<string> {
-  if (link.mt !== undefined && rec?.m !== undefined && rec.m !== link.mt) {
+  // Only an earlier merge: a branch file older than the main version's merge (restored) is not in that state.
+  if (link.mt !== undefined && rec?.m !== undefined && rec.m < link.mt) {
     const kept = await getDoc(mergedBaseKey(link.id, rec.m));
     if (kept?.content) return kept.content;
   }
@@ -198,6 +201,7 @@ export async function mergeBaseFor(link: BranchLink, rec?: Pick<BranchRecord, 'm
  * MERGED_BASES_KEPT per branch. Best effort – without it the next merge offers more (nothing is lost).
  */
 export async function keepMergedBase(id: string, mt: number, base: string): Promise<void> {
+  if (base.length > MERGED_BASE_MAX) return;
   if (!(await putDoc({ key: mergedBaseKey(id, mt), content: base }))) return;
   try {
     const prefix = `${MERGED_BASE}${id}:`;

@@ -30,6 +30,7 @@ import {
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
 import { errText } from './local/access';
+import { localLockKey } from './local/projectlock';
 import { sameContent } from './local/merge';
 import { clipGraphemes } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type BranchRecord, type BranchState, type Project } from './types';
@@ -43,6 +44,12 @@ export const SHOW_MAX = 500;
 export interface StepSideLike {
   undo(): void;
   redo(): void;
+}
+
+/** One file however its location key is written (a local path's letter case, separators – as its locks, #507). */
+function sameFile(a: string, b: string | null): boolean {
+  const k = (x: string) => (x.startsWith('local:') ? localLockKey(x.slice('local:'.length), '') : x);
+  return b !== null && k(a) === k(b);
 }
 
 export interface BranchHost {
@@ -558,7 +565,7 @@ export class BranchView {
   private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
     const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
     if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
-    if (src.key === this.host.locKey()) return stays('soubor větve je otevřený v tomto okně');
+    if (sameFile(src.key, this.host.locKey())) return stays('soubor větve je otevřený v tomto okně');
     // Open in another window (#507): that window would save its own link over the moved base unseen.
     if (await this.host.openElsewhere?.(src.key).catch(() => null)) return stays('soubor větve je otevřený v jiném okně, a tak se nepřepsal');
     const next = await nextBase(src.project);
