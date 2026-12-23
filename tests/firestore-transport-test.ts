@@ -313,7 +313,8 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   {
     const { t, got } = await watch('p559b');
     await F.updateDoc(team('p559b'), { people: [], roles: {}, joined: [] });
-    eq('#559 b: a removal is reported at once', await until(() => got.length > 0), true);
+    // The team's listener is refused (no longer in it): checked a moment later (#566 3).
+    eq('#559 b: a removal is reported within seconds', await until(() => got.length > 0, 8_000), true);
     eq('#559 b: … as no access because of the people', got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
     await t.stop();
   }
@@ -324,7 +325,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const { t, got } = await watch('p559c');
     store.set(`invites/p559c~${b}`, { pid: 'p559c', to: b, from: 'a@example.com', title: 'Film', createdAt: 1 });
     await F.updateDoc(team('p559c'), { joined: [] });
-    eq('#559 c: removed and invited again – the new invitation is named', await until(() => got.length > 0) && got, [`noAccess:${NO_ACCESS_INVITED}`]);
+    eq('#559 c: removed and invited again – the new invitation is named', await until(() => got.length > 0, 8_000) && got, [`noAccess:${NO_ACCESS_INVITED}`]);
     await t.stop();
     // … and so is opening it from the Projects page (#560 point 5): never „the link was switched off“.
     const why = await joinCloudProject(userB, 'p559c').then(() => 'joined', (e: unknown) => what(e));
@@ -388,7 +389,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   {
     const { t, got } = await watch('p559h');
     await F.updateDoc(team('p559h'), { people: [], roles: {}, joined: [] });
-    eq('#559 g: removed, the link on (never confirmed) – no access because of the people', await until(() => got.length > 0) && got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    eq('#559 g: removed, the link on (never confirmed) – no access because of the people', await until(() => got.length > 0, 8_000) && got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
     await t.stop();
   }
 
