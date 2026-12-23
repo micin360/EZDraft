@@ -79,6 +79,16 @@ const idKey = (id: Y.ID) => `${id.client}:${id.clock}`;
 /** A version's id as the versions written over it point at it. */
 const verId = (it: Y.Item): Y.ID => Y.createID(it.id.client, it.id.clock + it.length - 1);
 
+/**
+ * Whether version `b` of a key was written after `a` by the same device: it holds what `a` had (`continued` – also when
+ * a collaborator's version was shown in between, so `b` does not point at `a`).
+ */
+function sameLater(a: string, b: string): boolean {
+  const [ca, na] = a.split(':');
+  const [cb, nb] = b.split(':');
+  return ca === cb && Number(na) < Number(nb);
+}
+
 /** The struct holding `id` (versions replaced long ago are joined into one); null = not there. */
 function structAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
   try {
@@ -353,14 +363,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return (field: string, a: string, b: string): -1 | 0 | 1 => {
       all ??= [...anc.of(placeKey(where)).map((r) => ({ id: r.id, v: r.v })), ...tips.map((t) => ({ id: t.id, v: t.value }))];
       const over = (x: string, y: string): boolean => {
-        const old = new Set(all!.filter((r) => fieldOf(where, r.v, field) === x).map((r) => r.id));
-        if (!old.size) return false;
-        return all!.some((r) => {
-          if (fieldOf(where, r.v, field) !== y) return false;
-          const [client, clock] = r.id.split(':').map(Number);
-          const { ids } = chainOf(doc, Y.createID(client, clock));
-          return ids.slice(1).some((i) => old.has(i) && i.startsWith(`${client}:`));
-        });
+        const old = all!.filter((r) => fieldOf(where, r.v, field) === x);
+        return old.length > 0 && all!.some((r) => fieldOf(where, r.v, field) === y && old.some((o) => sameLater(o.id, r.id)));
       };
       const [ab, ba] = [over(a, b), over(b, a)];
       return ab === ba ? 0 : ab ? 1 : -1;
@@ -403,21 +407,22 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         } else found.push(...fieldsOf(where, value, r.other).filter((c) => !later(c.place.field, c.kept, c.other)));
       }
       const records = new Map(found.map((c) => conflictRecord(c, at)));
-      // A version merged here before, written over by its own device that had not seen the merge: the records of
-      // the earlier version are not its edit any more – the same conflict with the later one instead.
+      // Versions merged here before, continued by their own device that had not seen the merge: the records of the
+      // earlier ones are not its edit any more – the same conflict with the later one instead. (The later one holding
+      // the other side's value is that device's merge: the record stays.)
       for (const r of list) {
-        if (typeof r.base !== 'string' || !anc.absorbed(r.base) || r.base.split(':')[0] !== r.came.id.split(':')[0]) continue;
-        const was = anc.get(r.base);
+        const olds = anc.of(placeKey(where)).filter((o) => o.a && sameLater(o.id, r.came.id));
+        if (!olds.length) continue;
         for (const [id, raw] of recs.entries()) {
           if (goneMap.has(id) || resolved.has(id)) continue;
           const rec = parse(raw) as { kind?: unknown; place?: Candidate['place']; kept?: unknown; other?: unknown } | undefined;
           const p = rec?.place;
           if (rec?.kind !== 'value' || !p || p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field) continue;
-          const [x, now] = [fieldOf(where, was, p.field), fieldOf(where, r.came.value, p.field)];
-          if (x === now || (rec.kept !== x && rec.other !== x)) continue;
+          const now = fieldOf(where, r.came.value, p.field);
+          const old = new Set(olds.map((o) => fieldOf(where, o.v, p.field)));
+          if (typeof rec.kept !== 'string' || typeof rec.other !== 'string' || rec.kept === now || rec.other === now || old.has(rec.kept) === old.has(rec.other)) continue;
+          const opposite = old.has(rec.kept) ? rec.other : rec.kept;
           out.gone.add(id);
-          const opposite = rec.kept === x ? rec.other : rec.kept;
-          if (typeof opposite !== 'string' || opposite === now) continue;
           const kept = fieldOf(where, value, p.field) === opposite ? opposite : now;
           records.set(...conflictRecord({ kind: 'value', place: p, kept, other: kept === now ? opposite : now }, at));
         }
@@ -600,7 +605,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (r.type !== type || r.key !== key) continue;
           for (const it of added) {
             const [id, value] = [idKey(verId(it)), valueOf(it)];
-            if (value !== undefined && id.split(':')[0] === r.came.id.split(':')[0] && id !== r.came.id && chainOf(doc, it.origin).ids.includes(r.came.id)) r.came = { id, value };
+            if (value !== undefined && sameLater(r.came.id, id)) r.came = { id, value };
           }
         }
         // The version shown before: the last one older than this transaction, if it was shown then.
@@ -617,6 +622,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
         const over = new Set<string>();
         for (const it of added) for (const id of chainOf(doc, it.origin).ids) over.add(id);
+        // (… and the earlier ones of the same device: its later version holds them.)
+        const ids = added.map((it) => idKey(verId(it)));
+        for (const id of [...ids, ...[...pending.values()].filter((r) => r.type === type && r.key === key).map((r) => r.id)]) if (ids.some((n) => sameLater(id, n))) over.add(id);
         for (const id of over) pending.delete(id);
         const curId = idKey(verId(cur));
         const curChain = chainOf(doc, verId(cur));
