@@ -370,6 +370,8 @@ export interface ZoteroClientOptions {
 /** One action's client: counts its requests and keeps Zotero's Backoff for all of them. */
 export class ZoteroClient {
   requests = 0;
+  /** The newest library version seen per library in this action (Last-Modified-Version, else the items' own). */
+  private readonly versions = new Map<string, number>();
   private backoffUntil = 0;
   /** The user's number on zotero.org (web) – in memory only, never stored. */
   private userId: string | null = null;
@@ -414,6 +416,14 @@ export class ZoteroClient {
       if (r.status < 200 || r.status >= 300) throw new ZoteroError('server', r.status);
       return r;
     }
+  }
+
+  private seen(lib: string, v: number | undefined) {
+    if (v !== undefined && Number.isSafeInteger(v) && v > (this.versions.get(lib) ?? 0)) this.versions.set(lib, v);
+  }
+  /** The library's version as this action saw it (0 = none seen). */
+  libVersion(lib: string): number {
+    return this.versions.get(lib) ?? 0;
   }
 
   /** The address of a library ('u' / 'g<number>'): built from checked numbers only. */
@@ -551,6 +561,7 @@ export class ZoteroClient {
       if (r.status === 404) break;
       const page = r.body.split('\n').map((s) => s.trim()).filter(Boolean);
       if (page.some((k) => !ZOTERO_KEY_RE.test(k))) throw new ZoteroError('not-zotero');
+      this.seen(lib, r.version);
       keys.push(...page);
       if (page.length < 100 || (r.total !== undefined && start + 100 >= r.total)) break;
     }
@@ -564,9 +575,13 @@ export class ZoteroClient {
     for (let i = 0; i < ok.length; i += 50) {
       const r = await this.get(`${this.libPath(lib)}/items`, [['format', 'json'], ['include', 'data,csljson'], ['itemKey', ok.slice(i, i + 50).join(',')], ['limit', '50']]);
       if (r.status === 404) continue;
+      this.seen(lib, r.version);
       for (const v of readList(r.body)) {
         const it = readItem(v);
-        if (it && ok.includes(it.key)) out.push(it);
+        if (it && ok.includes(it.key)) {
+          this.seen(lib, it.ver);
+          out.push(it);
+        }
       }
     }
     return out;
@@ -585,11 +600,17 @@ export class ZoteroClient {
         for (const a of ann.list) {
           const x = readItem(a);
           const q = x && readQuote(x);
-          if (q) out.push(q);
+          if (q) {
+            this.seen(lib, q.ver);
+            out.push(q);
+          }
         }
       } else {
         const q = readQuote(it);
-        if (q) out.push(q);
+        if (q) {
+          this.seen(lib, q.ver);
+          out.push(q);
+        }
       }
     }
     return out;
@@ -629,8 +650,9 @@ export const noteSum = (n: ResearchNote): string => valueHash(stableStringify(no
 
 /**
  * The project's links to Zotero by library: the sources' item keys, the collections imported whole and the
- * newest version written from it (`mark`) – an item of such a collection is new when Zotero changed it after
- * that (added to the collection = a new version): a source the user deleted here doesn't come back.
+ * newest version written from it or seen when writing (`mark`, ZoteroLink.lv) – an item of such a collection is
+ * new when Zotero changed it after that (added to the collection = a new version): a source the user deleted
+ * here doesn't come back.
  */
 export function zoteroLinks(p: Pick<Project, 'research'>): Map<string, { keys: string[]; colls: string[]; mark: number }> {
   const out = new Map<string, { keys: string[]; colls: string[]; mark: number }>();
@@ -640,12 +662,12 @@ export function zoteroLinks(p: Pick<Project, 'research'>): Map<string, { keys: s
     const x = out.get(z.lib) ?? { keys: [], colls: [], mark: 0 };
     if (!x.keys.includes(z.key)) x.keys.push(z.key);
     if (z.coll && !x.colls.includes(z.coll)) x.colls.push(z.coll);
-    x.mark = Math.max(x.mark, z.ver);
+    x.mark = Math.max(x.mark, z.ver, z.lv ?? 0);
     out.set(z.lib, x);
   }
   for (const n of p.research?.notes ?? []) {
     const x = n.zotero && out.get(n.zotero.lib);
-    if (x) x.mark = Math.max(x.mark, n.zotero!.ver);
+    if (x) x.mark = Math.max(x.mark, n.zotero!.ver, n.zotero!.lv ?? 0);
   }
   return out;
 }
@@ -656,8 +678,10 @@ export function zoteroLinks(p: Pick<Project, 'research'>): Map<string, { keys: s
  * import, a source by hand) gets the link and Zotero's fields; else a new source. Quotations the same way,
  * per annotation / note. Nothing is ever deleted. The caller records it as one step of Zpět.
  */
-export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEntry[], now = new Date().toISOString()): ZoteroSummary {
+export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEntry[], now = new Date().toISOString(), libVersion = 0): ZoteroSummary {
   const r = ensureResearch(p);
+  /** The library's version on every link written now (ZoteroLink.lv). */
+  const lv = Number.isSafeInteger(libVersion) && libVersion > 0 ? { lv: libVersion } : {};
   const sum: ZoteroSummary = { added: 0, updated: 0, kept: 0, quotes: 0, quotesUpdated: 0, quotesKept: 0, errors: [] };
   let full = false;
   const linked = (z: ZoteroLink | undefined, key: string) => !!z && z.lib === lib && z.key === key;
@@ -675,11 +699,11 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
         else {
           const base = cleanReference({ ...e.ref, id: cur.id });
           if (base) {
-            r.refs[i] = { ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(coll ? { coll } : {}) } };
+            r.refs[i] = { ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(coll ? { coll } : {}), ...lv } };
             sum.updated++;
           }
         }
-      } else if (coll !== z.coll) r.refs[i] = { ...cur, zotero: { ...z, ...(coll ? { coll } : {}) } };
+      } else if (coll !== z.coll) r.refs[i] = { ...cur, zotero: { ...z, ...(coll ? { coll } : {}), ...lv } };
     } else {
       const dup = findDuplicate(
         r.refs.filter((x) => !x.zotero),
@@ -691,7 +715,7 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
         const base = cleanReference({ ...dup, ...has, id: dup.id, zotero: undefined });
         const j = r.refs.findIndex((x) => x.id === dup.id);
         if (base && j >= 0) {
-          r.refs[j] = { ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(e.coll ? { coll: e.coll } : {}) } };
+          r.refs[j] = { ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(e.coll ? { coll: e.coll } : {}), ...lv } };
           sum.updated++;
         }
         refId = dup.id;
@@ -701,7 +725,7 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
       } else {
         const base = cleanReference({ ...newRef(), ...e.ref, zotero: undefined });
         if (!base) continue;
-        r.refs.push({ ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(e.coll ? { coll: e.coll } : {}) } });
+        r.refs.push({ ...base, zotero: { lib, key: e.key, ver: e.ver, sum: refSum(base), ...(e.coll ? { coll: e.coll } : {}), ...lv } });
         sum.added++;
         refId = base.id;
       }
@@ -722,7 +746,7 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
         const { quote: _q, page: _p, ...rest } = cur;
         const next = cleanResearchNote({ ...rest, ...content, ref: refId, updated: now, zotero: undefined });
         if (!next) continue;
-        r.notes[k] = { ...next, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(next) } };
+        r.notes[k] = { ...next, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(next), ...lv } };
         sum.quotesUpdated++;
         continue;
       }
@@ -731,7 +755,7 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
       const same = r.notes.findIndex((n) => !n.zotero && n.ref === refId && (quote ? n.quote === quote : !n.quote && n.text === q.text.trim()));
       if (same >= 0) {
         const cur = r.notes[same];
-        r.notes[same] = { ...cur, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(cur) } };
+        r.notes[same] = { ...cur, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(cur), ...lv } };
         continue;
       }
       if (r.notes.length >= RESEARCH_NOTES_MAX) {
@@ -740,7 +764,7 @@ export function applyZotero(p: Project, lib: string, entries: readonly ZoteroEnt
       }
       const n = cleanResearchNote(newNote({ ...content, ref: refId }, now));
       if (!n) continue;
-      r.notes.push({ ...n, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(n) } });
+      r.notes.push({ ...n, zotero: { lib, key: q.key, ver: q.ver, sum: noteSum(n), ...lv } });
       sum.quotes++;
     }
   }
@@ -811,14 +835,14 @@ export async function readEntries(
  * update, their new quotations come) and the new items of the collections imported whole. A library the
  * source can't read any more is told, the others go on.
  */
-export async function readUpdate(client: ZoteroClient, p: Pick<Project, 'research'>, progress?: (done: number, all: number) => void): Promise<{ lib: string; entries: ZoteroEntry[]; error?: string }[]> {
+export async function readUpdate(client: ZoteroClient, p: Pick<Project, 'research'>, progress?: (done: number, all: number) => void): Promise<{ lib: string; entries: ZoteroEntry[]; lv: number; error?: string }[]> {
   const links = zoteroLinks(p);
   if (!links.size) return [];
   const libs = new Set((await client.libraries()).map((l) => l.lib));
-  const out: { lib: string; entries: ZoteroEntry[]; error?: string }[] = [];
+  const out: { lib: string; entries: ZoteroEntry[]; lv: number; error?: string }[] = [];
   for (const [lib, { keys, colls, mark }] of links) {
     if (!libs.has(lib)) {
-      out.push({ lib, entries: [], error: lib === 'u' ? 'K vaší knihovně teď není přístup.' : 'Ke skupinové knihovně teď není přístup – její zdroje zůstaly, jak byly.' });
+      out.push({ lib, entries: [], lv: 0, error: lib === 'u' ? 'K vaší knihovně teď není přístup.' : 'Ke skupinové knihovně teď není přístup – její zdroje zůstaly, jak byly.' });
       continue;
     }
     const want = new Map<string, string | undefined>(keys.map((k) => [k, undefined]));
@@ -831,7 +855,7 @@ export async function readUpdate(client: ZoteroClient, p: Pick<Project, 'researc
       const c = want.get(e.key);
       if (c) e.coll = c;
     }
-    out.push({ lib, entries: res.entries });
+    out.push({ lib, entries: res.entries, lv: client.libVersion(lib) });
   }
   return out;
 }

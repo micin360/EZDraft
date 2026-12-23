@@ -1053,7 +1053,8 @@ export interface ResearchNote {
  * anything that identifies the account: `lib` is 'u' (the user's own library, whichever account or the local
  * program) or 'g<number>' (a group); `key` the item's key; `ver` its version when written; `sum` a hash of what
  * was written (an edit here = another hash: the user's edit wins over Zotero's, D-193); `coll` the collection
- * imported whole (its new items come with an update).
+ * imported whole (its new items come with an update); `lv` the library's version when written (an item of that
+ * collection newer than every `lv` / `ver` is new – one deleted here doesn't come back).
  */
 export interface ZoteroLink {
   lib: string;
@@ -1061,6 +1062,7 @@ export interface ZoteroLink {
   ver: number;
   sum: string;
   coll?: string;
+  lv?: number;
 }
 /** A person's name as CSL-JSON has it: family + given, or one literal name (an institution). */
 export interface RefName {
@@ -1174,6 +1176,7 @@ export function cleanZoteroLink(v: unknown): ZoteroLink | undefined {
   const out: ZoteroLink = { lib, key, ver, sum };
   const coll = str(v.coll);
   if (ZOTERO_KEY_RE.test(coll)) out.coll = coll;
+  if (typeof v.lv === 'number' && Number.isSafeInteger(v.lv) && v.lv > 0) out.lv = v.lv;
   return out;
 }
 

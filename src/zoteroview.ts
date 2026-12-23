@@ -429,7 +429,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
       if (state.closed) return;
       let sum = emptySummary();
       if (host.readOnly()) return;
-      host.edit((p) => (sum = applyZotero(p, lib, res.entries)));
+      host.edit((p) => (sum = applyZotero(p, lib, res.entries, undefined, client!.libVersion(lib))));
       if (res.skipped) sum.errors.push(`${plural(res.skipped, 'položka není zdroj', 'položky nejsou zdroje', 'položek nejsou zdroje')} (samostatná poznámka nebo příloha) – vynecháno.`);
       dlg.d.close();
       host.done();
@@ -459,7 +459,7 @@ export async function zoteroUpdate(host: ZoteroHost): Promise<void> {
     if (state.closed || host.readOnly()) return;
     let sum = emptySummary();
     host.edit((p) => {
-      for (const l of libs) sum = addSummary(sum, applyZotero(p, l.lib, l.entries));
+      for (const l of libs) sum = addSummary(sum, applyZotero(p, l.lib, l.entries, undefined, l.lv));
     });
     for (const l of libs) if (l.error) sum.errors.push(l.error);
     dlg.d.close();
