@@ -71,6 +71,13 @@ eq('an empty research says how to start', root.querySelector('.sn-empty')!.textC
 // ---- notes
 bar.querySelector<HTMLButtonElement>('.rs-add-note')!.click();
 eq('a note added, its title focused', [items().length, (document.activeElement as HTMLElement).dataset.field], [1, 'title']);
+// #535: the note's title and quote follow the note's (the script's) language – the device's check only in its own
+// (this DOM's device is English, the project Czech: off).
+{
+  const { systemSpellcheck } = await import('../src/spell/system');
+  const q = root.querySelector<HTMLTextAreaElement>('[data-field="quote"]');
+  eq('#535 title and quote of a Czech note on an English device: no device spelling check', [systemSpellcheck('cs'), field('title').spellcheck, q?.spellcheck], [false, false, false]);
+}
 type(field('title'), 'Kronika 1890');
 type(field('title'), 'Kronika 1891');
 eq('typing renames the list item at once', items(), ['Kronika 1891']);
