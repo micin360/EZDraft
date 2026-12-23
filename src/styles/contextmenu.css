@@ -10,6 +10,9 @@
   border: 1px solid var(--border);
   border-radius: var(--r-3);
   box-shadow: var(--sh-2);
+  /* taller than the window: scrolls inside (max-height set from the window in contextmenu.ts, #483) */
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .ctx-item {
   min-height: var(--ctl-h);
