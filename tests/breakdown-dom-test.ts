@@ -169,6 +169,27 @@ eq('context menu: „Označit pro rozpis“ with every category, removing the ma
 items[1].action!();
 eq('the mark removed, the item stays in the Bible', [p.bible.marks?.map((m) => m.quote), p.bible.entities.length], [['pistole'], 2]);
 ed.undo();
+// #541: a right-click on a mark drawn in the script, without a selection – its removal (the app's menu).
+{
+  const at = a1.indexOf('auto') + 1;
+  const wasOpen = panelOpen;
+  panelOpen = false;
+  eq('#541 marks not drawn (mode off, panel closed): nothing – the native menu stays', mode.menuItemsAt('a1', at), []);
+  mode.set(true);
+  const its = mode.menuItemsAt('a1', at);
+  eq('#541 in the mode, on the marked word: removing its mark', its.map((i) => i.label.startsWith('Odebrat značku rozpisu „auto“')), [true]);
+  eq('#541 … on a word without a mark: nothing (the native menu)', mode.menuItemsAt('a1', 1), []);
+  its[0].action!();
+  eq('#541 … the item removes the mark', p.bible.marks?.map((m) => m.quote), ['pistole']);
+  ed.undo();
+  mode.set(false);
+  panelOpen = true;
+  eq('#541 the panel open (marks drawn): the removal too', [mode.active, mode.menuItemsAt('a1', at).length], [false, 1]);
+  panelOpen = wasOpen;
+  const { readProjectFile } = await import('./css-util');
+  const main = readProjectFile('src/main.ts');
+  eq('#541 main.ts: the script\'s right-click without a selection asks for the marks at the clicked place', /const bdItems = bdId && at \? bdMode\.menuItemsAt\(bdId, at\.offset\) : \[\];\s*if \(bdItems\.length\) \{\s*e\.preventDefault\(\);/.test(main), true);
+}
 
 // ---- the panel
 bd.refresh(true);

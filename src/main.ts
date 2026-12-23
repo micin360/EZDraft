@@ -5481,7 +5481,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 // Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
-// suggestions (#303), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
+// suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
 // with Shift + right-click anywhere – the native menu stays.
 $('#script').addEventListener('contextmenu', (e) => {
   const sel = window.getSelection();
@@ -5505,6 +5505,18 @@ $('#script').addEventListener('contextmenu', (e) => {
             label: 'Pravopis',
             restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
           });
+      });
+      return;
+    }
+    // A breakdown mark drawn in the script (#541): removing it – as with the word selected.
+    const bdId = at ? [...editor.blockOrder()].find(([, i]) => i === at.index)?.[0] : undefined;
+    const bdItems = bdId && at ? bdMode.menuItemsAt(bdId, at.offset) : [];
+    if (bdItems.length) {
+      e.preventDefault();
+      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      showContextMenu(e.clientX, e.clientY, bdItems, {
+        label: 'Rozpis',
+        restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
       });
       return;
     }
