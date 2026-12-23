@@ -208,5 +208,24 @@ const ro = new WorkApp({ ...app['host'], project: () => q, readOnly: () => 'Proj
 const before = side.length;
 eq('read-only project: nothing added, no step, said why', [ro.addSuggested(), workOf(q).statuses.length, side.length - before, notices.at(-1)], [false, 0, 0, 'Projekt je jen pro čtení – úkoly a stavy nejde měnit.']);
 
+// #566: a colleague's shared project (no `share` of its own) – its script status remembered for the guest's card
+// on the Projects page, under the shared id the open session has.
+{
+  const { setWorkMark } = await import('../src/work');
+  const { getSetting } = await import('../src/settings');
+  const g = newProject();
+  const w = ensureWork(g);
+  const done = addStatus(w, 'Hotovo', '#2e7d32');
+  setWorkMark(w, 'p', { s: done });
+  const guest = new WorkApp({ ...app['host'], project: () => g, locKey: () => null, sharedPid: () => 'pGuest566' });
+  guest.remember();
+  eq('#566: the guest\'s card gets the script status of the shared project', getSetting('hubStatus')['share:pGuest566']?.n, 'Hotovo');
+  const unknown = newProject();
+  delete unknown.work;
+  const early = new WorkApp({ ...app['host'], project: () => unknown, locKey: () => null, sharedPid: () => 'pGuest566b' });
+  early.remember();
+  eq('#566: before the shared state is known – nothing remembered', getSetting('hubStatus')['share:pGuest566b'], undefined);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

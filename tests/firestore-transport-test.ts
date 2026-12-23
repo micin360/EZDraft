@@ -512,6 +512,22 @@ const y = Y.encodeStateAsUpdate(other, sv2);
       await w.t.stop();
       await q.t.stop();
     }
+    // #566 b: the link switched off and on again within the moment – the listeners ended, the access is unchanged:
+    // they start again (no reopening), so a later change is heard at once again.
+    visit('p566g');
+    {
+      const { t, got } = await watch('p566g', false);
+      const starts = docListened.filter((x) => x === 'projects/p566g').length;
+      await F.updateDoc(project('p566g'), { link: 'off' });
+      await F.updateDoc(project('p566g'), { link: 'view' });
+      await until(() => docListened.filter((x) => x === 'projects/p566g').length > starts, 8_000);
+      await wait(50);
+      eq('#566 b: off and on again – nothing told, the listeners started again', [got, docListened.filter((x) => x === 'projects/p566g').length - starts, docListening() - listening], [[], 1, 1]);
+      await F.updateDoc(project('p566g'), { link: 'edit' });
+      eq('#566 b: … a later change is heard at once', await until(() => got.length > 0, 1_000) && got, ['role:editor']);
+      await t.stop();
+      eq('#566 b: stopped – no listener left', docListening(), listening);
+    }
     // The project deleted while the link still lets it be read: told at once.
     visit('p566d');
     {

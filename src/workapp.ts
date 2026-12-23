@@ -34,6 +34,8 @@ export interface WorkAppHost {
   prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   /** Where the project is (for the Hub's memory of its status); null = not saved anywhere yet. */
   locKey(): string | null;
+  /** A colleague's shared project open now (it has no `share` of its own): its id – the guest's card (#566). */
+  sharedPid?(): string | null;
   openScene(id: string): void;
   openCard(id: string): void;
 }
@@ -169,10 +171,12 @@ export class WorkApp {
   /** The script's status of the open project, remembered on this device for the Hub (D-174 Q3). */
   remember() {
     const p = this.host.project();
+    // The owner's file carries the share; a colleague's project only the open session knows (#566).
+    const pid = p.share?.pid || this.host.sharedPid?.() || null;
     // A shared project whose section is not known yet (before the shared state, offline) says nothing.
-    if (p.share && !p.work) return;
+    if (pid && !p.work) return;
     // Under every key the Hub shows it by: shared (guests' list) and its file (the owner's card).
-    const keys = [p.share?.pid ? `share:${p.share.pid}` : null, this.host.locKey()].filter((k): k is string => !!k);
+    const keys = [pid ? `share:${pid}` : null, this.host.locKey()].filter((k): k is string => !!k);
     const s = statusOf(workOf(p), scriptMark(p)?.s);
     const map = getSetting('hubStatus');
     const next = keys.reduce((m, k) => withHubStatus(m, k, s ? { n: statusName(s), c: s.color } : null), map);

@@ -599,6 +599,8 @@ export class FirestoreTransport implements Transport {
   ) {}
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
+    this.currentState = currentState;
+    this.dead = false;
     try {
       await this.connect(h, currentState);
     } catch (e) {
@@ -716,9 +718,10 @@ export class FirestoreTransport implements Transport {
       };
       const onErr = (first: () => boolean) => (err: Error) => {
         h.status('error', err.message);
-        if (first()) reject(err);
+        if (first()) return reject(err);
+        this.dead = true; // the listener has ended (#566 b: started again when the access is unchanged)
         // Refused while connected: the access may have changed (#559) – checked a moment later (#566 3).
-        else if (errCode(err) === 'permission-denied') this.settle();
+        if (errCode(err) === 'permission-denied') this.settle();
       };
       this.unsubs.push(
         F.onSnapshot(
@@ -789,7 +792,7 @@ export class FirestoreTransport implements Transport {
           peers.push(x);
         }
         h.peers(peers);
-      }),
+      }, () => void (this.dead = true)),
     );
     // 4. the account's place among the people (#559): a changed role, a removal or the end of sharing is seen
     // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
@@ -816,6 +819,7 @@ export class FirestoreTransport implements Transport {
           // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why, a moment later.
           () => {
             this.teamLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -839,6 +843,7 @@ export class FirestoreTransport implements Transport {
           // Denied (the link switched off – or the sharing is ending): the listener has ended – checked a moment later.
           () => {
             this.projLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -860,6 +865,10 @@ export class FirestoreTransport implements Transport {
   private projLive = false;
   private settleTimer = 0;
   private settleWrite = false;
+  /** A listener of this connection ended (refused, failed): started again when a check finds the access unchanged. */
+  private dead = false;
+  private restarting = false;
+  private currentState: (() => Uint8Array) | null = null;
   private checking = false;
   /** A reason to check came while one was running: checked once more after it. */
   private again = false;
@@ -915,9 +924,13 @@ export class FirestoreTransport implements Transport {
       this.checking = false;
     }
     if (this.h !== h) return;
-    if (e === null) this.quietAt = Date.now();
-    else if (e === undefined) {
-      if (!this.teamLive && !this.projLive && !this.retryTimer)
+    if (e === null) {
+      this.quietAt = Date.now();
+      // The access unchanged, but a listener ended meanwhile (the link switched off and on again, #566 b): the
+      // listeners start again – without them nothing more would be heard until the project is opened again.
+      if (this.dead) void this.restart(h);
+    } else if (e === undefined) {
+      if ((this.dead || (!this.teamLive && !this.projLive)) && !this.retryTimer)
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = 0;
           if (this.h === h) void this.recheck();
@@ -926,6 +939,43 @@ export class FirestoreTransport implements Transport {
       // Reported once: the same role is not reported again on the next change of the people.
       if (e instanceof RoleChangedError) this.role = e.role;
       h.access?.(e);
+    }
+  }
+
+  /**
+   * Starts the listeners again on the same connection (#566 b): what was applied is never applied twice
+   * (`seenUpdates`, `seenParts`; Yjs ignores what it has). A changed access found on the way is reported as by a
+   * check; another failure (offline) is checked again later.
+   */
+  private async restart(h: TransportHandlers) {
+    if (this.h !== h || this.restarting || !this.currentState) return;
+    this.restarting = true;
+    const role = this.role;
+    try {
+      for (const u of this.unsubs) u();
+      this.unsubs = [];
+      clearInterval(this.heartbeat);
+      window.removeEventListener('beforeunload', this.onUnload);
+      this.teamLive = false;
+      this.projLive = false;
+      this.dead = false;
+      await this.connect(h, this.currentState);
+      if (this.h !== h) return;
+      if (this.role !== role) h.access?.(new RoleChangedError(this.role!));
+    } catch (e) {
+      if (this.h !== h) return;
+      for (const u of this.unsubs) u();
+      this.unsubs = [];
+      this.h = h; // still this connection (connect may not have set it again)
+      if (e instanceof NoAccessError || e instanceof SharedGoneError || e instanceof RoleChangedError) return void h.access?.(e);
+      this.dead = true;
+      if (!this.retryTimer)
+        this.retryTimer = window.setTimeout(() => {
+          this.retryTimer = 0;
+          if (this.h === h) void this.recheck();
+        }, RECHECK_RETRY_MS);
+    } finally {
+      this.restarting = false;
     }
   }
 

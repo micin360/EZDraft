@@ -1097,6 +1097,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
+  sharedPid: () => (cloud.isGuest ? (cloud.info?.pid ?? null) : null),
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
     showView('beats');
@@ -2514,6 +2515,7 @@ const cloud = new CloudController({
   mayOpenOwn: () => !store.readOnly,
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  hubShown: () => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -2664,6 +2666,7 @@ const hub = new ProjectsHub({
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
