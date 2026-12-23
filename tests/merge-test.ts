@@ -1640,6 +1640,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // A later save (lineage known): statuses merge as before (D-174) – the copy's change of a status untouched here comes.
   const later = merge3(base, local, copy).project;
   eq('#554 status, a later save: as before (silent)', [later.work?.marks['s:s1'], (later.mergeConflicts ?? []).some((c) => c.place?.col === 'wmark')], [{ s: 'st-sug-review' }, false]);
+  const both = clone(local);
+  both.work!.marks['s:s1'] = { s: 'st-sug-done' };
+  const lb = merge3(base, both, copy).project;
+  eq('#554 status, a later save: changed on both sides = this side\'s, silently (D-174)', [lb.work?.marks['s:s1'], (lb.mergeConflicts ?? []).some((c) => c.place?.col === 'wmark')], [{ s: 'st-sug-done' }, false]);
 }
 {
   // #554: other silent values (a card's position) still decided against the base – taken from the copy, and the message
