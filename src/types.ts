@@ -798,7 +798,13 @@ export interface PageLayout extends PageGeometry {
   breakAnywhere?: true;
   /** A dual dialogue may break across pages, each column with (MORE) / (CONT'D) (#350, D-170); absent = kept whole. */
   splitDual?: true;
+  /** The format template of the script (#356, D-178, scriptformats.ts) other than a film; absent = a film (US or EU by the paper). */
+  format?: StoredFormat;
 }
+
+/** The format templates kept in `pageLayout.format` (#356): the films are told apart by the paper alone. */
+export const STORED_FORMATS = ['play', 'playcz'] as const;
+export type StoredFormat = (typeof STORED_FORMATS)[number];
 
 const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
   if (typeof v !== 'number' || !Number.isFinite(v)) return dflt;
@@ -820,7 +826,8 @@ export function cleanPageLayout(raw: unknown): PageLayout | undefined {
   if (raw.width === 61) out.width = 61;
   if (raw.breakAnywhere === true) out.breakAnywhere = true;
   if (raw.splitDual === true) out.splitDual = true;
-  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && !out.splitDual && isStandardGeometry(out) ? undefined : out;
+  if ((STORED_FORMATS as readonly unknown[]).includes(raw.format)) out.format = raw.format as StoredFormat;
+  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && !out.splitDual && !out.format && isStandardGeometry(out) ? undefined : out;
 }
 
 export const isStandardGeometry = (g: PageGeometry): boolean =>

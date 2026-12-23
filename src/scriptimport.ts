@@ -14,7 +14,7 @@ import { parseFountain } from './fountain';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
-import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, type TitleMeta } from './types';
+import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, STANDARD_GEOMETRY, type StoredFormat, type TitleMeta } from './types';
 import { ZipError } from './unzip';
 import { flatMarks, groupMarks, shiftMany, tidy, type Run, type TextMark } from './textmarks';
 import { alignRuns } from './markcodec';
@@ -79,6 +79,8 @@ export interface ImportResult {
   scriptNotes: { blockId: string; text: string }[];
   /** Formatting of the text (#353, D-175): FDX runs, Fountain emphasis, a Word document's runs. */
   textMarks?: TextMark[];
+  /** The format template an FDX's element settings are exactly (#356, D-178); none = a film. */
+  template?: StoredFormat;
 }
 
 const ext = (name: string) => (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? '').toLowerCase();
@@ -265,7 +267,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const p = parseFdx(decodeText(src.bytes));
       const note = importNote(p);
       if (note) notes.push(note);
-      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [] };
+      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [], ...(p.format ? { template: p.format } : {}) };
     }
     if (format === 'pdf') {
       if (!deps.pdfPages) throw new ImportError('PDF tu teď nejde načíst.');
@@ -358,6 +360,7 @@ export function importedProject(r: ImportResult, pick?: ImportPick, author?: str
   p.meta = { ...p.meta, ...r.meta };
   if (r.sceneLock) p.sceneLock = r.sceneLock;
   if (r.textMarks?.length) p.textMarks = r.textMarks;
+  if (r.template) p.pageLayout = { ...STANDARD_GEOMETRY, format: r.template }; // an FDX's format template (#356)
   applyImported(p, r, pick, author);
   return normalizeProject(JSON.parse(JSON.stringify(p)));
 }
