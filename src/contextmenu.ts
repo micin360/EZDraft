@@ -206,6 +206,9 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   const from = opener ?? (document.activeElement as HTMLElement | null);
   const dialog = typeof from?.closest === 'function' ? from.closest('dialog[open]') : null;
   ((level > 0 ? stack[0]?.parentNode : null) ?? dialog ?? document.body).append(menu);
+  // Never taller than the window: a long menu scrolls inside itself, so every item can be reached
+  // with the mouse – the „Soubor“ menu in a small window (#483). Set before measuring.
+  menu.style.maxHeight = `${Math.max(0, window.innerHeight - 16)}px`;
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   let left = x;
@@ -268,6 +271,19 @@ function onOutside(e: Event) {
 }
 
 function onScroll(e: Event) {
+  // A menu scrolled inside itself (#483): its open submenus no longer sit beside their items – closed;
+  // the focus, if it was in one, back on the item that opened it.
+  const level = stack.indexOf(e.target as HTMLElement);
+  if (level >= 0) {
+    if (stack.length > level + 1) {
+      const opener = openers[level + 1];
+      const inside = stack.slice(level + 1).some((m) => m.contains(document.activeElement));
+      removeLevels(level + 1);
+      // preventScroll: the wheel keeps scrolling – the next arrow key brings the item into view.
+      if (inside) opener?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (!stack.some((m) => m.contains(e.target as Node))) close('scroll');
 }
 
