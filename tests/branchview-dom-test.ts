@@ -79,7 +79,7 @@ const record = () => findBranch(main, 'b1');
 // 1st merge: n1 rejected, n2 taken; archived.
 await view.mergeRecord(record()!);
 await settle();
-eq('1st merge: both paragraphs offered', offered(), ['add:n1', 'add:n2']);
+eq('1st merge: both paragraphs offered (nothing said)', [offered(), said], [['add:n1', 'add:n2'], []]);
 const li = document.querySelector<HTMLElement>('.merge-dialog .mrg-item[data-key="add:n1"]')!;
 li.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true }));
 await mergeNow();
