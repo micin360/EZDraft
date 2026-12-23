@@ -539,9 +539,9 @@ for (const [ca, cb] of [
   [2, 1],
 ] as const) {
   for (const parts of [2, 4]) {
-    for (const readBetween of [true, false]) {
+    for (const readBetween of ['each', 'none', 'first'] as const) {
       for (const lost of [false, true]) {
-        const name = `typing in ${parts} parts, clients ${ca}/${cb}${readBetween ? ', read between' : ''}${lost ? ', common version unknown' : ''}`;
+        const name = `typing in ${parts} parts, clients ${ca}/${cb}${readBetween === 'each' ? ', read between' : readBetween === 'first' ? ', read after the first' : ''}${lost ? ', common version unknown' : ''}`;
         const { a, b } = pairDev(ca, cb);
         const ups: Uint8Array[] = [];
         b.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && ups.push(u)));
@@ -554,10 +554,10 @@ for (const [ca, cb] of [
           Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
           to.e.read(base());
         }
-        for (const u of ups.slice()) {
+        ups.slice().forEach((u, n) => {
           Y.applyUpdate(to.e.doc, u, REMOTE_ORIGIN);
-          if (readBetween) to.e.read(base());
-        }
+          if (readBetween === 'each' || (readBetween === 'first' && !n)) to.e.read(base());
+        });
         ends(name, converge(to.e, b.e));
         same(name, to.e, b.e);
         const p = to.e.read(base());
@@ -566,6 +566,29 @@ for (const [ca, cb] of [
       }
     }
   }
+}
+
+// The other device merged the first part of an edit still being typed; its merge comes back before the rest is
+// delivered: the typing continues over its own part – no conflict of a device with itself.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  const name = `a merge of a part comes back, clients ${ca}/${cb}`;
+  const { a, b } = pairDev(ca, cb);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Titulek A'));
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Popi'));
+  send(b.e, a.e);
+  a.e.read(base()); // merged with „Popi“
+  const p = clone(b.e.read(base()));
+  p.beatBoard.beats[0].text = 'Popis celý';
+  b.e.pushData(p);
+  send(a.e, b.e);
+  b.e.read(base());
+  ends(name, converge(a.e, b.e));
+  same(name, a.e, b.e);
+  const f = a.e.read(base());
+  eq(name, [f.beatBoard.beats[0].title, f.beatBoard.beats[0].text, values(f)], ['Titulek A', 'Popis celý', []]);
 }
 
 // Three devices, the third only watching: it writes nothing and has the same.
@@ -640,6 +663,7 @@ for (const [ca, cb] of [
   send(b.e, a.e);
   pa.beatBoard.beats[0].text = 'Úprava A';
   a.e.pushData(pa);
+  eq('edited over an unread deletion: recorded at once', open(a.e.read(base())).map((c) => c.kind), ['deleted']);
   ends('edited over an unread deletion', converge(a.e, b.e));
   same('edited over an unread deletion', a.e, b.e);
   const p = b.e.read(base());
@@ -666,6 +690,17 @@ for (const [ca, cb] of [
   same(name, a.e, b.e);
   const p = b.e.read(base());
   eq(name, [p.schedule.days.map((x) => x.id), open(p).map((c) => [c.kind, c.place?.col, c.other])], [['d2'], [['deleted', 'strips', 'Oběd ve 13:15']]]);
+}
+
+// A banner added offline to a day deleted meanwhile: it has no day to be shown in – its text is in the record.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.schedule.days = p.schedule.days.filter((x) => x.id !== 'd1')));
+  change(b.e, (p) => void p.schedule.days[0].items.push({ id: 'b2', isBanner: true, bannerKind: 'note', label: 'Přesun na Hrad' } as never));
+  ends('a banner added to a deleted day', converge(a.e, b.e));
+  same('a banner added to a deleted day', a.e, b.e);
+  const p = b.e.read(base());
+  eq('a banner added to a deleted day', [p.schedule.days.map((x) => x.id), open(p).map((c) => [c.kind, c.place?.item, c.other])], [['d2'], [['deleted', 'b2', 'Přesun na Hrad']]]);
 }
 
 // #573: the first alternate of the project, taken into the script and back before anything is read – one alternate on
@@ -715,6 +750,17 @@ for (const switches of [1, 2, 5]) {
   p.alts = [];
   a.e.pushData(p);
   eq('#573 a collaborator\'s alternate not read yet is never deleted', altsFor(a.e.read(base()), 'a1').length, 1);
+}
+// … nor one it knows of, when the project's own list of alternates is not known (an older file replayed).
+{
+  const { a, b } = pairDev(1, 2);
+  change(b.e, (q) => void saveAsAlt(q, q.blocks[1]));
+  send(b.e, a.e);
+  const p = clone(a.e.read(base()));
+  delete p.alts;
+  saveAsAlt(p, p.blocks[0]);
+  a.e.pushData(p);
+  eq('#573 a list started anew never deletes the alternates there', [altsFor(a.e.read(base()), 'a1').length, altsFor(a.e.read(base()), 's1').length], [1, 1]);
 }
 // An alternate deleted here while a collaborator's edit of it was not read yet: it stays (D-172).
 {
