@@ -409,16 +409,20 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const records = new Map(found.map((c) => conflictRecord(c, at)));
       // Versions merged here before, continued by their own device that had not seen the merge: the records of the
       // earlier ones are not its edit any more – the same conflict with the later one instead. (The later one holding
-      // the other side's value is that device's merge: the record stays.)
+      // a value another device wrote is that device's merge, not its edit: the record stays.)
       for (const r of list) {
-        const olds = anc.of(placeKey(where)).filter((o) => o.a && sameLater(o.id, r.came.id));
+        const rows = anc.of(placeKey(where));
+        const olds = rows.filter((o) => o.a && sameLater(o.id, r.came.id));
         if (!olds.length) continue;
+        const client = r.came.id.split(':')[0];
+        const others = [...rows, { id: r.id, v: r.other }, { id: idKey(verId(cur)), v: shown }].filter((o) => o.id.split(':')[0] !== client);
         for (const [id, raw] of recs.entries()) {
           if (goneMap.has(id) || resolved.has(id)) continue;
           const rec = parse(raw) as { kind?: unknown; place?: Candidate['place']; kept?: unknown; other?: unknown } | undefined;
           const p = rec?.place;
           if (rec?.kind !== 'value' || !p || p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field) continue;
           const now = fieldOf(where, r.came.value, p.field);
+          if (others.some((o) => fieldOf(where, o.v, p.field) === now)) continue;
           const old = new Set(olds.map((o) => fieldOf(where, o.v, p.field)));
           if (typeof rec.kept !== 'string' || typeof rec.other !== 'string' || rec.kept === now || rec.other === now || old.has(rec.kept) === old.has(rec.other)) continue;
           const opposite = old.has(rec.kept) ? rec.other : rec.kept;
@@ -486,6 +490,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const base = typeof r.base === 'string' ? anc.get(r.base) : undefined;
       if (base === undefined) return null;
       pending.delete(id);
+      // (Kept: a collaborator may have merged it, and then the later one arrives there and here.)
+      anc.keep([{ id, k, v: r.other, a: 1 }]);
       return { own: r.other, base };
     }
     return null;
@@ -618,6 +624,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // An ordinary later edit: written over the version shown.
         if (prev && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
           pending.delete(idKey(cur.origin));
+          for (const r of [...pending.values()]) if (r.type === type && r.key === key && sameLater(r.id, idKey(verId(cur)))) pending.delete(r.id);
           continue;
         }
         const over = new Set<string>();
