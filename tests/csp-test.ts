@@ -155,5 +155,41 @@ eq('web hosting: no workflow deploys the web (GitHub Pages can\'t send the heade
 const fsPlugin = /name = "tauri-plugin-fs"\r?\nversion = "([^"]+)"/.exec(read('src-tauri', 'Cargo.lock'))?.[1];
 eq('fs plugin: the version whose refusal text isForbidden was checked against', fsPlugin, '2.7.1');
 
+// ---- a dropped file (#543): no path, no access granted – only the bytes of a file the user dropped
+// The native drop is off in every window, so the web view gets HTML drop events with the file's content (a
+// `File`), never a path; no web code listens to Tauri's native drop, and the import reads only the `File`'s
+// bytes – nothing in the fs scope changes (that is widened only by a native dialog, `grant_folder` and the
+// libraries). A drop forged by a script can only carry bytes the page already has: it can't read a path.
+{
+  const windows = conf.app.windows as { label: string; dragDropEnabled?: boolean }[];
+  eq('drop: the native drag and drop is off in the configured window(s)', windows.map((w) => [w.label, w.dragDropEnabled]), [['main', false]]);
+  const winRs = read('src-tauri', 'src', 'windows.rs');
+  eq('drop: every new window takes the main window\'s settings (its drop off too)', /app\.config\(\)\.app\.windows\.iter\(\)\.find\(\|w\| w\.label == MAIN\)\.cloned\(\)/.test(winRs) && /WebviewWindowBuilder::from_config\(app, &config\)/.test(winRs) && !/WebviewWindowBuilder::new\(/.test(winRs), true);
+  const srcFiles = (dir: string): string[] => readdirSync(join(process.cwd(), dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? srcFiles(join(dir, e.name)) : /\.ts$/.test(e.name) ? [join(dir, e.name)] : []));
+  const native = srcFiles('src').filter((f) => /onDragDropEvent|tauri:\/\/drag|tauri:\/\/drop|DragDropEvent/.test(read(f)));
+  eq('drop: no web code listens to Tauri\'s native drop (it would hand over paths)', native, []);
+  const rsFiles = (dir: string): string[] => readdirSync(join(process.cwd(), dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? rsFiles(join(dir, e.name)) : /\.rs$/.test(e.name) ? [join(dir, e.name)] : []));
+  const ownWindows = rsFiles(join('src-tauri', 'src')).filter((f) => /WebviewWindowBuilder::new|drag_and_drop\(|drag_drop_enabled\s*=|on_drag_drop|DragDropEvent/.test(read(f)));
+  eq('drop: no window built or changed outside the main window\'s settings (drop on, a native drop handler)', ownWindows, []);
+  // Overlay configurations (tauri.windows.conf.json, the desktop test's) would replace the windows or the fs plugin's settings.
+  const overlays = readdirSync(join(process.cwd(), 'src-tauri')).filter((f) => /^tauri\..+\.conf\.json$/.test(f) && f !== 'tauri.conf.json');
+  eq('drop: no overlay configuration changes the windows or the fs plugin', overlays.filter((f) => { const c = JSON.parse(read('src-tauri', f)); return !!c.app?.windows || !!c.plugins?.fs; }), []);
+  // A script can't make a window of its own (created by JS a window would have the native drop on by default).
+  const allPerms = readdirSync(join(process.cwd(), 'src-tauri', 'capabilities')).flatMap((f) => (JSON.parse(read('src-tauri', 'capabilities', f)).permissions as (string | { identifier: string })[]).map((p) => (typeof p === 'string' ? p : p.identifier)));
+  eq('drop: no permission lets the web view create a window or a webview', allPerms.filter((p) => /allow-create|webview:default|window:default/.test(p)), []);
+  const cmd = read('src', 'importcmd.ts');
+  const fromFile = cmd.slice(cmd.indexOf('async function fromFile('), cmd.indexOf('/** A file picked in the browser'));
+  eq('drop: the import reads only the dropped File\'s bytes – no path, no fs plugin', [fromFile.includes('await f.arrayBuffer()'), /readImportPath|plugin-fs|readFile|\.path\b|webkitRelativePath/.test(fromFile)], [true, false]);
+  const method = cmd.slice(cmd.indexOf('fromFile(f: File, count = 1) {'), cmd.indexOf('    chooseFile,'));
+  eq('drop: the command a drop calls imports the File through the reader above – never by a path', [/fromFile\(f, status\)/.test(method), /fromPath|readImportPath|\.path\b|invoke\(/.test(method)], [true, false]);
+  const main = read('src', 'main.ts');
+  eq('drop: the window\'s drop goes to that command', /installFileDrop\(\{[^\n]*dropped: \(f, n\) => void scriptImport\.fromFile\(f, n\)/.test(main), true);
+  const img = read('src', 'scriptimageview.ts');
+  const imgDrop = img.slice(img.indexOf('async drop(files: readonly File[]'), img.indexOf('/** The width of the image paragraph'));
+  eq('drop: images dropped into the script are read from their File only', [imgDrop.includes('read: async () => f'), /\.path\b|invoke\(|plugin-fs/.test(imgDrop)], [true, false]);
+  const drop = read('src', 'filedrop.ts');
+  eq('drop: the handler hands on the File objects of the drop only', [/host\.dropped\(files\[0\], files\.length\)/.test(drop), /\.path\b|getData\(|invoke\(|@tauri-apps/.test(drop)], [true, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
