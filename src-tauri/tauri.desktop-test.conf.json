@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "org.aidraft.app.test",
+  "productName": "AIDraft Test",
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["aidraft-test"]
+      }
+    }
+  }
+}
