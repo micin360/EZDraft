@@ -129,5 +129,61 @@ C.comments = [{ id: 'c1', author: 'A', text: 'x', created: '' }, { id: 'c2', aut
 board['renderMain']();
 eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-label')?.endsWith('2 komentáře'), true);
 
+// ---- Alt + the arrows (#512): they move the focused card in every view where a move is allowed, and where it
+// isn't (the edge of the timeline, no lane / act further, the acts in the story's order) they say why.
+{
+  const host2 = document.createElement('div');
+  const bar2 = document.createElement('div');
+  document.body.append(bar2, host2);
+  const b2 = new BeatBoard(host2, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, bar2);
+  const d2 = emptyBoard();
+  const X = newBeat(d2, 'lane1', 0, { title: 'Začátek', length: 4 });
+  const Y = newBeat(d2, 'lane1', 5, { title: 'Další', length: 4 });
+  b2.load(d2);
+  b2.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
+  b2.setVisible(true);
+  await settle();
+  const card = (id: string) => host2.querySelector<HTMLElement>(`.tl-beat[data-beat="${id}"], .ab-card[data-id="${id}"]`)!;
+  const notice = () => {
+    const n = host2.querySelector<HTMLElement>('.bb-notice')!;
+    return n.hidden ? '' : n.textContent;
+  };
+  const press = async (id: string, k: string) => {
+    card(id).dispatchEvent(new KeyboardEvent('keydown', { key: k, altKey: true, bubbles: true, cancelable: true }));
+    await settle();
+  };
+  const startOf = (id: string) => d2.beats.find((x) => x.id === id)!.start;
+  // A card focused not by Tab (selects nothing): Alt+→ still moves it – it is selected first.
+  await new Promise((r) => setTimeout(r, 600));
+  card(Y.id).focus();
+  await settle();
+  const noSel = b2['sel'];
+  await press(Y.id, 'ArrowRight');
+  eq('timeline: Alt+→ on a focused card not selected moves it (selected first)', [noSel, startOf(Y.id), b2['sel']], [null, 5.5, { kind: 'beat', id: Y.id }]);
+  eq('…said to screen readers', host2.querySelector('.bb-sr[aria-live]')!.textContent, 'Další: 5,5–9,5 min');
+  await press(X.id, 'ArrowLeft');
+  eq('timeline: Alt+← at the start says why, nothing moves', [startOf(X.id), notice()], [0, 'Kartička je už na začátku osy.']);
+  await press(X.id, 'ArrowUp');
+  eq('timeline: Alt+↑ in the top lane says why', [d2.beats.find((x) => x.id === X.id)!.laneId, notice()], ['lane1', 'Výš už žádná linka není.']);
+  b2['setOrder']('story');
+  await settle();
+  await press(X.id, 'ArrowLeft');
+  eq('timeline in the story’s order: the first card says why', notice(), 'Kartička je v ději už první.');
+  b2['setMode']('acts');
+  await settle();
+  await press(X.id, 'ArrowRight');
+  eq('acts in the story’s order: Alt+→ says how to change the act', notice(), 'V pořadí podle děje posouvá kartičku Alt+↑ ↓. Do jiného aktu ji posunete v pořadí podle scénáře.');
+  b2['setOrder']('script');
+  await settle();
+  await press(X.id, 'ArrowLeft');
+  eq('acts: Alt+← in the first act says why', notice(), 'Před tímto aktem už žádný akt není.');
+  await press(X.id, 'ArrowUp');
+  eq('acts: Alt+↑ on the first card of its act says why', notice(), 'Kartička je v aktu už první.');
+  await press(X.id, 'ArrowDown');
+  eq('acts: Alt+↓ moves it within its act, said', host2.querySelector('.bb-sr[aria-live]')!.textContent, 'Začátek: Akt 1, 2. z 2');
+  host2.remove();
+  bar2.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

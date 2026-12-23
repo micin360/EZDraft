@@ -169,8 +169,8 @@ eq('the other shortcuts unchanged', ['scene', 'act'].map((t) => typeShortcut(t a
   const xml = toFdx(emptyMeta(), blocks);
   eq('FDX export leaves the note out', [xml.includes('tajné'), shape(parseFdx(xml).blocks)], [false, [['scene', 'INT. A - DEN'], ['action', 'x']]]);
   eq('fdxLeftOut', [fdxLeftOut(blocks), fdxLeftOut(bl([['note', 'a'], ['note', 'b']])), fdxLeftOut(bl([['note', ' ']])), fdxLeftOut(bl([['action', 'a']]))], [
-    'Pracovní poznámka se do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.',
-    '2 pracovní poznámky se do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.',
+    'Pracovní poznámka se do FDX nepřenáší (Final Draft ji nezná) – zůstává v projektu a v exportu Fountain.',
+    '2 pracovní poznámky se do FDX nepřenášejí (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.',
     null,
     null,
   ]);

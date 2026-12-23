@@ -60,6 +60,8 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
   async invoke(cmd: string, args: Args, options?: { headers?: Record<string, string> }) {
     const p = args?.path !== undefined ? norm(String(args.path)) : '';
     switch (cmd) {
+      // A screenplay is read as bytes and decoded like an import (#509); a project as text.
+      case 'plugin:fs|read_file':
       case 'plugin:fs|read_text_file': {
         textReads++;
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
