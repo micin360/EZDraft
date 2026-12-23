@@ -39,6 +39,11 @@
   font-weight: 600;
   color: var(--text-2);
 }
+.tr-spell-off {
+  display: block;
+  font-weight: 400;
+  font-size: var(--fs-mini);
+}
 .tr-list {
   display: flex;
   flex-direction: column;

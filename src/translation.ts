@@ -67,6 +67,20 @@ export const TR_LANGS: readonly { id: string; label: string }[] = [
 /** A language's Czech name (an unknown tag as it is). */
 export const langLabel = (l: string): string => TR_LANGS.find((x) => x.id === l)?.label ?? l;
 
+/**
+ * Whether the translation field may use the device's spelling check (#506): the check of the system / WebView
+ * works in the device's own languages, whatever the field's `lang` says – only a translation into one of them
+ * is checked; into another language it is off (a Czech check over a German text marks right words as wrong).
+ */
+export function trSpellcheck(lang: string, deviceLangs: readonly string[]): boolean {
+  const base = (l: string) => l.trim().toLowerCase().split(/[-_]/)[0];
+  return !!base(lang) && deviceLangs.some((d) => base(d) === base(lang));
+}
+
+/** Why the translation field has no spelling check (#506) – shown above the fields. */
+export const trSpellOff = (lang: string): string =>
+  `Kontrola pravopisu je v polích překladu vypnutá: jazyk ${langLabel(lang)} není mezi jazyky tohoto zařízení a kontrola v jiném jazyce by správný text označila jako chybný. Zapne se, když jazyk přidáte v nastavení jazyků systému.`;
+
 /** Right-to-left scripts (the translation field's direction). */
 export const isRtl = (l: string): boolean => /^(he|ar|fa|ur)(-|$)/.test(l);
 
