@@ -200,6 +200,9 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('join: a page that started with the element starts where its text now is', [j0.pages[1].b, j0.pages[1].o], ['p', 17]);
   eq('… a split phase moves nothing on a join', carryAnchors(lockOf('n', 6), before, joined, 'split'), false);
   eq('no lock: nothing', carryAnchors(undefined, before, joined, 'join'), false);
+  // #511: an element rewritten so that it happens to end with a deleted element's text – no join, nothing carried.
+  const rewritten = [{ id: 'x', type: 'action' as const, text: 'Úvod.' }, { id: 'p', type: 'action' as const, text: 'Úplně jiná věta. Druhá věta tam.' }];
+  eq('#511 a rewritten element ending with a deleted one\'s text: not a join', carryAnchors(lockOf('n', 0), before, rewritten, 'join'), false);
 }
 
 // The saved lock through the one validation (normalizeProject): anchors in order, offsets whole, junk dropped.
