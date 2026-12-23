@@ -100,9 +100,9 @@ function structAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
 }
 
 /** The versions `id` was written over, itself first; `whole` = followed to the item's first version. */
-function chainOf(doc: Y.Doc, id: Y.ID | null): { ids: string[]; whole: boolean } {
+function chainOf(doc: Y.Doc, id: Y.ID | null, max = CHAIN_MAX): { ids: string[]; whole: boolean } {
   const ids: string[] = [];
-  for (let o = id; ids.length < CHAIN_MAX; ) {
+  for (let o = id; ids.length < max; ) {
     if (!o) return { ids, whole: true };
     const x = structAt(doc, o);
     if (!x) return { ids, whole: false };
@@ -363,8 +363,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     let all: { id: string; v: unknown }[] | null = null;
     return (field: string, a: string, b: string): -1 | 0 | 1 => {
       all ??= [...anc.of(placeKey(where)).map((r) => ({ id: r.id, v: r.v })), ...tips.map((t) => ({ id: t.id, v: t.value }))];
+      // Its own value only: one already in the version it was written over is the collaborator's (taken in a merge the
+      // project here may not have read) – writing over that one is never silent.
+      const wrote = (id: string, x: string): boolean => {
+        const [client, clock] = id.split(':').map(Number);
+        const from = Number.isFinite(clock) ? chainOf(doc, Y.createID(client, clock), 2).ids[1] : undefined;
+        const v = from === undefined ? undefined : anc.get(from);
+        return v === undefined || fieldOf(where, v, field) !== x;
+      };
       const over = (x: string, y: string): boolean => {
-        const old = all!.filter((r) => fieldOf(where, r.v, field) === x);
+        const old = all!.filter((r) => fieldOf(where, r.v, field) === x && wrote(r.id, x));
         return old.length > 0 && all!.some((r) => fieldOf(where, r.v, field) === y && old.some((o) => sameLater(o.id, r.id)));
       };
       const [ab, ba] = [over(a, b), over(b, a)];

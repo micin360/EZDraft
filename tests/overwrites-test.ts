@@ -814,7 +814,7 @@ for (const switches of [1, 2, 5]) {
 // device's own field with its last value and no record, and of the field both write no last value lost.
 {
   const bad: string[] = [];
-  for (let seed = 1; seed <= 400 && bad.length < 5; seed++) {
+  for (let seed = 1; seed <= 3000 && bad.length < 5; seed++) {
     let x = seed * 2654435761;
     const rnd = (n: number) => {
       x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
