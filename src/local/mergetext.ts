@@ -133,7 +133,7 @@ export function tokens(t: string): string[] {
   // drops them whole, never half of one.
   const out: string[] = [];
   let last = 0;
-  for (const [s, e] of pieces(t)) {
+  for (const [s, e] of wholePieces(t)) {
     if (s > last) out.push(...(t.slice(last, s).match(WORDS) ?? []));
     out.push(t.slice(s, e));
     last = e;
@@ -146,7 +146,7 @@ const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
 const pieceRe = (): RegExp => new RegExp(`${markerTokenRe().source}|${citeTokenRe().source}`, 'giu');
 
 /** [start, end) of the pieces never split: markers and citations, then links outside them; in order. */
-function pieces(t: string): [number, number][] {
+function wholePieces(t: string): [number, number][] {
   const out: [number, number][] = [];
   for (const m of t.matchAll(pieceRe())) out.push([m.index!, m.index! + m[0].length]);
   if (t.includes('[[')) {
