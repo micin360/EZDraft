@@ -477,6 +477,9 @@ export function researchSkippedMsg(shared: boolean, from: 'script' | 'research')
     : 'Tuto změnu mezitím změnila úprava ve scénáři (třeba citace vrácená Zpět) – zůstala beze změny.';
 }
 
+/** Said by Zpět in the script with nothing to undo there while Rešerše's next Zpět changes citations (#520). */
+export const SCRIPT_UNDO_IN_RESEARCH_MSG = 'Ve scénáři není co vrátit. Poslední změnu citací (třeba smazaný zdroj) vrátíte Zpět v Rešerši (Alt+9, Ctrl+Z).';
+
 export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
@@ -519,6 +522,14 @@ export class ResearchHistory {
   }
   get canRedo() {
     return this.redoStack.length > 0;
+  }
+  /**
+   * Whether the next Zpět of Rešerše changes citations in the script (a cited source deleted with its
+   * citations, #520) – the script's own Zpět never does (its own history, D-149), so it says where it is.
+   */
+  get undoesCites(): boolean {
+    const top = this.undoStack[this.undoStack.length - 1];
+    return !!top && [...top.before.keys()].some((k) => k.startsWith('cite:'));
   }
 
   /**
