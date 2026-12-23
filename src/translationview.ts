@@ -37,6 +37,7 @@ import {
   trKey,
 } from './translation';
 import { ask, isTauri } from './fileio';
+import { deviceSpellLang } from './spell/system';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
   applyMt,
@@ -649,9 +650,9 @@ export class TranslationView {
     return [label, filter, next, mt, exp, more];
   }
 
-  /** The device's spelling check for a translation into `l` (#506). */
+  /** The device's spelling check for a translation into `l` (#506): only in the device check's own language. */
   private spell(l: string): boolean {
-    return trSpellcheck(l, typeof navigator !== 'undefined' ? (navigator.languages?.length ? navigator.languages : [navigator.language ?? '']) : []);
+    return trSpellcheck(l, deviceSpellLang());
   }
 
   private renderRow(r: { block: Block; tr?: { text: string }; state: string }, scene: SceneInfo | undefined, ro: boolean, src: string, l: string): HTMLElement {
@@ -712,7 +713,7 @@ export class TranslationView {
 
     const head = h('div', 'tr-head');
     const trCol = h('div', 'tr-col', `Překlad – ${langLabel(l)}`);
-    if (!this.spell(l)) trCol.append(h('span', 'tr-spell-off muted', trSpellOff(l)));
+    if (!this.spell(l)) trCol.append(h('span', 'tr-spell-off muted', trSpellOff(l, deviceSpellLang())));
     head.append(h('div', 'tr-col', `Originál – ${langLabel(src)}`), trCol);
     const list = h('div', 'tr-list');
     list.setAttribute('role', 'list');

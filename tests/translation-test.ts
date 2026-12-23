@@ -351,18 +351,26 @@ function project(): Project {
   eq('start language: else one the project has, else English (Czech for an English script)', [startLang(p, 'cs', null), startLang(project(), 'en', null), startLang(project(), 'cs', null)], ['fr', 'cs', 'en']);
 }
 
-// #506: the translation field checks spelling only in a language of the device (its check never follows `lang`):
-// a German translation on a Czech device has no check at all – never the Czech one; said why, in the help too.
+// #506: the translation field checks spelling only in the device check's one language (its check never follows
+// `lang`, and the other languages the WebView lists – Chromium adds en-US, en – have no dictionary): a German or
+// an English translation on a Czech device has no check at all – never the Czech one; said why, in the help too.
 {
   const { trSpellcheck, trSpellOff } = await import('../src/translation');
+  const { deviceSpellLang, systemSpellcheck } = await import('../src/spell/system');
   const { readProjectFile } = await import('./css-util');
-  eq('#506 German on a Czech device: off; Czech, English with en-US: on', [trSpellcheck('de', ['cs-CZ']), trSpellcheck('de', ['cs', 'en']), trSpellcheck('cs', ['cs-CZ', 'en']), trSpellcheck('en-GB', ['en-US']), trSpellcheck('de', ['de-AT'])], [false, false, true, true, true]);
-  eq('#506 no languages known: off', [trSpellcheck('cs', []), trSpellcheck('', ['cs'])], [false, false]);
-  eq('#506 the reason names the language', trSpellOff('de').includes('němčina') && trSpellOff('de').includes('vypnutá'), true);
+  eq('#506 the device check is the first language the WebView reports, never the rest of the list', [deviceSpellLang({ language: 'cs-CZ', languages: ['cs-CZ', 'cs', 'en-US', 'en'] }), deviceSpellLang({ languages: ['de-AT', 'en'] }), deviceSpellLang({}), deviceSpellLang(undefined)], ['cs', 'de', '', '']);
+  const cz = deviceSpellLang({ language: 'cs', languages: ['cs', 'en-US', 'en'] });
+  eq('#506 Czech device (en-US, en listed too): German and English off, Czech on', [trSpellcheck('de', cz), trSpellcheck('en', cz), trSpellcheck('en-GB', cz), trSpellcheck('cs', cz)], [false, false, false, true]);
+  eq('#506 English device: English on (en-GB ~ en-US), Czech off', [trSpellcheck('en-GB', 'en-US'), trSpellcheck('en', 'en'), trSpellcheck('cs', 'en-US')], [true, true, false]);
+  eq('#506 nothing known: off', [trSpellcheck('cs', ''), trSpellcheck('', 'cs'), systemSpellcheck(' ', ' ')], [false, false, false]);
+  eq('#506 the reason names both languages', [trSpellOff('en', 'cs').includes('angličtina'), trSpellOff('en', 'cs').includes('čeština'), trSpellOff('en', 'cs').includes('vypnutá'), trSpellOff('de', '').includes('vypnutá')], [true, true, true, true]);
   const view = readProjectFile('src/translationview.ts');
-  eq('#506 the field asks the device check for its language (never spellcheck on for every language)', [/ta\.spellcheck = this\.spell\(l\);/.test(view), /ta\.spellcheck = true/.test(view), /if \(!this\.spell\(l\)\) trCol\.append\(h\('span', 'tr-spell-off muted', trSpellOff\(l\)\)\)/.test(view)], [true, false, true]);
+  eq('#506 the field asks the device check for its language (never spellcheck on for every language, never the list)', [/ta\.spellcheck = this\.spell\(l\);/.test(view), /ta\.spellcheck = true/.test(view), /return trSpellcheck\(l, deviceSpellLang\(\)\);/.test(view), /navigator\.languages/.test(view), /if \(!this\.spell\(l\)\) trCol\.append\(h\('span', 'tr-spell-off muted', trSpellOff\(l, deviceSpellLang\(\)\)\)\)/.test(view)], [true, false, true, false, true]);
+  // The script's fallback to the device check (no own check there) follows the same rule.
+  const spell = readProjectFile('src/spell/spellview.ts');
+  eq('#506 the script falls back to the device check only in its language', [/this\.host\.script\.spellcheck = !own && this\.enabled && systemSpellcheck\(lang\);/.test(spell), /podtrhává systémová kontrola\./.test(spell)], [true, false]);
   const { helpTopics } = await import('../src/helptopics');
-  eq('#506 the help says where the check comes from', helpTopics([], false).find((t) => t.id === 'translation')?.lines.some((x) => x.includes('jazyky zařízení')), true);
+  eq('#506 the help says where the check comes from', helpTopics([], false).find((t) => t.id === 'translation')?.lines.some((x) => x.includes('jazyce zařízení') && x.includes('angličtina na českém zařízení')), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

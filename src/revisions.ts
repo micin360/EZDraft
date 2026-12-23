@@ -235,6 +235,11 @@ export class Revisions {
    */
   private orig = new Map<string, { text: string; marks: string; now: string }>();
   private origOf: { project: Project; rev: string | null } | null = null;
+  /**
+   * Zpět / Znovu put the locked pages' anchors back as they were with the text it restores (#519, D-169): the
+   * next tracking takes them as they are – it does not move them again. Set by a step's side, used up by `track`.
+   */
+  private lockReplayed: { project: Project; changed: boolean } | null = null;
   private layer: HTMLElement;
   private styleEl: HTMLStyleElement;
   private names = new Set<string>();
@@ -251,6 +256,7 @@ export class Revisions {
     // A change not tracked here (a collaborator's, a project loaded): its element's earlier text is no way back.
     for (const b of blocks) if (this.last.has(b.id) && this.last.get(b.id) !== b.text) this.orig.delete(b.id);
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
+    this.lockReplayed = null;
   }
 
   /**
@@ -265,8 +271,12 @@ export class Revisions {
       this.orig.clear();
       this.origOf = { project: p, rev: rs.current ?? null };
     }
-    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements.
-    const lock = this.host.project().pageLock;
+    // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements. Text put back
+    // by Zpět / Znovu came with its anchors (#519): none moved again.
+    const replayed = this.lockReplayed?.project === p ? this.lockReplayed : null;
+    this.lockReplayed = null;
+    const lock = replayed ? undefined : p.pageLock;
+    const lockBefore = lock ? JSON.stringify(lock) : null;
     let changed = carryAnchors(lock, this.last, blocks, 'split');
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
@@ -293,8 +303,24 @@ export class Revisions {
       if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
+    if (replayed?.changed) changed = true;
+    if (lock && lockBefore !== null && JSON.stringify(lock) !== lockBefore) this.lockStep(p, lockBefore, JSON.stringify(lock));
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
     return changed;
+  }
+
+  /**
+   * Anchors of locked pages moved by a local edit (#519): part of the edit's step of Zpět / Znovu (D-169, D-140) –
+   * undone and redone with its text, so the pages get their numbers back. Only while the anchors are as the step
+   * left them (a collaborator's change meanwhile stays; the text is then tracked as any other edit).
+   */
+  private lockStep(p: Project, before: string, after: string) {
+    const put = (from: string, to: string) => {
+      if (this.host.project() !== p || !p.pageLock || JSON.stringify(p.pageLock) !== from) return;
+      p.pageLock = JSON.parse(to) as PageLock;
+      this.lockReplayed = { project: p, changed: true };
+    };
+    this.host.editor.addSide({ undo: () => put(after, before), redo: () => put(before, after) });
   }
 
   currentRevision(): Revision | undefined {

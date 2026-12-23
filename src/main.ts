@@ -217,6 +217,8 @@ const editor = new ScriptEditor($('#script'), {
   lockEnded: (why) => focusView.lockEnded(why),
   // Pictures of image paragraphs (#359, D-177).
   imageUrl: (src: string): string | null => scriptImageUi.urlOf(src),
+  // Cue suggestions (#518): the Bible's characters too – its own and, in an episode, the season's (D-180).
+  knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),

@@ -17,6 +17,7 @@ import { STYLE_KINDS } from './textmarks';
 import { stableStringify } from './cloud/engine';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
+import { baseLang, systemSpellcheck } from './spell/system';
 
 /** Shortcuts (tooltips, the File menu, the palette). */
 export const TR_KEYS = {
@@ -68,18 +69,19 @@ export const TR_LANGS: readonly { id: string; label: string }[] = [
 export const langLabel = (l: string): string => TR_LANGS.find((x) => x.id === l)?.label ?? l;
 
 /**
- * Whether the translation field may use the device's spelling check (#506): the check of the system / WebView
- * works in the device's own languages, whatever the field's `lang` says – only a translation into one of them
- * is checked; into another language it is off (a Czech check over a German text marks right words as wrong).
+ * Whether the translation field may use the device's spelling check (#506): it checks in the device's one
+ * language whatever the field's `lang` says (src/spell/system.ts) – only a translation into that language is
+ * checked; into another one it is off (a Czech check over a German or English text marks right words as wrong).
+ * `device` = the device check's language (`deviceSpellLang()`).
  */
-export function trSpellcheck(lang: string, deviceLangs: readonly string[]): boolean {
-  const base = (l: string) => l.trim().toLowerCase().split(/[-_]/)[0];
-  return !!base(lang) && deviceLangs.some((d) => base(d) === base(lang));
-}
+export const trSpellcheck = (lang: string, device: string): boolean => systemSpellcheck(lang, device);
 
 /** Why the translation field has no spelling check (#506) – shown above the fields. */
-export const trSpellOff = (lang: string): string =>
-  `Kontrola pravopisu je v polích překladu vypnutá: jazyk ${langLabel(lang)} není mezi jazyky tohoto zařízení a kontrola v jiném jazyce by správný text označila jako chybný. Zapne se, když jazyk přidáte v nastavení jazyků systému.`;
+export function trSpellOff(lang: string, device: string): string {
+  const d = baseLang(device);
+  const why = d ? `kontrola pravopisu tohoto zařízení je v jazyce ${langLabel(d)} a správný text v jazyce ${langLabel(lang)} by označila jako chybný` : `jazyk kontroly pravopisu tohoto zařízení nejde zjistit a kontrola v jiném jazyce by správný text označila jako chybný`;
+  return `Kontrola pravopisu je v polích překladu vypnutá: ${why}. Kontroluje se jen překlad do jazyka zařízení (jazyk zobrazení systému).`;
+}
 
 /** Right-to-left scripts (the translation field's direction). */
 export const isRtl = (l: string): boolean => /^(he|ar|fa|ur)(-|$)/.test(l);

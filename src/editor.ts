@@ -150,6 +150,8 @@ export interface EditorEvents {
   lockEnded?(why: 'nav' | 'edit' | 'load'): void;
   /** The URL to draw an image paragraph's picture from (#359, D-177); null / absent = not available (a placeholder). */
   imageUrl?(src: string): string | null;
+  /** Character names known besides the script (the Bible's characters and their aliases, #518) – suggested in a cue. */
+  knownNames?(): readonly string[];
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -2825,7 +2827,7 @@ export class ScriptEditor {
     const others = this.els()
       .filter((e) => e !== c.el)
       .map((e) => ({ type: this.typeOf(e), text: textOf(e) }));
-    const { items, exact } = suggestions(type, text, others);
+    const { items, exact } = suggestions(type, text, others, type === 'character' ? (this.ev.knownNames?.() ?? []) : []);
     if (!items.length) return this.popup.hide();
     // On an empty element the list is only offered (no preselection), so Enter keeps its normal meaning.
     this.popup.show(c.el, items, exact || text.trim() === '', this.caretRect(c.el));
