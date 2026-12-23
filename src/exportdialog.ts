@@ -77,6 +77,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
   const paperNote = form.querySelector<HTMLElement>('.export-paper-note')!;
   const pagesError = form.querySelector<HTMLElement>('.export-pages-error')!;
   const stashNote = form.querySelector<HTMLElement>('.export-stash-note');
+  const notesNote = form.querySelector<HTMLElement>('.export-notes-note');
 
   const format = (): ExportFormat => cleanExportOptions({ format: radios('format').value }).format;
 
@@ -133,6 +134,10 @@ export function createExportDialog(deps: ExportDialogDeps) {
     const paper = paperSel.value === 'a4' || paperSel.value === 'letter' ? paperSel.value : own;
     paperNote.hidden = f !== 'pdf' || paper === own;
     paperNote.textContent = `Projekt má formát ${SIZE_LABEL[own]}: strany výstupu se mohou lišit od editoru. Formát projektu se nemění.`;
+    // Only the revised pages: no working notes (#372, #499) – the option off for it, and said why.
+    const onlyRevised = f === 'pdf' && check('onlyRevised').checked;
+    check('inlineNotes').disabled = onlyRevised;
+    if (notesNote) notesNote.hidden = !onlyRevised;
     if (stashNote) {
       stashNote.textContent = deps.stashNote?.() ?? '';
       stashNote.hidden = !stashNote.textContent;

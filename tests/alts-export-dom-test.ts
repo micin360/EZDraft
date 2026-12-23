@@ -89,6 +89,30 @@ dialog.open('pdf');
 eq('an older stored „alts“ checks it', box.checked, true);
 localStorage.removeItem(EXPORT_LAST_KEY);
 
+// ---- #499: only the revised pages print no working notes – „na okraj“ is off for it, and the dialog says why
+{
+  dialog.open('pdf');
+  const only = form.elements.namedItem('onlyRevised') as HTMLInputElement;
+  const notes = form.elements.namedItem('inlineNotes') as HTMLInputElement;
+  const why = form.querySelector<HTMLElement>('.export-notes-note')!;
+  notes.checked = true;
+  only.checked = false;
+  only.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('#499 all pages: the notes option on offer, no note', [notes.disabled, why.hidden], [false, true]);
+  only.checked = true;
+  only.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('#499 only the revised pages: the notes option off, the reason shown', [notes.disabled, why.hidden, /jen stránek změněných v aktuální revizi[\s\S]*poznámky nezahrnuje/.test(why.textContent ?? '')], [true, false, true]);
+  pick('fountain');
+  eq('#499 … not for another format', why.hidden, true);
+  pick('pdf');
+  only.checked = false;
+  only.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('#499 unticked again: on offer, the choice kept', [notes.disabled, notes.checked, why.hidden], [false, true, true]);
+  notes.checked = false;
+  dlg.close();
+  localStorage.removeItem(EXPORT_LAST_KEY);
+}
+
 // ---- the PDF: the appendix only when asked, never in Sides, pages of this export's paper
 {
   (window as unknown as { print: () => void }).print = () => undefined;

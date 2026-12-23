@@ -345,9 +345,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     // Formatting of the text (#353): highlights only when asked for.
     const fmt = groupMarks(opts.highlight ? project.textMarks : project.textMarks?.filter((m) => m.kind !== 'highlight'));
     project.blocks.forEach((b, i) => {
-      // A working note is never part of the text (D-165): in the margin on request, never in sides.
+      // A working note is never part of the text (D-165): in the margin on request, never in sides, never in
+      // a print of only the revised pages (#372, #499 – neither in the margin nor at the end).
       if (b.type === 'note') {
-        if (opts.inlineNotes && !sides && b.text.trim()) margin.push({ i, page: pag.blockPage[i], line: pag.blockLine?.[i] ?? 0 });
+        if (opts.inlineNotes && !sides && !opts.onlyRevised && b.text.trim()) margin.push({ i, page: pag.blockPage[i], line: pag.blockLine?.[i] ?? 0 });
         return;
       }
       const out = !!layout?.out.has(i);

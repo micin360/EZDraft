@@ -82,6 +82,24 @@ eq('… nothing left over', root.querySelectorAll('.print-wnotes').length, 0);
 print(newProject([B('o', 'note', 'Jen nápad.')]), { inlineNotes: true });
 eq('notes only: in full at the end', texts('.print-wnotes .pn-text'), ['Jen nápad.']);
 
+// #499 (#372): a print of only the revised pages carries no working notes – neither in the margin nor at the end.
+{
+  const rev = JSON.parse(JSON.stringify(noted)) as Project;
+  rev.revisions = {
+    active: false,
+    current: 'r1',
+    list: [{ id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-20T00:00:00Z', locked: false }],
+    marks: { s2: { m: [], l: 'r1' }, a2: { m: [[0, 6, 'r1']] } },
+  };
+  // A long note on the revised page too (it would go to the end in full).
+  rev.blocks.splice(rev.blocks.findIndex((b) => b.id === 'a2'), 0, B('n3', 'note', `DLOUHÁ ${'poznámka na revidované straně '.repeat(60)}`));
+  print(rev, { inlineNotes: true, onlyRevised: true });
+  const printed = root.querySelectorAll('.print-page').length;
+  eq('#499 … with „na okraj“: only the revised page(s), no box, no list at the end, no note text', [printed >= 1 && printed < pages, root.querySelectorAll('.pmn').length, root.querySelectorAll('.print-wnotes').length, root.textContent!.includes('ZKRÁTIT') || root.textContent!.includes('DLOUHÁ')], [true, 0, 0, false]);
+  print(rev, { inlineNotes: true });
+  eq('#499 the whole script with „na okraj“: the notes as before', [root.querySelectorAll('.pmn').length > 0, root.textContent!.includes('ZKRÁTIT')], [true, true]);
+}
+
 // Sides never carry notes.
 print(noted, { inlineNotes: true }, { sceneIds: new Set(['s2']), label: 'SIDES' });
 eq('sides: no box, no list', [root.querySelectorAll('.pmn').length, root.querySelectorAll('.print-wnotes').length, pageText().includes('ZKRÁTIT')], [0, 0, false]);
