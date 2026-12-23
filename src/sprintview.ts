@@ -4,8 +4,10 @@
  * ticks while a sprint runs, ends it by its time or words, and says the summary.
  *
  * Nothing here changes a project: there is no step of Zpět / Znovu to record. A sprint survives a restart
- * (stored on every change; the time the app was closed is a pause), and another window of the app on this
- * device follows the same sprint (`storage` events).
+ * (stored on every change; the time the app was closed is a pause). A sprint belongs to the window it was
+ * started in (#488): it counts only that window's project, its messages and state are shown only there, and
+ * it is stored under that window's own key. A sprint whose window is gone (closed, or not seen for minutes) is
+ * taken by the next window started; the history is one for the device (`storage` events keep it current).
  */
 import {
   activeMs,
@@ -50,6 +52,7 @@ import {
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 
+/** A running sprint of an older app version (one per device); now `ACTIVE_KEY:<window>`, `ACTIVE_KEY:free:<window>` (#488). */
 export const ACTIVE_KEY = 'aidraft.sprint.active';
 export const HISTORY_KEY = 'aidraft.sprint.history';
 export const GOAL_KEY = 'aidraft.sprint.goal';
@@ -57,6 +60,8 @@ export const GOAL_KEY = 'aidraft.sprint.goal';
 const SHOWN = 30;
 /** How often the running sprint's „seen“ is stored (the gap after a restart is a pause). */
 const SEEN_EVERY_MS = 5000;
+/** A window's sprint not seen for this long: its window is gone (a crash) – the next window started takes it. */
+const ORPHAN_MS = SLEEP_GAP_MS;
 
 export interface SprintHost {
   /** Takes typing not yet tracked into the project – `update` is called with the numbers. */
@@ -87,6 +92,19 @@ function readKey(key: string): string | null {
     return null;
   }
 }
+/** The keys of running sprints stored on this device (all windows'). */
+function activeKeys(): string[] {
+  const out: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k === ACTIVE_KEY || k.startsWith(`${ACTIVE_KEY}:`))) out.push(k);
+    }
+  } catch {
+    /* no storage: none */
+  }
+  return out;
+}
 function writeKey(key: string, value: string | null): boolean {
   try {
     if (value === null) localStorage.removeItem(key);
@@ -108,6 +126,10 @@ export class SprintView {
   private ending = false;
   private storeFailed = false;
   private now: () => number;
+  /** This window (#488): its sprint is stored under its own key, never another window's. */
+  private readonly owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  private readonly ownKey = `${ACTIVE_KEY}:${this.owner}`;
+  private readonly freeKey = `${ACTIVE_KEY}:free:${this.owner}`;
 
   constructor(
     private host: SprintHost,
@@ -200,17 +222,21 @@ export class SprintView {
     onSetting('statusWords', () => this.applyPref());
     this.applyPref();
     window.addEventListener('storage', (e) => {
-      if (e.key === null || e.key === ACTIVE_KEY || e.key === HISTORY_KEY) this.reload();
+      if (e.key === null || e.key === this.ownKey || e.key === HISTORY_KEY) this.reload();
     });
-    // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later.
-    window.addEventListener('pagehide', () => this.storeSeen(true));
+    // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later. The window
+    // closed: its sprint is free for the next window started (#488).
+    window.addEventListener('pagehide', () => this.closing());
+    window.addEventListener('pageshow', (e) => {
+      if ((e as PageTransitionEvent).persisted) this.takeBack();
+    });
     document.addEventListener('visibilitychange', () => this.storeSeen(true));
   }
 
   /** At the start of the app: the sprint and the history of this device; a sprint left running is paused. */
   init() {
     this.history = parseHistory(readKey(HISTORY_KEY));
-    const a = parseActive(readKey(ACTIVE_KEY));
+    const a = this.adopt();
     if (a) {
       const w = wake(a, this.now());
       this.active = w.sprint;
@@ -336,7 +362,7 @@ export class SprintView {
     this.ending = true;
     try {
       // Another window of the app may have ended (or replaced) this sprint meanwhile: taken from it.
-      const stored = parseActive(readKey(ACTIVE_KEY));
+      const stored = parseActive(readKey(this.ownKey));
       if (stored && stored.id !== this.active.id) {
         this.active = stored;
         return;
@@ -352,7 +378,7 @@ export class SprintView {
       this.history = addRecord(parseHistory(readKey(HISTORY_KEY)), r);
       const ok = writeKey(HISTORY_KEY, JSON.stringify(this.history));
       this.active = null;
-      writeKey(ACTIVE_KEY, null);
+      writeKey(this.ownKey, null);
       this.result = r;
       this.host.say(
         `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`,
@@ -368,6 +394,8 @@ export class SprintView {
   /** Called every second while a sprint runs. Exported for tests through `tick()`. */
   tick() {
     if (!this.active) return;
+    // Paused: only „seen“ is kept current – the window still has its sprint (never taken by another one).
+    if (this.active.pausedAt !== null) return this.storeSeen(false);
     const now = this.now();
     if (this.slept(now)) return;
     if (this.active.pausedAt === null && dueEnd(this.active, now) === 'time') return this.end('time');
@@ -391,8 +419,15 @@ export class SprintView {
   }
 
   private storeSeen(force: boolean) {
-    if (!this.active || this.active.pausedAt !== null) return;
+    if (!this.active) return;
     const now = this.now();
+    if (this.active.pausedAt !== null) {
+      if (force || now - this.seenStored >= SEEN_EVERY_MS) {
+        this.active = touch(this.active, now);
+        this.store();
+      }
+      return;
+    }
     // Shown again after the computer slept: the gap is a pause, never stored over as time of writing.
     if (this.slept(now)) return;
     if (!force && now - this.seenStored < SEEN_EVERY_MS) return;
@@ -403,24 +438,69 @@ export class SprintView {
   private store() {
     if (!this.active) return;
     this.seenStored = this.active.seen;
-    const ok = writeKey(ACTIVE_KEY, JSON.stringify(this.active));
+    const ok = writeKey(this.ownKey, JSON.stringify(this.active));
     if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.');
     this.storeFailed = !ok;
   }
 
-  /** Another window changed the sprint or the history. */
+  /** Another window changed the history (or took this window's sprint – it was not seen for minutes). */
   private reload() {
     if (this.ending) return;
     this.history = parseHistory(readKey(HISTORY_KEY));
-    const a = parseActive(readKey(ACTIVE_KEY));
-    // The same sprint keeps this window's base (its project); another one is taken as it is.
+    const a = parseActive(readKey(this.ownKey));
+    // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
     this.active = a && this.active && a.id === this.active.id ? { ...a, base: this.active.base } : a;
     this.schedule();
     this.render();
   }
 
+  /**
+   * At the start: a sprint whose window is gone becomes this window's (#488) – one closed (free), one of an
+   * older app version, or one not seen for minutes (its window crashed). The most recently seen one; a sprint
+   * of a window still running is never taken.
+   */
+  private adopt(): ActiveSprint | null {
+    const now = this.now();
+    let best: { key: string; sprint: ActiveSprint } | null = null;
+    for (const key of activeKeys()) {
+      if (key === this.ownKey) continue;
+      const sprint = parseActive(readKey(key));
+      if (!sprint) continue;
+      const gone = key === ACTIVE_KEY || key.startsWith(`${ACTIVE_KEY}:free:`) || now - sprint.seen > ORPHAN_MS;
+      if (gone && (!best || sprint.seen > best.sprint.seen)) best = { key, sprint };
+    }
+    if (!best) return null;
+    // Stored under this window's key first: never lost between the two writes.
+    if (!writeKey(this.ownKey, JSON.stringify(best.sprint))) return best.sprint;
+    writeKey(best.key, null);
+    return best.sprint;
+  }
+
+  /**
+   * The window is closing (the desktop app's close, `pagehide`): its sprint is free for the next window started
+   * (the time closed is a pause).
+   */
+  closing() {
+    this.storeSeen(true);
+    if (!this.active || this.ending) return;
+    if (writeKey(this.freeKey, JSON.stringify(this.active))) writeKey(this.ownKey, null);
+  }
+
+  /** The window shown again from the back-forward cache: its sprint is its own again, unless taken meanwhile. */
+  private takeBack() {
+    if (!this.active) return;
+    const free = parseActive(readKey(this.freeKey));
+    if (free && free.id === this.active.id) {
+      writeKey(this.freeKey, null);
+      this.store();
+    } else if (!parseActive(readKey(this.ownKey))) this.active = null;
+    this.schedule();
+    this.render();
+  }
+
   private schedule() {
-    const run = !!this.active && this.active.pausedAt === null;
+    // Also while paused (#488): „seen“ says the window still has its sprint.
+    const run = !!this.active;
     if (run && !this.timer) this.timer = window.setInterval(() => this.tick(), 1000);
     if (!run && this.timer) {
       window.clearInterval(this.timer);
@@ -449,7 +529,7 @@ export class SprintView {
   private async clearHistory() {
     if (!this.history.length) return this.host.say('Historie sprintů je prázdná.');
     const n = this.history.length;
-    const ok = await this.host.confirm('Vymazat historii sprintů?', `Smaže se ${n} ${n === 1 ? 'záznam' : n <= 4 ? 'záznamy' : 'záznamů'} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
+    const ok = await this.host.confirm('Vymazat historii sprintů?', `${n === 1 ? 'Smaže se 1 záznam' : n <= 4 ? `Smažou se ${n} záznamy` : `Smaže se ${n} záznamů`} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
     if (!ok) return;
     this.history = [];
     writeKey(HISTORY_KEY, null);

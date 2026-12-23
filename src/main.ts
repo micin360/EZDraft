@@ -4677,6 +4677,8 @@ function showView(v: View) {
   if (v !== 'editor' && !split && altsView.isOpen) altsView.open(false);
   if (v !== 'editor' && !split && stashView.isOpen) stashView.open(false);
   editor.hidePopup();
+  // Čtená zkouška stops the moment the script leaves the screen, whichever workspace comes (#487).
+  tableRead.repaint();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
   findBar.refresh();
@@ -5564,6 +5566,8 @@ if (isTauri()) {
       }
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
+      // Its writing sprint is free for the next window started (#488) – not left to `pagehide`.
+      sprintView.closing();
     }),
   );
 }

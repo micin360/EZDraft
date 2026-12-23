@@ -10,6 +10,7 @@ if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTM
 const { SprintView, sprintKey, ACTIVE_KEY, HISTORY_KEY, GOAL_KEY } = await import('../src/sprintview');
 const { getSetting, setSetting } = await import('../src/settings');
 const { SPRINT_KEY, remainingMs } = await import('../src/sprint');
+type Measure = import('../src/sprint').Measure;
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -27,8 +28,17 @@ const stays: string[] = [];
 let answer = true;
 let asked = 0;
 const saved: { name: string; text: string }[] = [];
+let lastAsk = '';
+/** The ids of the running sprints stored on the device (every window's key – #488). */
+const allKeys = () => Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)!);
+const storedIds = () =>
+  allKeys()
+    .filter((k) => k === ACTIVE_KEY || k.startsWith(`${ACTIVE_KEY}:`))
+    .map((k) => (JSON.parse(localStorage.getItem(k)!) as { id: string }).id);
 
-function makeView() {
+/** A window of the app: by default with the shared `project` / `words` / `eighths` (`numbers` = its own project). */
+function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), title: 'Film <b>', words, eighths })) {
+  const mine: string[] = [];
   const bar = document.createElement('footer');
   const chip = document.createElement('button');
   chip.innerHTML = '<span class="st-sprint-text">Sprint</span>';
@@ -37,16 +47,16 @@ function makeView() {
   const v = new SprintView(
     {
       // The app's refresh reports the numbers of the open project.
-      flush: () => v.report({ key: sprintKey(project), title: 'Film <b>', words, eighths }),
-      say: (t, stay) => void (said.push(t), stay && stays.push(t)),
+      flush: () => v.report(numbers()),
+      say: (t, stay) => void (said.push(t), mine.push(t), stay && stays.push(t)),
       save: async (name, text) => void saved.push({ name, text }),
-      confirm: async () => (asked++, answer),
+      confirm: async (_title, message) => (asked++, (lastAsk = message), answer),
       now: () => now,
     },
     chip,
     bar,
   );
-  return { v, chip, bar };
+  return { v, chip, bar, said: mine, report: () => v.report(numbers()) };
 }
 const typed = (v: InstanceType<typeof SprintView>, w: number, e = eighths) => {
   words = w;
@@ -57,7 +67,7 @@ const btn = (v: InstanceType<typeof SprintView>, sel: string) => v.dlg.querySele
 const text = (el: Element) => el.textContent ?? '';
 
 localStorage.clear();
-const { v, chip, bar } = makeView();
+const { v, chip, bar, said: saidHere } = makeView();
 v.init();
 {
   eq('idle: „Sprint“ with the key in its tooltip', [text(chip), chip.title.includes(SPRINT_KEY)], ['Sprint', true]);
@@ -69,7 +79,7 @@ v.init();
   words = 1010;
   btn(v, '[data-act="preset"][data-min="15"]').click();
   eq('a preset starts the sprint and closes the dialog', [v.running?.goal, v.running?.base?.words, v.dlg.open], [{ kind: 'time', minutes: 15 }, 1010, false]);
-  eq('stored on the device at once', JSON.parse(localStorage.getItem(ACTIVE_KEY)!).id, v.running!.id);
+  eq('stored on the device at once', storedIds(), [v.running!.id]);
   eq('the goal is remembered', localStorage.getItem(GOAL_KEY), JSON.stringify({ kind: 'time', minutes: 15 }));
   typed(v, 1060, 84);
   now += 65000;
@@ -88,7 +98,7 @@ v.init();
   eq('its time ran out: ended by itself, in the history', [v.running, v.records.length, v.records[0].end, v.records[0].words, v.records[0].eighths], [null, 1, 'time', 50, 4]);
   eq('the summary is said (words, pages, time) and stays until closed', [said[said.length - 1].startsWith('Sprint skončil (čas vypršel): +50 slov, +4/8 strany za 15:00.'), stays.length], [true, 1]);
   eq('the status bar shows the result until it is seen', [text(chip), chip.classList.contains('done')], ['✓ +50 slov', true]);
-  eq('the running sprint is gone from the device, the record is there', [localStorage.getItem(ACTIVE_KEY), JSON.parse(localStorage.getItem(HISTORY_KEY)!).length], [null, 1]);
+  eq('the running sprint is gone from the device, the record is there', [storedIds(), JSON.parse(localStorage.getItem(HISTORY_KEY)!).length], [[], 1]);
   v.open();
   eq('the dialog: the summary and the history row (the project name as text)', [text(v.dlg.querySelector('.sp-now')!).startsWith('Sprint skončil – +50 slov · +4/8 strany · 15:00'), [...v.dlg.querySelectorAll('tbody td')].map(text).slice(1)], [true, ['15 min', '15:00', '+50', '+4/8 strany', 'čas vypršel', 'Film <b>']]);
   v.dlg.close();
@@ -145,14 +155,14 @@ v.init();
   typed(again.v, 5000); // the first numbers after a restart are only the base
   typed(again.v, 5010);
   eq('counting goes on from the new base', again.v.running?.words, 30);
-  // The first window follows the second (storage event).
-  window.dispatchEvent(new StorageEvent('storage', { key: ACTIVE_KEY }));
-  eq('another window follows the same sprint', v.running?.words, 30);
+  // The window of before the restart (here still in memory) no longer has it: taken by the window started (#488).
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('the sprint moved to the window started; one stored', [v.running, storedIds()], [null, [id]]);
   again.v.stop();
   window.dispatchEvent(new StorageEvent('storage', { key: HISTORY_KEY }));
-  eq('ended in one window: one record, the other window has it too', [again.v.records.length, v.records.length, v.records[0].id], [4, 4, id]);
+  eq('ended in one window: one record, the other window has it too (one history for the device)', [again.v.records.length, v.records.length, v.records[0].id], [4, 4, id]);
   again.v.dlg.close();
-  window.dispatchEvent(new StorageEvent('storage', { key: ACTIVE_KEY }));
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
   eq('…and no sprint runs there either', v.running, null);
 }
 {
@@ -184,6 +194,20 @@ v.init();
   btn(v, '[data-act="clear"]').click();
   await settle();
   eq('clearing asks first; „Zrušit“ keeps the history', [asked, v.records.length], [1, 5]);
+  eq('… it says how many (5: „Smaže se 5 záznamů“)', lastAsk.startsWith('Smaže se 5 záznamů sprintů v tomto zařízení.'), true);
+  // #488: the plural of the verb too – „Smažou se 2 záznamy“, „Smaže se 1 záznam“.
+  const all = localStorage.getItem(HISTORY_KEY)!;
+  const asks: string[] = [];
+  for (const n of [2, 4, 1]) {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify((JSON.parse(all) as unknown[]).slice(0, n)));
+    window.dispatchEvent(new StorageEvent('storage', { key: HISTORY_KEY }));
+    btn(v, '[data-act="clear"]').click();
+    await settle();
+    asks.push(lastAsk.split(' sprintů')[0]);
+  }
+  eq('… 2 / 4 / 1 records', asks, ['Smažou se 2 záznamy', 'Smažou se 4 záznamy', 'Smaže se 1 záznam']);
+  localStorage.setItem(HISTORY_KEY, all);
+  window.dispatchEvent(new StorageEvent('storage', { key: HISTORY_KEY }));
   answer = true;
   btn(v, '[data-act="clear"]').click();
   await settle();
@@ -203,33 +227,71 @@ v.init();
   v.dlg.close();
 }
 {
-  // Two windows: each keeps its own base; one replaced / ended the sprint – the other takes it, one record
+  // Two windows with their own projects (#488): a sprint belongs to the window it was started in – only its
+  // project counted, recorded under its project, its messages and state only there; one history for the device.
   v.start({ kind: 'time', minutes: 45 });
-  const w2 = makeView();
+  const first = v.running!.id;
+  const p2 = { id: 'p2' };
+  let w2words = 50;
+  const w2 = makeView(() => ({ key: sprintKey(p2), title: 'Jiný projekt', words: w2words, eighths: 8 }));
   w2.v.init();
-  typed(v, words + 4); // this window: base = its own project
-  const before = v.running!.base;
-  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ ...v.running!, words: 9, base: { key: 'other-window', words: 1, eighths: 0, layout: '' } }));
-  window.dispatchEvent(new StorageEvent('storage', { key: ACTIVE_KEY }));
-  eq('another window\'s change: its words, this window\'s own base kept', [v.running?.words, v.running?.base], [9, before]);
-  typed(v, words + 1);
-  eq('…so typing here counts from here', v.running?.words, 10);
-  // The other window started another sprint meanwhile (its storage event not here yet): taken, nothing recorded.
-  const n = v.records.length;
-  const other = { ...v.running!, id: 'other-sprint' };
-  localStorage.setItem(ACTIVE_KEY, JSON.stringify(other));
-  v.stop();
-  eq('ended here while another window replaced it: its sprint taken, no record', [v.running?.id, v.records.length], ['other-sprint', n]);
-  // The other window ended it (record stored, active removed) before this one heard: no second record, no second summary.
-  w2.v.init();
-  w2.v.stop();
-  const said0 = said.length;
-  localStorage.setItem(ACTIVE_KEY, JSON.stringify(other)); // this window's storage still had it
-  localStorage.removeItem(ACTIVE_KEY);
-  v.stop();
-  eq('ended in another window first: one record, said once', [v.running, v.records.filter((r) => r.id === 'other-sprint').length, said.slice(said0).filter((x) => x.startsWith('Sprint skončil')).length], [null, 1, 0]);
+  eq('a window started while another one runs its sprint: none here (a running window\'s sprint never taken)', [w2.v.running, text(w2.chip), storedIds()], [null, 'Sprint', [first]]);
+  typed(v, words + 4);
+  w2words = 105;
+  w2.report();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('typing in the other window: never counted here, nothing shown there', [v.running?.words, v.running?.title, w2.v.running, text(w2.chip)], [4, 'Film <b>', null, 'Sprint']);
+  const said1 = w2.said.length;
+  w2.v.start({ kind: 'words', words: 20 });
+  eq('a sprint of its own in the second window: both run, each its own', [w2.v.running?.goal, v.running?.id, storedIds().length, w2.said.slice(said1).some((x) => x.startsWith('Sprint začal'))], [{ kind: 'words', words: 20 }, first, 2, true]);
+  typed(v, words + 2);
+  const vSaid = saidHere.length;
+  w2words = 130;
+  w2.report();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('reached in its window: recorded under its own project with its own words', [w2.v.running, v.records[0]?.title, v.records[0]?.words, v.records[0]?.goal], [null, 'Jiný projekt', 25, { kind: 'words', words: 20 }]);
+  eq('… said in its window only; the first window\'s sprint goes on with its own words', [w2.said.some((x) => x.startsWith('Sprint skončil (cíl splněn)')), v.running?.id, v.running?.words, text(chip).includes('+6 slov')], [true, first, 6, true]);
+  eq('… the first window said nothing of it', saidHere.slice(vSaid).filter((x) => x.startsWith('Sprint')).length, 0);
+  // A window closed: its sprint is free – the next window started takes it (the other windows never do).
+  window.dispatchEvent(new Event('pagehide'));
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('closed: stored as free, no other open window took it', [storedIds(), w2.v.running], [[first], null]);
+  const w3 = makeView();
+  w3.v.init();
+  eq('the next window started takes it', [w3.v.running?.id, storedIds()], [first, [first]]);
+  w3.v.stop();
+  w3.v.dlg.close();
   w2.v.dlg.close();
-  v.dlg.close();
+}
+{
+  // #488: a running sprint of an older app version (one key for the device) is taken at once, however fresh.
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'legacy', goal: { kind: 'time', minutes: 45 }, started: now - MIN, pausedMs: 0, pausedAt: null, seen: now - 1000, words: 3, eighths: 0, base: null, title: 'Film' }));
+  const a = makeView();
+  a.v.init();
+  eq('an older version\'s running sprint: taken by the window started, under its own key', [a.v.running?.id, storedIds(), localStorage.getItem(ACTIVE_KEY)], ['legacy', ['legacy'], null]);
+  // Paused in a window that still runs (its timer keeps „seen“): never taken by a window started minutes later.
+  a.v.togglePause();
+  for (let t = 0; t < 5 * MIN; t += 5000) {
+    now += 5000;
+    a.v.tick();
+  }
+  const b2 = makeView();
+  b2.v.init();
+  eq('a paused sprint of a running window: not taken by a window started 5 min later', [b2.v.running, a.v.running?.id], [null, 'legacy']);
+  // Hidden and shown again from the back-forward cache: its own again.
+  window.dispatchEvent(new Event('pagehide'));
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  const b3 = makeView();
+  b3.v.init();
+  eq('shown again (pageshow): the window has its sprint, no other window took it', [a.v.running?.id, b3.v.running, storedIds()], ['legacy', null, ['legacy']]);
+  // Closed by the desktop app (its close, not only `pagehide`): free for the next window started.
+  a.v.closing();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  const c2 = makeView();
+  c2.v.init();
+  eq('closed by the app: the next window started takes it', [c2.v.running?.id, a.v.running], ['legacy', null]);
+  c2.v.stop();
+  c2.v.dlg.close();
 }
 {
   // Restart after its time ran out: ended at once, recorded with the moment its time ran out
@@ -282,6 +344,7 @@ v.init();
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
+  eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);
@@ -291,7 +354,7 @@ v.init();
   // The command palette (D-151): the sprint's own actions; „Psací sprint…“ with its key comes from the File menu
   const { registeredCommand } = await import('../src/commands');
   const c = (id: string) => registeredCommand(id)!;
-  localStorage.removeItem(ACTIVE_KEY);
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
   const { v } = makeView(); // the app has one: the commands belong to the last one set up
   v.init();
   eq('registered: start 15 / 25 / 45, pause, stop, the word count', ['sprint.start15', 'sprint.start25', 'sprint.start45', 'sprint.pause', 'sprint.stop', 'sprint.liveWords'].map((id) => !!registeredCommand(id)), [true, true, true, true, true, true]);

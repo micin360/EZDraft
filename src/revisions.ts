@@ -228,6 +228,13 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 
 export class Revisions {
   private last = new Map<string, string>();
+  /**
+   * An element's text and marks before its first edit marked by the current revision (#487): when its text is
+   * again exactly that (Zpět, or typed back by hand), the marks it had come back – no asterisk for a paragraph
+   * that is as it was. Kept for one project and one revision; a change not tracked here (a collaborator's) drops it.
+   */
+  private orig = new Map<string, { text: string; marks: string; now: string }>();
+  private origOf: { project: Project; rev: string | null } | null = null;
   private layer: HTMLElement;
   private styleEl: HTMLStyleElement;
   private names = new Set<string>();
@@ -241,6 +248,8 @@ export class Revisions {
 
   /** Accepts the current text as the baseline (after load or remote changes) without marking anything. */
   accept(blocks: Block[]) {
+    // A change not tracked here (a collaborator's, a project loaded): its element's earlier text is no way back.
+    for (const b of blocks) if (this.last.has(b.id) && this.last.get(b.id) !== b.text) this.orig.delete(b.id);
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
   }
 
@@ -251,6 +260,11 @@ export class Revisions {
   track(blocks: Block[], attribute = true): boolean {
     const rs = this.host.project().revisions;
     const rev = attribute && rs.active && rs.current ? rs.current : null;
+    const p = this.host.project();
+    if (this.origOf?.project !== p || this.origOf.rev !== (rs.current ?? null)) {
+      this.orig.clear();
+      this.origOf = { project: p, rev: rs.current ?? null };
+    }
     // Locked pages (#345): anchors carried across Enter / Backspace splitting or joining elements.
     const lock = this.host.project().pageLock;
     let changed = carryAnchors(lock, this.last, blocks, 'split');
@@ -260,15 +274,26 @@ export class Revisions {
       // An anchor inside the element moves with the text (a change to send); a new element has none to move.
       if (this.last.has(b.id) && shiftAnchors(lock, b.id, old, b.text)) changed = true;
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
-      const next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
+      let next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
+      const before = this.orig.get(b.id);
+      // Only while its marks are as the tracking here left them (not changed meanwhile – a collaborator, a step).
+      if (before && before.text === b.text && before.now === JSON.stringify(rs.marks[b.id] ?? null)) {
+        // Back to the text it had before this revision's edits: its marks as they were then.
+        next = (JSON.parse(before.marks) as BlockRevision | null) ?? undefined;
+        this.orig.delete(b.id);
+      } else if (!before && rev && b.type !== 'note' && this.last.has(b.id)) {
+        this.orig.set(b.id, { text: old, marks: JSON.stringify(rs.marks[b.id] ?? null), now: '' });
+      }
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
         if (next) rs.marks[b.id] = next;
         else delete rs.marks[b.id];
         changed = true;
       }
+      const kept = this.orig.get(b.id);
+      if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
-    this.accept(blocks);
+    this.last = new Map(blocks.map((b) => [b.id, b.text]));
     return changed;
   }
 
@@ -370,6 +395,8 @@ export class Revisions {
    * is), or takes every revision's marks off them (`on` false). Returns whether anything changed.
    */
   markSpans(spans: { blockId: string; start: number; end: number }[], on: boolean): boolean {
+    // Marked or unmarked by hand: the element's text coming back no longer gives the older marks back.
+    for (const sp of spans) this.orig.delete(sp.blockId);
     return markSpansIn(this.host.project(), spans, on, (id) => this.last.get(id)?.length);
   }
 
