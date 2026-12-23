@@ -280,17 +280,18 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     e instanceof RoleChangedError ? `role:${e.role}` : e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? `noAccess:${e.message}` : String(e);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
+    const members: string[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
-    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)) }, () => new Uint8Array());
+    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
     await wait(10);
-    return { t, got };
+    return { t, got, members };
   };
   const listening = docListening();
 
   // a) Editor -> Čtenář: reported once as the new role.
   shared('p559a');
   {
-    const { t, got } = await watch('p559a');
+    const { t, got, members } = await watch('p559a');
     eq('#559 a: an accepted person listens to the team (one listener)', docListening() - listening, 1);
     await F.updateDoc(team('p559a'), { roles: { [b]: 'viewer' } });
     eq('#559 a: a role changed by the owner is reported at once', await until(() => got.length > 0), true);
@@ -299,6 +300,10 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     await F.updateDoc(team('p559a'), { people: [b, 'c@example.com'], roles: { [b]: 'viewer', 'c@example.com': 'editor' } });
     await wait(20);
     eq('#559 a: a change that keeps the role (another person invited) is not reported again', got, ['role:viewer']);
+    // Made a Správce (the same role to the rules as an editor): told as the place among the people, no read.
+    await F.updateDoc(team('p559a'), { roles: { [b]: 'admin', 'c@example.com': 'editor' } });
+    await wait(20);
+    eq('#560 4: the place among the people is told as it changes (Čtenář, then Správce)', members, ['viewer', 'admin']);
     await t.stop();
     eq('#559 a: stopped – no listener left', docListening(), listening);
   }

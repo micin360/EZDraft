@@ -471,7 +471,7 @@ export class CollabSession {
     this.ready = true;
     this.sendPresence();
     // A change reported while connecting (its own role is no change): handled now.
-    const pending = this.pendingAccess;
+    const pending = this.pendingAccess as Error | null; // set by the handlers meanwhile
     this.pendingAccess = null;
     if (pending && !(pending instanceof RoleChangedError && pending.role === this.role)) return void this.accessChanged(pending);
     // Connected again after the access was lost (#559): the project may be edited again.

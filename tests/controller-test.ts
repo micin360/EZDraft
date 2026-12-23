@@ -3454,6 +3454,19 @@ for (const role of ['owner', 'editor'] as const) {
     await wait(10);
     eq('#559 session: another role -> reopened with it, the same role -> nothing; ended -> gone', got, ['role:viewer', 'gone']);
     await s.stop();
+    // Reported while still connecting (before the session counts as connected): handled once connected.
+    class EarlyTransport extends GateTransport {
+      async start(h: TransportHandlers) {
+        await super.start(h);
+        h.access!(new RoleChangedError('viewer'));
+      }
+    }
+    const early: string[] = [];
+    const s2 = new CollabSession(new EarlyTransport(), 'editor', me, { remote() {}, peers() {}, status() {}, roleChanged: (r) => void early.push(r) });
+    await s2.start(project());
+    await wait(10);
+    eq('#559 session: a change reported while connecting is handled once connected', early, ['viewer']);
+    await s2.stop();
   }
 
   // b) The controller: no access now -> read-only at once with a clear message; back -> editable again.
