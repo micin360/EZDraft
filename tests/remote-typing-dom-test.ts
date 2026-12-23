@@ -201,6 +201,14 @@ const div = () => document.body.appendChild(document.createElement('div'));
   eq('… and goes to its revision, not to the place it had', p.revisions.list.map((r) => [r.id, r.name]), [['r2', 'Druhá od B']]);
   eq('… the dialog drawn again after it', names().length, 1);
 
+  // Only focused, nothing written (no change event): what waited is drawn once the field is left.
+  names()[0].focus();
+  remote((q) => (q.revisions.list[0].name = 'Přejmenoval A'), () => v.refresh());
+  eq('Revize: under a focused name the drawing waits', names()[0].value, 'Druhá od B');
+  names()[0].blur();
+  await settle();
+  eq('… and is done after it', names()[0].value, 'Přejmenoval A');
+
   const pal = () => [...dlg.querySelectorAll<HTMLInputElement>('.rev-pal-list .rev-name')];
   const was = paletteOf(p.revisions).map((c) => c.name);
   const c3 = pal()[3];
@@ -280,6 +288,13 @@ const div = () => document.body.appendChild(document.createElement('div'));
   const old = field()[1];
   old.focus();
   type(old, 'noční');
+  // Chromium sends `blur` to a focused field taken out of the page (happy-dom doesn't): no save by that.
+  const list = old.closest('.hr-row')!.parentElement!;
+  const replace = list.replaceChildren.bind(list);
+  list.replaceChildren = (...n: (Node | string)[]) => {
+    (document.activeElement as HTMLElement | null)?.dispatchEvent(new Event('blur'));
+    replace(...n);
+  };
   remote((q) => void q.scriptColors!.rules.shift(), () => v.refresh());
   eq('Barvy: the text being written stays after the redraw, nothing saved yet', [field().map((x) => x.value), document.activeElement === field()[0], steps], [['noční'], true, 0]);
   field()[0].blur(); // no typing since the redraw: the browser sends no change
