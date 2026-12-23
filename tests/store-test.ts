@@ -4526,7 +4526,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       await putDoc({ key: `base:local:${path}`, content: newer, version: 'nova' });
       const was = files.get(path);
       B.store.changed();
-      eq('#494: a newer app\'s record -> not written', [await B.store.save(), kept.length, files.get(path) === was], [false, 0, true]);
+      await B.store.save();
+      // (#128: the own work kept as its own project instead – never lost.)
+      eq('#494: a newer app\'s record -> the file not written, the own work kept', [files.get(path) === was, kept.every((k) => n(k.p, 'Neuloženo.') === 1)], [true, true]);
       B.store.set({ kind: 'memory' }, 'x');
       const { B: B2 } = await setup('O494G');
       await otherSaves('O494GC', 'Jiná instance G.');
