@@ -1,5 +1,5 @@
 {
- "level": 34,
+ "level": 35,
  "shape": {
   "Project": [
    "alts",
@@ -472,7 +472,8 @@
    "text",
    "title",
    "tpl",
-   "updated"
+   "updated",
+   "zotero"
   ],
   "Project.research.notes.links": [
    "id",
@@ -487,6 +488,14 @@
    "character",
    "general",
    "location"
+  ],
+  "Project.research.notes.zotero": [
+   "coll",
+   "key",
+   "lib",
+   "lv",
+   "sum",
+   "ver"
   ],
   "Project.research.refs": [
    "accessed",
@@ -507,7 +516,8 @@
    "type",
    "url",
    "volume",
-   "year"
+   "year",
+   "zotero"
   ],
   "Project.research.refs.authors": [
    "family",
@@ -518,6 +528,14 @@
    "family",
    "given",
    "literal"
+  ],
+  "Project.research.refs.zotero": [
+   "coll",
+   "key",
+   "lib",
+   "lv",
+   "sum",
+   "ver"
   ],
   "Project.research.cites": [
    "blockId",
