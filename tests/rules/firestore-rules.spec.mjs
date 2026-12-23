@@ -435,6 +435,27 @@ await check('D-191 owner e-mail: the owner writes its own', updateDoc(doc(own, '
 await check('D-191 owner e-mail: a new project with another’s is refused', setDoc(doc(stranger, 'projects/l2'), { owner: 'str', ownerEmail: 'boss@example.com', link: 'off', visitors: [], stateVersion: '', title: 'N' }), false);
 await check('D-191 owner e-mail: a new project without it is refused', setDoc(doc(stranger, 'projects/l3'), { owner: 'str', link: 'off', visitors: [], stateVersion: '', title: 'N' }), false);
 
+// Notification marks of an account (#357, D-182): only the account itself.
+{
+  const me = ctx('nme');
+  const other = ctx('noth');
+  const marks = { p: { 'p:abc': { r: 5, m: 'all', t: 6 } } };
+  await check('notify: the account writes its own marks', setDoc(doc(me, 'notifyState/nme'), marks), true);
+  await check('notify: … and reads them', getDoc(doc(me, 'notifyState/nme')), true);
+  await check('notify: another account may not read them', getDoc(doc(other, 'notifyState/nme')), false);
+  await check('notify: … nor write them', setDoc(doc(other, 'notifyState/nme'), marks), false);
+  await check('notify: an unverified account may not write', setDoc(doc(ctx('nme', 'nme@example.com', false), 'notifyState/nme'), marks), false);
+  await check('notify: signed out = nothing', getDoc(doc(env.unauthenticatedContext().firestore(), 'notifyState/nme')), false);
+  await check('notify: nothing but the marks', setDoc(doc(me, 'notifyState/nme'), { ...marks, extra: 1 }), false);
+  await check('notify: the marks are a map', setDoc(doc(me, 'notifyState/nme'), { p: 'x' }), false);
+  const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`p:${i}`, { r: 1, m: 'all', t: 1 }]));
+  await check('notify: at most 500 projects', setDoc(doc(me, 'notifyState/nme'), { p: many }), false);
+  await check('notify: an unverified account may not read', getDoc(doc(ctx('nme', 'nme@example.com', false), 'notifyState/nme')), false);
+  await check('notify: another account may not delete them', deleteDoc(doc(other, 'notifyState/nme')), false);
+  await check('notify: nobody lists the accounts’ marks', getDocs(collection(me, 'notifyState')), false);
+  await check('notify: the account deletes its marks', deleteDoc(doc(me, 'notifyState/nme')), true);
+}
+
 await env.cleanup();
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

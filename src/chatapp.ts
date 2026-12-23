@@ -1,0 +1,562 @@
+/**
+ * Chat and notifications in the app (#357, D-182): the wiring between the project, the chat panel, the
+ * notification centre, the account's read marks (notifysync.ts), the progress report, the weekly report into
+ * the chat and the writing reminder. main.ts gives what it owns (the project, read-only, the account, the
+ * editor's history for the project option, opening places); everything else is here.
+ */
+import type { StepSide } from './editor';
+import { getAuthor, setAuthor } from './identity';
+import { registerCommands } from './commands';
+import type { MenuItem } from './contextmenu';
+import { projectPid, uid, type Project } from './types';
+import type { WorkPerson } from './workdata';
+import { knownPeople, personOf } from './work';
+import type { ChatQuote } from './chatdata';
+import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, newMessage, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
+import { ChatView, CHAT_KEYS } from './chatview';
+import { badgeCount, baseline, isUnread, kindText, notificationsOf, projectKey, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
+import { NotifyView } from './notifyview';
+import { firestoreBackend, NotifyStore, STATE_KEY } from './cloud/notifysync';
+import {
+  DAILY_KEY,
+  measureDaily,
+  parseDaily,
+  parseReminder,
+  parseReminderState,
+  parseSnaps,
+  rebaseDaily,
+  REMINDER_KEY,
+  REMINDER_STATE_KEY,
+  reminderDue,
+  reminderShown,
+  reminderSnoozed,
+  reminderText,
+  reportText,
+  SNAP_KEY,
+  wordsToday,
+  type DailyLog,
+  type ReminderPrefs,
+  type Snap,
+} from './progress';
+import { ProgressView } from './progressview';
+import { HISTORY_KEY } from './sprintview';
+import { parseHistory } from './sprint';
+
+export interface ChatAppHost {
+  project(): Project;
+  /** Why nothing may be changed now (read-only, a reader of a shared project …), else null. */
+  readOnly(): string | null;
+  /** The account signed in now. */
+  user(): { uid: string } | null;
+  /** People connected to the shared project now. */
+  peers(): WorkPerson[];
+  /** The project's data changed: saved, sent. */
+  changed(): void;
+  /** Records a step of the editor's Zpět / Znovu (the project option of the weekly report). */
+  recordSide(side: StepSide): void;
+  notice(text: string): void;
+  prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
+  locKey(): string | null;
+  openNote(id: string): void;
+  openCard(id: string): void;
+  openTasks(): void;
+  startSprint(): void;
+  /** The script's numbers now. */
+  numbers(): { pages: number; scenes: number; words: number };
+}
+
+/** How long „Označit vše jako přečtené“ waits before uploading (its Zpět is offered 10 s). */
+export const UNDO_READ_MS = 12_000;
+/** A shared project with no colleague's change since opening: the weekly report waits at most this long. */
+export const SHARED_WAIT_MS = 120_000;
+export const UNDO_SKIPPED = 'Zprávu mezitím změnil kolega (nebo ji z historie vytlačily novější) – zůstala beze změny.';
+
+function readJson(k: string): unknown {
+  try {
+    const raw = localStorage.getItem(k);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+function readRaw(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function writeJson(k: string, v: unknown): void {
+  try {
+    localStorage.setItem(k, JSON.stringify(v));
+  } catch {
+    /* storage unavailable: applies until the app closes */
+  }
+}
+
+export class ChatApp {
+  readonly chat: ChatView;
+  readonly center: NotifyView;
+  readonly progress: ProgressView;
+  readonly store: NotifyStore;
+  readonly history = new ChatHistory();
+  private list: Notif[] = [];
+  private known = new Set<string>();
+  private listFor: Project | null = null;
+  private timer = 0;
+  private daily: DailyLog;
+  private dailyTimer = 0;
+  /** The shared project's state has been shown since it was opened (the weekly report waits for it). */
+  private sharedShown = false;
+  private openedAt = Date.now();
+  private reminderBar: HTMLElement | null = null;
+
+  constructor(private host: ChatAppHost) {
+    this.daily = parseDaily(readJson(DAILY_KEY));
+    this.store = new NotifyStore(firestoreBackend(() => host.user()), () => this.update(true));
+    this.chat = new ChatView({
+      messages: () => chatOf(host.project()),
+      writeBlocked: () => this.blocked(),
+      mine: (m) => isMineMsg(m, this.me()),
+      canDelete: (m) => canDelete(m, this.me(), this.isOwner()),
+      names: () => this.names(),
+      send: (t, q) => this.send(t, q),
+      remove: (id) => this.remove(id),
+      undo: () => this.undo(),
+      redo: () => this.redo(),
+      seen: () => this.seenChat(),
+      closed: () => this.paintBadges(),
+    });
+    this.center = new NotifyView({
+      list: () => this.list,
+      unread: (n) => isUnread(n, this.state(), this.store.opened),
+      mute: () => this.state()?.m ?? 'all',
+      setMute: (m) => this.setMute(m),
+      readAll: () => this.readAll(),
+      open: (n) => this.openNotif(n),
+      progress: () => this.progress.open(),
+    });
+    this.progress = new ProgressView({
+      report: (from, to) => this.reportFor(from, to, true),
+      reported: () => this.snapNow(),
+      copy: async (t) => {
+        try {
+          await navigator.clipboard.writeText(t);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      sendToChat: (t) => this.send(t, null),
+      chatBlocked: () => this.blocked(),
+      weekly: () => !!host.project().chatOpts?.weekly,
+      setWeekly: (on) => this.setWeekly(on),
+      reminder: () => parseReminder(readJson(REMINDER_KEY)),
+      setReminder: (r) => writeJson(REMINDER_KEY, parseReminder(r)),
+      wordsToday: () => wordsToday(this.daily, Date.now()),
+      say: (t) => host.notice(t),
+    });
+    document.getElementById('btn-chat')?.addEventListener('click', () => this.chat.toggle());
+    const bell = document.getElementById('btn-notify');
+    if (bell) bell.addEventListener('click', () => this.center.toggle(bell));
+    window.addEventListener('storage', (e) => {
+      if (e.key === STATE_KEY) this.store.reloadLocal();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') void this.store.flush();
+      else void this.store.tick();
+    });
+    window.addEventListener('pagehide', () => void this.store.flush());
+    window.setInterval(() => this.tick(), 60_000);
+    window.setTimeout(() => this.tick(), 5000);
+    this.registerCommands();
+  }
+
+  // ------------------------------------------------------------------ who
+
+  /** Me: the author's name and, when signed in, the account (as the assignments – D-174). */
+  me(): WorkPerson | null {
+    return personOf(getAuthor(), this.host.user()?.uid ?? null);
+  }
+
+  /** The project's owner (moderates the chat – D-182 Q2): the account that shares it; a project not shared is the user's own. */
+  isOwner(): boolean {
+    const s = this.host.project().share;
+    return !s || (!!s.owner && s.owner === this.host.user()?.uid);
+  }
+
+  private names(): string[] {
+    const p = this.host.project();
+    const me = this.me();
+    // The authors of the newest 200 messages (enough to mention; the whole history would make each redraw slow).
+    const authors = chatOf(p)
+      .slice(-200)
+      .map((m) => ({ n: m.a, ...(m.u ? { u: m.u } : {}) }));
+    const people = knownPeople(p, me, [this.host.peers(), authors]);
+    const mine = me?.n.toLocaleLowerCase('cs');
+    // @všichni last: everyone (D-182).
+    return [...new Set([...people.map((x) => x.n).filter((n) => n && n.toLocaleLowerCase('cs') !== mine), EVERYONE[0]])];
+  }
+
+  /** Why the chat can't be written now (D-182 Q1: the owner and whoever may edit; a reader only reads), else null. */
+  blocked(): string | null {
+    return this.host.readOnly();
+  }
+
+  private async ensureMe(): Promise<WorkPerson | null> {
+    const me = this.me();
+    if (me) return me;
+    const n = await this.host.prompt('Vaše jméno (uvidí ho tým u zpráv)', 'Jméno', '', 'Použít');
+    if (!n) return null;
+    if (!setAuthor(n)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+    return this.me();
+  }
+
+  // ------------------------------------------------------------------ the chat
+
+  private async send(text: string, quote: ChatQuote | null, kind?: 'report', id = uid()): Promise<boolean> {
+    const why = this.blocked();
+    if (why) {
+      this.host.notice(why);
+      return false;
+    }
+    const p = this.host.project();
+    const me = await this.ensureMe();
+    // (the name was asked for: another project opened meanwhile gets nothing of this one)
+    if (!me || this.host.project() !== p) return false;
+    const m = newMessage(me, text, Date.now(), id, quote, kind);
+    if (!m) return false;
+    const step = sendMessage(p, m);
+    if (!kind) this.history.record(step);
+    this.changedChat();
+    return true;
+  }
+
+  private remove(id: string) {
+    const why = this.blocked();
+    if (why) return this.host.notice(why);
+    const p = this.host.project();
+    const m = chatOf(p).find((x) => x.id === id);
+    if (!m || !canDelete(m, this.me(), this.isOwner())) return;
+    const step = deleteMessage(p, id);
+    if (!step) return;
+    this.history.record(step);
+    this.changedChat();
+    this.host.notice(`Zpráva smazána – vrátíte ji ${CHAT_KEYS.undo} v chatu.`);
+  }
+
+  undo() {
+    if (this.blocked()) return this.host.notice(this.blocked()!);
+    const r = this.history.undo(this.host.project());
+    if (r === null) return this.host.notice('V chatu není co vrátit.');
+    if (r === 'skipped') this.host.notice(UNDO_SKIPPED);
+    else this.changedChat();
+  }
+
+  redo() {
+    if (this.blocked()) return this.host.notice(this.blocked()!);
+    const r = this.history.redo(this.host.project());
+    if (r === null) return this.host.notice('V chatu není co zopakovat.');
+    if (r === 'skipped') this.host.notice(UNDO_SKIPPED);
+    else this.changedChat();
+  }
+
+  private changedChat() {
+    this.host.changed();
+    this.chat.refresh();
+    this.update(true);
+  }
+
+  /** The weekly report switched on / off: a project option, one step of the editor's Zpět / Znovu. */
+  private setWeekly(on: boolean) {
+    const why = this.blocked();
+    if (why) return this.host.notice(why);
+    const p = this.host.project();
+    const was = !!p.chatOpts?.weekly;
+    if (was === on) return;
+    const apply = (v: boolean) => {
+      const q = this.host.project();
+      if (v) q.chatOpts = { weekly: true };
+      else delete q.chatOpts;
+      this.host.changed();
+      this.progress.refresh();
+    };
+    apply(on);
+    this.host.recordSide({ undo: () => apply(was), redo: () => apply(on) });
+    this.host.notice(on ? 'Přehled se bude jednou týdně posílat do chatu (vrátí Zpět v Editoru).' : 'Týdenní přehled do chatu je vypnutý.');
+    this.weekly();
+  }
+
+  // ------------------------------------------------------------------ notifications
+
+  private key(): string | null {
+    const p = this.host.project();
+    return projectKey(p, projectPid(p), this.host.locKey());
+  }
+
+  private state(): ProjState | undefined {
+    const k = this.key();
+    return k ? this.store.get(k) : undefined;
+  }
+
+  private setMute(m: MuteLevel) {
+    const k = this.key();
+    if (!k) return this.host.notice('Projekt ještě není uložený – ztlumení půjde nastavit po uložení.');
+    const s = this.store.get(k) ?? baseline(Date.now());
+    this.store.set(k, { ...s, m, t: Date.now() });
+    this.update(false);
+  }
+
+  private readAll(): (() => void) | null {
+    const k = this.key();
+    if (!k) return null;
+    const before = this.store.get(k);
+    if (!this.list.some((n) => isUnread(n, before, this.store.opened))) return null;
+    const now = Date.now();
+    // Notifications from a clock ahead: opened one by one (the read mark never goes past now).
+    for (const n of this.list) if (n.at > now) this.store.markOpened(n.id);
+    this.store.set(k, readAll(before, now));
+    // Not uploaded while Zpět may still lower the mark (a merge never lowers it).
+    this.store.hold(UNDO_READ_MS);
+    this.update(false);
+    return () => {
+      if (before) this.store.undoTo(k, { ...before, t: Date.now() });
+      this.update(false);
+    };
+  }
+
+  private openNotif(n: Notif) {
+    this.store.markOpened(n.id);
+    this.advanceRead();
+    this.update(false);
+    if (n.target.k === 'chat') this.chat.reveal(n.target.id);
+    else if (n.target.k === 'note') this.host.openNote(n.target.id);
+    else if (n.target.k === 'beat') this.host.openCard(n.target.id);
+    else this.host.openTasks();
+  }
+
+  /** The chat panel shows the messages: the chat's notifications are read (on this device, one by one). */
+  private seenChat() {
+    const s = this.state();
+    for (const n of this.list) if (n.target.k === 'chat' && isUnread(n, s, this.store.opened)) this.store.markOpened(n.id);
+    this.advanceRead();
+    this.paintBadges();
+    this.center.refresh();
+  }
+
+  /** What is read one by one, with nothing unread before it, moves the read mark – so the other devices know too. */
+  private advanceRead() {
+    const k = this.key();
+    const s = this.state();
+    if (!k || !s) return;
+    const now = Date.now();
+    const r = readUpTo(this.list, s, this.store.opened, now);
+    if (r !== null) this.store.set(k, { ...s, r, t: now });
+  }
+
+  /** The project's data changed (an edit, a collaborator's change, another project): redrawn soon (at most every 300 ms). */
+  refresh() {
+    if (this.timer) return;
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      this.update(true);
+      this.chat.refresh();
+      this.progress.refresh();
+    }, 300);
+  }
+
+  /** Another project was opened: its chat, history and notifications start fresh. */
+  projectChanged() {
+    this.history.clear();
+    this.chat.reset();
+    this.sharedShown = false;
+    this.openedAt = Date.now();
+    this.listFor = null;
+    this.refresh();
+  }
+
+  /** The shared project's state was shown (a collaborator's change, the first read). */
+  remoteApplied() {
+    this.sharedShown = true;
+    this.refresh();
+  }
+
+  private update(popUps: boolean) {
+    const p = this.host.project();
+    const list = notificationsOf(p, this.me());
+    const k = this.key();
+    if (k) this.store.ensure(k, baseline(Date.now()));
+    const s = k ? this.store.get(k) : undefined;
+    // New ones (not when the project was just opened – those were there before): a message for the personal ones.
+    if (popUps && this.listFor === p) {
+      const fresh = toPopUp(list, s, this.store.opened, this.known);
+      const show = fresh.filter((n) => !(n.target.k === 'chat' && this.chat.isOpen && document.hasFocus()));
+      if (show.length === 1) this.host.notice(`${show[0].who || 'Někdo'} ${kindText(show[0])}: „${show[0].text}“`);
+      else if (show.length > 1) this.host.notice(`Nová oznámení: ${show.length} (zvoneček v horní liště).`);
+    }
+    this.listFor = p;
+    this.known = new Set(list.map((n) => n.id));
+    this.list = list;
+    if (this.chat.isOpen && document.hasFocus()) {
+      for (const n of list) if (n.target.k === 'chat' && isUnread(n, s, this.store.opened)) this.store.markOpened(n.id);
+      this.advanceRead();
+    }
+    this.paintBadges();
+    this.center.refresh();
+  }
+
+  private paintBadges() {
+    const s = this.state();
+    const n = badgeCount(this.list, s, this.store.opened);
+    const chatN = badgeCount(this.list.filter((x) => x.target.k === 'chat'), s, this.store.opened);
+    const paint = (btnId: string, countId: string, count: number, label: string) => {
+      const b = document.getElementById(btnId);
+      const c = document.getElementById(countId);
+      if (c) {
+        c.hidden = !count;
+        c.textContent = count > 99 ? '99+' : String(count);
+      }
+      b?.setAttribute('aria-label', count ? `${label} – nepřečtené: ${count}` : label);
+    };
+    paint('btn-notify', 'notify-count', n, 'Oznámení');
+    paint('btn-chat', 'chat-count', chatN, 'Chat projektu');
+    document.getElementById('btn-chat')?.setAttribute('aria-pressed', String(this.chat.isOpen));
+  }
+
+  // ------------------------------------------------------------------ progress, the weekly report, the reminder
+
+  private snapNow(): void {
+    const k = this.key();
+    if (!k) return;
+    const snaps = parseSnaps(readJson(SNAP_KEY));
+    snaps[k] = this.snap();
+    writeJson(SNAP_KEY, parseSnaps(snaps));
+  }
+
+  private snap(): Snap {
+    const n = this.host.numbers();
+    return { at: Date.now(), pages: n.pages, scenes: n.scenes, words: n.words, open: this.host.project().notes.filter((x) => !x.resolved).length };
+  }
+
+  private reportFor(from: number, to: number, mine: boolean): string {
+    const p = this.host.project();
+    const k = this.key();
+    const prev = mine && k ? parseSnaps(readJson(SNAP_KEY))[k] : undefined;
+    return reportText({
+      title: p.meta.title,
+      from,
+      to,
+      now: this.snap(),
+      ...(prev ? { prev } : {}),
+      ...(mine ? { mine: { daily: this.daily, sprints: parseHistory(readRaw(HISTORY_KEY)) } } : {}),
+      project: p,
+    });
+  }
+
+  /** The numbers of the open project (the app's refresh): counted into today's words. */
+  measure(m: { key: string; words: number }) {
+    const next = measureDaily(this.daily, m, Date.now());
+    if (next === this.daily) return;
+    this.daily = next;
+    if (!this.dailyTimer) {
+      this.dailyTimer = window.setTimeout(() => {
+        this.dailyTimer = 0;
+        writeJson(DAILY_KEY, { days: this.daily.days });
+      }, 2000);
+    }
+  }
+
+  /** A collaborator's changes (a merge, a version) are about to be applied: not counted as my writing. */
+  remote() {
+    this.daily = rebaseDaily(this.daily);
+  }
+
+  private tick() {
+    void this.store.tick();
+    this.weekly();
+    this.reminder();
+  }
+
+  /** This week's report into the chat, when the team switched it on and nobody sent it yet (D-182 Q4). */
+  private weekly() {
+    const p = this.host.project();
+    const id = weeklyDue(p, Date.now());
+    if (!id || this.blocked() || !this.me()) return;
+    // A shared project: once its shared state is shown (someone may have sent – or deleted – it already); when no
+    // colleague's change comes, after SHARED_WAIT_MS (the fixed id keeps it one message anyway).
+    if (p.share && !this.sharedShown && Date.now() - this.openedAt < SHARED_WAIT_MS) return;
+    if (Date.now() - this.openedAt < 10_000) return;
+    const start = weekStart(Date.now());
+    const text = `Týdenní přehled (${isoWeek(start - 86400000).replace('-W', ', týden ')})\n${this.reportFor(start - 7 * 86400000, start - 1, false)}`;
+    void this.send(text, null, 'report', reportId(isoWeek(Date.now())));
+  }
+
+  private reminder() {
+    const prefs: ReminderPrefs = parseReminder(readJson(REMINDER_KEY));
+    if (!prefs.on) return;
+    const now = Date.now();
+    const state = parseReminderState(readJson(REMINDER_STATE_KEY));
+    const written = wordsToday(this.daily, now);
+    if (!reminderDue(now, prefs, state, written)) return;
+    writeJson(REMINDER_STATE_KEY, reminderShown(now));
+    this.showReminder(reminderText(written, prefs.goal));
+  }
+
+  private showReminder(text: string) {
+    this.reminderBar?.remove();
+    const bar = (this.reminderBar = document.createElement('div'));
+    bar.className = 'reminder-bar';
+    bar.setAttribute('role', 'status');
+    const p = document.createElement('span');
+    p.textContent = text;
+    const btn = (label: string, fn: () => void, cls = 'btn') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = cls;
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        bar.remove();
+        this.reminderBar = null;
+        fn();
+      });
+      return b;
+    };
+    bar.append(
+      p,
+      btn('Spustit sprint', () => this.host.startSprint(), 'btn primary'),
+      btn('Odložit o hodinu', () => writeJson(REMINDER_STATE_KEY, reminderSnoozed(Date.now()))),
+      btn('Zavřít', () => undefined),
+    );
+    document.body.append(bar);
+  }
+
+  // ------------------------------------------------------------------ menus and the palette
+
+  /** Soubor › Chat a oznámení. */
+  menu(): MenuItem[] {
+    return [
+      { label: 'Chat', action: () => this.chat.open() },
+      { label: 'Oznámení', action: () => this.openCenter() },
+      { label: 'Označit všechna oznámení jako přečtená', action: () => void (this.readAll() ? this.host.notice('Oznámení jsou přečtená.') : this.host.notice('Žádná nepřečtená oznámení.')) },
+      { label: 'Přehled postupu a připomínky psaní…', action: () => this.progress.open() },
+    ];
+  }
+
+  private openCenter() {
+    const bell = document.getElementById('btn-notify');
+    if (bell && bell.offsetParent) this.center.open(bell);
+  }
+
+  private registerCommands() {
+    registerCommands([
+      { id: 'chat.open', label: 'Chat projektu', group: 'Spolupráce', keywords: 'zprávy konverzace message chat tým', run: () => this.chat.open() },
+      { id: 'notify.open', label: 'Oznámení', group: 'Spolupráce', keywords: 'zvoneček notifikace zmínky odpovědi notifications', run: () => this.openCenter() },
+      { id: 'notify.readAll', label: 'Označit všechna oznámení jako přečtená', group: 'Spolupráce', keywords: 'přečteno notifikace', run: () => void (this.readAll() ? this.host.notice('Oznámení jsou přečtená.') : this.host.notice('Žádná nepřečtená oznámení.')) },
+      { id: 'progress.open', label: 'Přehled postupu a připomínky psaní', group: 'Spolupráce', keywords: 'report pokrok statistika připomínka reminder', run: () => this.progress.open() },
+      { id: 'chat.reply', label: 'Chat: odpovědět na vybranou zprávu', group: 'Spolupráce', keys: CHAT_KEYS.reply, keywords: 'citovat reply', enabled: () => !this.blocked(), run: () => this.chat.replyCurrent() },
+      { id: 'chat.delete', label: 'Chat: smazat vybranou zprávu', group: 'Spolupráce', keys: CHAT_KEYS.del, keywords: 'odstranit delete', enabled: () => !this.blocked(), run: () => this.chat.deleteCurrent() },
+      { id: 'chat.undo', label: 'Chat: Zpět', group: 'Spolupráce', keys: `${CHAT_KEYS.undo} (v chatu)`, keywords: 'vrátit undo', enabled: () => this.history.canUndo, run: () => this.undo() },
+      { id: 'chat.redo', label: 'Chat: Znovu', group: 'Spolupráce', keys: `${CHAT_KEYS.redo} (v chatu)`, keywords: 'zopakovat redo', enabled: () => this.history.canRedo, run: () => this.redo() },
+    ]);
+  }
+}

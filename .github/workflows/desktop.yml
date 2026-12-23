@@ -1,0 +1,116 @@
+# Test build of the Windows desktop app (D-195): the app built from a branch or commit as an artifact, to run
+# by hand on a Windows PC (manual tests). Read-only: no secrets, no signing, no release, nothing deployed.
+# - Manual run (people with write access only):  gh workflow run desktop.yml --ref main -f ref=<branch or full SHA>
+#   (the workflow comes from --ref, the code from the input "ref"; default main).
+# - A push to desktop/** builds that push (works before this file is in main, as gate/** does).
+# The test build has its own identifier, name and link scheme (src-tauri/tauri.desktop-test.conf.json): its
+# settings, recent projects, backups, WebView2 profile and lock files never mix with an installed AIDraft, and
+# the two run side by side. The regular build (tauri.conf.json) is unchanged. Guide: docs/desktop-build.md.
+name: Desktop build
+
+on:
+  push:
+    branches: ['desktop/**']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch of this repository or full commit SHA on one of its branches
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+# A newer build of the same code cancels the older one.
+concurrency:
+  group: desktop-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Desktop build (windows-2025-vs2026)
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 45
+    env:
+      # Same exact Rust as the gate's Rust job (gate.yml); raise them together.
+      RUSTUP_TOOLCHAIN: 1.100.1
+      # Faster build of the test app: no whole-program optimisation. Same code and behaviour (panic=abort,
+      # opt-level and strip stay from Cargo.toml), only a slightly bigger exe than a release.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      # The input only through the environment; a branch name or a full SHA, never another ref (refs/pull/…).
+      - name: Check the input
+        shell: bash
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          if [ -n "$REF" ] && { ! [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$REF" == refs/* ]] || [[ "$REF" == *..* ]]; }; then
+            echo "::error::ref: jen název větve tohoto repozitáře nebo celý hash commitu"; exit 1
+          fi
+      # All branches' commits (no file contents but the one checked out): enough to check where the commit is.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          filter: tree:0
+      # Only code on a branch of this repository is built (not a fork's pull request commit).
+      - name: Commit on a branch of this repository
+        id: commit
+        shell: bash
+        run: |
+          if [ -z "$(git branch -r --contains HEAD)" ]; then
+            echo "::error::Commit není na žádné větvi tohoto repozitáře"; exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "short=${sha:0:9}" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/npm-ci
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          for i in 1 2 3; do rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update && break; [ "$i" = 3 ] && exit 1; sleep 20; done
+          rustc --version
+      # Its own key (a release build, not the tests' debug build); only a run on main writes it, other
+      # branches read main's (as in gate.yml).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          shared-key: tauri-windows-desktop
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The web build (beforeBuildCommand), the app and the NSIS installer (unsigned); --locked to cargo.
+      - name: Build
+        shell: bash
+        run: |
+          start=$(date +%s)
+          npm run tauri -- build --ci --config src-tauri/tauri.desktop-test.conf.json --bundles nsis -- --locked
+          echo "BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+      - name: Collect
+        shell: bash
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"; mkdir -p "$out/portable" "$out/installer"
+          shopt -s nullglob
+          exes=(src-tauri/target/release/*.exe)
+          setups=(src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if [ ${#exes[@]} -ne 1 ] || [ ${#setups[@]} -lt 1 ]; then
+            echo "::error::Chybí aplikace nebo instalátor: ${exes[*]} ${setups[*]}"; exit 1
+          fi
+          cp "${exes[0]}" "$out/portable/AIDraft-Test.exe"
+          cp "${setups[@]}" "$out/installer/"
+          printf 'Zkušební build EZDraftu (AIDraft Test), commit %s\nNávod: docs/desktop-build.md\n' "$SHA" > "$out/README.txt"
+          {
+            echo "### Desktop build"
+            echo "- commit: \`$SHA\`"
+            echo "- sestavení: $BUILD_SECONDS s"
+            for f in "$out"/portable/* "$out"/installer/*; do echo "- $(basename "$f"): $(( $(stat -c %s "$f") / 1048576 )) MB"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ezdraft-windows-${{ steps.commit.outputs.short }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          retention-days: 7

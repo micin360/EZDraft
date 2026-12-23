@@ -6,6 +6,8 @@ import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { WorkApp } from './workapp';
+import { ChatApp } from './chatapp';
+import { chatPartial } from './chatdata';
 import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
@@ -247,6 +249,8 @@ const scriptImageUi: ScriptImages = new ScriptImages({
 
 // Assignments, statuses and tasks (#348, D-174): made below the editor; the views read it lazily.
 let workApp: WorkApp | undefined;
+/** Chat, notifications, progress reports and writing reminders (#357, D-182). */
+let chatApp: ChatApp | undefined;
 
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
@@ -1037,6 +1041,29 @@ function updateWorkStatus() {
 }
 document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
+chatApp = new ChatApp({
+  project: () => state.project,
+  readOnly: () => (!isReadOnly() ? null : cloud.session?.role === 'viewer' ? 'Máte k projektu jen čtení – chat vidíte, psát mohou vlastník a lidé s právem úprav.' : 'Projekt je jen pro čtení – chat můžete číst, ale ne psát.'),
+  user: () => cloud.user,
+  peers: () => (cloud.session?.peers ?? []).map((x) => ({ n: x.name, u: x.uid })),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  recordSide: (side) => editor.recordSide(side),
+  notice: (t) => showNotice(t, 0),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
+  locKey: () => locKeyOf(store.loc),
+  openNote: (id) => void switchWorkspace('editor').then(() => scriptNotes.reveal(id)),
+  openCard: (id) => {
+    showView('beats');
+    beatBoard.revealBeat(id);
+  },
+  openTasks: () => workApp?.open('tasks'),
+  startSprint: () => sprintView.open(),
+  numbers: () => ({ pages: state.pagination?.pageCount ?? 0, scenes: state.scenes.length, words: scriptWords(editor.getBlocks()) }),
+});
+
 // Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
 const colorsView = new ScriptColorsView({
   project: () => state.project,
@@ -1266,6 +1293,7 @@ function sprintRemote() {
     // The pages as the status bar counts them (the project's rules and format template, #356).
     return sprintNumbers(blocks, pagesOf(state.project, blocks));
   });
+  chatApp?.remote();
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
@@ -2793,6 +2821,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // Branches of the project (D-179): the shared records; the local list is no longer partial.
   pr.branches = p.branches;
   branchesPartial.delete(pr);
+  // The chat (D-182): the shared messages and options – the local ones are no longer partial.
+  pr.chat = p.chat;
+  pr.chatOpts = p.chatOpts;
+  chatPartial.delete(pr);
+  chatApp?.remoteApplied();
   branchView.refresh();
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
@@ -2898,6 +2931,7 @@ function refresh() {
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
   workApp?.refresh();
   updateWorkStatus();
+  chatApp?.refresh();
 
   const words = scriptWords(blocks);
   $('#st-pages').textContent = String(pag.pageCount);
@@ -2913,6 +2947,7 @@ function refresh() {
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
   sprintView.report(sprintNumbers(blocks, pag, words));
+  chatApp?.measure(sprintNumbers(blocks, pag, words));
   tableRead.repaint();
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
@@ -3162,6 +3197,7 @@ function loadProject(p: Project) {
   // A footnote's text being written belongs to the previous project (#359): written there first.
   footnotes.close(true);
   state.project = p;
+  chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
@@ -3945,6 +3981,8 @@ function fileMenu(): MenuItem[] {
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
+    // Chat and notifications (#357, D-182): no shortcut (none free) – the buttons in the top bar and the palette.
+    { label: 'Chat a oznámení', submenu: chatApp?.menu() ?? [] },
     // Assignments, statuses and tasks (#348, D-174): no shortcut – the palette finds them here.
     {
       label: 'Úkoly a stavy',
