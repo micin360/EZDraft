@@ -316,7 +316,7 @@ function mergeVersions(where: Where, base: unknown, shown: unknown, other: unkno
 }
 
 /** Merges a local edit with a collaborator's not read yet (`ConcurrentHooks.merge`); null = written as it is. */
-export function mergeConcurrent(col: string, key: string, seen: string, local: string, there: string, at = new Date().toISOString()): { value: string; records: Map<string, string> } | null {
+export function mergeConcurrent(col: string, key: string, seen: string, local: string, there: string, later: (field: string, a: string, b: string) => -1 | 0 | 1 = () => 0, at = new Date().toISOString()): { value: string; records: Map<string, string> } | null {
   if (col === 'f' && F_SKIP.has(key)) return null;
   if (!CHECKED.has(col) && col !== 'meta') return null;
   const b = parse(seen);
@@ -324,7 +324,8 @@ export function mergeConcurrent(col: string, key: string, seen: string, local: s
   const r = parse(there);
   if (b === undefined || l === undefined || r === undefined) return null;
   // The metadata in the document: one item per field (`meta/<field>`) – a field of `f/meta` for the rules.
-  const m = col === 'meta' ? mergeItem('f', 'meta', key, b, l, r) : mergeItem(col, key, col === 'f' ? key : '', b, l, r);
+  const whole = { later, mark: true } as const;
+  const m = col === 'meta' ? mergeItem('f', 'meta', key, b, l, r, whole) : mergeItem(col, key, col === 'f' ? key : '', b, l, r, whole);
   const records = new Map<string, string>();
   for (const c of m.found) {
     const [id, rec] = conflictRecord(c, at);
@@ -531,9 +532,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // edit continues the own one (which may hold a merge the project here has not read), then both are compared
       // with the version they come from – against the own one the collaborator's fields would look changed back.
       const c = continued(col === 'meta' ? `f/meta/${key}` : `${col}/${key}/`);
-      if (!c || typeof c.own !== 'string' || typeof c.base !== 'string') return mergeConcurrent(col, key, seen, local, there);
-      const mine = c.own === seen ? null : mergeConcurrent(col, key, seen, local, c.own);
-      const both = mergeConcurrent(col, key, c.base, mine?.value ?? local, there);
+      const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };
+      // (The edit is the latest version of this device.)
+      const later = laterIn(where, [{ id: `${doc.clientID}:Infinity`, value: local }]);
+      if (!c || typeof c.own !== 'string' || typeof c.base !== 'string') return mergeConcurrent(col, key, seen, local, there, later);
+      const mine = c.own === seen ? null : mergeConcurrent(col, key, seen, local, c.own, later);
+      const both = mergeConcurrent(col, key, c.base, mine?.value ?? local, there, later);
       return both && { value: both.value, records: new Map([...(mine?.records ?? []), ...both.records]) };
     },
     continued: (id, field, value) => void continued(`blocks/${id}/${field}`, value),

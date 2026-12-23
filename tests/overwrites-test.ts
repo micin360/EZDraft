@@ -873,7 +873,7 @@ for (const switches of [1, 2, 5]) {
       JSON.stringify(content(a.e)) !== JSON.stringify(content(b.e)) && 'documents differ',
       side[0].own && day.title !== side[0].own && `title ${day.title} ≠ ${side[0].own}`,
       side[1].own && day.notes !== side[1].own && `notes ${day.notes} ≠ ${side[1].own}`,
-      open(p).some((c) => c.place?.field !== 'callTime') && 'a record of a field only one device writes',
+      open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
       lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()})`,
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
