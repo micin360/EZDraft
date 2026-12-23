@@ -2649,6 +2649,9 @@ export class BeatBoard {
       if (next) this.goToCard(next);
       return;
     }
+    // Alt + an arrow on a focused card that isn't the selected one (focused not by Tab – a click elsewhere, the
+    // window back): it goes to that card first, as the arrows alone do – never silently nothing (#512).
+    if (arrow && e.altKey && !mod && cur && !this.readOnly && !(this.sel?.kind === 'beat' && this.sel.id === cur)) this.goToCard(cur);
     if (this.sel?.kind !== 'beat' || this.readOnly) return;
     const b = this.beat(this.sel.id);
     // A card hidden by the lane filter is never moved by keys unseen (#195).
@@ -2742,6 +2745,11 @@ export class BeatBoard {
    * its act (in the story's order: in the story), Alt+← → to the same place of the act before / after.
    * The new place is said to screen readers.
    */
+  /** Alt + an arrow that cannot move the card: why, on the screen (its notice is read by screen readers too – #512). */
+  private cannotMove(why: string) {
+    this.showNotice(why);
+  }
+
   private moveByKey(b: Beat, key: string, shift: boolean) {
     const back = key === 'ArrowLeft' || key === 'ArrowUp';
     const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
@@ -2751,7 +2759,7 @@ export class BeatBoard {
         .filter((x) => this.laneVisible(x))
         .map((x) => x.id);
       const i = shown.indexOf(b.id) + (back ? -1 : 1);
-      if (i < 0 || i >= shown.length) return;
+      if (i < 0 || i >= shown.length) return this.cannotMove(back ? 'Kartička je v ději už první.' : 'Kartička je v ději už poslední.');
       if (this.chronoEdit(() => dropInChrono(this.data, b.id, shown, i), 'chrono-step')) {
         this.phLive.textContent = this.chronoPlace(b.id);
         if (this.mode === 'timeline') this.revealPlayhead();
@@ -2760,30 +2768,32 @@ export class BeatBoard {
     }
     if (this.mode === 'timeline') {
       if (horizontal) {
-        this.record('arrow');
         const d = (shift ? 5 : SNAP) * (back ? -1 : 1);
-        const was = b.start;
-        b.start = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
-        if (b.start === was) return;
+        const to = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
+        if (to === b.start) return this.cannotMove(back ? 'Kartička je už na začátku osy.' : 'Kartička je už na konci osy.');
+        this.record('arrow');
+        b.start = to;
         this.changed();
         this.phLive.textContent = `${b.title || 'Bez názvu'}: ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`;
         return;
       }
       const i = this.data.lanes.findIndex((l) => l.id === b.laneId) + (back ? -1 : 1);
-      if (i < 0 || i >= this.data.lanes.length) return;
+      if (i < 0 || i >= this.data.lanes.length) return this.cannotMove(back ? 'Výš už žádná linka není.' : 'Níž už žádná linka není.');
       this.setLane([b.id], this.data.lanes[i].id); // says „Linka: …“ itself
       return;
     }
-    if (this.mode !== 'acts' || this.byStory) return;
+    if (this.mode !== 'acts') return;
+    // The acts in the story's order: one list – Alt+↑ ↓ move in the story, the act is the script's (#512).
+    if (this.byStory) return this.cannotMove('V pořadí podle děje posouvá kartičku Alt+↑ ↓. Do jiného aktu ji posunete v pořadí podle scénáře.');
     const groups = beatsByAct(this.data, (x) => this.laneVisible(x));
     const ai = groups.findIndex((g) => g.beats.some((x) => x.id === b.id));
     if (ai < 0) return;
     const i = groups[ai].beats.findIndex((x) => x.id === b.id);
     const to = horizontal ? ai + (back ? -1 : 1) : ai;
-    if (!groups[to]) return;
+    if (!groups[to]) return this.cannotMove(back ? 'Před tímto aktem už žádný akt není.' : 'Za tímto aktem už žádný akt není.');
     const others = groups[to].beats.filter((x) => x.id !== b.id);
     const index = horizontal ? Math.min(i, others.length) : i + (back ? -1 : 1);
-    if (index < 0 || index > others.length) return;
+    if (index < 0 || index > others.length) return this.cannotMove(back ? 'Kartička je v aktu už první.' : 'Kartička je v aktu už poslední.');
     this.record('arrow'); // a held key is one undo step, as on the timeline
     dropIntoAct(this.data, b.id, to, index, groups[to].beats);
     this.changed();
