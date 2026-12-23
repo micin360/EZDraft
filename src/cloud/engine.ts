@@ -60,7 +60,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'pord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'tr', 'chat', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'pord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'tr', 'chat', 'sep', 'scard', 'ecard', ...CONFLICT_COLLECTIONS] as const;
 
 /**
  * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
@@ -385,6 +385,17 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   for (const x of p.stash?.paras ?? []) e.set(`sblk/${x.id}`, s(x));
   // Branches of the project (#358, D-179): one record each; unknown branches write nothing.
   for (const x of p.branches ?? []) e.set(`brn/${x.id}`, s(x));
+  // A TV season / an episode (#361, D-180): the ids once, one record per made episode and per linked card.
+  if (p.season) {
+    e.set('f/season', s({ id: p.season.id }));
+    for (const [k, at] of Object.entries(p.season.eps)) e.set(`sep/${k}`, s({ at }));
+    for (const [k, c] of Object.entries(p.season.cards)) e.set(`scard/${k}`, s(c));
+  }
+  if (p.episode) {
+    const { cards, ...link } = p.episode;
+    e.set('f/episode', s(link));
+    for (const [k, c] of Object.entries(cards)) e.set(`ecard/${k}`, s(c));
+  }
   // Translations (#360, D-181): one record per paragraph and language (`<lang>:<paragraph id>`) – two people
   // translating different paragraphs never overwrite each other; unknown translations write nothing.
   for (const x of p.translations ?? []) e.set(`tr/${x.id}`, s(x));
@@ -786,6 +797,9 @@ export class SyncEngine {
         stash: ((it, pa) => (it.length || pa.length || base.stash ? { items: it, paras: pa } : undefined))(items('stash'), items('sblk')),
         // Branches (D-179): known here as alternates are; a project that never had one stays without them.
         branches: ((b) => (b.length || base.branches ? b : undefined))(items('brn')),
+        // A season / an episode (D-180): known when the document has its ids.
+        season: ((f) => (isObj(f) ? { ...f, eps: Object.fromEntries(items<{ id: string; at?: unknown }>('sep').map((x) => [x.id, x.at])), cards: Object.fromEntries(items<{ id: string }>('scard').map(({ id, ...c }) => [id, c])) } : undefined))(get('f/season', undefined)),
+        episode: ((f) => (isObj(f) ? { ...f, cards: Object.fromEntries(items<{ id: string }>('ecard').map(({ id, ...c }) => [id, c])) } : undefined))(get('f/episode', undefined)),
         // Translations (D-181): known here as alternates are; a project that never had one stays without them.
         // Only a record stored under its own key (`<lang>:<paragraph>`) – never two of one paragraph – by key.
         translations: ((t) => (t.length || base.translations ? t : undefined))(
@@ -1174,6 +1188,12 @@ export class SyncEngine {
     }
     // Unknown branches (an older file, D-179) delete nothing either.
     if (!p.branches || branchesPartial.has(p)) keep.add('brn');
+    // Not a season / an episode here (D-180): their records are never deleted on that account.
+    if (!p.season) {
+      keep.add('sep');
+      keep.add('scard');
+    }
+    if (!p.episode) keep.add('ecard');
     // Unknown translations (an older file, D-181) delete nothing either.
     if (!p.translations || translationsPartial.has(p)) keep.add('tr');
     // An unknown chat (an older file, D-182) deletes nothing either.
@@ -1259,6 +1279,8 @@ export class SyncEngine {
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
+        // A season's / an episode's ids go with their records (D-180).
+        if ((k === 'f/season' && keep.has('sep')) || (k === 'f/episode' && keep.has('ecard'))) continue;
         const [col, key] = splitKey(k);
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
         if (col === 'pord' && keep.has(key.slice(0, key.indexOf(':')))) continue;

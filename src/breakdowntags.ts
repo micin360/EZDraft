@@ -533,11 +533,26 @@ export function duplicateGroups(bible: ProjectBible): BibleEntity[][] {
  * kept one has none, scenes, marks, and the references of cards (D-143) and research notes (D-149). The kept
  * item keeps its kind. False = not two different items.
  */
+/** Whether merging `drop` into a season's item would lose its names, description or images (they can't be added there). */
+export function seasonItemLoses(keep: BibleEntity, drop: BibleEntity): boolean {
+  const keys = entityKeys(keep);
+  if ([drop.name, ...drop.aliases].some((n) => {
+    const k = matchKey(n);
+    return !!k && !keys.has(k);
+  })) return true;
+  const d = drop.description.trim();
+  return (!!d && !keep.description.includes(d)) || drop.images.some((i) => !keep.images.includes(i));
+}
+
 export function mergeEntities(p: Project, keepId: string, dropId: string, now = Date.now()): boolean {
   const bible = p.bible;
   const keep = bible.entities.find((e) => e.id === keepId);
   const drop = bible.entities.find((e) => e.id === dropId);
   if (!keep || !drop || keep === drop) return false;
+  // A season's item in an episode (#361, D-180): its texts and images are the season's – it is the one kept,
+  // never changed here; merged only when the other one has nothing of its own that would be lost.
+  if (drop.src && !keep.src) return mergeEntities(p, dropId, keepId, now);
+  if (keep.src && (drop.src || seasonItemLoses(keep, drop))) return false;
   const keys = entityKeys(keep);
   for (const n of [drop.name, ...drop.aliases]) {
     const k = matchKey(n);
@@ -550,9 +565,9 @@ export function mergeEntities(p: Project, keepId: string, dropId: string, now = 
   if (d && !keep.description.includes(d)) keep.description = keep.description.trim() ? `${keep.description.trim()}\n\n${d}` : d;
   for (const img of drop.images) if (!keep.images.includes(img)) keep.images.push(img); // all of them – nothing lost
   if (!keep.dayRate && drop.dayRate) keep.dayRate = drop.dayRate;
-  if (!keep.category && drop.category) keep.category = drop.category;
+  if (!keep.category && drop.category && !keep.src) keep.category = drop.category;
   if (!keep.bd && drop.bd && drop.kind === keep.kind) keep.bd = drop.bd;
-  keep.updatedAt = now;
+  if (!keep.src) keep.updatedAt = now;
   const linked = new Map(bible.links.filter((l) => l.entityId === keepId).map((l) => [l.sceneId, l] as const));
   bible.links = bible.links.filter((l) => {
     if (l.entityId !== dropId) return true;
