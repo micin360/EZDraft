@@ -113,7 +113,17 @@ function check(ops: Op[]): 'ok' | 'after' | 'hang' {
   return how === 'after' || how === 'hang' ? how : 'ok';
 }
 
-const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void }>();
+const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void; err?: (e: unknown) => void }>();
+/**
+ * firestore.rules `canRead` of a project's content (updates, state, presence) for an account that is not its
+ * owner: the link on, or accepted among its people. A project that does not exist: denied.
+ */
+const contentDenied = (pid: string) => {
+  const d = store.get(`projects/${pid}`);
+  const t = store.get(`teams/${pid}`);
+  const member = !!auth.email && !!(t?.roles as Record<string, unknown> | undefined)?.[auth.email] && Array.isArray(t?.joined) && (t.joined as unknown[]).includes(auth.email);
+  return !d || !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit' || member);
+};
 /**
  * Listeners of one document (onSnapshot of a document reference): told after every write of it; one the
  * rules deny then gets `permission-denied` and ends (as Firestore ends a listener it may no longer serve).
@@ -156,6 +166,12 @@ const resolve = (before: Data | undefined, d: Data): Data => {
 
 function apply(ops: Op[]) {
   const added: string[] = [];
+  // The projects whose access a write may change (their document or team) – and who owned them before it.
+  const access = new Map<string, unknown>();
+  for (const { ref: r } of ops) {
+    const pid = /^(?:projects|teams)\/([^/]+)$/.exec(r.path)?.[1];
+    if (pid) access.set(pid, store.get(`projects/${pid}`)?.owner);
+  }
   // A commit is all or nothing: an update of a missing document fails it before anything is written.
   for (const { op, ref: r } of ops) if (op === 'update' && !store.has(r.path) && !ops.some((o) => o.op === 'set' && o.ref.path === r.path)) throw fail('not-found', 'No document to update');
   for (const { op, ref: r, d } of ops) {
@@ -174,6 +190,15 @@ function apply(ops: Op[]) {
   }
   const written = new Set(ops.map((o) => o.ref.path));
   for (const l of [...docListeners]) if (written.has(l.path)) tellDoc(l);
+  // A listener of a project's content the rules no longer serve (the link switched off, removed, the project
+  // deleted) gets `permission-denied` and ends, as Firestore evaluates the rules again when a document they
+  // read changes (#566 3). Never the owner's (its project deleted by itself).
+  for (const l of [...listeners]) {
+    const pid = /^projects\/([^/]+)\//.exec(l.col)?.[1];
+    if (!pid || !access.has(pid) || access.get(pid) === auth.uid || !contentDenied(pid)) continue;
+    listeners.delete(l);
+    l.err?.(fail('permission-denied', 'Missing or insufficient permissions.'));
+  }
 }
 
 function matches(d: Data, w?: Where) {
@@ -222,7 +247,7 @@ const F = {
       setTimeout(() => docListeners.has(d) && tellDoc(d), 0);
       return () => void docListeners.delete(d);
     }
-    const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void };
+    const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void, err: (typeof a === 'function' ? b : e) as ((e: unknown) => void) | undefined };
     listeners.add(l);
     setTimeout(() => {
       if (!listeners.has(l)) return;

@@ -334,13 +334,17 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     eq('#560 5: … and without an invitation, the removal (not the link)', why2, `noAccess:${NO_ACCESS_PEOPLE}`);
   }
 
-  // d) Sharing ended (the live copy deleted, then the team): gone.
+  // d) Sharing ended – as deleteCloudProject does it: the link off, the team deleted, the project right after.
+  //    Told as the end (a moment later, #566 3), never as a removal from the people first.
   shared('p559d');
   {
     const { t, got } = await watch('p559d');
-    store.delete('projects/p559d');
     await F.deleteDoc(team('p559d'));
-    eq('#559 d: the end of sharing is reported at once as gone', await until(() => got.length > 0) && got, ['gone']);
+    await wait(50);
+    store.delete('projects/p559d/state/v0_0');
+    store.delete('projects/p559d');
+    eq('#559 d: right after the team went – nothing told yet (the project goes right after)', got, []);
+    eq('#559 d: the end of sharing is reported as gone', await until(() => got.length > 0, 8_000) && got, ['gone']);
     await t.stop();
   }
 
@@ -354,7 +358,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     commitHook.fn = null;
     commitHook.n = 0;
     eq('#559 e: the refused write still fails (the queue keeps it)', (err as { code?: string } | null)?.code, 'permission-denied');
-    eq('#559 e: … and the new role is reported', await until(() => got.length > 0) && got, ['role:viewer']);
+    eq('#559 e: … and the new role is reported (a moment later)', await until(() => got.length > 0, 8_000) && got, ['role:viewer']);
     await t.stop();
   }
 
@@ -432,10 +436,15 @@ const y = Y.encodeStateAsUpdate(other, sv2);
       await t.sendBatch([{ id: `k-${i}`, update: x }]).catch(() => undefined);
       await wait(20);
     }
+    await until(() => fromServer > 0, 8_000); // checked a moment after the refusals (#566 3)
+    await wait(50);
+    afterGetFromServer.fn = count;
+    await t.sendBatch([{ id: 'k-3', update: x }]).catch(() => undefined);
+    await wait(5_300);
     afterGetFromServer.fn = null;
     commitHook.fn = null;
     commitHook.n = 0;
-    eq('#559 j: three refused writes, the access unchanged – checked once, nothing reported', [fromServer, got, reads.get + reads.list - n0], [1, [], 0]);
+    eq('#559 j: four refused writes, the access unchanged – checked once, nothing reported', [fromServer, got, reads.get + reads.list - n0], [1, [], 0]);
     await t.stop();
   }
 
