@@ -121,6 +121,8 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     rejoins: 0,
     /** #229: the next load fails before anything is shown (test-only). */
     loadFails: false,
+    /** #536: a script import runs (the import gate's `busy`). */
+    importing: false,
   };
   const lockApi = gapLocks(hub.client(id));
   const queue = new SyncQueue();
@@ -199,6 +201,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     notify: (m) => void w.notes.push(m),
     addRecent() {},
     errMsg: (e) => (e instanceof Error ? e.message : String(e)),
+    importing: () => w.importing,
   });
   /** The scheduled backup written now (as its timer would). */
   const fire = async () => {
@@ -1342,6 +1345,44 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   I.w.switchOk = true;
   await I.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Z', 'z obsah'), name: 'Z', note: null }));
   eq('#301 openImport: opened as a new unsaved project', [texts(I.w.shown), I.store.loc.kind, I.store.name], [['z obsah'], 'memory', 'Z']);
+}
+
+// ==================================================================== #536 – no other opening while a script import runs
+{
+  // The import's preview would replace a project opened meanwhile: every way of opening one says the import
+  // runs (as a second import does, #521) and changes nothing – the open project, its file and its backup stay.
+  const { IMPORT_BUSY } = await import('../src/importbusy');
+  const J = win('IMP536');
+  await J.backups.start();
+  onDrive('d536', proj('Otevřený', 'otevřený projekt'));
+  onDrive('d536b', proj('Jiný', 'jiný projekt'));
+  await J.opener.openDrive({ id: 'd536', name: 'Otevreny.aidraft.json' });
+  const shown = J.w.shown;
+  const loc = J.store.locKey;
+  const opens = J.w.afterOpens;
+  J.w.importing = true;
+  const notes = J.w.notes.length;
+  let picked = 0;
+  let asked = 0;
+  J.w.beforeSwitchHook = () => void asked++;
+  await J.opener.openDrive({ id: 'd536b', name: 'Jiny.aidraft.json' });
+  await J.opener.openChosen(async () => {
+    picked++;
+    return { path: null, name: 'jiny.fountain', content: 'INT. B - DEN\n\nJiný.\n' };
+  });
+  await J.opener.openPath('C:/Projekty/jiny.aidraft.json');
+  const created = await J.opener.newProject(proj('Nový', 'nový'), 'Nový', 'local');
+  const restored = await J.opener.restoreBackup('kterakoli');
+  eq('#536 during an import: nothing opened, nothing asked, no file chosen', [J.w.shown === shown, J.store.locKey, J.w.afterOpens, asked, picked, created], [true, loc, opens, 0, 0, false]);
+  eq('#536 … each says the import runs (the backup on its card)', [J.w.notes.slice(notes), restored.msg], [[IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY], IMPORT_BUSY]);
+  // The import itself opens (it is the one running).
+  await J.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Imp', 'importováno'), name: 'Imp', note: null }));
+  eq('#536 the running import itself opens its project', [texts(J.w.shown), J.store.loc.kind], [['importováno'], 'memory']);
+  // Once it has ended, opening works again.
+  J.w.importing = false;
+  J.w.beforeSwitchHook = null;
+  await J.opener.openDrive({ id: 'd536b', name: 'Jiny.aidraft.json' });
+  eq('#536 after the import: a project opens again', [texts(J.w.shown), J.store.locKey], [['jiný projekt'], 'drive:d536b']);
 }
 
 // ==================================================================== #229 – the open project is left only for a project that opens

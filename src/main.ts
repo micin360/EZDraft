@@ -122,6 +122,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
+import { IMPORT_BUSY } from './importbusy';
 import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
@@ -2648,6 +2649,7 @@ const hub = new ProjectsHub({
   },
   openDrive: (f) => openFromDrive(f),
   openShared: async (pid) => {
+    if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
     if (!(await beforeSwitch())) return;
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
@@ -3172,6 +3174,8 @@ const opener: ProjectOpener = new ProjectOpener({
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
   access: access ?? undefined,
+  // No other project opened while a script import runs (#536): its preview would replace it.
+  importing: () => scriptImport.busy,
 });
 // Script import (#301): Soubor → Importovat scénář…, Otevřít… with PDF / Word / Markdown, a dropped file.
 const scriptImport = createScriptImport({
@@ -3817,6 +3821,8 @@ async function openChosenFile(f: File) {
 
 /** Soubor → Otevřít… (a project .json, or a .fountain / .cau screenplay to import). */
 async function cmdOpen() {
+  // While a script import runs, no file dialog: its preview would replace what is opened (#536).
+  if (scriptImport.busy) return void notify(IMPORT_BUSY);
   try {
     if (isTauri()) {
       const { open } = await import('@tauri-apps/plugin-dialog');

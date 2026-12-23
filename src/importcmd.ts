@@ -68,6 +68,10 @@ export function createScriptImport(h: ImportCmdHost) {
   };
 
   return {
+    /** An import runs (read, previewed, opened): no other project is opened meanwhile (#536). */
+    get busy() {
+      return gate.busy;
+    },
     /** Soubor → Importovat scénář… (Ctrl+Shift+O) – during an import only says so, no second dialog (#521). */
     async pick() {
       if (isTauri()) {

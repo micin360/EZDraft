@@ -8,6 +8,7 @@ import { importNote, looksLikeFdx, parseFdx } from './fdx';
 import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, type ImportSource } from './scriptimport';
+import { IMPORT_BUSY } from './importbusy';
 import { currentAccount, legacyOwner } from './local/db';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
@@ -433,6 +434,11 @@ export interface OpenerHost {
   errMsg(e: unknown): string;
   /** Desktop: access to files outside the permitted folders, confirmed once per run (#115). */
   access?: Pick<AccessGate, 'file'>;
+  /**
+   * A script import runs (read, previewed, opened – #536): no other project is opened meanwhile (its preview
+   * would replace that one); said like a second import (#521).
+   */
+  importing?(): boolean;
 }
 
 /** Not opened because access to the file was not confirmed; the backup stays (#115). */
@@ -448,6 +454,13 @@ export type BackupStart = { abandoned?: boolean; /** A window of the last run (#
 
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
+
+  /** A script import runs (#536): no other opening now – said, nothing changes. */
+  private importRuns(say = true): boolean {
+    if (!this.h.importing?.()) return false;
+    if (say) this.h.notify(IMPORT_BUSY);
+    return true;
+  }
 
   /**
    * Startup: reopen the last project of this window (a reload) or of a window that ended (D-073). The saved
@@ -745,6 +758,8 @@ export class ProjectOpener {
    * backup's project is open now (the caller finishes the UI).
    */
   async restoreBackup(id: string, opts: { unsaved?: boolean; at?: number } = {}): Promise<{ msg: string | null; opened?: BackupOpen & { data: BackupData } }> {
+    // Said on the backup's card; the backup stays (#536).
+    if (this.importRuns(false)) return { msg: IMPORT_BUSY };
     const info = (await this.h.backups.list()).find((b) => b.id === id);
     // The backup's content, not its file (#66): „Otevřít zálohu“ in the message about it, or a backup with
     // changes that aren't in its file while that file is open in this window – opened unsaved, the file untouched.
@@ -806,6 +821,7 @@ export class ProjectOpener {
    * access…, G4 #229).
    */
   async openPath(path: string, report = true) {
+    if (this.importRuns()) return;
     const { store } = this.h;
     // Outside the permitted folders (#115): access confirmed before the open project is left. Another
     // file picked instead: that one is opened (and remembered) – the original stays in the recent list.
@@ -870,6 +886,7 @@ export class ProjectOpener {
    * leaving saves is the content then opened.
    */
   async openDrive(f: { id: string; name: string }) {
+    if (this.importRuns()) return;
     const { store } = this.h;
     const same = store.loc.kind === 'drive' && store.loc.fileId === f.id;
     if (same && !(await this.h.beforeSwitch())) return;
@@ -918,6 +935,7 @@ export class ProjectOpener {
 
   /** A new project from a template. False when not created here (cancelled, overtaken). */
   async newProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
+    if (this.importRuns()) return false;
     const { store } = this.h;
     // A network project asks for its folder before anything is switched: cancelling changes nothing.
     let networkParent: string | null = null;
@@ -963,6 +981,8 @@ export class ProjectOpener {
    * opened (#229): cancelling the dialog, a file that can't be read or parsed – nothing changes.
    */
   async openChosen(pick: () => Promise<OpenedFile | null>) {
+    // Before the file dialog too: none is opened while an import runs (#536).
+    if (this.importRuns()) return;
     let f: OpenedFile;
     let c: PreparedContent;
     try {

@@ -191,6 +191,13 @@ const shown = () => lines().map((l) => l.textContent);
   eq('C8 the status line is styled (fixed at the bottom)', /\.import-reading \{[^}]*position: fixed;/.test(css), true);
   const main = readFileSync('src/main.ts', 'utf8');
   eq('C9 Ctrl+Shift+O: a held key does not repeat the command', main.includes('if (!e.repeat && !keyContext(document, null).modalOpen) void scriptImport.pick();'), true);
+  // #536: no other project opened while an import runs – Otevřít… (menu, Ctrl+O, Hub) asks before its dialog,
+  // a colleague's shared project from the Hub too, the opener (Hub, recent, Explorer, a drop) through `importing`.
+  const cmdOpen = main.slice(main.indexOf('async function cmdOpen()'), main.indexOf('/** Ctrl+S'));
+  eq('C10 Otevřít… says the import runs before any dialog', /^async function cmdOpen\(\) \{\s*(\/\/[^\n]*\n\s*)?if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);\s*try \{/.test(cmdOpen), true);
+  eq('C11 the Hub\'s shared project too, before leaving the open one', /openShared: async \(pid\) => \{\s*if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);[^\n]*\n\s*if \(!\(await beforeSwitch\(\)\)\) return;/.test(main), true);
+  eq('C12 the opener knows when an import runs', main.includes('importing: () => scriptImport.busy,'), true);
+  eq('C13 the import command tells it (its gate)', /get busy\(\) \{\s*return gate\.busy;\s*\}/.test(src), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
