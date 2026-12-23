@@ -7,6 +7,7 @@ import { askDelete, STILL_CHANGING } from './askdelete';
 import { deleteScene, getScenes } from './scenes';
 import { iso } from './shorttext';
 import { deleteSceneNote } from './stash';
+import type { TextMark } from './textmarks';
 import type { Block, Project } from './types';
 
 export const SCENE_GONE = 'Scéna už ve scénáři není – nic se nezměnilo.';
@@ -15,13 +16,15 @@ export interface RemoveSceneHost {
   project(): Project;
   /** The script as the editor has it now. */
   blocks(): Block[];
+  /** The script's formatting and footnotes now (a footnote's text is writing too). */
+  marks(): readonly TextMark[];
   readOnly(): boolean;
   replace(blocks: Block[]): void;
   say(text: string): void;
 }
 
 /** What of a paragraph is the user's work (its colour, bold and the like don't count as writing). */
-const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.src ?? '', ...(b.fm ?? []).flatMap((x) => (x.n ? [x.n.id, x.n.text] : []))];
+const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.src ?? ''];
 
 /** Asks and deletes the scene; true = deleted. */
 export async function removeScene(host: RemoveSceneHost, id: string): Promise<boolean> {
@@ -35,7 +38,10 @@ export async function removeScene(host: RemoveSceneHost, id: string): Promise<bo
   const answer = await askDelete({
     now: () => {
       const f = find();
-      return f && f.blocks.slice(f.s.start, f.s.end).map(written);
+      if (!f) return null;
+      const list = f.blocks.slice(f.s.start, f.s.end);
+      const ids = new Set(list.map((b) => b.id));
+      return [list.map(written), host.marks().flatMap((m) => (m.note && ids.has(m.blockId) ? [[m.note.id, m.note.text]] : []))];
     },
     text: () => {
       const { s, blocks } = find()!;

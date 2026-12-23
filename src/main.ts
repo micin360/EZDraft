@@ -4705,7 +4705,7 @@ function moveSceneBy(id: string, targetId: string, after: boolean) {
 async function removeSceneById(id: string) {
   if (refused()) return;
   const done = await removeScene(
-    { project: () => state.project, blocks: () => editor.getBlocks(), readOnly: refused, replace: (b) => editor.replaceBlocks(b), say: (t) => showNotice(t, 0) },
+    { project: () => state.project, blocks: () => editor.getBlocks(), marks: () => editor.getTextMarks(), readOnly: refused, replace: (b) => editor.replaceBlocks(b), say: (t) => showNotice(t, 0) },
     id,
   );
   if (!done) return;

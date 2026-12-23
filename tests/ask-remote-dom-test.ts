@@ -5,6 +5,7 @@
 import { settle } from './dom-setup';
 import 'fake-indexeddb/auto';
 import type { Block, Project } from '../src/types';
+import type { TextMark } from '../src/textmarks';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const G = globalThis as unknown as Record<string, unknown>;
 G.Option ??= function (text = '', value?: string) {
@@ -108,11 +109,12 @@ const script = (): Block[] => [
 const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { id: 'aX', type: 'action', text: 'Nové.' }];
 {
   let blocks = script();
+  let marks: TextMark[] = [];
   let project = newProject([]);
   let ro = false;
   let writes = 0;
   const said: string[] = [];
-  const host = { project: () => project, blocks: () => clone(blocks), readOnly: () => ro, replace: (b: Block[]) => { writes++; blocks = b; }, say: (t: string) => void said.push(t) };
+  const host = { project: () => project, blocks: () => clone(blocks), marks: () => marks, readOnly: () => ro, replace: (b: Block[]) => { writes++; blocks = b; }, say: (t: string) => void said.push(t) };
   const ids = () => blocks.map((b) => b.id).join(' ');
   const edit = (id: string, text: string) => void (blocks = blocks.map((b) => (b.id === id ? { ...b, text } : b)));
   plan();
@@ -155,10 +157,10 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
   await removeScene(host, 's2');
   eq('scene: its line changed meanwhile does not ask again', [asked.length, ids()], [1, 's1 a1 s3 a3']);
 
-  const foot = (text: string): Block => ({ ...script()[3], fm: [{ s: 0, e: 1, k: 'footnote', n: { id: 'f1', text } }] });
+  const foot = (blockId: string, text: string): TextMark => ({ blockId, start: 0, end: 1, kind: 'footnote', note: { id: `f-${blockId}`, text } });
   blocks = script();
-  blocks[3] = foot('stará');
-  plan(() => void (blocks = blocks.map((b) => (b.id === 'a2' ? foot('od kolegy') : b))), () => false);
+  marks = [foot('a1', 'jinde'), foot('a2', 'stará')];
+  plan(() => void (marks = [foot('a1', 'jinde 2'), foot('a2', 'od kolegy')]), () => false);
   await removeScene(host, 's2');
   eq('scene: a footnote rewritten meanwhile counts', [asked.length, blocks.length], [2, 6]);
   blocks = [...script().slice(0, 4), { id: 'act', type: 'act', text: 'AKT 2' }, ...script().slice(4)];
