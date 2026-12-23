@@ -113,7 +113,9 @@ const IMG2 = imageLine(H2, 'Mapa');
 {
   eq('a list set on two lines (the selection follows the text)', at(setKind(doc('a\nb'), 0, 3, 'ul')), ['- a\n- b', 0, 7]);
   eq('…set again: back to text', setKind(doc('- a\n- b'), 2, 7, 'ul').text, 'a\nb');
-  eq('a checklist: added, ticked, removed (one key)', [setKind(doc('a'), 0, 0, 'todo').text, setKind(doc('- [ ] a'), 6, 6, 'todo').text, setKind(doc('- [x] a'), 6, 6, 'todo').text], ['- [ ] a', '- [x] a', 'a']);
+  eq('a checklist: added, ticked, unticked (one key)', [setKind(doc('a'), 0, 0, 'todo').text, setKind(doc('- [ ] a'), 6, 6, 'todo').text, setKind(doc('- [x] a'), 6, 6, 'todo').text], ['- [ ] a', '- [x] a', '- [ ] a']);
+  eq('…just unticked by the key: removed (#486)', [setKind(doc('- [ ] a'), 6, 6, 'todo', true).text, setKind(doc('- [x] a'), 6, 6, 'todo', true).text], ['a', '- [ ] a']);
+  eq('…mixed ticked and unticked: all ticked', setKind(doc('- [ ] a\n- [x] b'), 0, 13, 'todo').text, '- [x] a\n- [x] b');
   eq('a heading over a list item replaces its mark', setKind(doc('- a'), 2, 2, 'h1').text, '# a');
   eq('a picture line stays', setKind(doc(`${IMG1}\na`), 0, IMG1.length + 2, 'ul').text, `${IMG1}\n- a`);
   const b = setKind(doc('ab', [{ s: 0, e: 2, k: 'bold' }]), 0, 0, 'ul');

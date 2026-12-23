@@ -462,6 +462,21 @@ function writeResearch(p: Project, set: Change) {
  * Undoes / redoes a step on the project as it is now. All or nothing: false (nothing changed) when an entry
  * of the step was changed meanwhile (a collaborator) – an order is rebased instead (rebaseOrder).
  */
+/**
+ * Said when Zpět / Znovu skips a step of the research changed meanwhile (#486): a colleague only in a shared
+ * project – else another edit of this window did it (a source deleted in Rešerše with its citations, a citation
+ * taken back in the script); `from` = whose history the step is in.
+ */
+export function researchSkippedMsg(shared: boolean, from: 'script' | 'research'): string {
+  if (from === 'script')
+    return shared
+      ? 'Citaci mezitím změnil kolega nebo úprava v Rešerši – tento krok zůstal beze změny. Úpravy Rešerše vrací její Zpět (Alt+9, Ctrl+Z).'
+      : 'Citaci mezitím změnila úprava v Rešerši (třeba smazaný zdroj) – tento krok zůstal beze změny. Vrátíte ji Zpět v Rešerši (Alt+9, Ctrl+Z).';
+  return shared
+    ? 'Tuto změnu mezitím upravil kolega nebo úprava ve scénáři – zůstala beze změny.'
+    : 'Tuto změnu mezitím změnila úprava ve scénáři (třeba citace vrácená Zpět) – zůstala beze změny.';
+}
+
 export function applyResearchStep(p: Project, step: ResearchStep, dir: 'undo' | 'redo'): boolean {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;

@@ -244,6 +244,35 @@ root.querySelector<HTMLElement>('[data-tab="notes"]')!.click();
 type(root.querySelector<HTMLInputElement>('.rs-search')!, 'kronika');
 eq('search filters the notes (also by text and quote)', items().sort(), ['Citát', 'Kronika 1891'].sort());
 
+// ---- „+ Poznámka“ clicked right after typing a title (#486): the click is never lost to a redraw
+{
+  await blur();
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  const t = field('title');
+  t.focus();
+  const was = t.value;
+  type(t, 'Dopis');
+  const n0 = researchOf(p).notes.length;
+  const add = bar.querySelector<HTMLButtonElement>('.rs-add-note')!;
+  // As in a browser: the press, the title's change, the app's redraw request, the focus on the button …
+  add.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  t.dispatchEvent(new Event('change', { bubbles: true }));
+  view.refresh();
+  add.focus();
+  await settle();
+  // … then the release and the click (a button replaced under the pointer gets none).
+  add.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  if (add.isConnected) add.click();
+  await settle();
+  eq('the first click on „+ Poznámka“ after a title adds a note', researchOf(p).notes.length, n0 + 1);
+  eq('…its empty title focused (what is typed goes there, never to the renamed one)', [document.activeElement === field('title'), field('title').value], [true, '']);
+  eq('…the renamed note keeps its name', researchOf(p).notes.some((n) => n.title === 'Dopis'), true);
+  await blur();
+  view.undo();
+  view.undo();
+  eq('Zpět: the note and the title back', [researchOf(p).notes.length, researchOf(p).notes.some((n) => n.title === was)], [n0, true]);
+}
+
 // ---- read-only (an older app's level, D-114)
 ro = true;
 view.refresh();

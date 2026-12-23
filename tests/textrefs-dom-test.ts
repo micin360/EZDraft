@@ -115,6 +115,21 @@ eq('edit: the place changed, the hint made from the source now', value, 'A [@Nov
 cf.row.querySelector<HTMLButtonElement>('.tcite-chip')!.click();
 menuOf().find((i) => i.textContent?.includes('Odstranit'))?.click();
 eq('remove: the mark and its space', value, 'A b.');
+// The right button on a label opens the same menu, never the card's or the page's (#486).
+f.value = 'A [@x|r1, 3] b.';
+f.dispatchEvent(new Event('input', { bubbles: true }));
+{
+  let outer = 0;
+  const onOuter = () => outer++;
+  document.body.addEventListener('contextmenu', onOuter);
+  const rc = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 });
+  cf.row.querySelector<HTMLButtonElement>('.tcite-chip')!.dispatchEvent(rc);
+  eq('right button on a label: its menu', menuOf().map((i) => i.textContent?.trim()).filter(Boolean).slice(0, 3), ['Upravit citaci…', 'Otevřít zdroj', 'Odstranit citaci']);
+  eq('…not the browser’s, nor the card’s', [rc.defaultPrevented, outer], [true, 0]);
+  document.body.removeEventListener('contextmenu', onOuter);
+  menuOf().find((i) => i.textContent?.includes('Odstranit'))?.click();
+  eq('…its items work', value, 'A b.');
+}
 
 // ---- the clipboard
 const clip = (type: 'copy' | 'cut' | 'paste', data: Record<string, string> = {}) => {
@@ -314,6 +329,28 @@ p.research!.refs = saved;
   q.bible.entities.push({ id: 'e1', kind: 'character', name: 'HANA', description: 'Viz [@x|r1].', category: '', aliases: [], images: [], updatedAt: 1 } as never);
   const txt = bibliographyText(q, true);
   eq('only cited: the source cited in the Bible, not the uncited one', [txt.includes('Kronika'), txt.includes('Necitovaná')], [true, false]);
+}
+
+// ---- the Bible's list shows an entry's citations as labels (#486)
+{
+  const { BibleView } = await import('../src/bibleview');
+  const q: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);
+  ensureResearch(q).refs.push({ id: 'r1', type: 'book', title: 'Kronika', authors: [{ family: 'Novák', given: 'Jan' }], year: '2001' });
+  q.bible.entities.push(
+    { id: 'e1', kind: 'character', name: 'HANA', description: 'Archivářka [@x|r1, 12] a [@y|gone].', category: '', aliases: [], images: [], updatedAt: 1 } as never,
+    { id: 'e2', kind: 'character', name: 'PETR', description: 'Bez citace.', category: '', aliases: [], images: [], updatedAt: 1 } as never,
+  );
+  const broot = document.createElement('div');
+  document.body.append(broot);
+  const bv = new BibleView(broot, { project: () => q, scenes: () => getScenes(q.blocks, q.sceneLock), change: () => undefined, openScene: () => undefined, readOnly: () => false, cites: () => ({ ...host, project: () => q }) });
+  bv.setVisible(true);
+  const labelsOf = (name: string) => {
+    const item = [...broot.querySelectorAll<HTMLElement>('.bible-item')].find((i) => i.querySelector('strong')?.textContent === name);
+    return [...(item?.querySelectorAll<HTMLElement>('.bible-item-cites .tcite') ?? [])].map((l) => [l.textContent, l.classList.contains('gone')]);
+  };
+  eq('Bible list: the citations of a description as labels (a missing source marked)', labelsOf('HANA'), [['(Novák, 2001, s. 12)', false], ['Smazaný zdroj', true]]);
+  eq('…none without a citation', labelsOf('PETR'), []);
+  broot.remove();
 }
 
 // ---- the team report writes citations out

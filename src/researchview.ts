@@ -270,15 +270,38 @@ export class ResearchView {
     // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
     // while it is shown (#304); never in another field, a dialog, a menu or the hub.
     document.addEventListener('keydown', (e) => this.onPageKey(e));
-    root.addEventListener('focusout', () =>
-      setTimeout(() => {
-        const a = document.activeElement;
-        if (!a || !this.root.contains(a) || !a.matches(FIELD)) {
-          this.history.seal();
-          if (this.pending) this.render();
-        }
-      }, 0),
-    );
+    root.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
+    // A press of the mouse (a finger) in progress: its click comes only after the release (#486).
+    document.addEventListener('pointerdown', () => (this.pressed = true), true);
+    const released = () => {
+      this.pressed = false;
+      const f = this.afterPress;
+      this.afterPress = null;
+      // After the click (it is dispatched right after the release, before any timer).
+      if (f) setTimeout(f, 0);
+    };
+    document.addEventListener('pointerup', released, true);
+    document.addEventListener('pointercancel', released, true);
+  }
+
+  private pressed = false;
+  private afterPress: (() => void) | null = null;
+
+  /**
+   * The focus left a field: its typing sealed, a change that came meanwhile drawn. Never while a mouse button
+   * is pressed – the redraw would replace the button under the pointer and its click would be lost (a click on
+   * „+ Poznámka“ right after typing a title only finished the title – #486); drawn after the click instead.
+   */
+  private fieldLeft() {
+    const a = document.activeElement;
+    if (a && this.root.contains(a) && a.matches(FIELD)) return;
+    this.history.seal();
+    if (!this.pending) return;
+    if (this.pressed) {
+      this.afterPress = () => this.fieldLeft();
+      return;
+    }
+    this.render();
   }
 
   /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */

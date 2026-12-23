@@ -2,6 +2,7 @@
 // source with its citations, anchoring citations, Zpět / Znovu (also with a collaborator's changes), nothing
 // lost after a restart, the write level, the shared document, file merges and the conflict list's labels.
 import * as Y from 'yjs';
+import { readFileSync } from 'node:fs';
 import {
   addCite,
   addLink,
@@ -26,6 +27,7 @@ import {
   ResearchHistory,
   researchEntries,
   researchOf,
+  researchSkippedMsg,
   setCiteStyle,
   updateCite,
   updateNote,
@@ -496,6 +498,23 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   const known = clone(noBase);
   known.research = { notes: [note('k')], refs: [], cites: [] };
   eq('one side unknown (an older app): the other side’s research kept', merge3(noBase, clone(noBase), known).project.research!.notes.map((n) => n.id), ['k']);
+}
+
+// ---- Zpět in the script after the cited source was deleted in Rešerše (#486): never „a colleague“ when alone
+{
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }, { id: 'a1', type: 'action', text: 'Hana čte dopis.' }]);
+  const r = addRef(p, { title: 'Kronika' });
+  const before = researchEntries(p);
+  addCite(p, { blockId: 'a1', start: 10, end: 15, quote: 'dopis' }, r.id);
+  const citeInScript = diffResearch(before, researchEntries(p))!;
+  deleteRef(p, r.id);
+  eq('the script’s step of the citation is skipped (the source and the citation are gone)', applyResearchStep(p, citeInScript, 'undo'), false);
+  const alone = researchSkippedMsg(false, 'script');
+  eq('…said truly in a project not shared: Rešerše did it, its Zpět brings it back', [alone.includes('kolega'), alone.includes('v Rešerši'), alone.includes('Zpět')], [false, true, true]);
+  eq('…shared: a colleague or Rešerše', researchSkippedMsg(true, 'script').includes('kolega'), true);
+  eq('Rešerše’s own skipped step: a colleague only when shared', [researchSkippedMsg(false, 'research').includes('kolega'), researchSkippedMsg(true, 'research').includes('kolega')], [false, true]);
+  const main = readFileSync('src/main.ts', 'utf8');
+  eq('the app says these (the script’s citation step and the Rešerše workspace)', [main.includes("researchSkippedMsg(!!state.project.share, 'script')"), main.includes("researchSkippedMsg(!!state.project.share, 'research')")], [true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

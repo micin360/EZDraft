@@ -21,7 +21,7 @@ const AVATAR_ICON =
 import { ask, notify } from './fileio';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
-import { plainCiteText } from './textrefs';
+import { citePieces, citeTip, plainCiteText } from './textrefs';
 import { revealMenu, showFound } from './navigate';
 
 export interface BibleViewHost {
@@ -414,6 +414,18 @@ export class BibleView {
         const text = h('span', 'bible-item-text');
         const bdLabel = e.kind === 'location' ? '' : catInfo(catOf(e, this.bible), this.bible)?.label ?? '';
         text.append(h('strong', '', e.name || 'Bez jména'), h('span', 'muted small', [bdLabel !== e.category ? bdLabel : '', e.category, `${n} ${n === 1 ? 'scéna' : n >= 2 && n <= 4 ? 'scény' : 'scén'}`].filter(Boolean).join(' · ')));
+        // Its description's citations as labels (#286, D-194; #486) – the sources as they are now.
+        const cp = this.host.cites?.()?.project();
+        if (cp && e.description.includes('[@')) {
+          const labels = h('span', 'bible-item-cites');
+          for (const x of citePieces(cp, e.description)) {
+            if ('t' in x) continue;
+            const l = h('span', x.ref ? 'tcite' : 'tcite gone', x.label);
+            l.title = citeTip(cp, x.cite);
+            labels.append(l);
+          }
+          if (labels.childElementCount) text.append(labels);
+        }
         item.append(avatar(e), text);
         item.addEventListener('click', async () => {
           if (e.id === this.selected || !(await this.confirmLeave())) return;
