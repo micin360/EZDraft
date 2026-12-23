@@ -133,6 +133,7 @@ import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated,
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
+import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -986,6 +987,11 @@ const stashView: StashView = new StashView($('#stash-panel'), {
   showScript: () => void (scriptOnScreen(layoutOf(state.view, state.split)) || showView('editor')),
   smartTyping: () => smartTypingFor(state.project),
 });
+
+// The device's spelling check in the panels' fields the app focuses itself (#535, src/spell/userfocus.ts): the first
+// click in such a field gives it the focus as the user's – Chromium checks only those.
+trackFocusOrigin();
+for (const el of [$('#stash-panel'), $('#research-view'), $('#alts-panel'), footnotes.el]) refocusOnPress(el);
 
 // Branches and their merge (#358, D-179): the dialog Větve and the merge preview (branchview.ts); glue only here.
 const branchView: BranchView = new BranchView({
@@ -5489,11 +5495,12 @@ window.addEventListener('keydown', (e) => {
 
 // Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
 // suggestions (#303), on a breakdown mark its removal (#541), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
-// with Shift + right-click anywhere – the native menu stays.
+// with Shift + right-click anywhere – the native menu stays (D-129). Also over a selection: Shift + the right button
+// first extends the selection from the caret to the click (#541), so it is checked before the selection is.
 $('#script').addEventListener('contextmenu', (e) => {
+  if (e.shiftKey) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) {
-    if (e.shiftKey) return;
     // On an image paragraph's picture (above its caption): the picture's menu, never the caption's spelling.
     const onPic = ((el) => {
       if (!el || !el.textContent) return el;
