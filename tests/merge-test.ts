@@ -1572,6 +1572,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#548 mayFollow: only a version past the base\'s count can follow it', [mayFollow(base, copy), mayFollow(P(1), copy), mayFollow(base, P(3)), mayFollow(newProject(), newProject())], [false, true, true, false]);
   // Autosave counts every pause: a copy saved more often, but before the base, still went its own way
   eq('#548 mayFollow: a higher count saved before the base is no later save', mayFollow(base, { rev: { version: 9, updatedAt: 1500 } }), false);
+  eq('#548 mayFollow: saved after the base but not past its count is no later save either', mayFollow(base, { rev: { version: 2, updatedAt: 9000 } }), false);
   // The cause: taken for the base's descendant, the copy "deleted" everything it never had
   const old = merge3(base, local, copy).project;
   eq('#548 cause: as a descendant the script\'s status, the author and the saved paragraph are gone', [old.work?.marks.p, old.meta.author ?? '', old.blocks.some((b) => b.id === 'm1')], [undefined, '', false]);
