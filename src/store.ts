@@ -195,6 +195,8 @@ export interface StoreSnapshot {
   pending: boolean;
   savedAt: number;
   error: string | null;
+  /** The version of the file a restored backup was made from (#490). */
+  restoredBase?: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null;
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -1011,12 +1013,12 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string, a: 
   }
 }
 
-/** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
 /**
  * Why a window restored from its backup keeps the device's version of the file as a conflict copy
  * (#490): the backup wasn't made from it (or doesn't tell which version it was made from) – never merged.
+ * Followed by "Uložil jsem ji…": the last feminine noun is the other version.
  */
-export const RESTORED_COPY_WHY = 'Okno se obnovilo ze zálohy, která nevychází z verze projektu uložené v zařízení (nebo neví, ze které vychází), takže se s ní nedá sloučit.';
+export const RESTORED_COPY_WHY = 'Okno se obnovilo ze zálohy a v zařízení byla jiná verze projektu, než ze které záloha vychází (nebo to záloha neuvádí). Tuto jinou verzi nešlo s obnovenou prací sloučit.';
 
 /** A content's mark (#490): which version a backup was made from. The last one kept – a base changes rarely. */
 let markMemo = { content: '', mark: '' };
@@ -1025,6 +1027,7 @@ export function contentMark(content: string): string {
   return markMemo.mark;
 }
 
+/** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
 const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
 
 /** An opening overtaken by a newer one (F8): nothing was bound – the newer opening owns the project. */
@@ -1913,7 +1916,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
+    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase };
   }
 
   /**
@@ -1947,6 +1950,8 @@ export class ProjectStore {
     this.driveAccount = s.driveAccount ?? null;
     this.savedAt = s.savedAt;
     this.error = s.error;
+    // The backup's version of the file (#490): only for that file (a rename meanwhile drops it – a copy, never a loss).
+    this.restoredBase = s.restoredBase ?? null;
     this.pending = false;
     if (this.locks && back && cur !== back) {
       // The other project's state belongs to it: this one's comes back with its own lock.
@@ -2581,9 +2586,10 @@ export class ProjectStore {
           copied = true;
         }
         toWrite = ProjectStore.withCopies(res.project, made);
-        // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0).
-        if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         const more = this.host.applyMerged(snapshot, toWrite) || undefined;
+        // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0). Only once
+        // shown – the window's backup marks the base it holds (#490), never a version the work lacks.
+        if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         if (more?.deviceOnly.length) {
           try {
             await storeDeviceOnly(more, this.imageCtx());

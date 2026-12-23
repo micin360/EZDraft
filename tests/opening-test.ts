@@ -975,6 +975,11 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await B.opener.openBackupData({ project: proj('M490', 'ze zálohy'), loc, name: 'M490', dirty: false, backupId: 'm490b', at: 1, pending: true } as never);
   await B.writer.write();
   eq('#490: an older backup (no mark) -> none known, none written', [B.store.baseMark(), slot(B)?.base, 'base' in (slot(B) ?? {})], [undefined, undefined, false]);
+  // Another file bound (the window opened it): the mark is not its; back to the file – gone (told only by the opening).
+  A.store.set({ kind: 'local', dir: '/m490', file: 'Jiny.aidraft.json' }, 'Jiny');
+  const other = A.store.baseMark();
+  A.store.set(loc, 'M490');
+  eq('#490: another file bound -> no mark, also when the same file is bound again', [other, A.store.baseMark()], [undefined, undefined]);
   // No autosave into the (absent) file after the test.
   A.store.set({ kind: 'memory' }, 'x');
   B.store.set({ kind: 'memory' }, 'x');

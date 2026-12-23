@@ -4246,6 +4246,30 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#29 replace: merged (the other instance\'s block in), the copy named in the message', [r.kind, n(files.get(path), 'Jiná instance.'), A.notices.length, /„Poskozeny29 \(konflikt\)“/.test(A.notices[0] ?? '')], ['replaced', 1, 1, true]);
   }
   {
+    // #490: the merged version shown failing (D-096) – the base stays the one the work holds (the backup's mark never claims the other).
+    const A = win('D490S');
+    const asked: FileDamaged[] = [];
+    const host = (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void; applyMerged: (s: Project, m: Project) => unknown } }).host;
+    host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Pad490S');
+    const good = JSON.stringify(projectNamed('Pad490S', 'Dobrá verze.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    type(A, 'Psáno.');
+    writeFile(path, good.slice(0, good.length >> 1));
+    await A.store.save();
+    await A.store.damagedOffer;
+    const newer = JSON.parse(good) as Project;
+    newer.blocks.push({ id: 'x490', type: 'action', text: 'Jiná instance.' });
+    newer.rev = { updatedAt: Date.now() + 60_000, version: 99 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'jinde' });
+    host.applyMerged = () => {
+      throw new Error('nešlo zobrazit');
+    };
+    const r = await A.store.replaceDamaged(asked[0]).then((x) => x.kind, (e: Error) => e.message);
+    eq('#490: merge not shown -> nothing replaced, the mark stays the version the work came from', [r === 'replaced', A.store.baseMark()], [false, contentMark(good)]);
+  }
+  {
     // the same time of change (a coarse clock): the command finds the damage, not the merge
     const A = win('D27F');
     const asked: boolean[] = [];
@@ -4347,6 +4371,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await putDoc({ key: `base:local:${path}`, content: JSON.stringify(other), version: 'jinde' });
     const C = await restore('D490C', mark);
     eq('#490: restored, mark kept for the next backup; another version on the device -> offered', [C.B.store.baseMark(), C.asked.length], [mark, 1]);
+    // Opening another project fails: back to the restored backup – the version it came from with it.
+    const snap = C.B.store.snapshot();
+    C.B.store.set({ kind: 'local', dir: `${ROOT}/Pad490`, file: 'Jiny.aidraft.json' }, 'Jiny');
+    const elsewhere = C.B.store.baseMark();
+    C.B.store.restoreAfterFailedOpen(snap, false);
+    eq('#490: another file bound -> no mark; a failed opening returns it', [elsewhere, C.B.store.baseMark()], [undefined, mark]);
     const rc = await C.B.store.replaceDamaged(C.asked[0]);
     eq('#490: another version on the device -> kept whole as a copy, said why (not "more conflicts than the list holds")', [rc.kind, C.kept.length, n(C.kept[0]?.p, 'Jiná instance.'), C.kept[0]?.why, n(files.get(path), 'Neuloženo.')], ['replaced', 1, 1, RESTORED_COPY_WHY, 1]);
     // The same again, the device's record being the version the backup was made from (the bug's case).
@@ -4358,6 +4388,16 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const fin = files.get(path);
     eq('#490: the backup came from the device\'s version -> replaced, no conflict copy, nothing lost', [r.kind, B.kept.length, n(fin, 'Uloženo před pádem.'), n(fin, 'Neuloženo.'), n(fin, 'Poslední dobrá.')], ['replaced', 0, 1, 1, 1]);
     eq('#490: … no copy recorded, the base is the file written', [((JSON.parse(fin!) as Project).mergeConflicts ?? []).length, (await getDoc(`base:local:${path}`))?.content === fin, B.B.store.baseMark()], [0, true, contentMark(fin!)]);
+    // A window that held the file's base before a backup was bound to it: the backup's mark, not that base.
+    {
+      const G = win('D490G');
+      await openIn(G, path);
+      const held = G.store.baseMark();
+      G.store.set(loc, 'Pad490');
+      G.store.adoptBackupBase('5.zzz');
+      eq('#490: the base held before the backup was bound is not what the backup came from', [held, G.store.baseMark()], [contentMark(files.get(path)!), '5.zzz']);
+      G.store.set({ kind: 'memory' }, 'x');
+    }
     // A backup of an older version (no mark), or the mark of another version: never taken for the device's.
     writeFile(path, cut);
     await putDoc({ key: `base:local:${path}`, content: saved.content!, version: saved.version! });
