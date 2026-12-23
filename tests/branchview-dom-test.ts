@@ -3,8 +3,11 @@
 // merge after a merge undone starts from the earlier merge's base kept on this device (only what that merge
 // didn't take is offered); a branch file open in another window keeps its base – said, nothing written.
 // The app's modules are imported after the DOM is installed (never reordered before it).
-import { settle } from './dom-setup';
+import { settle, win } from './dom-setup';
 import 'fake-indexeddb/auto';
+// fake-indexeddb installs itself on the (happy-dom) window, Dexie looks on globalThis: there too (in memory).
+const fake = win as unknown as { indexedDB?: IDBFactory; IDBKeyRange?: typeof IDBKeyRange };
+Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, IDBKeyRange: globalThis.IDBKeyRange ?? fake.IDBKeyRange });
 import type { BranchHost, StepSideLike } from '../src/branchview';
 import type { Block, Project } from '../src/types';
 const { BranchView } = await import('../src/branchview');
@@ -45,7 +48,7 @@ const host: BranchHost = {
   openAsNew: async () => null,
   openKey: async () => false,
   readKey: async (k) => files.get(k)!,
-  pickFile: async () => ({ content: files.get(KEY)!, key: KEY }),
+  pickFile: async () => null,
   rewriteKey: async (k, change) => {
     const next = change(files.get(k)!);
     if (next === null) return 'left';
@@ -80,7 +83,6 @@ const record = () => findBranch(main, 'b1');
 await view.mergeRecord(record()!);
 await settle();
 eq('1st merge: both paragraphs offered (nothing said)', [offered(), said], [['add:n1', 'add:n2'], []]);
-if (!offered().length) console.log('DEBUG', JSON.stringify({ status: document.querySelector('.brn-status')?.textContent, dlg: !!document.querySelector('.merge-dialog'), sum: document.querySelector('.mrg-summary')?.textContent, html: document.querySelector('.merge-dialog')?.innerHTML.slice(0, 600) }));
 const li = document.querySelector<HTMLElement>('.merge-dialog .mrg-item[data-key="add:n1"]')!;
 li.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true }));
 await mergeNow();
