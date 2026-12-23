@@ -21,6 +21,8 @@ import {
   markCurrent,
   progress,
   setTranslation,
+  trSpellcheck,
+  trSpellOff,
   stateOf,
   TR_FULL_MSG,
   TR_KEYS,
@@ -647,6 +649,11 @@ export class TranslationView {
     return [label, filter, next, mt, exp, more];
   }
 
+  /** The device's spelling check for a translation into `l` (#506). */
+  private spell(l: string): boolean {
+    return trSpellcheck(l, typeof navigator !== 'undefined' ? (navigator.languages?.length ? navigator.languages : [navigator.language ?? '']) : []);
+  }
+
   private renderRow(r: { block: Block; tr?: { text: string }; state: string }, scene: SceneInfo | undefined, ro: boolean, src: string, l: string): HTMLElement {
     const row = h('div', `tr-row tr-el-${r.block.type}`);
     row.setAttribute('role', 'listitem');
@@ -668,7 +675,8 @@ export class TranslationView {
     ta.value = r.tr?.text ?? '';
     ta.lang = l;
     ta.dir = isRtl(l) ? 'rtl' : 'auto';
-    ta.spellcheck = true;
+    // The device's check only in its own languages (#506): never a Czech check over another language.
+    ta.spellcheck = this.spell(l);
     ta.rows = Math.max(1, Math.min(12, r.block.text.split('\n').length));
     ta.readOnly = ro;
     ta.maxLength = TRANSLATION_TEXT_MAX;
@@ -703,7 +711,9 @@ export class TranslationView {
     const tools = this.renderBar(p);
 
     const head = h('div', 'tr-head');
-    head.append(h('div', 'tr-col', `Originál – ${langLabel(src)}`), h('div', 'tr-col', `Překlad – ${langLabel(l)}`));
+    const trCol = h('div', 'tr-col', `Překlad – ${langLabel(l)}`);
+    if (!this.spell(l)) trCol.append(h('span', 'tr-spell-off muted', trSpellOff(l)));
+    head.append(h('div', 'tr-col', `Originál – ${langLabel(src)}`), trCol);
     const list = h('div', 'tr-list');
     list.setAttribute('role', 'list');
     list.setAttribute('aria-label', `Odstavce scénáře a jejich překlad do jazyka ${langLabel(l)}`);

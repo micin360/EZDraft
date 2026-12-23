@@ -194,6 +194,32 @@ function project(): Project {
   eq('added to the Bible and renamed there: the same automatic colour', [withBible, charIndex(script, bible).auto.get(ENTITY_KEY + ent.id)], [a.get('JANA'), a.get('JANA')]);
   eq('an entity key is a valid stored key, never a cue’s', [cleanCharKey(ENTITY_KEY + ent.id), charKeys(bible)(ENTITY_KEY + ent.id)], [ENTITY_KEY + ent.id, (ENTITY_KEY + ent.id).toUpperCase()]);
   eq('ids are unique (uid)', uid() !== uid(), true);
+  // #510: a name that becomes an alias (PETŘÍK of the Bible's Petr) keeps its place – a character after it in
+  // the order whose colour PETŘÍK's had pushed on keeps it. JANA's earliest cue is found so that it wants
+  // PETŘÍK's colour (the next free one without him): a colour moved back would show.
+  const P = cue(0, 'PETR');
+  const PK = cue(1, 'PETŘÍK');
+  let J = cue(2, 'JANA');
+  for (let k = 0; k < 2000; k++) {
+    const j = B(at(2).slice(0, 8) + k.toString(36).padStart(5, '0'), 'character', 'JANA');
+    if (charIndex([P, PK, j], undefined).auto.get('JANA') !== charIndex([P, j], undefined).auto.get('JANA')) {
+      J = j;
+      break;
+    }
+  }
+  const s3 = [P, PK, J];
+  const was = charIndex(s3, undefined).auto;
+  eq('#510 (a JANA pushed on by PETŘÍK found)', was.get('JANA') !== charIndex([P, J], undefined).auto.get('JANA'), true);
+  const b3 = newProject().bible;
+  const petr = newEntity('character', 'Petr', { aliases: ['PETR'] });
+  b3.entities.push(petr);
+  const added = charIndex(s3, b3).auto;
+  eq('#510 Petr added to the Bible: JANA and PETR keep their colours', [added.get('JANA'), added.get(ENTITY_KEY + petr.id)], [was.get('JANA'), was.get('PETR')]);
+  petr.aliases = ['PETR', 'PETŘÍK'];
+  const merged = charIndex(s3, b3).auto;
+  eq('#510 … PETŘÍK made his alias: JANA keeps hers, Petr has the colour of his earliest name', [merged.get('JANA'), merged.get(ENTITY_KEY + petr.id), merged.has('PETŘÍK')], [was.get('JANA'), was.get('PETR'), false]);
+  const more3 = charIndex([...s3, cue(10, 'PETŘÍK'), cue(11, 'JANA'), cue(12, 'NOVÁ')], b3).auto;
+  eq('#510 … new cues of PETŘÍK and JANA and a new character: nobody else moves', [more3.get('JANA'), more3.get(ENTITY_KEY + petr.id), more3.get('NOVÁ') !== more3.get('JANA') && more3.get('NOVÁ') !== more3.get(ENTITY_KEY + petr.id)], [was.get('JANA'), was.get('PETR'), true]);
 }
 
 // ---- a colour set by hand follows the character (renamed in the Bible, an alias added)
