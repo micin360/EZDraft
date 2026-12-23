@@ -325,6 +325,32 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     ['S m3', 'sdílí Kolega · sdílení vypnuto', true],
     ['S m4', 'sdílí Kolega · úpravy', false],
   ]);
+  // #566: a search text left from before (it stays when the Hub is shown again) never hides a waiting invitation,
+  // and „Sdíleno se mnou“ says nothing matches instead of disappearing.
+  {
+    const c = cloud as unknown as { listInvites: () => Promise<unknown[]>; online: boolean };
+    const listInvites = c.listInvites;
+    c.listInvites = async () => [{ pid: 'pSearch', title: 'Pozvaný film', from: 'ota@example.com', at: AT }];
+    c.online = true;
+    await hub.show();
+    const search = document.querySelector<HTMLInputElement>('.hub-search')!;
+    search.value = 'nic takového';
+    search.dispatchEvent(new Event('input'));
+    hub.hide();
+    await hub.show();
+    const heads = () => [...document.querySelectorAll<HTMLElement>('.hub-lists h2')].map((x) => x.textContent);
+    const sharedSec = () => [...document.querySelectorAll<HTMLElement>('.hub-section')].find((s) => s.querySelector('h2')?.textContent === 'Sdíleno se mnou');
+    eq('#566: the search text stays when the Hub is shown again', document.querySelector<HTMLInputElement>('.hub-search')!.value, 'nic takového');
+    eq('#566: a waiting invitation is never hidden by the search', [heads().includes('Pozvánky'), document.querySelector('.hub-invite .hub-title')?.textContent], [true, 'Pozvaný film']);
+    eq('#566: „Sdíleno se mnou“ with no match – shown, says nothing was found', [sharedSec()?.querySelector('p.muted')?.textContent, sharedSec()?.querySelectorAll('.hub-card').length], ['Nic nenalezeno.', 0]);
+    const s2 = document.querySelector<HTMLInputElement>('.hub-search')!;
+    s2.value = 'S m2';
+    s2.dispatchEvent(new Event('input'));
+    eq('#566: a matching search – only its shared card', [...(sharedSec()?.querySelectorAll('.hub-title') ?? [])].map((t) => t.textContent), ['S m2']);
+    s2.value = '';
+    s2.dispatchEvent(new Event('input'));
+    c.listInvites = listInvites;
+  }
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 

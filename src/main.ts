@@ -2513,6 +2513,7 @@ const cloud = new CloudController({
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
+  projectName: () => store.name,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -3990,6 +3991,8 @@ async function cmdRename() {
     }
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
+    // Shared by this account: its shared title follows (#566).
+    cloud.renamed(store.name);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);

@@ -42,6 +42,7 @@ import {
   shareLink,
   updatePeople,
   readTeam,
+  renameCloudProject,
   answerInvite,
   leaveProject,
   listInvites,
@@ -105,6 +106,8 @@ export interface CloudHost {
   mayOpenOwn?(): boolean;
   /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
   shareBlocked?(): string | null;
+  /** The open project's name as the owner sees it (file / Drive name) – the shared title (#566); '' = none. */
+  projectName?(): string;
   /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
 }
@@ -1477,6 +1480,18 @@ export class CloudController {
     );
   }
 
+  /**
+   * The owner renamed the open shared project (#566): its shared title follows – the invitations, colleagues'
+   * „Sdíleno se mnou“ and the Sharing dialog. Offline: written by Firestore when back online.
+   */
+  renamed(title: string) {
+    const info = this.info;
+    const t = title.trim();
+    if (!info?.pid || info.local || info.role !== 'owner' || !t || t === info.title) return;
+    info.title = t;
+    void renameCloudProject(info.pid, t).catch(() => undefined);
+  }
+
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
@@ -1492,7 +1507,8 @@ export class CloudController {
       const req = this.requests;
       const eng = new SyncEngine();
       eng.seed(p);
-      const title = p.meta.title.trim() || 'Bez názvu';
+      // The project's name (as in the window title and on the Projects page), not the title page's (#566).
+      const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
       const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
       eng.doc.destroy();
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.

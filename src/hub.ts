@@ -764,7 +764,8 @@ export class ProjectsHub {
     }
 
     // Invitations (D-191): only the title and the inviter's verified e-mail – nothing opens before „Přijmout“.
-    const invites = this.invites.filter((v) => this.matches(v.title));
+    // Never hidden by the search (#566): a waiting invitation never disappears because of a forgotten text.
+    const invites = this.invites;
     if (showCloud && (invites.length || this.inviteMsg)) {
       const sec = this.section('Pozvánky', invites.map((v) => this.inviteCard(v)));
       sec.classList.add('hub-invites');
@@ -779,7 +780,8 @@ export class ProjectsHub {
 
     // Shared with me
     const shared = this.shared.filter((p) => this.matches(p.title, `share:${p.id}`));
-    if (showCloud && shared.length) {
+    // Searched and none matches: the section says so (#566) – not hidden as if nothing were shared.
+    if (showCloud && (shared.length || ((this.query.trim() || this.statusQ) && this.shared.length))) {
       out.push(
         this.section(
           'Sdíleno se mnou',
@@ -800,6 +802,7 @@ export class ProjectsHub {
             if (p.member) this.leaveMenu(card, p);
             return card;
           }),
+          'Nic nenalezeno.',
         ),
       );
     }
