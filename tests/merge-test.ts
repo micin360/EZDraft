@@ -1678,6 +1678,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#554 read back: the id and readable entries kept', [back?.id, back?.anc], ['abc123def.4', { abc123def: 4, zzzzzz1: 2 }]);
   eq('#554 read back: an unreadable id / a list left out', [normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, id: 'abc123def' } }).rev?.id, normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, anc: ['abc123def'] } }).rev?.anc], [undefined, undefined]);
   eq('#554 follows: never by an inherited property', follows({ rev: { updatedAt: 1, version: 1, id: 'constructor.1' } }, s2), false);
+  const wide = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`writer${String(i).padStart(3, '0')}`, 1]));
+  eq('#554 read back: at most 200 writers (the first ones)', Object.keys(normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, anc: wide } }).rev?.anc ?? {}).slice(-1), ['writer199']);
 }
 {
   // #554 (c): a cautious merge is told – what the other version deleted may be back
