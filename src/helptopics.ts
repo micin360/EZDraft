@@ -47,7 +47,7 @@ const TOPICS: HelpTopic[] = [
     keywords: 'scriptnotes poznámka komentář citace zdroj kontrola chyby f8',
     lines: [
       'Ctrl+Shift+M přidá ScriptNote k označenému textu; tlačítko ScriptNotes otevře panel poznámek.',
-      'Ctrl+Shift+K vloží citaci zdroje z Rešerše k označenému textu.',
+      'Ctrl+Shift+K vloží citaci zdroje z Rešerše k označenému textu – ve scénáři i v popisu kartičky Beat Boardu a položky Bible (tam také psaním „[@“).',
       'F8 / Shift+F8 přejde na další / předchozí problém Kontroly scénáře.',
       'Ctrl+Shift+H zapne nebo vypne zvýraznění postav.',
     ],

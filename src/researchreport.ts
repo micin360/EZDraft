@@ -16,6 +16,7 @@ import { sliceSpans, toRuns, type Span } from './textmarks';
 import { bibliography, bibliographyTitle, plain, type Run } from './citations';
 import { CITE_STYLES } from './types';
 import type { PageDoc } from './printpages';
+import { textCiteCounts } from './textrefs';
 
 /** One citation of the script as listed on the „Zdroje“ page. */
 export interface CitationRow {
@@ -51,10 +52,18 @@ export function citationRows(p: Pick<Project, 'research' | 'blocks'>, scenes: re
   return rows.sort((a, b) => a.i - b.i || a.s - b.s).map(({ i: _i, s: _s, ...x }) => x);
 }
 
-/** The list of sources (all, or only those cited in the script) as text in the project's style. */
-export function bibliographyText(p: Pick<Project, 'research' | 'blocks'>, onlyCited = false): string {
+/**
+ * The list of sources (all, or only those cited – in the script and, given the cards and the Bible, in their
+ * texts: #286, D-194) as text in the project's style.
+ */
+export function bibliographyText(p: Pick<Project, 'research' | 'blocks'> & Partial<Pick<Project, 'beatBoard' | 'bible'>>, onlyCited = false): string {
   const style = citeStyleOf(p);
-  const refs = onlyCited ? citedRefs(p) : researchOf(p).refs;
+  let refs = onlyCited ? citedRefs(p) : researchOf(p).refs;
+  if (onlyCited && p.beatBoard && p.bible) {
+    const inText = textCiteCounts({ beatBoard: p.beatBoard, bible: p.bible });
+    const have = new Set(refs.map((r) => r.id));
+    refs = [...refs, ...researchOf(p).refs.filter((r) => inText.has(r.id) && !have.has(r.id))];
+  }
   const title = bibliographyTitle(style);
   return `${title}\n${'='.repeat(title.length)}\n\n${bibliography(refs, style, lettersOf(p)).map((x) => plain(x)).join('\n\n')}\n`;
 }

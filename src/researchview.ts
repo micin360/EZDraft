@@ -58,6 +58,7 @@ import {
 import { formatBibliography, formatInText, plain, type Run } from './citations';
 import { applyImport, detectFormat, findDuplicate, IMPORT_MAX_BYTES, importSummaryText, parseImport, toCslJson, type DuplicateMode } from './refimport';
 import { researchDocs, bibliographyText } from './researchreport';
+import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
 import { ask, baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
 import { chooseAction } from './promptdialog';
@@ -89,6 +90,8 @@ export interface ResearchViewHost {
   openEntity(entityId: string): void;
   /** Shows a citation in the script (selects its text). */
   openCite(c: Citation): void;
+  /** Shows a Beat Board card (its text cites a source – #286, D-194). */
+  openBeat?(beatId: string): void;
   /** Which project this is on the device (what the workspace remembers there – D-176); none = nothing kept. */
   projectKey?(): string | null;
   /** Shows the Rešerše workspace (the README's „Otevřít v Rešerši“). */
@@ -753,12 +756,19 @@ export class ResearchView {
       const r = refById(p, this.selRef);
       if (!r) return;
       const use = refUsage(p, r.id);
+      // Citations in the text of cards and Bible entries (#286, D-194) stay – those texts are never rewritten
+      // (a colleague's edit of a card would be lost); they show „Smazaný zdroj“ until Zpět brings the source back.
+      const inText = textCiteUsage(p, r.id).count;
+      const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
       // D-149: a source cited in the script is deleted only when asked, and its citations go with it; notes
       // quoting it stay (without the source).
       if (use.cites.length) {
         const n = use.cites.length;
         const notes = use.notes.length ? ` ${use.notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : use.notes.length < 5 ? `${use.notes.length} poznámky, které z něj citují, zůstanou` : `${use.notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
+        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes}${textSay} Vše vrátíte jedním Zpět.`, { ok: inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
+        if (!ok) return;
+      } else if (inText) {
+        const ok = await ask(`Smazat zdroj „${iso(refName(r))}“?${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj', cancel: 'Zrušit' }).catch(() => false);
         if (!ok) return;
       }
       const list = filterRefs(p, this.query);
@@ -1164,12 +1174,13 @@ export class ResearchView {
         const m = b && anchorCite(b.text, c) ? cites : lost;
         m.set(c.ref, (m.get(c.ref) ?? 0) + 1);
       }
+      const inText = textCiteCounts(p);
       for (const x of refs) {
         const b = btn('rs-item', '');
         b.dataset.id = x.id;
         b.setAttribute('role', 'listitem');
         if (x.id === this.selRef) b.setAttribute('aria-current', 'true');
-        b.append(h('span', 'rs-item-name', refName(x)), h('span', 'rs-item-sub', `${refTypeLabel(x.type)}${cites.get(x.id) ? ` · ${cites.get(x.id)}× ve scénáři` : ''}${lost.get(x.id) ? ` · ${lost.get(x.id)}× bez ukotvení` : ''}`));
+        b.append(h('span', 'rs-item-name', refName(x)), h('span', 'rs-item-sub', `${refTypeLabel(x.type)}${cites.get(x.id) ? ` · ${cites.get(x.id)}× ve scénáři` : ''}${lost.get(x.id) ? ` · ${lost.get(x.id)}× bez ukotvení` : ''}${inText.get(x.id) ? ` · ${inText.get(x.id)}× v kartičkách a Bibli` : ''}`));
         b.addEventListener('click', () => {
           this.selRef = x.id;
           this.render();
@@ -1769,6 +1780,25 @@ export class ResearchView {
     }
     if (!use.cites.length) cl.append(h('span', 'muted small', 'Ve scénáři zatím citovaný není. Označte text ve scénáři a zvolte Vložit citaci (Ctrl+Shift+K).'));
     wrap.append(this.field(`Citace ve scénáři (${use.cites.length})`, cl, true));
+    // Citations in the text of cards and Bible entries (#286, D-194).
+    const tu = textCiteUsage(p, id);
+    if (tu.count) {
+      const tl = h('div', 'rs-uses');
+      for (const bid of tu.beats) {
+        const beat = p.beatBoard.beats.find((x) => x.id === bid);
+        const b = btn('btn small-btn rs-use', `Kartička: ${iso(beat?.title.trim() || 'Bez názvu')}`);
+        b.disabled = !this.host.openBeat;
+        b.addEventListener('click', () => this.host.openBeat?.(bid));
+        tl.append(b);
+      }
+      for (const eid of tu.entities) {
+        const e = p.bible.entities.find((x) => x.id === eid);
+        const b = btn('btn small-btn rs-use', `Bible: ${iso(e?.name.trim() || 'Bez názvu')}`);
+        b.addEventListener('click', () => this.host.openEntity(eid));
+        tl.append(b);
+      }
+      wrap.append(this.field(`Citace v kartičkách a Bibli (${tu.count})`, tl, true));
+    }
     if (use.notes.length) {
       const nl = h('div', 'rs-uses');
       for (const n of use.notes) {

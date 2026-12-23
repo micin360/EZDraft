@@ -47,6 +47,8 @@ const isPrimList = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(i
 
 /** How a field is merged (D-063): by collection and field, not only the field's name. */
 type FieldKind = 'long' | 'short' | 'value' | 'silent' | 'image';
+/** Text fields holding citation marks and links (#286, D-194; D-176): `<collection>.<field>`. */
+const MARK_FIELDS = new Set(['beats.text', 'bible.description', 'rnote.text']);
 const FIELDS: Record<string, Record<string, FieldKind>> = {
   blocks: { type: 'value', color: 'value' },
   beats: { text: 'long', title: 'short', image: 'image', start: 'silent', laneId: 'silent', length: 'silent', sceneId: 'silent' },
@@ -194,6 +196,8 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
       const place = ctx ? { col: ctx.col, item: ctx.item, field: ctx.path || key } : undefined;
       const m = mergeMarked(b, local, remote, ctx && place ? (k, o) => ctx.check('text', place, k, o) : undefined, {
         narrow: !!ctx?.narrow,
+        // Citations and links merge whole in the fields that have them (#286, D-194; D-176).
+        marks: !!ctx && MARK_FIELDS.has(`${ctx.col}.${ctx.path || key}`),
         seen: ctx?.seen && place ? (k, o) => ctx.seen!('text', place, k, o) : undefined,
       });
       for (const f of m.found) if (ctx) ctx.out.push({ kind: 'text', place: { col: ctx.col, item: ctx.item, field: ctx.path || key }, kept: f.kept, other: f.other });
