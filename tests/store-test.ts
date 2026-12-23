@@ -4429,11 +4429,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       // ProjectOpener.openBackupData: the file couldn't be read -> the backup bound to it, its mark told
       const B = win(`${id}B`);
       const kept: { p: string; why?: string }[] = [];
-      (B.store as unknown as { host: { saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string }> } }).host.saveConflictCopy = async (p, why) => (kept.push({ p: JSON.stringify(p), why }), { name: `Obnova494 (konflikt ${kept.length})`, content: JSON.stringify(p) });
+      const copy = { fails: false };
+      (B.store as unknown as { host: { saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string } | { error: string }> } }).host.saveConflictCopy = async (p, why) =>
+        copy.fails ? { error: 'disk je plný' } : (kept.push({ p: JSON.stringify(p), why }), { name: `Obnova494 (konflikt ${kept.length})`, content: JSON.stringify(p) });
       B.shown = JSON.parse(backup) as Project;
       B.store.set(loc, 'Obnova494');
       B.store.adoptBackupBase(mark);
-      return { B, kept, backup };
+      return { B, kept, backup, copy };
+    };
+    /** Another instance opens the file and saves its own change (the file and the device's record). */
+    const otherSaves = async (id: string, text: string) => {
+      const C = win(id);
+      await openIn(C, path);
+      type(C, text);
+      const ok = await C.store.save();
+      C.store.set({ kind: 'memory' }, 'x');
+      return ok;
     };
     {
       const { B, kept } = await setup('O494');
@@ -4467,6 +4478,62 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       B.store.changed();
       eq('#494: same work on the disk -> saved, no conflict copy', [await B.store.save(), kept.length, n(files.get(path), 'Neuloženo.')], [true, 0, 1]);
       B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // The conflict copy can't be made: nothing written (tried again), the other instance's file untouched.
+      const { B, kept, copy } = await setup('O494K');
+      await otherSaves('O494KC', 'Jiná instance K.');
+      const other = files.get(path);
+      copy.fails = true;
+      B.store.changed();
+      eq('#494: no copy possible -> not saved, the file as the other instance wrote it', [await B.store.save(), kept.length, files.get(path) === other], [false, 0, true]);
+      copy.fails = false;
+      eq('#494: … the next attempt keeps it and saves', [await B.store.save(), kept.length, n(kept[0]?.p, 'Jiná instance K.'), n(files.get(path), 'Neuloženo.')], [true, 1, 1, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // A retry after another instance saved once more: that version kept too (never the old copy reused).
+      const { B, kept } = await setup('O494R');
+      await otherSaves('O494RC', 'Jiná instance 1.');
+      B.store.changed();
+      forceOutcome = { kind: 'busy' };
+      eq('#494: busy -> not saved', await B.store.save(), false);
+      await otherSaves('O494RD', 'Jiná instance 2.');
+      eq('#494: another version on the retry -> kept as its own copy', [await B.store.save(), kept.length, n(kept[1]?.p, 'Jiná instance 2.'), n(files.get(path), 'Neuloženo.')], [true, 2, 1, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // The device's record missing (cleared, unreadable): the file is read – another instance's version kept.
+      const { B, kept } = await setup('O494M');
+      await otherSaves('O494MC', 'Jiná instance M.');
+      await db.docs.delete(`base:local:${path}`);
+      B.store.changed();
+      eq('#494: no device record -> the file\'s other version kept as a copy, then saved', [await B.store.save(), kept.length, n(kept[0]?.p, 'Jiná instance M.'), n(files.get(path), 'Neuloženo.')], [true, 1, 1, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // The device's record behind (a full storage kept an older one): the file IS the backup's version – no copy.
+      const { B, kept } = await setup('O494O');
+      await putDoc({ key: `base:local:${path}`, content: JSON.stringify(projectNamed('Obnova494', 'Základ.')), version: 'stary' });
+      B.store.changed();
+      eq('#494: the file is the backup\'s version (record behind) -> saved, no copy', [await B.store.save(), kept.length, n(files.get(path), 'Neuloženo.')], [true, 0, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // A newer app wrote the device's record (the file meanwhile gone): never written; the file not re-created.
+      const { B, kept } = await setup('O494V');
+      const newer = JSON.stringify({ ...projectNamed('Obnova494', 'Novější.'), rev: { updatedAt: 1, version: 1, lv: APP_LEVEL + 1, rw: APP_LEVEL + 1 } });
+      await putDoc({ key: `base:local:${path}`, content: newer, version: 'nova' });
+      const was = files.get(path);
+      B.store.changed();
+      eq('#494: a newer app\'s record -> not written', [await B.store.save(), kept.length, files.get(path) === was], [false, 0, true]);
+      B.store.set({ kind: 'memory' }, 'x');
+      const { B: B2 } = await setup('O494G');
+      await otherSaves('O494GC', 'Jiná instance G.');
+      files.delete(path);
+      B2.store.changed();
+      eq('#494: another instance wrote the file after the backup, then it is gone -> never re-created', [await B2.store.save(), files.has(path)], [false, false]);
+      B2.store.set({ kind: 'memory' }, 'x');
     }
     {
       // Nobody wrote meanwhile: the device's record is the backup's version – saved as usual, no copy.

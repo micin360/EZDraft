@@ -2736,22 +2736,27 @@ export class ProjectStore {
       for (let round = 0; ; round++) {
         const shared = await getDoc(key);
         // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
-        const mine = this.bases.get(lk);
-        // Restored from a backup that tells which version it was made from, and the device's record is
-        // another one (another instance wrote the file meanwhile, #494): not this work's base – the file's
-        // version is never written over unseen (kept as a copy when it really differs, D-065).
-        const foreign = !mine && !!shared?.content && this.restoredBase?.lk === lk && contentMark(shared.content) !== this.restoredBase.mark;
+        const held = this.bases.get(lk);
+        // Restored from a backup that tells which version it was made from (#490) – a base this window held
+        // before the backup was bound is not that version.
+        const restored = this.restoredBase?.lk === lk && (!held || held === this.restoredBase.had) ? this.restoredBase : null;
+        const mine = restored ? undefined : held;
+        // The device's record isn't the backup's version (another instance wrote the file meanwhile, or the
+        // record is missing, #494): not this work's base – the file is read and, unless it is the backup's
+        // version, never written over unseen (kept as a copy when it really differs, D-065).
+        const foreign = !!restored && !(shared?.content && contentMark(shared.content) === restored.mark);
         const known = mine ?? (shared?.content && shared.version && !foreign ? { content: shared.content, version: shared.version } : null);
         // A base that isn't a project (recorded from a damaged file by an older version) can't be merged
         // against: as if none – a file there is then never overwritten unseen (#27).
         const base = known && this.validBase(known.content) ? known : null;
         // What this window or device last read there was a newer app's (#128): never written over – also
         // when the file looks unchanged since.
-        if (tooNewJson(known?.content)) throw new NewerVersion();
+        if (tooNewJson(known?.content) || (foreign && tooNewJson(shared?.content))) throw new NewerVersion();
         const there = await exists(path);
         // The file this window read or wrote is gone (renamed in another window, moved, deleted): never
         // re-created unseen – the project would split into two files (#52). Kept here and in the backup.
-        if (!there && (mine || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
+        // Restored, and another instance wrote the file after the backup was made: the same (#494).
+        if (!there && (held || (foreign && shared?.content) || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
         /** The file's time the content to write was decided against (null: nothing to compare). */
         let seen: string | null = null;
         if ((raced || foreign || (known && !base)) && !base && there) {
@@ -2763,7 +2768,9 @@ export class ProjectStore {
           // A newer app's version (#128): not kept as a copy here (this app would drop what it can't read) – not written over.
           if (tooNewJson(text)) throw new NewerVersion();
           const disk = tryParse(text);
-          if (disk && !sameShared(disk, toWrite)) {
+          // The file is the version the restored backup was made from (the device's record behind, e.g. a full storage): nothing to keep.
+          const backupsBase = foreign && contentMark(text) === restored!.mark;
+          if (disk && !backupsBase && !sameShared(disk, toWrite)) {
             if (!foreign) {
               if (!(await keep(disk))) throw new FileBusy();
             } else {
