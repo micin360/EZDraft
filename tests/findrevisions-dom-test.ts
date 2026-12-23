@@ -167,5 +167,50 @@ inputs()[1].value = 'Jan';
   eq('D2 … the addition stays marked (not the marks of the text before the replacement)', covered, true);
 }
 
+// ---- #487: typing in revision mode, then Zpět – an element back to its text has its marks as before (no
+// asterisk left by the undone typing: its deletion flagged the whole line before)
+{
+  const edit = (id: string, f: (t: string) => string) => {
+    ed.replaceBlocks(ed.getBlocks().map((b) => (b.id === id ? { ...b, text: f(b.text) } : b)));
+    refresh();
+  };
+  const sceneText = texts()[0];
+  eq('E0 the scene heading has no marks', marks().s1 ?? null, null);
+  edit('s1', (t) => t + ' QQ');
+  eq('E1 typed in revision mode: the new text marked by the current revision', marks().s1, { m: [[sceneText.length, sceneText.length + 3, 'r1']] });
+  await undo();
+  eq('E2 Zpět: the text as before', texts()[0], sceneText);
+  eq('E2 … no marks and no line flag left (no asterisk)', marks().s1 ?? null, null);
+  await redo();
+  eq('E3 Znovu: marked again', marks().s1, { m: [[sceneText.length, sceneText.length + 3, 'r1']] });
+  await undo();
+  eq('E3 … and Zpět clean again', marks().s1 ?? null, null);
+
+  // A line flagged by an older revision keeps that flag, not the current one's.
+  const dlg = texts()[2];
+  const dMarks = marks().d1;
+  edit('d1', (t) => t + ' QQ');
+  await undo();
+  eq('E4 Zpět in an element an older revision flagged: its own marks back', [texts()[2], marks().d1], [dlg, dMarks]);
+
+  // A word deleted, then Zpět: the line no longer flagged, the word given back not marked new.
+  edit('s1', (t) => t.slice(0, 4));
+  eq('E5 a deletion flags the line', (marks().s1 as BlockRevision | undefined)?.l, 'r1');
+  await undo();
+  eq('E5 … Zpět gives the text back unmarked', [texts()[0], marks().s1 ?? null], [sceneText, null]);
+
+  // Typed back by hand to the same text: as it was too.
+  edit('s1', (t) => t + 'X');
+  edit('s1', (t) => t.slice(0, -1));
+  eq('E6 typed and deleted by hand: as it was', marks().s1 ?? null, null);
+
+  // An edit that stays changed keeps its marks; all of the new text deleted again: as it was.
+  edit('s1', (t) => t + ' AB');
+  edit('s1', (t) => t.slice(0, -1));
+  eq('E7 a part of the new text deleted: the rest stays marked', marks().s1, { m: [[sceneText.length, sceneText.length + 2, 'r1']], l: 'r1' });
+  edit('s1', () => sceneText);
+  eq('E7 … all of it gone again: as it was', marks().s1 ?? null, null);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
