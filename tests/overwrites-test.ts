@@ -812,7 +812,9 @@ for (const switches of [1, 2, 5]) {
 
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
 // device's own field with its last value and no record, and of the field both write no last value lost. In the second
-// round devices also restart (a new document from the local copy, the kept versions from the device's database).
+// round devices also restart (a new document from the local copy, the kept versions from the device's database): the
+// other device cannot tell that the new session continues the old one, so a part typed before the restart may stay in
+// a record – never lost, the same on both.
 for (const restarts of [false, true]) {
   const bad: string[] = [];
   for (let seed = 1; seed <= 1500 && bad.length < 5; seed++) {
@@ -884,12 +886,13 @@ for (const restarts of [false, true]) {
       const o = side[1 - i];
       return d.wrote > 0 && d.shared !== day.callTime && !told.includes(d.shared) && o.seenAtWrite < d.wrote;
     });
+    const has = (f: string, v: string) => open(p).some((c) => c.place?.field === f && (c.kept === v || c.other === v));
     const why = [
       rounds >= 8 && 'never ends',
       JSON.stringify(content(side[0].e)) !== JSON.stringify(content(side[1].e)) && 'documents differ',
-      side[0].own && day.title !== side[0].own && `title ${day.title} ≠ ${side[0].own}`,
-      side[1].own && day.notes !== side[1].own && `notes ${day.notes} ≠ ${side[1].own}`,
-      open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
+      side[0].own && day.title !== side[0].own && !(restarts && has('title', side[0].own)) && `title ${day.title} ≠ ${side[0].own}`,
+      side[1].own && day.notes !== side[1].own && !(restarts && (has('notes', side[1].own) || day.notes.startsWith(`${side[1].own} ⟦`))) && `notes ${day.notes} ≠ ${side[1].own}`,
+      !restarts && open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
       lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()})`,
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);

@@ -105,25 +105,14 @@ function chainOf(doc: Y.Doc, id: Y.ID | null, max = CHAIN_MAX): { ids: string[];
 }
 
 /**
- * What a version of a key holds: of each client the last of its versions `id` was written over (`<client>` -> clock).
- * A version also holds the earlier ones of its own client (`continued` – a collaborator's version may have been shown
- * in between, so it need not point at them), and so do the versions it was written over (an earlier session of a
- * restarted device).
+ * Whether version `b` of a key was written after `a` by the same client: it holds what `a` had (`continued` – also when
+ * a collaborator's version was shown in between, so `b` does not point at `a`).
  */
-function heldBy(doc: Y.Doc, id: string): Map<string, number> {
-  const out = new Map<string, number>();
-  const [client, clock] = id.split(':').map(Number);
-  for (const x of [id, ...chainOf(doc, Y.createID(client, clock)).ids]) {
-    const [c, n] = x.split(':');
-    if (Number(n) > (out.get(c) ?? -1)) out.set(c, Number(n));
-  }
-  return out;
+function sameLater(a: string, b: string): boolean {
+  const [ca, na] = a.split(':');
+  const [cb, nb] = b.split(':');
+  return ca === cb && Number(na) < Number(nb);
 }
-/** Whether a version is held by the one `held` describes (heldBy), itself (`self`) left out. */
-const isHeld = (held: ReadonlyMap<string, number>, self: string, id: string): boolean => {
-  const [c, n] = id.split(':');
-  return id !== self && Number(n) <= (held.get(c) ?? -1);
-};
 
 /** Where a key of a map is in the project. */
 function placeOf(blocks: unknown, names: Map<unknown, string>, type: Y.AbstractType<unknown>, key: string): Where | null {
@@ -397,8 +386,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         return old.length > 0 && all!.some((r) => {
           if (fieldOf(where, r.v, field) !== y) return false;
           if (r.id === EDIT) return old.some((o) => o.id.startsWith(`${doc.clientID}:`) || anc.earlier(o.id));
-          const held = heldBy(doc, r.id);
-          return old.some((o) => isHeld(held, r.id, o.id));
+          return old.some((o) => sameLater(o.id, r.id));
         });
       };
       const [ab, ba] = [over(a, b), over(b, a)];
@@ -447,8 +435,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // a value another device wrote is that device's merge, not its edit: the record stays.)
       for (const r of list) {
         const rows = anc.of(placeKey(where));
-        const held = heldBy(doc, r.came.id);
-        const olds = rows.filter((o) => o.a && isHeld(held, r.came.id, o.id));
+        const olds = rows.filter((o) => o.a && sameLater(o.id, r.came.id));
         if (!olds.length) continue;
         const client = r.came.id.split(':')[0];
         const others = [...rows, { id: r.id, v: r.other }, { id: idKey(verId(cur)), v: shown }].filter((o) => o.id.split(':')[0] !== client);
@@ -650,7 +637,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (r.type !== type || r.key !== key) continue;
           for (const it of added) {
             const [id, value] = [idKey(verId(it)), valueOf(it)];
-            if (value !== undefined && isHeld(heldBy(doc, id), id, r.came.id)) r.came = { id, value };
+            if (value !== undefined && sameLater(r.came.id, id)) r.came = { id, value };
           }
         }
         // The version shown before: the last one older than this transaction, if it was shown then.
@@ -663,15 +650,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         // An ordinary later edit: written over the version shown.
         if (prev && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
           pending.delete(idKey(cur.origin));
-          for (const r of [...pending.values()]) if (r.type === type && r.key === key && isHeld(heldBy(doc, idKey(verId(cur))), idKey(verId(cur)), r.id)) pending.delete(r.id);
+          for (const r of [...pending.values()]) if (r.type === type && r.key === key && sameLater(r.id, idKey(verId(cur)))) pending.delete(r.id);
           continue;
         }
         const over = new Set<string>();
         for (const it of added) for (const id of chainOf(doc, it.origin).ids) over.add(id);
-        // (… and the earlier ones of the same device: its later version holds them – heldBy.)
+        // (… and the earlier ones of the same device: its later version holds them.)
         const ids = added.map((it) => idKey(verId(it)));
-        const held = ids.map((n) => [n, heldBy(doc, n)] as const);
-        for (const id of [...ids, ...[...pending.values()].filter((r) => r.type === type && r.key === key).map((r) => r.id)]) if (held.some(([n, h]) => isHeld(h, n, id))) over.add(id);
+        for (const id of [...ids, ...[...pending.values()].filter((r) => r.type === type && r.key === key).map((r) => r.id)]) if (ids.some((n) => sameLater(id, n))) over.add(id);
         for (const id of over) pending.delete(id);
         const curId = idKey(verId(cur));
         const curChain = chainOf(doc, verId(cur));
