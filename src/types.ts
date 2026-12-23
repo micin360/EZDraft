@@ -1043,6 +1043,19 @@ export interface ResearchNote {
   ref?: string;
   quote?: string;
   page?: string;
+  /** Kind of the note (#352, D-176); absent = a research note. */
+  kind?: NoteKind;
+  /** A template of notes, kept in the project (D-176): listed only under the „Šablony“ filter. */
+  tpl?: true;
+  /** The project's README (D-176): shown to whoever opens the project when it is new or changed there. */
+  readme?: true;
+  /**
+   * When the README mark was set or removed here (ISO): the newest one counts – in a shared project marking
+   * another note never rewrites the previous one (D-176, its record would win over a colleague's edits).
+   */
+  readmeAt?: string;
+  /** Former titles (newest first, at most 10): in a shared project `[[old name]]` keeps leading here (D-176). */
+  aka?: string[];
   created: string;
   updated: string;
   /** Imported from Zotero (#285, D-193): the annotation or note it came from. */
@@ -1064,6 +1077,17 @@ export interface ZoteroLink {
   coll?: string;
   lv?: number;
 }
+/** At most this many former titles of a note (D-176). */
+export const RNOTE_AKA_MAX = 10;
+/** Kinds of research notes (D-176); 'research' is never stored (absent = research). */
+export type NoteKind = 'character' | 'location' | 'general';
+export const NOTE_KINDS: readonly { id: NoteKind | 'research'; label: string; plural: string }[] = [
+  { id: 'character', label: 'Postava', plural: 'Postavy' },
+  { id: 'location', label: 'Místo', plural: 'Místa' },
+  { id: 'research', label: 'Rešerše', plural: 'Rešerše' },
+  { id: 'general', label: 'Obecná', plural: 'Obecné' },
+];
+export const isNoteKind = (v: unknown): v is NoteKind => v === 'character' || v === 'location' || v === 'general';
 /** A person's name as CSL-JSON has it: family + given, or one literal name (an institution). */
 export interface RefName {
   family?: string;
@@ -1223,6 +1247,18 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   if (quote) out.quote = quote;
   const page = shortOpt(v.page, LOCATOR_MAX);
   if (page) out.page = page;
+  if (isNoteKind(v.kind)) out.kind = v.kind;
+  if (v.tpl === true) out.tpl = true;
+  else {
+    if (v.readme === true) out.readme = true;
+    const at = str(v.readmeAt).slice(0, 40);
+    if (at) out.readmeAt = at;
+  }
+  if (Array.isArray(v.aka)) {
+    const seen = new Set<string>();
+    const aka = v.aka.map((x) => cleanShortText(txt(x), RNOTE_TITLE_MAX)).filter((x) => x && !seen.has(x.toLocaleLowerCase('cs')) && !!seen.add(x.toLocaleLowerCase('cs'))).slice(0, RNOTE_AKA_MAX);
+    if (aka.length) out.aka = aka;
+  }
   const z = cleanZoteroLink(v.zotero);
   if (z) out.zotero = z;
   return out;

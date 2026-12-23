@@ -8,8 +8,14 @@
  * Keys (in the workspace; also in the tooltips and in Soubor ▾ → Rešerše): Ctrl/⌘+Enter new note,
  * Ctrl/⌘+Shift+Enter new source, Alt+↑ / Alt+↓ move the note, Alt+Delete delete the note / source,
  * Ctrl/⌘+F search, Ctrl/⌘+P PDF of the research, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z Zpět / Znovu (outside a field).
+ *
+ * Linked notes (#352, D-176): kinds of notes with a filter, `[[` in a note's text suggests another note (or a
+ * Bible entry) and writes `[[Název]]`; Ctrl/⌘+Enter on a link or Ctrl/⌘+click follows it, Alt+Enter opens
+ * it beside (two notes side by side); Alt+← / Alt+→ go back / forward through visited notes; templates
+ * (built-in and the project's own); the project's README opens by itself when it is new or changed here.
+ * In a note's text Ctrl/⌘+Z / Y are the workspace's history (a link inserted is a step too).
  */
-import { CITE_STYLES, LOCATOR_MAX, REF_TYPES, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, type Citation, type CiteStyle, type Project, type RefName, type Reference, type ResearchLink, type ResearchNote } from './types';
+import { CITE_STYLES, LOCATOR_MAX, NOTE_KINDS, REF_TYPES, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, isNoteKind, type NoteKind, type Citation, type CiteStyle, type Project, type RefName, type Reference, type ResearchLink, type ResearchNote } from './types';
 import type { SceneInfo } from './scenes';
 import {
   addLink,
@@ -40,6 +46,14 @@ import {
   updateNote,
   updateRef,
   type ResearchEntries,
+  addFromTemplate,
+  noteKindLabel,
+  noteKindOf,
+  readmeNote,
+  saveAsTemplate,
+  setReadme,
+  type NoteFilter,
+  type NoteSeed,
 } from './research';
 import { formatBibliography, formatInText, plain, type Run } from './citations';
 import { applyImport, detectFormat, findDuplicate, IMPORT_MAX_BYTES, importSummaryText, parseImport, toCslJson, type DuplicateMode } from './refimport';
@@ -54,6 +68,9 @@ import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
 import { openZoteroImport, zoteroUpdate, type ZoteroHost } from './zoteroview';
 import { openSettings } from './settingsview';
+import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
+import { NOTE_TEMPLATES } from './notetemplates';
+import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 
 export interface ResearchViewHost {
   project(): Project;
@@ -68,6 +85,10 @@ export interface ResearchViewHost {
   openEntity(entityId: string): void;
   /** Shows a citation in the script (selects its text). */
   openCite(c: Citation): void;
+  /** Which project this is on the device (what the workspace remembers there – D-176); none = nothing kept. */
+  projectKey?(): string | null;
+  /** Shows the Rešerše workspace (the README's „Otevřít v Rešerši“). */
+  showWorkspace?(): void | Promise<void>;
 }
 
 /** The key hints (one place: tooltips, menu, tests). */
@@ -79,9 +100,17 @@ export const RESEARCH_KEYS = {
   del: 'Alt+Delete',
   find: 'Ctrl+F',
   print: 'Ctrl+P',
+  follow: 'Ctrl+Enter',
+  beside: 'Alt+Enter',
+  back: 'Alt+←',
+  fwd: 'Alt+→',
 } as const;
 
-export type ResearchCommand = 'addNote' | 'addRef' | 'up' | 'down' | 'del' | 'find' | 'undo' | 'redo';
+export type ResearchCommand = 'addNote' | 'addRef' | 'up' | 'down' | 'del' | 'find' | 'undo' | 'redo' | 'back' | 'fwd' | 'beside';
+
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform ?? '');
+const ENT_LABEL: Record<string, string> = { character: 'Bible · postava', location: 'Bible · lokace', prop: 'Bible · rekvizita' };
+const FILTERS: readonly { id: NoteFilter; label: string }[] = [{ id: 'all', label: 'Vše' }, ...NOTE_KINDS.map((k) => ({ id: k.id as NoteFilter, label: k.plural })), { id: 'tpl', label: 'Šablony' }];
 
 /** Which command of the workspace a key press is (null = not ours). Pure: tested in Node. */
 export function researchKey(e: { key: string; code?: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; isComposing?: boolean }): ResearchCommand | null {
@@ -99,6 +128,9 @@ export function researchKey(e: { key: string; code?: string; ctrlKey: boolean; m
     if (e.key === 'ArrowUp') return 'up';
     if (e.key === 'ArrowDown') return 'down';
     if (e.key === 'Delete') return 'del';
+    if (e.key === 'ArrowLeft') return 'back';
+    if (e.key === 'ArrowRight') return 'fwd';
+    if (e.key === 'Enter') return 'beside';
   }
   return null;
 }
@@ -185,6 +217,15 @@ export class ResearchView {
   private selNote: string | null = null;
   private selRef: string | null = null;
   private query = '';
+  /** Which notes the list shows (D-176). */
+  filter: NoteFilter = 'all';
+  /** The note open beside (two notes side by side); null = one note. */
+  private selNote2: string | null = null;
+  private visits = new VisitHistory();
+  private readmeShown = false;
+  /** The last place of the caret in a note's text (Následovat odkaz from the menu / palette). */
+  private caret: { id: string; pos: number } | null = null;
+  private sugg: { box: HTMLElement; items: Suggestion[]; index: number; ta: HTMLTextAreaElement; id: string } | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -208,12 +249,278 @@ export class ResearchView {
     );
   }
 
-  /** Another project: its own history, nothing chosen. */
+  /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */
   load() {
     this.history.clear();
-    this.selNote = this.selRef = null;
+    this.selNote = this.selRef = this.selNote2 = null;
     this.query = '';
+    this.filter = 'all';
+    this.caret = null;
+    this.closeSuggest();
+    this.visits = new VisitHistory();
+    this.readmeShown = false;
     this.refresh();
+    // What the device remembers for the project: read once its location is bound (a backup or a
+    // colleague's project is bound right after it is loaded), never under the previous project's key.
+    const p = this.host.project();
+    setTimeout(() => {
+      if (this.host.project() !== p) return;
+      const key = this.memoKey();
+      if (key) this.visits = VisitHistory.load(noteMemo(key).visits);
+      const last = this.visits.current;
+      if (!this.selNote && last && noteById(p, last)) {
+        this.selNote = last;
+        this.listed(last);
+      }
+      this.memoReady = true;
+      this.checkReadme(true);
+      this.refresh();
+    }, 0);
+    this.memoReady = false;
+  }
+  /** The device memory of this project is read (README and visits wait for it). */
+  private memoReady = false;
+
+  private memoKey(): string | null {
+    return this.host.projectKey?.() ?? null;
+  }
+  private exists = (id: string) => !!noteById(this.host.project(), id);
+
+  /** The filter (and search) show the note: a template under „Šablony“, a note of another kind under „Vše“. */
+  private listed(id: string) {
+    const p = this.host.project();
+    const n = noteById(p, id);
+    if (!n) return;
+    if (n.tpl ? this.filter !== 'tpl' : this.filter !== 'all' && this.filter !== noteKindOf(n)) this.filter = n.tpl ? 'tpl' : 'all';
+    if (this.query && !filterNotes(p, this.query, this.filter).some((x) => x.id === id)) this.query = '';
+  }
+
+  /** Shows a note on the left – a visit of the history (D-176). */
+  private show(id: string) {
+    this.tab = 'notes';
+    this.selNote = id;
+    if (this.selNote2 === id) this.selNote2 = null;
+    this.visits.visit(id);
+    this.saveVisits();
+  }
+  private saveVisits() {
+    const key = this.memoReady ? this.memoKey() : null;
+    if (key) setNoteMemo(key, { visits: this.visits.save() });
+  }
+
+  /** Alt+← / Alt+→: the previous / next visited note (notes deleted meanwhile are skipped). */
+  goBack() {
+    this.goTo(this.visits.goBack(this.exists));
+  }
+  goForward() {
+    this.goTo(this.visits.goForward(this.exists));
+  }
+  private goTo(id: string | null) {
+    if (!id) return void this.host.say('V historii poznámek už dál nic není.');
+    this.saveVisits();
+    this.tab = 'notes';
+    this.selNote = id;
+    if (this.selNote2 === id) this.selNote2 = null;
+    this.listed(id);
+    this.render();
+    this.root.querySelector<HTMLElement>(`.rs-item[data-id="${CSS.escape(id)}"]`)?.focus();
+  }
+
+  /** Opens a note beside the chosen one (two notes side by side); the chosen one when nothing is chosen. */
+  openBeside(id: string) {
+    if (!this.exists(id)) return;
+    this.tab = 'notes';
+    if (!this.selNote || this.selNote === id) {
+      this.show(id);
+      this.render();
+      return;
+    }
+    this.selNote2 = id;
+    this.render();
+    this.root.querySelector<HTMLElement>('[data-pane="right"] [data-field="title"]')?.focus();
+  }
+  closeBeside() {
+    if (!this.selNote2) return;
+    this.selNote2 = null;
+    this.render();
+    this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="title"]')?.focus();
+  }
+  /** Two notes side by side on / off (Alt+Enter outside a link or a list item; the palette). */
+  toggleBeside() {
+    if (this.selNote2) return this.closeBeside();
+    const p = this.host.project();
+    const list = filterNotes(p, this.query, this.filter);
+    if ((!this.selNote || !noteById(p, this.selNote)) && list[0]) this.show(list[0].id);
+    const i = list.findIndex((n) => n.id === this.selNote);
+    const other = list[i + 1] ?? list[i - 1] ?? list.find((n) => n.id !== this.selNote);
+    if (other && other.id !== this.selNote) this.openBeside(other.id);
+    else this.host.say(this.query || this.filter !== 'all' ? 'Vedle není co otevřít – seznam ukazuje jen jednu poznámku (zrušte hledání nebo filtr).' : 'Vedle není co otevřít – rešerše má jen jednu poznámku.');
+  }
+
+  setFilter(f: NoteFilter) {
+    this.filter = f;
+    this.tab = 'notes';
+    this.render();
+    this.root.querySelector<HTMLElement>(`.rs-kinds [data-filter="${f}"]`)?.focus();
+  }
+
+  // ------------------------------------------------------------------ README (D-176)
+
+  /** The README opens by itself once per opening of the project, when it is new or changed on this device. */
+  checkReadme(opening = false) {
+    if (this.readmeShown || !this.memoReady) return;
+    // Later (a README arriving from a collaborator): never over typing – it waits for the next change.
+    const a = typeof document === 'undefined' ? null : document.activeElement;
+    if (!opening && a instanceof HTMLElement && (a.isContentEditable || a.matches('input, textarea, select'))) return;
+    const key = this.memoKey();
+    const n = readmeNote(this.host.project());
+    if (!key || !n) return;
+    if (!readmeDue(n, noteMemo(key).readme)) return;
+    // Not over another dialog (it comes with the next change of the project).
+    if (typeof document === 'undefined' || document.querySelector('dialog[open]')) return;
+    this.readmeShown = true;
+    setNoteMemo(key, { readme: n.updated });
+    this.showReadme(n.id);
+  }
+
+  /** Shows the README in a dialog (also by hand: Soubor ▾ → Rešerše → README projektu). */
+  showReadme(id = readmeNote(this.host.project())?.id) {
+    const n = id ? noteById(this.host.project(), id) : undefined;
+    if (!n) return void this.host.say('Projekt nemá README. Vytvořte poznámku a zaškrtněte u ní „README projektu“.');
+    const key = this.memoKey();
+    if (key) setNoteMemo(key, { readme: n.updated });
+    const d = document.createElement('dialog');
+    d.className = 'prompt-dialog rs-readme-dialog';
+    d.setAttribute('aria-label', 'README projektu');
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const h2 = h('h2', '', n.title || 'README projektu');
+    const body = h('div', 'rs-readme-text', plainLinks(n.text));
+    const acts = h('div', 'dlg-actions');
+    const close = btn('btn', 'Zavřít');
+    close.addEventListener('click', () => d.close('close'));
+    const open = btn('btn primary', 'Otevřít v Rešerši');
+    open.addEventListener('click', () => d.close('open'));
+    acts.append(close, open);
+    form.append(h('p', 'muted small', 'README projektu – co by měl vědět každý, kdo na projektu pracuje.'), h2, body, acts);
+    d.append(form);
+    document.body.append(d);
+    d.addEventListener('close', () => {
+      const v = d.returnValue;
+      d.remove();
+      if (v === 'open') void Promise.resolve(this.host.showWorkspace?.()).then(() => this.focusNote(n.id));
+    });
+    if (typeof d.showModal === 'function') d.showModal();
+    else d.setAttribute('open', '');
+    open.focus();
+  }
+
+  // ------------------------------------------------------------------ templates (D-176)
+
+  /** Built-in templates, then the project's own. */
+  templateMenu(): MenuItem[] {
+    const p = this.host.project();
+    const ro = this.host.readOnly();
+    const own = researchOf(p).notes.filter((n) => n.tpl);
+    const items: MenuItem[] = NOTE_TEMPLATES.map((t) => ({ label: t.name, disabled: ro, action: () => this.addFrom(t) }));
+    if (own.length) {
+      items.push({ label: '', separator: true });
+      for (const t of own) items.push({ label: noteName(t), disabled: ro, action: () => this.addFrom({ title: t.title, text: t.text, kind: t.kind }) });
+    }
+    items.push({ label: '', separator: true }, { label: 'Uložit vybranou poznámku jako šablonu', disabled: ro || !this.selNote || !!noteById(p, this.selNote ?? '')?.tpl, action: () => this.saveTemplate() });
+    return items;
+  }
+
+  /** A new note from a template – one step of Zpět. */
+  addFrom(seed: NoteSeed) {
+    if (this.host.readOnly()) return;
+    if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
+    let made: ResearchNote | null = null;
+    this.edit((p) => {
+      made = addFromTemplate(p, seed);
+      // The README template makes the project's README – when it has none yet (one step).
+      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, !!p.share);
+    });
+    if (!made) return;
+    const n: ResearchNote = made;
+    if (this.filter !== 'all' && this.filter !== noteKindOf(n)) this.filter = 'all';
+    this.query = '';
+    this.show(n.id);
+    this.render();
+    this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="title"]')?.focus();
+  }
+
+  saveTemplate(id = this.selNote) {
+    if (this.host.readOnly() || !id) return;
+    if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
+    let made: ResearchNote | null = null;
+    this.edit((p) => (made = saveAsTemplate(p, id)));
+    if (made) this.host.say(`Šablona „${iso(noteName(made))}“ uložena do projektu. Najdete ji ve filtru „Šablony“ a v nabídce „Ze šablony“.`);
+    this.render();
+  }
+
+  private showTemplates(anchor?: HTMLElement | null) {
+    const b = (anchor ?? this.bar?.querySelector<HTMLElement>('.rs-from-tpl') ?? this.root.querySelector<HTMLElement>('.rs-from-tpl'))?.getBoundingClientRect();
+    showContextMenu(b ? b.left : 80, b ? b.bottom + 4 : 80, this.templateMenu(), anchor ? { opener: anchor } : undefined);
+  }
+
+  /** Commands of linked notes for Soubor ▾ → Rešerše (and so the palette, Ctrl+K). */
+  menuItems(here: boolean): MenuItem[] {
+    const ro = this.host.readOnly();
+    const n = this.selNote ? noteById(this.host.project(), this.selNote) : undefined;
+    const isReadme = !!n && readmeNote(this.host.project())?.id === n.id;
+    return [
+      { label: 'Nová poznámka ze šablony…', disabled: ro, action: () => void Promise.resolve(here ? undefined : this.host.showWorkspace?.()).then(() => this.showTemplates()) },
+      { label: 'Uložit poznámku jako šablonu', disabled: !here || ro || !n || !!n.tpl, action: () => this.saveTemplate() },
+      { label: 'Následovat odkaz pod kurzorem', hint: RESEARCH_KEYS.follow, disabled: !here, action: () => this.followAtCaret(false) },
+      { label: 'Otevřít odkaz vedle', hint: RESEARCH_KEYS.beside, disabled: !here, action: () => this.followAtCaret(true) },
+      { label: this.selNote2 ? 'Zavřít poznámku vpravo' : 'Dvě poznámky vedle sebe', disabled: !here, action: () => this.toggleBeside() },
+      { label: 'Předchozí navštívená poznámka', hint: RESEARCH_KEYS.back, disabled: !here, action: () => this.goBack() },
+      { label: 'Další navštívená poznámka', hint: RESEARCH_KEYS.fwd, disabled: !here, action: () => this.goForward() },
+      ...FILTERS.map((f): MenuItem => ({ label: `Filtr poznámek: ${f.label}`, disabled: !here, action: () => this.setFilter(f.id) })),
+      { label: isReadme ? 'Zrušit README projektu u poznámky' : 'Nastavit poznámku jako README projektu', disabled: !here || ro || !n || !!n.tpl, action: () => n && this.setReadmeOf(n.id, !isReadme) },
+      { label: 'Zobrazit README projektu', action: () => this.showReadme() },
+    ];
+  }
+
+  private setReadmeOf(id: string, on: boolean) {
+    this.edit((p) => setReadme(p, id, on, !!p.share));
+    if (on) this.host.say('Poznámka je README projektu – otevře se každému, kdo projekt otevře, když je nová nebo změněná.');
+    this.render();
+  }
+
+  /** Follows the link where the caret was last in a note's text (from the menu / palette). */
+  followAtCaret(beside: boolean) {
+    const c = this.caret;
+    const n = c ? noteById(this.host.project(), c.id) : undefined;
+    const l = n && c ? linkAt(n.text, c.pos) : null;
+    if (!l) return void this.host.say('Kurzor není na odkazu [[…]] v textu poznámky.');
+    this.followName(l.name, beside);
+  }
+
+  /** Follows a `[[name]]` link: a note (beside when asked), a Bible entry; a missing name offers a new note. */
+  followName(name: string, beside = false) {
+    const t = linkResolver(this.host.project())(name);
+    if (!t) {
+      if (this.host.readOnly()) return void this.host.say(`Poznámka „${iso(name)}“ neexistuje.`);
+      return this.createNamed(name);
+    }
+    if (t.k === 'note' && beside) return this.openBeside(t.id);
+    this.follow(t);
+  }
+
+  /** A note for a link that names nothing yet (one step of Zpět). */
+  private createNamed(name: string) {
+    if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
+    let made: ResearchNote | undefined;
+    const kind = isNoteKind(this.filter) ? this.filter : undefined;
+    this.edit((p) => (made = addNote(p, { title: name.trim(), ...(kind ? { kind } : {}) })));
+    if (!made) return;
+    this.host.say(`Poznámka „${iso(name.trim())}“ vytvořena.`);
+    this.query = '';
+    this.show(made.id);
+    this.render();
+    this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="text"]')?.focus();
   }
 
   setVisible(v: boolean) {
@@ -234,6 +541,7 @@ export class ResearchView {
 
   /** Data changed elsewhere (sync, Zpět in the editor). Typing in a field is never interrupted. */
   refresh() {
+    this.checkReadme();
     if (!this.visible) return;
     const a = document.activeElement;
     if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
@@ -243,11 +551,11 @@ export class ResearchView {
     this.render();
   }
 
-  /** Shows a note (from the Bible's „Poznámky rešerše“, a conflict …). */
+  /** Shows a note (from the Bible's „Poznámky rešerše“, a conflict, a link …). */
   focusNote(id: string) {
-    this.tab = 'notes';
-    this.selNote = id;
+    this.show(id);
     this.query = '';
+    this.listed(id);
     if (this.visible) {
       this.render();
       this.root.querySelector<HTMLElement>('[data-field="title"]')?.focus();
@@ -281,13 +589,21 @@ export class ResearchView {
   // ------------------------------------------------------------------ edits
 
   /** An edit recorded as a step of the history (`group`: typing into one field joins). */
-  edit(f: (p: Project) => unknown, group?: string): boolean {
+  edit(f: (p: Project) => unknown, group?: string, join = false): boolean {
     if (this.host.readOnly()) return false;
+    // Another edit while a title is being changed (Ctrl+Enter in it): the rename's links first, in its step.
+    if (this.renaming && group !== `title:${this.renaming.id}`) this.finishRename();
     const p = this.host.project();
     const before: ResearchEntries = researchEntries(p);
     f(p);
-    const s = this.history.record(before, p, group);
-    if (s) this.host.change();
+    const s = this.history.record(before, p, group, join);
+    if (s) {
+      // The README written here is read here (it never opens by itself for its writer).
+      const r = readmeNote(p);
+      const key = this.memoKey();
+      if (r && key && s.after.has(`note:${r.id}`)) setNoteMemo(key, { readme: r.updated });
+      this.host.change();
+    }
     return !!s;
   }
 
@@ -301,11 +617,13 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
     let made: ResearchNote | undefined;
+    // The kind of the filter shown (under „Šablony“ a new template) – the new note stays in the list.
+    const kind = isNoteKind(this.filter) ? this.filter : undefined;
+    const patch: Partial<ResearchNote> = { ...(kind ? { kind } : {}), ...(this.filter === 'tpl' ? { tpl: true as const } : {}) };
     // At the end of the list – where a new note is easy to find again (the list may be long).
-    this.edit((p) => (made = addNote(p)));
+    this.edit((p) => (made = addNote(p, patch)));
     if (!made) return;
-    this.tab = 'notes';
-    this.selNote = made.id;
+    this.show(made.id);
     this.query = '';
     this.render();
     this.root.querySelector<HTMLElement>('[data-field="title"]')?.focus();
@@ -327,8 +645,16 @@ export class ResearchView {
   private moveSelected(dir: -1 | 1) {
     if (this.tab !== 'notes' || !this.selNote) return;
     const id = this.selNote;
+    // Past the next note the list shows (other kinds, templates and search misses are hidden).
+    const shown = filterNotes(this.host.project(), this.query, this.filter);
+    const target = shown[shown.findIndex((n) => n.id === id) + dir];
+    if (!target) return;
     let ok = false;
-    this.edit((p) => (ok = moveNote(p, id, dir)));
+    this.edit((p) => {
+      const at = () => researchOf(p).notes.findIndex((n) => n.id === id);
+      const goal = researchOf(p).notes.findIndex((n) => n.id === target.id);
+      while (at() !== goal && moveNote(p, id, dir)) ok = true;
+    });
     if (ok) {
       this.render();
       this.root.querySelector<HTMLElement>(`.rs-item[data-id="${CSS.escape(id)}"]`)?.focus();
@@ -341,11 +667,12 @@ export class ResearchView {
     if (this.tab === 'notes' && this.selNote) {
       const n = noteById(p, this.selNote);
       if (!n) return;
-      const list = filterNotes(p, this.query);
+      const list = filterNotes(p, this.query, this.filter);
       const i = list.findIndex((x) => x.id === n.id);
       const next = list[i + 1] ?? list[i - 1];
       this.edit((q) => deleteNote(q, n.id));
       this.selNote = next?.id ?? null;
+      if (this.selNote2 === n.id || this.selNote2 === this.selNote) this.selNote2 = null;
       this.host.say(`Poznámka „${iso(noteName(n))}“ smazána. Vrátíte ji přes Zpět (Ctrl+Z).`);
       this.render();
       this.root.querySelector<HTMLElement>(next ? `.rs-item[data-id="${CSS.escape(next.id)}"]` : '.rs-search')?.focus();
@@ -374,13 +701,61 @@ export class ResearchView {
     }
   }
 
+  /** Deletes the note open on the right (the left one stays; one step of Zpět). */
+  private deleteBeside(id: string) {
+    const n = noteById(this.host.project(), id);
+    if (this.host.readOnly() || !n) return;
+    this.edit((q) => deleteNote(q, id));
+    this.selNote2 = null;
+    this.host.say(`Poznámka „${iso(noteName(n))}“ smazána. Vrátíte ji přes Zpět (Ctrl+Z).`);
+    this.render();
+    this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="title"]')?.focus();
+  }
+
   private onKey(e: KeyboardEvent) {
     const k = researchKey(e);
     if (!k) return;
-    // In a text field Ctrl+Z is the field's own; a list (select) has none: the workspace's.
-    if ((k === 'undo' || k === 'redo') && (e.target as Element | null)?.closest?.('input, textarea')) return;
-    // Alt+↑ / ↓ in a text field move the caret on some systems – only outside fields.
-    if ((k === 'up' || k === 'down' || k === 'del') && (e.target as Element | null)?.closest?.('input, textarea')) return;
+    const t = e.target as Element | null;
+    const noteText = t instanceof HTMLTextAreaElement && t.dataset.field === 'text' && t.closest<HTMLElement>('[data-note]') ? t : null;
+    // In a note's text: Ctrl/⌘+Enter on a link follows it, Alt+Enter opens it beside (D-176).
+    if (noteText && (k === 'addNote' || k === 'beside')) {
+      const l = linkAt(noteText.value, noteText.selectionStart ?? 0);
+      if (l) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.followName(l.name, k === 'beside');
+        return;
+      }
+      if (k === 'beside') return;
+    }
+    if (k === 'beside') {
+      if (this.tab !== 'notes') return;
+      // On a note of the list / a link: opens it beside; elsewhere two notes side by side on / off.
+      const item = t?.closest?.<HTMLElement>('.rs-item[data-id], [data-beside]');
+      if (t?.closest?.('input, textarea, select') && !item) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const id = item?.dataset.beside ?? (this.tab === 'notes' ? item?.dataset.id : undefined);
+      if (id) this.openBeside(id);
+      else this.toggleBeside();
+      return;
+    }
+    // In a text field Ctrl+Z is the field's own – except a note's text, where it is the workspace's history
+    // (a link chosen in the suggestion is a step of it, D-176); a list (select) has none: the workspace's.
+    if ((k === 'undo' || k === 'redo') && !noteText && t?.closest?.('input, textarea')) return;
+    // Alt+↑ / ↓ / Delete in a text field are the field's – only outside fields. Alt+← / → move by words only
+    // on macOS (Option); elsewhere they work in a field too (after following a link the title is focused) and
+    // never go back in the web browser's history.
+    if ((k === 'up' || k === 'down' || k === 'del') && t?.closest?.('input, textarea')) return;
+    // In the right note: Alt+Delete deletes that one; it is not moved (the list's order is the left one's).
+    const rightNote = t?.closest?.<HTMLElement>('[data-pane="right"]')?.dataset.note;
+    if (rightNote && (k === 'up' || k === 'down' || k === 'del')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (k === 'del') this.deleteBeside(rightNote);
+      return;
+    }
+    if ((k === 'back' || k === 'fwd') && MAC && t?.closest?.('input, textarea')) return;
     e.preventDefault();
     e.stopPropagation();
     this.run(k);
@@ -393,6 +768,7 @@ export class ResearchView {
     const k = researchKey(e);
     // Zpět / Znovu outside the workspace: the page's (the toolbar's ↶ / ↷ route them here).
     if (!k || k === 'undo' || k === 'redo') return;
+    if (k === 'beside' && this.tab !== 'notes') return;
     if (!pageKeyFree(document, t as (Element & { isContentEditable?: boolean }) | null)) return;
     e.preventDefault();
     this.run(k);
@@ -410,6 +786,9 @@ export class ResearchView {
       this.root.querySelector<HTMLInputElement>('.rs-search')?.focus();
       return;
     }
+    if (k === 'back') return this.goBack();
+    if (k === 'fwd') return this.goForward();
+    if (k === 'beside') return this.toggleBeside();
     if (this.host.readOnly()) return;
     if (k === 'addNote') this.addNoteHere();
     else if (k === 'addRef') this.addRefHere();
@@ -525,14 +904,20 @@ export class ResearchView {
   // ------------------------------------------------------------------ render
 
   private render() {
+    // A title field about to be redrawn (Ctrl+Enter in it, a click elsewhere): its rename is finished first.
+    if (this.renaming) this.finishRename();
     this.pending = false;
+    this.closeSuggest();
     const ro = this.host.readOnly();
     const p = this.host.project();
     const r = researchOf(p);
     const scroll = this.root.querySelector('.rs-main')?.scrollTop ?? 0;
     const listScroll = this.root.querySelector('.rs-list')?.scrollTop ?? 0;
+    const scroll2 = this.root.querySelector('.rs-main2')?.scrollTop ?? 0;
     const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
-    const back = f ? { id: f.dataset.id, field: f.dataset.field, label: f.getAttribute('aria-label') } : null;
+    const sel = f instanceof HTMLTextAreaElement || f instanceof HTMLInputElement ? [f.selectionStart, f.selectionEnd] : null;
+    const back = f ? { id: f.dataset.id, field: f.dataset.field, label: f.getAttribute('aria-label'), pane: f.closest<HTMLElement>('[data-pane]')?.dataset.pane, sel } : null;
+    if (this.selNote2 && (!noteById(p, this.selNote2) || this.selNote2 === this.selNote || this.tab !== 'notes')) this.selNote2 = this.tab === 'notes' ? null : this.selNote2;
 
     // Bar
     const tools = h('div', 'rs-tools');
@@ -564,7 +949,20 @@ export class ResearchView {
       const b = zot.getBoundingClientRect();
       showContextMenu(b.left, b.bottom + 4, this.zoteroMenu(), { opener: zot });
     });
-    tools.append(addN, addR, imp, zot, style, exp);
+    const fromTpl = btn('btn rs-from-tpl', 'Ze šablony ▾', 'Nová poznámka ze šablony (Postava, Místo, Rešerše, Schůzka, README a šablony projektu)');
+    fromTpl.disabled = ro;
+    fromTpl.setAttribute('aria-haspopup', 'menu');
+    fromTpl.addEventListener('click', () => this.showTemplates(fromTpl));
+    const prevB = btn('btn rs-back', '←', `Předchozí navštívená poznámka (${RESEARCH_KEYS.back})`);
+    prevB.disabled = !this.visits.canBack(this.exists);
+    prevB.addEventListener('click', () => this.goBack());
+    const nextB = btn('btn rs-fwd', '→', `Další navštívená poznámka (${RESEARCH_KEYS.fwd})`);
+    nextB.disabled = !this.visits.canForward(this.exists);
+    nextB.addEventListener('click', () => this.goForward());
+    const split = btn('btn rs-split-btn', '◫', `${this.selNote2 ? 'Zavřít poznámku vpravo' : 'Dvě poznámky vedle sebe'} (${RESEARCH_KEYS.beside})`);
+    split.setAttribute('aria-pressed', String(!!this.selNote2));
+    split.addEventListener('click', () => this.toggleBeside());
+    tools.append(prevB, nextB, addN, fromTpl, addR, imp, zot, split, style, exp);
 
     // Side: tabs, search, list
     const side = h('nav', 'rs-side');
@@ -598,14 +996,29 @@ export class ResearchView {
     });
     const list = h('div', 'rs-list');
     list.setAttribute('role', 'list');
-    side.append(seg, search, list);
+    side.append(seg);
+    if (this.tab === 'notes') {
+      // Kinds of notes (D-176): one filter with the search; „Šablony“ shows the project's templates.
+      const kinds = h('div', 'rs-kinds');
+      kinds.setAttribute('role', 'group');
+      kinds.setAttribute('aria-label', 'Druh poznámek');
+      for (const k of FILTERS) {
+        const b = btn('rs-kind-btn', k.label, k.id === 'tpl' ? 'Šablony poznámek tohoto projektu' : `Zobrazit ${k.id === 'all' ? 'všechny poznámky' : `jen: ${k.label}`}`);
+        b.dataset.filter = k.id;
+        b.setAttribute('aria-pressed', String(this.filter === k.id));
+        b.addEventListener('click', () => this.setFilter(k.id));
+        kinds.append(b);
+      }
+      side.append(kinds);
+    }
+    side.append(search, list);
     this.renderList(list);
 
     // Main: the chosen note / source
     const main = h('section', 'rs-main');
     if (this.tab === 'notes') {
       const n = this.selNote ? noteById(p, this.selNote) : undefined;
-      if (n) main.append(this.noteDetail(n, ro));
+      if (n) main.append(this.noteDetail(n, ro, 'left'));
       else main.append(h('p', 'sn-empty', r.notes.length ? 'Vyberte poznámku vlevo.' : ro ? 'Rešerše nemá žádné poznámky.' : `Rešerše zatím nemá poznámky. Přidejte první tlačítkem „+ Poznámka“ (${RESEARCH_KEYS.addNote}), nebo importujte citáty ze Zotera („Import…“).`));
     } else {
       const x = this.selRef ? refById(p, this.selRef) : undefined;
@@ -615,6 +1028,17 @@ export class ResearchView {
 
     const layout = h('div', 'rs-layout');
     layout.append(side, main);
+    const n2 = this.tab === 'notes' && this.selNote2 ? noteById(p, this.selNote2) : undefined;
+    let main2: HTMLElement | null = null;
+    if (n2) {
+      main2 = h('section', 'rs-main rs-main2');
+      main2.setAttribute('aria-label', 'Poznámka vpravo');
+      const close = btn('btn small-btn rs-close2', '×', `Zavřít poznámku vpravo (${RESEARCH_KEYS.beside})`);
+      close.addEventListener('click', () => this.closeBeside());
+      main2.append(close, this.noteDetail(n2, ro, 'right'));
+      layout.append(main2);
+      layout.classList.add('rs-split');
+    }
     if (this.bar) {
       this.bar.replaceChildren(...Array.from(tools.childNodes));
       this.root.replaceChildren(layout);
@@ -622,13 +1046,24 @@ export class ResearchView {
     this.root.classList.toggle('read-only', ro);
     main.scrollTop = scroll;
     list.scrollTop = listScroll;
+    if (main2) main2.scrollTop = scroll2;
     if (back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
       const esc = (x: string) => CSS.escape(x);
+      const scope = (back.pane ? this.root.querySelector<HTMLElement>(`[data-pane="${esc(back.pane)}"]`) : null) ?? this.root;
       const el =
-        (back.field ? this.root.querySelector<HTMLElement>(`[data-field="${esc(back.field)}"]`) : null) ??
+        (back.field ? scope.querySelector<HTMLElement>(`[data-field="${esc(back.field)}"]`) : null) ??
         (back.id ? this.root.querySelector<HTMLElement>(`.rs-item[data-id="${esc(back.id)}"]`) : null) ??
         (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
       el?.focus();
+      // The caret where it was (Zpět in a note's text keeps the place).
+      if (back.sel && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && back.sel[0] !== null) {
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(Math.min(back.sel[0], len), Math.min(back.sel[1] ?? back.sel[0], len));
+        } catch {
+          /* inputs without a selection */
+        }
+      }
     }
   }
 
@@ -636,23 +1071,40 @@ export class ResearchView {
     const p = this.host.project();
     list.replaceChildren();
     if (this.tab === 'notes') {
-      const notes = filterNotes(p, this.query);
+      const notes = filterNotes(p, this.query, this.filter);
+      const readme = readmeNote(p)?.id;
       for (const n of notes) {
         const b = btn('rs-item', '');
         b.dataset.id = n.id;
         b.setAttribute('role', 'listitem');
+        b.title = `${noteName(n)} – Shift+klik nebo ${RESEARCH_KEYS.beside} otevře vedle`;
         if (n.id === this.selNote) b.setAttribute('aria-current', 'true');
+        if (n.id === this.selNote2) b.classList.add('rs-beside');
         if (n.quote) b.append(h('span', 'rs-q', '❝'));
         b.append(h('span', 'rs-item-name', noteName(n)));
         const src = n.ref ? refById(p, n.ref) : undefined;
-        if (src) b.append(h('span', 'rs-item-sub', `${refName(src)}${n.page ? `, s. ${n.page}` : ''}`));
-        b.addEventListener('click', () => {
-          this.selNote = n.id;
+        const kind = `${n.id === readme ? 'README · ' : ''}${noteKindLabel(n)}`;
+        b.append(h('span', `rs-item-sub rs-kind rs-kind-${n.tpl ? 'tpl' : noteKindOf(n)}`, src ? `${kind} · ${refName(src)}${n.page ? `, s. ${n.page}` : ''}` : kind));
+        b.addEventListener('click', (e) => {
+          if (e.shiftKey) return this.openBeside(n.id);
+          this.show(n.id);
           this.render();
           this.root.querySelector<HTMLElement>(`.rs-item[data-id="${CSS.escape(n.id)}"]`)?.focus();
         });
+        b.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          const ro = this.host.readOnly();
+          const items: MenuItem[] = [
+            { label: 'Otevřít', action: () => (this.show(n.id), this.render()) },
+            { label: 'Otevřít vedle', hint: RESEARCH_KEYS.beside, action: () => this.openBeside(n.id) },
+          ];
+          if (n.tpl) items.push({ label: 'Nová poznámka z této šablony', disabled: ro, action: () => this.addFrom({ title: n.title, text: n.text, kind: n.kind }) });
+          else items.push({ label: 'Uložit jako šablonu', disabled: ro, action: () => this.saveTemplate(n.id) });
+          showContextMenu(e.clientX, e.clientY, items, { opener: b });
+        });
         list.append(b);
       }
+      if (!notes.length && !this.query && this.filter !== 'all') list.append(h('p', 'muted small', this.filter === 'tpl' ? 'Projekt zatím nemá vlastní šablony. Uložte poznámku jako šablonu (Ze šablony ▾ → Uložit vybranou poznámku jako šablonu).' : 'Žádná poznámka tohoto druhu.'));
       if (!notes.length && this.query) list.append(h('p', 'muted small', 'Nic nenalezeno.'));
     } else {
       const refs = filterRefs(p, this.query);
@@ -702,29 +1154,79 @@ export class ResearchView {
     return el;
   }
 
-  private noteDetail(n: ResearchNote, ro: boolean): HTMLElement {
+  private noteDetail(n: ResearchNote, ro: boolean, pane: 'left' | 'right'): HTMLElement {
     const p = this.host.project();
     const id = n.id;
     const wrap = h('article', 'rs-detail');
     wrap.dataset.note = id;
-    const set = (patch: Partial<ResearchNote>, group?: string) => {
+    wrap.dataset.pane = pane;
+    const set = (patch: Partial<ResearchNote>, group?: string, join = false) => {
       if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
-      this.edit((q) => updateNote(q, id, patch), group);
+      this.edit((q) => updateNote(q, id, patch), group, join);
     };
 
+    // The title typed in one visit of the field is one step (with the links rewritten after it).
     const title = this.input('title', n.title, 'Název poznámky', ro, 200, (v) => {
-      set({ title: v }, `title:${id}`);
+      set({ title: v }, `title:${id}`, true);
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = noteById(this.host.project(), id);
       if (item && now) item.textContent = noteName(now);
     });
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
+    // A renamed note: `[[old name]]` in other notes follows the new name – in the same step of Zpět (D-176).
+    title.addEventListener('focus', () => {
+      if (this.renaming?.id !== id) this.renaming = { id, from: noteById(this.host.project(), id)?.title ?? n.title };
+    });
+    title.addEventListener('change', () => this.finishRename());
     wrap.append(this.field('Název', title, true));
-
-    const text = this.input('text', n.text, 'Text poznámky', ro, RNOTE_TEXT_MAX, (v) => set({ text: v }, `text:${id}`), true);
-    (text as HTMLTextAreaElement).placeholder = 'Rešerše, fakta, nápady…';
+    // Kind, README, template (D-176)
+    const meta = h('div', 'rs-row rs-meta');
+    const kind = h('select', 'bible-input');
+    kind.dataset.field = 'kind';
+    kind.setAttribute('aria-label', 'Druh poznámky');
+    for (const k of NOTE_KINDS) kind.append(opt(k.label, k.id));
+    kind.value = noteKindOf(n);
+    kind.disabled = ro;
+    kind.addEventListener('change', () => {
+      set({ kind: isNoteKind(kind.value) ? (kind.value as NoteKind) : undefined });
+      // The note stays in the list (the filter shows its new kind).
+      if (!n.tpl && this.filter !== 'all' && this.filter !== 'tpl') this.filter = noteKindOf({ kind: isNoteKind(kind.value) ? (kind.value as NoteKind) : undefined });
+      this.render();
+    });
+    meta.append(this.field('Druh', kind));
+    if (n.tpl) {
+      const use = btn('btn small-btn rs-use-tpl', 'Nová poznámka z této šablony');
+      use.disabled = ro;
+      use.addEventListener('click', () => this.addFrom({ title: n.title, text: n.text, kind: n.kind }));
+      const tip = h('div', 'rs-tpl-note');
+      tip.append(h('span', 'muted small', 'Šablona projektu – vidí ji všichni, kdo na projektu pracují. '), use);
+      meta.append(tip);
+    } else {
+      const lab = h('label', 'rs-readme');
+      const cb = h('input');
+      cb.type = 'checkbox';
+      cb.dataset.field = 'readme';
+      // Two READMEs (set at once on two devices): the one that counts is checked – the first in the list.
+      cb.checked = readmeNote(p)?.id === id;
+      cb.disabled = ro;
+      cb.addEventListener('change', () => this.setReadmeOf(id, cb.checked));
+      lab.title = 'README se otevře každému, kdo projekt otevře, když je nové nebo se od posledního čtení změnilo';
+      lab.append(cb, ' README projektu');
+      meta.append(lab);
+    }
+    wrap.append(meta);
+    const links2 = h('div', 'rs-textlinks');
+    const text = this.input('text', n.text, 'Text poznámky', ro, RNOTE_TEXT_MAX, (v) => {
+      set({ text: v }, `text:${id}`);
+      this.paintTextLinks(links2, id);
+    }, true) as HTMLTextAreaElement;
+    text.placeholder = 'Rešerše, fakta, nápady… [[ odkáže na jinou poznámku';
+    text.title = `[[ = odkaz na poznámku nebo postavu · ${RESEARCH_KEYS.follow} nebo Ctrl+klik = následovat odkaz · ${RESEARCH_KEYS.beside} = otevřít odkaz vedle`;
+    this.wireText(text, id);
     wrap.append(this.field('Text', text, true));
+    this.paintTextLinks(links2, id);
+    wrap.append(this.field('Odkazy v textu', links2, true));
 
     // Source + quotation
     const srcBox = h('fieldset', 'rs-source');
@@ -801,7 +1303,7 @@ export class ResearchView {
       group('Místa', ents.filter((e) => e.kind === 'location').map((e) => ({ k: 'ent' as const, id: e.id, text: e.name || 'Bez jména' })));
       group('Rekvizity', ents.filter((e) => e.kind === 'prop').map((e) => ({ k: 'ent' as const, id: e.id, text: e.name || 'Bez jména' })));
       group('Scény', scenes.map((s) => ({ k: 'scene' as const, id: s.id, text: `${s.label}. ${s.heading || 'bez záhlaví'}` })));
-      group('Poznámky', researchOf(p).notes.filter((x) => x.id !== id).map((x) => ({ k: 'note' as const, id: x.id, text: noteName(x) })));
+      group('Poznámky', researchOf(p).notes.filter((x) => x.id !== id && !x.tpl).map((x) => ({ k: 'note' as const, id: x.id, text: noteName(x) })));
       add.addEventListener('change', () => {
         const v = add.value;
         if (!v) return;
@@ -815,12 +1317,13 @@ export class ResearchView {
     }
     wrap.append(this.field('Propojení', links, true));
 
-    const bl = backlinks(p, 'note', id);
+    const bl = n.tpl ? [] : backlinks(p, 'note', id);
     if (bl.length) {
       const box = h('div', 'rs-backlinks');
       for (const x of bl) {
-        const b = btn('btn small-btn', noteName(x));
-        b.addEventListener('click', () => this.focusNote(x.id));
+        const b = btn('btn small-btn', noteName(x), `Otevřít „${noteName(x)}“ (Shift+klik nebo ${RESEARCH_KEYS.beside} = vedle)`);
+        b.dataset.beside = x.id;
+        b.addEventListener('click', (e) => (e.shiftKey ? this.openBeside(x.id) : this.focusNote(x.id)));
         box.append(b);
       }
       wrap.append(this.field(`Odkazují sem (${bl.length})`, box, true));
@@ -833,11 +1336,41 @@ export class ResearchView {
       const down = btn('btn', '↓', `Posunout poznámku níž (${RESEARCH_KEYS.down})`);
       down.addEventListener('click', () => this.moveSelected(1));
       const del = btn('btn danger', 'Smazat poznámku', `Smazat poznámku (${RESEARCH_KEYS.del})`);
-      del.addEventListener('click', () => void this.deleteSelected());
-      acts.append(up, down, h('span', 'spacer'), del);
+      del.addEventListener('click', () => void (pane === 'right' ? this.deleteBeside(id) : this.deleteSelected()));
+      if (pane === 'right') up.hidden = down.hidden = true;
+      acts.append(up, down);
+      if (!n.tpl) {
+        const tpl = btn('btn rs-save-tpl', 'Uložit jako šablonu', 'Uložit poznámku jako šablonu projektu (název, text a druh)');
+        tpl.addEventListener('click', () => this.saveTemplate(id));
+        acts.append(tpl);
+      }
+      acts.append(h('span', 'spacer'), del);
       wrap.append(acts);
     }
     return wrap;
+  }
+
+  /** A title being changed: its name before (the links follow when the field is left or redrawn). */
+  private renaming: { id: string; from: string } | null = null;
+
+  /** A renamed note: `[[old name]]` in other notes follows the new name – in the title's step of Zpět (D-176). */
+  private finishRename() {
+    const r = this.renaming;
+    this.renaming = null;
+    const now = r ? noteById(this.host.project(), r.id) : undefined;
+    if (!r || !now || now.tpl || now.title === r.from) return;
+    const p = this.host.project();
+    if (p.share) {
+      // A shared project (D-176): other notes are never rewritten – the note keeps its former title.
+      const old = fold(r.from.trim());
+      const linking = researchOf(p).notes.filter((x) => x.id !== r.id && textLinks(x.text).some((l) => fold(l.name.trim()) === old)).length;
+      this.edit((q) => rememberName(q, r.id, r.from), `title:${r.id}`, true);
+      if (linking) this.host.say(`Odkazy [[${iso(r.from.trim())}]] vedou dál na tuto poznámku (ve sdíleném projektu se texty ostatních poznámek při přejmenování nemění).`);
+      return;
+    }
+    let changed: string[] = [];
+    this.edit((q) => (changed = renameLinks(q, r.id, r.from, now.title)), `title:${r.id}`, true);
+    if (changed.length) this.host.say(`Odkazy na poznámku přepsány v ${changed.length === 1 ? '1 poznámce' : `${changed.length} poznámkách`} (vrátíte je jedním Zpět).`);
   }
 
   /** Typing into an item a collaborator deleted meanwhile: said once, never silently (the field is kept until left). */
@@ -847,6 +1380,164 @@ export class ResearchView {
     if (this.goneSaid === key) return;
     this.goneSaid = key;
     this.host.say(`${what} mezitím smazal kolega – co píšete, se neuloží. Text si zkopírujte (Ctrl+A, Ctrl+C), než pole opustíte.`);
+  }
+
+  /** The `[[…]]` links of a note's text as chips: a link follows (Shift+klik beside), a missing name offers a new note. */
+  private paintTextLinks(box: HTMLElement, id: string) {
+    const p = this.host.project();
+    const n = noteById(p, id);
+    box.replaceChildren();
+    if (!n) return;
+    const resolve = linkResolver(p);
+    const seen = new Set<string>();
+    for (const l of textLinks(n.text)) {
+      if (seen.size >= 50) {
+        box.append(h('span', 'muted small', '… a další odkazy'));
+        break;
+      }
+      const key = l.name.trim();
+      const low = fold(key);
+      if (seen.has(low)) continue;
+      seen.add(low);
+      const t = resolve(key);
+      if (t) {
+        // Led by a former title (a shared project's rename): where it leads is said.
+        const target = t.k === 'note' ? noteById(p, t.id) : undefined;
+        const via = target && fold(target.title.trim()) !== low ? noteName(target) : '';
+        const b = btn(`rs-chip-go rs-textlink rs-chip-${t.k}`, `${t.k === 'ent' ? '◉ ' : '✎ '}${key}${via ? ` → ${via}` : ''}`, `Otevřít: ${via ? `„${via}“ (dřívější název „${key}“)` : key}${t.k === 'note' ? ' (Shift+klik = vedle)' : ''}`);
+        if (t.k === 'note') b.dataset.beside = t.id;
+        b.addEventListener('click', (e) => (e.shiftKey && t.k === 'note' ? this.openBeside(t.id) : this.follow(t)));
+        box.append(b);
+      } else {
+        const ro = this.host.readOnly();
+        const b = btn('rs-chip-go rs-textlink rs-missing', `＋ ${key}`, ro ? `Poznámka „${key}“ neexistuje` : `Poznámka „${key}“ neexistuje – vytvořit`);
+        b.disabled = ro;
+        b.addEventListener('click', () => this.createNamed(key));
+        box.append(b);
+      }
+    }
+    if (!box.childElementCount) box.append(h('span', 'muted small', 'Napište [[ a vyberte poznámku – odkaz se objeví tady.'));
+  }
+
+  /** A note's text: the `[[` suggestion, Ctrl/⌘+click on a link, the caret remembered (D-176). */
+  private wireText(ta: HTMLTextAreaElement, id: string) {
+    const remember = () => (this.caret = { id, pos: ta.selectionStart ?? 0 });
+    ta.addEventListener('input', () => {
+      remember();
+      this.updateSuggest(ta, id);
+    });
+    ta.addEventListener('keyup', (e) => {
+      remember();
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') this.updateSuggest(ta, id);
+    });
+    ta.addEventListener('click', (e) => {
+      remember();
+      if (!(e.ctrlKey || e.metaKey)) return this.updateSuggest(ta, id);
+      const l = linkAt(ta.value, ta.selectionStart ?? 0);
+      if (!l) return;
+      e.preventDefault();
+      this.followName(l.name, e.shiftKey);
+    });
+    ta.addEventListener('blur', () =>
+      setTimeout(() => {
+        if (this.sugg?.ta === ta) this.closeSuggest();
+      }, 0),
+    );
+    ta.addEventListener('keydown', (e) => {
+      const sg = this.sugg;
+      if (!sg || sg.ta !== ta || e.isComposing) return;
+      const move = (d: number) => {
+        sg.index = (sg.index + d + sg.items.length) % sg.items.length;
+        this.paintSuggest();
+      };
+      if (e.key === 'ArrowDown' && !e.altKey) move(1);
+      else if (e.key === 'ArrowUp' && !e.altKey) move(-1);
+      else if ((e.key === 'Enter' || e.key === 'Tab') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) this.chooseSuggest(sg.index);
+      else if (e.key === 'Escape') this.closeSuggest();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+  }
+
+  private updateSuggest(ta: HTMLTextAreaElement, id: string) {
+    if (this.host.readOnly()) return this.closeSuggest();
+    const o = ta.selectionStart === ta.selectionEnd ? openLink(ta.value, ta.selectionStart ?? 0) : null;
+    if (!o) return this.closeSuggest();
+    const p = this.host.project();
+    // A name that does not exist yet: its link is written all the same (following it then creates the note).
+    const typed = o.query.trim().replace(/\s+/g, ' ');
+    const isNew = !!typed && !linkResolver(p)(typed);
+    const items = suggest(p, o.query, id, (n) => noteKindLabel(n), (k) => ENT_LABEL[k] ?? 'Bible', isNew ? 7 : 8);
+    if (isNew) items.push({ k: 'note', id: '', name: typed, sub: 'nová poznámka' });
+    if (!items.length) return this.closeSuggest();
+    let box = this.sugg?.ta === ta ? this.sugg.box : null;
+    if (!box) {
+      this.closeSuggest();
+      box = h('div', 'rs-suggest');
+      box.setAttribute('role', 'listbox');
+      box.id = `rs-suggest-${id}`;
+      box.setAttribute('aria-label', 'Odkaz na poznámku – šipky vybírají, Enter vloží, Esc zavře');
+      ta.parentElement?.append(box);
+      ta.setAttribute('aria-controls', box.id);
+      ta.setAttribute('aria-expanded', 'true');
+      ta.setAttribute('aria-autocomplete', 'list');
+    }
+    const keep = this.sugg?.ta === ta ? this.sugg.items[this.sugg.index]?.name : undefined;
+    const index = Math.max(0, keep ? items.findIndex((x) => x.name === keep) : 0);
+    this.sugg = { box, items, index, ta, id };
+    this.paintSuggest();
+  }
+
+  private paintSuggest() {
+    const sg = this.sugg;
+    if (!sg) return;
+    sg.box.replaceChildren();
+    sg.items.forEach((it, i) => {
+      const o = h('div', 'rs-suggest-item');
+      o.id = `${sg.box.id}-${i}`;
+      o.setAttribute('role', 'option');
+      o.setAttribute('aria-selected', String(i === sg.index));
+      o.append(h('span', 'rs-suggest-name', it.name), h('span', 'rs-suggest-sub', it.sub));
+      // mousedown: before the text field loses the focus.
+      o.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.chooseSuggest(i);
+      });
+      sg.box.append(o);
+    });
+    sg.ta.setAttribute('aria-activedescendant', `${sg.box.id}-${sg.index}`);
+    sg.box.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /** Writes the chosen `[[Název]]` into the text – a step of the workspace's history (with the typing). */
+  private chooseSuggest(i: number) {
+    const sg = this.sugg;
+    const it = sg?.items[i];
+    if (!sg || !it) return;
+    const ta = sg.ta;
+    const caret = ta.selectionStart ?? 0;
+    const o = openLink(ta.value, caret);
+    this.closeSuggest();
+    if (!o) return;
+    const r = insertLink(ta.value, o, caret, it.name);
+    if (r.text.length > RNOTE_TEXT_MAX) return void this.host.say('Text poznámky je u konce délky – odkaz se už nevejde.');
+    ta.value = r.text;
+    ta.setSelectionRange(r.caret, r.caret);
+    // The link is its own step of Zpět (typing before and after it are others).
+    this.history.seal();
+    ta.dispatchEvent(new Event('input'));
+    this.history.seal();
+  }
+
+  private closeSuggest() {
+    const sg = this.sugg;
+    if (!sg) return;
+    this.sugg = null;
+    sg.box.remove();
+    sg.ta.removeAttribute('aria-activedescendant');
+    sg.ta.removeAttribute('aria-controls');
+    sg.ta.setAttribute('aria-expanded', 'false');
   }
 
   private follow(l: ResearchLink) {
