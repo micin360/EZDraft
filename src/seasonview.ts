@@ -7,6 +7,7 @@
  * never shared; on another device a file is picked once („Najít…“) and checked by its ids. Every window writes
  * only its own file; the other file is only read.
  */
+import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { errText, FS_MISSING } from './local/access';
 import { getDoc, putDoc } from './local/db';
 import type { SeasonHooks } from './beatboard';
@@ -397,7 +398,10 @@ export class SeasonView {
     if (this.busy) return;
     const names = todo.map((c) => c.act.name || `Epizoda ${c.index + 1}`);
     if (!(await this.host.confirm(`Vytvořit ${todo.length} ${plural(todo.length, 'scénář epizody', 'scénáře epizod', 'scénářů epizod')} vedle souboru série?\n\n${names.join(', ')}\n\nKaždý bude samostatný projekt s kartičkami své epizody v řádku „Ze série“ a s postavami a místy ze série. Nic existujícího se nepřepíše; Zpět vytvořené soubory nemaže.`, 'Vytvořit'))) return;
-    if (this.busy || this.host.locKey() !== near || this.host.refused() || !this.host.project().season) return; // another project or read-only meanwhile (#575)
+    // Another project or read-only meanwhile (#575).
+    if (this.host.locKey() !== near || !this.host.project().season) return this.report(OTHER_PROJECT);
+    if (this.host.refused()) return this.report(NOW_READONLY);
+    if (this.busy) return;
     this.busy = true;
     const made: Project[] = [];
     const failed: string[] = [];

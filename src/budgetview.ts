@@ -9,7 +9,7 @@ import type { SceneInfo } from './scenes';
 import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, entityDays, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
 import { notify, saveTextFile } from './fileio';
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { followProject, syncActive } from './livefield';
@@ -375,8 +375,7 @@ export class BudgetView {
           text: () => `Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
           readOnly: () => this.host.readOnly(),
         });
-        if (answer === 'changed') void notify(STILL_CHANGING);
-        if (answer !== 'yes') return;
+        if (!goesOn(answer, notify)) return;
         const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
         if (e) delete e.dayRate;
         this.host.change();

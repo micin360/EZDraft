@@ -26,7 +26,7 @@ elp.getAnimations ??= () => [];
 const { newProject } = await import('../src/types');
 const { getScenes, moveSceneTo, insertBefore } = await import('../src/scenes');
 const { removeScene, SCENE_GONE } = await import('../src/removescene');
-const { askDelete, CHANGED_WHILE_ASKING, STILL_CHANGING } = await import('../src/askdelete');
+const { askDelete, CHANGED_WHILE_ASKING, GONE_MEANWHILE, NOW_READONLY, OTHER_PROJECT, STILL_CHANGING } = await import('../src/askdelete');
 const { applySharedBoard, newBeat } = await import('../src/story');
 const { newEntity } = await import('../src/bible');
 const { addLink } = await import('../src/links');
@@ -85,7 +85,7 @@ const twice = () => [asked.length, asked.slice(1).every((m) => m.includes(CHANGE
   plan(() => void (v = 4), () => void (v = 5));
   eq('ask: changed again – left alone, no third question', [await askDelete(q), asked.length], ['changed', 2]);
   plan(() => void (ro = true));
-  eq('ask: read-only meanwhile – no', await askDelete(q), 'no');
+  eq('ask: read-only meanwhile', await askDelete(q), 'readonly');
   ro = false;
   const m = (...e: [string, string][]) => new Map(e);
   v = m(['a', '1'], ['b', '1']);
@@ -170,11 +170,11 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
   blocks = script();
   plan(() => void (ro = true));
   await removeScene(host, 's2');
-  eq('scene: read-only meanwhile – nothing deleted', blocks.length, 6);
+  eq('scene: read-only meanwhile – nothing deleted, said', [blocks.length, said.pop()], [6, NOW_READONLY]);
   ro = false;
   plan(() => void (project = newProject([])));
   await removeScene(host, 's2');
-  eq('scene: another project opened meanwhile – nothing deleted', blocks.length, 6);
+  eq('scene: another project opened meanwhile – nothing deleted, said', [blocks.length, said.pop()], [6, OTHER_PROJECT]);
   project.sceneLock = { locked: true, numbers: { s1: '7', s2: '7A', s3: '8' } };
   plan(() => false);
   await removeScene(host, 's2');
@@ -327,7 +327,7 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   plan(() => swap((q) => (q.beatBoard.beats = [])));
   const undo = board.undoMark();
   await del(k3);
-  eq('Beat Board: gone while asking – no step of the history, said', [board.undoMark() === undo, host.textContent!.includes('už mezitím smazal kolega')], [true, true]);
+  eq('Beat Board: gone while asking – no step of the history, said', [board.undoMark() === undo, host.textContent!.includes(GONE_MEANWHILE)], [true, true]);
 
   // „Smazat linku i s kartičkami“ of a menu opened before.
   add('L1', 'lane2');
@@ -425,8 +425,23 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   eq('Natáčení: a day added before it – the day meant goes, one question', [asked.length, days()], [1, ['d0', 'd1']]);
   plan(() => void (ro = true));
   await del('d1');
-  eq('Natáčení: read-only while asking – the day stays', days(), ['d0', 'd1']);
+  eq('Natáčení: read-only while asking – the day stays, said', [days(), alerts], [['d0', 'd1'], [NOW_READONLY]]);
   ro = false;
+  // A day without scenes (D-201): asked when its notes or banners would go, else deleted at once.
+  const banner = (id: string) => ({ id, isBanner: true, bannerKind: 'note' as const, label: 'Oběd' });
+  edit((s) => s.days.push({ ...day('dn'), notes: 'Parkování' }, { ...day('db'), items: [banner('b1'), banner('b2')] }, { ...day('dv', 's2'), notes: 'x', items: [{ id: 'st2', sceneId: 's2' }, banner('b3')] }, day('de')))();
+  plan(() => false);
+  await del('dn');
+  eq('Natáčení: a day with notes only is asked about', [asked[0].replace(/^.*\? /, ''), days().includes('dn')], ['Smaže se i obsah dne: poznámky ke dni.', true]);
+  plan();
+  await del('db');
+  eq('Natáčení: a day with banners only – asked, confirmed = deleted', [asked.map((m) => m.replace(/^.*\? /, '')), days().includes('db')], [['Smaže se i obsah dne: 2 oddělovače.'], false]);
+  plan(edit((s) => (s.days = s.days.filter((d) => d.id !== 'dv'))));
+  await del('dv');
+  eq('Natáčení: scenes, notes and banners named together; the day gone meanwhile – said', [asked[0].replace(/^.*\? /, ''), alerts], ['1 scéna se vrátí do banky. Smaže se i obsah dne: poznámky ke dni a 1 oddělovač.', [GONE_MEANWHILE]]);
+  plan();
+  await del('de');
+  eq('Natáčení: an empty day goes without a question', [asked.length, days()], [0, ['d0', 'd1', 'dn']]);
   const strip = () => root.querySelector<HTMLElement>('.strip[data-scene="s1"]')!;
   strip().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
   const place = (sb as unknown as { place(id: string, scene: string | undefined, to: string, i: number): boolean }).place.bind(sb);
@@ -561,7 +576,7 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   said.length = 0;
   plan(() => remote((q) => { q.research!.refs = []; q.research!.cites = []; }, () => v.refresh()));
   await del();
-  eq('Rešerše: the source gone while asking – said so, not that it was deleted here', said, ['Zdroj už mezitím někdo smazal.']);
+  eq('Rešerše: the source gone while asking – said so, not that it was deleted here', said, [GONE_MEANWHILE]);
   root.remove();
 }
 

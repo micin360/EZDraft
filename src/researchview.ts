@@ -62,7 +62,7 @@ import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
 import { baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
@@ -845,9 +845,7 @@ export class ResearchView {
           },
           readOnly: () => this.host.readOnly(),
         });
-        if (answer === 'changed') this.host.say(STILL_CHANGING);
-        if (answer === 'gone') this.host.say('Zdroj už mezitím někdo smazal.');
-        if (answer !== 'yes') return;
+        if (!goesOn(answer, (t) => this.host.say(t))) return;
       }
       const list = filterRefs(p, this.query);
       const i = list.findIndex((x) => x.id === r.id);

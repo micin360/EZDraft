@@ -31,7 +31,7 @@ import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn, OTHER_PROJECT } from './askdelete';
 import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
@@ -1009,9 +1009,7 @@ export class BeatBoard {
           labels: () => ({ ok: 'Smazat', cancel: 'Zrušit' }),
           readOnly: () => this.readOnly,
         });
-        if (answer === 'changed') this.showNotice(STILL_CHANGING);
-        if (answer === 'gone' && this.data === data) this.showNotice(ids.length > 1 ? 'Kartičky už mezitím smazal kolega.' : 'Kartičku už mezitím smazal kolega.');
-        if (answer !== 'yes') return;
+        if (!goesOn(answer, (t) => this.showNotice(t))) return;
       } finally {
         this.asking = false;
       }
@@ -1928,7 +1926,7 @@ export class BeatBoard {
       this.asking = false;
     }
     // Another project opened while asking: its chronology is not the one the user meant.
-    if (this.data !== data) return;
+    if (this.data !== data) return this.showNotice(OTHER_PROJECT);
     if (this.chronoEdit(() => clearChrono(this.data))) this.showNotice('Pořadí děje je zase podle scénáře.');
   }
 
@@ -2636,8 +2634,7 @@ export class BeatBoard {
       text: () => msg,
       readOnly: () => this.readOnly,
     });
-    if (answer === 'changed') this.showNotice(STILL_CHANGING);
-    if (answer !== 'yes') return false;
+    if (!goesOn(answer, (t) => this.showNotice(t), OTHER_PROJECT)) return false;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window
@@ -4892,8 +4889,7 @@ export class BeatBoard {
           const text = () => `Smazat „${iso(data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
           if (count() || made) {
             const answer = await askDelete({ now, text, readOnly: () => this.readOnly });
-            if (answer === 'changed') this.showNotice(STILL_CHANGING);
-            if (answer !== 'yes') return;
+            if (!goesOn(answer, (t) => this.showNotice(t))) return;
           }
           if (at() < 0) return;
           this.record();

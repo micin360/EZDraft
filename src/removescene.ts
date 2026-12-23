@@ -3,7 +3,7 @@
  * is read again after the question – a collaborator may write into it, add scenes before it or delete it while
  * the question is open. Kept out of main.ts so that it can be tested.
  */
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn, OTHER_PROJECT } from './askdelete';
 import { deleteScene, getScenes } from './scenes';
 import { iso } from './shorttext';
 import { deleteSceneNote } from './stash';
@@ -49,9 +49,8 @@ export async function removeScene(host: RemoveSceneHost, id: string): Promise<bo
     },
     readOnly: () => host.readOnly(),
   });
-  if (answer === 'gone') host.say(SCENE_GONE);
-  if (answer === 'changed') host.say(STILL_CHANGING);
-  const f = answer === 'yes' ? find() : null;
+  if (!goesOn(answer, (t) => host.say(t), host.project() === project ? SCENE_GONE : OTHER_PROJECT)) return false;
+  const f = find();
   if (!f) return false;
   host.replace(deleteScene(f.blocks, f.s.index));
   return true;

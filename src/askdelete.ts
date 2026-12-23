@@ -8,13 +8,25 @@ import { stableStringify } from './cloud/engine';
 import { ask } from './fileio';
 
 /**
- * 'yes' = delete it now; 'no' = declined, or the project became read-only; 'gone' = nothing to delete any more;
- * 'changed' = it keeps changing (nothing deleted).
+ * 'yes' = delete it now; 'no' = declined; 'readonly' = the project became read-only; 'gone' = nothing to delete
+ * any more (or another project is open); 'changed' = it keeps changing (nothing deleted).
  */
-export type DeleteAnswer = 'yes' | 'no' | 'gone' | 'changed';
+export type DeleteAnswer = 'yes' | 'no' | 'readonly' | 'gone' | 'changed';
 
 export const CHANGED_WHILE_ASKING = 'Kolega to mezitím upravil – zkontrolujte, jestli chcete opravdu pokračovat.';
 export const STILL_CHANGING = 'Kolega to právě upravuje – nic se nezměnilo. Zkuste to za chvíli znovu.';
+
+export const NOW_READONLY = 'Projekt je teď jen pro čtení – nic se nezměnilo.';
+export const GONE_MEANWHILE = 'Položka už v otevřeném projektu není – nic se nezměnilo.';
+export const OTHER_PROJECT = 'Mezitím se otevřel jiný projekt – nic se nezměnilo.';
+
+/** True = go on; else says why nothing was done (D-201; declined = nothing to say). */
+export function goesOn(answer: DeleteAnswer, say: (text: string) => unknown, gone = GONE_MEANWHILE): boolean {
+  if (answer === 'readonly') say(NOW_READONLY);
+  if (answer === 'gone') say(gone);
+  if (answer === 'changed') say(STILL_CHANGING);
+  return answer === 'yes';
+}
 
 export interface DeleteQuestion {
   /**
@@ -39,7 +51,8 @@ export async function askDelete(q: DeleteQuestion): Promise<DeleteAnswer> {
   let was = read();
   if (was === null) return 'gone';
   for (const again of [false, true]) {
-    if (!(await ask(again ? `${CHANGED_WHILE_ASKING}\n\n${q.text()}` : q.text(), q.labels?.()).catch(() => false)) || q.readOnly?.()) return 'no';
+    if (!(await ask(again ? `${CHANGED_WHILE_ASKING}\n\n${q.text()}` : q.text(), q.labels?.()).catch(() => false))) return 'no';
+    if (q.readOnly?.()) return 'readonly';
     const cur = read();
     if (cur === null) return 'gone';
     const seen = was;

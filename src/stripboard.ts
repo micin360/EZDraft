@@ -26,7 +26,7 @@ import {
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn } from './askdelete';
 import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -425,19 +425,25 @@ export class Stripboard {
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
       del.addEventListener('click', async () => {
         // Read again after the question (#575): what a collaborator wrote into the day meanwhile is never deleted unseen.
-        const count = () => (this.dayNow(d.id) ?? d).items.filter((x) => x.sceneId).length;
-        if (count()) {
+        // Asked about whenever something would go with it (D-201) – Natáčení has no Zpět.
+        const goes = () => {
+          const x = this.dayNow(d.id) ?? d;
+          const n = x.items.filter((it) => it.sceneId).length;
+          const banners = x.items.filter((it) => it.isBanner).length;
+          const lost = [x.notes.trim() ? 'poznámky ke dni' : '', banners ? plural(banners, 'oddělovač', 'oddělovače', 'oddělovačů') : ''].filter(Boolean);
+          return [n ? `${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.` : '', lost.length ? `Smaže se i obsah dne: ${lost.join(' a ')}.` : ''].filter(Boolean).join(' ');
+        };
+        if (goes()) {
           const answer = await askDelete({
             now: () => {
               const x = this.dayNow(d.id);
               // Its scenes go back to the bank; the rest would be lost.
               return x && [x.date, x.title, x.callTime, x.notes, x.items.filter((it) => !it.sceneId || it.pageCountEighths)];
             },
-            text: () => `Smazat den ${this.schedule.days.findIndex((x) => x.id === d.id) + 1}? ${plural(count(), 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`,
+            text: () => `Smazat den ${this.schedule.days.findIndex((x) => x.id === d.id) + 1}? ${goes()}`,
             readOnly: () => this.host.readOnly(),
           });
-          if (answer === 'changed') void notify(STILL_CHANGING);
-          if (answer !== 'yes') return;
+          if (!goesOn(answer, notify)) return;
         }
         removeDay(this.schedule, d.id);
         this.changed();

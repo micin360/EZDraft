@@ -61,6 +61,7 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
+import { OTHER_PROJECT } from './askdelete';
 import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
@@ -3979,7 +3980,8 @@ async function cmdRename() {
   const old = store.name;
   const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
-  if (!name || sanitizeName(name) === old || state.project !== asked) return; // another project meanwhile (#575)
+  if (!name || sanitizeName(name) === old) return;
+  if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
   try {
     await store.flush();
     const renamed = state.project;

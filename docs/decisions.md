@@ -781,3 +781,13 @@ Formát projektu se mění (nový typ prvku, `Block.img`, `Project.scriptImages`
 **Proč:** souběžná změna téhož pole (název sekvence, popis záběru, název kartičky) se po připojení offline zařízení tiše přepsala – Yjs ponechá verzi podle čísla klienta, ne podle času, takže ztráta nastala v obou pořadích (#562). Vlastník: žádná úprava se neztratí bez upozornění.
 **Limity:** v offline případě společný předek není k dispozici (starší verze Yjs zahodí), proto se hlásí každé lišící se pole – měnila-li každá strana jiné pole téže položky, jeden záznam nabízí starší hodnotu. Uschované verze se zapíší až při dalším čtení; relace ukončená dřív je zapomene. Smazání položky proti její souběžné úpravě v prodlevě odesílání: smazání vyhraje (beze změny).
 **Formát:** ne.
+
+**D-201 – Příkaz po dotazu pracuje s aktuálním stavem a s položkou podle id; změnil-li ji kolega mezitím, přijde jedna další otázka** · 2026-12-24 · platí (rozhodnuto za vlastníka přes EZDBot 2026-12-24, samostatný režim; formát ani pravidla Firestore beze změny) · `src/askdelete.ts`, `src/removescene.ts`, `src/scenes.ts`, `src/board.ts`, `src/sidebar.ts`, `src/beatboard.ts`, `src/bibleview.ts`, `src/stripboard.ts` · issues #572, #575
+**Co:** otázka, dialog, otevřená nabídka ani tažení nezastaví příchod kolegových změn (v desktopové aplikaci ani otázka systému). Příkaz si proto po odpovědi načte stav znovu a položku hledá podle id, nikdy podle pořadí:
+- **Beze změny obsahu položky** (změny jinde, přesun, barva) – provede se.
+- **Kolega mezitím změnil to, co by se smazáním ztratilo** (text, obrázek, diskuse, vazby, značky …) – jedna další otázka s upozorněním „Kolega to mezitím upravil“. Změní-li se to i během ní, nic se neprovede a řekne se to. Ubylo-li jen něco z toho, co se mělo smazat, znovu se neptá.
+- **Položka zmizela, otevřel se jiný projekt nebo je projekt jen pro čtení** – nic se neprovede a řekne se to.
+- **Natáčení:** před smazáním dne bez scén, který má poznámky nebo oddělovače, se aplikace zeptá stejně jako u dne se scénami; otázka je zmíní (Natáčení nemá Zpět).
+**Proč:** smazání scény zapisovalo odstavce načtené před otázkou, a tím smazalo, co kolega mezitím napsal; nabídka scény podle pořadí mohla smazat jinou scénu (#575).
+**Limity:** vymazání všech revizí a celého překladu maže i to, co přibylo během otázky (jedno Zpět vše vrátí).
+**Formát:** ne.

@@ -6,6 +6,7 @@
  * are merged as they are and go back only by restoring the version kept before the merge (said in the preview).
  * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
  */
+import { OTHER_PROJECT } from './askdelete';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts } from './alts';
 import {
@@ -261,7 +262,9 @@ export class BranchView {
     if (name === null) return;
     const clean = cleanBranchName(name);
     if (!clean) return this.tell('Zadejte název větve.');
-    if (this.busy || this.host.refused() || this.host.project() !== asked) return; // read-only or another project meanwhile (#575)
+    // Read-only or another project meanwhile (#575).
+    if (this.host.project() !== asked) return this.tell(OTHER_PROJECT);
+    if (this.busy || this.host.refused()) return;
     this.busy = true;
     try {
       const p = this.host.project();

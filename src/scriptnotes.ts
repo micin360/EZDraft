@@ -13,7 +13,7 @@ import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { notify } from './fileio';
-import { askDelete, STILL_CHANGING } from './askdelete';
+import { askDelete, goesOn } from './askdelete';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { openNotes } from './report';
@@ -440,8 +440,7 @@ export class ScriptNotes {
       text: () => `Smazat poznámku „${iso(Array.from((now() ?? n).text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`,
       readOnly: () => document.body.classList.contains('read-only'),
     });
-    if (answer === 'changed') void notify(STILL_CHANGING);
-    if (answer !== 'yes') return;
+    if (!goesOn(answer, notify)) return;
     const p = this.host.project();
     p.notes = p.notes.filter((x) => x.id !== n.id);
     if (this.active === n.id) this.active = null;
@@ -635,8 +634,7 @@ export class ScriptNotes {
               },
               readOnly: () => document.body.classList.contains('read-only'),
             });
-            if (answer === 'changed') void notify(STILL_CHANGING);
-            if (answer !== 'yes') return;
+            if (!goesOn(answer, notify)) return;
           }
           // The tags and notes as they are now (#572): a collaborator may have changed them while asking.
           const q = this.host.project();
