@@ -1,5 +1,5 @@
 {
- "level": 37,
+ "level": 38,
  "shape": {
   "Project": [
    "alts",
@@ -262,6 +262,8 @@
    "pid"
   ],
   "Project.rev": [
+   "anc",
+   "id",
    "lv",
    "rw",
    "updatedAt",
