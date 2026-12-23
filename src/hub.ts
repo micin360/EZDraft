@@ -229,8 +229,8 @@ export class ProjectsHub {
   hide() {
     this.visible = false;
     this.root.hidden = true;
-    document.body.classList.remove('hub-open');
     this.newTitle = '';
+    document.body.classList.remove('hub-open');
     this.host.hidden?.();
   }
 
