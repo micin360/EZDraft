@@ -789,6 +789,27 @@ for (const switches of [1, 2, 5]) {
   eq('two pushes over an unread edit: both fields', [day1(f)?.title, day1(f)?.notes, values(f)], ['Den A', 'Poznámka', []]);
 }
 
+// The collaborator's version replaced this device's own one and was not read yet when the typing goes on: the edit
+// continues the own version – no conflict of a field only one of them changed, no record of the part typed first.
+{
+  const { a, b } = pairDev(2, 1);
+  change(b.e, (q) => (day1(q)!.notes = 'Vzít'));
+  const p = clone(b.e.read(base()));
+  change(a.e, (q) => (day1(q)!.title = 'Den A'));
+  p.blocks[0].synopsis = 'Ráno B';
+  b.e.pushBlocks(p.blocks);
+  change(a.e, (q) => (q.blocks[0].synopsis = 'Ráno A'));
+  send(a.e, b.e); // arrives, not read yet
+  day1(p)!.notes = 'Vzít deštník';
+  p.blocks[0].synopsis = 'Ráno B, dlouhé';
+  b.e.pushBlocks(p.blocks);
+  b.e.pushData(p);
+  ends('typing goes on before a read', converge(a.e, b.e));
+  same('typing goes on before a read', a.e, b.e);
+  const f = b.e.read(base());
+  eq('typing goes on before a read: both fields, one record with the last synopsis', [day1(f)?.title, day1(f)?.notes, values(f)], ['Den A', 'Vzít deštník', [['value', 'blocks/synopsis', 'Ráno A | Ráno B, dlouhé']]]);
+}
+
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
 // device's own field with its last value and no record, and of the field both write no last value lost.
 {

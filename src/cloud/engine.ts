@@ -62,6 +62,8 @@ export interface ConcurrentHooks {
   settle(): boolean;
   /** A local edit (`local`) of an item a collaborator changed (`there`) since this session saw it (`seen`): merged. */
   merge(col: string, key: string, seen: string, local: string, there: string): { value: string; records: Map<string, string> } | null;
+  /** An element's key (`field`) edited here over this device's own version `value`, replaced and not merged yet. */
+  continued(id: string, field: string, value: string): void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
 }
@@ -1088,7 +1090,10 @@ export class SyncEngine {
         // goes into the conflict list (never replaced without a word).
         const clash = (i: number, field: string, v: string, cur: unknown) => {
           const there = typeof cur === 'string' ? cur : '';
-          if (this.concurrent && was && was[i] !== there && was[i] !== v && there !== v) clashes.set(...blockRecord(b.id, field, v, there));
+          if (this.concurrent && was && was[i] !== there && was[i] !== v && there !== v) {
+            this.concurrent.continued(b.id, field, was[i]);
+            clashes.set(...blockRecord(b.id, field, v, there));
+          }
         };
         clash(0, 'type', b.type, m.get('type'));
         clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
