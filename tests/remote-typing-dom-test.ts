@@ -405,9 +405,9 @@ const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = f
   return was;
 };
 
+const { followProject } = await import('../src/livefield');
 // ---- the helper itself
 {
-  const { followProject } = await import('../src/livefield');
   const box = div();
   const mk = (saves: 'input' | 'change' | null, start: string) => {
     const el = box.appendChild(document.createElement('input'));
@@ -469,6 +469,22 @@ const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = f
   box.remove();
 }
 
+// ---- a citation removed by its label from a field not entered since the change
+{
+  const { citeField } = await import('../src/textrefsview');
+  const ta = div().appendChild(document.createElement('textarea'));
+  let text = 'Hrad [@r9] stojí.';
+  ta.value = text;
+  ta.addEventListener('input', () => (text = ta.value));
+  const cf = citeField(ta, { project: () => p, readOnly: () => false, say: () => {}, openRef: () => {}, openResearch: () => {} });
+  followProject(ta, () => text);
+  document.body.append(cf.row);
+  text = 'Starý hrad [@r9] stojí dál.';
+  cf.row.querySelector<HTMLButtonElement>('.tcite-chip')!.click();
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes('Odstranit citaci'))!.click();
+  eq('a citation removed by its label: from the collaborator\'s text', text, 'Starý hrad stojí dál.');
+}
+
 // ---- Rozpočet
 {
   const { BudgetView } = await import('../src/budgetview');
@@ -523,7 +539,7 @@ const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = f
 // ---- Natáčení
 {
   const { Stripboard } = await import('../src/stripboard');
-  p.schedule.days = [{ id: 'd1', date: '2026-01-05', title: 'Hrad', notes: 'Slunce', callTime: '07:00', items: [{ id: 'b1', type: 'banner', bannerKind: 'note', label: 'Přesun' } as never] }];
+  p.schedule.days = [{ id: 'd1', date: '2026-01-05', title: 'Hrad', notes: 'Slunce', callTime: '07:00', items: [{ id: 'b1', isBanner: true, bannerKind: 'note', label: 'Přesun' }, { id: 'st1', sceneId: 's1' }] }];
   const root = div();
   const v = new Stripboard(root, { project: () => p, scenes, change, readOnly: () => false, openScene: () => {}, exportPdf: () => {} });
   v.setVisible(true);
@@ -542,6 +558,17 @@ const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = f
   await enter(title, true);
   eq('Natáčení: notes, banner and title go on from the collaborator\'s text', [day().title, day().notes, day().items[0].label], ['Hrad A + B', 'Déšť A + B', 'Přesun A + B']);
   eq('… the date and the call time shown', [date.value, call.value], ['2026-02-06', '08:30']);
+  // A strip's length written by hand: opened with the current one, left untouched nothing is written.
+  const old = day().items[1];
+  const pages = (it: typeof old) => (v as unknown as { editPages(c: HTMLElement, i: unknown, f: unknown): void }).editPages(root.querySelector<HTMLElement>('.strip:not(.banner)')!.appendChild(document.createElement('span')), it, { eighths: 1 });
+  const len = () => root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+  remote((q) => (q.schedule.days[0].items[1].pageCountEighths = 5), () => v.refresh());
+  pages(old);
+  eq('… a strip\'s length as the collaborator set it', len().value, '5/8');
+  remote((q) => (q.schedule.days[0].items[1].pageCountEighths = 7), () => v.refresh());
+  len().blur();
+  await settle();
+  eq('… left untouched, a later change stays', day().items[1].pageCountEighths, 7);
   root.remove();
 }
 
