@@ -11,6 +11,7 @@
  * No DOM here – testable in Node; main.ts wires it.
  */
 import { ID_RE, LEGACY_ID } from './local/backup';
+import { RUN_RE } from './sprint';
 
 /** What this window was opened for (`take_launch`). */
 export interface Launch {
@@ -20,6 +21,8 @@ export interface Launch {
   readonly backup: string | null;
   /** A further window: it never restores another window's project (only its own after a reload). */
   readonly fresh: boolean;
+  /** This run of the app (one process – #532: a writing sprint of an earlier run was left by a crash); none = not known. */
+  readonly run?: string;
 }
 
 /** The first window of a start without a file (the browser, iPadOS, an older app): as before. */
@@ -29,11 +32,11 @@ export const PLAIN_LAUNCH: Launch = { file: null, backup: null, fresh: false };
 /** The command's answer as a launch; anything unexpected = as before (never a failed start). */
 export function parseLaunch(v: unknown): Launch {
   if (!v || typeof v !== 'object') return PLAIN_LAUNCH;
-  const o = v as { file?: unknown; backup?: unknown; fresh?: unknown };
+  const o = v as { file?: unknown; backup?: unknown; fresh?: unknown; run?: unknown };
   const file = typeof o.file === 'string' && o.file.length > 0 ? o.file : null;
   // Never both: a file wins (the app never sends both).
   const backup = !file && typeof o.backup === 'string' && ID_RE.test(o.backup) && o.backup !== LEGACY_ID ? o.backup : null;
-  return { file, backup, fresh: o.fresh === true };
+  return { file, backup, fresh: o.fresh === true, ...(typeof o.run === 'string' && RUN_RE.test(o.run) ? { run: o.run } : {}) };
 }
 
 export type Invoke = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;

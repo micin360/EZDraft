@@ -5678,7 +5678,15 @@ void (async () => {
   // reload; a file it was started with is opened after the restore.
   // Asked alongside: the restore holds the writer from its first step (a project opened meanwhile is never
   // replaced by the backup) and takes the answer when it needs it.
-  const planned = takeLaunch(desktopWindows).then((l) => startPlan(l, IMPORT_ONLY));
+  const planned = takeLaunch(desktopWindows).then((l) => {
+    // This run of the app: a writing sprint of an earlier one was left by a crash – taken at once (#532).
+    try {
+      if (l.run) sprintView.setRun(l.run);
+    } catch {
+      /* the sprint never stops the start */
+    }
+    return startPlan(l, IMPORT_ONLY);
+  });
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
   const plan = await planned;
   // Set after loading (loading a project clears it).

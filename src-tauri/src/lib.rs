@@ -455,10 +455,10 @@ async fn crash_clear<R: tauri::Runtime>(app: tauri::AppHandle<R>, names: Vec<Str
 // ------------------------------------------------------------------ windows (D-161)
 
 /// What this window was opened for (once; a reload gets no file again): the file to open, and whether it is
-/// a further window (it never restores another window's project).
+/// a further window (it never restores another window's project) – with this run of the app (#532).
 #[tauri::command]
 fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::State<'_, windows::Launches>) -> serde_json::Value {
-    launches.take(window.label()).to_json()
+    windows::with_run(launches.take(window.label()).to_json())
 }
 
 /// Nové okno (Ctrl+Shift+N): a further window with the Hub – or with `file` (an absolute path of one of the
