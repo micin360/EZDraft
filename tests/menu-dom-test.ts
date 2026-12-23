@@ -451,6 +451,7 @@ async function main() {
   {
     const css = rules(readStyle('contextmenu.css')).find((r) => r.path.join(' ') === '.ctx-menu');
     eq('.ctx-menu scrolls inside itself (overflow-y: auto)', declMap(css?.body ?? '').get('overflow-y'), 'auto');
+    eq('.ctx-menu: the cap includes its padding and border (box-sizing: border-box)', declMap(css?.body ?? '').get('box-sizing'), 'border-box');
     const op = await open();
     eq('the menu is never taller than the window (800 − 2 × 8)', menus()[0].style.maxHeight, '784px');
     item('Exportovat').focus();

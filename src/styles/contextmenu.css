@@ -2,7 +2,9 @@
 .ctx-menu {
   position: fixed;
   z-index: 2000;
-  min-width: 190px;
+  /* border-box: the max-height set in contextmenu.ts includes the padding and border (#483) */
+  box-sizing: border-box;
+  min-width: 200px;
   padding: 4px;
   display: grid;
   background: var(--bg-elevated);
