@@ -904,10 +904,11 @@ for (const [ca, cb] of [
     send(a.e, b.e);
     p.blocks[0].synopsis = 'Ráno';
     b.e.pushBlocks(p.blocks);
-    ends(n('a synopsis returned before a read'), converge(a.e, b.e));
     const f = b.e.read(base());
-    eq(n('a synopsis returned before a read: one record'), open(f).length, 1);
-    eq(n('a synopsis returned before a read: both values'), open(f).flatMap((c) => [c.kept, c.other]).sort(), ['Ráno', 'Ráno A']);
+    ends(n('a synopsis returned before a read'), converge(a.e, b.e));
+    // Written over the other device's: the value of this one, a record. Written before it (its version is shown):
+    // returned to what both knew – the other device's change alone is left.
+    eq(n('a synopsis returned before a read'), [f.blocks[0].synopsis, open(f).flatMap((c) => [c.kept, c.other])], cb < ca ? ['Ráno', ['Ráno', 'Ráno A']] : ['Ráno A', []]);
   }
 }
 
@@ -967,7 +968,7 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
           d.seenAtWrite = d.seen;
         } else if (i) d.own = day.notes = `poznámka ${n}`;
         else d.own = day.title = `název ${n}`;
-        log.push(`${i ? 'b' : 'a'}${both ? '*' : ''}`);
+        log.push(`${i ? 'b' : 'a'}${both ? `*${day.callTime}` : ''}`);
         d.e.pushBlocks(d.p.blocks);
         d.e.pushData(d.p);
       } else if (op < 5) {
@@ -1001,7 +1002,7 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
       side[0].own && day.title !== side[0].own && !(restarts && has('title', side[0].own)) && `title ${day.title} ≠ ${side[0].own}`,
       side[1].own && day.notes !== side[1].own && !(restarts && (has('notes', side[1].own) || day.notes.startsWith(`${side[1].own} ⟦`))) && `notes ${day.notes} ≠ ${side[1].own}`,
       !restarts && open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
-      lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()})`,
+      lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()}; marks ${JSON.stringify(side[0].e.doc.getMap('mv').toJSON())})`,
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
   }
