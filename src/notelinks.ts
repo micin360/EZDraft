@@ -256,6 +256,21 @@ export class VisitHistory {
     return null;
   }
 
+  /**
+   * After a restart: the last visited note that still exists (#501). The newest one may be gone – the device
+   * kept the visit, the project file not the note (an app closed by force before it saved, a note deleted on
+   * another device); the visit before it is shown then, the gone ones dropped. null = none left.
+   */
+  resume(exists: (id: string) => boolean): string | null {
+    if (this.current && exists(this.current)) return this.current;
+    this.current = null;
+    while (this.back.length) {
+      const id = this.back.pop()!;
+      if (exists(id)) return (this.current = id);
+    }
+    return null;
+  }
+
   clear() {
     this.back = [];
     this.fwd = [];

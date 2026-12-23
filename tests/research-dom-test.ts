@@ -355,6 +355,9 @@ eq('the Citace button names its key', html.includes(`id="btn-cite"`) && /id="btn
 const css = readFileSync('src/styles/research.css', 'utf8').replace(/\r\n/g, '\n');
 const acts = /\.rs-detail > \.rs-acts \{([^}]*)\}/.exec(css)?.[1] ?? '';
 eq('the actions of a note / source stick to the bottom of the detail', [/position: sticky;/.test(acts), /bottom: 0;/.test(acts), /background: var\(--bg-app\);/.test(acts)], [true, true, true]);
+// A file's error in Czech (#485, #486): import and export say it through errText, never the raw text.
+const rv = readFileSync('src/researchview.ts', 'utf8');
+eq('Rešerše shows file errors through errText', [rv.includes('`Export se nezdařil.\\n${errText(e)}`'), rv.includes('notify(errText(e))'), rv.includes('e instanceof Error ? e.message')], [true, true, false]);
 const main = readFileSync('src/main.ts', 'utf8');
 eq('Soubor ▾ → Rešerše lists every key', (['addNote', 'addRef', 'up', 'down', 'del', 'find'] as const).every((k) => main.includes(`hint: RESEARCH_KEYS.${k}`)) && main.includes('hint: CITE_KEY'), true);
 eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');

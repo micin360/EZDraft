@@ -233,6 +233,12 @@ const titles = (ns: readonly ResearchNote[]) => ns.map((n) => n.title);
   for (let i = 0; i < VISITS_MAX + 20; i++) long.visit(`n${i}`);
   eq('at most VISITS_MAX back', long.save().b.length, VISITS_MAX);
   eq('damaged data: an empty history', [VisitHistory.load('x').current, VisitHistory.load({ b: [1, 'a'], c: 5 }).save()], [null, { b: ['a'], f: [], c: null }]);
+  // After a crash the newest visit may lead to a note the project file never got (#501).
+  const there = (id: string) => id === 'a' || id === 'b';
+  const r = VisitHistory.load({ b: ['a', 'b', 'x'], f: [], c: 'y' });
+  eq('resume: the last visited note still there (the gone ones dropped)', [r.resume(there), r.current, r.goBack(there)], ['b', 'b', 'a']);
+  eq('resume: the current one when it is there', VisitHistory.load({ b: ['a'], f: [], c: 'b' }).resume(there), 'b');
+  eq('resume: none left = null', [VisitHistory.load({ b: ['x'], f: [], c: 'y' }).resume(there), VisitHistory.load(null).resume(there)], [null, null]);
 }
 
 // ---- kinds and the filter, templates, the README

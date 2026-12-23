@@ -373,6 +373,11 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   k = 'test:bound';
   await settle();
   eq('visits read under the key the project is bound to', r2.querySelector<HTMLElement>('[data-pane="left"]')?.dataset.note, b.id);
+  // After a crash: the device remembers a note the project file never got – the last one still there opens (#501).
+  setNoteMemo('test:bound', { visits: { b: [a.id], f: [], c: 'neulozena-poznamka' } });
+  v2.load();
+  await settle();
+  eq('the newest visit gone: the last visited note still in the project opens', r2.querySelector<HTMLElement>('[data-pane="left"]')?.dataset.note, a.id);
   v2.setVisible(false);
   r2.remove();
 }

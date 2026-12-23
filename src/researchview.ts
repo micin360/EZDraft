@@ -57,6 +57,7 @@ import {
 } from './research';
 import { formatBibliography, formatInText, plain, type Run } from './citations';
 import { applyImport, detectFormat, findDuplicate, IMPORT_MAX_BYTES, importSummaryText, parseImport, toCslJson, type DuplicateMode } from './refimport';
+import { errText } from './local/access';
 import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
@@ -322,7 +323,8 @@ export class ResearchView {
       if (this.host.project() !== p) return;
       const key = this.memoKey();
       if (key) this.visits = VisitHistory.load(noteMemo(key).visits);
-      const last = this.visits.current;
+      // The last visited note that is still in the project (#501: the newest may be gone after a crash).
+      const last = this.selNote ? null : this.visits.resume(this.exists);
       if (!this.selNote && last && noteById(p, last)) {
         this.selNote = last;
         this.listed(last);
@@ -913,7 +915,7 @@ export class ResearchView {
     try {
       file = await pickTextFile();
     } catch (e) {
-      return void notify(e instanceof Error ? e.message : String(e));
+      return void notify(errText(e));
     }
     if (!file) return;
     const format = detectFormat(file.name, file.content);
@@ -994,7 +996,7 @@ export class ResearchView {
     try {
       await saveTextFile(`${this.fileBase()} – zdroje.txt`, bibliographyText(p), { name: 'Text', extensions: ['txt'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 
@@ -1004,7 +1006,7 @@ export class ResearchView {
     try {
       await saveTextFile(`${this.fileBase()} – zdroje.json`, toCslJson(researchOf(p).refs), { name: 'CSL JSON', extensions: ['json'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 

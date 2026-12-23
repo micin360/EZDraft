@@ -885,11 +885,14 @@ export function emptySummary(): ZoteroSummary {
 
 /** The result in words (Czech plurals). */
 export function zoteroSummaryText(s: ZoteroSummary): string {
-  const pl = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+  const form = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+  const pl = (n: number, one: string, few: string, many: string) => `${n} ${form(n, one, few, many)}`;
+  // The verb agrees with the count (#485, #486): přidán 1 zdroj, přidány 2 zdroje, přidáno 5 zdrojů.
+  const done = (stem: string, n: number, one: string, few: string, many: string) => `${stem}${form(n, '', 'y', 'o')} ${pl(n, one, few, many)}`;
   const parts = [
-    s.added ? `přidáno ${pl(s.added, 'zdroj', 'zdroje', 'zdrojů')}` : '',
-    s.updated ? `aktualizováno ${pl(s.updated, 'zdroj', 'zdroje', 'zdrojů')}` : '',
-    s.linked ? `propojeno ${pl(s.linked, 'dříve zapsaný zdroj', 'dříve zapsané zdroje', 'dříve zapsaných zdrojů')}` : '',
+    s.added ? done('přidán', s.added, 'zdroj', 'zdroje', 'zdrojů') : '',
+    s.updated ? done('aktualizován', s.updated, 'zdroj', 'zdroje', 'zdrojů') : '',
+    s.linked ? done('propojen', s.linked, 'dříve zapsaný zdroj', 'dříve zapsané zdroje', 'dříve zapsaných zdrojů') : '',
     s.quotes ? `${pl(s.quotes, 'nový citát nebo poznámka', 'nové citáty nebo poznámky', 'nových citátů nebo poznámek')}` : '',
     s.quotesUpdated ? `${pl(s.quotesUpdated, 'aktualizovaný citát nebo poznámka', 'aktualizované citáty nebo poznámky', 'aktualizovaných citátů nebo poznámek')}` : '',
   ].filter(Boolean);

@@ -383,7 +383,9 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   );
   const json = JSON.stringify(p);
   eq('nothing identifying the account in the project (user number, name, key, csl id)', [json.includes(String(UID)), json.includes('someone'), json.includes(FAKE_KEY), json.includes('api.zotero.org')], [false, false, false, false]);
-  eq('the summary', zoteroSummaryText(sum), 'Ze Zotera: přidáno 1 zdroj, propojeno 1 dříve zapsaný zdroj, 2 nové citáty nebo poznámky.');
+  eq('the summary', zoteroSummaryText(sum), 'Ze Zotera: přidán 1 zdroj, propojen 1 dříve zapsaný zdroj, 2 nové citáty nebo poznámky.');
+  const z = { kept: 0, quotes: 0, quotesUpdated: 0, quotesKept: 0, errors: [] };
+  eq('the summary: the verb agrees with 2 and 5 (#486)', zoteroSummaryText({ ...z, added: 5, updated: 2, linked: 3 }), 'Ze Zotera: přidáno 5 zdrojů, aktualizovány 2 zdroje, propojeny 3 dříve zapsané zdroje.');
   const step = diffResearch(before, researchEntries(p))!;
   eq('one step of Zpět takes the whole import back', [applyResearchStep(p, step, 'undo'), researchOf(p).refs.length, researchOf(p).refs.some((x) => x.zotero), researchOf(p).notes.length], [true, 1, false, 1]);
   applyResearchStep(p, step, 'redo');
@@ -421,7 +423,7 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     [noteOf('ANNO0001')?.text, noteOf('ANNO0002')?.page, noteOf('ANNO0003')?.quote, refKey(noteOf('ANNO0003')?.ref), s2.quotesKept, s2.quotesUpdated, s2.quotes],
     ['Můj komentář', '10', 'Nový citát', 'BOOK0001', 1, 1, 1],
   );
-  eq('… the summary says how many stayed because of the user\'s edits', zoteroSummaryText(s2), 'Ze Zotera: přidáno 1 zdroj, aktualizováno 1 zdroj, 1 nový citát nebo poznámka, 1 aktualizovaný citát nebo poznámka. 2 položky jste v EZDraftu upravili, a proto se neaktualizovaly (vaše úprava má přednost).');
+  eq('… the summary says how many stayed because of the user\'s edits', zoteroSummaryText(s2), 'Ze Zotera: přidán 1 zdroj, aktualizován 1 zdroj, 1 nový citát nebo poznámka, 1 aktualizovaný citát nebo poznámka. 2 položky jste v EZDraftu upravili, a proto se neaktualizovaly (vaše úprava má přednost).');
 
   // ---- deleted in Zotero: stays here; deleted here (the newest of the collection): not brought back
   pr.refs.splice(pr.refs.findIndex((x) => x.zotero?.key === 'BOOK0003'), 1);
