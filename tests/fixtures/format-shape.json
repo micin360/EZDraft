@@ -1,5 +1,5 @@
 {
- "level": 31,
+ "level": 32,
  "shape": {
   "Project": [
    "alts",
@@ -30,6 +30,7 @@
    "shots",
    "stash",
    "textMarks",
+   "translations",
    "version",
    "work"
   ],
@@ -781,6 +782,13 @@
    "archived",
    "merged"
   ],
+  "Project.translations": [
+   "b",
+   "h",
+   "id",
+   "l",
+   "text"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -822,6 +830,7 @@
    "shots",
    "stash",
    "strips",
+   "tr",
    "wmark",
    "word",
    "wst",
