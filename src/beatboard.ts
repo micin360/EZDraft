@@ -18,7 +18,7 @@ import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
 import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural } from './workspacestatus';
-import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
+import { CanvasView, cardsAcc, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -2521,7 +2521,7 @@ export class BeatBoard {
     return STRUCTURE_TEMPLATES.map(
       (x): MenuItem => ({
         label: x.name,
-        hint: `${x.acts.length} akty`,
+        hint: plural(x.acts.length, 'akt', 'akty', 'aktů'),
         disabled: this.readOnly,
         // From the empty canvas the button is gone once a template is used: the focus goes to
         // the canvas then (never lost on the page, D-099).
@@ -3541,7 +3541,7 @@ export class BeatBoard {
     const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
     if (short) return `${name} (${lit}/${shown.length}${hidden ? ` +${hidden} skryté` : ''})`;
     const more = hidden ? ` (${hidden === 1 ? 'další 1 skrytá' : `další ${hidden} skryté`} filtrem linek)` : '';
-    return `Zvýrazněno: ${what} (${lit} z ${shown.length} kartiček)${more}`;
+    return `Zvýrazněno: ${what} (${lit} z ${shown.length} ${shown.length === 1 ? 'kartičky' : 'kartiček'})${more}`;
   }
 
   /** A highlight in words: `what` for the chip and screen readers, `short` for a narrow toolbar. */
@@ -5020,7 +5020,7 @@ export class BeatBoard {
     }
     items.push({ separator: true, label: '' });
     items.push({
-      label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku',
+      label: ids.length > 1 ? `Smazat ${cardsAcc(ids.length)}` : 'Smazat kartičku',
       hint: 'Delete',
       danger: true,
       disabled: this.readOnly,

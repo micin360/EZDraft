@@ -10,6 +10,12 @@ import { dialogText, stripHidden } from '../shorttext';
 /** Rust's `OUTSIDE_SCOPE` (src-tauri/src/localfile.rs – a Rust test keeps them equal). */
 export const OUTSIDE_SCOPE = 'mimo povolené složky';
 
+/**
+ * The type filter of a dialog confirming access to any file (#485): named in Czech – without a filter the
+ * Windows dialog shows its own English „All Files (*.*)“ (the extension `*` becomes `*.*` there).
+ */
+export const ALL_FILES = { name: 'Všechny soubory', extensions: ['*'] };
+
 /** Shown as the save error while access is missing. */
 export const FORBIDDEN_MSG = 'k souboru projektu chybí potvrzený přístup – uložte znovu (Ctrl+S) a přístup potvrďte, nebo použijte Uložit jako…';
 /** The same where access can't be confirmed (iPadOS, Android: no gate). */
@@ -30,6 +36,43 @@ export class FileForbidden extends Error {
     super(FORBIDDEN_MSG);
     this.name = 'FileForbidden';
   }
+}
+
+/**
+ * A raw failure of the file system – the fs plugin's English „failed to open file at path: … with error: …
+ * (os error 2)“ or a bare Rust io error „… (os error 5)“ – as a short Czech reason (#485); null = not one.
+ * The raw text (a path, the system's words) is never shown to the user.
+ */
+export function fsErrorText(e: unknown): string | null {
+  const s = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
+  const code = /\(os error (\d+)\)\s*$/.exec(s);
+  if (!code && !/^failed to [a-z ]+ with error: /.test(s) && !/^failed to [a-z ]+ (at|from) path: /.test(s)) return null;
+  switch (Number(code?.[1])) {
+    case 2:
+    case 3:
+      return 'soubor nebo složka neexistuje';
+    case 5:
+      return 'přístup k souboru byl odepřen';
+    case 32:
+    case 33:
+      return 'soubor právě používá jiný program';
+    case 39:
+    case 112:
+      return 'na disku není dost místa';
+    default:
+      return 'chyba při práci se souborem';
+  }
+}
+
+/** The text of a failure for the user: a raw file system error in Czech (`fsErrorText`), otherwise its message. */
+export function errText(e: unknown): string {
+  const fs = fsErrorText(e);
+  if (fs !== null) {
+    // The raw text only for the developer console (never on the screen).
+    console.warn('file system error:', e);
+    return fs;
+  }
+  return e instanceof Error ? e.message : String(e);
 }
 
 /**

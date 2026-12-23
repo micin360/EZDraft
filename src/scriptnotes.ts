@@ -14,6 +14,8 @@ import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { ask, notify } from './fileio';
 import { iso, stripInvisible } from './shorttext';
+import { openNotes } from './report';
+import { plural } from './workspacestatus';
 
 export interface ScriptNotesHost {
   editor: ScriptEditor;
@@ -286,7 +288,7 @@ export class ScriptNotes {
     const p = this.host.project();
     const tags = p.noteTags;
     const open = p.notes.filter((n) => !n.resolved).length;
-    this.countEl.textContent = p.notes.length ? `${open} otevřených / ${p.notes.length}` : '';
+    this.countEl.textContent = p.notes.length ? `${openNotes(open)} / ${p.notes.length}` : '';
 
     // Tag filter chips
     this.chipsEl.replaceChildren(
@@ -557,7 +559,7 @@ export class ScriptNotes {
         del.disabled = p.noteTags.length <= 1;
         del.addEventListener('click', async () => {
           const rest = p.noteTags.filter((x) => x.id !== t.id);
-          if (count && !(await ask(`Štítek „${iso(t.name)}“ má ${count} poznámek. Přesunou se pod „${iso(rest[0].name)}“. Pokračovat?`))) return;
+          if (count && !(await ask(`Štítek „${iso(t.name)}“ má ${plural(count, 'poznámku', 'poznámky', 'poznámek')}. ${count === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso(rest[0].name)}“. Pokračovat?`))) return;
           for (const n of p.notes) if (this.tagOf(n, p.noteTags).id === t.id) n.tag = rest[0].id;
           p.noteTags = rest;
           this.filter.delete(t.id);

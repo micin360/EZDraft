@@ -59,6 +59,7 @@ import { buttonName } from './btnname';
 import { sceneLabelOf } from './beatscenes';
 import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
 import { chronoRanks, hasChrono } from './chrono';
+import { plural } from './workspacestatus';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -129,6 +130,12 @@ const TYPE_ICON: Record<CardType, string> = {
 };
 
 /** Card type icon (inline SVG, no icon library); used by all three views. */
+/** „1 kartičku“, „2 kartičky“, „5 kartiček“ – after a verb (Smazat, Uspořádat; #485). */
+export const cardsAcc = (n: number) => plural(n, 'kartičku', 'kartičky', 'kartiček');
+
+/** What a lasso selected: „Vybrána 1 kartička.“, „Vybrány 2 kartičky.“, „Vybráno 5 kartiček.“ (#485). */
+export const selectedText = (n: number) => `${n === 1 ? 'Vybrána' : n >= 2 && n <= 4 ? 'Vybrány' : 'Vybráno'} ${plural(n, 'kartička', 'kartičky', 'kartiček')}.`;
+
 export function typeIcon(t: CardType, cls = 'bb-ico'): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
@@ -1441,7 +1448,7 @@ export class CanvasView {
           const b = toWorld(vp, { x: it.rect.x + it.rect.w, y: it.rect.y + it.rect.h });
           const ids = idsInRect(this.lay ?? layout(this.host.data()), normRect(a, b), (id) => this.visibleBeat(id));
           this.host.select(ids, it.additive ? 'add' : 'replace');
-          this.say(`Vybráno ${this.host.selection().size} kartiček.`);
+          this.say(selectedText(this.host.selection().size));
           ended = true;
           break;
         }
@@ -1506,8 +1513,8 @@ export class CanvasView {
           action: () => this.linkEdit(() => addLink(this.host.data(), hit, undefined, 'setup'), 'Příprava označena – čeká na vyplacení.'),
         });
       }
-      if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: frozen, action: () => this.arrangeCards() });
-      items.push({ label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
+      if (ids.length > 1) items.push({ label: `Uspořádat ${cardsAcc(ids.length)}`, disabled: frozen, action: () => this.arrangeCards() });
+      items.push({ label: ids.length > 1 ? `Smazat ${cardsAcc(ids.length)}` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
     } else {
       const at = toWorld(this.vp(), { x, y });
       for (const t of CARD_TYPES) {

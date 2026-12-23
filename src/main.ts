@@ -44,7 +44,7 @@ import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
-import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
+import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
@@ -2132,7 +2132,9 @@ const access: AccessGate | null =
           // A folder: granted only after the check for a disk's root or the home folder (#123).
           if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
           const { open } = await import('@tauri-apps/plugin-dialog');
-          const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru' });
+          // The type filter named in Czech on Windows: without one, its dialog shows „All Files (*.*)“ (#485).
+          const filters = /Windows/.test(navigator.userAgent) ? [ALL_FILES] : undefined;
+          const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru', filters });
           return typeof r === 'string' ? r : null;
         },
       })
@@ -3344,7 +3346,8 @@ function suggestName(kind: FileKind): string {
   return `${sanitizeName(projectName())}.${kind}`;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A raw file system error in Czech (#485).
+const errMsg = errText;
 
 /**
  * Before switching to another project: finish pending saves, leave a live session.
