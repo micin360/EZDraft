@@ -1071,13 +1071,18 @@ export class BeatBoard {
     const marks = [...el.querySelectorAll<HTMLElement>('.bb-pace, .tl-jump, .ab-jump, .tl-chrono-label, .ab-chrono-label')].map((m) => m.getAttribute('aria-label') ?? m.textContent ?? '');
     if (el.classList.contains('pace-notch')) marks.push(this.paceMark(b)?.title ?? '');
     if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
-    marks.push(this.readOnly ? 'Šipky: další kartička, Ctrl+Enter: menu' : 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu, Ctrl+Enter: menu');
+    marks.push(this.readOnly ? 'Šipky: další kartička, Ctrl+Enter: menu' : `Šipky: další kartička, ${this.moveKeys()}: posun, H: hodnota příběhu, Ctrl+Enter: menu`);
     el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
   }
 
   /** The keys of a card, for its tooltip (#195; screen readers hear them in its description). */
   private keysHint(): string {
-    return this.readOnly ? 'Šipky: další kartička · Ctrl+Enter: menu' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu · Ctrl+Enter (Shift+F10): menu';
+    return this.readOnly ? 'Šipky: další kartička · Ctrl+Enter: menu' : `Šipky: další kartička · ${this.moveKeys()}: posun · Enter: upravit · H / Shift+H: hodnota příběhu · Ctrl+Enter (Shift+F10): menu`;
+  }
+
+  /** The keys that move a card here (#522): in the acts in the story's order only up / down (moveByKey). */
+  private moveKeys(): string {
+    return this.mode === 'acts' && this.byStory ? `Alt+${TEXT_ARROWS_V}` : 'Alt+šipky';
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */

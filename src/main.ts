@@ -1375,7 +1375,9 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   const p = state.project;
   // Another format template (#356) is another layout: its pages are not written pages.
   const format = pageRules(p).format;
-  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
+  // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
+  return { key: sprintKey(p), title: projectName() || p.meta.title, words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
