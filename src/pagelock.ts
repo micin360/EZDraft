@@ -83,14 +83,16 @@ export function carryAnchors(lock: PageLock | undefined, last: ReadonlyMap<strin
         moved = true;
       }
     }
-    // Join: an element gone whose text now ends this one.
-    const extra = phase === 'join' && b.text.startsWith(old) ? b.text.slice(old.length) : null;
-    if (!extra) return;
+    // Join: an element gone whose text now ends this one – after this one's text (Backspace), or after what is
+    // left of it when a selection from inside it to the gone element was deleted (a whole page selected, #511).
+    if (phase !== 'join') return;
     for (const a of lock.pages) {
       if (ids.has(a.b)) continue;
       const gone = last.get(a.b);
-      if (!gone || !extra.endsWith(gone)) continue;
-      a.o += b.text.length - gone.length;
+      if (!gone || !b.text.endsWith(gone)) continue;
+      const head = b.text.slice(0, b.text.length - gone.length);
+      if (!head.startsWith(old) && !old.startsWith(head)) continue;
+      a.o += head.length;
       a.b = b.id;
       moved = true;
     }
@@ -189,6 +191,24 @@ export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
   return out.reverse();
 }
 
+/**
+ * The anchors whose page still has text (#511): a page whose text was deleted – its elements emptied, or only
+ * spaces left before the next page – is no page of its own, its number joins the page before („10–11“). The
+ * first page always stays.
+ */
+function withText(blocks: Block[], anchors: Pos[]): Pos[] {
+  return anchors.filter((a, k) => {
+    if (k === 0) return true;
+    const end = anchors[k + 1];
+    for (let i = a.i; i < blocks.length && (!end || i <= end.i); i++) {
+      const from = i === a.i ? a.o : 0;
+      const to = end && i === end.i ? end.o : blocks[i].text.length;
+      if (/\S/.test(blocks[i].text.slice(from, to))) return true;
+    }
+    return false;
+  });
+}
+
 /** The cue of the speech element `i` belongs to (a parenthetical / dialogue after a character), else null. */
 function speechCue(blocks: Block[], i: number): string | null {
   const t = blocks[i]?.type;
@@ -231,7 +251,7 @@ function segmentLabels(base: number, own: number, count: number, before: boolean
  * No anchor that fits = the plain pagination (numbered as it would be).
  */
 export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, lock: PageLock): Pagination {
-  const anchors = resolveAnchors(blocks, lock);
+  const anchors = withText(blocks, resolveAnchors(blocks, lock));
   if (!anchors.length || !blocks.length) return paginateLines(blocks, LPP, undefined, rules);
   // Segments: [start, end) positions; the first starts at the script's start.
   const starts: (Pos & { before?: boolean })[] = [];
@@ -250,6 +270,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
   };
   let pages = 0;
   let lastUsed = 0;
+  const lastLocked = Math.max(...anchors.map((a) => a.p), ...lock.pages.map((a) => a.p));
   starts.forEach((s, k) => {
     const end = starts[k + 1];
     const endI = end ? end.i : blocks.length;
@@ -297,7 +318,8 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       for (const d of pag.duals ?? []) duals.push({ ...d, start: real(d.start), mid: real(d.mid), end: real(d.end) });
       lastUsed = pag.lastUsed;
     } else lastUsed = 0;
-    const own = end ? Math.max(1, end.p - s.p) : 1;
+    // The last page's numbers go to the last locked one: a last page whose text is gone joins it (#511).
+    const own = Math.max(1, (end ? end.p : lastLocked + 1) - s.p);
     labels.push(...segmentLabels(s.p, own, count, !!s.before));
     pages += count;
   });

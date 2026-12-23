@@ -159,6 +159,9 @@ export interface CharIndex {
  * creation time of their earliest cue; then the place in the script); each wants a colour of its own (by
  * that cue's id) and gets the next free one when it is taken. A new character comes last, so it only takes
  * a free colour; a rename keeps the cues and so the colour.
+ * The colours are taken by the names of the cues as written, before the Bible joins them (#510): a name that
+ * becomes an alias of another character (or a character added to the Bible) keeps its place in the order,
+ * so nobody after it moves; a Bible character has the colour of its earliest name.
  */
 export function charIndex(blocks: readonly Block[], bible: ProjectBible | undefined): CharIndex {
   const keyOf = charKeys(bible);
@@ -172,25 +175,28 @@ export function charIndex(blocks: readonly Block[], bible: ProjectBible | undefi
     if (!names.has(key)) names.set(key, e.name.trim() || first);
     if (key.startsWith(ENTITY_KEY)) older.set(key, [...entityKeys(e)].map((k) => k.normalize('NFC')).filter((k) => keyOf(k) === key));
   }
-  const firstCue = new Map<string, { t: number; pos: number; id: string }>();
+  // The earliest cue of every name as written (`charKey`), and the character (`keyOf`) it belongs to now.
+  const firstCue = new Map<string, { t: number; pos: number; id: string; key: string }>();
   blocks.forEach((b, pos) => {
     if (b.type !== 'character') return;
     const key = keyOf(b.text);
     if (!key) return;
+    const name = charKey(b.text) || key;
     const t = created(b.id);
-    const was = firstCue.get(key);
-    if (!was || t < was.t) firstCue.set(key, { t, pos, id: b.id });
+    const was = firstCue.get(name);
+    if (!was || t < was.t) firstCue.set(name, { t, pos, id: b.id, key });
   });
-  const order = [...firstCue].sort(([, a], [, b]) => a.t - b.t || a.pos - b.pos);
+  const order = [...firstCue.values()].sort((a, b) => a.t - b.t || a.pos - b.pos);
   const auto = new Map<string, string>();
   const n = CHAR_PALETTE.length;
   let used = new Set<number>();
-  for (const [key, c] of order) {
+  for (const c of order) {
     if (used.size === n) used = new Set();
     let i = hash(c.id) % n;
     while (used.has(i)) i = (i + 1) % n;
     used.add(i);
-    auto.set(key, CHAR_PALETTE[i]);
+    // A character of several names: the colour of the earliest (the order is by time, so the first one set).
+    if (!auto.has(c.key)) auto.set(c.key, CHAR_PALETTE[i]);
   }
   return { keyOf, auto, names, older };
 }
