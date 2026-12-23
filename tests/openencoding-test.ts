@@ -41,7 +41,7 @@ const blocks = (type: ElementType, n: number): Block[] => Array.from({ length: n
   const cp: Record<string, number> = { Š: 0x8a, Ž: 0x8e, ť: 0x9d, č: 0xe8, ý: 0xfd, ů: 0xf9, ň: 0xf2 };
   const text = 'INT. ŠKOLA - DEN\n\nŽluťoučký kůň.\n';
   const bytes = new Uint8Array([...text].map((c) => cp[c] ?? c.charCodeAt(0)));
-  const file = (name: string, b: Uint8Array) => Object.assign(new Blob([b]), { name });
+  const file = (name: string, b: Uint8Array) => Object.assign(new Blob([b as Uint8Array<ArrayBuffer>]), { name });
   const opened = await fileText(file('scena.txt', bytes));
   eq('Otevřít… (browser): Czech read right', opened, text);
   eq('… the same text as Importovat scénář…', [opened === importDecode(bytes), importDecode === decodeText], [true, true]);
