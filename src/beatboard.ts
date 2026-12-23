@@ -1082,7 +1082,7 @@ export class BeatBoard {
 
   /** The keys that move a card here (#522): in the acts in the story's order only up / down (moveByKey). */
   private moveKeys(): string {
-    return this.mode === 'acts' && this.byStory ? 'Alt+↑ ↓' : 'Alt+šipky';
+    return this.mode === 'acts' && this.byStory ? `Alt+${TEXT_ARROWS_V}` : 'Alt+šipky';
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */

@@ -4,6 +4,13 @@
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _def = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
 const { BibleView } = await import('../src/bibleview');
 const { newProject } = await import('../src/types');
 const { mergeEntities } = await import('../src/breakdowntags');
