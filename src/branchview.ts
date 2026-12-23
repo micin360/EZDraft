@@ -17,8 +17,9 @@ import {
   branchPlaces,
   cleanBranchName,
   findBranch,
+  keepMergedBase,
   makeBranch,
-  mergeBaseOf,
+  mergeBaseFor,
   nextBase,
   withMovedBase,
   addBranchRecord,
@@ -29,6 +30,7 @@ import {
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
 import { errText } from './local/access';
+import { localLockKey } from './local/projectlock';
 import { sameContent } from './local/merge';
 import { clipGraphemes } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type BranchRecord, type BranchState, type Project } from './types';
@@ -42,6 +44,12 @@ export const SHOW_MAX = 500;
 export interface StepSideLike {
   undo(): void;
   redo(): void;
+}
+
+/** One file however its location key is written (a local path's letter case, separators – as its locks, #507). */
+function sameFile(a: string, b: string | null): boolean {
+  const k = (x: string) => (x.startsWith('local:') ? localLockKey(x.slice('local:'.length), '') : x);
+  return b !== null && k(a) === k(b);
 }
 
 export interface BranchHost {
@@ -71,6 +79,11 @@ export interface BranchHost {
    * write; 'changed' / 'left' = the file is no longer what was merged, nothing written. Throws when it fails.
    */
   rewriteKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'>;
+  /**
+   * The project file at a location key is open in another running window of this device (#507: it would save
+   * its own link over the moved base); null / false = not known / not open.
+   */
+  openElsewhere?(key: string): Promise<boolean | null>;
   /** Keeps the open project as a named version; false = not kept. */
   keepVersion(name: string): Promise<boolean>;
   /**
@@ -377,7 +390,7 @@ export class BranchView {
     const link = branch.branch!;
     const main = this.host.project();
     // The base: the branch as last merged while the main version still has that merge (#358).
-    const base = await branchBase(mergeBaseOf(link, findBranch(main, link.id)), [main, branch]);
+    const base = await branchBase(await mergeBaseFor(link, findBranch(main, link.id)), [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
     let plan: MergePlan;
     try {
@@ -552,7 +565,9 @@ export class BranchView {
   private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
     const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
     if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
-    if (src.key === this.host.locKey()) return stays('soubor větve je otevřený v tomto okně');
+    if (sameFile(src.key, this.host.locKey())) return stays('soubor větve je otevřený v tomto okně');
+    // Open in another window (#507): that window would save its own link over the moved base unseen.
+    if (await this.host.openElsewhere?.(src.key).catch(() => null)) return stays('soubor větve je otevřený v jiném okně, a tak se nepřepsal');
     const next = await nextBase(src.project);
     if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
     let r: 'written' | 'changed' | 'left' | 'raced';
@@ -560,6 +575,12 @@ export class BranchView {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
       return stays(`soubor větve se nepodařilo uložit (${errText(e)})`);
+    }
+    if (r === 'written' || r === 'raced') {
+      // The base of the merge before (the file's until now) stays on this device: when this merge is undone in
+      // the main version, the next merge starts from it (#507).
+      const old = src.project.branch!;
+      if (old.mt !== undefined) await keepMergedBase(old.id, old.mt, old.base);
     }
     if (r === 'written') return null;
     if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
@@ -574,7 +595,7 @@ export class BranchView {
   private async replan(): Promise<void> {
     const src = this.source!;
     const keep = new Map(this.choices);
-    const base = await branchBase(mergeBaseOf(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id)), [this.host.project(), src.project]);
+    const base = await branchBase(await mergeBaseFor(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id)), [this.host.project(), src.project]);
     if (!base) {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
       return;

@@ -7,7 +7,7 @@
  *
  * Pure logic apart from the device registry; the merge itself is `branchmerge.ts`, the dialog `branchview.ts`.
  */
-import { getDoc, putDoc } from './local/db';
+import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { sameContent } from './local/merge';
 import { IMG_REF, prepare, restoreImages } from './local/versions';
 import { cleanShortText } from './shorttext';
@@ -72,6 +72,19 @@ export interface BranchStep {
 }
 const json = (r: BranchRecord | undefined) => (r ? JSON.stringify(r) : undefined);
 
+/** A step's record (JSON) as validated; undefined = none (or unreadable). */
+function stepRecord(step: string | undefined): BranchRecord | undefined {
+  if (step === undefined) return undefined;
+  try {
+    return cleanBranchRecord(JSON.parse(step)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What a step of Zpět / Znovu changes of a record that stays (#507): its state and its last merge – never its name. */
+const stateOf = (r: BranchRecord) => JSON.stringify([r.state, r.st, r.m ?? 0]);
+
 /**
  * Sets a branch's state (`merged` also records the merge's time). Returns the step, or null when nothing
  * changed (unknown branch, same state). A merge of an archived / merged branch records the merge only.
@@ -110,12 +123,16 @@ export function applyBranchStep(p: Project, step: BranchStep, dir: 'undo' | 'red
   const to = dir === 'undo' ? step.before : step.after;
   const list = ensureBranches(p);
   const i = list.findIndex((b) => b.id === step.id);
-  if (json(list[i]) !== from) return 'kept';
-  const rec = to ? cleanBranchRecord(JSON.parse(to)) : null;
-  if (rec) {
-    if (i < 0) list.push(rec);
-    else list[i] = rec;
-  } else if (i >= 0) list.splice(i, 1);
+  const cur = i < 0 ? undefined : list[i];
+  const a = stepRecord(from);
+  const b = stepRecord(to);
+  // Only when the record's state and last merge are still what the step left (#507); a name given meanwhile
+  // (a collaborator, the dialog) never makes the merge's undo skip the record – and it stays.
+  if (!cur !== !a || (cur && a && stateOf(cur) !== stateOf(a))) return 'kept';
+  if (!b) {
+    if (i >= 0) list.splice(i, 1);
+  } else if (!cur) list.push(b);
+  else list[i] = cleanBranchRecord({ ...cur, state: b.state, st: b.st, m: b.m }) ?? b;
   return 'applied';
 }
 
@@ -155,6 +172,49 @@ export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' 
 export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): string {
   if (link.mt === undefined || rec?.m === link.mt) return link.base;
   return link.ob ?? link.base;
+}
+
+/** Device rows of the bases of earlier merges (#507): `brbase:<branch id>:<merge time>` = the branch as merged then. */
+export const MERGED_BASE = 'brbase:';
+/** Earlier merges' bases kept on this device per branch (the newest; the file has the last one). */
+export const MERGED_BASES_KEPT = 3;
+/** A larger base isn't kept on the device (the storage is shared with unsent work); its merge's undo then offers more. */
+export const MERGED_BASE_MAX = 8 * 1024 * 1024;
+const mergedBaseKey = (id: string, mt: number) => `${MERGED_BASE}${id}:${mt}`;
+
+/**
+ * The base of the next merge as `mergeBaseOf`, and when the main version has an earlier merge than the branch's
+ * last one (the last merge undone there, #507): the branch as merged then, when this device kept it – else the
+ * base the branch was made with (offers more, never hides a change the main version doesn't have).
+ */
+export async function mergeBaseFor(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<string> {
+  // Only an earlier merge: a branch file older than the main version's merge (restored) is not in that state.
+  if (link.mt !== undefined && rec?.m !== undefined && rec.m < link.mt) {
+    const kept = await getDoc(mergedBaseKey(link.id, rec.m));
+    if (kept?.content) return kept.content;
+  }
+  return mergeBaseOf(link, rec);
+}
+
+/**
+ * The base of a merge kept on this device (#507), once the branch file's base moved past it: the newest
+ * MERGED_BASES_KEPT per branch. Best effort – without it the next merge offers more (nothing is lost).
+ */
+export async function keepMergedBase(id: string, mt: number, base: string): Promise<void> {
+  if (base.length > MERGED_BASE_MAX) return;
+  if (!(await putDoc({ key: mergedBaseKey(id, mt), content: base }))) return;
+  try {
+    const prefix = `${MERGED_BASE}${id}:`;
+    const keys = (await db.docs.where('key').startsWith(prefix).primaryKeys()) as string[];
+    const old = keys
+      .map((k) => ({ k, t: Number(k.slice(prefix.length)) }))
+      .sort((a, b) => b.t - a.t)
+      .slice(MERGED_BASES_KEPT)
+      .map((x) => x.k);
+    if (old.length) await deleteDocs(...old);
+  } catch {
+    /* storage unavailable: more rows stay, harmless */
+  }
 }
 
 /** The branch as merged, as the next base (images as references); null = too large to keep. */

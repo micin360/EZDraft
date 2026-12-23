@@ -13,8 +13,13 @@ import {
   branchPlaces,
   cleanBranchName,
   cleanPlaces,
+  keepMergedBase,
   makeBranch,
+  mergeBaseFor,
   mergeBaseOf,
+  MERGED_BASE,
+  MERGED_BASES_KEPT,
+  MERGED_BASE_MAX,
   nextBase,
   recordMergedBranch,
   rememberPlaces,
@@ -71,9 +76,13 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   eq('the list: active newest first, then the others', branchList(p).map((x) => x.id), ['b3', 'b1', 'b0']);
   eq('undo puts the record back', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')!.state], ['applied', 'active']);
   eq('redo archives it again', [applyBranchStep(p, step!, 'redo'), p.branches!.find((x) => x.id === 'b0')!.state], ['applied', 'archived']);
-  // A collaborator changed the record meanwhile: undo leaves theirs.
+  // Renamed meanwhile (#507): the state still goes back, the new name stays.
   p.branches!.find((x) => x.id === 'b0')!.name = 'Přejmenovaná';
-  eq('changed meanwhile: undo keeps it', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')!.name], ['kept', 'Přejmenovaná']);
+  eq('renamed meanwhile: undo applies, the name stays', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')], ['applied', { id: 'b0', name: 'Přejmenovaná', at: 500, state: 'active', st: 500 }]);
+  applyBranchStep(p, step!, 'redo');
+  // A collaborator changed the state meanwhile: undo leaves theirs.
+  setBranchState(p, 'b0', 'active', 3500);
+  eq('state changed meanwhile: undo keeps it', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')!.st], ['kept', 3500]);
   const m = setBranchState(p, 'b1', 'merged', 5000, true);
   eq('merged: the state and the merge time', p.branches!.find((x) => x.id === 'b1'), { id: 'b1', name: 'Varianta konce', at: 1000, state: 'merged', st: 5000, m: 5000 });
   eq('…undone: active again, no merge time', [applyBranchStep(p, m!, 'undo'), p.branches!.find((x) => x.id === 'b1')], ['applied', { id: 'b1', name: 'Varianta konce', at: 1000, state: 'active', st: 1000 }]);
@@ -85,6 +94,18 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   const arch = recordMergedBranch(p, { id: 'b3', name: 'Novější', at: 2000 }, true, 8000);
   eq('merged and archived: a known branch becomes merged', [p.branches!.find((x) => x.id === 'b3')!.state, p.branches!.find((x) => x.id === 'b3')!.m], ['merged', 8000]);
   eq('…undone: back as it was before', [applyBranchStep(p, arch!, 'undo'), p.branches!.find((x) => x.id === 'b3')!.state, p.branches!.find((x) => x.id === 'b3')!.m], ['applied', 'active', 7000]);
+  // #507: the first merge of a branch, then its record through the shared document (fields sorted, the id last).
+  const first = recordMergedBranch(p, { id: 'b1', name: 'Varianta konce', at: 1000 }, true, 9000);
+  const docOrder = (r: BranchRecord) => ({ ...Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'id').sort(([a], [b]) => a.localeCompare(b))), id: r.id }) as unknown as BranchRecord;
+  p.branches = p.branches!.map(docOrder);
+  eq('#507: undo of a first merge after the shared document – active again, no merge time', [applyBranchStep(p, first!, 'undo'), p.branches!.find((x) => x.id === 'b1')], ['applied', { id: 'b1', name: 'Varianta konce', at: 1000, state: 'active', st: 1000 }]);
+  p.branches = p.branches!.map(docOrder);
+  eq('#507: …redo too', [applyBranchStep(p, first!, 'redo'), p.branches!.find((x) => x.id === 'b1')?.m], ['applied', 9000]);
+  p.branches!.find((x) => x.id === 'b1')!.name = 'Jinak';
+  eq('#507: renamed after the merge – its undo still applies (no merge time, the name stays)', [applyBranchStep(p, first!, 'undo'), p.branches!.find((x) => x.id === 'b1')], ['applied', { id: 'b1', name: 'Jinak', at: 1000, state: 'active', st: 1000 }]);
+  applyBranchStep(p, first!, 'redo');
+  setBranchState(p, 'b1', 'merged', 9500, true);
+  eq('#507: merged again meanwhile – the undo keeps that merge', [applyBranchStep(p, first!, 'undo'), p.branches!.find((x) => x.id === 'b1')?.m], ['kept', 9500]);
   const full = project();
   full.branches = Array.from({ length: BRANCHES_MAX }, (_, i) => rec(`f${i}`));
   eq('no room past BRANCHES_MAX (said)', 'error' in addBranchRecord(full, 'Další'), true);
@@ -236,6 +257,22 @@ await (async () => {
   // Zpět of the merge in the main version: its record as before – the first base: both offered again.
   eq('the last merge undone: its change offered again', planMerge(await baseFor(br3, merged), merged, br3, 'V').items.map((x) => x.key), ['add:n2']);
   eq('both merges undone: everything offered again', planMerge(await baseFor(br3, main), main, br3, 'V').items.map((x) => x.key), ['add:n1', 'add:n2']);
+
+  // #507: the bases of earlier merges kept on this device – the merge after the last one undone starts from the one before.
+  eq('device base: none kept = as mergeBaseOf', [await mergeBaseFor(link, rec('b1', { m: 20 })), await mergeBaseFor(link, rec('b1', { m: 50 })), await mergeBaseFor(link, rec('b1'))], ['FIRST', 'NEW', 'FIRST']);
+  await keepMergedBase('b1', 20, 'AT20');
+  eq('device base: the main version has the earlier merge = its base', await mergeBaseFor(link, rec('b1', { m: 20 })), 'AT20');
+  eq('device base: …the last merge there = the file\'s; no merge there = the first; another branch = the first', [await mergeBaseFor(link, rec('b1', { m: 50 })), await mergeBaseFor(link, rec('b1')), await mergeBaseFor({ ...link, id: 'b2' }, rec('b2', { m: 20 }))], ['NEW', 'FIRST', 'FIRST']);
+  await keepMergedBase('b1', 70, 'AT70');
+  eq('device base: a merge later than the branch file\'s (an older file restored) = the first', await mergeBaseFor(link, rec('b1', { m: 70 })), 'FIRST');
+  await keepMergedBase('b1', 30, 'x'.repeat(MERGED_BASE_MAX + 1));
+  eq('device base: one too large is not kept', await mergeBaseFor(link, rec('b1', { m: 30 })), 'FIRST');
+  eq('device base: a link never merged ignores it', await mergeBaseFor({ id: 'b1', name: '', of: '', at: 1, base: 'FIRST' }, rec('b1', { m: 20 })), 'FIRST');
+  const { deleteDocs, getDoc } = await import('../src/local/db');
+  await deleteDocs(`${MERGED_BASE}b1:70`);
+  for (const t of [21, 22, 23, 24]) await keepMergedBase('b1', t, `AT${t}`);
+  const keptRows = await Promise.all([20, 21, 22, 23, 24].map(async (t) => !!(await getDoc(`${MERGED_BASE}b1:${t}`))));
+  eq('device base: only the newest MERGED_BASES_KEPT per branch', [MERGED_BASES_KEPT, keptRows], [3, [false, false, true, true, true]]);
 })();
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -1006,6 +1006,8 @@ const branchView: BranchView = new BranchView({
     ),
   keepImages: (report) => storeDeviceOnly(report, { ...(store.locKey ? { loc: store.locKey } : {}), title: projectName() }),
   rewriteKey: (key, change) => rewriteByKey(key, change),
+  // A branch's file open in another window (#507): its base isn't moved under it.
+  openElsewhere: (key) => backups.openElsewhere(key),
   recordSide: (side) => editor.recordSide(side),
   changed: () => {
     setDirty(true);
