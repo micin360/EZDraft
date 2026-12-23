@@ -40,10 +40,13 @@ const said: string[] = [];
 let elsewhere: boolean | null | 'throw' = false;
 const askedFor: string[] = [];
 let writes = 0;
+/** This window's file (null = none: an unsaved project). */
+let ownKey: string | null = 'local:/projekty/Film.aidraft.json';
+let prompts = 0;
 const host: BranchHost = {
   project: () => main,
   name: () => 'Film',
-  locKey: () => 'local:/projekty/Film.aidraft.json',
+  locKey: () => ownKey,
   refused: () => false,
   guest: () => false,
   openAsNew: async () => null,
@@ -73,7 +76,10 @@ const host: BranchHost = {
   changed: () => undefined,
   author: () => '',
   say: (t) => void said.push(t),
-  prompt: async () => null,
+  prompt: async () => {
+    prompts++;
+    return null;
+  },
   confirm: async () => true,
 };
 const view = new BranchView(host);
@@ -155,6 +161,16 @@ for (const how of [null, 'throw'] as const) {
   await settle();
   await mergeNow();
   eq(`#507: open elsewhere unknown (${how}) – the base moved as before`, [writes - w1, JSON.parse(files.get(KEY)!).branch.mt === record()?.m], [1, true]);
+}
+
+// „Vytvořit větev…“ in a window without a file (an unsaved project, #507 manual test step 1): said, nothing asked or made.
+{
+  ownKey = null;
+  const n0 = main.branches?.length ?? 0;
+  const p0 = prompts;
+  await view.create();
+  eq('unsaved project: „Nejdřív projekt uložte…“ said, no name asked, no branch made', [said.at(-1), prompts - p0, main.branches?.length ?? 0], ['Nejdřív projekt uložte (Soubor › Uložit jako) – větev vznikne vedle něj.', 0, n0]);
+  ownKey = 'local:/projekty/Film.aidraft.json';
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

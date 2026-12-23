@@ -20,6 +20,12 @@
   width: auto;
   min-height: var(--ctl-h);
 }
+/* „Další ▾“ (#520, as the Beat Board – D-157): the tools that do not fit the context bar are in its menu. */
+#ctx-research [data-overflow],
+#ctx-research [hidden],
+.rs-tools [hidden] {
+  display: none !important;
+}
 .rs-layout {
   flex: 1;
   min-height: 0;

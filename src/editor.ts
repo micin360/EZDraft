@@ -137,6 +137,11 @@ export interface EditorEvents {
   caret(type: ElementType, index: number): void;
   /** Zpět / Znovu skipped a step: a collaborator changed the same place meanwhile (#248). */
   skipped?(): void;
+  /**
+   * Zpět found nothing to undo in the script (#520): the app may say where the last change is undone
+   * (a source deleted in Rešerše with its citations is a step of Rešerše's history – D-149).
+   */
+  nothingToUndo?(): void;
   /** Smart typing now (#299): capitals and typographic quotes while typing; null / absent = off. */
   smartTyping?(): SmartOptions | null;
   /** The format at the caret / selection may have changed (#353): the format bar shows it again. */
@@ -700,7 +705,10 @@ export class ScriptEditor {
     if (this.root.contentEditable === 'false') return; // read-only (viewer, another window edits it)
     this.endBurst();
     const s = this.undoStack.pop();
-    if (!s) return;
+    if (!s) {
+      this.ev.nothingToUndo?.();
+      return;
+    }
     const r = this.rebase(s);
     if (!r) return;
     this.redoStack.push({ ...r.now, side: s.side });

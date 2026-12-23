@@ -396,5 +396,26 @@ const converged = (a: Client, b: Client) => {
   eq('F2 really exercised', [undos > 50, checks === undos], [true, true]);
 }
 
+// ---------------------------------------------------------------- #520: Zpět with nothing to undo is reported
+{
+  let empty = 0;
+  const root = document.createElement('div');
+  root.contentEditable = 'true';
+  document.body.append(root);
+  const ed = new ScriptEditor(root, { change: () => {}, caret: () => {}, nothingToUndo: () => empty++ });
+  ed.load([B('s1', 'INT. ARCHIV - DEN', 'scene'), B('a1', 'Hana čte dopis.')]);
+  await settle();
+  ed.undo();
+  eq('#520 nothing to undo in the script: the app is told (it says where the change is undone)', empty, 1);
+  edit(ed, (bs) => bs.map((b) => (b.id === 'a1' ? { ...b, text: 'Hana čte.' } : b)));
+  ed.undo();
+  eq('#520 a step undone: nothing reported', [empty, texts(ed.getBlocks())], [1, ['s1:INT. ARCHIV - DEN', 'a1:Hana čte dopis.']]);
+  ed.undo();
+  eq('#520 … then nothing left: reported again', empty, 2);
+  root.contentEditable = 'false';
+  ed.undo();
+  eq('#520 read-only: no Zpět, nothing reported', empty, 2);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
