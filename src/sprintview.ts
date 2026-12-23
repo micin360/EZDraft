@@ -255,7 +255,11 @@ export class SprintView {
     for (let a = this.adopt(due); a && !this.active; a = this.adopt(due)) this.take(a, true);
     // The others go to the window that opens their project (`report`), else to the first one after a while.
     this.waiting = !this.active && this.adopt(() => true, true) !== null;
-    if (this.waiting) this.waitTimer = window.setTimeout(() => this.adoptAny(), ADOPT_WAIT_MS);
+    if (this.waiting) {
+      this.waitTimer = window.setTimeout(() => this.adoptAny(), ADOPT_WAIT_MS);
+      // The project shown now may be its one already (`report` takes it) – the next refresh may be far off.
+      this.host.flush();
+    }
     this.paint();
     this.schedule();
   }

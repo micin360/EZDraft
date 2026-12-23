@@ -148,11 +148,9 @@ v.init();
   v.togglePause(); // running again; the app is closed now
   now += 3 * 3600000;
   project = { id: 'p1' }; // the app started again: the project is opened anew (another key)
-  const again = makeView();
-  again.v.init();
-  eq('#532: started, its project not open yet: not taken', again.v.running, null);
   words = 5000; // the first numbers after a restart are only the base
-  again.report(); // its project restored in this window
+  const again = makeView();
+  again.v.init(); // its project shown in this window already: taken at once (#532)
   eq('after a restart: the same sprint, paused, nothing lost', [again.v.running?.id, again.v.running?.pausedAt !== null, again.v.running?.words], [id, true, 20]);
   eq('said how to go on', said[said.length - 1].startsWith('Psací sprint je pozastavený od zavření aplikace'), true);
   eq('the history survived too', again.v.records.length, 3);
