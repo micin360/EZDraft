@@ -1657,6 +1657,11 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const mk = (rev: Project['rev']) => Object.assign(clone(p0), { rev });
   const mr = merge3(mk(s1.rev), mk(s2.rev), mk(copy3.rev)).project.rev;
   eq('#554 merge3: a save of its own coming from both versions', [!!mr?.id && mr.id !== s2.rev.id && mr.id !== copy3.rev.id, follows(s2, { rev: mr }), follows(copy3, { rev: mr }), follows(copy, { rev: mr }), follows({ rev: mr }, s2)], [true, true, true, true, false]);
+  // A writer's later save on the other side wins, whichever side has it first in its record
+  nextRev(null);
+  const r2 = { rev: nextRev(s2) }; // a new writer coming from s2: its record {r2: 1, s: 2}
+  const mr2 = merge3(mk(s1.rev), mk(s1.rev), mk(r2.rev)).project.rev;
+  eq('#554 merge3: each writer\'s later save kept (the local side has an earlier one first)', [follows(s2, { rev: mr2 }), follows(r2, { rev: mr2 })], [true, true]);
   // Autosave: a window idle while another one saves on and on – its save is still known (one writer, one entry)
   let far: { rev: NonNullable<Project['rev']> } = s2;
   for (let i = 0; i < 2000; i++) far = { rev: nextRev(far) };
