@@ -29,8 +29,10 @@ eq('a higher lv alone is no lock (D-099: only rw)', tooNewJson(json({ updatedAt:
 // D-185: every save is written at the format number, whatever the project holds and whatever level it had –
 // a copy of a newer app's project is this app's own.
 const S = (version: number) => ({ updatedAt: 5, version, lv: APP_LEVEL, rw: APP_LEVEL });
-eq('nextRev: every save at the format number (D-185)', [nextRev(null, 5), nextRev(at(2), 5), nextRev(at(4), 5), nextRev(at(5), 5)], [S(1), S(2), S(2), S(2)]);
-eq('nextRev: also from a level above this app (a copy is this app\'s)', [nextRev(at(6), 5), nextRev(at(APP_LEVEL), 5), nextRev(at(APP_LEVEL + 1), 5), nextRev(at(RW_UNREADABLE), 5)], [S(2), S(2), S(2), S(2)]);
+// (Its own save id and ancestors – #554, tested in merge-test – left out here.)
+const stamp = (r: ReturnType<typeof nextRev>) => ({ updatedAt: r.updatedAt, version: r.version, lv: r.lv, rw: r.rw });
+eq('nextRev: every save at the format number (D-185)', [nextRev(null, 5), nextRev(at(2), 5), nextRev(at(4), 5), nextRev(at(5), 5)].map(stamp), [S(1), S(2), S(2), S(2)]);
+eq('nextRev: also from a level above this app (a copy is this app\'s)', [nextRev(at(6), 5), nextRev(at(APP_LEVEL), 5), nextRev(at(APP_LEVEL + 1), 5), nextRev(at(RW_UNREADABLE), 5)].map(stamp), [S(2), S(2), S(2), S(2)]);
 // The former levels by content (D-142 sequences 6, D-143 tags 7): no longer of any account – the format number.
 {
   const withSeq = (seq: Record<string, unknown> | undefined) => ({ ...at(5), beatBoard: { canvas: seq === undefined ? {} : { seq } } }) as never;

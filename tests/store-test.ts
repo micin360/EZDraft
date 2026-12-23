@@ -8,7 +8,8 @@
 // ProjectOpener); only main.ts's UI steps (loading into the editor, messages) are stand-ins (#37).
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
-import { APP_LEVEL } from '../src/caps';
+import { APP_LEVEL, nextRev } from '../src/caps';
+import { CAREFUL_SENTENCE } from '../src/local/merge';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { valueHash } from '../src/conflicts';
 
@@ -859,14 +860,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('canvas: saving writes exact positions and types into the file', saved.beatBoard.canvas, { pos: { k1: { x: 10, y: 20 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } });
 
   // Meanwhile an OLD version (other device) saved the same file: text changed, canvas gone. Merging must keep the positions.
-  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>; rev?: { version: number; updatedAt: number } };
+  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>};
   delete other.beatBoard.canvas;
   other.blocks[1].text = 'Úprava ze staré verze.';
-  // (Saved from this file's version: its save count past it – #548, a version not past it went its own way.)
-  if (other.rev) {
-    other.rev.version++;
-    other.rev.updatedAt++;
-  }
+  // (Saved from this file's version: it comes from that save – #554, a version that doesn't went its own way.)
+  (other as unknown as Project).rev = nextRev(other as unknown as Project);
   writeFile(pathOf('Platno'), JSON.stringify(other));
   open.beatBoard.canvas.pos!.k1 = { x: 11, y: 21 };
   store.changed();
@@ -4992,14 +4990,49 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const f = normalizeProject(JSON.parse(files.get(path)!));
     eq('#548: the script\'s status set here stays, the copy\'s scene status comes, each status once', [f.work?.marks.p, f.work?.marks['s:b1'], (f.work?.statuses ?? []).map((x) => x.id).sort()], [{ s: 'st-sug-done' }, { s: 'st-sug-review' }, ['st-sug-done', 'st-sug-review', 'st-sug-wip']]);
     eq('#548: everything typed here exactly once', [n(files.get(path), 'První uložení.'), n(files.get(path), 'Uloženo před kopií.'), n(files.get(path), 'Psáno potom.')], [1, 1, 1]);
-    eq('#548: the window shows it too; told "nothing lost"', [A.shown.work?.marks.p, A.notices.length - d0, /Obě verze byly sloučeny – nic se neztratilo/.test(A.notices[d0] ?? '')], [{ s: 'st-sug-done' }, 1, true]);
-    // A real later save of the file (past this window's count) deleting a paragraph: its deletion stays a deletion
+    eq('#548: the window shows it too; told "nothing lost" and that deleted things may be back (#554)', [A.shown.work?.marks.p, A.notices.length - d0, /Obě verze byly sloučeny – nic se neztratilo/.test(A.notices[d0] ?? ''), (A.notices[d0] ?? '').includes(CAREFUL_SENTENCE)], [{ s: 'st-sug-done' }, 1, true, true]);
+    // A real later save of the file (it comes from this window's save) deleting a paragraph: its deletion stays a deletion
     const later = normalizeProject(JSON.parse(files.get(path)!));
     later.blocks = later.blocks.filter((b) => b.text !== 'Uloženo před kopií.');
-    later.rev = { ...later.rev!, version: later.rev!.version + 1, updatedAt: later.rev!.updatedAt + 1 };
+    later.rev = nextRev(later);
     writeFile(path, JSON.stringify(later));
+    const d1 = A.notices.length;
     type(A, 'Ještě.');
     eq('#548: a later save\'s deletion is not undone', [await A.store.save(), n(files.get(path), 'Uloženo před kopií.'), n(files.get(path), 'Ještě.')], [true, 0, 1]);
+    for (let i = 0; i < 200 && A.notices.length === d1; i++) await wait(5);
+    eq('#554: … merged as its later save – no word of things back', [A.notices.length - d1, (A.notices[d1] ?? '').includes(CAREFUL_SENTENCE)], [1, false]);
+  }
+
+  // #554 (the issue's steps): the copy saved more often and AFTER this window's last save, then copied over the file –
+  // it doesn't come from that save (its record of ancestors): merged cautiously, nothing this window saved is lost.
+  {
+    const A = win('M554', false);
+    const path = pathOf('Kopie554');
+    writeFile(path, JSON.stringify(projectNamed('Kopie554', 'Základ.')));
+    await openIn(A, path);
+    type(A, 'První uložení.');
+    eq('#554: saved', await A.store.save(), true);
+    const copy = normalizeProject(JSON.parse(files.get(path)!));
+    // This window: the script's status "Hotovo" and an author, saved
+    A.shown = { ...A.shown, meta: { ...A.shown.meta, author: 'Jana Nováková' }, work: { statuses: [{ id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' }], marks: { p: { s: 'st-sug-done' } }, tasks: [] } };
+    A.store.changed();
+    eq('#554: saved again', await A.store.save(), true);
+    // The copy: edited and saved four times, the last time after this window's save (a later time, a higher count)
+    let B = copy;
+    for (const t of ['B jedna.', 'B dvě.', 'B tři.', 'B čtyři.']) {
+      B = { ...B, blocks: [...B.blocks, { id: `k${++clock}`, type: 'action', text: t }] };
+      B.rev = nextRev(B, Date.now() + 60_000);
+    }
+    writeFile(path, JSON.stringify(B));
+    const d0 = A.notices.length;
+    type(A, 'Psáno potom.');
+    eq('#554: saved (merged)', await A.store.save(), true);
+    for (let i = 0; i < 200 && A.notices.length === d0; i++) await wait(5);
+    const f = normalizeProject(JSON.parse(files.get(path)!));
+    eq('#554: the script\'s status and the author set here stay', [f.work?.marks.p, f.meta.author], [{ s: 'st-sug-done' }, 'Jana Nováková']);
+    eq('#554: the copy\'s edits and this window\'s text, each once', ['B jedna.', 'B čtyři.', 'První uložení.', 'Psáno potom.'].map((t) => n(files.get(path), t)), [1, 1, 1, 1]);
+    eq('#554: told – nothing lost, deleted things may be back', [A.notices.length - d0, (A.notices[d0] ?? '').includes(CAREFUL_SENTENCE)], [1, true]);
+    eq('#554: the file written comes from both lines (a later merge against either knows it)', [f.rev?.anc?.includes(B.rev!.id!), !!f.rev?.id], [true, true]);
   }
   writeGate = null;
   onStat = null;

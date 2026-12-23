@@ -36,7 +36,7 @@
  * they name; new parts get neither a level nor a place in CANVAS_PARTS.
  */
 import { FORMAT_LEVEL } from './format';
-import { ELEMENTS_LEVEL, NEW_ELEMENTS, normalizeProject, type ElementType, LINES_LEVEL, normalizeRev, type Project } from './types';
+import { ELEMENTS_LEVEL, NEW_ELEMENTS, normalizeProject, type ElementType, LINES_LEVEL, normalizeRev, REV_ANC_MAX, type Project } from './types';
 
 /** The level of this app: the format number (D-185). */
 export const APP_LEVEL = FORMAT_LEVEL;
@@ -117,7 +117,46 @@ export class NewerVersion extends Error {
  */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
   // D-185: always the format number (a higher one is never saved here – tooNew).
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: APP_LEVEL };
+  // Its own id, the save it comes from first among its ancestors (#554).
+  const anc = ancestry(p?.rev);
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: APP_LEVEL, id: saveId(), ...(anc.length ? { anc } : {}) };
+}
+
+/** A new save's id (#554): 12 random characters of [a-z0-9]. */
+export function saveId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+}
+
+/** A stamp's save with its ancestors (#554), the latest first – what a save made from it comes from. */
+function ancestry(r: Project['rev'] | undefined): string[] {
+  return [...new Set([...(r?.id ? [r.id] : []), ...(r?.anc ?? [])])].slice(0, REV_ANC_MAX);
+}
+
+/**
+ * The ancestors of a merge of two versions (#554): both sides' saves and their ancestors, taken in turn (the
+ * latest of both lines kept when cut at REV_ANC_MAX).
+ */
+export function joinAncestry(a: Project['rev'] | undefined, b: Project['rev'] | undefined): string[] {
+  const x = ancestry(a);
+  const y = ancestry(b);
+  const out = new Set<string>();
+  for (let i = 0; i < Math.max(x.length, y.length) && out.size < REV_ANC_MAX; i++) {
+    if (i < x.length) out.add(x[i]);
+    if (i < y.length && out.size < REV_ANC_MAX) out.add(y[i]);
+  }
+  return [...out];
+}
+
+/**
+ * Whether `other` comes from the save `base` is (#554): that save is among its ancestors. Not known (a version
+ * without the record, the same save with another content, an ancestor more than REV_ANC_MAX saves back) = no:
+ * the caller merges cautiously – nothing either version lacks is taken for a deletion.
+ */
+export function follows(base: Stamped, other: Stamped): boolean {
+  const id = base?.rev?.id;
+  return !!id && !!other?.rev?.anc?.includes(id);
 }
 
 /**

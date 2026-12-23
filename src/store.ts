@@ -46,8 +46,8 @@ import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
-import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
-import { laterBranchLink, mayFollow, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { APP_LEVEL, copyRev, droppedParts, follows, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
+import { laterBranchLink, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -2811,11 +2811,12 @@ export class ProjectStore {
             if (disk !== base.content && tryParse(disk) && (!sameShared(parse(disk), toWrite) || laterBranchLink(toWrite, parse(disk)))) {
               if (!otherWindow) tellOlder(`local:${dir}/${file}`, olderSince(base.content, disk));
               const snapshot = toWrite;
-              // A file replaced by a copy that went its own way (#548: copied before this window's last save) is
-              // not past the base's count: the base isn't its ancestor – nothing it lacks counts as deleted there.
+              // Only a file that comes from this window's last save (its ancestors, #554) is merged as its later
+              // save; a copy that went its own way (#548) or a file without the record: cautiously – nothing it lacks
+              // counts as deleted there.
               const baseP = parse(base.content);
               const diskP = parse(disk);
-              const res = merge3(baseP, snapshot, diskP, { by: authorTag(), unsure: !mayFollow(baseP, diskP) });
+              const res = merge3(baseP, snapshot, diskP, { by: authorTag(), unsure: !follows(baseP, diskP) });
               toWrite = res.project;
               // The other image can't be kept on the device (storage full / unavailable): the file's version
               // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
@@ -2965,7 +2966,7 @@ export class ProjectStore {
 
   /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
   private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
-    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0), ...(report?.careful || more?.careful ? { careful: true } : {}) };
   }
 
   /** A colour / dual mark of a joined or deleted element in either merge (#350): summed, left out when none. */

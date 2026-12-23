@@ -1,10 +1,10 @@
-import { laterBranchLink, mayFollow, merge3, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { laterBranchLink, merge3, CAREFUL_SENTENCE, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
 import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
-import { APP_LEVEL, NewerVersion } from '../src/caps';
+import { APP_LEVEL, follows, joinAncestry, NewerVersion, nextRev } from '../src/caps';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -1569,10 +1569,6 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // … then typed here
   const local = clone(base);
   local.blocks.push(B('m2', 'action', 'Psáno potom.'));
-  eq('#548 mayFollow: only a version past the base\'s count can follow it', [mayFollow(base, copy), mayFollow(P(1), copy), mayFollow(base, P(3)), mayFollow(newProject(), newProject())], [false, true, true, false]);
-  // Autosave counts every pause: a copy saved more often, but before the base, still went its own way
-  eq('#548 mayFollow: a higher count saved before the base is no later save', mayFollow(base, { rev: { version: 9, updatedAt: 1500 } }), false);
-  eq('#548 mayFollow: saved after the base but not past its count is no later save either', mayFollow(base, { rev: { version: 2, updatedAt: 9000 } }), false);
   // The cause: taken for the base's descendant, the copy "deleted" everything it never had
   const old = merge3(base, local, copy).project;
   eq('#548 cause: as a descendant the script\'s status, the author and the saved paragraph are gone', [old.work?.marks.p, old.meta.author ?? '', old.blocks.some((b) => b.id === 'm1')], [undefined, '', false]);
@@ -1644,6 +1640,42 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const fmt = (m.textMarks ?? []).filter((x) => x.blockId === 'a1').map((x) => `${x.kind}:${x.start}-${x.end}`).sort();
   eq('#548 formatting: this side\'s bold stays, the copy\'s italic comes', fmt, ['bold:0-4', 'italic:5-8']);
   eq('#548 revision marks: this side\'s stay on its text (the copy\'s text kept beside it)', [!!m.revisions.marks.a2, m.blocks[1].text.includes('prší'), m.blocks[1].text.includes('sněží')], [true, true, true]);
+}
+
+// #554: a save's record of the saves it comes from – whether a version follows another one or went its own way
+{
+  const p0 = newProject([B('a1', 'action', 'Text.')]);
+  const s1 = { rev: nextRev(p0) };
+  const s2 = { rev: nextRev(s1) };
+  const copy = { rev: nextRev(s1) }; // a copy of the first save, saved on its own
+  const copy3 = { rev: nextRev({ rev: nextRev({ rev: nextRev(copy) }) }) }; // … more often and later than s2
+  eq('#554 nextRev: an id of its own, the save it comes from first among its ancestors', [/^[a-z0-9]{12}$/.test(s2.rev.id ?? ''), s2.rev.id !== s1.rev.id, s2.rev.anc?.[0] === s1.rev.id, s1.rev.anc], [true, true, true, undefined]);
+  eq('#554 follows: a later save of it yes; a copy that went its own way never, however often or late saved', [follows(s1, s2), follows(s1, copy3), follows(s2, copy3), follows(s2, s2)], [true, true, false, false]);
+  eq('#554 follows: without the record (an older file) – not known, no', [follows({ rev: { updatedAt: 1, version: 1 } }, s2), follows(s1, { rev: { updatedAt: 9, version: 9 } })], [false, false]);
+  // A merge comes from both lines: a later merge against either of them knows it
+  const mk = (rev: Project['rev']) => Object.assign(clone(p0), { rev });
+  const mr = merge3(mk(s1.rev), mk(s2.rev), mk(copy3.rev)).project.rev;
+  eq('#554 merge3: a save of its own coming from both versions', [!!mr?.id && mr.id !== s2.rev.id && mr.id !== copy3.rev.id, follows(s2, { rev: mr }), follows(copy3, { rev: mr }), follows(copy, { rev: mr })], [true, true, true, true]);
+  eq('#554 joinAncestry: both lines in turn, each id once', joinAncestry({ updatedAt: 0, version: 0, id: 'aaaaaa', anc: ['bbbbbb', 'cccccc'] }, { updatedAt: 0, version: 0, id: 'dddddd', anc: ['bbbbbb', 'eeeeee'] }), ['aaaaaa', 'dddddd', 'bbbbbb', 'cccccc', 'eeeeee']);
+  // At most REV_ANC_MAX ancestors: an ancestor further back is not known – merged cautiously
+  let far: { rev: NonNullable<Project['rev']> } = s1;
+  for (let i = 0; i < 520; i++) far = { rev: nextRev(far) };
+  eq('#554 cut: at most 500 ancestors; one further back is not known to come first', [far.rev.anc?.length, follows(s1, far)], [500, false]);
+  // Read back: kept when readable, unreadable ids left out
+  const back = normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, id: 'abc123def', anc: ['zzzzzz1', 'BAD!', 5, 'zzzzzz1', 'short'] } }).rev;
+  eq('#554 read back: the id and readable ancestors kept (each once)', [back?.id, back?.anc], ['abc123def', ['zzzzzz1']]);
+  eq('#554 read back: an unreadable id left out', normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, id: 'X' } }).rev?.id, undefined);
+}
+{
+  // #554 (c): a cautious merge is told – what the other version deleted may be back
+  const b0 = newProject([B('a1', 'action', 'Text.')]);
+  const l = clone(b0);
+  l.blocks.push(B('a2', 'action', 'Tady.'));
+  const r = clone(b0);
+  eq('#554 report: careful only when merged cautiously', [merge3(b0, l, r, { unsure: true }).report.careful, merge3(b0, l, r).report.careful], [true, undefined]);
+  eq('#554 notice: nothing lost, and what the other version deleted may be back', mergeNotice('file', 0, 0, { careful: true }), `Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo. ${CAREFUL_SENTENCE}`);
+  eq('#554 notice: with conflicts too; never without a cautious merge', [mergeNotice('file', 2, 0, { careful: true, marked: 1 }).endsWith(CAREFUL_SENTENCE), mergeNotice('file', 2, 0, { marked: 1 }).includes(CAREFUL_SENTENCE), mergeNotice('file', 0).includes(CAREFUL_SENTENCE)], [true, false, false]);
+  eq('#554 notice: the sentence', CAREFUL_SENTENCE, 'Druhá verze nenavazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
