@@ -233,7 +233,7 @@ export class Revisions {
    * again exactly that (Zpět, or typed back by hand), the marks it had come back – no asterisk for a paragraph
    * that is as it was. Kept for one project and one revision; a change not tracked here (a collaborator's) drops it.
    */
-  private orig = new Map<string, { text: string; marks: string }>();
+  private orig = new Map<string, { text: string; marks: string; now: string }>();
   private origOf: { project: Project; rev: string | null } | null = null;
   private layer: HTMLElement;
   private styleEl: HTMLStyleElement;
@@ -276,18 +276,21 @@ export class Revisions {
       // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
       let next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
       const before = this.orig.get(b.id);
-      if (before && before.text === b.text) {
+      // Only while its marks are as the tracking here left them (not changed meanwhile – a collaborator, a step).
+      if (before && before.text === b.text && before.now === JSON.stringify(rs.marks[b.id] ?? null)) {
         // Back to the text it had before this revision's edits: its marks as they were then.
         next = (JSON.parse(before.marks) as BlockRevision | null) ?? undefined;
         this.orig.delete(b.id);
       } else if (!before && rev && b.type !== 'note' && this.last.has(b.id)) {
-        this.orig.set(b.id, { text: old, marks: JSON.stringify(rs.marks[b.id] ?? null) });
+        this.orig.set(b.id, { text: old, marks: JSON.stringify(rs.marks[b.id] ?? null), now: '' });
       }
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
         if (next) rs.marks[b.id] = next;
         else delete rs.marks[b.id];
         changed = true;
       }
+      const kept = this.orig.get(b.id);
+      if (kept) kept.now = JSON.stringify(rs.marks[b.id] ?? null);
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
     this.last = new Map(blocks.map((b) => [b.id, b.text]));

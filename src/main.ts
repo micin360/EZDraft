@@ -5556,6 +5556,8 @@ if (isTauri()) {
       }
       // Closed by the user while another window runs: not restored at the next start (#369).
       await backups.closing().catch(() => undefined);
+      // Its writing sprint is free for the next window started (#488) – not left to `pagehide`.
+      sprintView.closing();
     }),
   );
 }

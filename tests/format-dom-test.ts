@@ -362,6 +362,7 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   eq('B16 the bubble above the selection, centred', bubbleAt({ left: 100, top: 300, bottom: 320, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800 }), { x: 40, y: 252 });
   eq('B17 … below it when there is no room above, inside the window', bubbleAt({ left: 950, top: 10, bottom: 30, width: 40 }, { w: 200, h: 40 }, { w: 1000, h: 800 }), { x: 792, y: 38 });
   eq('B18 the script’s area starting lower (the bars above it): below the selection, not over the bars', bubbleAt({ left: 100, top: 130, bottom: 150, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800, top: 120 }), { x: 40, y: 158 });
+  eq('B20 a selection scrolled above the area\'s top: the bubble at the top of the area', bubbleAt({ left: 100, top: 60, bottom: 80, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800, top: 120 }), { x: 40, y: 128 });
   eq('B19 … room above inside the area: above it', bubbleAt({ left: 100, top: 300, bottom: 320, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800, top: 120 }), { x: 40, y: 252 });
 }
 

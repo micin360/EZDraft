@@ -264,6 +264,36 @@ v.init();
   w2.v.dlg.close();
 }
 {
+  // #488: a running sprint of an older app version (one key for the device) is taken at once, however fresh.
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'legacy', goal: { kind: 'time', minutes: 45 }, started: now - MIN, pausedMs: 0, pausedAt: null, seen: now - 1000, words: 3, eighths: 0, base: null, title: 'Film' }));
+  const a = makeView();
+  a.v.init();
+  eq('an older version\'s running sprint: taken by the window started, under its own key', [a.v.running?.id, storedIds(), localStorage.getItem(ACTIVE_KEY)], ['legacy', ['legacy'], null]);
+  // Paused in a window that still runs (its timer keeps „seen“): never taken by a window started minutes later.
+  a.v.togglePause();
+  for (let t = 0; t < 5 * MIN; t += 5000) {
+    now += 5000;
+    a.v.tick();
+  }
+  const b2 = makeView();
+  b2.v.init();
+  eq('a paused sprint of a running window: not taken by a window started 5 min later', [b2.v.running, a.v.running?.id], [null, 'legacy']);
+  // Hidden and shown again from the back-forward cache: its own again.
+  window.dispatchEvent(new Event('pagehide'));
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  const b3 = makeView();
+  b3.v.init();
+  eq('shown again (pageshow): the window has its sprint, no other window took it', [a.v.running?.id, b3.v.running, storedIds()], ['legacy', null, ['legacy']]);
+  // Closed by the desktop app (its close, not only `pagehide`): free for the next window started.
+  a.v.closing();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  const c2 = makeView();
+  c2.v.init();
+  eq('closed by the app: the next window started takes it', [c2.v.running?.id, a.v.running], ['legacy', null]);
+  c2.v.stop();
+  c2.v.dlg.close();
+}
+{
   // Restart after its time ran out: ended at once, recorded with the moment its time ran out
   localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'expired', goal: { kind: 'time', minutes: 15 }, started: now - 60 * MIN, pausedMs: 0, pausedAt: null, seen: now - 40 * MIN, words: 77, eighths: 3, base: null, title: 'Film' }));
   const r = makeView();
@@ -314,6 +344,7 @@ v.init();
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
+  eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);

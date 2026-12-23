@@ -210,6 +210,23 @@ inputs()[1].value = 'Jan';
   eq('E7 a part of the new text deleted: the rest stays marked', marks().s1, { m: [[sceneText.length, sceneText.length + 2, 'r1']], l: 'r1' });
   edit('s1', () => sceneText);
   eq('E7 … all of it gone again: as it was', marks().s1 ?? null, null);
+
+  // The marks changed meanwhile by someone else (a collaborator marked the element): the way back is not taken –
+  // the colleague's mark stays.
+  edit('s1', (t) => t + ' QQ');
+  project.revisions.marks.s1 = { m: [[0, 4, 'r0']] };
+  await undo();
+  eq('E8 marks changed meanwhile: Zpět keeps them (not the marks of before)', (marks().s1 as BlockRevision | undefined)?.m.some(([s, e, r]) => s === 0 && e === 4 && r === 'r0'), true);
+  delete project.revisions.marks.s1;
+  // A collaborator's change of the text, taken without tracking (the app's refresh of a remote change): no way back.
+  edit('s1', (t) => t + ' QQ');
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 's1' ? { ...b, text: sceneText } : b)), true);
+  revisions.accept(ed.getBlocks());
+  const flagged = copy(marks().s1);
+  edit('s1', (t) => t + 'Z');
+  edit('s1', (t) => t.slice(0, -1));
+  eq('E9 after a collaborator\'s change (accepted, not tracked) the text of before gives no older marks back', [texts()[0], marks().s1], [sceneText, flagged]);
+  delete project.revisions.marks.s1;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

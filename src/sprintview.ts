@@ -226,10 +226,7 @@ export class SprintView {
     });
     // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later. The window
     // closed: its sprint is free for the next window started (#488).
-    window.addEventListener('pagehide', () => {
-      this.storeSeen(true);
-      this.release();
-    });
+    window.addEventListener('pagehide', () => this.closing());
     window.addEventListener('pageshow', (e) => {
       if ((e as PageTransitionEvent).persisted) this.takeBack();
     });
@@ -479,8 +476,12 @@ export class SprintView {
     return best.sprint;
   }
 
-  /** The window is closing: its sprint is free for the next window started (the time closed is a pause). */
-  private release() {
+  /**
+   * The window is closing (the desktop app's close, `pagehide`): its sprint is free for the next window started
+   * (the time closed is a pause).
+   */
+  closing() {
+    this.storeSeen(true);
     if (!this.active || this.ending) return;
     if (writeKey(this.freeKey, JSON.stringify(this.active))) writeKey(this.ownKey, null);
   }
