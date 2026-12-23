@@ -3535,6 +3535,21 @@ for (const role of ['owner', 'editor'] as const) {
     connectivity.report(false);
     connectivity.report(true);
     await until(() => !readOnly);
+    alerts.length = 0;
+    // Lost and back again while the Projects page is shown: neither said (the loss was never seen).
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    await until(() => readOnly);
+    t.refuse = null;
+    connectivity.report(false);
+    connectivity.report(true);
+    await until(() => !readOnly);
+    await wait(20);
+    hubShown = false;
+    ctrl.projectShown();
+    await wait(20);
+    eq('#566: lost and back while the Projects page was shown – nothing said, not even on return', alerts.filter((a) => a.includes('je teď jen pro čtení') || a.includes('se vrátil')), []);
+    hubShown = true;
     t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
     t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
     await until(() => readOnly);
