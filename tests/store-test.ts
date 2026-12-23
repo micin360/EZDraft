@@ -859,9 +859,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('canvas: saving writes exact positions and types into the file', saved.beatBoard.canvas, { pos: { k1: { x: 10, y: 20 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } });
 
   // Meanwhile an OLD version (other device) saved the same file: text changed, canvas gone. Merging must keep the positions.
-  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown> };
+  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>; rev?: { version: number } };
   delete other.beatBoard.canvas;
   other.blocks[1].text = 'Úprava ze staré verze.';
+  // (Saved from this file's version: its save count past it – #548, a version not past it went its own way.)
+  if (other.rev) other.rev.version++;
   writeFile(pathOf('Platno'), JSON.stringify(other));
   open.beatBoard.canvas.pos!.k1 = { x: 11, y: 21 };
   store.changed();

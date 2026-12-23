@@ -618,10 +618,7 @@ async function deliverDriveRound(
     else if (remote !== base.content && (!sameShared(parse(remote), parse(content)) || laterBranchLink(parse(content), parse(remote)))) {
       tellOlder(`drive:${fileId}`, olderSince(base.content, remote));
       const snapshot = parse(content);
-      // A version on Drive not past the base's count went its own way (#548): the base isn't its ancestor.
-      const baseP = parse(base.content);
-      const remoteP = parse(remote);
-      const res = merge3(baseP, snapshot, remoteP, { by: authorTag(), unsure: !mayFollow(baseP, remoteP) });
+      const res = merge3(parse(base.content), snapshot, parse(remote), { by: authorTag() });
       const merged = res.project;
       report = res.report;
       // Other versions kept on this device only: stored before the merge is recorded (K2b).
@@ -2583,8 +2580,7 @@ export class ProjectStore {
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
         if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole(RESTORED_COPY_WHY))) throw new FileBusy();
       } else if (newer && minePrj) {
-        // Another window's version not past this window's base went its own way (#548): the base isn't its ancestor.
-        const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag(), unsure: !mayFollow(minePrj, sharedPrj!) });
+        const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag() });
         // As a save's merge (writeLocal): what can't be kept on the device or recorded (D-063) -> the
         // other version kept whole as a conflict copy; that failing too -> nothing written.
         let copied = false;
