@@ -11,6 +11,7 @@ import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
+import { followProject } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 
@@ -282,7 +283,7 @@ export class BudgetView {
     return sec;
   }
 
-  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void): HTMLInputElement {
+  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void, now: () => number | undefined): HTMLInputElement {
     const inp = h('input', 'bible-input budget-num');
     inp.inputMode = 'decimal';
     inp.value = formatNumber(value);
@@ -297,6 +298,14 @@ export class BudgetView {
       const n = parseAmount(inp.value);
       if (n !== null) inp.value = formatNumber(n);
     });
+    followProject(
+      inp,
+      () => {
+        const n = now();
+        return n === undefined ? undefined : formatNumber(n);
+      },
+      () => inp.classList.remove('invalid'),
+    );
     return inp;
   }
 
@@ -332,6 +341,9 @@ export class BudgetView {
         else delete e.dayRate;
         e.updatedAt = Date.now();
         this.changed();
+      }, () => {
+        const e = this.host.project().bible.entities.find((x) => x.id === a.entityId);
+        return e && (e.dayRate ?? 0);
       }),
     );
     const total = h('td', 'c-sum');
@@ -367,6 +379,9 @@ export class BudgetView {
       // D-120
       if (this.editItem(l.id, (x) => (x.description = stripInvisible(desc.value)))) this.host.change();
     });
+    // Entered after a collaborator's change: the item as it is now (#572).
+    const now = () => this.budget.items.find((x) => x.id === l.id);
+    followProject(desc, () => now()?.description);
     item.append(desc);
 
     const unitTd = h('td', 'c-unit');
@@ -389,11 +404,15 @@ export class BudgetView {
       }
       this.changed();
     });
+    followProject(unit, () => now()?.unit);
     unitTd.append(unit);
 
     const qtyTd = h('td', 'c-qty');
     const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
       if (this.editItem(l.id, (x) => (x.quantity = n))) this.changed();
+    }, () => {
+      const x = now();
+      return x?.perShootDay ? shootingDayCount(this.host.project()) : x?.quantity;
     });
     qtyTd.append(qty);
     if (it.unit === 'day') {
@@ -422,7 +441,7 @@ export class BudgetView {
     rateTd.append(
       this.numInput(it.rate, 'Sazba', ro, (n) => {
         if (this.editItem(l.id, (x) => (x.rate = n))) this.changed();
-      }),
+      }, () => now()?.rate),
     );
     const total = h('td', 'c-sum');
     total.dataset.total = l.id;

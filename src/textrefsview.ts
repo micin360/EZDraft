@@ -90,6 +90,12 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
       return false;
     }
     const old = f.value;
+    // Entered now, the field may bring in a collaborator's text (#572): `text` was made from the old one.
+    f.focus();
+    if (f.value !== old) {
+      host.say('Text se mezitím změnil – citaci prosím vložte znovu.');
+      return false;
+    }
     let a = 0;
     while (a < old.length && a < text.length && old[a] === text[a]) a++;
     let b = 0;
@@ -98,7 +104,6 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     if (a === old.length - b && !put) return true;
     let done = false;
     if (typeof document.execCommand === 'function') {
-      f.focus();
       f.setSelectionRange(a, old.length - b);
       try {
         done = put ? document.execCommand('insertText', false, put) : document.execCommand('delete');

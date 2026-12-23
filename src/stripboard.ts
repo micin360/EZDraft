@@ -26,6 +26,7 @@ import {
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
+import { followProject } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 
@@ -329,6 +330,8 @@ export class Stripboard {
       wd.textContent = weekday(day.date);
       this.changed(false);
     });
+    // Each field entered after a collaborator's change shows the day as it is now (#572).
+    followProject(date, () => this.dayNow(d.id)?.date, () => (wd.textContent = weekday(date.value)));
     const title = h('input', 'bible-input sched-day-title');
     title.value = d.title;
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
@@ -339,6 +342,7 @@ export class Stripboard {
       day.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
+    followProject(title, () => this.dayNow(d.id)?.title);
     const call = h('input', 'bible-input sched-call');
     call.type = 'time';
     call.value = d.callTime;
@@ -351,6 +355,7 @@ export class Stripboard {
       day.callTime = call.value;
       this.changed(false);
     });
+    followProject(call, () => this.dayNow(d.id)?.callTime);
     const notes = h('input', 'bible-input sched-day-title');
     notes.value = d.notes;
     notes.placeholder = 'Poznámky / počasí (pro call sheet)';
@@ -361,6 +366,7 @@ export class Stripboard {
       day.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
+    followProject(notes, () => this.dayNow(d.id)?.notes);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
     pdf.addEventListener('click', () => this.host.exportPdf(d.id));
@@ -541,7 +547,9 @@ export class Stripboard {
   /** Inline editing of a strip length ("1 3/8", "3/8", "2"). */
   private editPages(cell: HTMLElement, item: StripItem, f: SceneFacts) {
     const input = h('input', 'strip-pages-input');
-    input.value = formatEighths(item.pageCountEighths ?? f.eighths);
+    // The length as it is now (#572); left unchanged, nothing is written over a collaborator's.
+    const shown = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
+    input.value = shown;
     input.setAttribute('aria-label', 'Délka scény ve stránkách (např. 1 3/8)');
     input.title = 'Délka v osminách stránky, např. 1 3/8, 5/8 nebo 2. Prázdné = podle scénáře.';
     cell.replaceChildren(input);
@@ -551,7 +559,7 @@ export class Stripboard {
     const commit = (save: boolean) => {
       if (done) return;
       done = true;
-      if (save) {
+      if (save && input.value !== shown) {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
         const now = this.stripNow(item.id);
@@ -593,6 +601,10 @@ export class Stripboard {
       if (!now) return;
       now.label = stripInvisible(label.value).trim();
       this.changed(false);
+    });
+    followProject(label, () => {
+      const x = this.stripNow(it.id);
+      return x && (x.label ?? '');
     });
     el.append(label);
     if (!ro) {

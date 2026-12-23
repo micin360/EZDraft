@@ -75,6 +75,7 @@ import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
+import { followProject } from './livefield';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -656,9 +657,24 @@ export class ResearchView {
     const a = document.activeElement;
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
+      this.syncTexts(a);
       return;
     }
     this.render();
+  }
+
+  /**
+   * The notes' texts shown but not being written in, as the project has them now (#572). At once, not on entry
+   * as the other fields (`followProject`): redrawing the text under a click would lose the caret's place.
+   */
+  private syncTexts(active: Element) {
+    for (const w of this.root.querySelectorAll<HTMLElement>('[data-note]')) {
+      const ed = editorOf(w.querySelector('[data-field="text"]'));
+      const n = noteById(this.host.project(), w.dataset.note!);
+      if (!ed || !n || ed.el.contains(active)) continue;
+      const fm = n.fm ?? [];
+      if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) ed.set({ text: n.text, spans: fm });
+    }
   }
 
   /** Shows a note (from the Bible's „Poznámky rešerše“, a conflict, a link …). */
@@ -1339,7 +1355,7 @@ export class ResearchView {
     return w;
   }
 
-  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, area = false): HTMLInputElement | HTMLTextAreaElement {
+  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false): HTMLInputElement | HTMLTextAreaElement {
     const el = area ? h('textarea', 'bible-input') : h('input', 'bible-input');
     el.dataset.field = field;
     el.value = value;
@@ -1348,6 +1364,7 @@ export class ResearchView {
     el.setAttribute('aria-label', label);
     if (area) (el as HTMLTextAreaElement).rows = field === 'text' ? 8 : 3;
     el.addEventListener('input', () => on(stripInvisible(el.value)));
+    followProject(el, now);
     return el;
   }
 
@@ -1362,13 +1379,14 @@ export class ResearchView {
       this.edit((q) => updateNote(q, id, patch), group, join);
     };
 
+    const noteNow = () => noteById(this.host.project(), id);
     // The title typed in one visit of the field is one step (with the links rewritten after it).
     const title = this.input('title', n.title, 'Název poznámky', ro, 200, (v) => {
       set({ title: v }, `title:${id}`, true);
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = noteById(this.host.project(), id);
       if (item && now) item.textContent = noteName(now);
-    });
+    }, () => noteNow()?.title);
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
     // The note's language (#535, as its text): the device's spelling check only in its own language.
@@ -1392,6 +1410,10 @@ export class ResearchView {
       // The note stays in the list (the filter shows its new kind).
       if (!n.tpl && this.filter !== 'all' && this.filter !== 'tpl') this.filter = noteKindOf({ kind: isNoteKind(kind.value) ? (kind.value as NoteKind) : undefined });
       this.render();
+    });
+    followProject(kind, () => {
+      const x = noteNow();
+      return x && noteKindOf(x);
     });
     meta.append(this.field('Druh', kind));
     if (n.tpl) {
@@ -1469,9 +1491,15 @@ export class ResearchView {
       set({ ref: sel.value || undefined });
       this.render();
     });
-    const page = this.input('page', n.page ?? '', 'Strana ve zdroji', ro, LOCATOR_MAX, (v) => set({ page: v || undefined }, `page:${id}`));
+    // An empty field of a note that is there is an empty text; a note that is gone is none.
+    const textNow = (k: 'ref' | 'page' | 'quote') => () => {
+      const x = noteNow();
+      return x && (x[k] ?? '');
+    };
+    followProject(sel, textNow('ref'));
+    const page = this.input('page', n.page ?? '', 'Strana ve zdroji', ro, LOCATOR_MAX, (v) => set({ page: v || undefined }, `page:${id}`), textNow('page'));
     (page as HTMLInputElement).placeholder = 'např. 12';
-    const quote = this.input('quote', n.quote ?? '', 'Citát', ro, RNOTE_QUOTE_MAX, (v) => set({ quote: v || undefined }, `quote:${id}`), true);
+    const quote = this.input('quote', n.quote ?? '', 'Citát', ro, RNOTE_QUOTE_MAX, (v) => set({ quote: v || undefined }, `quote:${id}`), textNow('quote'), true);
     (quote as HTMLTextAreaElement).placeholder = 'Doslovný citát ze zdroje';
     setSpellcheck(quote, systemSpellcheck(scriptLang(p)));
     const row = h('div', 'rs-row');
@@ -1873,27 +1901,36 @@ export class ResearchView {
     type.value = x.type;
     type.disabled = ro;
     type.addEventListener('change', () => set({ type: type.value }));
+    const refNow = () => refById(this.host.project(), id);
+    followProject(type, () => refNow()?.type);
     const title = this.input('title', x.title, 'Název zdroje', ro, 1000, (v) => {
       set({ title: v }, `title:${id}`);
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = refById(this.host.project(), id);
       if (item && now) item.textContent = refName(now);
-    });
+    }, () => refNow()?.title);
     title.classList.add('rs-title');
     const row = h('div', 'rs-row');
     row.append(this.field('Druh', type), this.field('Název', title, true));
     wrap.append(row);
 
-    const authors = this.input('authors', namesToText(x.authors), 'Autoři – jeden na řádek: Příjmení, Jméno (instituce bez čárky)', ro, 20000, (v) => set({ authors: textToNames(v) }, `authors:${id}`), true);
+    const namesNow = (k: 'authors' | 'editors') => () => {
+      const r = refNow();
+      return r && namesToText(r[k]);
+    };
+    const authors = this.input('authors', namesToText(x.authors), 'Autoři – jeden na řádek: Příjmení, Jméno (instituce bez čárky)', ro, 20000, (v) => set({ authors: textToNames(v) }, `authors:${id}`), namesNow('authors'), true);
     (authors as HTMLTextAreaElement).placeholder = 'Novák, Jan\nNárodní filmový archiv';
-    const editors = this.input('editors', namesToText(x.editors), 'Editoři – jeden na řádek: Příjmení, Jméno', ro, 20000, (v) => set({ editors: textToNames(v) }, `editors:${id}`), true);
+    const editors = this.input('editors', namesToText(x.editors), 'Editoři – jeden na řádek: Příjmení, Jméno', ro, 20000, (v) => set({ editors: textToNames(v) }, `editors:${id}`), namesNow('editors'), true);
     const names = h('div', 'rs-row');
     names.append(this.field('Autoři (Příjmení, Jméno – jeden na řádek)', authors, true), this.field('Editoři', editors, true));
     wrap.append(names);
 
     const grid = h('div', 'rs-grid');
     for (const fdef of REF_FIELDS) {
-      const el = this.input(fdef.key, String(x[fdef.key] ?? ''), fdef.label, ro, fdef.key === 'container' ? 1000 : 500, (v) => set({ [fdef.key]: v || undefined }, `${fdef.key}:${id}`));
+      const el = this.input(fdef.key, String(x[fdef.key] ?? ''), fdef.label, ro, fdef.key === 'container' ? 1000 : 500, (v) => set({ [fdef.key]: v || undefined }, `${fdef.key}:${id}`), () => {
+        const r = refNow();
+        return r && String(r[fdef.key] ?? '');
+      });
       if (fdef.hint) el.title = fdef.hint;
       grid.append(this.field(fdef.label, el, fdef.wide));
     }

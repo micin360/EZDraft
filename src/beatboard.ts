@@ -20,6 +20,7 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
+import { followProject } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -41,7 +42,7 @@ import { addMoreScene, bibleCharacterOf, cardsForScenes, charactersOfBeat, cover
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import { clipGraphemes, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { beatParagraph, buildTreatment } from './treatment';
-import { citedEl, citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
+import { citedEl, citeField, TEXT_CITE_KEY, type CiteField, type CiteFieldHost } from './textrefsview';
 import { plainCiteText } from './textrefs';
 import { chronoJumps, chronoLabel, chronoOrder, clearChrono, dropInChrono, hasChrono, JUMP_TEXT, moveInChrono, setChronoLabel, stepInChrono, CHRONO_LABEL_MAX, type ChronoJump } from './chrono';
 import {
@@ -3057,8 +3058,11 @@ export class BeatBoard {
     return l;
   }
 
-  /** Text field bound to a property; one undo point per editing session. */
-  private textInput(value: string, onValue: (v: string) => void, area = false, cls = ''): HTMLInputElement | HTMLTextAreaElement {
+  /**
+   * Text field bound to a property; one undo point per editing session. `now` = the property as the board has it
+   * now (undefined: the item is gone) – entered after a collaborator's change, the field shows it (#572).
+   */
+  private textInput(value: string, onValue: (v: string) => void, now: () => string | undefined, area = false, cls = '', after?: () => void): HTMLInputElement | HTMLTextAreaElement {
     const f = area ? h('textarea', 'bb-field bb-area') : h('input', 'bb-field ' + cls);
     f.value = value;
     f.disabled = this.readOnly;
@@ -3073,15 +3077,17 @@ export class BeatBoard {
       this.emit();
       this.renderMain();
     });
+    followProject(f, now, after);
     return f;
   }
 
-  private numInput(value: number, min: number, onValue: (v: number) => void): HTMLInputElement {
+  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {
     const f = h('input', 'bb-field');
     f.type = 'number';
     f.step = '0.5';
     f.min = String(min);
-    f.value = String(Math.round(value * 100) / 100);
+    const shown = (v: number) => String(Math.round(v * 100) / 100);
+    f.value = shown(value);
     f.disabled = this.readOnly;
     f.addEventListener('change', () => {
       const v = parseFloat(f.value.replace(',', '.'));
@@ -3089,6 +3095,10 @@ export class BeatBoard {
       this.record();
       onValue(Math.max(min, v));
       this.changed();
+    });
+    followProject(f, () => {
+      const v = now();
+      return v === undefined ? undefined : shown(v);
     });
     return f;
   }
@@ -3124,13 +3134,14 @@ export class BeatBoard {
     };
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
-    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), false, 'bb-title-input')));
-    const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), true);
+    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), () => this.beat(beatId)?.title, false, 'bb-title-input')));
+    let citesOf: CiteField | undefined;
+    const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), () => this.beat(beatId)?.text, true, '', () => citesOf?.refresh());
     parts.push(this.field('Popis', desc));
     const cites = this.ev.cites?.();
     if (cites) {
       // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
-      const cf = citeField(desc, cites);
+      const cf = (citesOf = citeField(desc, cites));
       if (!ro) {
         const add = btn('btn small tcite-add', 'Citace', `Vložit citaci zdroje z Rešerše (${TEXT_CITE_KEY})`);
         add.addEventListener('click', () => {
@@ -3147,6 +3158,7 @@ export class BeatBoard {
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
+    followProject(lane, () => this.beat(beatId)?.laneId);
     parts.push(this.field('Linka', lane));
     parts.push(this.tagsSection(beatId));
     const work = this.workSection(cardKey(beatId));
@@ -3154,8 +3166,8 @@ export class BeatBoard {
 
     const time = h('div', 'bb-time');
     time.append(
-      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))))),
-      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)))),
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start)),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length)),
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
@@ -3182,6 +3194,10 @@ export class BeatBoard {
       // „— nepropojeno —“ with further scenes: the first of them becomes the main one (D-112).
       live((x) => setMainScene(this.data, x, sel.value));
       this.changed();
+    });
+    followProject(sel, () => {
+      const x = this.beat(beatId);
+      return x && (x.sceneId ?? '');
     });
     sceneRow.append(sel);
     const sceneBtns = h('div', 'bb-actions');
@@ -3414,6 +3430,7 @@ export class BeatBoard {
       this.emit();
       this.renderMain();
     });
+    followProject(inp, () => (this.beat(beatId) ? chronoLabel(this.data, beatId) : undefined));
     sec.append(this.field('Štítek v ději', inp));
     if (locked && !ro) sec.append(h('p', 'muted small', 'Pořadí v ději je zatím zamčené – podrobnosti v pruhu nahoře.'));
     return sec;
@@ -4291,6 +4308,7 @@ export class BeatBoard {
     role.addEventListener('change', () => {
       if (!this.tagEdit((d) => setRole(d, beatId, role.value), `Strukturní role: ${roleLabel(role.value).toLowerCase() || 'žádná'}.`, 'role')) role.value = tagsOf(this.data, beatId)?.r ?? '';
     });
+    followProject(role, () => (this.beat(beatId) ? (tagsOf(this.data, beatId)?.r ?? '') : undefined));
 
     // Characters and places of the Bible
     const entRow = h('div', 'bb-row bb-tag-row');
@@ -4389,6 +4407,7 @@ export class BeatBoard {
         label.setAttribute('aria-label', `Popisek vazby ${name(target) || 'bez vyplacení'}`);
         label.disabled = ro || locked;
         label.addEventListener('change', () => this.editLinks(() => setLinkLabel(this.data, l.id, label.value)));
+        followProject(label, () => Object.values(linksOfBeat(this.data, beatId)).flat().find((x) => x.id === l.id)?.label);
         li.append(label);
         if (timeConflict(d, l)) {
           const where = hasChrono(d) ? 'v ději' : 'na časové ose';
@@ -4711,7 +4730,10 @@ export class BeatBoard {
     const act = this.data.acts[r.actIndex];
     const off = this.readOnly || !!this.canvasLock;
     const parts: HTMLElement[] = [close, h('h3', '', 'Sekvence')];
-    const name = this.textInput(q.n ?? '', (v) => void renameSequence(this.data, id, v), false, 'bb-title-input');
+    const name = this.textInput(q.n ?? '', (v) => void renameSequence(this.data, id, v), () => {
+      const now = this.seqRange(id)?.entry;
+      return now && (now.n ?? '');
+    }, false, 'bb-title-input');
     name.maxLength = SEQ_NAME_MAX * 4; // cut to the limit by the validation as the user sees it
     name.placeholder = 'Bez názvu';
     name.disabled = off;
@@ -4722,8 +4744,8 @@ export class BeatBoard {
       const now = this.seqRange(id)?.entry;
       if (now) f(now);
     };
-    const start = this.numInput(q.s, 0, (v) => span((now) => setSeqSpan(this.data, id, v, now.l)));
-    const len = this.numInput(q.l, 0.5, (v) => span((now) => setSeqSpan(this.data, id, now.s, v)));
+    const start = this.numInput(q.s, 0, (v) => span((now) => setSeqSpan(this.data, id, v, now.l)), () => this.seqRange(id)?.entry.s);
+    const len = this.numInput(q.l, 0.5, (v) => span((now) => setSeqSpan(this.data, id, now.s, v)), () => this.seqRange(id)?.entry.l);
     start.disabled = len.disabled = off;
     parts.push(this.field('Začátek v aktu (min)', start), this.field('Délka (min)', len));
     const n = this.data.beats.filter((b) => seqOfBeat(this.data, b) === id).length;
@@ -4760,12 +4782,13 @@ export class BeatBoard {
             const x = this.data.acts[at()];
             if (x) x.name = stripInvisible(v);
           },
+          () => this.data.acts[at()]?.name,
           false,
           'bb-title-input',
         ),
       ),
     );
-    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v))));
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length)));
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     // Pace of the act (#161): the script against the plan, and the cards whose pace is off.
     if (this.ctx.scenes.length) {
@@ -5214,6 +5237,7 @@ export class BeatBoard {
             const x = live();
             if (x) x.name = stripInvisible(v);
           },
+          () => live()?.name,
           false,
           'bb-title-input',
         ),

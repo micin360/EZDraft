@@ -47,7 +47,7 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   const next = clone(p);
   edit(next);
   applySharedBoard(p.beatBoard, next.beatBoard);
-  for (const k of ['meta', 'noteTags', 'notes', 'revisions', 'bible', 'budget', 'shots', 'scriptColors', 'research', 'work'] as const) (p as unknown as Record<string, unknown>)[k] = next[k];
+  for (const k of ['meta', 'noteTags', 'notes', 'revisions', 'schedule', 'bible', 'budget', 'shots', 'scriptColors', 'research', 'work'] as const) (p as unknown as Record<string, unknown>)[k] = next[k];
   refresh();
 };
 const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
@@ -392,6 +392,225 @@ const div = () => document.body.appendChild(document.createElement('div'));
   type(f, 'citát od B');
   eq('Rešerše: the quotation into the current note', p.research!.notes.map((x) => [x.title, x.quote]), [['P2', 'citát od B']]);
   root.remove();
+}
+
+// ==== Another field of the same item, changed by the other side while the redraw waits: entering it shows the
+// project's text first, so what is typed there never writes the old one back over the collaborator's.
+/** Enters `el` and writes ` + B` after what it shows; returns what it showed. */
+const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = false) => {
+  el.focus();
+  const was = el.value;
+  type(el, `${was} + B`);
+  if (saveOnLeave) el.dispatchEvent(new Event('change', { bubbles: true }));
+  return was;
+};
+
+// ---- the helper itself
+{
+  const { followProject } = await import('../src/livefield');
+  const box = div();
+  const mk = (saves: 'input' | 'change' | null, start: string) => {
+    const el = box.appendChild(document.createElement('input'));
+    const st: { v: string | undefined } = { v: start };
+    el.value = start;
+    if (saves) el.addEventListener(saves, () => (st.v = el.value.trim()));
+    let shown = 0;
+    followProject(el, () => st.v, () => shown++);
+    return { el, st, shown: () => shown };
+  };
+  const other = box.appendChild(document.createElement('input'));
+  const a = mk('change', 'A');
+  a.st.v = 'A od kolegy';
+  a.el.focus();
+  eq('entered: the project\'s text, what else shows it told', [a.el.value, a.shown()], ['A od kolegy', 1]);
+  type(a.el, 'A moje ');
+  other.focus();
+  a.el.dispatchEvent(new Event('change'));
+  a.el.focus();
+  eq('… own text saved: left as typed', a.el.value, 'A moje ');
+  other.focus();
+  a.st.v = 'A znovu';
+  a.el.focus();
+  eq('… and a later change shown again', a.el.value, 'A znovu');
+  const n = mk(null, '10');
+  n.el.focus();
+  type(n.el, '12x');
+  other.focus();
+  n.st.v = '20';
+  n.el.focus();
+  eq('a text not saved is never replaced', [n.el.value, n.shown()], ['12x', 0]);
+  type(n.el, '12xy');
+  other.focus();
+  n.st.v = '30';
+  n.el.focus();
+  eq('… nor after more typing and another change', n.el.value, '12xy');
+  const g = mk('input', 'G');
+  g.st.v = undefined;
+  g.el.focus();
+  eq('a deleted item: the field stays', g.el.value, 'G');
+  const s = box.appendChild(document.createElement('select'));
+  for (const v of ['x', 'y']) s.append(new Option(v, v));
+  let sv = 'y';
+  s.value = 'x';
+  sv = 'x';
+  followProject(s, () => sv);
+  sv = 'y';
+  s.focus();
+  eq('a list: the current choice', s.value, 'y');
+  other.focus();
+  sv = 'z';
+  s.focus();
+  eq('… a choice it doesn\'t have: left', s.value, 'y');
+  const all = mk('input', 'abc');
+  all.el.setSelectionRange(0, 3);
+  all.st.v = 'abcdef';
+  all.el.focus();
+  eq('entered by Tab: the whole text stays selected', [all.el.selectionStart, all.el.selectionEnd], [0, 6]);
+  box.remove();
+}
+
+// ---- Rozpočet
+{
+  const { BudgetView } = await import('../src/budgetview');
+  p.budget.items = [{ ...newItem('crew', { unit: 'day', rate: 10, quantity: 1, description: 'Kamera' }), id: 'K' }];
+  const e = newEntity('character', 'Herec');
+  e.dayRate = 100;
+  p.bible.entities = [e];
+  const root = div();
+  const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {} });
+  v.setVisible(true);
+  const it = () => p.budget.items[0];
+  const [qty, rate] = [...root.querySelectorAll<HTMLInputElement>('[data-row="K"] .budget-num')];
+  const desc = root.querySelector<HTMLInputElement>('[data-row="K"] .budget-desc')!;
+  qty.focus();
+  type(rate, '12x');
+  remote((q) => {
+    Object.assign(q.budget.items[0], { description: 'Kamera A', rate: 99, unit: 'week' });
+    q.bible.entities[0].dayRate = 1500;
+  }, () => v.refresh());
+  await enter(desc);
+  eq('Rozpočet: the description entered = the collaborator\'s, written after it', it().description, 'Kamera A + B');
+  rate.focus();
+  eq('… a rate half written stays', [rate.value, it().rate], ['12x', 99]);
+  const unit = root.querySelector<HTMLSelectElement>('[data-row="K"] select')!;
+  unit.focus();
+  eq('… the unit', unit.value, 'week');
+  const auto = root.querySelector<HTMLInputElement>('.budget-auto .budget-num')!;
+  auto.focus();
+  eq('… the day rate of a Bible entry', auto.value.replace(/\s/g, ' '), '1 500');
+  root.remove();
+}
+
+// ---- Záběry
+{
+  const { ShotView } = await import('../src/shotview');
+  p.shots = [];
+  const id = addShot(p, 's1', undefined, { name: 'Z1', description: 'popis', move: 'jízda' }).id;
+  const root = div();
+  const v = new ShotView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, openScene: () => {}, say: () => {} });
+  v.setVisible(true);
+  const f = <T extends HTMLElement>(k: string) => root.querySelector<T>(`[data-shot="${id}"] [data-field="${k}"]`)!;
+  f('name').focus();
+  remote((q) => Object.assign(q.shots![0], { name: 'Z1 A', description: 'popis A', move: 'jeřáb A', size: 'cu' }), () => v.refresh());
+  await enter(f<HTMLTextAreaElement>('description'));
+  await enter(f<HTMLInputElement>('move'));
+  f('size').focus();
+  await enter(f<HTMLInputElement>('name'));
+  eq('Záběry: every field entered goes on from the collaborator\'s text', [p.shots[0].name, p.shots[0].description, p.shots[0].move, f<HTMLSelectElement>('size').value], ['Z1 A + B', 'popis A + B', 'jeřáb A + B', p.shots[0].size]);
+  root.remove();
+}
+
+// ---- Natáčení
+{
+  const { Stripboard } = await import('../src/stripboard');
+  p.schedule.days = [{ id: 'd1', date: '2026-01-05', title: 'Hrad', notes: 'Slunce', callTime: '07:00', items: [{ id: 'b1', type: 'banner', bannerKind: 'note', label: 'Přesun' } as never] }];
+  const root = div();
+  const v = new Stripboard(root, { project: () => p, scenes, change, readOnly: () => false, openScene: () => {}, exportPdf: () => {} });
+  v.setVisible(true);
+  const day = () => p.schedule.days[0];
+  const [title, notes] = [...root.querySelectorAll<HTMLInputElement>('.sched-day-title')];
+  const [date, call, label] = ['.sched-date', '.sched-call', '.banner-label'].map((s) => root.querySelector<HTMLInputElement>(s)!);
+  title.focus();
+  remote((q) => {
+    Object.assign(q.schedule.days[0], { title: 'Hrad A', notes: 'Déšť A', date: '2026-02-06', callTime: '08:30' });
+    q.schedule.days[0].items[0].label = 'Přesun A';
+  }, () => v.refresh());
+  await enter(notes, true);
+  await enter(label, true);
+  date.focus();
+  call.focus();
+  await enter(title, true);
+  eq('Natáčení: notes, banner and title go on from the collaborator\'s text', [day().title, day().notes, day().items[0].label], ['Hrad A + B', 'Déšť A + B', 'Přesun A + B']);
+  eq('… the date and the call time shown', [date.value, call.value], ['2026-02-06', '08:30']);
+  root.remove();
+}
+
+// ---- Rešerše
+{
+  const { ResearchView } = await import('../src/researchview');
+  const { addNote, addRef } = await import('../src/research');
+  const { editorOf } = await import('../src/noteeditor');
+  p.research = undefined;
+  const id = addNote(p, { title: 'Pozn', text: 'Text', quote: 'Citát', page: '1' }).id;
+  const rid = addRef(p, { title: 'Kniha', authors: [{ family: 'Novák', given: 'Jan' }], publisher: 'Host' } as never).id;
+  const root = div();
+  const v = new ResearchView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {} });
+  v.setVisible(true);
+  v.focusNote(id);
+  await settle();
+  const f = <T extends HTMLElement = HTMLInputElement>(k: string) => root.querySelector<T>(`[data-field="${k}"]`)!;
+  const n = () => p.research!.notes[0];
+  f('title').focus();
+  remote((q) => Object.assign(q.research!.notes[0], { title: 'Pozn A', text: 'Text A', quote: 'Citát A', page: '2' }), () => v.refresh());
+  eq('Rešerše: the note\'s text follows while another field is written in', editorOf(f('text'))?.value, 'Text A');
+  await enter(f('quote'));
+  await enter(f('page'));
+  await enter(f('title'));
+  eq('… quotation, page and title go on from the collaborator\'s text', [n().title, n().text, n().quote, n().page], ['Pozn A + B', 'Text A', 'Citát A + B', '2 + B']);
+  v.focusRef(rid);
+  await settle();
+  const r = () => p.research!.refs[0];
+  f('title').focus();
+  remote((q) => Object.assign(q.research!.refs[0], { authors: [{ family: 'Nová', given: 'Eva' }], title: 'Kniha A', publisher: 'Host A' }), () => v.refresh());
+  await enter(f('publisher'));
+  f('authors').focus();
+  eq('… a source\'s publisher and authors', [r().publisher, f('authors').value], ['Host A + B', 'Nová, Eva']);
+  root.remove();
+}
+
+// ---- Beat Board
+{
+  const { BeatBoard } = await import('../src/beatboard');
+  const host = div();
+  const board = new BeatBoard(host, { change, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, div());
+  const id = newBeat(p.beatBoard, 'lane1', 0, { title: 'Karta', text: 'Popis', length: 2 }).id;
+  board.load(p.beatBoard);
+  board.setVisible(true);
+  await settle();
+  const swap = (edit: (q: Project) => void) => {
+    board.beforeExternal();
+    remote(edit, () => board.refreshExternal());
+  };
+  board.revealBeat(id);
+  await settle();
+  const b = () => p.beatBoard.beats.find((x) => x.id === id)!;
+  const f = <T extends HTMLElement>(s: string) => host.querySelector<T>(`.bb-inspector ${s}`)!;
+  f('.bb-title-input').focus();
+  swap((q) => Object.assign(q.beatBoard.beats.find((x) => x.id === id)!, { title: 'Karta A', text: 'Popis A', length: 7 }));
+  await enter(f<HTMLTextAreaElement>('.bb-area'));
+  const len = host.querySelectorAll<HTMLInputElement>('.bb-inspector .bb-time input')[1];
+  len.focus();
+  await enter(f<HTMLInputElement>('.bb-title-input'));
+  eq('Beat Board: a card\'s title, text and length go on from the collaborator\'s', [b().title, b().text, len.value], ['Karta A + B', 'Popis A + B', '7']);
+  const sel = (kind: string, sid: string) => (board as unknown as { select(s: unknown): void }).select({ kind, id: sid });
+  sel('act', p.beatBoard.acts[0].id);
+  await settle();
+  const alen = f<HTMLInputElement>('input[type=number]');
+  alen.focus();
+  swap((q) => (q.beatBoard.acts[0].name = 'Akt A'));
+  await enter(f<HTMLInputElement>('.bb-title-input'));
+  eq('… an act\'s name', p.beatBoard.acts[0].name, 'Akt A + B');
+  host.remove();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

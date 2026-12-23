@@ -34,6 +34,7 @@ import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
+import { followProject } from './livefield';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -510,6 +511,8 @@ export class ShotView {
 
   /** The editable fields of a shot (shared by the table and the storyboard). */
   private fields(s: Shot, num: string, ro: boolean) {
+    // Entered after a collaborator's change: the shot as it is now (#572).
+    const now = () => shotsOf(this.host.project()).find((x) => x.id === s.id);
     const name = h('input', 'bible-input shot-name');
     name.dataset.field = 'name';
     name.value = s.name;
@@ -518,6 +521,7 @@ export class ShotView {
     name.disabled = ro;
     name.setAttribute('aria-label', `Název záběru ${num}`);
     name.addEventListener('input', () => this.set(s.id, (t) => (t.name = stripInvisible(name.value)), `name:${s.id}`));
+    followProject(name, () => now()?.name);
 
     const select = (field: 'size' | 'angle', list: readonly { id: string; label: string; hint?: string }[], label: string) => {
       const sel = h('select', 'bible-input shot-sel');
@@ -538,6 +542,7 @@ export class ShotView {
       sel.addEventListener('change', () => {
         this.set(s.id, (t) => (t[field] = sel.value));
       });
+      followProject(sel, () => now()?.[field]);
       return sel;
     };
     const size = select('size', SHOT_SIZES, 'Velikost');
@@ -553,6 +558,7 @@ export class ShotView {
     move.setAttribute('aria-label', `Pohyb kamery záběru ${num}`);
     move.title = 'Pohyb kamery (vyberte nebo napište)';
     move.addEventListener('input', () => this.set(s.id, (t) => (t.move = stripInvisible(move.value)), `move:${s.id}`));
+    followProject(move, () => now()?.move);
 
     const desc = h('textarea', 'bible-input shot-desc');
     desc.dataset.field = 'description';
@@ -563,6 +569,7 @@ export class ShotView {
     desc.disabled = ro;
     desc.setAttribute('aria-label', `Popis záběru ${num}`);
     desc.addEventListener('input', () => this.set(s.id, (t) => (t.description = stripInvisible(desc.value)), `desc:${s.id}`));
+    followProject(desc, () => now()?.description);
     return { name, size, angle, move, desc };
   }
 
