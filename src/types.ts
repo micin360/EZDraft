@@ -2688,7 +2688,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
   if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
   const script: Block[] = blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }];
-  return {
+  const out: Project = {
     format: 'aidraft',
     version: 1,
     meta: normalizeMeta(p.meta),
@@ -2719,8 +2719,13 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
-    ...((x) => (x ? { season: x } : {}))(cleanSeason(p.season)),
-    ...((x) => (x ? { episode: x } : {}))(cleanEpisode(p.episode)),
-    ...((x) => (x ? { translations: x } : {}))(cleanTranslations(p.translations)),
   };
+  // Set one by one (spread into one literal, the union of the optional parts is too complex for tsc).
+  const season = cleanSeason(p.season);
+  if (season) out.season = season;
+  const episode = cleanEpisode(p.episode);
+  if (episode) out.episode = episode;
+  const translations = cleanTranslations(p.translations);
+  if (translations) out.translations = translations;
+  return out;
 }
