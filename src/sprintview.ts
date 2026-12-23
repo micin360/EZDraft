@@ -145,6 +145,13 @@ export class SprintView {
   private waitTimer = 0;
   /** Taken without its project open here (#532): another project's numbers are never counted into it. */
   private foreign = false;
+  /**
+   * Stored as held without its project (`foreignKey`): paused and not run here since, so the window that
+   * opens its project takes it – also long after its start (#532). Run here: this window's own.
+   */
+  private held = false;
+  /** Another window may hold a sprint without its project (its key seen): worth looking at in `report`. */
+  private heldNear = false;
 
   constructor(
     private host: SprintHost,
@@ -238,6 +245,7 @@ export class SprintView {
     this.applyPref();
     window.addEventListener('storage', (e) => {
       if (e.key === null || e.key === this.ownKey || e.key === this.foreignKey || e.key === HISTORY_KEY) this.reload();
+      if (e.key === null || (e.key.startsWith(`${ACTIVE_KEY}:foreign:`) && e.key !== this.foreignKey)) this.heldNear = this.heldElsewhere();
     });
     // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later. The window
     // closed: its sprint is free for the next window started (#488).
@@ -262,6 +270,7 @@ export class SprintView {
     }
     // The others go to the window that opens their project (`report`), else to the first one after a while.
     this.waiting = !this.active && this.find(() => true, true) !== null;
+    this.heldNear = this.heldElsewhere();
     if (this.waiting) {
       this.waitTimer = window.setTimeout(() => this.adoptAny(), ADOPT_WAIT_MS);
       // The project shown now may be its one already (`report` takes it) – the next refresh may be far off.
@@ -277,6 +286,7 @@ export class SprintView {
    */
   private take(f: { key: string; sprint: ActiveSprint }, foreign: boolean) {
     this.foreign = foreign;
+    this.held = foreign;
     // Stored under this window's key first: never lost between the two writes.
     if (writeKey(this.myKey, JSON.stringify(f.sprint))) writeKey(f.key, null);
     const w = wake(f.sprint, this.now());
@@ -319,7 +329,19 @@ export class SprintView {
 
   /** Where this window's sprint is stored. */
   private get myKey(): string {
-    return this.foreign ? this.foreignKey : this.ownKey;
+    return this.held ? this.foreignKey : this.ownKey;
+  }
+
+  /** The sprint held without its project becomes this window's own (its project opened, or run here). */
+  private own() {
+    if (!this.held || !this.active) return;
+    this.held = false;
+    if (writeKey(this.ownKey, JSON.stringify(this.active))) writeKey(this.foreignKey, null);
+  }
+
+  /** Whether another window holds a sprint without its project now. */
+  private heldElsewhere(): boolean {
+    return activeKeys().some((k) => k.startsWith(`${ACTIVE_KEY}:foreign:`) && k !== this.foreignKey);
   }
 
   get running(): ActiveSprint | null {
@@ -351,7 +373,7 @@ export class SprintView {
       // Another project's numbers: neither counted nor its base or name (#532) – until its own one is open here.
       if (!sprintIn(this.active, m)) return;
       this.foreign = false;
-      if (writeKey(this.ownKey, JSON.stringify(this.active))) writeKey(this.foreignKey, null);
+      this.own();
     }
     const skip = this.skipNext;
     this.skipNext = false;
@@ -367,6 +389,7 @@ export class SprintView {
     if (this.active) return this.host.say('Sprint už běží – nejdřív ho ukončete.');
     this.stopWaiting(); // its own sprint: a gone window's one is left for another window
     this.foreign = false;
+    this.held = false;
     this.err('');
     // The base is the script as it is now (typing not yet tracked is counted before the start).
     let at: Measure | null = null;
@@ -410,6 +433,12 @@ export class SprintView {
     if (this.waiting && !this.active) {
       const f = this.find((s) => sprintIn(s, m), true);
       if (f) this.take(f, false);
+    } else if (this.heldNear && !this.active) {
+      // Later (#532: a window after a restart begins on the start page – its project may be opened much later):
+      // one held without its project by another window, paused there since, is taken by the window with it.
+      const f = this.find((s) => sprintIn(s, m), true, true);
+      if (f) this.take(f, false);
+      else this.heldNear = this.heldElsewhere();
     }
     this.update(m);
   }
@@ -420,6 +449,8 @@ export class SprintView {
     // Its time ran out before the timer ticked: it ends (never paused after its end).
     if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
     this.active = this.active.pausedAt === null ? pause(this.active, now) : resume(this.active, now);
+    // Run in the window holding it without its project: this window's own from now on (never taken – #532).
+    if (this.active.pausedAt === null) this.own();
     this.store();
     if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
     this.schedule();
@@ -462,6 +493,7 @@ export class SprintView {
       this.active = null;
       writeKey(this.myKey, null);
       this.foreign = false;
+      this.held = false;
       this.result = r;
       this.host.say(
         `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`,
@@ -521,9 +553,10 @@ export class SprintView {
   private store() {
     if (!this.active) return;
     // Held without its project: taken meanwhile by the window that opened it (#532) – never written back.
-    if (this.foreign && this.takenElsewhere(this.active.id)) {
+    if (this.held && this.takenElsewhere(this.active.id)) {
       this.active = null;
       this.foreign = false;
+      this.held = false;
       this.schedule();
       this.render();
       return;
@@ -541,7 +574,7 @@ export class SprintView {
     const a = parseActive(readKey(this.myKey));
     // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
     this.active = a && this.active && a.id === this.active.id ? { ...a, base: this.active.base } : a;
-    if (!this.active) this.foreign = false;
+    if (!this.active) this.foreign = this.held = false;
     this.schedule();
     this.render();
   }
@@ -549,17 +582,18 @@ export class SprintView {
   /**
    * A sprint whose window is gone, for this window to take (#488) – one closed (free), one of an older app
    * version, or one not seen for minutes (its window crashed); `held` = also one a window holds without its
-   * project (#532 – for the window with its project). The most recently seen one `which` accepts; a sprint of a
-   * window still running is never taken otherwise.
+   * project and has not run since (#532 – for the window with its project); `onlyHeld` = only such one. The most
+   * recently seen one `which` accepts; a sprint of a window still running is never taken otherwise.
    */
-  private find(which: (s: ActiveSprint) => boolean, held = false): { key: string; sprint: ActiveSprint } | null {
+  private find(which: (s: ActiveSprint) => boolean, held = false, onlyHeld = false): { key: string; sprint: ActiveSprint } | null {
     const now = this.now();
     let best: { key: string; sprint: ActiveSprint } | null = null;
     for (const key of activeKeys()) {
       if (key === this.ownKey || key === this.foreignKey) continue;
       const sprint = parseActive(readKey(key));
       if (!sprint) continue;
-      const gone = key === ACTIVE_KEY || key.startsWith(`${ACTIVE_KEY}:free:`) || (held && key.startsWith(`${ACTIVE_KEY}:foreign:`)) || now - sprint.seen > ORPHAN_MS;
+      const isHeld = held && key.startsWith(`${ACTIVE_KEY}:foreign:`) && sprint.pausedAt !== null;
+      const gone = onlyHeld ? isHeld : key === ACTIVE_KEY || key.startsWith(`${ACTIVE_KEY}:free:`) || isHeld || now - sprint.seen > ORPHAN_MS;
       if (gone && which(sprint) && (!best || sprint.seen > best.sprint.seen)) best = { key, sprint };
     }
     return best;
