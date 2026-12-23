@@ -27,6 +27,8 @@ export interface Measure {
   layout?: string;
   /** Where the project is kept (its file, its Drive file) – the same after a restart; none = not saved (#532). */
   place?: string;
+  /** The sample shown until a project is opened: never the project of a sprint left before a restart. */
+  sample?: boolean;
 }
 
 /** The measurement counted from. */
@@ -169,9 +171,10 @@ export function measure(s: ActiveSprint, m: Measure): ActiveSprint {
 
 /**
  * Whether the measured project is the one the sprint counts in, also after a restart (#532): the same place,
- * or – not saved – the same title.
+ * or – not saved – the same title; never the sample shown at a start.
  */
 export function sprintIn(s: ActiveSprint, m: Measure): boolean {
+  if (m.sample) return false;
   return s.place ? s.place === (m.place ?? '') : !m.place && !!m.title && m.title === s.title;
 }
 

@@ -1378,7 +1378,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(store.locKey ? { place: store.locKey } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(store.locKey ? { place: store.locKey } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -5677,9 +5677,6 @@ void (async () => {
       showRestoredNote();
     }
   }
-  // Started: a sprint's message is shown now, or when the start page is left (#532).
-  sprintStarting = false;
-  if (!hub.visible) sprintSayPending();
   // The other windows the last run ended with (#369, the first window of a start): each in a new window.
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
@@ -5688,7 +5685,11 @@ void (async () => {
   }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
   if (next.open) await openLaunched(next.open, next.newWindow);
-})();
+})().finally(() => {
+  // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
+  sprintStarting = false;
+  if (!hub.visible) sprintSayPending();
+});
 
 // Debug handle for development builds only (npm run dev).
 if (import.meta.env.DEV) (window as unknown as { __aidraft: unknown }).__aidraft = { state, editor, cloud, store, spell };

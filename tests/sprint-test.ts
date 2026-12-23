@@ -164,6 +164,7 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   eq('its project by its place (another key after a restart), not another one with its title', [sprintIn(s, { ...m('x', 5, 0, 'Jiný název'), place: 'local:C' }), sprintIn(s, { ...m('c', 100, 8, 'TC-dlouhy'), place: 'local:A' }), sprintIn(s, m('c', 100, 8, 'TC-dlouhy'))], [true, false, false]);
   const u = startSprint({ kind: 'time', minutes: 15 }, T0, m('a', 1, 0, 'TG-zaloha2'), 'p2');
   eq('not saved: by its title (never an empty one, never a saved project)', [sprintIn(u, m('z', 1, 0, 'TG-zaloha2')), sprintIn(u, m('z', 1, 0, 'Jiný')), sprintIn(u, { ...m('z', 1, 0, 'TG-zaloha2'), place: 'local:X' }), sprintIn({ ...u, title: '' }, m('z', 1, 0, ''))], [true, false, false, false]);
+  eq('the sample shown at a start is never its project (not even by its title)', [sprintIn({ ...u, title: 'Ukázkový scénář' }, { ...m('z', 1, 0, 'Ukázkový scénář'), sample: true }), sprintIn(u, { ...m('z', 1, 0, 'TG-zaloha2'), sample: true })], [false, false]);
   const saved = measure(u, { ...m('a', 1, 0, 'TG-zaloha2'), place: 'local:N' });
   eq('saved meanwhile (the same numbers): the place follows', [saved !== u, saved.place], [true, 'local:N']);
   eq('another project opened in its window: the place follows (D-155)', measure(s, { ...m('d', 7, 0, 'Jiný'), place: 'local:D' }).place, 'local:D');
