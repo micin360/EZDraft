@@ -5,6 +5,8 @@ import { fixFinding, checkScript } from '../src/scriptcheck';
 import { linkSummary, linkTotal, relinkScene, revertRelink, sceneLinkCounts } from '../src/scenelinks';
 import { sampleBlocks } from '../src/sample';
 import { newEntity } from '../src/bible';
+import { sceneItems } from '../src/breakdowntags';
+import { getScenes } from '../src/scenes';
 import { newProject, normalizeProject, type Beat, type Block, type Project } from '../src/types';
 
 let fails = 0;
@@ -255,6 +257,31 @@ function fixture() {
   const after = clone(q.p.beatBoard.canvas?.scenes);
   revertRelink(q.p, log2, { canvas: false });
   eq('locked meanwhile: undo leaves the further scenes frozen, the rest back', [q.p.beatBoard.canvas?.scenes, q.p.bible.links.filter((l) => l.sceneId === 'dup').length], [after, 2]);
+}
+
+// ---- „Zahodit“ and the Scene Breakdown (#513): the second scene's assignment is gone; a character who speaks
+// in the merged scene is still listed – from its cues (detected), never as assigned.
+{
+  const p = newProject([
+    { id: 'k1', type: 'scene', text: 'INT. KŮLNA - DEN' },
+    { id: 'a1', type: 'action', text: 'Ticho.' },
+    { id: 'k2', type: 'scene', text: 'INT. KŮLNA - DEN' },
+    { id: 'c1', type: 'character', text: 'JANA' },
+    { id: 'd1', type: 'dialogue', text: 'Kde jsi?' },
+  ]);
+  const jana = newEntity('character', 'Jana');
+  const petr = newEntity('character', 'Petr');
+  p.bible.entities.push(jana, petr);
+  // „Přidat všechny a propojit se scénami“ for Jana; Petr assigned to the second scene by hand (no line there).
+  p.bible.links.push({ id: 'LJ', sceneId: 'k2', entityId: jana.id, note: '' }, { id: 'LP', sceneId: 'k2', entityId: petr.id, note: '' });
+  const f = checkScript(p).findings.find((x) => x.kind === 'dup-heading')!;
+  const r = fixFinding(p.blocks, f)!;
+  relinkScene(p, r.merged!.from, r.merged!.to, 'drop');
+  p.blocks = r.blocks;
+  const merged = getScenes(p.blocks).find((x) => x.id === 'k1')!;
+  const items = sceneItems(p, merged).map((i) => [i.entity.name, i.linked, i.detected]);
+  eq('Zahodit: no assignment left in the merged scene', p.bible.links.filter((l) => l.sceneId === 'k1' || l.sceneId === 'k2'), []);
+  eq('…the Breakdown lists Jana from her cue (not assigned), Petr is gone', items, [['Jana', false, true]]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
