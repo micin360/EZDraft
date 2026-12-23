@@ -37,6 +37,16 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   q.drop();
   eq('another project: nothing shown, nothing waiting', [q.shown, q.pending, q.close()], [null, 0, null]);
 }
+{
+  // #555: a sprint's messages no longer true (its sprint taken by another window) – shown and waiting ones.
+  const q = new NoticeQueue();
+  q.offer(copy('kopie'));
+  q.offer({ ...plain('sprint 1'), kind: 'sprint' });
+  q.offer(plain('jiná'));
+  eq('#555 the waiting sprint message dropped, the shown copy stays', [q.forget('sprint'), q.shown?.text, q.pending, q.close()?.text], [false, 'kopie', 1, 'jiná']);
+  q.offer({ ...plain('sprint 2'), kind: 'sprint', stay: true });
+  eq('#555 a shown sprint message: to be closed', [q.forget('sprint'), q.shown?.text], [true, 'sprint 2']);
+}
 
 // #491: messages of one kind (a writing sprint's) – a newer one replaces the older one at once, shown or
 // waiting; an out-of-date one is never shown later. Other messages that stay are still never replaced unread.

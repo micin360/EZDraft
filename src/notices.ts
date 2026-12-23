@@ -207,6 +207,15 @@ export class NoticeQueue {
     return 'waiting';
   }
 
+  /**
+   * Messages of `kind` no longer true (#555: a sprint taken by another window): the waiting ones dropped; true =
+   * the shown one is such (to be closed – the next one shown).
+   */
+  forget(kind: string): boolean {
+    this.waiting = this.waiting.filter((w) => w.kind !== kind);
+    return this.shown?.kind === kind;
+  }
+
   /** Another project: nothing shown, nothing waiting. */
   drop(): void {
     this.waiting = [];

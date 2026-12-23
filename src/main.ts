@@ -1330,6 +1330,7 @@ const sprintView = new SprintView(
       }
     },
     confirm: async (title, message, ok) => (await chooseAction(title, message, [{ value: 'ok', label: ok }])) === 'ok',
+    gone: () => sprintUnsay(),
   },
   $<HTMLButtonElement>('#st-sprint'),
   $('#statusbar'),
@@ -1853,6 +1854,11 @@ function sprintSayPending() {
   const p = sprintPending;
   sprintPending = null;
   if (p) sprintSay(p.text, p.stay);
+}
+/** The window no longer holds its sprint (#555): its messages – waiting or shown – are no longer true. */
+function sprintUnsay() {
+  sprintPending = null;
+  if (notices.forget('sprint')) hideNotice();
 }
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
