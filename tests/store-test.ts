@@ -300,7 +300,7 @@ const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved, RESTORED_COPY_WHY, contentMark } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -4306,7 +4306,6 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     // #490: unsaved work over a damaged file, the app killed, the window restored from its backup. The
     // backup tells which device version it was made from: that one is no other instance's – replaced
     // without a conflict copy. Another version on the device (or a backup that doesn't tell): kept as a copy (D-065).
-    const { RESTORED_COPY_WHY, contentMark } = await import('../src/store');
     const path = pathOf('Pad490');
     const loc = { kind: 'local', dir: `${ROOT}/Pad490`, file: 'Pad490.aidraft.json' } as const;
     writeFile(path, JSON.stringify(projectNamed('Pad490', 'Poslední dobrá.')));
@@ -4421,7 +4420,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.store.save();
     await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
-    hostB.host.saveConflictCopy = async (p, why) => ({ name: why ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
+    // The whole other version kept because the backup wasn't made from it (#490) vs. the image's version.
+    hostB.host.saveConflictCopy = async (p, why) => ({ name: why !== RESTORED_COPY_WHY ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
     let reported = false;
     hostB.host.applyMerged = (_s, m) => {
       B.shown = m;
@@ -4457,12 +4457,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
     hostB.host.saveConflictCopy = async (p, why) => {
-      if (why) {
+      if (why !== RESTORED_COPY_WHY) {
         // Another project opened meanwhile (the window shows it now).
         B.store.set({ kind: 'memory' }, 'Jiný');
         B.shown = projectNamed('Jiný', 'Jiný projekt.');
       }
-      return { name: why ? 'Pad6 (obrázek)' : `Pad6 (konflikt ${++nCopies})`, content: JSON.stringify(p) };
+      return { name: why !== RESTORED_COPY_WHY ? 'Pad6 (obrázek)' : `Pad6 (konflikt ${++nCopies})`, content: JSON.stringify(p) };
     };
     let reported = false;
     hostB.host.applyMerged = (_s, m) => {
