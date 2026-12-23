@@ -29,6 +29,11 @@ export interface TransportHandlers {
   update(u: Uint8Array): void;
   /** The account's role as the server has it now (reported while connecting; optional). */
   role?(r: 'owner' | 'editor' | 'viewer'): void;
+  /**
+   * After connecting, the server changed the account's access (#559): RoleChangedError = another role now,
+   * NoAccessError = none now (removed from the people, link switched off), SharedGoneError = sharing ended.
+   */
+  access?(e: Error): void;
   peers(p: Peer[]): void;
   status(s: 'online' | 'offline' | 'error', message?: string): void;
 }
@@ -78,9 +83,16 @@ export class RoleChangedError extends Error {
   }
 }
 
-/** The project exists, but this account may not open it now (link switched off). Nothing is forgotten. */
+/** No access through the link any more (the owner or a Správce switched it off). */
+export const NO_ACCESS_LINK = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul. Vaše místní kopie zůstává v zařízení.';
+/** No access among the people any more (#560): removed (or left), or sharing ended – never said to be the link. */
+export const NO_ACCESS_PEOPLE = 'K projektu teď nemáte přístup – vlastník (nebo správce) vás odebral z lidí projektu, nebo sdílení ukončil. Vaše místní kopie zůstává v zařízení.';
+/** Removed and invited again (#560): the project opens once the new invitation is accepted. */
+export const NO_ACCESS_INVITED = 'K projektu teď nemáte přístup – čeká na vás nová pozvánka. Přijměte ji v Projektech v části „Pozvánky“, pak projekt otevřete znovu.';
+
+/** The project exists, but this account may not open it now (link switched off, removed). Nothing is forgotten. */
 export class NoAccessError extends Error {
-  constructor(msg = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul. Vaše místní kopie zůstává v zařízení.') {
+  constructor(msg = NO_ACCESS_LINK) {
     super(msg);
     this.name = 'NoAccessError';
   }

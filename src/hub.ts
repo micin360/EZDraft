@@ -160,6 +160,11 @@ export class ProjectsHub {
   private inviteMsg = '';
   /** An invitation is being answered (its buttons are disabled). */
   private inviteBusy = false;
+  /** Invitations answered (or found invalid) during this visit: never shown again by a late list (#560). */
+  private answered = new Set<string>();
+  /** When the invitations were last read because the window came back (#560: at most every 30 s). */
+  private invitesReadAt = 0;
+  private invitesGen = 0;
   private backups: BackupInfo[] = [];
   /** Versions of colleagues' projects kept when their sharing ended (#60). */
   private rescued: Rescued[] = [];
@@ -207,6 +212,7 @@ export class ProjectsHub {
       if (document.visibilityState !== 'hidden') {
         void this.refreshBackups();
         void this.refreshElsewhere();
+        void this.refreshInvites();
       }
     };
     window.addEventListener('focus', back);
@@ -217,6 +223,7 @@ export class ProjectsHub {
   show(focus = true): Promise<void> {
     this.visible = true;
     this.inviteMsg = '';
+    this.answered.clear();
     this.root.hidden = false;
     document.body.classList.add('hub-open');
     this.netDirs = networkDirs();
@@ -259,7 +266,9 @@ export class ProjectsHub {
         .then(() => c.listInvites())
         .catch(() => [] as Invitation[]),
     ]);
-    this.invites = invites;
+    this.invites = invites.filter((v) => !this.answered.has(v.pid));
+    this.invitesGen++;
+    this.invitesReadAt = Date.now();
     this.libProjects = libs;
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -768,7 +777,8 @@ export class ProjectsHub {
             const card = this.card(
               p.title,
               `sdílí ${p.ownerName || 'kolega'} · ${sharedAccess(p)}`,
-              p.link === 'off' && !p.member ? null : () => void this.host.openShared(p.id),
+              // Still here after it (the opening failed – no access any more, #560): the lists are read again.
+              p.link === 'off' && !p.member ? null : () => void this.host.openShared(p.id).then(() => this.visible && this.reload()),
             );
             card.classList.add('shared');
             const sb = this.statusBadge(`share:${p.id}`);
@@ -1515,6 +1525,32 @@ export class ProjectsHub {
     }
   }
 
+  /**
+   * The window is in front again (#560): an invitation may have arrived (or been revoked) meanwhile – the
+   * invitations are read again (one query, at most every 30 s) and, when they changed, the lists are drawn
+   * again; the focus stays on the same control (or the lists wait for their next drawing).
+   */
+  private async refreshInvites() {
+    if (!this.visible || this.loading || this.inviteBusy || Date.now() - this.invitesReadAt < 30_000) return;
+    this.invitesReadAt = Date.now();
+    const gen = ++this.invitesGen;
+    const next = await Promise.resolve()
+      .then(() => this.host.cloud.listInvites())
+      .catch(() => null);
+    if (!next || !this.visible || this.loading || this.inviteBusy || gen !== this.invitesGen) return;
+    const list = next.filter((v) => !this.answered.has(v.pid));
+    if (JSON.stringify(list) === JSON.stringify(this.invites)) return;
+    const lists = this.body.querySelector<HTMLElement>('.hub-lists');
+    const f = document.activeElement;
+    const inLists = !!lists && !!f && lists.contains(f);
+    const label = inLists ? f!.getAttribute('aria-label') : null;
+    // A control without a name (or a question open in a card) would lose the focus: drawn next time.
+    if (inLists && !label) return;
+    this.invites = list;
+    this.renderLists();
+    if (label) Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).find((e) => e.getAttribute('aria-label') === label)?.focus();
+  }
+
   /** An invitation (D-191): the title (text), who invites (verified e-mail), „Přijmout“ / „Odmítnout“. */
   private inviteCard(v: Invitation): HTMLElement {
     const card = h('article', 'hub-card hub-invite');
@@ -1553,16 +1589,27 @@ export class ProjectsHub {
     if (this.inviteBusy) return;
     this.inviteBusy = true;
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-invite .btn'))) b.disabled = true;
+    let done = true;
     try {
       await this.host.cloud.answerInvite(v.pid, answer);
       this.inviteMsg = answer === 'joined' ? `Projekt „${v.title}“ je mezi sdílenými (Sdíleno se mnou).` : `Pozvánka do „${v.title}“ je odmítnutá.`;
     } catch (e) {
       // InviteGoneError (firestore.ts – not loaded here): its own message says why.
-      this.inviteMsg = e instanceof Error && e.name === 'InviteGoneError' ? e.message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
+      done = e instanceof Error && e.name === 'InviteGoneError';
+      this.inviteMsg = done ? (e as Error).message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
     } finally {
       this.inviteBusy = false;
     }
-    if (this.visible) await this.reload();
+    // Answered (or no longer valid): its card goes at once (#560) – the other lists follow when read again.
+    if (done) {
+      this.answered.add(v.pid);
+      this.invites = this.invites.filter((x) => x.pid !== v.pid);
+    }
+    if (this.visible) {
+      this.renderLists();
+      this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+      await this.reload();
+    }
     this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
   }
 

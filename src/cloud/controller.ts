@@ -817,6 +817,22 @@ export class CloudController {
         else if (this.remoteReadError !== null && st === 'online') this.setStatus('error', REMOTE_READ_FAILED, this.remoteReadError);
         else this.setStatus(st, m);
       },
+      // No access any more while open (#559: removed, the link switched off) – read-only at once and said why;
+      // null = connected again with the same role (another role reopens the project, roleChanged).
+      access: (message: string | null) => {
+        const s = current();
+        if (!s) return;
+        this.host.setReadOnly(s.role === 'viewer' || !!s.noAccess || this.holdReadOnly || this.remoteApplyFailed || this.docTooNew);
+        if (message) {
+          this.setStatus('error', message);
+          const title = this.info?.title ? ` „${iso(cleanShortText(this.info.title, 120))}“` : '';
+          const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí.';
+          void notify(`Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`);
+        } else {
+          this.setStatus('online');
+          if (s.role !== 'viewer') void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
+        }
+      },
       roleChanged: (role: Role) => {
         if (!current()) return;
         const pid = this.info?.pid;
@@ -873,7 +889,7 @@ export class CloudController {
     } finally {
       this.holdReadOnly = false;
       const s = this.session;
-      this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed || this.docTooNew));
+      this.host.setReadOnly(!!s && (s.role === 'viewer' || !!s.noAccess || this.remoteApplyFailed || this.docTooNew));
     }
   }
 
@@ -1327,7 +1343,7 @@ export class CloudController {
       try {
         r = await this.host.saveConflictCopy(file, BOTH_CHANGED, uid);
       } finally {
-        if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed || this.docTooNew);
+        if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || !!s.noAccess || this.remoteApplyFailed || this.docTooNew);
       }
       if (!live()) return 'stale';
       if (r !== true) {
@@ -1548,7 +1564,7 @@ export class CloudController {
       el.hidden = true;
       return;
     }
-    const role = this.info.role === 'viewer' ? 'jen pro čtení' : this.info.role === 'owner' ? 'sdílíte' : 'úpravy';
+    const role = this.info.role === 'viewer' || this.session?.noAccess ? 'jen pro čtení' : this.info.role === 'owner' ? 'sdílíte' : 'úpravy';
     const where = this.info.local ? 'Lokální spolupráce' : this.info.role === 'owner' ? 'Sdíleno živě' : `Sdílí ${this.info.ownerName || 'kolega'}`;
     const st = this.status === 'online' ? 'synchronizováno' : this.status === 'offline' ? 'offline – změny se odešlou po připojení' : `chyba: ${this.statusMsg}`;
     el.hidden = false;
@@ -1561,6 +1577,8 @@ export class CloudController {
   shareMenuItems(): MenuItem[] {
     const owner = this.info?.role === 'owner' && !this.info.local;
     const items: MenuItem[] = [];
+    // A Správce manages the people and the link like the owner (D-183, #560).
+    if (this.isGuest && this.info?.member === 'admin') items.push({ label: 'Sdílení…', disabled: !this.configured, action: () => this.openShare() });
     if (this.isGuest) items.push({ label: 'Odpojit se od sdíleného projektu', action: () => void this.leave() });
     else items.push({ label: owner ? 'Sdílení…' : 'Sdílet s kolegy…', disabled: !this.configured, action: () => void this.startSharing() });
     if (owner) items.push({ label: 'Ukončit sdílení', danger: true, action: () => void this.stopSharing() });
@@ -1777,6 +1795,8 @@ export class CloudController {
             changed: (list) => {
               if (this.info === info) info.people = list;
             },
+            // As the server has it now (#560): accepted or declined since the project was opened.
+            fresh: connectivity.online ? readTeam(pid, true).then(readPeople) : undefined,
           }),
         );
       }

@@ -24,7 +24,7 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
+import { clientId, EarlierWriteArrived, NO_ACCESS_INVITED, NO_ACCESS_PEOPLE, NoAccessError, Peer, PresenceInfo, readPresence, RoleChangedError, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
@@ -197,12 +197,14 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
 
 /**
  * The team of a project (D-183): {} when there is none or the account may not read it (not the owner and
- * not in it, or rules older than D-183). Another error (no connection) is thrown.
+ * not in it, or rules older than D-183). Another error (no connection) is thrown. `server`: never the
+ * device's cache (what the people are now – the sharing dialog, an access check, #560).
  */
-export async function readTeam(pid: string): Promise<Record<string, unknown>> {
+export async function readTeam(pid: string, server = false): Promise<Record<string, unknown>> {
   const { db, F } = await firebase();
   try {
-    const t = await F.getDoc(F.doc(db, 'teams', pid));
+    const ref = F.doc(db, 'teams', pid);
+    const t = await (server ? F.getDocFromServer(ref) : F.getDoc(ref));
     return t.exists() ? ((t.data() ?? {}) as Record<string, unknown>) : {};
   } catch (e) {
     if (errCode(e) === 'permission-denied') return {};
@@ -249,12 +251,12 @@ async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
     const { db, F } = await firebase();
     const visited = await F.getDocsFromServer(F.query(F.collection(db, 'projects'), F.where('visitors', 'array-contains', user.uid)));
     if (visited.docs.some((d) => d.id === pid)) return new NoAccessError();
-    // Not among the visited projects (adding the account to `visitors` may have failed once): the rules
-    // published since let a project that does not exist be read – then a deleted one would not have been
-    // denied, so the link is switched off. Which rules apply is seen on an id nobody uses (+1 read).
+    // Not among the visited projects (an accepted person never is, D-191): the rules published since let a
+    // project that does not exist be read – then a deleted one would not have been denied, so the account
+    // was removed from the people (or sharing is ending). Which rules apply is seen on an id nobody uses (+1 read).
     try {
       await F.getDocFromServer(F.doc(db, 'projects', `zz${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')}`));
-      return new NoAccessError();
+      return await peopleReason(user, pid);
     } catch (e) {
       if (errCode(e) === 'permission-denied') return new SharedGoneError(); // the earlier rules: as before
       throw e;
@@ -262,6 +264,23 @@ async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
   } catch (e) {
     return e instanceof Error ? e : new Error(String(e));
   }
+}
+
+/**
+ * Why an account that is not among the visitors has no access (#560): removed and invited again (its new
+ * invitation waits – +1 read), otherwise removed (or left) or sharing ended. Never „the link was switched off“.
+ */
+async function peopleReason(user: CloudUser, pid: string): Promise<NoAccessError> {
+  const email = verifiedEmail(user);
+  if (email) {
+    try {
+      const { db, F } = await firebase();
+      if ((await F.getDocFromServer(F.doc(db, 'invites', inviteId(pid, email)))).exists()) return new NoAccessError(NO_ACCESS_INVITED);
+    } catch {
+      /* not readable (none): removed */
+    }
+  }
+  return new NoAccessError(NO_ACCESS_PEOPLE);
 }
 
 /** What the account is asked before a project is opened through a link for the first time (D-191). */
@@ -306,7 +325,7 @@ export async function joinCloudProject(user: CloudUser, pid: string, confirm?: (
   // for a visitor, and for one who is asked below as it will once confirmed – never for an accepted person
   // who never confirmed it (the rules would refuse its writes).
   const role = roleOf({ owner: x.owner, link: x.link, visitors: visited || !info.member ? [user.uid] : [], ...team }, user);
-  if (!role) throw new NoAccessError();
+  if (!role) throw await peopleReason(user, pid);
   if (role === 'owner') {
     // The owner's verified e-mail shown to link holders (D-191): written once, or after the address changed.
     const email = verifiedEmail(user);
@@ -575,6 +594,7 @@ export class FirestoreTransport implements Transport {
       await this.connect(h, currentState);
     } catch (e) {
       // A failed attempt leaves nothing running (the session retries later).
+      this.h = null;
       for (const u of this.unsubs) u();
       this.unsubs = [];
       throw e;
@@ -599,9 +619,12 @@ export class FirestoreTransport implements Transport {
     const version = String(pd.stateVersion ?? '');
     // The role as the server has it now (the owner may have changed the link since it was cached).
     // None (removed, left, or only a link never confirmed – D-191): no access, said as such (not „offline“).
-    const roleNow = roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...(await readTeam(this.pid)) }, this.user);
-    if (!roleNow) throw new NoAccessError();
+    const team = await readTeam(this.pid);
+    const roleNow = roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...team }, this.user);
+    if (!roleNow) throw await peopleReason(this.user, this.pid);
     h.role?.(roleNow);
+    this.h = h;
+    this.role = roleNow;
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -680,6 +703,8 @@ export class FirestoreTransport implements Transport {
       const onErr = (first: () => boolean) => (err: Error) => {
         h.status('error', err.message);
         if (first()) reject(err);
+        // Refused while connected: the access may have changed (#559).
+        else if (errCode(err) === 'permission-denied') void this.recheck();
       };
       this.unsubs.push(
         F.onSnapshot(
@@ -752,8 +777,77 @@ export class FirestoreTransport implements Transport {
         h.peers(peers);
       }),
     );
+    // 4. the account's place among the people (#559): a changed role, a removal or the end of sharing is seen
+    // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
+    // when it starts, then one per change of the people. A change that differs from the role the session has
+    // is checked on the server first (the link may give a role too).
+    if (roleNow !== 'owner' && memberRole(team, this.user)) {
+      this.unsubs.push(
+        F.onSnapshot(
+          F.doc(db, 'teams', this.pid),
+          (snap) => {
+            if (snap.metadata.fromCache) return;
+            const t = snap.exists() ? ((snap.data() ?? {}) as Record<string, unknown>) : {};
+            if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) void this.recheck();
+          },
+          // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why.
+          () => void this.recheck(),
+        ),
+      );
+    }
     this.heartbeat = window.setInterval(() => this.me && void this.writePresence(), 15_000);
     window.addEventListener('beforeunload', this.onUnload);
+  }
+
+  /** The handlers of the connection running now (null = not connected). */
+  private h: TransportHandlers | null = null;
+  /** The account's role this connection was made with. */
+  private role: Role | null = null;
+  private checking = false;
+
+  /**
+   * The server may have changed the account's access while connected (#559): the people changed, a read or a
+   * write was refused. Asked on the server (the project, its team – 2 reads; a refused read as at
+   * connecting); a change is reported once through `access` – nothing when it can't be asked now (offline:
+   * the next connection asks anyway).
+   */
+  private async recheck() {
+    const h = this.h;
+    if (!h || this.checking) return;
+    this.checking = true;
+    try {
+      const e = await this.accessNow();
+      if (!e || this.h !== h) return;
+      // Reported once: the same role is not reported again on the next change of the people.
+      if (e instanceof RoleChangedError) this.role = e.role;
+      h.access?.(e);
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private async accessNow(): Promise<Error | null> {
+    const { db, F } = await firebase();
+    let proj;
+    try {
+      proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+    } catch (e) {
+      if (errCode(e) !== 'permission-denied') return null;
+      const why = await deniedReason(this.user, this.pid);
+      return why instanceof NoAccessError || why instanceof SharedGoneError ? why : null;
+    }
+    if (!proj.exists()) return new SharedGoneError();
+    const pd = proj.data() ?? {};
+    if (this.owner && pd.owner !== this.owner) return new SharedGoneError();
+    let team;
+    try {
+      team = await readTeam(this.pid, true);
+    } catch {
+      return null;
+    }
+    const role = roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...team }, this.user);
+    if (!role) return peopleReason(this.user, this.pid);
+    return role !== this.role ? new RoleChangedError(role) : null;
   }
 
   /** Outgoing updates go through the local sync queue (see session.ts), not directly. */
@@ -822,7 +916,11 @@ export class FirestoreTransport implements Transport {
       }
       batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
       const commit = batch.commit();
-      const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes));
+      const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes)).catch((e: unknown) => {
+        // Refused: the account's access may have changed since it connected (#559) – checked, reported once.
+        if (errCode(e) === 'permission-denied') void this.recheck();
+        throw e;
+      });
       if (!ok) {
         // Confirmed later (a slow link): its items are acknowledged then, never sent again (G4 C1).
         // Only items wholly in this commit: one spread over several may have lost its earlier parts
@@ -942,6 +1040,7 @@ export class FirestoreTransport implements Transport {
   }
 
   async stop() {
+    this.h = null;
     for (const u of this.unsubs) u();
     this.unsubs = [];
     clearInterval(this.heartbeat);
