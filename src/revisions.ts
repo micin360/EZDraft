@@ -248,6 +248,7 @@ export class Revisions {
 
   /** Accepts the current text as the baseline (after load or remote changes) without marking anything. */
   accept(blocks: Block[]) {
+    // A change not tracked here (a collaborator's, a project loaded): its element's earlier text is no way back.
     for (const b of blocks) if (this.last.has(b.id) && this.last.get(b.id) !== b.text) this.orig.delete(b.id);
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
   }
@@ -289,7 +290,7 @@ export class Revisions {
       }
     }
     if (carryAnchors(lock, this.last, blocks, 'join')) changed = true;
-    this.accept(blocks);
+    this.last = new Map(blocks.map((b) => [b.id, b.text]));
     return changed;
   }
 
