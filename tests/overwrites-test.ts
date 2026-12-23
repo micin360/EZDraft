@@ -837,6 +837,7 @@ for (const restarts of [false, true]) {
       const i = rnd(2);
       const d = side[i];
       if (restarts && !rnd(7)) {
+        read(i); // (what arrived is read within 16 ms – `scheduleRemote`)
         const next = dev(rnd(2) ? client++ : 1_000 - client++, d.d.rows);
         next.anc.load([...d.d.rows.values()]);
         Y.applyUpdate(next.e.doc, Y.encodeStateAsUpdate(d.e.doc), REMOTE_ORIGIN);
@@ -873,6 +874,8 @@ for (const restarts of [false, true]) {
         log.push(`r${i ? 'b' : 'a'}`);
       }
     }
+    // The outbox of both delivers every update as it was written.
+    side.forEach((d, i) => side[1 - i].out.slice(side[1 - i].sent).forEach(({ u }) => Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN)));
     const rounds = converge(side[0].e, side[1].e);
     const p = side[0].e.read(base());
     const day = day1(p)!;
