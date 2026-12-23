@@ -163,7 +163,7 @@ function joinVectors(a: Record<string, number> | undefined, b: Record<string, nu
   const y = Object.entries(b ?? {});
   const out: Record<string, number> = {};
   for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    for (const [w, n] of [x[i], y[i]]) if (w !== undefined && !(Object.prototype.hasOwnProperty.call(out, w) && out[w] >= n)) out[w] = n;
+    for (const e of [x[i], y[i]]) if (e && !(Object.prototype.hasOwnProperty.call(out, e[0]) && out[e[0]] >= e[1])) out[e[0]] = e[1];
   }
   return out;
 }
