@@ -1,5 +1,5 @@
 {
- "level": 36,
+ "level": 37,
  "shape": {
   "Project": [
    "alts",
@@ -464,6 +464,7 @@
   "Project.research.notes": [
    "aka",
    "created",
+   "fm",
    "id",
    "kind",
    "links",
@@ -491,6 +492,33 @@
    "character",
    "general",
    "location"
+  ],
+  "Project.research.notes.fm": [
+   "c",
+   "e",
+   "k",
+   "n",
+   "s"
+  ],
+  "Project.research.notes.fm.k=": [
+   "bold",
+   "footnote",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.research.notes.fm.c=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
+  "Project.research.notes.fm.n": [
+   "id",
+   "text"
   ],
   "Project.research.notes.zotero": [
    "coll",
