@@ -2366,7 +2366,9 @@ export class BeatBoard {
       col.style.setProperty('--c', g.act.color);
       const head = h('button', 'ab-col-head' + (this.sel?.kind === 'act' && this.sel.id === g.act.id ? ' selected' : ''));
       head.type = 'button';
-      head.append(h('strong', '', g.act.name || `${this.season?.word() ?? 'Akt'} ${g.index + 1}`), h('span', 'muted small', `${fmtMin(g.start)}–${fmtMin(g.end)} min · ${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
+      // A season's episode (#361): its cards only – the minutes of a column mean nothing there.
+      const span = this.season?.word() ? '' : `${fmtMin(g.start)}–${fmtMin(g.end)} min · `;
+      head.append(h('strong', '', g.act.name || `${this.season?.word() ?? 'Akt'} ${g.index + 1}`), h('span', 'muted small', `${span}${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
       const epNote = this.season?.colNote(g.act.id);
       if (epNote) head.append(h('span', 'small ab-ep', epNote));
       const ap = paces[g.index];

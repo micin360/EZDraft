@@ -101,3 +101,7 @@ dialog.season-dialog[open] {
 body[data-season='season'] .ws[data-workspace]:not([data-workspace='beats'], [data-workspace='bible'], [data-workspace='research']) {
   display: none;
 }
+/* …and no panel of scenes (it has no script). */
+body[data-season='season'] #sidebar {
+  display: none;
+}
