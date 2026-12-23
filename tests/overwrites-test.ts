@@ -775,6 +775,20 @@ for (const switches of [1, 2, 5]) {
   eq('an alternate edited meanwhile stays', a.e.read(base()).alts?.map((x) => x.text), ['Přepsaná alternativa']);
 }
 
+// Two pushes over a collaborator's edit not read yet: the second one does not take their field back either.
+{
+  const { a, b } = pairDev(1, 2);
+  const p = clone(b.e.read(base()));
+  change(a.e, (q) => (day1(q)!.title = 'Den A'));
+  send(a.e, b.e); // arrives, not read yet
+  day1(p)!.notes = 'P';
+  b.e.pushData(p);
+  day1(p)!.notes = 'Poznámka';
+  b.e.pushData(p);
+  const f = b.e.read(base());
+  eq('two pushes over an unread edit: both fields', [day1(f)?.title, day1(f)?.notes, values(f)], ['Den A', 'Poznámka', []]);
+}
+
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
 // device's own field with its last value and no record, and of the field both write no last value lost.
 {

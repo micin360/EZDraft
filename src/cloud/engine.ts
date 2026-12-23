@@ -554,7 +554,7 @@ export class SyncEngine {
   noWrites = false;
   /** Concurrent edits of one item (#562): set by a session that may write (`watchOverwrites`); none = as before. */
   concurrent: ConcurrentHooks | null = null;
-  /** The raw value of each item as this session last read or wrote it (#562: has a collaborator changed it since?). */
+  /** The raw value of each item as the project here last had it – read or pushed (#562: has a collaborator changed it since?). */
   private docSeen = new Map<string, string>();
   /**
    * Entries this session wrote since its last read (#573): they are its project's own, so their absence is a deletion
@@ -1345,7 +1345,9 @@ export class SyncEngine {
         if (m) {
           this.map(col).set(key, m.value);
           this.addRecords(m.records);
-          this.docSeen.set(k, m.value);
+          // The project here still has its own value: the next push before a read merges against it again – against
+          // the merged one the collaborator's fields would look changed back here (#571).
+          this.docSeen.set(k, v);
           this.shadowKV.set(k, v);
           continue;
         }
@@ -1588,7 +1590,8 @@ export class SyncEngine {
     const imgs = this.doc.getMap<string>(IMG_MAP);
     for (const [h, s] of pairs) if (!known.has(h) || !this.image(h)) imgs.set(h, s);
     // Changed by a collaborator since this session saw it (#562): merged as any item (its images are apart).
-    let own = stableStringify(item);
+    const mine = stableStringify(item);
+    let own = mine;
     const there = this.map(col).get(key);
     const seen = this.docSeen.get(k);
     const m = this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen && there !== own ? this.concurrent.merge(col, key, seen, own, there) : null;
@@ -1597,7 +1600,7 @@ export class SyncEngine {
       this.addRecords(m.records);
     }
     this.map(col).set(key, own);
-    this.docSeen.set(k, own);
+    this.docSeen.set(k, mine); // (what the project here has – as in pushData)
     this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
     const kept = new Set(refs);
     for (const h of before) if (!kept.has(h)) dropped?.add(h);
