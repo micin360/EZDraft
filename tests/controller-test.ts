@@ -8,7 +8,7 @@ import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
-import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
+import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { withWriteLevel, writeLevelOf } from '../src/caps';
 import { layout, moveCards } from '../src/canvas';
@@ -3407,6 +3407,95 @@ for (const role of ['owner', 'editor'] as const) {
   eq('G4 #234 first sign-in (nobody before): kept', ctrl.pendingShared, 'PRESTART234');
   ctrl.pendingShared = null;
   cu.setUser(u0);
+}
+
+
+// #559: the server changed the account's access while a colleague's project is open.
+{
+  const until = async (c: () => boolean, ms = 2_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !c()) await wait(5);
+    return c();
+  };
+  /** A transport whose handlers the test holds; `refuse` = the next connections fail with it. */
+  class GateTransport implements Transport {
+    h: TransportHandlers | null = null;
+    refuse: Error | null = null;
+    starts = 0;
+    async start(h: TransportHandlers) {
+      this.starts++;
+      if (this.refuse) throw this.refuse;
+      this.h = h;
+      h.status('online');
+    }
+    send() {}
+    presence() {}
+    async stop() {
+      this.h = null;
+    }
+  }
+  const me = { uid: 'u1', name: 'Eva', photo: null, color: '#000' };
+
+  // a) The session: another role -> reopened with it (the same role, nothing); sharing ended -> gone.
+  {
+    const t = new GateTransport();
+    const got: string[] = [];
+    const s = new CollabSession(t, 'editor', me, { remote() {}, peers() {}, status() {}, roleChanged: (r) => void got.push(`role:${r}`), gone: () => void got.push('gone'), access: (m) => void got.push(`access:${m}`) });
+    await s.start(project());
+    t.h!.access!(new RoleChangedError('editor'));
+    t.h!.access!(new RoleChangedError('viewer'));
+    t.h!.access!(new SharedGoneError());
+    await wait(10);
+    eq('#559 session: another role -> reopened with it, the same role -> nothing; ended -> gone', got, ['role:viewer', 'gone']);
+    await s.stop();
+  }
+
+  // b) The controller: no access now -> read-only at once with a clear message; back -> editable again.
+  {
+    connectivity.report(true);
+    await ctrl.leave();
+    local = project();
+    editorBlocks = clone(local.blocks);
+    const t = new GateTransport();
+    const s = new CollabSession(t, 'editor', me, priv.events() as never);
+    priv.session = s;
+    priv.sessionLoads = priv.loads;
+    await s.start(clone(local));
+    priv.loaded = true;
+    priv.info = { pid: null, title: 'Film', role: 'editor', link: 'off', local: true, ownerName: 'A' };
+    priv.renderStatus();
+    readOnly = false;
+    alerts.length = 0;
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    await until(() => readOnly && alerts.length > 0);
+    eq('#559 no access while open: read-only at once', [readOnly, s.noAccess, s.isConnected], [true, NO_ACCESS_PEOPLE, false]);
+    eq('#559 … the status says why (and „jen pro čtení“)', [statusEl().textContent.includes(NO_ACCESS_PEOPLE), statusEl().textContent.includes('jen pro čtení')], [true, true]);
+    eq('#559 … a message says so and that the unsent edits stay', alerts.some((a) => a.includes('„Film“ je teď jen pro čtení') && a.includes(NO_ACCESS_PEOPLE) && a.includes('zůstává v tomto zařízení')), true);
+    await until(() => t.starts >= 2);
+    eq('#559 … tried again at once, refused: still read-only', [t.starts >= 2, readOnly], [true, true]);
+    t.refuse = null;
+    alerts.length = 0;
+    connectivity.report(false);
+    connectivity.report(true);
+    await until(() => !readOnly);
+    eq('#559 access back: editable again, said', [readOnly, s.noAccess, s.isConnected, alerts.some((a) => a.includes('se vrátil'))], [false, '', true, true]);
+    eq('#559 … the status shows editing again', statusEl().textContent.includes('úpravy · synchronizováno'), true);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // c) #560 point 4: an accepted Správce opens the Sharing dialog from the menu; an editor does not have it.
+  {
+    await open('editor', project());
+    const info = { pid: 'PADMIN560', title: 'Kolegův', role: 'editor', link: 'off', local: false, ownerName: 'A', people: [], member: 'admin' };
+    priv.info = info;
+    const labels = () => ctrl.shareMenuItems().map((i) => i.label);
+    eq('#560 4: a Správce has „Sdílení…“ in the menu', labels().includes('Sdílení…'), true);
+    priv.info = { ...info, member: 'editor' };
+    eq('#560 4: an editor does not', labels().includes('Sdílení…'), false);
+    await ctrl.leave();
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

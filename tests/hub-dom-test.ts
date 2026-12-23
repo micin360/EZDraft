@@ -355,8 +355,9 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   answerFails = Object.assign(new Error('Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.'), { name: 'InviteGoneError' });
   btns()[0].click();
   await settle(30);
-  eq('D-191 Hub: no longer valid – said', [answered, document.querySelector('.hub-invite-msg')?.textContent], [['pInv1:joined'], 'Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.']);
+  eq('D-191 Hub: no longer valid – said, its card gone (#560 3)', [answered, card(), document.querySelector('.hub-invite-msg')?.textContent], [['pInv1:joined'], null, 'Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.']);
   answerFails = null;
+  await hub.show(); // a new visit (the invitation sent again)
   btns()[0].click();
   await settle(30);
   eq('D-191 Hub: accepted – the card gone, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv1:joined', null, 'Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).']);
@@ -370,8 +371,56 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Odmítnout')!.click();
   await settle(30);
   eq('D-191 Hub: declined after asking', [answered.at(-1), card()], ['pInv2:declined', null]);
+  // #560 3: the card goes as soon as the answer is confirmed – not only when the lists are read again (slow,
+  // or a late list that still has it).
+  {
+    waiting = [{ pid: 'pInv3', title: 'Třetí', from: 'ota@example.com', at: AT }];
+    await hub.show();
+    const stale = [...waiting];
+    let release!: () => void;
+    c.listInvites = () => new Promise((r) => (release = () => r(stale)));
+    btns()[0].click();
+    await settle(30);
+    eq('#560 3: accepted – the card gone at once, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv3:joined', null, 'Projekt „Třetí“ je mezi sdílenými (Sdíleno se mnou).']);
+    release();
+    await settle(30);
+    eq('#560 3: a late list that still has it does not bring the card back', card(), null);
+    c.listInvites = async () => waiting;
+  }
+  // #560 (Pozvánky): an invitation that arrives while the page is open shows when the window comes back to
+  // the front – no new loading of the page; at most one read per 30 s.
+  {
+    waiting = [];
+    await hub.show();
+    eq('#560: no invitations – no section', sec(), null);
+    let reads = 0;
+    c.listInvites = async () => (reads++, waiting);
+    waiting = [{ pid: 'pInv4', title: 'Čtvrtý', from: 'ota@example.com', at: AT }];
+    (hub as unknown as { invitesReadAt: number }).invitesReadAt = 0;
+    window.dispatchEvent(new Event('focus'));
+    await settle(30);
+    eq('#560: the window back in front – the new invitation shown', [reads, sec()?.querySelector('h2')?.textContent, card()?.querySelector('.hub-title')?.textContent], [1, 'Pozvánky', 'Čtvrtý']);
+    window.dispatchEvent(new Event('focus'));
+    await settle(30);
+    eq('#560: … read again at most every 30 s', reads, 1);
+    waiting = [];
+  }
   waiting = [];
   c.listInvites = async () => [];
+  // #560 5: a shared project that no longer opens (removed from its people): the lists are read again, so
+  // its card does not stay.
+  {
+    const sh = (id: string) => ({ id, title: `R ${id}`, owner: 'u2', ownerName: 'Kolega', link: 'off', updatedAt: 1, people: [], member: 'viewer' });
+    let listed = [sh('rm1')];
+    (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => listed;
+    await hub.show();
+    const open = () => [...document.querySelectorAll<HTMLElement>('.hub-card.shared')].find((x) => x.querySelector('.hub-title')!.textContent === 'R rm1')?.querySelector<HTMLButtonElement>('.hub-open');
+    listed = []; // removed meanwhile: the opening fails (host.openShared tells why), the hub stays
+    open()!.click();
+    await settle(30);
+    eq('#560 5: the opening failed – the card of a project no longer shared is gone', open(), undefined);
+    (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
+  }
   // „Opustit projekt…“ only on a project the account accepted (not one opened through a link).
   const sh = (id: string, member: string | null) => ({ id, title: `L ${id}`, owner: 'u2', ownerName: 'Kolega', ownerEmail: 'k@example.com', link: 'view', updatedAt: 1, people: [], member });
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [sh('lm1', 'editor'), sh('lm2', null)];

@@ -296,5 +296,85 @@ host.close();
   eq('people: without the right to manage – read only', [!!box.querySelector('input'), !!box.querySelector('select'), box.querySelector('.people-role-text')!.textContent], [false, false, 'Čtenář']);
 }
 
+
+// #560 points 1 and 2: the dialog shows the people as the server has them when it opens (accepted or declined
+// since the project was opened), and „Poslat znovu“ never says an invitation waits for someone who declined.
+{
+  const opened: Person[] = [
+    { email: 'b@example.com', role: 'editor', status: 'pending' },
+    { email: 'c@example.com', role: 'viewer', status: 'pending' },
+  ];
+  let server: Person[] = [
+    { email: 'b@example.com', role: 'editor', status: 'joined' },
+    { email: 'c@example.com', role: 'viewer', status: 'declined' },
+  ];
+  let resolve!: (l: Person[]) => void;
+  const fresh = new Promise<Person[]>((r) => (resolve = r));
+  const changed: Person[][] = [];
+  const box = peopleSection({
+    people: opened,
+    manage: true,
+    ownEmails: ['me@example.com'],
+    calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
+    changed: (l) => void changed.push(l),
+    fresh,
+  });
+  document.body.append(box);
+  const row = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
+  const status = (email: string) => row(email).querySelector('.people-status')?.textContent ?? '';
+  const buttons = (email: string) => [...row(email).querySelectorAll('button')].map((b) => b.textContent);
+  eq('#560 1/2: before the fresh read – the list the project was opened with', [status('b@example.com'), status('c@example.com')], ['Čeká na přijetí', 'Čeká na přijetí']);
+  // The owner focuses c's role meanwhile: the focus stays on it when the rows are drawn again.
+  row('c@example.com').querySelector('select')!.focus();
+  resolve(server.map((p) => ({ ...p })));
+  await settle(20);
+  eq('#560 2: accepted – no „Čeká na přijetí“, only „Odebrat“', [status('b@example.com'), buttons('b@example.com')], ['', ['Odebrat']]);
+  eq('#560 1: declined – „Odmítl(a) pozvánku“ and „Pozvat znovu“', [status('c@example.com'), buttons('c@example.com')], ['Odmítl(a) pozvánku', ['Pozvat znovu', 'Odebrat']]);
+  eq('#560 1/2: the fresh list is passed on (the dialog keeps it)', changed.length, 1);
+  eq('#560: the focus stays on the same control', document.activeElement?.getAttribute('aria-label'), 'Role – c@example.com');
+  box.remove();
+}
+// „Poslat znovu“ when the person declined (or accepted) meanwhile: said as the server has it, nothing promised.
+{
+  let server: Person[] = [{ email: 'c@example.com', role: 'viewer', status: 'pending' }];
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: [],
+    calls: {
+      update: async (change) => {
+        server = [{ email: 'c@example.com', role: 'viewer', status: 'declined' }]; // declined just before
+        return (server = change(server));
+      },
+      otherProjects: async () => [],
+    },
+  });
+  document.body.append(box);
+  const say = () => box.querySelector('.acc-error')!.textContent;
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Poslat znovu')!.click();
+  await settle(20);
+  eq('#560 1: „Poslat znovu“ to someone who declined meanwhile – said so, no false „čeká“', [say().includes('mezitím odmítl(a)'), say().includes('čeká v jeho EZDraftu'), !!box.querySelector('.people-declined')], [true, false, true]);
+  box.remove();
+}
+// A fresh read that arrives after a write is older than the written list: ignored.
+{
+  let server: Person[] = [{ email: 'b@example.com', role: 'editor', status: 'pending' }];
+  let resolve!: (l: Person[]) => void;
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: [],
+    calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
+    fresh: new Promise<Person[]>((r) => (resolve = r)),
+  });
+  document.body.append(box);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
+  await settle(20);
+  resolve([{ email: 'b@example.com', role: 'editor', status: 'pending' }]);
+  await settle(20);
+  eq('#560: a fresh read older than a write is not shown', box.querySelectorAll('.people-row').length, 0);
+  box.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
