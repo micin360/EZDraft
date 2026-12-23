@@ -303,6 +303,31 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   eq('B9 a colour picked: highlighted, remembered for Ctrl+Shift+A, palette closed', [fm().a?.some((m: Span) => m.k === 'highlight' && m.c === 'pink'), getSetting('formatColor'), pal.hidden], [true, 'pink', true]);
   btn('fmt-clear').click();
   eq('B10 Vymazat formátování', fm(), {});
+  // #487: the palette from the keyboard – the arrows move between its colours (round), Home / End, Esc back.
+  {
+    select('a', 0, 'a', 4);
+    btn('fmt-hl-more').focus();
+    btn('fmt-hl-more').click();
+    const on = () => (document.activeElement as HTMLElement | null)?.getAttribute('aria-label');
+    const press = (key: string) => {
+      const e = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    eq('B10a from the keyboard: the focus on the colour in use', on(), 'Růžová');
+    const seen = [press('ArrowRight'), on(), press('ArrowDown'), on(), press('ArrowLeft'), on(), press('ArrowUp'), on()];
+    eq('B10b arrows right / down to the next, left / up to the previous', seen, [true, 'Oranžová', true, 'Fialová', true, 'Oranžová', true, 'Růžová']);
+    press('End');
+    const end = on();
+    press('ArrowRight');
+    const round = on();
+    press('ArrowLeft');
+    eq('B10c End, then round to the first and back', [end, round, on()], ['Bez zvýraznění', 'Žlutá', 'Bez zvýraznění']);
+    press('Home');
+    eq('B10d Home', on(), 'Žlutá');
+    press('Escape');
+    eq('B10e Esc: closed, the focus back on its button', [pal.hidden, on()], [true, 'Barva zvýraznění']);
+  }
   root.contentEditable = 'false';
   notifyFormat();
   eq('B11 read-only: the buttons are disabled', btn('fmt-bold').disabled, true);
@@ -314,10 +339,30 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   select('a', 2);
   notifyFormat();
   eq('B13 the bubble: none without a selection', [bar.el.classList.contains('bubble'), bar.el.hidden], [true, true]);
+  // #487: a selection in the first line under the editor's bars – the bubble goes below it, never over the bars.
+  {
+    const rangeBox = Range.prototype.getBoundingClientRect;
+    const viewBox = view.getBoundingClientRect;
+    Range.prototype.getBoundingClientRect = () => ({ left: 300, top: 130, bottom: 150, right: 360, width: 60, height: 20, x: 300, y: 130, toJSON: () => ({}) }) as DOMRect;
+    view.getBoundingClientRect = () => ({ left: 0, top: 120, bottom: 800, right: 1000, width: 1000, height: 680, x: 0, y: 120, toJSON: () => ({}) }) as DOMRect;
+    try {
+      select('a', 0, 'a', 4);
+      notifyFormat();
+      const top = parseFloat(bar.el.style.top);
+      eq('B13a the bubble shown below the selection, not above the script’s area', [bar.el.hidden, top >= 150, top >= 120], [false, true, true]);
+    } finally {
+      Range.prototype.getBoundingClientRect = rangeBox;
+      view.getBoundingClientRect = viewBox;
+    }
+    select('a', 2);
+    notifyFormat();
+  }
   setSetting('formatBar', 'bottom');
   eq('B15 the commands in the palette registry with their keys', ['bold', 'italic', 'underline', 'strike', 'highlight', 'clear'].map((k) => getCommand(`format.${k}`)?.keys ?? null), ['Ctrl+B', 'Ctrl+I', 'Ctrl+U', 'Ctrl+Shift+X', 'Ctrl+Shift+A', null]);
   eq('B16 the bubble above the selection, centred', bubbleAt({ left: 100, top: 300, bottom: 320, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800 }), { x: 40, y: 252 });
   eq('B17 … below it when there is no room above, inside the window', bubbleAt({ left: 950, top: 10, bottom: 30, width: 40 }, { w: 200, h: 40 }, { w: 1000, h: 800 }), { x: 792, y: 38 });
+  eq('B18 the script’s area starting lower (the bars above it): below the selection, not over the bars', bubbleAt({ left: 100, top: 130, bottom: 150, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800, top: 120 }), { x: 40, y: 158 });
+  eq('B19 … room above inside the area: above it', bubbleAt({ left: 100, top: 300, bottom: 320, width: 80 }, { w: 200, h: 40 }, { w: 1000, h: 800, top: 120 }), { x: 40, y: 252 });
 }
 
 // ---- printing (dual dialogue columns; highlights only on request)
