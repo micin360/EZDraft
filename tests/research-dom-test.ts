@@ -295,6 +295,33 @@ eq('search filters the notes (also by text and quote)', items().sort(), ['Citát
   researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra.id);
   await blur();
   view.refresh();
+  // #535: the command palette opened while typing (a change came meanwhile) – the field is not drawn again while
+  // the focus is in the palette (it comes back to this very field with its caret); drawn once the field is left.
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  const typed = field('title');
+  typed.focus();
+  const extra2 = addNote(p, { title: 'Ještě od kolegy' });
+  view.refresh();
+  const pal = document.createElement('dialog');
+  pal.className = 'palette';
+  const palInput = document.createElement('input');
+  pal.append(palInput);
+  document.body.append(pal);
+  pal.setAttribute('open', '');
+  palInput.focus();
+  root.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  await settle();
+  await new Promise((r) => setTimeout(r, 10));
+  eq('#535 the focus in the command palette: the field is kept (not drawn again)', [typed.isConnected, items().includes('Ještě od kolegy')], [true, false]);
+  pal.removeAttribute('open');
+  typed.focus();
+  eq('… the focus back in the same field', document.activeElement === typed, true);
+  await blur();
+  await new Promise((r) => setTimeout(r, 10));
+  eq('… the field left: the change drawn', items().includes('Ještě od kolegy'), true);
+  researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra2.id);
+  pal.remove();
+  view.refresh();
 }
 
 // ---- read-only (an older app's level, D-114)

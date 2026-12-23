@@ -305,6 +305,9 @@ export class ResearchView {
   private fieldLeft() {
     const a = document.activeElement;
     if (a && this.root.contains(a) && a.matches(FIELD)) return;
+    // The focus in the command palette: it comes back to this field with its caret (src/focusreturn.ts) – the
+    // field is never drawn again meanwhile (#535: the focus and the caret were lost; drawn once it is left).
+    if (a?.closest('dialog.palette[open]')) return;
     this.history.seal();
     if (!this.pending) return;
     if (this.pressed) {
