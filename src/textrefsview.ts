@@ -12,7 +12,7 @@
 import { pickSource } from './citeview';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { refById, researchOf } from './research';
-import { appendCited, citedEl, citeMark, citePieces, citeTip, GONE_LABEL, GONE_TIP, insertCite, openCite, plainCiteText, removeCite, replaceCite, suggestRefs, textCites, type TextCite } from './textrefs';
+import { appendCited, citedEl, citeMark, citePieces, citeTip, GONE_LABEL, GONE_TIP, insertCite, openCite, removeCite, replaceCite, suggestRefs, textCites, type TextCite } from './textrefs';
 import { refName } from './researchview';
 import { shortcutLetter } from './keys';
 import type { Project } from './types';
@@ -316,9 +316,11 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const sel = f.value.slice(s, e);
     if (!ev.clipboardData || !textCites(sel).length) return;
     ev.preventDefault();
-    // Only marks of missing sources: the text as it is rather than nothing.
-    const readable = plainCiteText(host.project(), sel);
-    ev.clipboardData.setData('text/plain', readable.trim() ? readable : sel);
+    // A missing source's mark goes out as it is (never silently dropped from what the user copies).
+    const readable = citePieces(host.project(), sel)
+      .map((x) => ('t' in x ? x.t : x.ref ? x.label : sel.slice(x.cite.start, x.cite.end)))
+      .join('');
+    ev.clipboardData.setData('text/plain', readable);
     ev.clipboardData.setData(CITE_MIME, sel);
     if (cut && !host.readOnly() && !f.readOnly && !f.disabled) write(f.value.slice(0, s) + f.value.slice(e), s);
   };
