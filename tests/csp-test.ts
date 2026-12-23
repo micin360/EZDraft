@@ -53,6 +53,11 @@ eq('Zotero: no new address for the page nor the http plugin on the desktop', [wo
 const desk = JSON.parse(read('src-tauri', 'capabilities', 'desktop.json')) as { permissions: string[]; platforms: string[] };
 eq('Zotero: the keychain (no read command) and Zotero\'s command on the desktop only', [desk.permissions.filter((p) => /secret|zotero/.test(p)), perms.filter((p) => /secret|zotero/.test(p)), desk.platforms], [['allow-secret-set', 'allow-secret-delete', 'allow-secret-has', 'allow-zotero-get'], [], ['windows', 'macOS', 'linux']]);
 const zrs = read('src-tauri', 'src', 'zotero.rs');
+// Machine translation (#360, D-196): only the app's command reaches the services – no address for the page.
+eq('MT: no service address for the page nor the http plugin', [words(sec.csp['connect-src']).some((v) => /deepl|translation\.googleapis/.test(v)), http.allow.some((a) => /deepl|translation/.test(a.url))], [false, false]);
+eq('MT: its command on the desktop only', [desk.permissions.filter((p) => /mt-/.test(p)), perms.filter((p) => /mt-/.test(p))], [['allow-mt-translate'], []]);
+const mrs = read('src-tauri', 'src', 'mt.rs');
+eq('MT: the command\'s fixed HTTPS addresses, no redirects, the key from the keychain', [mrs.includes('pub const DEEPL_FREE: &str = "https://api-free.deepl.com/v2/translate";'), mrs.includes('pub const GOOGLE: &str = "https://translation.googleapis.com/language/translate/v2";'), mrs.includes('redirect::Policy::none()'), mrs.includes('SecretName::Translate')], [true, true, true, true]);
 eq('Zotero: the command\'s two fixed addresses, no redirects', [zrs.includes('pub const WEB: &str = "https://api.zotero.org";'), zrs.includes('pub const LOCAL: &str = "http://127.0.0.1:23119/api";'), zrs.includes('redirect::Policy::none()')], [true, true, true]);
 eq('the app\'s command uses the same folders', /const PROJECT_SCOPE: &\[&str\] = &\["\$DOCUMENT\/\*\*", "\$DESKTOP\/\*\*", "\$DOWNLOAD\/\*\*"\];/.test(rust), true);
 eq('the refusal text is the command\'s', read('src-tauri', 'src', 'localfile.rs').includes(`pub const OUTSIDE_SCOPE: &str = "${OUTSIDE_SCOPE}";`), true);

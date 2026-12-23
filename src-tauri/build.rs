@@ -1,9 +1,9 @@
 fn main() {
     // The app's own commands (src/localfile.rs, D-075) are allowed only where a capability grants
     // them (capabilities/default.json – the app's windows: main, w-*, D-161; the keychain and Zotero's
-    // commands only on the desktop – capabilities/desktop.json, D-193).
+    // commands and the machine translation's (D-196) only on the desktop – capabilities/desktop.json, D-193).
     tauri_build::try_build(
-        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&["local_write", "local_rename", "pick_folder", "grant_folder", "take_launch", "new_window", "library_list", "library_add", "library_remove", "update_status", "update_check", "update_install", "update_restart_cancel", "crash_take", "crash_clear", "open_mail", "secret_set", "secret_delete", "secret_has", "zotero_get"])),
+        tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(&["local_write", "local_rename", "pick_folder", "grant_folder", "take_launch", "new_window", "library_list", "library_add", "library_remove", "update_status", "update_check", "update_install", "update_restart_cancel", "crash_take", "crash_clear", "open_mail", "secret_set", "secret_delete", "secret_has", "zotero_get", "mt_translate"])),
     )
     .expect("failed to run tauri-build");
     test_manifest();
