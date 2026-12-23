@@ -8,11 +8,12 @@
 //! A secret's value is never logged, never part of an error (`SecretError` is a code without text), never
 //! written anywhere but the keychain. Calls into the keychain go one at a time (the Windows store does not
 //! keep concurrent calls in order).
+//!
+//! The keychain's service is the running app's identifier (its Tauri config): the app keeps its secrets under
+//! `org.aidraft.app`, a test build with another identifier (`org.aidraft.app.test`, D-195) under its own – the
+//! two never share a key.
 
 use std::sync::Mutex;
-
-/// The keychain's service of the app's secrets (its identifier, tauri.conf.json).
-pub const SERVICE: &str = "org.aidraft.app";
 
 /// The fixed list of secrets; each has its shape and is used by its own feature only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
@@ -62,28 +63,51 @@ pub trait Store: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), SecretError>;
 }
 
-/// The system keychain: Windows Credential Manager (a generic credential per secret).
-pub struct SystemStore;
+/// The system keychain: Windows Credential Manager (a generic credential per secret) under the app's service.
+pub struct SystemStore {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    service: String,
+}
+
+impl SystemStore {
+    /// The store of an app with this identifier (its keychain service).
+    pub fn for_identifier(identifier: &str) -> Self {
+        SystemStore { service: identifier.to_owned() }
+    }
+    /// The store of the running app: its identifier from its Tauri config.
+    pub fn of_app<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Self {
+        Self::for_identifier(&app.config().identifier)
+    }
+    /// The keychain's service the secrets are kept under.
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+}
 
 #[cfg(windows)]
-fn entry(account: &str) -> Result<keyring::Entry, SecretError> {
-    keyring::Entry::new(SERVICE, account).map_err(|_| SecretError::Unavailable)
+impl SystemStore {
+    fn entry(&self, account: &str) -> Result<keyring::Entry, SecretError> {
+        if self.service.is_empty() {
+            return Err(SecretError::Unavailable);
+        }
+        keyring::Entry::new(&self.service, account).map_err(|_| SecretError::Unavailable)
+    }
 }
 
 #[cfg(windows)]
 impl Store for SystemStore {
     fn set(&self, account: &str, value: &str) -> Result<(), SecretError> {
-        entry(account)?.set_password(value).map_err(|_| SecretError::Unavailable)
+        self.entry(account)?.set_password(value).map_err(|_| SecretError::Unavailable)
     }
     fn get(&self, account: &str) -> Result<String, SecretError> {
-        match entry(account)?.get_password() {
+        match self.entry(account)?.get_password() {
             Ok(v) => Ok(v),
             Err(keyring::Error::NoEntry) => Err(SecretError::Missing),
             Err(_) => Err(SecretError::Unavailable),
         }
     }
     fn delete(&self, account: &str) -> Result<(), SecretError> {
-        match entry(account)?.delete_credential() {
+        match self.entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err(SecretError::Unavailable),
         }
@@ -141,8 +165,8 @@ pub fn with_secret_in<T>(store: &dyn Store, name: SecretName, f: impl FnOnce(&st
     Ok(f(&v))
 }
 
-pub(crate) fn with_secret<T>(name: SecretName, f: impl FnOnce(&str) -> T) -> Result<T, SecretError> {
-    with_secret_in(&SystemStore, name, f)
+pub(crate) fn with_secret<T>(store: &SystemStore, name: SecretName, f: impl FnOnce(&str) -> T) -> Result<T, SecretError> {
+    with_secret_in(store, name, f)
 }
 
 // ------------------------------------------------------------------ the page's commands (blocking work off the main thread)
@@ -153,20 +177,23 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, SecretError> 
 
 /// Puts a secret into the keychain (replaces the one there).
 #[tauri::command]
-pub async fn secret_set(name: SecretName, value: String) -> Result<(), SecretError> {
-    blocking(move || set_in(&SystemStore, name, &value)).await
+pub async fn secret_set<R: tauri::Runtime>(app: tauri::AppHandle<R>, name: SecretName, value: String) -> Result<(), SecretError> {
+    let store = SystemStore::of_app(&app);
+    blocking(move || set_in(&store, name, &value)).await
 }
 
 /// Takes a secret out of the keychain (none there = done).
 #[tauri::command]
-pub async fn secret_delete(name: SecretName) -> Result<(), SecretError> {
-    blocking(move || delete_in(&SystemStore, name)).await
+pub async fn secret_delete<R: tauri::Runtime>(app: tauri::AppHandle<R>, name: SecretName) -> Result<(), SecretError> {
+    let store = SystemStore::of_app(&app);
+    blocking(move || delete_in(&store, name)).await
 }
 
 /// Whether the keychain has the secret – never its value.
 #[tauri::command]
-pub async fn secret_has(name: SecretName) -> Result<bool, SecretError> {
-    blocking(move || has_in(&SystemStore, name)).await
+pub async fn secret_has<R: tauri::Runtime>(app: tauri::AppHandle<R>, name: SecretName) -> Result<bool, SecretError> {
+    let store = SystemStore::of_app(&app);
+    blocking(move || has_in(&store, name)).await
 }
 
 #[cfg(test)]
@@ -243,5 +270,14 @@ mod tests {
         assert_eq!(serde_json::from_str::<SecretName>("\"zotero\"").unwrap(), SecretName::Zotero);
         assert_eq!(serde_json::from_str::<SecretName>("\"translate\"").unwrap(), SecretName::Translate);
         assert!(serde_json::from_str::<SecretName>("\"google\"").is_err());
+    }
+
+    #[test]
+    fn the_service_is_the_app_identifier() {
+        // The app keeps its secrets under its own identifier; a test build (another identifier) under its own.
+        assert_eq!(SystemStore::for_identifier("org.aidraft.app").service(), "org.aidraft.app");
+        assert_eq!(SystemStore::for_identifier("org.aidraft.app.test").service(), "org.aidraft.app.test");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], "org.aidraft.app", "the installed app's secrets stay where they are");
     }
 }

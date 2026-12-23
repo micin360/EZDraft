@@ -184,7 +184,7 @@ pub fn page_body(path: &str, text: String) -> String {
 
 /// One GET to Zotero (see the module's comment).
 #[tauri::command]
-pub async fn zotero_get(source: Source, path: String, query: Vec<(String, String)>) -> Result<Reply, ZoteroError> {
+pub async fn zotero_get<R: tauri::Runtime>(app: tauri::AppHandle<R>, source: Source, path: String, query: Vec<(String, String)>) -> Result<Reply, ZoteroError> {
     if cfg!(mobile) {
         return Err(ZoteroError::Unsupported);
     }
@@ -194,7 +194,8 @@ pub async fn zotero_get(source: Source, path: String, query: Vec<(String, String
     let client = client(source)?;
     let req = if source == Source::Web {
         // The key is read from the keychain only here and goes only into this request's header.
-        let key = tauri::async_runtime::spawn_blocking(|| secrets::with_secret(SecretName::Zotero, |k| k.to_owned()))
+        let store = secrets::SystemStore::of_app(&app);
+        let key = tauri::async_runtime::spawn_blocking(move || secrets::with_secret(&store, SecretName::Zotero, |k| k.to_owned()))
             .await
             .map_err(|_| ZoteroError::NoKey)?
             .map_err(|e| if e == SecretError::Unsupported { ZoteroError::Unsupported } else { ZoteroError::NoKey })?;
