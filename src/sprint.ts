@@ -25,6 +25,8 @@ export interface Measure {
   eighths: number;
   /** The page layout the eighths are of (size, margins, line spacing); another one = no pages written. */
   layout?: string;
+  /** Where the project is kept (its file, its Drive file) – the same after a restart; none = not saved (#532). */
+  place?: string;
 }
 
 /** The measurement counted from. */
@@ -51,6 +53,8 @@ export interface ActiveSprint {
   /** The last measurement counted from; null = the next one only takes the base. */
   base: Base | null;
   title: string;
+  /** The place of the project it counts in (`Measure.place`); '' = not saved – known by its title (#532). */
+  place: string;
 }
 
 export interface SprintRecord {
@@ -99,7 +103,7 @@ export function pagesInEighths(pag: { pageCount: number; lastUsed: number; lines
 }
 
 export function startSprint(goal: SprintGoal, now: number, at: Measure | null, id: string): ActiveSprint {
-  return { id, goal, started: now, pausedMs: 0, pausedAt: null, seen: now, words: 0, eighths: 0, base: at ? baseOf(at) : null, title: at?.title ?? '' };
+  return { id, goal, started: now, pausedMs: 0, pausedAt: null, seen: now, words: 0, eighths: 0, base: at ? baseOf(at) : null, title: at?.title ?? '', place: at?.place ?? '' };
 }
 
 function durationMs(goal: SprintGoal): number | null {
@@ -154,11 +158,21 @@ const sameBase = (b: Base | null, m: Measure) => !!b && b.key === m.key && b.wor
 export function measure(s: ActiveSprint, m: Measure): ActiveSprint {
   const b = s.base;
   const title = m.title || s.title;
+  const place = m.place ?? '';
+  const same = sameBase(b, m) && title === s.title && place === s.place;
   // Paused: what changes meanwhile is no writing of the sprint – only the base follows.
-  if (s.pausedAt !== null || !b || b.key !== m.key) return sameBase(b, m) && title === s.title ? s : { ...s, base: baseOf(m), title };
-  if (sameBase(b, m) && title === s.title) return s;
+  if (s.pausedAt !== null || !b || b.key !== m.key) return same ? s : { ...s, base: baseOf(m), title, place };
+  if (same) return s;
   const pages = b.layout === (m.layout ?? '') ? m.eighths - b.eighths : 0;
-  return { ...s, words: s.words + (m.words - b.words), eighths: s.eighths + pages, base: baseOf(m), title };
+  return { ...s, words: s.words + (m.words - b.words), eighths: s.eighths + pages, base: baseOf(m), title, place };
+}
+
+/**
+ * Whether the measured project is the one the sprint counts in, also after a restart (#532): the same place,
+ * or – not saved – the same title.
+ */
+export function sprintIn(s: ActiveSprint, m: Measure): boolean {
+  return s.place ? s.place === (m.place ?? '') : !m.place && !!m.title && m.title === s.title;
 }
 
 /** Takes the numbers as the new base without counting them (a collaborator's changes arrived). */
@@ -234,7 +248,7 @@ export function parseActive(raw: string | null): ActiveSprint | null {
   if (!isInt(v.words) || !isInt(v.eighths)) return null;
   let base: ActiveSprint['base'] = null;
   if (isObj(v.base) && typeof v.base.key === 'string' && isInt(v.base.words, 0) && isInt(v.base.eighths, 0)) base = { key: v.base.key, words: v.base.words, eighths: v.base.eighths, layout: str(v.base.layout, 500) };
-  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title) };
+  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title), place: str(v.place, 2000) };
 }
 
 function parseRecord(v: unknown): SprintRecord | null {

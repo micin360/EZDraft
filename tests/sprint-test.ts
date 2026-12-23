@@ -24,6 +24,7 @@ import {
   remainingMs,
   resume,
   signed,
+  sprintIn,
   startSprint,
   statusText,
   summaryText,
@@ -154,6 +155,19 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   eq('status bar: words sprint', statusText(s, T0 + 190000), '⏱ 3:10 · +40 / 500 slov');
   eq('status bar: paused time sprint shows the time left', statusText(pause(startSprint({ kind: 'time', minutes: 15 }, T0, null, 'y'), T0 + MIN), T0 + 5 * MIN), '⏸ 14:00 · 0 slov');
   eq('summary', summaryText({ id: 'a', goal: { kind: 'time', minutes: 25 }, started: T0, ended: T0, activeMs: 25 * MIN, words: 312, eighths: 3, end: 'time', title: '' }), '+312 slov · +3/8 strany · 25:00 · čas vypršel');
+}
+
+{
+  // #532: the project a sprint counts in, known after a restart too (another key): by its place, not saved by its title
+  const s = startSprint({ kind: 'time', minutes: 15 }, T0, { ...m('c', 100, 8, 'TC-dlouhy'), place: 'local:C' }, 'p1');
+  eq('the place of its project kept', s.place, 'local:C');
+  eq('its project by its place (another key after a restart), not another one with its title', [sprintIn(s, { ...m('x', 5, 0, 'Jiný název'), place: 'local:C' }), sprintIn(s, { ...m('c', 100, 8, 'TC-dlouhy'), place: 'local:A' }), sprintIn(s, m('c', 100, 8, 'TC-dlouhy'))], [true, false, false]);
+  const u = startSprint({ kind: 'time', minutes: 15 }, T0, m('a', 1, 0, 'TG-zaloha2'), 'p2');
+  eq('not saved: by its title (never an empty one, never a saved project)', [sprintIn(u, m('z', 1, 0, 'TG-zaloha2')), sprintIn(u, m('z', 1, 0, 'Jiný')), sprintIn(u, { ...m('z', 1, 0, 'TG-zaloha2'), place: 'local:X' }), sprintIn({ ...u, title: '' }, m('z', 1, 0, ''))], [true, false, false, false]);
+  const saved = measure(u, { ...m('a', 1, 0, 'TG-zaloha2'), place: 'local:N' });
+  eq('saved meanwhile (the same numbers): the place follows', [saved !== u, saved.place], [true, 'local:N']);
+  eq('another project opened in its window: the place follows (D-155)', measure(s, { ...m('d', 7, 0, 'Jiný'), place: 'local:D' }).place, 'local:D');
+  eq('stored and read back; an older stored sprint has none', [parseActive(JSON.stringify(s))?.place, parseActive(JSON.stringify({ ...s, place: undefined }))?.place], ['local:C', '']);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

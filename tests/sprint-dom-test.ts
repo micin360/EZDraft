@@ -148,6 +148,9 @@ v.init();
   project = { id: 'p1' }; // the app started again: the project is opened anew (another key)
   const again = makeView();
   again.v.init();
+  eq('#532: started, its project not open yet: not taken', again.v.running, null);
+  words = 5000; // the first numbers after a restart are only the base
+  again.report(); // its project restored in this window
   eq('after a restart: the same sprint, paused, nothing lost', [again.v.running?.id, again.v.running?.pausedAt !== null, again.v.running?.words], [id, true, 20]);
   eq('said how to go on', said[said.length - 1].startsWith('Psací sprint je pozastavený od zavření aplikace'), true);
   eq('the history survived too', again.v.records.length, 3);
@@ -268,6 +271,7 @@ v.init();
   eq('closed: stored as free, no other open window took it', [storedIds(), w2.v.running], [[first], null]);
   const w3 = makeView();
   w3.v.init();
+  w3.report(); // with its project
   eq('the next window started takes it', [w3.v.running?.id, storedIds()], [first, [first]]);
   w3.v.stop();
   w3.v.dlg.close();
@@ -278,6 +282,9 @@ v.init();
   localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'legacy', goal: { kind: 'time', minutes: 45 }, started: now - MIN, pausedMs: 0, pausedAt: null, seen: now - 1000, words: 3, eighths: 0, base: null, title: 'Film' }));
   const a = makeView();
   a.v.init();
+  a.report(); // another project („Film <b>“)
+  eq('#532: an older version\'s sprint, its project open in no window: not taken at once', a.v.running, null);
+  a.v['adoptAny'](); // after a while
   eq('an older version\'s running sprint: taken by the window started, under its own key', [a.v.running?.id, storedIds(), localStorage.getItem(ACTIVE_KEY)], ['legacy', ['legacy'], null]);
   // Paused in a window that still runs (its timer keeps „seen“): never taken by a window started minutes later.
   a.v.togglePause();
@@ -299,6 +306,7 @@ v.init();
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
   const c2 = makeView();
   c2.v.init();
+  c2.v['adoptAny']();
   eq('closed by the app: the next window started takes it', [c2.v.running?.id, a.v.running], ['legacy', null]);
   c2.v.stop();
   c2.v.dlg.close();
@@ -346,6 +354,87 @@ v.init();
   v.dlg.close();
 }
 {
+  // #532: after a restart a sprint goes back to the window that restores its project (by its place – the key
+  // of a project is new after a restart), never to the first window started with another project; when no
+  // window opens it, the first one takes it after a while, without counting its own project into it.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const pa = { id: 'A' };
+  const pc = { id: 'C' };
+  let aw = 21;
+  let cw = 100;
+  const mA = (): Measure => ({ key: sprintKey(pa), title: 'TG-zaloha2', words: aw, eighths: 1 });
+  const mC = (): Measure => ({ key: sprintKey(pc), title: 'TC-dlouhy', words: cw, eighths: 8, place: 'local:C/TC-dlouhy.aidraft.json' });
+  const sample = (o: object): Measure => ({ key: sprintKey(o), title: 'Ukázkový scénář', words: 50, eighths: 8 });
+  const paused = (x: string[]) => x.some((t) => t.startsWith('Psací sprint je pozastavený od zavření aplikace'));
+  const c1 = makeView(mC);
+  c1.v.start({ kind: 'time', minutes: 15 });
+  cw = 107;
+  c1.report();
+  const id = c1.v.running!.id;
+  eq('started in window C: +7, its project\'s place kept', [c1.v.running?.words, c1.v.running?.place], [7, 'local:C/TC-dlouhy.aidraft.json']);
+  c1.v.closing(); // the app closed
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  now += MIN;
+  // Started again: every window shows the sample first, then restores its project – window A first.
+  let aShows = sample({});
+  let cShows = sample({});
+  const wA = makeView(() => aShows);
+  wA.v.init();
+  const wC = makeView(() => cShows);
+  wC.v.init();
+  wA.report();
+  wC.report();
+  eq('the sample shown first: no window takes it', [wA.v.running, wC.v.running, storedIds()], [null, null, [id]]);
+  aShows = mA();
+  wA.report();
+  eq('window A restored another project: not its sprint', [wA.v.running, text(wA.chip), paused(wA.said)], [null, 'Sprint', false]);
+  cShows = mC();
+  wC.report();
+  eq('window C restored the sprint\'s project: C has it, paused, nothing lost', [wC.v.running?.id, wC.v.running?.pausedAt !== null, wC.v.running?.words, wC.v.running?.title, storedIds()], [id, true, 7, 'TC-dlouhy', [id]]);
+  eq('…said in window C, not in A', [paused(wC.said), paused(wA.said)], [true, false]);
+  wA.v['adoptAny']();
+  eq('after a while window A takes nothing (window C runs it)', [wA.v.running, storedIds()], [null, [id]]);
+  wC.v.togglePause();
+  cw = 110;
+  cShows = mC();
+  wC.report();
+  wC.v.stop();
+  wC.v.dlg.close();
+  eq('recorded under its project with its words', [wC.v.records[0]?.id, wC.v.records[0]?.title, wC.v.records[0]?.words], [id, 'TC-dlouhy', 10]);
+
+  // No window opens its project: the first one takes it after a while – its project, name and base kept.
+  const c2 = makeView(mC);
+  c2.v.start({ kind: 'time', minutes: 15 });
+  cw = 120;
+  c2.report();
+  const id2 = c2.v.running!.id;
+  c2.v.closing();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  now += MIN;
+  aShows = mA();
+  const wA2 = makeView(() => aShows);
+  wA2.v.init();
+  wA2.report();
+  eq('its project in no window: not taken at once', wA2.v.running, null);
+  wA2.v['adoptAny']();
+  eq('after a while the first window takes it, paused, said', [wA2.v.running?.id, wA2.v.running?.pausedAt !== null, paused(wA2.said)], [id2, true, true]);
+  wA2.v.togglePause();
+  aw = 500;
+  aShows = mA();
+  wA2.report();
+  eq('this window\'s project is never counted, its name and base never taken', [wA2.v.running?.words, wA2.v.running?.title, wA2.v.running?.place, wA2.v.running?.base?.words], [10, 'TC-dlouhy', 'local:C/TC-dlouhy.aidraft.json', 120]);
+  aShows = mC();
+  wA2.report();
+  cw = 125;
+  aShows = mC();
+  wA2.report();
+  eq('…its own project opened there: counted again', wA2.v.running?.words, 15);
+  wA2.v.stop();
+  wA2.v.dlg.close();
+  eq('recorded under its own project', [wA2.v.records[0]?.id, wA2.v.records[0]?.title, wA2.v.records[0]?.words], [id2, 'TC-dlouhy', 15]);
+  for (const x of [c1, c2, wA, wC, wA2]) x.bar.remove();
+}
+{
   // The app: the command with its key in the File menu, the status bar's button, the key handler
   const html = readProjectFile('index.html');
   const main = readProjectFile('src/main.ts');
@@ -355,6 +444,14 @@ v.init();
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
   eq('#522: the history\'s „Projekt“ is the project\'s name (as in the status bar), not the title page\'s title', /function sprintNumbers\([\s\S]*?return \{ key: sprintKey\(p\), title: projectName\(\) \|\| p\.meta\.title,/.test(main), true);
+  eq('#532: the numbers say where the project is kept (the same after a restart)', /function sprintNumbers\([\s\S]*?title: projectName\(\) \|\| p\.meta\.title, \.\.\.\(store\.locKey \? \{ place: store\.locKey \} : \{\}\),/.test(main), true);
+  eq('#532: a sprint\'s message waits while the app starts and on the start page, shown when it is left', [
+    /say: \(t, stay\) => sprintSay\(t, !!stay\),/.test(main),
+    /function sprintSay\(text: string, stay: boolean\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay \};\n  else showNotice\(/.test(main),
+    /hidden: \(\) => sprintSayPending\(\),/.test(main),
+    /sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);/.test(main),
+    /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
+  ], [true, true, true, true, true]);
   eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
