@@ -117,7 +117,7 @@ eq('a card gets the character\'s scene: no longer dimmed', [chip(), dimmed('.tl-
 board['laneFilter'] = 'lane1';
 board['setMode']('acts');
 await settle();
-eq('lane filter: counted from the shown cards, the hidden lit ones told', [chip(), bar.querySelector('.bb-hl-short')?.textContent], ['Zvýrazněno: postava JANA (1 z 2 kartiček) (další 1 skrytá filtrem linek)', 'JANA (1/2 +1 skryté)']);
+eq('lane filter: counted from the shown cards, the hidden lit ones told', [chip(), bar.querySelector('.bb-hl-short')?.textContent], ['Zvýrazněno: postava JANA (1 z 2 kartiček) (další 1 skrytá filtrem linek)', 'JANA (1/2 +1 skrytá)']);
 board['setMode']('timeline');
 await settle();
 // The filter holds on the timeline too (#195): its rows of other lanes are hidden, counted the same.

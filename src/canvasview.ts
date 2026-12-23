@@ -59,7 +59,7 @@ import { buttonName } from './btnname';
 import { sceneLabelOf } from './beatscenes';
 import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
 import { chronoRanks, hasChrono } from './chrono';
-import { plural } from './workspacestatus';
+import { plural, pluralForm } from './workspacestatus';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -129,13 +129,16 @@ const TYPE_ICON: Record<CardType, string> = {
   turn: 'M9.5 1.5L3.5 9H8l-1.5 5.5L12.5 7H8z',
 };
 
-/** Card type icon (inline SVG, no icon library); used by all three views. */
 /** „1 kartičku“, „2 kartičky“, „5 kartiček“ – after a verb (Smazat, Uspořádat; #485). */
 export const cardsAcc = (n: number) => plural(n, 'kartičku', 'kartičky', 'kartiček');
 
-/** What a lasso selected: „Vybrána 1 kartička.“, „Vybrány 2 kartičky.“, „Vybráno 5 kartiček.“ (#485). */
-export const selectedText = (n: number) => `${n === 1 ? 'Vybrána' : n >= 2 && n <= 4 ? 'Vybrány' : 'Vybráno'} ${plural(n, 'kartička', 'kartičky', 'kartiček')}.`;
+/** A verb in the past with the cards: („Vybrán“) „Vybrána 1 kartička“, „Vybrány 2 kartičky“, „Vybráno 5 kartiček“ (#485). */
+export const cardsDone = (stem: string, n: number) => `${stem}${pluralForm(n, 'a', 'y', 'o')} ${plural(n, 'kartička', 'kartičky', 'kartiček')}`;
 
+/** What a lasso selected: „Vybrána 1 kartička.“ … (#485). */
+export const selectedText = (n: number) => `${cardsDone('Vybrán', n)}.`;
+
+/** Card type icon (inline SVG, no icon library); used by all three views. */
 export function typeIcon(t: CardType, cls = 'bb-ico'): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
@@ -485,7 +488,7 @@ export class CanvasView {
     if (this.host.canvasLock()) return this.host.lockedAttempt();
     const sel = [...this.host.selection()];
     this.host.mutate((d) => arrange(d, sel.length ? sel : undefined));
-    this.say(sel.length ? `Uspořádáno ${sel.length} ${sel.length === 1 ? 'kartička' : sel.length <= 4 ? 'kartičky' : 'kartiček'}.` : 'Uspořádány všechny kartičky.');
+    this.say(sel.length ? `${cardsDone('Uspořádán', sel.length)}.` : 'Uspořádány všechny kartičky.');
   }
 
   /** Keys while the canvas has the focus; true = handled. */
@@ -820,7 +823,7 @@ export class CanvasView {
       el.setAttribute('aria-selected', String(sel.has(id)));
       const act = d.acts[actIndexAt(d, b.start)];
       const tags = this.host.tagsText(id);
-      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
+      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${act?.name || 'akt'}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}`);
       el.style.setProperty('--c', beatColor(d, b));
       const head = h('div', 'cv-card-head');
       head.append(typeIcon(t), h('strong', 'cv-card-title' + (b.title ? '' : ' untitled'), b.title || 'Bez názvu'));
@@ -1426,7 +1429,7 @@ export class CanvasView {
           const ids = it.ids;
           // The data may have been replaced by collaborators meanwhile: layout of the CURRENT data.
           this.host.mutate((d) => moveCards(d, layout(d), ids, it.dx, it.dy, it.free));
-          this.say(`Přesunuto ${ids.length} ${ids.length === 1 ? 'kartička' : ids.length <= 4 ? 'kartičky' : 'kartiček'}.`);
+          this.say(`${cardsDone('Přesunut', ids.length)}.`);
           ended = true;
           break;
         }

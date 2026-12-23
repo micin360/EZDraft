@@ -7,7 +7,11 @@ import { join } from 'node:path';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { whereParts } = await import('../src/findbar');
 const { tasksTabLabel } = await import('../src/workview');
-const { cardsAcc, selectedText } = await import('../src/canvasview');
+const { cardsAcc, cardsDone, selectedText } = await import('../src/canvasview');
+const { missingImagesText, statsText } = await import('../src/versionsview');
+const { todayText } = await import('../src/progressview');
+const { leftOut } = await import('../src/crashlog');
+const { pluralForm } = await import('../src/workspacestatus');
 const { openNotes } = await import('../src/report');
 const { ALL_FILES, errText, fsErrorText } = await import('../src/local/access');
 
@@ -34,6 +38,15 @@ eq('tasks tab: 1 otevřený, 2 otevřené, 5 otevřených, 0 otevřených', [1, 
 eq('cards after a verb: 1 kartičku, 2 kartičky, 4 kartičky, 5 kartiček', [1, 2, 4, 5].map(cardsAcc), ['1 kartičku', '2 kartičky', '4 kartičky', '5 kartiček']);
 eq('lasso: Vybrána 1 kartička / Vybrány 2 kartičky / Vybráno 5 kartiček / 0 kartiček', [1, 2, 5, 0].map(selectedText), ['Vybrána 1 kartička.', 'Vybrány 2 kartičky.', 'Vybráno 5 kartiček.', 'Vybráno 0 kartiček.']);
 
+eq('cards after a past verb: Přesunuta 1 / Přesunuty 4 / Uspořádáno 5', [cardsDone('Přesunut', 1), cardsDone('Přesunut', 4), cardsDone('Uspořádán', 5)], ['Přesunuta 1 kartička', 'Přesunuty 4 kartičky', 'Uspořádáno 5 kartiček']);
+eq('only the form: 1 / 2 / 4 / 5 / 0', [1, 2, 4, 5, 0].map((n) => pluralForm(n, 'a', 'b', 'c')), ['a', 'b', 'b', 'c', 'c']);
+
+// Versions, today's words, the error log.
+eq('version stats: 1 scéna · 1 slovo / 2 scény · 2 slova / 5 scén · 1 234 slov', [statsText({ pages: 1, scenes: 1, words: 1 }), statsText({ pages: 2, scenes: 2, words: 2 }), statsText({ pages: 9, scenes: 5, words: 1234 }).replace(/\s/g, ' ')], ['1 str. · 1 scéna · 1 slovo', '2 str. · 2 scény · 2 slova', '9 str. · 5 scén · 1 234 slov']);
+eq('missing images: 1 obrázek … není / 2 obrázky … nejsou / 5 obrázků … není', [1, 2, 5].map(missingImagesText), ['1 obrázek této verze už v zařízení není', '2 obrázky této verze už v zařízení nejsou', '5 obrázků této verze už v zařízení není']);
+eq('words today: 1 slovo / 3 slova / 5 slov', [1, 3, 5].map(todayText), ['Dnes zatím napsáno v tomto zařízení: 1 slovo.', 'Dnes zatím napsáno v tomto zařízení: 3 slova.', 'Dnes zatím napsáno v tomto zařízení: 5 slov.']);
+eq('error log left out: 1 / 2 / 5', [1, 2, 5].map((n) => leftOut(n).split(' – ')[0]), ['(další záznam vynechán', '(další 2 záznamy vynechány', '(dalších 5 záznamů vynecháno']);
+
 // ScriptNotes (panel count and the team report).
 eq('notes: 1 otevřená, 2 otevřené, 5 otevřených', [1, 2, 5].map(openNotes), ['1 otevřená', '2 otevřené', '5 otevřených']);
 
@@ -43,6 +56,8 @@ eq('notes: 1 otevřená, 2 otevřené, 5 otevřených', [1, 2, 5].map(openNotes)
   const canvas = src('canvasview.ts');
   const board = src('beatboard.ts');
   eq('canvas menu: Uspořádat / Smazat via cardsAcc', [canvas.includes('`Uspořádat ${cardsAcc(ids.length)}`'), canvas.includes('`Smazat ${cardsAcc(ids.length)}`'), canvas.includes('this.say(selectedText(')], [true, true, true]);
+  eq('canvas messages: moved, arranged, comments', [canvas.includes("cardsDone('Přesunut', ids.length)"), canvas.includes("cardsDone('Uspořádán', sel.length)"), canvas.includes("plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')")], [true, true, true]);
+  eq('board: several cards selected heading', board.includes("h('h3', '', cardsDone('Vybrán', n))"), true);
   eq('board menu: Smazat via cardsAcc; acts counted', [board.includes('`Smazat ${cardsAcc(ids.length)}`'), board.includes("plural(x.acts.length, 'akt', 'akty', 'aktů')")], [true, true]);
   eq('find bar and tasks tab use the forms', [src('findbar.ts').includes('const parts = whereParts(this.opts);'), src('workview.ts').includes("tabBtn('tasks', tasksTabLabel(")], [true, true]);
   const notes = src('scriptnotes.ts');
@@ -66,6 +81,7 @@ eq('notes: 1 otevřená, 2 otevřené, 5 otevřených', [1, 2, 5].map(openNotes)
   }
   const src = (f: string) => readFileSync(join(process.cwd(), 'src', f), 'utf8');
   eq('main, store and hub show errors through errText', ['main.ts', 'store.ts', 'hub.ts'].map((f) => src(f).includes('const errMsg = errText;')), [true, true, true]);
+  eq('exports show errors through errText', ['main.ts', 'budgetview.ts', 'shotview.ts'].map((f) => src(f).includes('`Export se nezdařil.\\n${errText(e)}`') && !src(f).includes('`Export se nezdařil.\\n${e instanceof Error')), [true, true, true]);
 }
 
 // „Potvrďte přístup k souboru“: the type filter in Czech (Windows shows „All Files (*.*)“ without one).

@@ -211,7 +211,9 @@ export const mailtoOf = (m: MailParts): string => `mailto:${encodeURIComponent(m
 /** An address the app accepts as the recipient ('' = the user fills it in); the same rule as `open_mail`. */
 export const validRecipient = (to: string): boolean => to === '' || /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(to);
 
-const leftOut = (n: number) => `(${n === 1 ? 'další záznam vynechán' : `dalších ${n} záznamů vynecháno`} – celý záznam lze zkopírovat v aplikaci)`;
+/** „(další záznam vynechán …)“, „(další 2 záznamy vynechány …)“, „(dalších 5 záznamů vynecháno …)“ (#485). */
+export const leftOut = (n: number) =>
+  `(${n === 1 ? 'další záznam vynechán' : n >= 2 && n <= 4 ? `další ${n} záznamy vynechány` : `dalších ${n} záznamů vynecháno`} – celý záznam lze zkopírovat v aplikaci)`;
 
 /**
  * The e-mail: the newest records whose mailto: link fits `max` characters; those left out are said

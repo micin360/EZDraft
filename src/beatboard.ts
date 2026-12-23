@@ -17,8 +17,8 @@ import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, t
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
 import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
-import { plural } from './workspacestatus';
-import { CanvasView, cardsAcc, typeIcon, type CanvasLockInfo } from './canvasview';
+import { plural, pluralForm } from './workspacestatus';
+import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -2947,7 +2947,7 @@ export class BeatBoard {
   private multiInspector(close: HTMLElement) {
     const ids = [...this.selectedBeats()];
     const n = ids.length;
-    const parts: HTMLElement[] = [close, h('h3', '', `Vybráno ${n} ${n <= 4 ? 'kartičky' : 'kartiček'}`)];
+    const parts: HTMLElement[] = [close, h('h3', '', cardsDone('Vybrán', n))];
     parts.push(this.typeRow(ids));
     // The lane of all of them at once (#195); mixed lanes = an empty first choice.
     const lanes = new Set(ids.map((id) => this.beat(id)?.laneId));
@@ -3539,8 +3539,8 @@ export class BeatBoard {
     const shown = this.data.beats.filter(seen);
     const lit = shown.filter((b) => set.ids.has(b.id)).length;
     const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
-    if (short) return `${name} (${lit}/${shown.length}${hidden ? ` +${hidden} skryté` : ''})`;
-    const more = hidden ? ` (${hidden === 1 ? 'další 1 skrytá' : `další ${hidden} skryté`} filtrem linek)` : '';
+    if (short) return `${name} (${lit}/${shown.length}${hidden ? ` +${hidden} ${pluralForm(hidden, 'skrytá', 'skryté', 'skrytých')}` : ''})`;
+    const more = hidden ? ` (${pluralForm(hidden, 'další', 'další', 'dalších')} ${plural(hidden, 'skrytá', 'skryté', 'skrytých')} filtrem linek)` : '';
     return `Zvýrazněno: ${what} (${lit} z ${shown.length} ${shown.length === 1 ? 'kartičky' : 'kartiček'})${more}`;
   }
 

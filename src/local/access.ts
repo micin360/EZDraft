@@ -47,6 +47,7 @@ export function fsErrorText(e: unknown): string | null {
   const s = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
   const code = /\(os error (\d+)\)\s*$/.exec(s);
   if (!code && !/^failed to [a-z ]+ with error: /.test(s) && !/^failed to [a-z ]+ (at|from) path: /.test(s)) return null;
+  // Windows codes (the desktop app today); on macOS / Linux the same numbers can mean other failures.
   switch (Number(code?.[1])) {
     case 2:
     case 3:

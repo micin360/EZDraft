@@ -28,6 +28,7 @@ import {
 import { shotCsv, shotRows, shotTableDocs, storyboardDocs, type ShotScope } from './shotreport';
 import { printPages } from './printpages';
 import { notify, saveTextFile } from './fileio';
+import { errText } from './local/access';
 import { pickImages } from './images';
 import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
@@ -729,7 +730,7 @@ export class ShotView {
     try {
       await saveTextFile(name, shotCsv(sections), { name: 'CSV (Excel)', extensions: ['csv'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   }
 }

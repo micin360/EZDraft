@@ -4,6 +4,7 @@
  * (the team's – a project option, a step of the editor's Zpět / Znovu); the writing reminder of this device
  * (days, time, today's goal of words – only while the app runs).
  */
+import { pluralForm } from './workspacestatus';
 import { DAY_NAMES, dayStart, GOAL_MAX, PERIOD_LABELS, periodRange, type Period, type ReminderPrefs } from './progress';
 
 export interface ProgressViewHost {
@@ -41,6 +42,9 @@ const parseDate = (s: string): number | null => {
   const t = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
   return Number.isFinite(t) ? t : null;
 };
+
+/** „Dnes zatím napsáno v tomto zařízení: 1 slovo.“ / „2 slova“ / „1 234 slov“ (#485). */
+export const todayText = (n: number) => `Dnes zatím napsáno v tomto zařízení: ${n.toLocaleString('cs-CZ')} ${pluralForm(n, 'slovo', 'slova', 'slov')}.`;
 
 export class ProgressView {
   readonly dlg: HTMLDialogElement;
@@ -189,7 +193,7 @@ export class ProgressView {
     this.sendBtn.title = why ?? 'Poslat přehled jako zprávu do chatu projektu';
     this.weekly.checked = this.host.weekly();
     this.weekly.disabled = !!why;
-    this.today.textContent = `Dnes zatím napsáno v tomto zařízení: ${this.host.wordsToday().toLocaleString('cs-CZ')} slov.`;
+    this.today.textContent = todayText(this.host.wordsToday());
   }
 
   private saveReminder() {

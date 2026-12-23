@@ -1305,7 +1305,7 @@ const sprintView = new SprintView(
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
       } catch (e) {
-        void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+        void notify(`Export se nezdařil.\n${errText(e)}`);
       }
     },
     confirm: async (title, message, ok) => (await chooseAction(title, message, [{ value: 'ok', label: ok }])) === 'ok',
@@ -4863,7 +4863,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
     try {
       await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
     } catch (e) {
-      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      void notify(`Export se nezdařil.\n${errText(e)}`);
     }
   },
   entity: (kind, name) => findByName(state.project.bible, kind, name)?.id ?? null,
