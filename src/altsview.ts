@@ -35,6 +35,8 @@ import {
   type AltStep,
 } from './alts';
 import { withKeys } from './commands';
+import { noteIds, renewNotes, spansRecord, type Span } from './textmarks';
+import { marksOf } from './stash';
 
 export interface AltsHost {
   editor: ScriptEditor;
@@ -164,7 +166,7 @@ export class AltsView {
   // ------------------------------------------------------------------ actions (one step each)
 
   /** Runs a change of the alternates (and maybe of one paragraph) as one step of the script's Zpět / Znovu. */
-  private step(f: (p: Project) => { blockId: string; type: Project['blocks'][number]['type']; text: string } | boolean): boolean {
+  private step(f: (p: Project) => { blockId: string; type: Project['blocks'][number]['type']; text: string; fm?: Span[] } | boolean): boolean {
     if (this.host.refused()) return false;
     this.endTyping();
     this.host.sync();
@@ -175,7 +177,11 @@ export class AltsView {
     const step = diffAlts(before, altEntries(p));
     const side = step ? this.side(step) : undefined;
     if (typeof out === 'object') {
-      if (!this.host.editor.setBlock(out.blockId, out.type, out.text, side)) return false;
+      // The version's formatting and footnotes (#359); a footnote id another paragraph has meanwhile: renewed.
+      const others = this.host.editor.marksById();
+      others.delete(out.blockId);
+      const fm = out.fm && renewNotes(out.fm, noteIds(others.values()), out.blockId);
+      if (!this.host.editor.setBlock(out.blockId, out.type, out.text, side, fm)) return false;
     } else if (side) this.host.editor.recordSide(side);
     else return false;
     this.host.changed();
@@ -195,7 +201,11 @@ export class AltsView {
   private current(id = this.host.caretBlockId() ?? this.blockId) {
     if (!id) return null;
     this.host.sync();
-    return this.host.project().blocks.find((b) => b.id === id) ?? null;
+    const b = this.host.project().blocks.find((x) => x.id === id);
+    if (!b) return null;
+    // With its formatting and footnotes (#359): they go with the version.
+    const fm = spansRecord(this.host.editor.marksById().get(id), b.text.length);
+    return fm ? { ...b, fm } : { ...b };
   }
 
   /** „Uložit jako alternativu“: the paragraph's version saved; the script stays. */
@@ -255,11 +265,15 @@ export class AltsView {
     const blocks = p.blocks.map((b) => ({ ...b }));
     const block = restoreOrphan(p, altId, new Set(blocks.map((b) => b.id)));
     if (!block) return;
+    // The script's formatting as it is, the version's with it (#359; a footnote id in the script meanwhile renewed).
+    const marks = this.host.editor.getTextMarks(blocks);
+    const fm = block.fm && renewNotes(block.fm, noteIds(this.host.editor.marksById().values()), block.id);
     const step = diffAlts(before, altEntries(p));
     const at = blocks.findIndex((b) => b.id === this.host.caretBlockId());
-    blocks.splice(at < 0 ? blocks.length : at + 1, 0, block);
+    const { fm: _fm, ...plain } = block;
+    blocks.splice(at < 0 ? blocks.length : at + 1, 0, plain);
     this.host.showScript();
-    this.host.editor.replaceBlocks(blocks, block.id, false, step ? this.side(step) : undefined);
+    this.host.editor.replaceBlocks(blocks, block.id, false, step ? this.side(step) : undefined, [...marks, ...marksOf([{ ...plain, fm }])]);
     this.blockId = block.id;
     this.tab = 'block';
     this.host.changed();
@@ -270,7 +284,7 @@ export class AltsView {
    * end follows the typing until a pause or leaving the field. An alternate gone meanwhile (a collaborator took
    * it into the script or discarded it) keeps the typed text as a new alternate – never lost.
    */
-  private input(field: { id: string; b: string; type: Project['blocks'][number]['type'] }, text: string) {
+  private input(field: { id: string; b: string; type: Project['blocks'][number]['type']; text?: string; fm?: Span[] }, text: string) {
     if (this.host.readOnly()) return;
     const p = this.host.project();
     const altId = this.moved.get(field.id) ?? field.id;

@@ -17,18 +17,30 @@
  * changed. Undo / redo never loses a version: an alternate a collaborator changed meanwhile is kept, the
  * step's version is added next to it (`kept`).
  */
-import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, isNote, uid, type Alt, type Block, type ElementType, type Project } from './types';
+import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, isNote, uid, type Alt, type Block, type ElementType, type MarkedBlock, type Project } from './types';
 import { stableStringify } from './cloud/engine';
+import { groupMarks, sameSpans, shiftMany, spansRecord, type Span } from './textmarks';
 import type { SceneInfo } from './scenes';
 
 /** Shortcuts (tooltips, the File menu, the palette). */
 export const ALT_KEYS = { save: 'Ctrl+Shift+L', next: 'Ctrl+Shift+.', prev: 'Ctrl+Shift+,' } as const;
 
-/** What a paragraph is: its type and text (the script's version or an alternate's). */
+/** What a paragraph is: its type and text (the script's version or an alternate's), with its formatting and footnotes (#359). */
 export interface Version {
   type: ElementType;
   text: string;
+  fm?: Span[];
 }
+
+/** An alternate's formatting set from spans over its text (none: removed). */
+function setFm(a: Alt | Version | MarkedBlock, fm: readonly Span[] | undefined) {
+  const r = spansRecord(fm, a.text.length);
+  if (r) a.fm = r;
+  else delete a.fm;
+}
+
+/** Whether an alternate is this version (its type, text, formatting and footnotes – #359). */
+const isVersion = (a: Alt, v: Pick<Version, 'type' | 'text' | 'fm'>): boolean => a.type === v.type && a.text === v.text && sameSpans(a.fm, spansRecord(v.fm, v.text.length));
 
 const EMPTY: readonly Alt[] = Object.freeze([]) as readonly Alt[];
 
@@ -65,17 +77,18 @@ export const TOO_LONG_MSG = `Odstavec je delší než ${ALT_TEXT_MAX.toLocaleStr
 export type SaveResult = { alt: Alt } | { error: string };
 
 /** The script's version of a paragraph saved as a new alternate (the script stays as it is). */
-export function saveAsAlt(p: Project, block: Block, now = Date.now(), id = uid()): SaveResult {
+export function saveAsAlt(p: Project, block: MarkedBlock, now = Date.now(), id = uid()): SaveResult {
   if (!block.text.trim()) return { error: 'Prázdný odstavec nejde uložit jako alternativu.' };
   // A working note (D-165) is no text of the script: it has no versions.
   if (isNote(block)) return { error: 'Pracovní poznámka alternativy nemá – uložte jako alternativu odstavec scénáře.' };
   if (tooLong(block)) return { error: TOO_LONG_MSG };
   const own = altsFor(p, block.id);
-  if (own.some((a) => a.text === block.text && a.type === block.type)) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
+  if (own.some((a) => isVersion(a, block))) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
   if (own.length >= ALTS_PER_BLOCK) return { error: `Odstavec má už ${ALTS_PER_BLOCK} alternativ – nějakou nejdřív zahoďte.` };
   if (altsOf(p).length >= ALTS_MAX) return { error: `Projekt má už ${ALTS_MAX.toLocaleString('cs')} alternativ – nějaké nejdřív zahoďte.` };
   if (altsOf(p).reduce((n, a) => n + a.text.length, block.text.length) > ALTS_TEXT_TOTAL) return { error: 'Alternativy projektu mají dohromady příliš mnoho textu – nějaké nejdřív zahoďte.' };
   const alt: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  setFm(alt, block.fm);
   ensureAlts(p).push(alt);
   return { alt };
 }
@@ -85,10 +98,13 @@ export function saveAsAlt(p: Project, block: Block, now = Date.now(), id = uid()
  * place `o` (never rewriting `rec` – a collaborator editing it at the same time keeps their edit). The version
  * for the script.
  */
-function swapIn(p: Project, rec: Alt, block: Block, o: number, now: number, id: string): Version {
+function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number, id: string): Version {
   const next: Version = { type: rec.type, text: rec.text };
+  setFm(next, rec.fm);
   discardAlt(p, rec.id);
-  ensureAlts(p).push({ id, b: block.id, type: block.type, text: block.text, at: now, o });
+  const out: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o };
+  setFm(out, block.fm);
+  ensureAlts(p).push(out);
   return next;
 }
 
@@ -97,7 +113,7 @@ function swapIn(p: Project, rec: Alt, block: Block, o: number, now: number, id: 
  * paragraph and the paragraph's version goes last; previous = the last one, the paragraph's version goes
  * first. The new version for the script, or null (no alternate, or the paragraph is too long – tooLong).
  */
-export function cycleAlt(p: Project, block: Block, dir: 1 | -1, now = Date.now(), id = uid()): Version | null {
+export function cycleAlt(p: Project, block: MarkedBlock, dir: 1 | -1, now = Date.now(), id = uid()): Version | null {
   const own = altsFor(p, block.id);
   if (!own.length || tooLong(block)) return null;
   const rec = dir === 1 ? own[0] : own[own.length - 1];
@@ -106,18 +122,23 @@ export function cycleAlt(p: Project, block: Block, dir: 1 | -1, now = Date.now()
 }
 
 /** An alternate made the main version: it and the paragraph's version swap places. Null = no such alternate (or too long). */
-export function promoteAlt(p: Project, block: Block, altId: string, now = Date.now(), id = uid()): Version | null {
+export function promoteAlt(p: Project, block: MarkedBlock, altId: string, now = Date.now(), id = uid()): Version | null {
   const rec = p.alts?.find((a) => a.id === altId && a.b === block.id);
   if (!rec || tooLong(block)) return null;
   return swapIn(p, rec, block, rec.o, now, id);
 }
 
-/** An alternate's text edited; false = no such alternate or the same text (see also keepEdit). */
+/**
+ * An alternate's text edited; false = no such alternate or the same text (see also keepEdit). Its formatting and
+ * footnotes move with the edit (#359).
+ */
 export function updateAltText(p: Project, id: string, text: string): boolean {
   const rec = p.alts?.find((a) => a.id === id);
   const t = text.slice(0, ALT_TEXT_MAX);
   if (!rec || rec.text === t) return false;
+  const fm = rec.fm ? shiftMany(rec.fm, rec.text, t) : undefined;
   rec.text = t;
+  setFm(rec, fm);
   return true;
 }
 
@@ -125,11 +146,15 @@ export function updateAltText(p: Project, id: string, text: string): boolean {
  * Typing into an alternate that is gone meanwhile (a collaborator took it into the script or discarded it): the
  * text typed becomes a new alternate of the same paragraph – never lost. The new alternate, or null (nothing to keep).
  */
-export function keepEdit(p: Project, gone: Pick<Alt, 'b' | 'type'>, text: string, now = Date.now(), id = uid()): Alt | null {
+export function keepEdit(p: Project, gone: Pick<Alt, 'b' | 'type'> & Partial<Pick<Alt, 'text' | 'fm'>>, text: string, now = Date.now(), id = uid()): Alt | null {
   if (!text.trim()) return null;
+  const t = text.slice(0, ALT_TEXT_MAX);
+  // Its formatting and footnotes (#359): as the gone alternate had them, moved with the typing.
+  const fm = gone.fm && gone.text !== undefined ? shiftMany(gone.fm, gone.text, t) : undefined;
   const own = altsFor(p, gone.b);
-  if (own.some((a) => a.text === text)) return null;
-  const alt: Alt = { id, b: gone.b, type: gone.type, text: text.slice(0, ALT_TEXT_MAX), at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  if (own.some((a) => a.text === t && sameSpans(a.fm, spansRecord(fm, t.length)))) return null;
+  const alt: Alt = { id, b: gone.b, type: gone.type, text: t, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  setFm(alt, fm);
   ensureAlts(p).push(alt);
   return alt;
 }
@@ -155,11 +180,13 @@ export function orphanAlts(p: Pick<Project, 'alts'>, blockIds: ReadonlySet<strin
  * alternates of it are back with it) with this version; the alternate is removed. Null = no such alternate,
  * or its paragraph is in the script.
  */
-export function restoreOrphan(p: Project, altId: string, blockIds: ReadonlySet<string>): Block | null {
+export function restoreOrphan(p: Project, altId: string, blockIds: ReadonlySet<string>): MarkedBlock | null {
   const rec = p.alts?.find((a) => a.id === altId);
   if (!rec || blockIds.has(rec.b)) return null;
   discardAlt(p, altId);
-  return { id: rec.b, type: rec.type, text: rec.text };
+  const out: MarkedBlock = { id: rec.b, type: rec.type, text: rec.text };
+  setFm(out, rec.fm);
+  return out;
 }
 
 /** Lower case without diacritics – for searching. */
@@ -246,10 +273,12 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   const list = ensureAlts(p);
   const index = new Map<string, number>(list.map((a, i) => [`alt:${a.id}`, i]));
   const cur = altEntries(p);
+  // A version is its type, text, formatting and footnotes (#359).
+  const scriptFm = groupMarks(p.textMarks);
   const has = (a: Alt) =>
-    list.some((x) => x.b === a.b && x.type === a.type && x.text === a.text) ||
-    add.some((x) => x.b === a.b && x.type === a.type && x.text === a.text) ||
-    p.blocks.some((b) => b.id === a.b && b.type === a.type && b.text === a.text);
+    list.some((x) => x.b === a.b && isVersion(x, a)) ||
+    add.some((x) => x.b === a.b && isVersion(x, a)) ||
+    p.blocks.some((b) => b.id === a.b && isVersion(a, { type: b.type, text: b.text, fm: scriptFm.get(b.id) }));
   let kept = false;
   const remove = new Set<string>();
   const add: Alt[] = [];

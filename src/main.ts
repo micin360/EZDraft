@@ -72,7 +72,7 @@ import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
 import { BranchView } from './branchview';
 import { branchPlaces, rememberPlaces } from './branches';
-import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed } from './stash';
+import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -744,6 +744,9 @@ const researchView = new ResearchView($('#research-view'), {
     const at = anchorCite(editor.blockEl(c.blockId)?.textContent ?? '', c);
     if (at) editor.selectRange(c.blockId, at.start, at.end);
   },
+  // Visited notes and the README read are kept per project on the device (D-176).
+  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  showWorkspace: () => switchWorkspace('research'),
 }, $('#ctx-research'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -2287,7 +2290,7 @@ const cloud = new CloudController({
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
     // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
-    const typed = isReadOnly() ? [] : typedIntoStashed(editor.getBlocks(), state.project, p);
+    const typed = isReadOnly() ? [] : typedIntoStashed(withMarks(editor.getBlocks(), editor.marksById()), state.project, p);
     applyRemoteProject(p, live);
     keepTyped(typed);
   },
@@ -2750,7 +2753,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
-function keepTyped(typed: Block[]) {
+function keepTyped(typed: MBlock[]) {
   if (!typed.length) return;
   // Over the stash's limits too: this text exists nowhere else.
   addItem(state.project, typed, TYPED_TITLE, Date.now(), uid(), true);
@@ -3848,6 +3851,8 @@ function fileMenu(): MenuItem[] {
         { label: 'Posunout poznámku níž', hint: RESEARCH_KEYS.down, disabled: !here || isReadOnly(), action: () => researchView.run('down') },
         { label: 'Smazat vybranou poznámku / zdroj', hint: RESEARCH_KEYS.del, disabled: !here || isReadOnly(), action: () => researchView.run('del') },
         { label: 'Hledat v rešerši', hint: RESEARCH_KEYS.find, disabled: !here, action: () => researchView.run('find') },
+        { label: '', separator: true },
+        ...researchView.menuItems(here),
       ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
     },
     {

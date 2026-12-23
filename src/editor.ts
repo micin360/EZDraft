@@ -19,7 +19,7 @@ import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
-import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
+import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, noteIds, removeMark, renewNotes, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, FN_CLASS, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 
@@ -182,6 +182,9 @@ function metaOfBlock(b: Block): BlockMeta | null {
 const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
+/** Spans without footnotes (a working note never has one – #359). */
+const withoutNotes = (spans: readonly Span[]): Span[] => spans.filter((m) => m.k !== 'footnote');
+
 export class ScriptEditor {
   private meta = new Map<string, BlockMeta>();
   /** The scene whose synopsis the current typing burst is in (null = script text or none). */
@@ -318,17 +321,19 @@ export class ScriptEditor {
 
   /**
    * One element's type and text replaced as one step of Zpět / Znovu (#346: an alternate taken into the
-   * script), with other data changed in the same step (`side`); the caret goes to its end. False = no such element.
+   * script), with other data changed in the same step (`side`); the caret goes to its end. `fm`: the version's
+   * own formatting and footnotes (#359). False = no such element.
    */
-  setBlock(id: string, type: ElementType, text: string, side?: StepSide): boolean {
+  setBlock(id: string, type: ElementType, text: string, side?: StepSide, fm?: readonly Span[]): boolean {
     const el = this.blockEl(id);
     if (!el) return false;
     this.record();
     if (side) this.undoStack[this.undoStack.length - 1].side = side;
     el.dataset.type = type;
     this.setText(el, text);
-    // Another version of the paragraph (#346): its own plain text, never the old one's formatting (#353).
-    this.setFm(id, [], '');
+    // Another version of the paragraph (#346): its own formatting (#359), never the old one's (#353).
+    const spans = tidy(fm ?? [], text.length);
+    this.setFm(id, spans, text);
     if (this.pending?.id === id) this.pending = null;
     this.focusEl(el, text.length);
     this.changed();
@@ -2567,13 +2572,17 @@ export class ScriptEditor {
     if (!text) return;
     // Formatting from the clipboard's HTML (#353, Q3): only read (markcodec.ts), put onto the pasted text.
     const runs = htmlRuns(e.clipboardData?.getData('text/html') ?? '');
-    const formatOf = (texts: string[]): Span[][] => (runs ? alignRuns(runs, texts) : texts.map(() => []));
     this.record();
     const sel = window.getSelection();
     // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
     // bindings must not move to other content (a whole scene pasted over a selected heading).
     const selected = !!sel && !sel.isCollapsed;
     if (selected) this.deleteSelection();
+    // Footnotes (#359) come with the text; one id = one footnote – a pasted one whose id the script has (a
+    // copy of it) gets a new one.
+    const usedNotes = runs?.some((r) => r.f.fn) ? noteIds(this.marksNow().values()) : null;
+    const fresh = (spans: Span[]): Span[] => (usedNotes ? renewNotes(spans, usedNotes, uid()) : spans);
+    const formatOf = (texts: string[]): Span[][] => (runs ? alignRuns(runs, texts).map(fresh) : texts.map(() => []));
 
     const fountain = text.includes('\n') ? parseFountain(text) : null;
     let parsed = fountain?.blocks ?? [];
@@ -2594,7 +2603,8 @@ export class ScriptEditor {
     // Plain paragraphs (or notes) pasted into a working note stay in it, with their lines – never script text.
     if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action' || b.type === 'note')) {
       const t = parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n');
-      this.insertText(t, runs ? formatOf([t])[0] : undefined);
+      // A working note never has a footnote (#359) – not from a paste either.
+      this.insertText(t, runs ? withoutNotes(formatOf([t])[0]) : undefined);
       this.afterEdit();
       return;
     }
@@ -2607,7 +2617,10 @@ export class ScriptEditor {
     // The pasted elements' formatting: Fountain emphasis in the text and the clipboard's HTML.
     const own = groupMarks(fountain?.textMarks);
     const html = formatOf(parsed.map((b) => b.text));
-    const pastedSpans = (i: number) => tidy([...(own.get(parsed[i].id) ?? []), ...html[i]], parsed[i].text.length);
+    const pastedSpans = (i: number) => {
+      const spans = tidy([...(own.get(parsed[i].id) ?? []), ...html[i]], parsed[i].text.length);
+      return parsed[i].type === 'note' ? withoutNotes(spans) : spans;
+    };
     const c = this.getCaret();
     if (!c) return;
     const type = this.typeOf(c.el);
@@ -2694,12 +2707,13 @@ export class ScriptEditor {
       // Dual dialogue (#350): „^“ when both speeches are copied.
       if (blk.type === 'character' && this.meta.get(els[i].dataset.id ?? '')?.dual === 1) blk.dual = 1;
       blocks.push(blk);
-      // Formatting (#353): Fountain emphasis in the text, all of it in the HTML.
-      // Footnotes (#359) not: Fountain would carry them as working notes („[[…]]“) into the pasted script.
-      marks.set(blk.id, sliceSpans(this.spansOf(els[i]), s, x).filter((m) => m.k !== 'footnote'));
+      // Formatting (#353): Fountain emphasis in the text, all of it in the HTML – footnotes (#359) too, but only
+      // in the HTML (this app's paste takes them): Fountain would carry them as working notes („[[…]]“).
+      marks.set(blk.id, sliceSpans(this.spansOf(els[i]), s, x));
     }
     e.preventDefault();
-    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks, marks).trim());
+    const plain = new Map([...marks].map(([id, m]) => [id, m.filter((x) => x.k !== 'footnote')]));
+    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks, plain).trim());
     if ([...marks.values()].some((m) => m.length)) e.clipboardData.setData('text/html', toHtml(blocks.map((x) => ({ text: x.text, spans: marks.get(x.id) ?? [] }))));
     if (cut) {
       this.record();
@@ -2721,6 +2735,9 @@ export class ScriptEditor {
     const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
     if (t.slice(0, s).trim() || t.slice(x).trim() || !t.trim()) return false;
     data.setData('text/plain', toFountain(emptyMeta(), [{ id: '', type: 'note', text: t }]).trim());
+    // Its formatting (#353) in the HTML (a working note has no footnotes).
+    const spans = withoutNotes(this.spansOf(a.el));
+    if (spans.length) data.setData('text/html', toHtml([{ text: t, spans }]));
     if (cut) {
       this.record();
       this.setText(a.el, '');

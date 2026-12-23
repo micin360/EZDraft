@@ -5,7 +5,7 @@
  */
 import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
-import type { CloudProjectInfo } from './cloud/firestore';
+import type { CloudProjectInfo, Invitation } from './cloud/firestore';
 import { DriveAuthError } from './cloud/auth';
 import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
@@ -13,7 +13,7 @@ import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
-import { armDownload, notify, sizeLabel, type Prepared } from './fileio';
+import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
 import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
 import { isForbidden } from './local/access';
@@ -27,7 +27,7 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
 };
 import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
-import { stripInvisible } from './shorttext';
+import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { getSetting } from './settings';
 import { hubStatusNames } from './hubstatus';
 
@@ -149,6 +149,12 @@ export class ProjectsHub {
   private netDirs = networkDirs();
   private drive: DriveFile[] | null = null;
   private shared: CloudProjectInfo[] = [];
+  /** Invitations waiting for the account (D-191). */
+  private invites: Invitation[] = [];
+  /** Messages shown above the invitations until the lists are drawn again (D-191). */
+  private inviteMsg = '';
+  /** An invitation is being answered (its buttons are disabled). */
+  private inviteBusy = false;
   private backups: BackupInfo[] = [];
   /** Versions of colleagues' projects kept when their sharing ended (#60). */
   private rescued: Rescued[] = [];
@@ -203,6 +209,7 @@ export class ProjectsHub {
   /** `focus` false: the caller places the focus once the lists are read (showUnsent). */
   show(focus = true): Promise<void> {
     this.visible = true;
+    this.inviteMsg = '';
     this.root.hidden = false;
     document.body.classList.add('hub-open');
     this.netDirs = networkDirs();
@@ -225,7 +232,7 @@ export class ProjectsHub {
     this.render();
     [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
-    const [local, drive, shared, backups, rescued, network, libs] = await Promise.all([
+    const [local, drive, shared, backups, rescued, network, libs, invites] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -238,7 +245,12 @@ export class ProjectsHub {
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
       this.listLibraries(),
+      // Never holds up or fails the lists (D-191): no invitations then.
+      Promise.resolve()
+        .then(() => c.listInvites())
+        .catch(() => [] as Invitation[]),
     ]);
+    this.invites = invites;
     this.libProjects = libs;
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -713,6 +725,20 @@ export class ProjectsHub {
       );
     }
 
+    // Invitations (D-191): only the title and the inviter's verified e-mail – nothing opens before „Přijmout“.
+    const invites = this.invites.filter((v) => this.matches(v.title));
+    if (showCloud && (invites.length || this.inviteMsg)) {
+      const sec = this.section('Pozvánky', invites.map((v) => this.inviteCard(v)));
+      sec.classList.add('hub-invites');
+      if (this.inviteMsg) {
+        const note = h('p', 'small hub-invite-msg', this.inviteMsg);
+        note.setAttribute('role', 'status');
+        note.tabIndex = -1;
+        sec.querySelector('h2')?.after(note);
+      }
+      out.push(sec);
+    }
+
     // Shared with me
     const shared = this.shared.filter((p) => this.matches(p.title, `share:${p.id}`));
     if (showCloud && shared.length) {
@@ -728,6 +754,8 @@ export class ProjectsHub {
             card.classList.add('shared');
             const sb = this.statusBadge(`share:${p.id}`);
             if (sb) card.querySelector('.hub-open')?.append(sb);
+            // An accepted person may leave (D-191).
+            if (p.member) this.leaveMenu(card, p);
             return card;
           }),
         ),
@@ -1466,6 +1494,86 @@ export class ProjectsHub {
     } finally {
       this.refreshing = false;
     }
+  }
+
+  /** An invitation (D-191): the title (text), who invites (verified e-mail), „Přijmout“ / „Odmítnout“. */
+  private inviteCard(v: Invitation): HTMLElement {
+    const card = h('article', 'hub-card hub-invite');
+    const id = `inv-${v.pid}`;
+    card.setAttribute('aria-labelledby', id);
+    const body = h('div', 'hub-backup-body');
+    const t = h('strong', 'hub-title', v.title);
+    t.id = id;
+    const meta = h('span', 'muted small hub-path', `zve vás ${v.from}`);
+    if (v.at) {
+      const iso = new Date(v.at).toISOString();
+      const when = h('time', '', formatDate(iso));
+      when.dateTime = iso;
+      meta.append(' · ', when);
+    }
+    body.append(t, meta, h('span', 'small', 'Projekt uvidíte, až pozvánku přijmete. Přijměte ji, jen když odesílatele znáte.'));
+    const actions = h('div', 'hub-backup-actions');
+    const yes = btn('btn primary', 'Přijmout', `Přijmout pozvánku do projektu ${v.title}`);
+    const no = btn('btn', 'Odmítnout', `Odmítnout pozvánku do projektu ${v.title}`);
+    const offline = !this.host.cloud.online;
+    for (const b of [yes, no]) {
+      b.disabled = this.inviteBusy || offline;
+      if (offline) b.title = 'Pozvánku přijmete nebo odmítnete po připojení k internetu.';
+    }
+    yes.addEventListener('click', () => void this.answerInvite(v, 'joined'));
+    no.addEventListener('click', () =>
+      this.confirmIn(actions, no, id, `Odmítnout pozvánku do „${v.title}“? Projekt neuvidíte, dokud vás nepozvou znovu.`, `Opravdu odmítnout pozvánku: ${v.title}`, () => void this.answerInvite(v, 'declined'), 'Odmítnout', 'btn'),
+    );
+    actions.append(yes, no);
+    card.append(body, actions);
+    return card;
+  }
+
+  /** „Přijmout“ / „Odmítnout“ (D-191): one at a time; the lists are read again (the project moves over). */
+  private async answerInvite(v: Invitation, answer: 'joined' | 'declined') {
+    if (this.inviteBusy) return;
+    this.inviteBusy = true;
+    for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-invite .btn'))) b.disabled = true;
+    try {
+      await this.host.cloud.answerInvite(v.pid, answer);
+      this.inviteMsg = answer === 'joined' ? `Projekt „${v.title}“ je mezi sdílenými (Sdíleno se mnou).` : `Pozvánka do „${v.title}“ je odmítnutá.`;
+    } catch (e) {
+      // InviteGoneError (firestore.ts – not loaded here): its own message says why.
+      this.inviteMsg = e instanceof Error && e.name === 'InviteGoneError' ? e.message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
+    } finally {
+      this.inviteBusy = false;
+    }
+    if (this.visible) await this.reload();
+    this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+  }
+
+  /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */
+  private leaveMenu(card: HTMLElement, p: CloudProjectInfo) {
+    const leave = async () => {
+      const unsent = await this.host.cloud.unsentFor(p.id).catch(() => 0);
+      const warn = unsent ? '\n\nMáte u něj úpravy, které se kolegům ještě neodeslaly – po opuštění se už neodešlou (zůstanou jen v tomto zařízení). Počkejte s opuštěním, až budete připojení a úpravy se odešlou.' : '';
+      if (!(await ask(`Opustit projekt „${iso(cleanShortText(p.title, 120) || 'Bez názvu')}“? Zmizí vám ze seznamu a otevřít ho půjde jen s novou pozvánkou (nebo odkazem, je-li zapnutý).${warn}`, { ok: 'Opustit', cancel: 'Zrušit' }))) return;
+      try {
+        await this.host.cloud.leaveShared(p.id);
+      } catch (e) {
+        void notify(`Projekt se nepodařilo opustit.\n${errMsg(e)}`);
+      }
+      if (this.visible) void this.reload();
+    };
+    const items = () => [
+      { label: 'Otevřít', action: () => card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
+      { label: 'Opustit projekt…', danger: true, action: () => void leave() },
+    ];
+    const more = btn('hub-more', '⋯', `Další akce – ${p.title}`);
+    more.addEventListener('click', () => {
+      const r = more.getBoundingClientRect();
+      showContextMenu(r.left, r.bottom + 4, items());
+    });
+    card.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      showContextMenu(e.clientX, e.clientY, items());
+    });
+    card.append(more);
   }
 
   private card(title: string, meta: string, open: (() => void) | null, key?: string | null): HTMLElement {

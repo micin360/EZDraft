@@ -1,5 +1,5 @@
 import { cleanShortText, stripInvisible } from './shorttext';
-import { cleanTextMarks, type TextMark } from './textmarks';
+import { cleanSpans, cleanTextMarks, type Span, type TextMark } from './textmarks';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
 import { cleanChat, cleanChatOpts, type ChatMessage, type ChatOpts } from './chatdata';
@@ -1051,9 +1051,33 @@ export interface ResearchNote {
   ref?: string;
   quote?: string;
   page?: string;
+  /** Kind of the note (#352, D-176); absent = a research note. */
+  kind?: NoteKind;
+  /** A template of notes, kept in the project (D-176): listed only under the „Šablony“ filter. */
+  tpl?: true;
+  /** The project's README (D-176): shown to whoever opens the project when it is new or changed there. */
+  readme?: true;
+  /**
+   * When the README mark was set or removed here (ISO): the newest one counts – in a shared project marking
+   * another note never rewrites the previous one (D-176, its record would win over a colleague's edits).
+   */
+  readmeAt?: string;
+  /** Former titles (newest first, at most 10): in a shared project `[[old name]]` keeps leading here (D-176). */
+  aka?: string[];
   created: string;
   updated: string;
 }
+/** At most this many former titles of a note (D-176). */
+export const RNOTE_AKA_MAX = 10;
+/** Kinds of research notes (D-176); 'research' is never stored (absent = research). */
+export type NoteKind = 'character' | 'location' | 'general';
+export const NOTE_KINDS: readonly { id: NoteKind | 'research'; label: string; plural: string }[] = [
+  { id: 'character', label: 'Postava', plural: 'Postavy' },
+  { id: 'location', label: 'Místo', plural: 'Místa' },
+  { id: 'research', label: 'Rešerše', plural: 'Rešerše' },
+  { id: 'general', label: 'Obecná', plural: 'Obecné' },
+];
+export const isNoteKind = (v: unknown): v is NoteKind => v === 'character' || v === 'location' || v === 'general';
 /** A person's name as CSL-JSON has it: family + given, or one literal name (an institution). */
 export interface RefName {
   family?: string;
@@ -1192,6 +1216,18 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   if (quote) out.quote = quote;
   const page = shortOpt(v.page, LOCATOR_MAX);
   if (page) out.page = page;
+  if (isNoteKind(v.kind)) out.kind = v.kind;
+  if (v.tpl === true) out.tpl = true;
+  else {
+    if (v.readme === true) out.readme = true;
+    const at = str(v.readmeAt).slice(0, 40);
+    if (at) out.readmeAt = at;
+  }
+  if (Array.isArray(v.aka)) {
+    const seen = new Set<string>();
+    const aka = v.aka.map((x) => cleanShortText(txt(x), RNOTE_TITLE_MAX)).filter((x) => x && !seen.has(x.toLocaleLowerCase('cs')) && !!seen.add(x.toLocaleLowerCase('cs'))).slice(0, RNOTE_AKA_MAX);
+    if (aka.length) out.aka = aka;
+  }
   return out;
 }
 
@@ -1294,7 +1330,12 @@ export interface Alt {
   at: number;
   o: number;
   src?: AltSource;
+  /** Its formatting and footnotes (#353, #359): spans over its text. */
+  fm?: Span[];
 }
+/** A paragraph with its formatting and footnotes (#353, #359) while it moves to an alternate or the stash and back. */
+export type MarkedBlock = Block & { fm?: Span[] };
+
 /** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
 export const ALTS_MAX = 10_000;
 export const ALTS_PER_BLOCK = 50;
@@ -1322,6 +1363,8 @@ export function cleanAlt(v: unknown): Alt | null {
     const l = shortOpt(v.src.l, 200);
     if (l) out.src.l = l;
   }
+  const fm = cleanSpans(v.fm, out.text.length);
+  if (fm.length) out.fm = fm;
   return out;
 }
 
@@ -1354,6 +1397,8 @@ export interface StashItem {
   o: number;
   omit?: string;
   heading?: string;
+  /** The omitted heading's formatting and footnotes (#359): spans over `heading`. */
+  hfm?: Span[];
 }
 /** A paragraph of a stash item: as a script paragraph (its id kept from the script), `s` = its item, `o` = its place. */
 export interface StashPara {
@@ -1367,6 +1412,8 @@ export interface StashPara {
   dual?: 1;
   /** An image paragraph's picture (#359, D-177): kept while the paragraph is in the stash. */
   img?: BlockImage;
+  /** Its formatting and footnotes (#353, #359): spans over its text. */
+  fm?: Span[];
 }
 export interface ProjectStash {
   items: StashItem[];
@@ -1386,6 +1433,8 @@ export function cleanStashItem(v: unknown): StashItem | null {
   if (omit) {
     out.omit = omit;
     out.heading = str(v.heading);
+    const hfm = cleanSpans(v.hfm, out.heading.length);
+    if (hfm.length) out.hfm = hfm;
   }
   return out;
 }
@@ -1401,6 +1450,8 @@ export function cleanStashPara(v: unknown): StashPara | null {
   if (v.dual === 1 && out.type === 'character') out.dual = 1;
   const img = out.type === 'image' ? cleanBlockImage(v.img) : undefined;
   if (img) out.img = img;
+  const fm = cleanSpans(v.fm, out.text.length);
+  if (fm.length) out.fm = fm;
   return out;
 }
 

@@ -86,15 +86,19 @@ function pushNotes(yt: Y.Text, base: readonly Span[], local: readonly Span[], at
   const was = notes(base);
   const now = notes(local);
   if (!was.size && !now.size) return false;
-  // Where the shared text has each footnote now.
+  // Where the shared text has each footnote now (by id and by character).
   const shared = new Map<string, { pos: number; n: FootNote }[]>();
+  const onChar = new Set<number>();
   let p = 0;
   for (const op of yt.toDelta() as { insert?: unknown; attributes?: unknown }[]) {
     const len = typeof op.insert === 'string' ? op.insert.length : 1;
     const n = typeof op.insert === 'string' ? attrsFormat(op.attributes).fn : undefined;
     if (n) {
       const l = shared.get(n.id) ?? [];
-      for (let i = 0; i < len; i++) l.push({ pos: p + i, n });
+      for (let i = 0; i < len; i++) {
+        l.push({ pos: p + i, n });
+        onChar.add(p + i);
+      }
       shared.set(n.id, l);
     }
     p += len;
@@ -119,6 +123,42 @@ function pushNotes(yt: Y.Text, base: readonly Span[], local: readonly Span[], at
       yt.format(x.pos, 1, { [FN_ATTR]: null });
       wrote = true;
     }
+    // Removed here, its id nowhere in the shared text: the project knew it renamed (one id = one footnote –
+    // cleanTextMarks gave a second footnote with one id its own; #457). Its character's footnote goes.
+    if (b && !l && !there.length) {
+      const k = at(b.pos);
+      if (k >= 0 && onChar.has(k)) {
+        yt.format(k, 1, { [FN_ATTR]: null });
+        wrote = true;
+      }
+    }
+  }
+  return wrote;
+}
+
+/**
+ * A copy of an element's text met another copy of it with the same text (two devices put it back or moved it at
+ * once – engine.dedupe, #457): the formatting and footnotes only the copy had go onto the kept text, so the
+ * copy can go without losing any. A footnote whose id the kept text has already never twice.
+ */
+export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Span[]): boolean {
+  const text = yt.toString();
+  const k = perChar(text, kept);
+  const c = perChar(text, copy);
+  const ids = new Set(kept.filter((m) => m.k === 'footnote' && m.n).map((m) => m.n!.id));
+  let wrote = false;
+  for (let i = 0; i < text.length; i++) {
+    const a: Record<string, unknown> = {};
+    for (const s of STYLE_KINDS) if (c[i][s] && !k[i][s]) a[FMT_ATTR[s]] = true;
+    if (c[i].highlight && !k[i].highlight) a[HL_ATTR] = c[i].highlight;
+    const n = c[i].fn;
+    if (n && !k[i].fn && !ids.has(n.id)) {
+      a[FN_ATTR] = { id: n.id, text: n.text };
+      ids.add(n.id);
+    }
+    if (!Object.keys(a).length) continue;
+    yt.format(i, 1, a);
+    wrote = true;
   }
   return wrote;
 }
