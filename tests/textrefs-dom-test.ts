@@ -201,8 +201,9 @@ eq('a selection from inside a mark: the whole mark', clip('copy').store['text/pl
 ro = true;
 f.value = 'Ráno [@x|r1, 12] přijde.';
 f.setSelectionRange(0, f.value.length);
+const saidBefore = said.length;
 c = clip('cut');
-eq('read-only cut: copied, the field unchanged', [c.store['text/plain'], f.value], ['Ráno (Novák, 2020, s. 12) přijde.', 'Ráno [@x|r1, 12] přijde.']);
+eq('read-only cut: copied, the field unchanged, nothing said', [c.store['text/plain'], f.value, said.length - saidBefore], ['Ráno (Novák, 2020, s. 12) přijde.', 'Ráno [@x|r1, 12] přijde.', 0]);
 eq('read-only paste: not taken', clip('paste', { [CITE_MIME]: 'X' }).prevented, false);
 ro = false;
 

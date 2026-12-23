@@ -207,6 +207,13 @@ function project(): Project {
   const rp = clone(b0);
   rp.beatBoard.beats[0].text = r;
   const mp = merge3(b0, lp, rp).project;
+  // One side changes a mark's place, the other its source: never a mixed mark nobody wrote (a conflict).
+  const one = clone(b0);
+  one.beatBoard.beats[0].text = base.replace('s. 12', 's. 14');
+  const two = clone(b0);
+  two.beatBoard.beats[0].text = base.replace('|r1', '|r2');
+  const mixed = merge3(b0, one, two);
+  eq('merge3: a mark changed on both sides is a conflict, never a mix', [mixed.project.beatBoard.beats[0].text.includes('|r2, s. 14]'), mixed.report.total > 0], [false, true]);
   eq('merge3: card and Bible keep their marks whole', [textCites(mp.beatBoard.beats[0].text).length, mp.beatBoard.beats[0].text.includes('balík'), mp.bible.entities[0].description], [1, true, `Nový popis ${mark}.`]);
 }
 
