@@ -189,6 +189,9 @@ ed.undo();
   const { readProjectFile } = await import('./css-util');
   const main = readProjectFile('src/main.ts');
   eq('#541 main.ts: the script\'s right-click without a selection asks for the marks at the clicked place', /const bdItems = bdId && at \? bdMode\.menuItemsAt\(bdId, at\.offset\) : \[\];\s*if \(bdItems\.length\) \{\s*e\.preventDefault\(\);/.test(main), true);
+  // After the manual test: Shift + the right button first extends the selection to the click – the native menu
+  // must come before the selection's menu is even looked at (D-129: Shift = the native menu anywhere).
+  eq('#541 main.ts: Shift + right-click in the script – the native menu first, before any selection', /\$\('#script'\)\.addEventListener\('contextmenu', \(e\) => \{\s*if \(e\.shiftKey\) return;\s*const sel = window\.getSelection\(\);/.test(main), true);
 }
 
 // ---- the panel
