@@ -109,7 +109,8 @@ eq('the menu: import, update, the connection', menu().map((b) => b.textContent?.
 pick('Import ze Zotera');
 await settle(80);
 const dlg = document.querySelector<HTMLDialogElement>('.zt-dialog')!;
-eq('the dialog: open, libraries (own + group), collections, items', [!!dlg?.open, [...dlg.querySelectorAll<HTMLOptionElement>('.zt-lib option')].map((o) => o.textContent), [...dlg.querySelectorAll('.zt-coll-btn')].map((b) => b.textContent)], [true, ['Moje knihovna', 'Tým'], ['Celá knihovna', 'Film noir']]);
+eq('the dialog: open, libraries (own + group), collections, items', [!!dlg?.open, [...dlg.querySelectorAll<HTMLOptionElement>('.zt-lib option')].map((o) => o.textContent), [...dlg.querySelectorAll('.zt-coll-btn')].map((b) => b.textContent)], [true, ['Moje knihovna', 'Tým'], ['Celá knihovna', 'Film <b>noir</b>']]);
+eq('… a collection\'s name as text (no element from it)', dlg.querySelectorAll('.zt-colls b').length, 0);
 eq('… items as text only (no element from Zotero\'s text)', [[...dlg.querySelectorAll('.zt-item-title')].map((x) => x.textContent), dlg.querySelectorAll('.zt-items img').length], [['Dějiny filmu', '<img src=x onerror="alert(1)">Střih'], 0]);
 const okBtn = dlg.querySelector<HTMLButtonElement>('.dlg-actions .primary')!;
 eq('… nothing ticked: no import', [okBtn.disabled, okBtn.textContent], [true, 'Importovat']);
