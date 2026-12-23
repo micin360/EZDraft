@@ -532,6 +532,8 @@ export interface BibleEntity {
   dayRate?: number;
   /** Category of the scene breakdown (D-171): a built-in id or a project's own (`bible.cats`); missing = from the kind and `category`. */
   bd?: string;
+  /** A season's character / place in an episode (#361, D-180): the season's item id; its texts and images come from the season. */
+  src?: string;
   updatedAt: number;
 }
 
@@ -761,6 +763,13 @@ export interface Project {
    * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
    */
   branches?: BranchRecord[];
+  /**
+   * This file is a TV season (#361, D-180; see season.ts): its Beat Board's acts are the episodes. Absent = an
+   * ordinary project. Synchronised as `f/season`, `sep` and `scard`.
+   */
+  season?: SeasonData;
+  /** This project is an episode of a season (#361, D-180). Absent = none. Synchronised as `f/episode` and `ecard`. */
+  episode?: EpisodeLink;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1546,6 +1555,88 @@ export function cleanBranches(raw: unknown): BranchRecord[] | undefined {
 /** Projects whose branches were unknown (an older file) and got their first one before the shared document's: write, never delete. */
 export const branchesPartial = new WeakSet<object>();
 
+// ------------------------------------------------------------------ TV season (#361, D-180; see season.ts)
+
+/**
+ * A season card's link (D-180): `e` = its episode (the act / column it was taken to the episode from), `t` / `x` =
+ * its title / text as both files last agreed (the base of the next exchange); missing = not exchanged yet.
+ */
+export interface SeasonCard {
+  e: string;
+  t?: string;
+  x?: string;
+}
+/** A season file (D-180): its id, the episodes (act ids) whose script was made and when, the cards taken to them. */
+export interface SeasonData {
+  id: string;
+  eps: Record<string, number>;
+  cards: Record<string, SeasonCard>;
+}
+/** An episode's card taken from the season (D-180): `s` = the season card, `t` / `x` = the base as SeasonCard's. */
+export interface EpisodeCard {
+  s: string;
+  t?: string;
+  x?: string;
+}
+/** An episode's link to its season (D-180): the season's id, its column (act id), the season's name when last seen. */
+export interface EpisodeLink {
+  sid: string;
+  eid: string;
+  name: string;
+  cards: Record<string, EpisodeCard>;
+}
+export const SEASON_NAME_MAX = 200;
+/** A card's title / text kept as a base: as a beat's (the Beat Board keeps no longer ones). */
+export const SEASON_BASE_MAX = 100_000;
+export const SEASON_CARDS_MAX = 20_000;
+
+const baseText = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= SEASON_BASE_MAX ? v : undefined);
+
+/** A card link's base fields (both kinds): only well-formed texts. */
+function cardBase<T extends { t?: string; x?: string }>(out: T, v: Record<string, unknown>): T {
+  const t = baseText(v.t);
+  const x = baseText(v.x);
+  if (t !== undefined) out.t = t;
+  if (x !== undefined) out.x = x;
+  return out;
+}
+
+/** A record of cards keyed by card id: well-formed ones only, at most SEASON_CARDS_MAX. */
+function cleanCards<T>(v: unknown, one: (x: Record<string, unknown>) => T | null): Record<string, T> {
+  const out: Record<string, T> = {};
+  if (!isObj(v)) return out;
+  let n = 0;
+  for (const [k, x] of Object.entries(v)) {
+    if (n >= SEASON_CARDS_MAX) break;
+    if (!okId(k) || !isObj(x)) continue;
+    const c = one(x);
+    if (c) {
+      out[k] = c;
+      n++;
+    }
+  }
+  return out;
+}
+
+export function cleanSeason(v: unknown): SeasonData | undefined {
+  if (!isObj(v)) return undefined;
+  const id = okId(v.id);
+  if (!id) return undefined;
+  const eps: Record<string, number> = {};
+  if (isObj(v.eps)) for (const [k, at] of Object.entries(v.eps)) if (okId(k) && typeof at === 'number' && Number.isFinite(at) && at >= 0) eps[k] = at;
+  const cards = cleanCards<SeasonCard>(v.cards, (x) => (okId(x.e) ? cardBase<SeasonCard>({ e: okId(x.e) }, x) : null));
+  return { id, eps, cards };
+}
+
+export function cleanEpisode(v: unknown): EpisodeLink | undefined {
+  if (!isObj(v)) return undefined;
+  const sid = okId(v.sid);
+  const eid = okId(v.eid);
+  if (!sid || !eid) return undefined;
+  const cards = cleanCards<EpisodeCard>(v.cards, (x) => (okId(x.s) ? cardBase<EpisodeCard>({ s: okId(x.s) }, x) : null));
+  return { sid, eid, name: shortOpt(v.name, SEASON_NAME_MAX) ?? '', cards };
+}
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1728,6 +1819,7 @@ function normalizeBible(raw: unknown): ProjectBible {
           images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
           ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
           ...(okId(e.bd) ? { bd: okId(e.bd) } : {}),
+          ...(okId(e.src) ? { src: okId(e.src) } : {}),
           updatedAt: num(e.updatedAt, 0),
         }))
     : [];
@@ -2560,5 +2652,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
+    ...((x) => (x ? { season: x } : {}))(cleanSeason(p.season)),
+    ...((x) => (x ? { episode: x } : {}))(cleanEpisode(p.episode)),
   };
 }

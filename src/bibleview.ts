@@ -457,6 +457,9 @@ export class BibleView {
     const head = h('div', 'bible-detail-head');
     head.append(avatar({ ...e, name: dr.name, images: dr.images }, 'bible-avatar big'), h('span', 'bible-kind', BIBLE_LABELS[e.kind].one));
     d.replaceChildren(head);
+    // A season's character / place in an episode (#361, D-180): its texts and images are the season's.
+    const sro = ro || !!e.src;
+    if (e.src) d.append(h('p', 'bible-season-note', 'Ze série – jméno, kategorie, popis, aliasy a obrázky se upravují v souboru série a sem se převezmou. Scény, rozpis a sazba patří epizodě.'));
 
     const field = (label: string, control: HTMLElement) => {
       // <label> only around a single form control – a label around buttons would forward clicks to the first one.
@@ -469,7 +472,7 @@ export class BibleView {
     const name = h('input', 'bible-input');
     name.name = 'name';
     name.value = dr.name;
-    name.disabled = ro;
+    name.disabled = sro;
     name.addEventListener('input', () => {
       dr.name = name.value;
       edited();
@@ -478,7 +481,7 @@ export class BibleView {
 
     const cat = h('input', 'bible-input');
     cat.value = dr.category;
-    cat.disabled = ro;
+    cat.disabled = sro;
     const dl = h('datalist');
     dl.id = `bible-cats-${e.kind}`;
     for (const c of BIBLE_CATEGORIES[e.kind]) dl.append(new Option(c));
@@ -503,7 +506,7 @@ export class BibleView {
     const desc = h('textarea', 'bible-input');
     desc.rows = 5;
     desc.value = dr.description;
-    desc.disabled = ro;
+    desc.disabled = sro;
     desc.placeholder =
       e.kind === 'character' ? 'Věk, povaha, motivace, oblouk postavy…' : e.kind === 'location' ? 'Jak místo vypadá, atmosféra, kde se točí…' : 'Popis, kde se používá, kdo ji má…';
     desc.addEventListener('input', () => {
@@ -530,7 +533,7 @@ export class BibleView {
     {
       const al = h('input', 'bible-input');
       al.value = dr.aliases;
-      al.disabled = ro;
+      al.disabled = sro;
       al.placeholder = e.kind === 'character' ? 'Jak se postava píše ve scénáři: PETR, PETŘÍK' : e.kind === 'location' ? 'Jak se lokace píše v záhlaví: KAVÁRNA U MOSTU' : 'Jak se píše ve scénáři: revolver, bouchačka';
       al.addEventListener('input', () => {
         dr.aliases = al.value;
@@ -548,7 +551,7 @@ export class BibleView {
       img.alt = '';
       img.draggable = false;
       t.append(img);
-      if (!ro) {
+      if (!sro) {
         t.title = 'Přetažením změníte pořadí';
         const av = btn('bible-thumb-btn avatar-btn', '', i === 0 ? 'Avatar' : 'Použít jako avatar');
         av.innerHTML = AVATAR_ICON;
@@ -568,7 +571,7 @@ export class BibleView {
       }
       gal.append(t);
     });
-    if (!ro) {
+    if (!sro) {
       const add = btn('bible-thumb add', '+ Obrázek', 'Přidat obrázky');
       add.addEventListener('click', async () => {
         try {
@@ -650,7 +653,7 @@ export class BibleView {
     }
     field(`Poznámky rešerše (${notes.length})`, rl);
 
-    if (!ro) {
+    if (!ro && !e.src) {
       const del = btn('btn danger', `Smazat ${DELETE_OBJECT[e.kind]}`);
       del.addEventListener('click', async () => {
         if (!(await ask(`Smazat „${iso(e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;

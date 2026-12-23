@@ -51,7 +51,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   comments: { text: 'long', author: 'silent', at: 'silent' },
   notes: { text: 'long', quote: 'silent', blockId: 'silent', start: 'silent', end: 'silent', author: 'silent' },
   replies: { text: 'long', author: 'silent', at: 'silent' },
-  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', o: 'silent' },
+  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', src: 'silent', o: 'silent' },
   blinks: { note: 'long' },
   // Scene breakdown (D-171): a mark's anchor is silent (as a citation's), its item a value; an own category's name a short text.
   bmark: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', entityId: 'value' },
@@ -85,6 +85,13 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
   brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
+  // A TV season (D-180): when an episode was made, a card's episode and the bases of the exchange silently –
+  // the next exchange compares them again, nothing is lost; the season's name as an episode sees it as a short text.
+  sep: { at: 'silent' },
+  scard: { e: 'silent', t: 'silent', x: 'silent' },
+  ecard: { s: 'silent', t: 'silent', x: 'silent' },
+  season: { id: 'silent' },
+  episode: { sid: 'silent', eid: 'silent', name: 'short' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },

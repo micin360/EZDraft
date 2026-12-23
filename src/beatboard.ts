@@ -88,6 +88,23 @@ export interface BeatBoardEvents {
   workUi?(): WorkUi | undefined;
 }
 
+/**
+ * A TV season or an episode (#361, D-180; seasonview.ts): the columns are episodes, linked cards open on the
+ * other side (Alt+Enter, the inspector's button).
+ */
+export interface SeasonHooks {
+  /** The word for a column (a season's acts are episodes); null = acts. */
+  word(): string | null;
+  /** A column's state (its episode's script), or null. */
+  colNote(actId: string): string | null;
+  /** A linked card's tooltip, or null when the card is not linked. */
+  linkOf(beatId: string): string | null;
+  /** The inspector's part for a linked card, or null. */
+  inspector(beatId: string): HTMLElement | null;
+  /** Opens a linked card on the other side. */
+  openLink(beatId: string): void;
+}
+
 export interface BeatBoardContext {
   scenes: SceneInfo[];
   blocks: Block[];
@@ -286,6 +303,9 @@ export class BeatBoard {
   private actsDnd: { isDragging(): boolean; cancel(): void };
   /** „Řadit: podle scénáře | podle děje“ (#167) of the timeline and the acts – a view of this window, never saved. */
   private order: 'script' | 'story' = 'script';
+  /** A season / an episode (#361, D-180): set by the app; null = an ordinary project. */
+  season: SeasonHooks | null = null;
+  private addActBtn: HTMLButtonElement | null = null;
 
   constructor(
     private host: HTMLElement,
@@ -941,6 +961,11 @@ export class BeatBoard {
 
   private renderMain() {
     this.syncLaneFilter();
+    if (this.addActBtn) {
+      const ep = !!this.season?.word();
+      this.addActBtn.textContent = ep ? '+ Epizoda' : '+ Akt';
+      this.addActBtn.title = ep ? 'Přidat epizodu na konec série' : 'Přidat akt na konec';
+    }
     this.hlCache = undefined;
     this.renderHighlight();
     // A card / lane head focused by the keyboard keeps the focus across the redraw (its element is replaced).
@@ -1215,7 +1240,7 @@ export class BeatBoard {
     addBeat.addEventListener('click', () => this.addBeatQuick());
     const addLaneBtn = btn('btn', '+ Linka', 'Přidat dějovou linku (postava, B-linka, gameplay …)');
     addLaneBtn.addEventListener('click', () => this.addLaneUI());
-    const addActBtn = btn('btn', '+ Akt', 'Přidat akt na konec');
+    const addActBtn = (this.addActBtn = btn('btn', '+ Akt', 'Přidat akt na konec'));
     addActBtn.addEventListener('click', () => {
       this.record();
       const a = addAct(this.data);
@@ -1380,6 +1405,11 @@ export class BeatBoard {
   /** The tools in „Další ▾“ as menu items – the command palette offers them like the bar's buttons (#302). */
   overflowItems(): MenuItem[] {
     return this.moreItems();
+  }
+
+  /** The selected card (#361: its linked card from the palette); null = none. */
+  selectedBeatId(): string | null {
+    return this.sel?.kind === 'beat' ? this.sel.id : null;
   }
 
   /** A card whose menu Ctrl+Enter would open (selected and shown in this view) – for the command palette. */
@@ -2336,7 +2366,9 @@ export class BeatBoard {
       col.style.setProperty('--c', g.act.color);
       const head = h('button', 'ab-col-head' + (this.sel?.kind === 'act' && this.sel.id === g.act.id ? ' selected' : ''));
       head.type = 'button';
-      head.append(h('strong', '', g.act.name || `Akt ${g.index + 1}`), h('span', 'muted small', `${fmtMin(g.start)}–${fmtMin(g.end)} min · ${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
+      head.append(h('strong', '', g.act.name || `${this.season?.word() ?? 'Akt'} ${g.index + 1}`), h('span', 'muted small', `${fmtMin(g.start)}–${fmtMin(g.end)} min · ${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
+      const epNote = this.season?.colNote(g.act.id);
+      if (epNote) head.append(h('span', 'small ab-ep', epNote));
       const ap = paces[g.index];
       if (ap) head.append(this.actPaceEl(ap.real, ap.over, 'ab-act-real'));
       head.addEventListener('click', () => this.select({ kind: 'act', id: g.act.id }));
@@ -2409,6 +2441,12 @@ export class BeatBoard {
     const scLabel = sceneLabelOf(this.data, b, this.sceneLabels());
     if (scLabel) foot.append(h('span', 'ab-scene', scLabel));
     if (b.comments.length) foot.append(h('span', 'muted small', `💬 ${b.comments.length}`));
+    const link = this.season?.linkOf(b.id);
+    if (link) {
+      const ln = h('span', 'ab-link', '⇄');
+      ln.title = link;
+      foot.append(ln);
+    }
     const pace = this.paceMark(b);
     if (pace) foot.append(pace);
     card.append(foot);
@@ -2512,6 +2550,13 @@ export class BeatBoard {
       e.preventDefault();
       e.stopPropagation();
       this.redo();
+      return;
+    }
+    // Alt+Enter: a linked card on the other side – its episode / its season (#361, D-180).
+    if (e.key === 'Enter' && e.altKey && !mod && !e.shiftKey && this.sel?.kind === 'beat' && this.season?.linkOf(this.sel.id)) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.season.openLink(this.sel.id);
       return;
     }
     // Ctrl+Enter: the card's menu (#294) – for keyboards without the menu key, where F10 needs Fn. On a card,
@@ -2996,7 +3041,9 @@ export class BeatBoard {
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
-    if (act) parts.push(h('p', 'muted small bb-inact', `V aktu: ${act.act.name || 'Akt'}`));
+    if (act) parts.push(h('p', 'muted small bb-inact', `${this.season?.word() ? 'V epizodě' : 'V aktu'}: ${act.act.name || this.season?.word() || 'Akt'}`));
+    const seasonPart = this.season?.inspector(beatId);
+    if (seasonPart) parts.push(seasonPart);
     parts.push(this.paceSection(b));
     parts.push(this.chronoSection(beatId));
 

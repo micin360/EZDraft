@@ -89,6 +89,8 @@ export interface HubHost {
   addLibrary?(dir: string): Promise<'added' | 'already' | null>;
   /** Projects this device found saved by a newer EZDraft (#144): `local:<dir>/<file>` / `drive:<id>`. */
   newerKeys?(): Set<string>;
+  /** A TV season / an episode of one (#361, D-180), as this device knows it: its card's badge. */
+  seasonKind?(key: string): 'season' | 'episode' | null;
   /** Projects another window of this device edits now (#55, D-071 edit locks): `drive:<id>`. */
   editedElsewhere?(): Promise<Set<string>>;
 }
@@ -1582,6 +1584,8 @@ export class ProjectsHub {
     main.append(h('strong', 'hub-title', title || 'Bez názvu'), h('span', 'muted small hub-path', meta));
     const status = this.statusBadge(key);
     if (status) main.append(status);
+    const kind = key ? this.host.seasonKind?.(key) : null;
+    if (kind) main.append(h('span', 'hub-badge hub-season', kind === 'season' ? 'Série' : 'Epizoda'));
     // Saved by a newer EZDraft, as found here before (#144): it opens read-only until this one is updated.
     if (key && this.newer.has(key)) {
       const b = h('span', 'hub-badge', 'Novější verze');
