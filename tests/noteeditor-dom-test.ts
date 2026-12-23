@@ -144,6 +144,8 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
 
 // ---- refusals redraw, pictures pasted / dropped, text dragged within, a picture never joined with typing
 {
+  // The window's File (happy-dom's DataTransfer takes only its own; Node has another one globally).
+  const WinFile = (window as unknown as { File: typeof File }).File;
   const dragEv = (type: string, dt: DataTransfer) => {
     const e = new Event(type, { bubbles: true, cancelable: true });
     Object.defineProperty(e, 'dataTransfer', { value: dt });
@@ -169,13 +171,13 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   const files = mk('Vyber tohle');
   files.setSelectionRange(6, 11);
   const dt = new DataTransfer();
-  dt.items.add(new File(['x'], 'a.png', { type: 'image/png' }));
+  dt.items.add(new WinFile(['x'], 'a.png', { type: 'image/png' }));
   const n0 = dropped.length;
   files.el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   eq('pictures pasted over a selection: given at its start, the selection stays (they may be refused)', [dropped.slice(n0), files.value], [[{ n: 1, pos: 6 }], 'Vyber tohle']);
   files.setSelectionRange(0, 0);
   const dt2 = new DataTransfer();
-  dt2.items.add(new File(['x'], 'b.png', { type: 'image/png' }));
+  dt2.items.add(new WinFile(['x'], 'b.png', { type: 'image/png' }));
   files.el.dispatchEvent(dragEv('drop', dt2));
   eq('a picture dropped: given at the drop', dropped.slice(n0 + 1), [{ n: 1, pos: 0 }]);
   files.el.remove();
@@ -259,6 +261,15 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   eq('the PDF: a heading, a bullet, a ticked box, a link as its name', lines, ['h1:Titul', 'ul:•bod', 'done:☑hotovo', 'p:Viz Kronika tučně']);
   eq('…the bold after the link on its word (the brackets gone)', box.querySelector('.fm-b')?.textContent, 'tučně');
   eq('…the picture with its caption', [box.querySelector('.rr-fig img')?.getAttribute('src') === P1, box.querySelector('.rr-fig figcaption')?.textContent], [true, 'Praha']);
+  // The whole report: the note's formatting and its picture from the project; every line after the first is
+  // a block of its own (a long note goes on to the next page).
+  const { researchDocs } = await import('../src/researchreport');
+  const q = newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]);
+  addNote(q, { title: 'Dlouhá', text: `Úvod tučně\n${imageLine(H1)}\nKonec`, fm: [{ s: 5, e: 10, k: 'bold' }] });
+  q.scriptImages = { [H1]: P1 };
+  const blocks = researchDocs(q, getScenes(q.blocks, q.sceneLock))[0].blocks.filter((b): b is HTMLElement => b instanceof HTMLElement);
+  const notes = blocks.filter((b) => b.classList.contains('rr-note') || b.classList.contains('rr-note-cont'));
+  eq('the PDF of the research: the bold, the picture, a block per line (the title with the first)', [blocks.some((b) => b.querySelector('.fm-b')?.textContent === 'tučně'), blocks.some((b) => b.querySelector('.rr-fig img')?.getAttribute('src') === P1), notes.length, notes[0].textContent?.includes('Dlouhá'), notes[notes.length - 1].classList.contains('rr-note-end')], [true, true, 3, true, true]);
 }
 
 await settle(5);

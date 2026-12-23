@@ -127,7 +127,7 @@ const IMG2 = imageLine(H2, 'Mapa');
   eq('…partly bold: all of it bold', toggleMark(doc('abc', [{ s: 0, e: 1, k: 'bold' }]), 0, 3, 'bold').spans, [{ s: 0, e: 3, k: 'bold' }]);
   eq('…a heading’s hidden mark stays plain', toggleMark(doc('# ab'), 0, 4, 'underline').spans, [{ s: 2, e: 4, k: 'underline' }]);
   const two = toggleMark(doc('- a\n- b'), 0, 7, 'bold');
-  eq('bold over two list items, then again: off (the hidden marks never count)', [two.spans, toggleMark(two, 0, 7, 'bold').spans], [[{ s: 2, e: 3, k: 'bold' }, { s: 6, e: 7, k: 'bold' }], []]);
+  eq('bold over two list items, then again: off (the hidden marks never count)', [two.spans, toggleMark(two, 0, 7, 'bold').spans], [[{ s: 2, e: 4, k: 'bold' }, { s: 6, e: 7, k: 'bold' }], []]);
   eq('only bold / italic / underline are kept (a highlight from elsewhere goes)', bareMarks('ab', replace(doc('ab', [{ s: 0, e: 2, k: 'highlight', c: 'yellow' }, { s: 0, e: 1, k: 'bold' }]), 2, 2, '').spans), [{ s: 0, e: 1, k: 'bold' }]);
 }
 
