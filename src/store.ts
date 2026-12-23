@@ -1012,6 +1012,19 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string, a: 
 }
 
 /** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
+/**
+ * Why a window restored from its backup keeps the device's version of the file as a conflict copy
+ * (#490): the backup wasn't made from it (or doesn't tell which version it was made from) – never merged.
+ */
+export const RESTORED_COPY_WHY = 'Okno se obnovilo ze zálohy, která nevychází z verze projektu uložené v zařízení (nebo neví, ze které vychází), takže se s ní nedá sloučit.';
+
+/** A content's mark (#490): which version a backup was made from. The last one kept – a base changes rarely. */
+let markMemo = { content: '', mark: '' };
+export function contentMark(content: string): string {
+  if (content !== markMemo.content) markMemo = { content, mark: `${content.length}.${valueHash(content)}` };
+  return markMemo.mark;
+}
+
 const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
 
 /** An opening overtaken by a newer one (F8): nothing was bound – the newer opening owns the project. */
@@ -1882,6 +1895,8 @@ export class ProjectStore {
     this.error = null;
     this.copyFailTold = false;
     this.wholeKept.clear();
+    // Told again by the opening that binds a backup (#490).
+    this.restoredBase = null;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -2426,6 +2441,36 @@ export class ProjectStore {
   /** Conflict copies `replaceDamaged` made of another instance's version (file + content hash -> records). */
   private wholeKept = new Map<string, MergeConflict[]>();
 
+  /**
+   * A backup bound to the open local file without reading it (#490): the mark of the version the backup
+   * was made from (its window's base). The device's record with that mark is this window's base – the
+   * work shown came from it. `had`: the base this window held for the file before (not what the backup came from).
+   */
+  private restoredBase: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null = null;
+
+  /** The open local file's base as a mark for the window's backup (#490); undefined = not known. */
+  baseMark(): string | undefined {
+    const lk = locKeyOf(this.loc);
+    if (this.loc.kind !== 'local' || !lk) return undefined;
+    const r = this.restoredBase?.lk === lk ? this.restoredBase : null;
+    const b = this.bases.get(lk);
+    if (b && (!r || b !== r.had)) return contentMark(b.content);
+    return r?.mark;
+  }
+
+  /** A backup bound to the open local file (the file not read): the mark of the version it was made from, if it has one (#490). */
+  adoptBackupBase(mark: unknown) {
+    const lk = locKeyOf(this.loc);
+    this.restoredBase = this.loc.kind === 'local' && lk && typeof mark === 'string' && mark ? { lk, mark, had: this.bases.get(lk) } : null;
+  }
+
+  /** The device's record as this window's base: the restored backup was made from exactly it (#490). */
+  private restoredFrom(lk: string, shared: { content?: string; version?: string } | undefined): { content: string; version: string } | undefined {
+    const r = this.restoredBase;
+    if (!r || r.lk !== lk || !shared?.content || !shared.version || contentMark(shared.content) !== r.mark) return undefined;
+    return { content: shared.content, version: shared.version };
+  }
+
   /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
   private copyFailTold = false;
 
@@ -2489,8 +2534,10 @@ export class ProjectStore {
       snapshot.rev = nextRev(snapshot);
       this.host.setRev(snapshot.rev);
       let toWrite = snapshot;
-      const mine = this.bases.get(lk);
       const shared = await getDoc(key);
+      // Restored from the backup (no base of this window): the device's version the backup was made from
+      // is its base – the work shown already holds it, nothing to keep as a copy (#490).
+      const mine = this.bases.get(lk) ?? this.restoredFrom(lk, shared);
       // A newer app's version known here (#128): nothing replaced – the save finds it and keeps this work as a copy.
       if (tooNewJson(shared?.content) || tooNewJson(mine?.content)) return { kind: 'changed' } as const;
       const minePrj = mine && tryParse(mine.content);
@@ -2517,7 +2564,7 @@ export class ProjectStore {
       if (newer && !minePrj) {
         // No base of this window (restored from the backup after a crash): another instance's newer
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
-        if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole())) throw new FileBusy();
+        if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole(RESTORED_COPY_WHY))) throw new FileBusy();
       } else if (newer && minePrj) {
         const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag() });
         // As a save's merge (writeLocal): what can't be kept on the device or recorded (D-063) -> the
