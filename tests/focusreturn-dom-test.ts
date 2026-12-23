@@ -118,6 +118,8 @@ eq('… the palette focused: still that field', typingTarget() === host, true);
 restoreFocus(held);
 ta.focus();
 eq('… given back, then another field: that one', typingTarget() === ta, true);
+(document.activeElement as HTMLElement).blur();
+eq('… given back, then the page focused: that field no longer counts', typingTarget() === host, false);
 host.focus();
 captureFocus();
 releaseFocus();
