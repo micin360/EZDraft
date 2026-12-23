@@ -87,7 +87,7 @@ eq('… a value changed meanwhile (a collaborator\'s text taken in): the field\'
 const num = Object.assign(document.createElement('input'), { type: 'number' });
 const box = Object.assign(document.createElement('input'), { type: 'checkbox' });
 const pick = document.createElement('select');
-pick.append(new Option('a'), new Option('b'));
+pick.append(Object.assign(document.createElement('option'), { textContent: 'a' }), Object.assign(document.createElement('option'), { textContent: 'b' }));
 document.body.append(num, box, pick);
 for (const el of [num, box, pick, palette]) {
   el.focus();
