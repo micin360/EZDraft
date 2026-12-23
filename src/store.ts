@@ -47,7 +47,7 @@ import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/p
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
-import { laterBranchLink, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { laterBranchLink, mayFollow, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -618,7 +618,10 @@ async function deliverDriveRound(
     else if (remote !== base.content && (!sameShared(parse(remote), parse(content)) || laterBranchLink(parse(content), parse(remote)))) {
       tellOlder(`drive:${fileId}`, olderSince(base.content, remote));
       const snapshot = parse(content);
-      const res = merge3(parse(base.content), snapshot, parse(remote), { by: authorTag() });
+      // A version on Drive not past the base's count went its own way (#548): the base isn't its ancestor.
+      const baseP = parse(base.content);
+      const remoteP = parse(remote);
+      const res = merge3(baseP, snapshot, remoteP, { by: authorTag(), unsure: !mayFollow(baseP, remoteP) });
       const merged = res.project;
       report = res.report;
       // Other versions kept on this device only: stored before the merge is recorded (K2b).
@@ -2580,7 +2583,8 @@ export class ProjectStore {
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
         if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole(RESTORED_COPY_WHY))) throw new FileBusy();
       } else if (newer && minePrj) {
-        const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag() });
+        // Another window's version not past this window's base went its own way (#548): the base isn't its ancestor.
+        const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag(), unsure: !mayFollow(minePrj, sharedPrj!) });
         // As a save's merge (writeLocal): what can't be kept on the device or recorded (D-063) -> the
         // other version kept whole as a conflict copy; that failing too -> nothing written.
         let copied = false;
@@ -2811,7 +2815,11 @@ export class ProjectStore {
             if (disk !== base.content && tryParse(disk) && (!sameShared(parse(disk), toWrite) || laterBranchLink(toWrite, parse(disk)))) {
               if (!otherWindow) tellOlder(`local:${dir}/${file}`, olderSince(base.content, disk));
               const snapshot = toWrite;
-              const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });
+              // A file replaced by a copy that went its own way (#548: copied before this window's last save) is
+              // not past the base's count: the base isn't its ancestor – nothing it lacks counts as deleted there.
+              const baseP = parse(base.content);
+              const diskP = parse(disk);
+              const res = merge3(baseP, snapshot, diskP, { by: authorTag(), unsure: !mayFollow(baseP, diskP) });
               toWrite = res.project;
               // The other image can't be kept on the device (storage full / unavailable): the file's version
               // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
