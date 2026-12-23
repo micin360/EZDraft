@@ -1660,7 +1660,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // Autosave: a window idle while another one saves on and on – its save is still known (one writer, one entry)
   let far: { rev: NonNullable<Project['rev']> } = s2;
   for (let i = 0; i < 2000; i++) far = { rev: nextRev(far) };
-  eq('#554 a long line of saves: one entry per writer; the first save still known', [Object.keys(far.rev.anc ?? {}).length, follows(s1, far), follows(s2, far)], [1, true, true]);
+  eq('#554 a long line of saves: one entry per writer (its line and the one it came from); the first save still known', [Object.keys(far.rev.anc ?? {}).length, follows(s1, far), follows(s2, far)], [2, true, true]);
   // At most REV_ANC_MAX writers: a writer dropped (more others advanced since) is not known – merged cautiously
   let many: { rev: NonNullable<Project['rev']> } = s2;
   for (let i = 0; i < 230; i++) {
@@ -1669,9 +1669,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   }
   eq('#554 cut: at most 200 writers, the latest advanced kept; a dropped one not known', [Object.keys(many.rev.anc ?? {}).length, follows(s2, many), follows({ rev: { ...many.rev, id: `${Object.keys(many.rev.anc!)[5]}.1` } }, many)], [200, false, true]);
   // A copy (conflict copy, web „Uložit jako“): a save id of its own coming from the version – and the window's line goes on
-  const cr = copyRev(mk(s2.rev))!;
-  const after = { rev: nextRev(s2) };
-  eq('#554 copyRev: an id of its own coming from the version; never claimed by the window\'s next save', [!!cr.id && cr.id !== s2.rev.id, follows(s2, { rev: cr }), follows({ rev: cr }, after), w(after)], [true, true, false, w(s2)]);
+  const line = { rev: nextRev(null) };
+  const cr = copyRev(mk(line.rev))!;
+  const after = { rev: nextRev(line) };
+  eq('#554 copyRev: an id of its own coming from the version; never claimed by the window\'s next save, which goes on its line', [!!cr.id && cr.id !== line.rev.id, follows(line, { rev: cr }), follows({ rev: cr }, after), w(after) === w(line)], [true, true, false, true]);
   // Read back: kept when readable, unreadable entries left out
   const back = normalizeProject({ ...p0, rev: { updatedAt: 5, version: 2, id: 'abc123def.4', anc: { abc123def: 4, zzzzzz1: 2, BAD: 3, xxxxxxx: 0, yyyyyyy: 1.5, wwwwwww: '3' } } }).rev;
   eq('#554 read back: the id and readable entries kept', [back?.id, back?.anc], ['abc123def.4', { abc123def: 4, zzzzzz1: 2 }]);
