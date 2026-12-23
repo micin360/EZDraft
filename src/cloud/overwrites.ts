@@ -174,11 +174,13 @@ const ANC_MAX = 4_000;
 const ANC_CHARS = 8_000_000;
 const ANC_VALUE = 300_000;
 const ANC_DAYS = 90;
+/** Versions of one item written over within this time of each other are one series of edits (typing). */
+const SERIES_MS = 60_000;
 
 /**
  * The versions this device's edits wrote over (the common ancestors of a later concurrent edit, D-199) and the
- * clients it wrote as. Over the limits, versions this device wrote itself go first (nobody saw most of them: the
- * version an offline session started from stays), then the oldest.
+ * clients it wrote as. Over the limits, the versions inside a series of this device's own edits go first (typing –
+ * the one the series started from stays: an offline session's common version), then its other ones, then the oldest.
  */
 export class Ancestors {
   private rows = new Map<string, AncestorRow>();
@@ -228,10 +230,14 @@ export class Ancestors {
     const gone: string[] = [];
     // Down to nine tenths, so a full store is not trimmed at every edit.
     const over = () => this.rows.size > ANC_MAX * 0.9 || this.chars > ANC_CHARS * 0.9;
-    for (const own of [true, false]) {
+    for (const pass of ['typing', 'own', 'any'] as const) {
+      const last = new Map<string, number>();
       for (const [id, r] of this.rows) {
         if (!over()) break;
-        if (own && (r.a || !this.isMine(id))) continue;
+        const before = last.get(r.k ?? '');
+        last.set(r.k ?? '', r.t);
+        if (pass !== 'any' && (r.a || !this.isMine(id))) continue;
+        if (pass === 'typing' && (before === undefined || r.t - before > SERIES_MS)) continue;
         this.chars -= this.size(id);
         this.rows.delete(id);
         gone.push(id);
