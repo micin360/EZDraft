@@ -139,9 +139,11 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   const textOf = (b: Block[]) => new Map(b.map((x) => [x.id, x.text]));
   // Page 2's elements removed: as before.
   eq('#511 page 2 deleted (its elements gone): 1–2, 3, 4', labels(paginateLocked([...blocks.slice(0, 3), ...blocks.slice(6)], 5, R, fresh())), ['1–2', '3', '4']);
-  // Page 2 selected and deleted: its first element stays, empty.
+  // Page 2 selected and deleted: its first element stays, empty (or a space) – on page 1 when it has room (pages
+  // of 7 lines, 5 used).
   const emptied = [...blocks.slice(0, 3), { ...blocks[3], text: '' }, ...blocks.slice(6)];
-  eq('#511 … its first element left empty: 1–2, 3, 4', labels(paginateLocked(emptied, 5, R, fresh())), ['1–2', '3', '4']);
+  eq('#511 … its first element left empty: 1–2, 3, 4', labels(paginateLocked(emptied, 7, R, fresh())), ['1–2', '3', '4']);
+  eq('#511 … only a space left: 1–2, 3, 4', labels(paginateLocked([...blocks.slice(0, 3), { ...blocks[3], text: ' ' }, ...blocks.slice(6)], 7, R, fresh())), ['1–2', '3', '4']);
   // The selection up to the start of page 3: page 3's first element joined into page 2's (which keeps its id).
   const joined = [...blocks.slice(0, 3), { ...blocks[3], text: blocks[6].text }, ...blocks.slice(7)];
   const lj = fresh();
@@ -149,7 +151,7 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('#511 … 1–2, 3, 4 (not 1, 2–3, 4)', labels(paginateLocked(joined, 5, R, lj)), ['1–2', '3', '4']);
   // The last page deleted: the page before gets its number.
   eq('#511 the last page deleted (its elements gone): 1, 2, 3–4', labels(paginateLocked(blocks.slice(0, 9), 5, R, fresh())), ['1', '2', '3–4']);
-  eq('#511 … its first element left empty: 1, 2, 3–4', labels(paginateLocked([...blocks.slice(0, 9), { ...blocks[9], text: ' ' }], 5, R, fresh())), ['1', '2', '3–4']);
+  eq('#511 … its first element left empty: 1, 2, 3–4', labels(paginateLocked([...blocks.slice(0, 9), { ...blocks[9], text: ' ' }], 7, R, fresh())), ['1', '2', '3–4']);
   eq('#511 nothing deleted: 1 … 4; text added at the end: 4A', [labels(paginateLocked(blocks, 5, R, fresh())), labels(paginateLocked([...blocks, ...acts(3)], 5, R, fresh())).at(-1)], [['1', '2', '3', '4'], '4A']);
 }
 
