@@ -1,11 +1,17 @@
 # Test build of the Windows desktop app (D-195): the app built from a branch or commit as an artifact, to run
-# by hand on a Windows PC (manual tests). Read-only: no secrets, no signing, no release, nothing deployed.
+# by hand on a Windows PC (manual tests). Read-only: no signing, no release, nothing deployed.
 # - Manual run (people with write access only):  gh workflow run desktop.yml --ref main -f ref=<branch or full SHA>
 #   (the workflow comes from --ref, the code from the input "ref"; default main).
-# - A push to desktop/** builds that push (works before this file is in main, as gate/** does).
+# - A push to desktop/** builds that push (works before this file is in main, as gate/** does); never with cloud.
 # The test build has its own identifier, name and link scheme (src-tauri/tauri.desktop-test.conf.json): its
 # settings, recent projects, backups, WebView2 profile and lock files never mix with an installed AIDraft, and
 # the two run side by side. The regular build (tauri.conf.json) is unchanged. Guide: docs/desktop-build.md.
+# - Input "profile=test2": a second test profile (org.aidraft.app.test2, „AIDraft Test 2“, aidraft-test2://) –
+#   a second signed-in user on the same PC (docs/cloud-test-build.md).
+# - Input "cloud=true" (manual run only): the cloud configuration from the repository's variables (vars.VITE_*,
+#   public identifiers) and the desktop OAuth client's secret (secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET,
+#   optional); also the web app and the page for the e-mail links (auth.html) with the same Firebase project.
+#   Without it the build has no cloud. Guide: docs/cloud-test-build.md.
 name: Desktop build
 
 on:
@@ -17,13 +23,22 @@ on:
         description: Branch of this repository or full commit SHA on one of its branches
         type: string
         default: main
+      cloud:
+        description: Cloud (Firebase, Google) from the repository's variables – docs/cloud-test-build.md
+        type: boolean
+        default: false
+      profile:
+        description: Test profile (test2 = a second user on the same PC)
+        type: choice
+        options: [test, test2]
+        default: test
 
 permissions:
   contents: read
 
-# A newer build of the same code cancels the older one.
+# A newer build of the same code (and kind) cancels the older one.
 concurrency:
-  group: desktop-${{ inputs.ref || github.ref }}
+  group: desktop-${{ inputs.ref || github.ref }}-${{ inputs.cloud && 'cloud' || 'local' }}-${{ inputs.profile || 'test' }}
   cancel-in-progress: true
 
 jobs:
@@ -38,6 +53,9 @@ jobs:
       # opt-level and strip stay from Cargo.toml), only a slightly bigger exe than a release.
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      # Only a manual run with cloud=true; a push (desktop/**) has no inputs and builds without cloud.
+      CLOUD: ${{ github.event_name == 'workflow_dispatch' && inputs.cloud && 'true' || 'false' }}
+      PROFILE: ${{ inputs.profile || 'test' }}
     steps:
       # The input only through the environment; a branch name or a full SHA, never another ref (refs/pull/…).
       - name: Check the input
@@ -48,6 +66,28 @@ jobs:
           if [ -n "$REF" ] && { ! [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$REF" == refs/* ]] || [[ "$REF" == *..* ]]; }; then
             echo "::error::ref: jen název větve tohoto repozitáře nebo celý hash commitu"; exit 1
           fi
+          if [ "$PROFILE" != test ] && [ "$PROFILE" != test2 ]; then echo "::error::profile: test nebo test2"; exit 1; fi
+      # Whether the cloud configuration is complete – values are never printed, only whether they are set.
+      - name: Check the cloud configuration
+        if: env.CLOUD == 'true'
+        shell: bash
+        env:
+          API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          DESKTOP_ID: ${{ vars.VITE_GOOGLE_DESKTOP_CLIENT_ID }}
+          DESKTOP_SECRET: ${{ secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET }}
+        run: |
+          if [ -z "$API_KEY" ] || [ -z "$PROJECT_ID" ] || [ -z "$APP_ID" ]; then
+            echo "::error::cloud=true: chybí proměnná repozitáře VITE_FIREBASE_API_KEY, VITE_FIREBASE_PROJECT_ID nebo VITE_FIREBASE_APP_ID (docs/cloud-test-build.md)"; exit 1
+          fi
+          if [ -n "$DESKTOP_ID" ] && [ -n "$DESKTOP_SECRET" ]; then google=ano
+          elif [ -z "$DESKTOP_ID" ] && [ -z "$DESKTOP_SECRET" ]; then google=ne
+            echo "::warning::Bez OAuth klienta pro desktop: přihlášení Googlem a Google Disk v desktopové aplikaci nepůjdou (účty e-mailem ano; Google na webu ano)"
+          else
+            echo "::error::Klient OAuth pro desktop jen napůl: nastavte proměnnou VITE_GOOGLE_DESKTOP_CLIENT_ID i tajný údaj VITE_GOOGLE_DESKTOP_CLIENT_SECRET, nebo ani jedno"; exit 1
+          fi
+          echo "GOOGLE_DESKTOP=$google" >> "$GITHUB_ENV"
       # All branches' commits (no file contents but the one checked out): enough to check where the commit is.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +107,26 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "short=${sha:0:9}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/npm-ci
+      # The second profile: the test build's config with another identifier, name and link scheme (its own
+      # WebView2 profile, data folders, keychain service and single instance), written outside the checkout.
+      - name: Test profile
+        shell: bash
+        run: |
+          conf=src-tauri/tauri.desktop-test.conf.json
+          if [ "$PROFILE" = test2 ]; then
+            conf="$RUNNER_TEMP/tauri.desktop-test2.conf.json"
+            node -e '
+              const fs = require("fs");
+              const c = JSON.parse(fs.readFileSync("src-tauri/tauri.desktop-test.conf.json", "utf8"));
+              if (c.identifier !== "org.aidraft.app.test") throw new Error("unexpected test identifier: " + c.identifier);
+              c.identifier = "org.aidraft.app.test2";
+              c.productName = "AIDraft Test 2";
+              c.plugins["deep-link"].desktop.schemes = ["aidraft-test2"];
+              fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2));
+            ' "$conf"
+            cat "$conf"
+          fi
+          echo "TAURI_TEST_CONF=$conf" >> "$GITHUB_ENV"
       - name: Rust toolchain
         shell: bash
         run: |
@@ -80,12 +140,43 @@ jobs:
           shared-key: tauri-windows-desktop
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The web build (beforeBuildCommand), the app and the NSIS installer (unsigned); --locked to cargo.
+      # Cloud: Vite takes VITE_* from the environment (no .env.local here); empty = no cloud (src/cloud/config.ts).
+      # The desktop client's secret is in this step only (Google treats a desktop client's secret as not
+      # confidential – it ends up inside the exe like in any build with cloud).
       - name: Build
         shell: bash
+        env:
+          VITE_FIREBASE_API_KEY: ${{ env.CLOUD == 'true' && vars.VITE_FIREBASE_API_KEY || '' }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ env.CLOUD == 'true' && vars.VITE_FIREBASE_AUTH_DOMAIN || '' }}
+          VITE_FIREBASE_PROJECT_ID: ${{ env.CLOUD == 'true' && vars.VITE_FIREBASE_PROJECT_ID || '' }}
+          VITE_FIREBASE_APP_ID: ${{ env.CLOUD == 'true' && vars.VITE_FIREBASE_APP_ID || '' }}
+          VITE_GOOGLE_DESKTOP_CLIENT_ID: ${{ env.CLOUD == 'true' && vars.VITE_GOOGLE_DESKTOP_CLIENT_ID || '' }}
+          VITE_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ env.CLOUD == 'true' && secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET || '' }}
         run: |
           start=$(date +%s)
-          npm run tauri -- build --ci --config src-tauri/tauri.desktop-test.conf.json --bundles nsis -- --locked
+          npm run tauri -- build --ci --config "$TAURI_TEST_CONF" --bundles nsis -- --locked
           echo "BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+      # Cloud only: the web app (served on http://localhost, a second user in a browser) and auth.html (for
+      # Firebase Hosting) with the same Firebase project – only the public Firebase config, never the
+      # desktop client. Nothing is deployed here; the owner deploys auth.html (docs/cloud-test-build.md).
+      - name: Web build (cloud)
+        if: env.CLOUD == 'true'
+        shell: bash
+        env:
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          # Only for the check below (Vite never gets it here: not VITE_-prefixed).
+          DESKTOP_ID: ${{ vars.VITE_GOOGLE_DESKTOP_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          npx vite build --outDir "$RUNNER_TEMP/web" --emptyOutDir
+          npx vite build --config vite.auth.config.ts --outDir "$RUNNER_TEMP/auth" --emptyOutDir
+          # The web app must not carry the desktop client (its build never sees it; checked anyway).
+          if [ -n "$DESKTOP_ID" ] && grep -rqF "$DESKTOP_ID" "$RUNNER_TEMP/web" "$RUNNER_TEMP/auth"; then
+            echo "::error::Webová část obsahuje ID desktopového klienta"; exit 1
+          fi
       - name: Collect
         shell: bash
         env:
@@ -99,18 +190,26 @@ jobs:
           if [ ${#exes[@]} -ne 1 ] || [ ${#setups[@]} -lt 1 ]; then
             echo "::error::Chybí aplikace nebo instalátor: ${exes[*]} ${setups[*]}"; exit 1
           fi
-          cp "${exes[0]}" "$out/portable/AIDraft-Test.exe"
+          name=AIDraft-Test; [ "$PROFILE" = test2 ] && name=AIDraft-Test2
+          cp "${exes[0]}" "$out/portable/$name.exe"
           cp "${setups[@]}" "$out/installer/"
-          printf 'Zkušební build EZDraftu (AIDraft Test), commit %s\nNávod: docs/desktop-build.md\n' "$SHA" > "$out/README.txt"
+          if [ "$CLOUD" = true ]; then cp -r "$RUNNER_TEMP/web" "$out/web"; cp -r "$RUNNER_TEMP/auth" "$out/auth"; fi
+          {
+            printf 'Zkušební build EZDraftu (profil %s), commit %s\n' "$PROFILE" "$SHA"
+            printf 'Cloud: %s; přihlášení Googlem na desktopu: %s\n' "$( [ "$CLOUD" = true ] && echo ano || echo ne )" "${GOOGLE_DESKTOP:-ne}"
+            printf 'Návod: docs/desktop-build.md, s cloudem docs/cloud-test-build.md\n'
+          } > "$out/README.txt"
           {
             echo "### Desktop build"
             echo "- commit: \`$SHA\`"
+            echo "- profil: $PROFILE"
+            echo "- cloud: $( [ "$CLOUD" = true ] && echo ano || echo ne ) (Google na desktopu: ${GOOGLE_DESKTOP:-ne})"
             echo "- sestavení: $BUILD_SECONDS s"
             for f in "$out"/portable/* "$out"/installer/*; do echo "- $(basename "$f"): $(( $(stat -c %s "$f") / 1048576 )) MB"; done
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ezdraft-windows-${{ steps.commit.outputs.short }}
+          name: ezdraft-windows-${{ steps.commit.outputs.short }}${{ env.CLOUD == 'true' && '-cloud' || '' }}${{ env.PROFILE == 'test2' && '-test2' || '' }}
           path: ${{ runner.temp }}/out
           if-no-files-found: error
           retention-days: 7
