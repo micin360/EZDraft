@@ -1195,6 +1195,8 @@ export class SyncEngine {
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
+        // A season's / an episode's ids go with their records (D-180).
+        if ((k === 'f/season' && keep.has('sep')) || (k === 'f/episode' && keep.has('ecard'))) continue;
         const [col, key] = splitKey(k);
         if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);

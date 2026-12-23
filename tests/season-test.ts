@@ -111,6 +111,9 @@ const beat = (p: Project, id: string) => p.beatBoard.beats.find((b) => b.id === 
   eq('…and keeps its own', beat(s, 'c2').title, 'Klíč od 13');
   const r2 = exchange(ep, saved(s), { now: 110 });
   eq('the episode takes the season’s change', [beat(ep, e2).title, r2.taken], ['Klíč od 13', 1]);
+  // One more round records the agreed bases; then nothing changes any more.
+  exchange(s, saved(ep));
+  exchange(ep, saved(s));
   eq('exchanged both ways: nothing more to do', [exchange(s, saved(ep)).changed, exchange(ep, saved(s)).changed], [false, false]);
 
   // Both change the same text.
