@@ -170,7 +170,7 @@ const div = () => document.body.appendChild(document.createElement('div'));
   nm2.focus();
   eq('ScriptNotes: another tag\'s name entered shows the collaborator\'s', nm2.value, 'Jméno od A');
   eq('ScriptNotes: a tag\'s name into the current tag', p.noteTags.find((x) => x.id === t1.id)?.name, 'Přejmenováno B');
-  nm.blur();
+  nm2.blur();
   v.refresh();
   eq('… the rows as the project has them once the field is left', names().map((x) => x.value), p.noteTags.map((x) => x.name));
   // A tag deleted in the rows drawn before a collaborator's new tag: the new one stays.
@@ -216,11 +216,14 @@ const div = () => document.body.appendChild(document.createElement('div'));
 
   // Only focused, nothing written (no change event): what waited is drawn once the field is left.
   names()[0].focus();
-  remote((q) => (q.revisions.list[0].name = 'Přejmenoval A'), () => v.refresh());
-  eq('Revize: under a focused name the drawing waits', names()[0].value, 'Druhá od B');
+  remote((q) => {
+    q.revisions.list[0].name = 'Přejmenoval A';
+    q.revisions.list.push(rev('r3', 'Třetí'));
+  }, () => v.refresh());
+  eq('Revize: under a focused name the drawing waits, the name only stood in follows', [names().length, names()[0].value], [1, 'Přejmenoval A']);
   names()[0].blur();
   await settle();
-  eq('… and is done after it', names()[0].value, 'Přejmenoval A');
+  eq('… and is done after it', names().map((x) => x.value), ['Přejmenoval A', 'Třetí']);
 
   const pal = () => [...dlg.querySelectorAll<HTMLInputElement>('.rev-pal-list .rev-name')];
   const was = paletteOf(p.revisions).map((c) => c.name);
@@ -682,7 +685,7 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   f('title').focus();
   remote((q) => Object.assign(q.research!.notes[0], { title: 'Pozn A', text: 'Text A', quote: 'Citát A', page: '2' }), () => v.refresh());
   eq('Rešerše: the note\'s text follows while another field is written in', editorOf(f('text'))?.value, 'Text A');
-  remote((q) => (q.research!.notes[0].fm = [{ s: 0, e: 4, b: true }] as never), () => v.refresh());
+  remote((q) => (q.research!.notes[0].fm = [{ s: 0, e: 4, k: 'bold' }]), () => v.refresh());
   eq('… its formatting alone too', editorOf(f('text'))?.spans.length, 1);
   remote((q) => delete q.research!.notes[0].fm, () => v.refresh());
   await enter(f('quote'));
