@@ -1369,5 +1369,23 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('B43b úklid: příznak se starším časem existující zálohy smazán', ls.getItem(TOLD_KEY), null);
 }
 
+{
+  // #507: a file open in another running window (its backup names it, or it holds the Drive edit lock); this window's own and a closed window's don't count.
+  const { locks, win } = device();
+  const A = win('a');
+  const B = win('b');
+  await A.b.start();
+  await B.b.start();
+  await A.b.write(bk('Hlavní', local('hlavni.aidraft.json')));
+  await B.b.write(bk('Větev', local('vetev.aidraft.json')));
+  const release = holdAs(locks, 'z', lockName.edit('drive:D7'));
+  await wait(0);
+  const key = (f: string) => `local:/doc/AIDraft/x/${f}`;
+  eq('#507 otevřeno jinde: soubor jiného okna ano, vlastní ne, neotevřený ne, Disk upravovaný jinde ano', [await A.b.openElsewhere(key('vetev.aidraft.json')), await A.b.openElsewhere(key('hlavni.aidraft.json')), await A.b.openElsewhere(key('jiny.aidraft.json')), await A.b.openElsewhere('drive:D7')], [true, false, false, true]);
+  locks.crash('b');
+  release();
+  await wait(0);
+  eq('#507 okno zavřené: už ne', [await A.b.openElsewhere(key('vetev.aidraft.json')), await A.b.openElsewhere('drive:D7')], [false, false]);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

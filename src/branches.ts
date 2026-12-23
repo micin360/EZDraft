@@ -7,7 +7,7 @@
  *
  * Pure logic apart from the device registry; the merge itself is `branchmerge.ts`, the dialog `branchview.ts`.
  */
-import { getDoc, putDoc } from './local/db';
+import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { sameContent } from './local/merge';
 import { IMG_REF, prepare, restoreImages } from './local/versions';
 import { cleanShortText } from './shorttext';
@@ -72,6 +72,21 @@ export interface BranchStep {
 }
 const json = (r: BranchRecord | undefined) => (r ? JSON.stringify(r) : undefined);
 
+/** A record (or none) the same as a step's JSON (or none): by its fields, in one order (#507). */
+function sameRecord(r: BranchRecord | undefined, step: string | undefined): boolean {
+  const canon = (v: unknown) => {
+    const c = v === undefined ? null : cleanBranchRecord(v);
+    return c ? JSON.stringify(c) : undefined;
+  };
+  let want: string | undefined;
+  try {
+    want = step === undefined ? undefined : canon(JSON.parse(step));
+  } catch {
+    return false;
+  }
+  return canon(r) === want;
+}
+
 /**
  * Sets a branch's state (`merged` also records the merge's time). Returns the step, or null when nothing
  * changed (unknown branch, same state). A merge of an archived / merged branch records the merge only.
@@ -110,7 +125,9 @@ export function applyBranchStep(p: Project, step: BranchStep, dir: 'undo' | 'red
   const to = dir === 'undo' ? step.before : step.after;
   const list = ensureBranches(p);
   const i = list.findIndex((b) => b.id === step.id);
-  if (json(list[i]) !== from) return 'kept';
+  // Compared as records, never as text (#507): a record that came through the shared document or a merge has
+  // its fields in another order – the same record, not a collaborator's change.
+  if (!sameRecord(list[i], from)) return 'kept';
   const rec = to ? cleanBranchRecord(JSON.parse(to)) : null;
   if (rec) {
     if (i < 0) list.push(rec);
@@ -155,6 +172,45 @@ export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' 
 export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): string {
   if (link.mt === undefined || rec?.m === link.mt) return link.base;
   return link.ob ?? link.base;
+}
+
+/** Device rows of the bases of earlier merges (#507): `brbase:<branch id>:<merge time>` = the branch as merged then. */
+export const MERGED_BASE = 'brbase:';
+/** Earlier merges' bases kept on this device per branch (the newest; the file has the last one). */
+export const MERGED_BASES_KEPT = 3;
+const mergedBaseKey = (id: string, mt: number) => `${MERGED_BASE}${id}:${mt}`;
+
+/**
+ * The base of the next merge as `mergeBaseOf`, and when the main version has an earlier merge than the branch's
+ * last one (the last merge undone there, #507): the branch as merged then, when this device kept it – else the
+ * base the branch was made with (offers more, never hides a change the main version doesn't have).
+ */
+export async function mergeBaseFor(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<string> {
+  if (link.mt !== undefined && rec?.m !== undefined && rec.m !== link.mt) {
+    const kept = await getDoc(mergedBaseKey(link.id, rec.m));
+    if (kept?.content) return kept.content;
+  }
+  return mergeBaseOf(link, rec);
+}
+
+/**
+ * The base of a merge kept on this device (#507), once the branch file's base moved past it: the newest
+ * MERGED_BASES_KEPT per branch. Best effort – without it the next merge offers more (nothing is lost).
+ */
+export async function keepMergedBase(id: string, mt: number, base: string): Promise<void> {
+  if (!(await putDoc({ key: mergedBaseKey(id, mt), content: base }))) return;
+  try {
+    const prefix = `${MERGED_BASE}${id}:`;
+    const keys = (await db.docs.where('key').startsWith(prefix).primaryKeys()) as string[];
+    const old = keys
+      .map((k) => ({ k, t: Number(k.slice(prefix.length)) }))
+      .sort((a, b) => b.t - a.t)
+      .slice(MERGED_BASES_KEPT)
+      .map((x) => x.k);
+    if (old.length) await deleteDocs(...old);
+  } catch {
+    /* storage unavailable: more rows stay, harmless */
+  }
 }
 
 /** The branch as merged, as the next base (images as references); null = too large to keep. */

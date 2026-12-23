@@ -842,6 +842,15 @@ export class WindowBackups {
    * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup (the
    * old single key changed lately excepted: startup leaves it, the Hub shows it – #103).
    */
+  /**
+   * A project file (`local:<path>` / `drive:<id>`) open in another running window of this device (#507): its
+   * backup is held by that window, or it holds the project's edit lock (D-071). null = can't be told (no Web Locks).
+   */
+  async openElsewhere(locKey: string): Promise<boolean | null> {
+    if (!this.supported) return null;
+    return (await this.openFiles(this.all())).open.has(locKey);
+  }
+
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
     // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
