@@ -36,7 +36,7 @@
  * they name; new parts get neither a level nor a place in CANVAS_PARTS.
  */
 import { FORMAT_LEVEL } from './format';
-import { ELEMENTS_LEVEL, NEW_ELEMENTS, normalizeProject, type ElementType, LINES_LEVEL, normalizeRev, type Project } from './types';
+import { ELEMENTS_LEVEL, NEW_ELEMENTS, normalizeProject, type ElementType, LINES_LEVEL, normalizeRev, REV_ANC_MAX, type Project } from './types';
 
 /** The level of this app: the format number (D-185). */
 export const APP_LEVEL = FORMAT_LEVEL;
@@ -70,11 +70,13 @@ export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] 
 }
 
 /**
- * The stamp of a copy written without a new save stamp (web download of „Uložit jako“, a conflict copy, a
- * version): raised to the level its content needs (D-142 – a sequence makes it read-only for older apps).
+ * The stamp of a copy written without a new save (web download of „Uložit jako“, a conflict copy, a version):
+ * raised to the level its content needs (D-142 – a sequence makes it read-only for older apps), with a save id
+ * of its own coming from the version's (#554 – its content may hold more than that save: never taken for it).
  */
 export function copyRev(p: Project): Project['rev'] {
-  return withWriteLevel(p.rev, contentLevel(p));
+  const rev = withWriteLevel(p.rev, contentLevel(p));
+  return rev ? { ...rev, ...stampFrom(rev, undefined, true) } : rev;
 }
 
 /**
@@ -88,7 +90,7 @@ export function withContentLevelJson(json: string): string {
     // Only a project (it has a script): anything else is never given a stamp.
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.blocks)) return json;
     const p = normalizeProject(JSON.parse(json));
-    const rev = copyRev(p);
+    const rev = withWriteLevel(p.rev, contentLevel(p));
     if (!rev || rev === p.rev) return json;
     const r = raw.rev && typeof raw.rev === 'object' && !Array.isArray(raw.rev) ? (raw.rev as Record<string, unknown>) : { updatedAt: rev.updatedAt, version: rev.version };
     return JSON.stringify({ ...raw, rev: { ...r, rw: rev.rw } }, null, 2);
@@ -117,7 +119,86 @@ export class NewerVersion extends Error {
  */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
   // D-185: always the format number (a higher one is never saved here – tooNew).
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: APP_LEVEL };
+  // Its own id and the saves it comes from (#554).
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: APP_LEVEL, ...stampFrom(p?.rev) };
+}
+
+/*
+ * The record of the saves a version comes from (#554): a version vector. A save's id is `<writer>.<n>`: the n-th
+ * save of a writer – and a writer's saves are one line, each made from the one before: a save made from anything
+ * else than the writer's last save starts a new writer (an app's window, another project, a retry from an older
+ * version). `anc` = for every writer the last of its saves the version comes from (itself included), the writers
+ * advanced latest first, at most REV_ANC_MAX: a version comes from `<w>.<n>` exactly when its `anc[w]` >= n.
+ */
+let writer = '';
+let issued = 0;
+let lastIssued: string | null = null;
+
+/** A writer's id (#554): 10 random characters of [a-z0-9]. */
+function writerId(): string {
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+}
+
+/** A new save's id made from `parent` (#554): the writer's next save when made from its last one, else a new writer's first. */
+function issue(parent: string | undefined): string {
+  if (!writer || !parent || parent !== lastIssued) {
+    writer = writerId();
+    issued = 0;
+  }
+  lastIssued = `${writer}.${++issued}`;
+  return lastIssued;
+}
+
+/** A save id's writer and number (#554); unreadable = null. */
+function parseId(id: string | undefined): [string, number] | null {
+  const m = id ? /^([a-z0-9]{6,24})\.(\d{1,9})$/.exec(id) : null;
+  return m ? [m[1], Number(m[2])] : null;
+}
+
+/** Both records joined (#554): each writer's later save, the writers taken in turn (the latest of both kept when cut). */
+function joinVectors(a: Record<string, number> | undefined, b: Record<string, number> | undefined): Record<string, number> {
+  const x = Object.entries(a ?? {});
+  const y = Object.entries(b ?? {});
+  const out: Record<string, number> = {};
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    for (const e of [x[i], y[i]]) if (e && !(Object.prototype.hasOwnProperty.call(out, e[0]) && out[e[0]] >= e[1])) out[e[0]] = e[1];
+  }
+  return out;
+}
+
+/**
+ * The record of a new save made from these versions (#554): its own id first, then theirs (at most REV_ANC_MAX
+ * writers). `alone`: a writer of its own that never goes on (a copy – the window's next save stays on its line).
+ */
+function stampFrom(a: Project['rev'] | undefined, b?: Project['rev'], alone = false): { id: string; anc: Record<string, number> } {
+  const id = alone ? `${writerId()}.1` : issue(a?.id);
+  const [w, n] = parseId(id)!;
+  const joined = joinVectors(a?.anc, b?.anc);
+  const anc: Record<string, number> = { [w]: n };
+  for (const [k, v] of Object.entries(joined)) {
+    if (Object.keys(anc).length >= REV_ANC_MAX) break;
+    if (k !== w) anc[k] = v;
+  }
+  return { id, anc };
+}
+
+/** The record of a merge of two versions (#554): a save of its own coming from both. */
+export function mergedStamp(local: Project['rev'] | undefined, remote: Project['rev'] | undefined): { id: string; anc: Record<string, number> } {
+  return stampFrom(local, remote);
+}
+
+/**
+ * Whether `other` comes from the save `base` is (#554): that writer's save among the ones it comes from. Not known
+ * (a version without the record, the same save with another content, a writer dropped from a record that kept
+ * REV_ANC_MAX others) = no: the caller merges cautiously – nothing either version lacks is taken for a deletion.
+ */
+export function follows(base: Stamped, other: Stamped): boolean {
+  const b = parseId(base?.rev?.id);
+  const anc = other?.rev?.anc;
+  if (!b || !anc || other?.rev?.id === base?.rev?.id || !Object.prototype.hasOwnProperty.call(anc, b[0])) return false;
+  return anc[b[0]] >= b[1];
 }
 
 /**

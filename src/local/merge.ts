@@ -19,7 +19,7 @@ import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, n
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
+import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -311,7 +311,12 @@ export interface NoticeDetail {
   marked?: number;
   /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
   hadCopies?: boolean;
+  /** Merged cautiously (MergeReport.careful, #554): what the other version deleted may be back. */
+  careful?: boolean;
 }
+
+/** Said after a cautious merge (#554): nothing was taken for a deletion. */
+export const CAREFUL_SENTENCE = 'Nedalo se ověřit, že druhá verze navazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.';
 
 /**
  * The message after a merge (D-063): with conflicts it says where the other versions are; never
@@ -322,7 +327,8 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   const head =
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
   const copies = copySentence(d.copies ?? []);
-  if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}`;
+  const careful = d.careful ? ` ${CAREFUL_SENTENCE}` : '';
+  if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}${careful}`;
   // A colour / dual mark of a joined or deleted element (#350): told on its own, never as a text kept.
   const fRecs = Math.min(Math.max(d.lostFields?.records ?? 0, 0), conflicts);
   const fHere = fRecs ? Math.max(d.lostFields?.here ?? 0, 0) : 0;
@@ -363,6 +369,7 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
   else if (!copies && !d.hadCopies && !fHere && !fThere) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  if (d.careful) parts.push(CAREFUL_SENTENCE);
   return parts.join(' ');
 }
 
@@ -429,6 +436,8 @@ export interface MergeReport {
   lostFields?: { here: number; there: number; records: number; color: boolean; dual: boolean };
   /** Of `found`: texts whose other version is in a marker. */
   marked: number;
+  /** Merged cautiously (MergeOptions.unsure, #554): nothing the other version lacks taken for a deletion. */
+  careful?: boolean;
 }
 export interface MergeResult {
   project: Project;
@@ -443,21 +452,10 @@ export interface MergeOptions {
   by?: string;
   /**
    * The base may not be the remote version's ancestor (#548): a file another program or device replaced with a
-   * copy that went its own way (`mayFollow`). Nothing the remote version lacks or has otherwise than the base is
+   * copy that went its own way, or a version without the record of its ancestors (`follows`, #554). Nothing the remote version lacks or has otherwise than the base is
    * taken for its deletion or change: what only this side has stays, a difference is kept as both versions.
    */
   unsure?: boolean;
-}
-
-/**
- * Whether `other` can be a later save of `base` (#548): every save counts past the version it was made from
- * (`nextRev`, a merge past both) and is made after it – a version not past the base's count, or saved before it
- * (a copy of the file saved before the base was, however many times – autosave counts every pause), went its
- * own way: the base is not its ancestor. Passing both proves nothing more (a copy saved again after the base);
- * another device's clock behind only makes a later save look like a copy – merged with nothing lost.
- */
-export function mayFollow(base: Pick<Project, 'rev'>, other: Pick<Project, 'rev'>): boolean {
-  return (other.rev?.version ?? 0) > (base.rev?.version ?? 0) && (other.rev?.updatedAt ?? 0) > (base.rev?.updatedAt ?? 0);
 }
 
 /**
@@ -953,7 +951,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     ...(lv >= 2 ? { lv } : {}),
     // The higher write level of the two (D-099): a change only apps from that level keep stays protected.
     ...(rw >= 2 ? { rw } : {}),
+    // A save of its own coming from both versions (#554): a later merge knows both lines are in it.
+    ...mergedStamp(local.rev, remote.rev),
   };
+  if (unsure) report.careful = true;
   return { project: merged, report };
 }
 
