@@ -11,6 +11,7 @@
  */
 import { toCsv } from './csv';
 import { formatEighths } from './schedule';
+import { RUN_RE } from './windows';
 
 export type SprintGoal = { kind: 'time'; minutes: number } | { kind: 'words'; words: number };
 /** How a sprint ended: its time ran out, its words were reached, or it was stopped. */
@@ -64,8 +65,6 @@ export interface ActiveSprint {
   run?: string;
 }
 
-/** A run of the desktop app as its native part names it (`take_launch`). */
-export const RUN_RE = /^[0-9a-f-]{1,64}$/;
 
 export interface SprintRecord {
   id: string;

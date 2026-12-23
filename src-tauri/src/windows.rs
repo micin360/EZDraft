@@ -40,7 +40,7 @@ impl Launch {
     }
 }
 
-/// This run of the app (one process; the page's src/windows.ts `parseLaunch`, src/sprint.ts `RUN_RE`): a writing
+/// This run of the app (one process; the page's src/windows.ts `parseLaunch`, `RUN_RE`): a writing
 /// sprint stored in an earlier run was left by a window that can't be running any more – one instance (#532).
 pub fn run_id() -> &'static str {
     static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();

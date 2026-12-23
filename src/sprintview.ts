@@ -31,7 +31,6 @@ import {
   pause,
   PRESETS,
   rebase,
-  RUN_RE,
   SLEEP_GAP_MS,
   remainingMs,
   resume,
@@ -56,6 +55,7 @@ import {
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 import { pluralForm } from './workspacestatus';
+import { RUN_RE } from './windows';
 
 /** A running sprint of an older app version (one per device); now `ACTIVE_KEY:<window>`, `ACTIVE_KEY:free:<window>` (#488). */
 export const ACTIVE_KEY = 'aidraft.sprint.active';
@@ -322,7 +322,7 @@ export class SprintView {
       for (const k of activeKeys()) if (k !== this.ownKey && k !== this.foreignKey && parseActive(readKey(k))?.id === f.sprint.id) writeKey(k, null);
     }
     const w = wake(f.sprint, this.now());
-    this.active = w.sprint;
+    this.active = this.record(w.sprint);
     this.stopWaiting();
     this.store();
     if (dueEnd(w.sprint, this.now())) {
@@ -366,9 +366,9 @@ export class SprintView {
 
   /** The sprint held without its project becomes this window's own (its project opened, or run here). */
   private own() {
-    if (!this.held || !this.active) return;
+    if (!this.held || !this.active || this.released) return;
     this.held = false;
-    if (writeKey(this.ownKey, JSON.stringify(this.active))) writeKey(this.foreignKey, null);
+    if (writeKey(this.ownKey, JSON.stringify(this.record(this.active)))) writeKey(this.foreignKey, null);
   }
 
   /** Whether another window holds a sprint without its project now. */

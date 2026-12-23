@@ -634,7 +634,29 @@ v.init();
   eq('…after the while the first window holds it', [k3.v.running?.id, k3.v.running?.title], ['cr2', 'TK-pad']);
   k3.v.stop();
   k3.v.dlg.close();
-  for (const x of [web, k1, k2, k3]) x.bar.remove();
+  // Taken before its run is known (the native part answers a moment after the start): never stored with the
+  // earlier run (a window of this run would take it) – with this run as soon as it is known.
+  left('free:f9', 'cr3', 'a1-1');
+  const k4 = makeView(mK);
+  k4.v.init();
+  const ownRec = () => JSON.parse(localStorage.getItem(`${ACTIVE_KEY}:${k4.v['owner']}`) ?? 'null') as { run?: string } | null;
+  eq('#532 taken before its run is known: stored without the earlier run', [k4.v.running?.id, ownRec()?.run ?? null], ['cr3', null]);
+  k4.v.setRun('c3');
+  eq('…its run known: stored with it at once', ownRec()?.run ?? null, 'c3');
+  k4.v.stop();
+  k4.v.dlg.close();
+  // Held without its project and closed: only the free copy is left.
+  left('h5', 'cr5', 'a1-1');
+  const k5 = makeView();
+  k5.v.init();
+  k5.v.setRun('b2-2');
+  k5.v['adoptAny']();
+  const held = k5.v.running?.id;
+  k5.v.closing();
+  document.dispatchEvent(new Event('visibilitychange'));
+  eq('#532 held without its project, then closed: only the free copy left', [held, allKeys().filter((k) => k.startsWith(ACTIVE_KEY)).map((k) => k.slice(0, k.lastIndexOf(':')))], ['cr5', [`${ACTIVE_KEY}:free`]]);
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  for (const x of [web, k1, k2, k3, k4, k5]) x.bar.remove();
 }
 {
   // #532: an ended sprint never comes back – a closing window never writes it back under its own key, a copy

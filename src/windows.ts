@@ -11,7 +11,6 @@
  * No DOM here – testable in Node; main.ts wires it.
  */
 import { ID_RE, LEGACY_ID } from './local/backup';
-import { RUN_RE } from './sprint';
 
 /** What this window was opened for (`take_launch`). */
 export interface Launch {
@@ -24,6 +23,9 @@ export interface Launch {
   /** This run of the app (one process – #532: a writing sprint of an earlier run was left by a crash); none = not known. */
   readonly run?: string;
 }
+
+/** A run of the desktop app as its native part names it (`take_launch`, src-tauri/src/windows.rs `run_id`). */
+export const RUN_RE = /^[0-9a-f-]{1,64}$/;
 
 /** The first window of a start without a file (the browser, iPadOS, an older app): as before. */
 export const PLAIN_LAUNCH: Launch = { file: null, backup: null, fresh: false };
