@@ -14,6 +14,7 @@ import {
   imageLine,
   insert,
   insertImages,
+  keptNoteImages,
   lineKind,
   noteImages,
   noteLines,
@@ -102,6 +103,10 @@ const IMG2 = imageLine(H2, 'Mapa');
   eq('Delete at a line end: the next line joins without its mark', at(del(doc('a\n- b'), 1, 1)), ['ab', 1, 1]);
   eq('Delete before a picture line removes it', del(doc(`a\n${IMG1}\nc`), 1, 1).text, 'a\nc');
   eq('Ctrl+Delete removes a word', del(doc('ab cd'), 0, 0, true).text, ' cd');
+  const L = IMG1.length;
+  eq('Delete after a picture: an empty line after it goes, never the picture', at(del(doc(`${IMG1}\n\nx`), L, L)), [`${IMG1}\nx`, L, L]);
+  eq('…text after it: nothing (text never joins a picture line)', at(del(doc(`${IMG1}\nx`), L, L)), [`${IMG1}\nx`, L, L]);
+  eq('…a picture after it: that one goes', del(doc(`${IMG1}\n${IMG2}`), L, L).text, IMG1);
 }
 
 // ---- kinds of lines, ticking, marks
@@ -116,10 +121,13 @@ const IMG2 = imageLine(H2, 'Mapa');
   const t = toggleDone(doc('x\n- [ ] a', [{ s: 8, e: 9, k: 'italic' }]), 1)!;
   eq('a box ticked: „[x]“, the formatting stays', [t.text, t.spans], ['x\n- [x] a', [{ s: 8, e: 9, k: 'italic' }]]);
   eq('…not on a line without a box', toggleDone(doc('a'), 0), null);
+  eq('a ticked box clicked: unticked', toggleDone(doc('- [x] a'), 0)?.text, '- [ ] a');
   const m = toggleMark(doc('abc'), 0, 2, 'bold');
   eq('Ctrl+B over a selection: bold; again: off', [m.spans, toggleMark(m, 0, 2, 'bold').spans], [[{ s: 0, e: 2, k: 'bold' }], []]);
   eq('…partly bold: all of it bold', toggleMark(doc('abc', [{ s: 0, e: 1, k: 'bold' }]), 0, 3, 'bold').spans, [{ s: 0, e: 3, k: 'bold' }]);
   eq('…a heading’s hidden mark stays plain', toggleMark(doc('# ab'), 0, 4, 'underline').spans, [{ s: 2, e: 4, k: 'underline' }]);
+  const two = toggleMark(doc('- a\n- b'), 0, 7, 'bold');
+  eq('bold over two list items, then again: off (the hidden marks never count)', [two.spans, toggleMark(two, 0, 7, 'bold').spans], [[{ s: 2, e: 3, k: 'bold' }, { s: 6, e: 7, k: 'bold' }], []]);
   eq('only bold / italic / underline are kept (a highlight from elsewhere goes)', bareMarks('ab', replace(doc('ab', [{ s: 0, e: 2, k: 'highlight', c: 'yellow' }, { s: 0, e: 1, k: 'bold' }]), 2, 2, '').spans), [{ s: 0, e: 1, k: 'bold' }]);
 }
 
@@ -134,6 +142,10 @@ const IMG2 = imageLine(H2, 'Mapa');
   eq('…into an empty text: just its line', insertImages(doc(''), 0, [H1, H2]).text, `${IMG1}\n${imageLine(H2)}`);
   eq('…at the end of a line: after it', insertImages(doc('ab'), 2, [H1]).text, `ab\n${IMG1}`);
   eq('…on a picture line: after it', insertImages(doc(IMG1), IMG1.length, [H2]).text, `${IMG1}\n${imageLine(H2)}`);
+  eq('…into an empty list item: the item becomes the picture', [insertImages(doc('- '), 2, [H1]).text, noteImages(insertImages(doc('a\n- '), 4, [H1]).text)], [IMG1, [H1]]);
+  eq('…before a heading’s words: above the heading (never in its mark)', at(insertImages(doc('# T'), 2, [H1])), [`${IMG1}\n# T`, IMG1.length, IMG1.length]);
+  eq('…before a checklist item’s words: above it', insertImages(doc('- [ ] a'), 6, [H1]).text, `${IMG1}\n- [ ] a`);
+  eq('kept pictures: anywhere in the text (a conflict’s marks may join a picture’s line), shown ones: whole lines', [keptNoteImages(`a ${IMG1} ⟦druhá verze: b⟧`), noteImages(`a ${IMG1} ⟦druhá verze: b⟧`), keptNoteImages('bez')], [[H1], [], []]);
   eq('the caret never stands in a hidden mark', [fitCaret('- a', 0), fitCaret(IMG1, 0), fitCaret('ab', 1)], [2, IMG1.length, 1]);
 }
 
@@ -182,6 +194,23 @@ const IMG2 = imageLine(H2, 'Mapa');
   updateNote(r2, n.id, { fm: [{ s: 5, e: 10, k: 'underline' }] });
   const m2 = researchOf(merge3(base, l2, r2).project).notes[0];
   eq('both formatted other words: both kept (no conflict record)', [m2.fm, merge3(base, l2, r2).project.mergeConflicts?.length ?? 0], [[{ s: 0, e: 4, k: 'italic' }, { s: 5, e: 10, k: 'underline' }], 0]);
+}
+{
+  // A picture put into a note on one side: the merged file keeps it – also when the other side wrote at the same
+  // place (a conflict's marks then join the picture's line, G4 data-sync Z1).
+  const base = newProject([]);
+  base.rev = { updatedAt: 1, version: 1, lv: 11, rw: 11 };
+  const n = addNote(base, { title: 'N', text: 'Text' });
+  const withPic = clone(base);
+  updateNote(withPic, n.id, { text: `Text\n${IMG1}` });
+  withPic.scriptImages = { [H1]: P1 };
+  const other = clone(base);
+  updateNote(other, n.id, { text: 'Text další.' });
+  const calm = clone(base);
+  addNote(calm, { title: 'Jiná', text: 'x' });
+  const kept = (m: Project) => [m.scriptImages?.[H1] === P1, researchOf(m).notes[0].text.includes(IMG1)];
+  eq('a picture added here, another note there: kept', kept(merge3(base, withPic, calm).project), [true, true]);
+  eq('…the same note written there too: kept (either side local)', [kept(merge3(base, withPic, other).project), kept(merge3(base, other, withPic).project)], [[true, true], [true, true]]);
 }
 
 // ---- conflict markers: removed for the PDF and by a resolved record, the formatting follows
@@ -247,6 +276,28 @@ const sync = (...ds: { doc: Y.Doc }[]) => {
   owner.read(without);
   owner.pushData({ ...without, meta: { ...without.meta, title: 'C' } });
   eq('…removed from the note: marked for the cleanup', owner.doc.getMap(GONE_MAP).has(H1), true);
+}
+
+{
+  // A note's picture missing in the document (a collaborator deleted it): written again once per session when
+  // the note isn't written, with the note's record when it is (G4 data-sync Z2, as D-084).
+  const p = newProject([]);
+  const n = addNote(p, { title: 'N', text: IMG1 });
+  p.scriptImages = { [H1]: P1 };
+  const e = new SyncEngine('split');
+  e.seed(p);
+  const base = e.read(p);
+  const imgs = e.doc.getMap(IMG_MAP);
+  imgs.delete(H1);
+  e.pushData({ ...base, meta: { ...base.meta, title: 'A' } });
+  const first = imgs.get(H1) === P1;
+  imgs.delete(H1);
+  e.pushData({ ...base, meta: { ...base.meta, title: 'B' } });
+  const second = imgs.has(H1);
+  const q = clone(base);
+  updateNote(q, n.id, { text: `${IMG1}\nx` });
+  e.pushData(q);
+  eq('a deleted picture: repaired once, never again on each push; with its note written: always', [first, second, imgs.get(H1) === P1], [true, false, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

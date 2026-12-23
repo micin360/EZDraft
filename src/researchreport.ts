@@ -152,11 +152,24 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[], image: (h
       if (ref) q.append(' ', el('span', 'rr-cite', citeOf(p, ref, n.page, letters)));
       box.append(q);
     }
-    // `[[Název]]` printed as the name (D-176); formatted as in the editor (#352 part B).
-    if (n.text) box.append(noteBody(n.text, n.fm, image));
+    // `[[Název]]` printed as the name (D-176); formatted as in the editor (#352 part B). The first line stays with
+    // the title, every next one is a block of its own – a long note (pictures) goes on to the next page.
+    let last = box;
+    if (n.text) {
+      const body = noteBody(n.text, n.fm, image);
+      const rows = Array.from(body.children);
+      body.replaceChildren(...rows.slice(0, 1));
+      box.append(body);
+      blocks.push(box);
+      for (const row of rows.slice(1)) {
+        last = el('div', 'rr-text rr-note-cont');
+        last.append(row);
+        blocks.push(last);
+      }
+    } else blocks.push(box);
     const links = n.links.map((l) => linkLabel(p, l, scenes)).filter((x): x is string => !!x);
-    if (links.length) box.append(el('div', 'rr-links', `Propojeno: ${links.join(' · ')}`));
-    blocks.push(box);
+    if (links.length) last.append(el('div', 'rr-links', `Propojeno: ${links.join(' · ')}`));
+    last.classList.add('rr-note-end');
   }
   if (r.refs.length) {
     blocks.push(el('h3', 'sr-sec-title', bibliographyTitle(style)));

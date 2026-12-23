@@ -18,7 +18,7 @@
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
-import { noteImages, notePictures } from '../notedoc';
+import { keptNoteImages, notePictures } from '../notedoc';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
@@ -1136,10 +1136,13 @@ export class SyncEngine {
     }
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
+    /** Research notes whose records this push writes (their pictures go with them – #352 part B). */
+    const notesWritten = new Set<string>();
     this.doc.transact((tr) => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
+        if (col === 'rnote') notesWritten.add(key);
         // A record already deleted in the document (an older list sent again) isn't written back.
         if (col === 'conflicts' && this.map('cgone').has(key)) continue;
         // … nor its resolved mark replaced; written only as a trace's (the chosen version – no name / time).
@@ -1190,10 +1193,12 @@ export class SyncEngine {
         }
       }
       this.repairImages(p);
-      this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? [])], p.scriptImages, false);
-      // A research note's picture (#352 part B) goes with the note's record in this update (its reference is in
-      // the note's text – a picture the document has already costs nothing).
-      this.writeScriptImages(notePictures(p.research?.notes), p.scriptImages, true);
+      // A research note's picture (#352 part B) goes with the note's record when this update writes it (its
+      // reference is in the note's text – a picture the document has already costs nothing); the pictures of
+      // notes not written are repairs (once per session, as D-084, G4 Z5).
+      const notes = p.research?.notes ?? [];
+      this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(notes.filter((n) => !notesWritten.has(n.id)))], p.scriptImages, false);
+      this.writeScriptImages(notePictures(notes.filter((n) => notesWritten.has(n.id))), p.scriptImages, true);
       if (this.converting) this.cleanImages(p, dropped);
       // A deleted conflict's record is dropped on purpose (its `cgone` mark stays and wins).
       for (const c of p.mergeConflicts ?? []) {
@@ -1391,9 +1396,10 @@ export class SyncEngine {
     }
     // Pictures research notes show (#352 part B): the addresses in their texts.
     for (const raw of this.map('rnote').values()) {
+      if (typeof raw !== 'string' || !raw.includes('![')) continue;
       try {
         const x = JSON.parse(raw) as { text?: unknown };
-        if (typeof x.text === 'string') for (const h of noteImages(x.text)) out.add(h);
+        if (typeof x.text === 'string') for (const h of keptNoteImages(x.text)) out.add(h);
       } catch {
         /* no address */
       }

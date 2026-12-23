@@ -142,6 +142,66 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   ed.el.remove();
 }
 
+// ---- refusals redraw, pictures pasted / dropped, text dragged within, a picture never joined with typing
+{
+  const dragEv = (type: string, dt: DataTransfer) => {
+    const e = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(e, 'dataTransfer', { value: dt });
+    Object.assign(e, { clientX: 0, clientY: 0 });
+    return e;
+  };
+  const small = mk('abcd', [], 4);
+  small.setSelectionRange(4, 4);
+  small.el.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  const t = small.el.querySelector('.rs-nl-text')!.firstChild as Text;
+  t.data = 'abcdé';
+  window.getSelection()!.setBaseAndExtent(t, 5, t, 5);
+  small.el.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  eq('a composition over the limit: refused, the editor drawn as the text is', [small.value, small.el.textContent], ['abcd', 'abcd']);
+  small.el.remove();
+  const pics = mk(`Mapa\n${imageLine(H1)}`);
+  pics.setSelectionRange(pics.value.length, pics.value.length);
+  pics.el.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+  pics.el.querySelector('.rs-nl-img')!.append(document.createTextNode('ž'));
+  pics.el.dispatchEvent(new Event('compositionend', { bubbles: true }));
+  eq('a composition typed on a picture’s row: a line of its own after it (never lost)', pics.value, `Mapa\n${imageLine(H1)}\nž`);
+  pics.el.remove();
+  const files = mk('Vyber tohle');
+  files.setSelectionRange(6, 11);
+  const dt = new DataTransfer();
+  dt.items.add(new File(['x'], 'a.png', { type: 'image/png' }));
+  const n0 = dropped.length;
+  files.el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  eq('pictures pasted over a selection: given at its start, the selection stays (they may be refused)', [dropped.slice(n0), files.value], [[{ n: 1, pos: 6 }], 'Vyber tohle']);
+  files.setSelectionRange(0, 0);
+  const dt2 = new DataTransfer();
+  dt2.items.add(new File(['x'], 'b.png', { type: 'image/png' }));
+  files.el.dispatchEvent(dragEv('drop', dt2));
+  eq('a picture dropped: given at the drop', dropped.slice(n0 + 1), [{ n: 1, pos: 0 }]);
+  files.el.remove();
+  const mv = mk('Ahoj světe', [{ s: 0, e: 4, k: 'bold' }]);
+  mv.setSelectionRange(0, 4);
+  const drag = new DataTransfer();
+  mv.el.dispatchEvent(dragEv('dragstart', drag));
+  mv.setSelectionRange(10, 10);
+  mv.el.dispatchEvent(dragEv('drop', drag));
+  eq('text dragged within the editor: moved with its bold, one step', [mv.value, mv.spans, changes[changes.length - 1].step], [' světeAhoj', [{ s: 6, e: 10, k: 'bold' }], true]);
+  mv.el.remove();
+  const many = mk(Array.from({ length: 20 }, (_, i) => imageLine(`1.${i.toString(16).padStart(32, '0')}`)).join('\n'));
+  many.setSelectionRange(0, 0);
+  const more = new DataTransfer();
+  more.setData('text/plain', imageLine(H2));
+  const before = many.value;
+  many.el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: more, bubbles: true, cancelable: true }));
+  eq('a 21st picture pasted as text: refused and said', [many.value === before, said[said.length - 1].includes('nejvýš 20')], [true, true]);
+  many.el.remove();
+  const step = mk(`a\n${imageLine(H1)}`);
+  step.setSelectionRange(step.value.length, step.value.length);
+  input(step, 'deleteContentBackward');
+  eq('a picture removed by Backspace: its own step (never joined with typing)', [step.value, changes[changes.length - 1].step], ['a\n', true]);
+  step.el.remove();
+}
+
 // ---- in the Rešerše workspace
 {
   const p: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);

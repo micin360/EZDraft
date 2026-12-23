@@ -73,7 +73,7 @@ import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor'
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
 import { collectImages, dataUrlBytes, type PickedFile } from './imagefit';
-import { MAX_SCRIPT_IMAGE_BYTES, rememberedImage, rememberImage } from './scriptimages';
+import { MAX_SCRIPT_IMAGE_BYTES, rememberedImage, rememberImage, usedAddresses } from './scriptimages';
 import { imageAddress } from './cloud/doclayout';
 
 export interface ResearchViewHost {
@@ -516,12 +516,26 @@ export class ResearchView {
   /** The editor of the note last focused, while it is shown. */
   private edLive(): { ed: NoteEditor; id: string } | null {
     const l = this.lastEd;
-    if (l && l.ed.el.isConnected && noteById(this.host.project(), l.id)) return l;
+    if (l && noteById(this.host.project(), l.id)) {
+      // Drawn again meanwhile: the same note's editor now shown.
+      const ed = l.ed.el.isConnected ? l.ed : this.editorFor(l.id);
+      if (ed) return (this.lastEd = { ed, id: l.id });
+    }
     // None focused yet (the workspace just opened): the text of the note shown on the left.
     const el = this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="text"]');
     const ed = editorOf(el);
     const id = el?.closest<HTMLElement>('[data-note]')?.dataset.note;
     return ed && id && noteById(this.host.project(), id) ? { ed, id } : null;
+  }
+
+  /** The editor of a note's text now shown (the one focused last when the note is shown twice). */
+  private editorFor(id: string): NoteEditor | undefined {
+    const all = Array.from(this.root.querySelectorAll<HTMLElement>('[data-note]')).filter((w) => w.dataset.note === id);
+    for (const w of all) {
+      const ed = editorOf(w.querySelector('[data-field="text"]'));
+      if (ed) return ed;
+    }
+    return undefined;
   }
 
   /** A command of a note's text from the menu / palette: on the note last edited, the focus back in it. */
@@ -1492,7 +1506,13 @@ export class ResearchView {
     if (this.host.readOnly() || !files.length) return;
     const { out, refused } = await collectImages(files, (b, name) => downscale(b, NOTE_IMAGE_PX, name));
     if (refused.length) this.host.say(refused.join('\n'));
-    if (!out.length || !ed.el.isConnected || !noteById(this.host.project(), id)) return;
+    if (!out.length || !noteById(this.host.project(), id)) return;
+    // The workspace drawn again while the pictures were read (a collaborator's change): the note's editor now.
+    if (!ed.el.isConnected) {
+      const now = this.editorFor(id);
+      if (!now) return void this.host.say('Poznámka se mezitím zavřela – obrázek se nevložil.');
+      ed = now;
+    }
     const have = new Set(noteImages(ed.value));
     const fresh: string[] = [];
     const add: Record<string, string> = {};
@@ -1503,16 +1523,18 @@ export class ResearchView {
     }
     const count = new Set([...have, ...fresh]).size;
     if (count > NOTE_IMAGES_MAX) return void this.host.say(`Do jedné poznámky jde vložit nejvýš ${NOTE_IMAGES_MAX} různých obrázků.`);
-    // All the notes' pictures together (each once) – the shared document's limit of pictures (D-084).
-    const all = new Set(notePictures(researchOf(this.host.project()).notes).map((x) => x.img.src));
+    // All the project's pictures together – the script's and the notes' (each once): one limit of the pictures
+    // a shared document carries (D-084).
+    const p = this.host.project();
+    const all = new Set([...usedAddresses([...p.blocks, ...(p.stash?.paras ?? [])]), ...notePictures(researchOf(p).notes).map((x) => x.img.src)]);
     let bytes = 0;
     for (const h of all) bytes += dataUrlBytes(this.imageOf(h) ?? '');
     for (const h of fresh) if (!all.has(h)) bytes += dataUrlBytes(add[h]);
-    if (bytes > MAX_SCRIPT_IMAGE_BYTES) return void this.host.say(`Obrázky v poznámkách smějí mít dohromady nejvýš ${Math.round(MAX_SCRIPT_IMAGE_BYTES / (1024 * 1024))} MB.`);
+    if (bytes > MAX_SCRIPT_IMAGE_BYTES) return void this.host.say(`Obrázky projektu (ve scénáři i v poznámkách) smějí mít dohromady nejvýš ${Math.round(MAX_SCRIPT_IMAGE_BYTES / (1024 * 1024))} MB.`);
     for (const [h, d] of Object.entries(add)) rememberImage(h, d);
     this.host.addImages?.(add);
     ed.focus();
-    ed.applyDoc(insertImages({ text: ed.value, spans: ed.spans }, pos, fresh));
+    ed.applyDoc(insertImages({ text: ed.value, spans: ed.spans }, Math.min(pos, ed.value.length), fresh));
   }
 
   /** The toolbar of a note's text: format, lines, a picture – each with its key in the tooltip. */
@@ -1650,8 +1672,14 @@ export class ResearchView {
     if (!o) return;
     const r = insertLink(ta.value, o, caret, it.name);
     if (r.text.length > RNOTE_TEXT_MAX) return void this.host.say('Text poznámky je u konce délky – odkaz se už nevejde.');
-    // The link is its own step of Zpět (typing before and after it are others); its formatting follows.
-    ta.replaceRange(0, ta.value.length, r.text, r.caret, true);
+    // The link is its own step of Zpět (typing before and after it are others); only the changed piece is
+    // replaced, so the formatting around it stays where it is.
+    const old = ta.value;
+    let a = 0;
+    while (a < old.length && a < r.text.length && old[a] === r.text[a]) a++;
+    let b = 0;
+    while (b < old.length - a && b < r.text.length - a && old[old.length - 1 - b] === r.text[r.text.length - 1 - b]) b++;
+    ta.replaceRange(a, old.length - b, r.text.slice(a, r.text.length - b), r.caret, true);
   }
 
   private closeSuggest() {

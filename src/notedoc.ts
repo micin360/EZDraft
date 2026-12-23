@@ -89,6 +89,20 @@ export function noteImages(text: string): string[] {
   return [...out];
 }
 
+const ANY_IMG = /!\[[^\]\n]{0,300}\]\((1\.[0-9a-f]{32})\)/g;
+
+/**
+ * The addresses of the pictures a note's text keeps – anywhere in it, not only on lines of their own (a conflict's
+ * marks, a merge or a paste may leave a picture's line joined with text; the picture is never lost for it). The
+ * editor shows only whole lines (noteImages); this is what saving, merging and sharing keep.
+ */
+export function keptNoteImages(text: string): string[] {
+  if (!text.includes('![')) return [];
+  const out = new Set<string>();
+  for (const m of text.matchAll(ANY_IMG)) out.add(m[1]);
+  return [...out];
+}
+
 /** A line showing a picture (the caption without characters that would end it). */
 export const imageLine = (address: string, alt = ''): string => `![${alt.replace(/[\]\n\r]/g, ' ').slice(0, 300)}](${address})`;
 
@@ -214,7 +228,12 @@ export function del(d: NoteDoc, s: number, e: number, word = false): Edited {
   const lines = noteLines(d.text);
   const i = lineAt(lines, s);
   const l = lines[i];
-  if (l.kind === 'img') return backspace(d, l.end, l.end);
+  // After a picture: the next line if it is a picture or empty, else nothing (text never joins a picture line).
+  if (l.kind === 'img') {
+    const next = lines[i + 1];
+    if (next && (next.kind === 'img' || next.end === next.start)) return { ...replace(d, l.end, next.end, ''), s, e: s };
+    return { ...d, s, e };
+  }
   if (s >= l.end) {
     const next = lines[i + 1];
     if (!next) return { ...d, s, e };
@@ -295,12 +314,29 @@ export function kindAt(d: NoteDoc, pos: number): LineKind {
   return lines[lineAt(lines, pos)].kind;
 }
 
+/**
+ * Whether every visible character of [s, e) has the kind – the hidden marks of lines, pictures and line breaks
+ * are never formatted, so they don't count. Nothing visible: false.
+ */
+export function coversVisible(d: NoteDoc, s: number, e: number, k: StyleKind): boolean {
+  let any = false;
+  for (const l of noteLines(d.text)) {
+    if (l.kind === 'img') continue;
+    const a = Math.max(s, contentStart(l));
+    const b = Math.min(e, l.end);
+    if (b <= a) continue;
+    any = true;
+    if (!covers(d.spans, a, b, k)) return false;
+  }
+  return any;
+}
+
 /** Bold / italic / underline over a selection: on unless all of it has it already (then off). */
 export function toggleMark(d: NoteDoc, s: number, e: number, k: StyleKind): NoteDoc {
   const a = Math.min(s, e);
   const b = Math.max(s, e);
   if (a === b) return d;
-  const on = !covers(d.spans, a, b, k);
+  const on = !coversVisible(d, a, b, k);
   // The hidden marks of lines are never formatted (a heading's „# “ stays plain).
   const spans = on ? addMark(d.spans, d.text.length, a, b, k) : removeMark(d.spans, d.text.length, a, b, k);
   return { text: d.text, spans: bareMarks(d.text, noteSpans(spans, d.text.length)) };
@@ -322,6 +358,14 @@ export function insertImages(d: NoteDoc, pos: number, addresses: readonly string
     return r;
   }
   const at = Math.max(pos, contentStart(l));
+  // A line with a mark (a list item, a heading): never into its mark – an empty one is replaced, before its
+  // content the pictures go above it.
+  if (l.pre && l.end === contentStart(l)) return replace(d, l.start, l.end, body);
+  if (l.pre && at === contentStart(l)) {
+    const r = replace(d, l.start, l.start, `${body}\n`);
+    const end = l.start + body.length;
+    return { ...r, s: end, e: end };
+  }
   const before = at > contentStart(l);
   const after = at < l.end;
   const ins = `${before ? '\n' : ''}${body}${after ? '\n' : ''}`;
@@ -349,6 +393,6 @@ export function fitCaret(text: string, pos: number): number {
  */
 export function notePictures(notes: readonly { text?: unknown }[] | undefined): { type: 'image'; img: { src: string; w: number; h: number } }[] {
   const out = new Map<string, { type: 'image'; img: { src: string; w: number; h: number } }>();
-  for (const n of notes ?? []) if (typeof n.text === 'string') for (const h of noteImages(n.text)) if (!out.has(h)) out.set(h, { type: 'image', img: { src: h, w: 1, h: 1 } });
+  for (const n of notes ?? []) if (typeof n.text === 'string') for (const h of keptNoteImages(n.text)) if (!out.has(h)) out.set(h, { type: 'image', img: { src: h, w: 1, h: 1 } });
   return [...out.values()];
 }

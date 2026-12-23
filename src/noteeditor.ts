@@ -9,17 +9,20 @@
  */
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 import { runNodes } from './formatdom';
-import { covers, shift, sliceSpans, toRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
+import { MARK_LIMITS, shift, sliceSpans, toRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { stripInvisible } from './shorttext';
 import {
   backspace,
   contentStart,
+  coversVisible,
   del,
   enter,
   fitCaret,
   insert,
   kindAt,
   lineAt,
+  NOTE_IMAGES_MAX,
+  noteImages,
   noteLines,
   noteSpans,
   replace,
@@ -87,6 +90,10 @@ export class NoteEditor {
   private composing = false;
   /** The selection as last seen in the editor (a menu command run while the focus is elsewhere uses it). */
   private last = { s: 0, e: 0 };
+  /** The text dragged from this editor (a drop in it moves the text with its format). */
+  private dragged: { s: number; e: number; text: string } | null = null;
+  /** The picture elements drawn last, by address – a redraw reuses them (no decoding of big pictures per key). */
+  private imgs = new Map<string, HTMLImageElement>();
 
   constructor(
     doc: NoteDoc,
@@ -121,6 +128,16 @@ export class NoteEditor {
       if (!this.host.readOnly() && e.dataTransfer?.types.includes('Files')) e.preventDefault();
     });
     el.addEventListener('drop', (e) => this.onDrop(e));
+    el.addEventListener('dragstart', (e) => {
+      const { s, e: end } = this.selection();
+      this.dragged = s < end ? { s, e: end, text: this.doc.text.slice(s, end) } : null;
+      if (this.dragged && e.dataTransfer) {
+        const piece = sliceNote(this.doc, s, end);
+        e.dataTransfer.setData('text/plain', piece.text);
+        if (piece.spans.length) e.dataTransfer.setData('text/html', toHtml([piece]));
+      }
+    });
+    el.addEventListener('dragend', () => (this.dragged = null));
     el.addEventListener('mousedown', () => (this.pending = null));
     el.addEventListener('keyup', () => this.remember());
     el.addEventListener('mouseup', () => this.remember());
@@ -181,7 +198,7 @@ export class NoteEditor {
   hasMark(k: StyleKind): boolean {
     const { s, e } = this.selection();
     if (s === e) return this.pending?.[k] ?? !!typingFormat(this.doc.spans, this.doc.text.length, s)[k];
-    return covers(this.doc.spans, s, e, k);
+    return coversVisible(this.doc, s, e, k);
   }
 
   /** A command of the note's text (keys, the toolbar, Soubor ▾ → Rešerše). */
@@ -220,6 +237,9 @@ export class NoteEditor {
     const { text, spans } = this.doc;
     const lines = noteLines(text);
     const out: HTMLElement[] = [];
+    const was = this.imgs;
+    this.imgs = new Map();
+    this.reuse = was;
     lines.forEach((l, i) => {
       const row = document.createElement('div');
       row.className = `rs-nl rs-nl-${l.kind}`;
@@ -261,6 +281,18 @@ export class NoteEditor {
     });
     this.el.replaceChildren(...out);
     this.el.classList.toggle('rs-empty', !text);
+    this.reuse = new Map();
+  }
+  private reuse = new Map<string, HTMLImageElement>();
+
+  /** The picture element of an address: the one drawn before when its picture is the same (once per draw). */
+  private imgOf(h: string, data: string): HTMLImageElement {
+    const old = this.reuse.get(h);
+    this.reuse.delete(h);
+    const img = old && old.getAttribute('src') === data ? old : document.createElement('img');
+    if (img !== old) img.src = data;
+    if (!this.imgs.has(h)) this.imgs.set(h, img);
+    return img;
   }
 
   private figure(h: string, alt: string, line: number): HTMLElement {
@@ -269,8 +301,7 @@ export class NoteEditor {
     f.contentEditable = 'false';
     const data = this.host.image(h);
     if (data) {
-      const img = document.createElement('img');
-      img.src = data;
+      const img = this.imgOf(h, data);
       img.alt = alt || 'Obrázek v poznámce';
       img.draggable = false;
       f.append(img);
@@ -369,10 +400,22 @@ export class NoteEditor {
   // ---------------------------------------------------------------- edits
 
   private apply(r: Edited, step: boolean) {
-    if (r.text.length > this.host.max) {
-      this.host.say('Text poznámky je u konce délky – víc se do něj nevejde.');
+    const over = r.text.length > this.host.max && r.text.length > this.doc.text.length;
+    const marks = r.spans.length > MARK_LIMITS.perText && r.spans.length > this.doc.spans.length;
+    const pics = noteImages(r.text).length;
+    const many = pics > NOTE_IMAGES_MAX && pics > noteImages(this.doc.text).length;
+    if (over || marks || many) {
+      this.host.say(
+        over ? 'Text poznámky je u konce délky – víc se do něj nevejde.' : marks ? 'Text poznámky má už tolik formátování, kolik se do něj vejde.' : `Do jedné poznámky jde vložit nejvýš ${NOTE_IMAGES_MAX} různých obrázků.`,
+      );
+      // What the browser may have typed meanwhile (a composition) goes; the text stays as it was.
+      const { s, e } = this.last;
+      this.draw();
+      this.select(fitCaret(this.doc.text, Math.min(s, this.doc.text.length)), fitCaret(this.doc.text, Math.min(e, this.doc.text.length)));
       return;
     }
+    // A picture added or removed is always a step of its own (never joined with typing).
+    if (!step && noteImages(r.text).join() !== noteImages(this.doc.text).join()) step = true;
     const changed = r.text !== this.doc.text || !sameSpanList(r.spans, this.doc.spans);
     this.doc = { text: r.text, spans: r.spans };
     this.draw();
@@ -456,6 +499,12 @@ export class NoteEditor {
       }
       if (l.kind === 'img') {
         parts.push(this.doc.text.slice(l.start, l.end));
+        // Text the browser put on the picture's row (next to its figure): a line of its own after it.
+        const extra = Array.from(row.childNodes)
+          .filter((x) => !(x instanceof HTMLElement && x.classList.contains('rs-nl-fig')))
+          .map((x) => x.textContent ?? '')
+          .join('');
+        if (extra) parts.push(extra);
         continue;
       }
       const t = row.querySelector('.rs-nl-text')?.textContent ?? '';
@@ -519,10 +568,8 @@ export class NoteEditor {
     const { s, e: end } = this.selection();
     const files = Array.from(e.clipboardData.files ?? []).filter((f) => f.type.startsWith('image/'));
     const text = stripInvisible((e.clipboardData.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'));
-    if (!text && files.length) {
-      if (s !== end) this.apply(replace(this.doc, s, end, ''), true);
-      return this.host.images(files, Math.min(s, end));
-    }
+    // Pictures go in at the selection's start; the selection stays (the host may refuse them).
+    if (!text && files.length) return this.host.images(files, s);
     if (!text) return;
     // Formatting from the clipboard's HTML (D-175, markcodec): only bold, italic and underline in a note.
     const runs = htmlRuns(e.clipboardData.getData('text/html') ?? '');
@@ -537,7 +584,20 @@ export class NoteEditor {
     e.preventDefault();
     if (files.length) return this.host.images(files, at);
     const text = stripInvisible((e.dataTransfer?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n'));
-    if (text) this.apply(insert(this.doc, at, at, text), true);
+    const drag = this.dragged;
+    this.dragged = null;
+    // Text dragged within the editor: moved with its format (a drop into itself does nothing).
+    if (drag && this.doc.text.slice(drag.s, drag.e) === drag.text) {
+      if (at >= drag.s && at <= drag.e) return;
+      const piece = sliceNote(this.doc, drag.s, drag.e);
+      const cut = replace(this.doc, drag.s, drag.e, '');
+      const to = at > drag.e ? at - (drag.e - drag.s) : at;
+      return this.apply(insert(cut, to, to, piece.text, null, piece.spans), true);
+    }
+    if (!text) return;
+    const runs = htmlRuns(e.dataTransfer?.getData('text/html') ?? '');
+    const spans = runs ? noteSpans(alignRuns(runs, [text])[0] ?? [], text.length) : [];
+    this.apply(insert(this.doc, at, at, text, null, spans), true);
   }
 
   private dropPos(e: DragEvent): number {
