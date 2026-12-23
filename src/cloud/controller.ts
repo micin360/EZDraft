@@ -106,6 +106,8 @@ export interface CloudHost {
   mayOpenOwn?(): boolean;
   /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
   shareBlocked?(): string | null;
+  /** The Projects page is shown over the open project (its messages wait until it is shown again, #566). */
+  hubShown?(): boolean;
   /** The open project's name as the owner sees it (file / Drive name) – the shared title (#566); '' = none. */
   projectName?(): string;
   /** `canvasLock()` changed (D-090 (4)). */
@@ -552,6 +554,11 @@ export class CloudController {
     return !!this.session;
   }
 
+  /** A colleague's shared project whose shared content is shown now: its id (the guest's card status, #566). */
+  get guestPidShown(): string | null {
+    return this.isGuest && this.loaded ? (this.info?.pid ?? null) : null;
+  }
+
   /** Viewing / editing someone else's shared project (it is saved in their copy, not ours). */
   get isGuest(): boolean {
     return !!this.info && !this.info.local && this.info.role !== 'owner';
@@ -832,12 +839,18 @@ export class CloudController {
           this.setStatus('error', message);
           const title = this.info?.title ? ` „${iso(cleanShortText(this.info.title, 120))}“` : '';
           const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí. Svou verzi si můžete uložit přes Soubor → Uložit jako.';
-          void notify(`Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`);
+          const text = `Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`;
+          // Not shown now (the Projects page over it): said when the user goes back to it, if still so (#566).
+          if (this.host.hubShown?.()) this.accessNotice = { s, text };
+          else void notify(text);
         } else {
+          // The loss never said (the Projects page was shown): its return is not said either.
+          const unseen = this.accessNotice?.s === s;
+          this.accessNotice = null;
           // Connected again: the safe read-only modes stay said (as in `status`); editing is promised only when it is.
           if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
           else this.setStatus('online');
-          if (s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
+          if (!unseen && s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
             void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
         }
       },
@@ -920,6 +933,7 @@ export class CloudController {
 
   async leave() {
     this.openSeq++; // any opening still waiting is stale now (D-033)
+    this.accessNotice = null;
     const s = this.session;
     if (!s) return;
     clearTimeout(this.dataTimer);
@@ -1478,6 +1492,16 @@ export class CloudController {
             ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
             : ended,
     );
+  }
+
+  /** The lost access of the open project, said while the Projects page was over it: waits for „Pokračovat“. */
+  private accessNotice: { s: CollabSession; text: string } | null = null;
+
+  /** Back to the open project from the Projects page („Pokračovat“): a lost access not said yet is said now. */
+  projectShown() {
+    const n = this.accessNotice;
+    this.accessNotice = null;
+    if (n && n.s === this.session && n.s.noAccess) void notify(n.text);
   }
 
   /**

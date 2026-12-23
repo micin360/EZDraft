@@ -736,7 +736,7 @@ v.init();
   eq('#532: a sprint\'s message waits while the app starts and on the start page, shown when it is left', [
     /say: \(t, stay\) => sprintSay\(t, !!stay\),/.test(main),
     /function sprintSay\(text: string, stay: boolean\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay \};\n  else showNotice\(/.test(main),
-    /hidden: \(\) => sprintSayPending\(\),/.test(main),
+    /hidden: \(\) => \{\n    sprintSayPending\(\);/.test(main),
     /\}\)\(\)\.finally\(\(\) => \{\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
     /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
   ], [true, true, true, true, true]);

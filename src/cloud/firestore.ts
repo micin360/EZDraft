@@ -72,6 +72,10 @@ const RECHECK_RETRY_MS = 60_000;
  *  long after – ending sharing switches the link off and deletes the team first and the project right after,
  *  and then the end is told, not a switched-off link or a removal (#566 3). */
 const LINK_OFF_SETTLE_MS = 5_000;
+/** Reconnections asked because a listener ended while the access stayed (#566 b): at most this many … */
+const RECONNECTS_MAX = 3;
+/** … per this long. */
+const RECONNECTS_MS = 10 * 60_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 
@@ -599,6 +603,7 @@ export class FirestoreTransport implements Transport {
   ) {}
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
+    this.dead = false;
     try {
       await this.connect(h, currentState);
     } catch (e) {
@@ -638,7 +643,10 @@ export class FirestoreTransport implements Transport {
     h.role?.(roleNow);
     this.h = h;
     this.role = roleNow;
-    this.member = memberRole(team, this.user);
+    // Made a Správce or no longer one while not connected (#566 b): told as by the team's listener.
+    const member = memberRole(team, this.user);
+    if (member && this.member && member !== this.member) h.member?.(member);
+    this.member = member;
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -667,7 +675,7 @@ export class FirestoreTransport implements Transport {
     // 2. incremental updates and the parts of large ones (the first snapshots deliver all existing ones)
     /** One document that can't be applied never stops the others nor the connection (#61). */
     /** Update documents that could not be applied: a compaction never deletes them (G4). */
-    const unreadableIds = new Set<string>();
+    const unreadableIds = this.unreadableIds;
     const apply = (u: unknown, docId?: string): boolean => {
       try {
         h.update((u as import('firebase/firestore').Bytes).toUint8Array());
@@ -716,9 +724,10 @@ export class FirestoreTransport implements Transport {
       };
       const onErr = (first: () => boolean) => (err: Error) => {
         h.status('error', err.message);
-        if (first()) reject(err);
+        if (first()) return reject(err);
+        this.dead = true; // the listener has ended (#566 b: started again when the access is unchanged)
         // Refused while connected: the access may have changed (#559) – checked a moment later (#566 3).
-        else if (errCode(err) === 'permission-denied') this.settle();
+        if (errCode(err) === 'permission-denied') this.settle();
       };
       this.unsubs.push(
         F.onSnapshot(
@@ -789,7 +798,7 @@ export class FirestoreTransport implements Transport {
           peers.push(x);
         }
         h.peers(peers);
-      }),
+      }, () => void (this.dead = true)),
     );
     // 4. the account's place among the people (#559): a changed role, a removal or the end of sharing is seen
     // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
@@ -816,6 +825,7 @@ export class FirestoreTransport implements Transport {
           // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why, a moment later.
           () => {
             this.teamLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -839,6 +849,7 @@ export class FirestoreTransport implements Transport {
           // Denied (the link switched off – or the sharing is ending): the listener has ended – checked a moment later.
           () => {
             this.projLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -860,6 +871,11 @@ export class FirestoreTransport implements Transport {
   private projLive = false;
   private settleTimer = 0;
   private settleWrite = false;
+  /** A listener of this connection ended (refused, failed): started again when a check finds the access unchanged. */
+  private dead = false;
+  private reconnects: number[] = [];
+  /** Update documents that could not be applied – kept over reconnections: a compaction never deletes them (G4). */
+  private unreadableIds = new Set<string>();
   private checking = false;
   /** A reason to check came while one was running: checked once more after it. */
   private again = false;
@@ -897,6 +913,16 @@ export class FirestoreTransport implements Transport {
     void this.recheck();
   }
 
+  /** At most RECONNECTS_MAX times per RECONNECTS_MS (a listener refused for good never costs reads in a loop). */
+  private askReconnect(h: TransportHandlers) {
+    const now = Date.now();
+    this.reconnects = this.reconnects.filter((t) => now - t < RECONNECTS_MS);
+    if (this.reconnects.length >= RECONNECTS_MAX || !h.reconnect) return;
+    this.reconnects.push(now);
+    this.dead = false;
+    h.reconnect();
+  }
+
   private async recheck(write = false) {
     const h = this.h;
     if (!h || (write && Date.now() - this.quietAt < RECHECK_QUIET_MS)) return;
@@ -915,9 +941,13 @@ export class FirestoreTransport implements Transport {
       this.checking = false;
     }
     if (this.h !== h) return;
-    if (e === null) this.quietAt = Date.now();
-    else if (e === undefined) {
-      if (!this.teamLive && !this.projLive && !this.retryTimer)
+    if (e === null) {
+      this.quietAt = Date.now();
+      // The access unchanged, but a listener ended meanwhile (the link switched off and on again, #566 b): the
+      // session connects again (its own stop and start) – without the listeners nothing more would be heard.
+      if (this.dead) this.askReconnect(h);
+    } else if (e === undefined) {
+      if ((this.dead || (!this.teamLive && !this.projLive)) && !this.retryTimer)
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = 0;
           if (this.h === h) void this.recheck();

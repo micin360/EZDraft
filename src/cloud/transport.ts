@@ -36,6 +36,8 @@ export interface TransportHandlers {
   access?(e: Error): void;
   /** After connecting, the account's place among the people changed (made a Správce or no longer one, #560). */
   member?(m: 'admin' | 'editor' | 'viewer'): void;
+  /** The connection's listeners ended while the access stayed (#566 b): the session connects again. */
+  reconnect?(): void;
   peers(p: Peer[]): void;
   status(s: 'online' | 'offline' | 'error', message?: string): void;
 }

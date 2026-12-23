@@ -1103,6 +1103,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
+  sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
     showView('beats');
@@ -2520,6 +2521,7 @@ const cloud = new CloudController({
   mayOpenOwn: () => !store.readOnly,
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -2665,11 +2667,15 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
-  hidden: () => sprintSayPending(),
+  hidden: () => {
+    sprintSayPending();
+    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+  },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
@@ -2690,6 +2696,8 @@ const hub = new ProjectsHub({
     if (!(await beforeSwitch())) return;
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
+    // Its shared content shown now: the script status remembered for its card (#566).
+    if (cloud.guestPidShown) workApp?.remember();
   },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {
