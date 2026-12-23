@@ -209,7 +209,11 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   eq('FDX import: no element settings = a film', back(filmFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, '')), [null, false]);
   const shifted = playFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?LeftIndent=")1\.50"/, '$11.60"');
   eq('FDX import: almost a play (dialogue 0.1" off) = no template, only the notice', back(shifted), [null, true]);
+  eq('FDX import: a play with narrower dialogue = no template, only the notice', back(playFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?RightIndent=")7\.50"/, '$17.40"')), [null, true]);
+  eq('FDX import: a play with its cue left (indents the same) = no template', back(playFdx.replace(/(<ElementSettings Type="Character">[^]*?Alignment=")Center"/, '$1Left"')), [null, true]);
+  eq('FDX import: film dialogue 5" wide alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?RightIndent=")6\.00"/, '$17.50"')), [null, true]);
   eq('FDX import: a centred cue alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?Alignment=")Left"/, '$1Center"')), [null, true]);
+  eq('FDX import: a cue at the margin alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?LeftIndent=")3\.70"/, '$11.50"')), [null, true]);
   eq('FDX import: Final Draft\'s film settings = a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?LeftIndent=")3\.70"/, '$13.50"')), [null, false]);
   const note = (fdx: string) => importNote(parseFdx(fdx)) ?? '';
   eq('FDX import notice: the template found, or where to choose one', [/šablona formátu Divadelní hra \(mezinárodní\)/.test(note(playFdx)), /neodpovídá filmu/.test(note(shifted)), note(filmFdx)], [true, true, '']);
