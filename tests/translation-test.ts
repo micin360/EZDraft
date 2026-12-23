@@ -365,10 +365,10 @@ function project(): Project {
   eq('#506 nothing known: off', [trSpellcheck('cs', ''), trSpellcheck('', 'cs'), systemSpellcheck(' ', ' ')], [false, false, false]);
   eq('#506 the reason names both languages', [trSpellOff('en', 'cs').includes('angličtina'), trSpellOff('en', 'cs').includes('čeština'), trSpellOff('en', 'cs').includes('vypnutá'), trSpellOff('de', '').includes('vypnutá')], [true, true, true, true]);
   const view = readProjectFile('src/translationview.ts');
-  eq('#506 the field asks the device check for its language (never spellcheck on for every language, never the list)', [/ta\.spellcheck = this\.spell\(l\);/.test(view), /ta\.spellcheck = true/.test(view), /return trSpellcheck\(l, deviceSpellLang\(\)\);/.test(view), /navigator\.languages/.test(view), /if \(!this\.spell\(l\)\) trCol\.append\(h\('span', 'tr-spell-off muted', trSpellOff\(l, deviceSpellLang\(\)\)\)\)/.test(view)], [true, false, true, false, true]);
+  eq('#506 the field asks the device check for its language (never spellcheck on for every language, never the list)', [/setSpellcheck\(ta, this\.spell\(l\)\);/.test(view), /ta\.spellcheck = true/.test(view), /return trSpellcheck\(l, deviceSpellLang\(\)\);/.test(view), /navigator\.languages/.test(view), /if \(!this\.spell\(l\)\) trCol\.append\(h\('span', 'tr-spell-off muted', trSpellOff\(l, deviceSpellLang\(\)\)\)\)/.test(view)], [true, false, true, false, true]);
   // The script's fallback to the device check (no own check there) follows the same rule.
   const spell = readProjectFile('src/spell/spellview.ts');
-  eq('#506 the script falls back to the device check only in its language', [/this\.host\.script\.spellcheck = !own && this\.enabled && systemSpellcheck\(lang\);/.test(spell), /podtrhává systémová kontrola\./.test(spell)], [true, false]);
+  eq('#506 the script falls back to the device check only in its language', [/setSpellcheck\(this\.host\.script, !own && this\.enabled && systemSpellcheck\(lang\)\);/.test(spell), /podtrhává systémová kontrola\./.test(spell)], [true, false]);
   const { helpTopics } = await import('../src/helptopics');
   eq('#506 the help says where the check comes from', helpTopics([], false).find((t) => t.id === 'translation')?.lines.some((x) => x.includes('jazyce zařízení') && x.includes('angličtina na českém zařízení')), true);
 }

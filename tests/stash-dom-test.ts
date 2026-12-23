@@ -135,14 +135,64 @@ const before = texts();
   toggleBtn('Upravit').click();
   await settle();
   eq('#535 back to Czech, the item opened again (the same editor): off again, lang cs', [panel.querySelector<HTMLElement>('.stash-doc') === doc, doc?.spellcheck, doc?.lang, titles()], [true, false, 'cs', [false]]);
-  if (lang) Object.defineProperty(navigator, 'language', lang);
-  else delete (navigator as unknown as { language?: string }).language;
+  // #535 after the second manual test: a Czech device, a Czech script – typing in the document (each keystroke
+  // saves it and refreshes the panel) never writes `spellcheck` / `lang` again. Chromium takes a script's setting
+  // of spellcheck to on as no user's action and stops the page's pending spelling check (src/spell/system.ts
+  // setSpellcheck): written on every keystroke, the words typed were never underlined.
+  Object.defineProperty(navigator, 'language', { value: 'cs-CZ', configurable: true });
+  view.refresh();
+  eq('#535 a Czech item on a Czech device: checked, lang cs', [doc?.spellcheck, doc?.lang, titles()], [true, 'cs', [true]]);
+  // Every write of the two properties counted (the real setters called) – on the document and on the title.
+  const writes: string[] = [];
+  const spy = (el: HTMLElement, who: string) => {
+    for (const name of ['spellcheck', 'lang'] as const) {
+      // The DOM's accessor (on a prototype) – or, where the test DOM keeps it as a plain value on the element, that.
+      let proto: object | null = el;
+      let d: PropertyDescriptor | undefined;
+      while (proto && !(d = Object.getOwnPropertyDescriptor(proto, name))) proto = Object.getPrototypeOf(proto);
+      let value: unknown = d && 'value' in d ? d.value : undefined;
+      const get = d?.get ?? (() => value);
+      const set =
+        d?.set ??
+        ((v: unknown) => {
+          value = v;
+        });
+      if (d && !d.get && !('value' in d)) throw new Error(`no ${name} setter`);
+      Object.defineProperty(el, name, {
+        configurable: true,
+        get() {
+          return get.call(this);
+        },
+        set(v: unknown) {
+          writes.push(`${who}:${name}`);
+          set.call(this, v);
+        },
+      });
+    }
+  };
+  spy(doc!, 'doc');
+  spy(panel.querySelector<HTMLElement>('.stash-title')!, 'title');
   eq('the document opens with the item’s paragraphs', [!!doc, doc ? [...doc.querySelectorAll('.el')].map((e) => e.textContent) : []], [true, ['Prší.']]);
   const el = doc!.querySelector<HTMLElement>('.el')!;
   el.textContent = 'Leje jako z konve.';
   el.dispatchEvent(new Event('input', { bubbles: true }));
+  view.refresh();
   view.endTyping();
+  view.refresh();
+  await settle();
   eq('…an edit is saved into the item', itemBlocks(p, item.id).map((b) => b.text), ['Leje jako z konve.']);
+  eq('#535 typing in the document and the refreshes after it: spellcheck and lang never written again', writes, []);
+  p.meta = { ...p.meta, lang: 'en' } as typeof p.meta;
+  view.refresh();
+  eq('#535 … a change of the script’s language still writes them (Czech device, English script: off, lang en)', [writes.filter((w) => w.startsWith('doc:')).sort(), doc?.spellcheck, doc?.lang, titles()], [['doc:lang', 'doc:spellcheck'], false, 'en', [false]]);
+  p.meta = { ...p.meta, lang: 'cs' } as typeof p.meta;
+  view.refresh();
+  const kept = { spellcheck: doc!.spellcheck, lang: doc!.lang };
+  delete (doc as unknown as { spellcheck?: boolean }).spellcheck;
+  delete (doc as unknown as { lang?: string }).lang;
+  Object.assign(doc!, kept);
+  if (lang) Object.defineProperty(navigator, 'language', lang);
+  else delete (navigator as unknown as { language?: string }).language;
   const title = panel.querySelector<HTMLInputElement>('.stash-title')!;
   title.value = 'Déšť';
   title.dispatchEvent(new Event('change'));

@@ -37,7 +37,7 @@ import {
   trKey,
 } from './translation';
 import { ask, isTauri } from './fileio';
-import { deviceSpellLang } from './spell/system';
+import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
   applyMt,
@@ -677,7 +677,7 @@ export class TranslationView {
     ta.lang = l;
     ta.dir = isRtl(l) ? 'rtl' : 'auto';
     // The device's check only in its own languages (#506): never a Czech check over another language.
-    ta.spellcheck = this.spell(l);
+    setSpellcheck(ta, this.spell(l));
     ta.rows = Math.max(1, Math.min(12, r.block.text.split('\n').length));
     ta.readOnly = ro;
     ta.maxLength = TRANSLATION_TEXT_MAX;
