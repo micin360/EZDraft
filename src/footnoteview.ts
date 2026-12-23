@@ -7,6 +7,8 @@
 import type { ScriptEditor } from './editor';
 import { FOOTNOTE_MAX } from './textmarks';
 import { FN_CLASS } from './formatdom';
+import { DEFAULT_SCRIPT_LANG } from './scriptlang';
+import { systemSpellcheck } from './spell/system';
 
 export interface FootnoteHost {
   editor: ScriptEditor;
@@ -15,6 +17,8 @@ export interface FootnoteHost {
   notify(msg: string): void;
   /** The script shown (when another workspace is) before a footnote goes in. */
   showScript(): void;
+  /** The script's language (#535): the footnote's text is part of the script; absent = Czech. */
+  lang?(): string;
 }
 
 /** Said when a footnote can't go where the caret is. */
@@ -126,6 +130,9 @@ export class FootnoteBubble {
     const no = this.numberOf(id);
     this.label.textContent = no ? `Poznámka pod čarou ${no}` : 'Poznámka pod čarou';
     this.input.value = text;
+    // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts).
+    this.input.lang = this.host.lang?.() ?? DEFAULT_SCRIPT_LANG;
+    this.input.spellcheck = systemSpellcheck(this.input.lang);
     const ro = this.host.readOnly();
     this.input.readOnly = ro;
     this.removeBtn.disabled = ro;

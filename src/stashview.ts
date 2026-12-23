@@ -155,6 +155,8 @@ export class StashView {
   refresh() {
     this.markOmitted();
     if (!this.isOpen) return;
+    // The script's language may have changed (#535): the open document and the titles follow it at once.
+    this.applyLang();
     // Typing in the panel (a title, the filter, an item's document): it stays as it is; a document of an item
     // that is gone keeps its text as a new item.
     const active = document.activeElement;
@@ -277,6 +279,7 @@ export class StashView {
       this.docEditor = { editor, root };
     }
     const { editor, root } = this.docEditor;
+    this.applyLang();
     const base = itemBlocks(this.host.project(), id);
     this.doc = null; // loading is no edit
     editor.load(plainBlocks(base), marksOf(base));
@@ -426,6 +429,7 @@ export class StashView {
       title.placeholder = itemLabel(p, { ...it, title: '' });
       title.readOnly = ro;
       title.setAttribute('aria-label', 'Název položky (nepovinný)');
+      title.spellcheck = systemSpellcheck(scriptLang(p));
       title.addEventListener('change', () => this.rename(it.id, title.value));
       title.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') title.blur();
@@ -466,11 +470,25 @@ export class StashView {
     if (items.length > LIST_MAX) list.append(h('li', 'stash-empty', `… a dalších ${items.length - LIST_MAX} – upřesněte hledání.`));
   }
 
+  /**
+   * The language of the item's document and of the titles (#535, as #506 – src/spell/system.ts): the script's,
+   * the device's spelling check only when it is the device's language. The document's editor is made once and
+   * kept for every item – so set on each opening and refresh, never only when it is made.
+   */
+  private applyLang() {
+    const lang = scriptLang(this.host.project());
+    const on = systemSpellcheck(lang);
+    const root = this.docEditor?.root;
+    if (root) {
+      if (root.lang !== lang) root.lang = lang;
+      root.spellcheck = on;
+    }
+    for (const t of this.panel.querySelectorAll<HTMLInputElement>('.stash-title')) t.spellcheck = on;
+  }
+
   private newDocRoot(): HTMLElement {
     const root = h('div', 'stash-doc script screenplay');
     root.contentEditable = 'true';
-    // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts): the script's language.
-    root.spellcheck = systemSpellcheck(scriptLang(this.host.project()));
     root.setAttribute('role', 'textbox');
     root.setAttribute('aria-multiline', 'true');
     root.setAttribute('aria-label', 'Text položky odkladiště');

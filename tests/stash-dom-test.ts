@@ -122,6 +122,19 @@ const before = texts();
   await settle();
   const doc = panel.querySelector<HTMLElement>('.stash-doc');
   eq('#535 a Czech item on an English device: no device spelling check', doc?.spellcheck, false);
+  // #535 after the manual test: the item's editor is made once and kept – it follows the script's language on
+  // every opening and when the language changes while it is open; the titles too.
+  const titles = () => [...panel.querySelectorAll<HTMLInputElement>('.stash-title')].map((t) => t.spellcheck);
+  eq('#535 … the titles too (Czech on an English device: off)', titles(), [false]);
+  p.meta = { ...p.meta, lang: 'en' } as typeof p.meta;
+  view.refresh();
+  eq('#535 the script switched to English while open: the document and the titles checked, lang en', [doc?.spellcheck, doc?.lang, titles()], [true, 'en', [true]]);
+  const toggleBtn = (label: string) => [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === label)!;
+  toggleBtn('Zavřít').click();
+  p.meta = { ...p.meta, lang: 'cs' } as typeof p.meta;
+  toggleBtn('Upravit').click();
+  await settle();
+  eq('#535 back to Czech, the item opened again (the same editor): off again, lang cs', [panel.querySelector<HTMLElement>('.stash-doc') === doc, doc?.spellcheck, doc?.lang, titles()], [true, false, 'cs', [false]]);
   if (lang) Object.defineProperty(navigator, 'language', lang);
   else delete (navigator as unknown as { language?: string }).language;
   eq('the document opens with the item’s paragraphs', [!!doc, doc ? [...doc.querySelectorAll('.el')].map((e) => e.textContent) : []], [true, ['Prší.']]);
