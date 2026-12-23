@@ -686,16 +686,16 @@ export class ResearchView {
       // Citations in the text of cards and Bible entries (#286, D-194) stay – those texts are never rewritten
       // (a colleague's edit of a card would be lost); they show „Smazaný zdroj“ until Zpět brings the source back.
       const inText = textCiteUsage(p, r.id).count;
-      const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : `${inText} citace v kartičkách a v Bibli zůstanou`} v textu s označením „Smazaný zdroj“.` : '';
+      const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
       // D-149: a source cited in the script is deleted only when asked, and its citations go with it; notes
       // quoting it stay (without the source).
       if (use.cites.length) {
         const n = use.cites.length;
         const notes = use.notes.length ? ` ${use.notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : use.notes.length < 5 ? `${use.notes.length} poznámky, které z něj citují, zůstanou` : `${use.notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes}${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
+        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes}${textSay} Vše vrátíte jedním Zpět.`, { ok: inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
         if (!ok) return;
       } else if (inText) {
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ je citovaný v textu kartiček nebo Bible (${inText}×). Smazat ho?${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj', cancel: 'Zrušit' }).catch(() => false);
+        const ok = await ask(`Smazat zdroj „${iso(refName(r))}“?${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj', cancel: 'Zrušit' }).catch(() => false);
         if (!ok) return;
       }
       const list = filterRefs(p, this.query);

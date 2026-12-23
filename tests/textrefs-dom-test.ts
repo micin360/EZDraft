@@ -138,6 +138,46 @@ f.setSelectionRange(5, 16);
 c = clip('cut');
 eq('cut: readable out, the mark removed from the field', [c.store['text/plain'], value], ['(Novák, 2020, s. 12)', 'Ráno  přijde. [@x|r2]']);
 
+// ---- the key by the layout's letter (D-134), not the physical key
+f.value = 'Abc';
+f.setSelectionRange(3, 3);
+f.dispatchEvent(new KeyboardEvent('keydown', { key: 'K', code: 'KeyV', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+eq('Ctrl+Shift+K by the printed letter opens the dialog', dialog() !== null, true);
+dialog()?.close();
+f.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+eq('the physical K printing another letter does not', dialog(), null);
+
+// ---- Enter after the caret left the `[@…`: no suggestion taken, the key stays the field's
+f.value = 'Viz [@nov a dál';
+f.setSelectionRange(9, 9);
+f.dispatchEvent(new Event('input', { bubbles: true }));
+eq('the suggestion is open', (cf.row.querySelector('.tcite-suggest') as HTMLElement).hidden, false);
+f.setSelectionRange(f.value.length, f.value.length);
+const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+f.dispatchEvent(enter);
+eq('Enter elsewhere: not taken, the suggestion closed', [enter.defaultPrevented, (cf.row.querySelector('.tcite-suggest') as HTMLElement).hidden, f.value], [false, true, 'Viz [@nov a dál']);
+
+// ---- a field redrawn while the dialog was open (a colleague's change): never written
+{
+  const g = document.createElement('textarea');
+  document.body.append(g);
+  let wrote = 0;
+  g.addEventListener('input', () => wrote++);
+  const gf = citeField(g, host);
+  g.value = 'Starý text';
+  g.setSelectionRange(10, 10);
+  gf.insert();
+  const dg = dialog()!;
+  g.remove(); // the inspector rebuilt meanwhile
+  submit(dg, 'r1');
+  eq('a field no longer in the page is not written, said why', [wrote, g.value, said.pop()?.includes('mezitím změnil')], [0, 'Starý text', true]);
+}
+
+// ---- labels for screen readers
+f.value = 'A [@x|r1]';
+f.dispatchEvent(new Event('input', { bubbles: true }));
+eq('a label: its name without the quote sign, the labels a group', [cf.row.querySelector('.tcite-chip')?.getAttribute('aria-label'), cf.row.querySelector('.tcite-chips')?.getAttribute('role'), f.getAttribute('aria-autocomplete')], ['Citace: (Novák, 2020)', 'group', 'list']);
+
 // ---- a missing source
 f.value = 'X [@x|gone]';
 f.dispatchEvent(new Event('input', { bubbles: true }));
@@ -194,6 +234,16 @@ p.research!.refs = saved;
   deleteRef(q, 'r1');
   const o2 = buildOutline(q, scenes);
   eq('outline: a missing source left out and counted', [outlineText(o2).includes('Hana najde kroniku.'), o2.missing, o2.sources], [true, 1, undefined]);
+}
+
+// ---- the team report writes citations out
+{
+  const { teamReport } = await import('../src/report');
+  const q: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);
+  ensureResearch(q).refs.push({ id: 'r1', type: 'book', title: 'Kronika', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' });
+  q.beatBoard.beats.push({ id: 'b1', title: 'Archiv', text: 'Kronika [@x|r1, 12].', color: '', laneId: q.beatBoard.lanes[0].id, start: 1, length: 4, comments: [] });
+  const md = teamReport(q, getScenes(q.blocks, q.sceneLock, q.beatBoard.lanes), new Map(q.blocks.map((b, i) => [b.id, i])));
+  eq('team report: the citation written out, no mark', [md.includes('Kronika (Novák, 2020, s. 12).'), md.includes('[@')], [true, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

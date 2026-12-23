@@ -14,6 +14,7 @@ import { showContextMenu, type MenuItem } from './contextmenu';
 import { refById, researchOf } from './research';
 import { appendCited, citedEl, citeMark, citePieces, citeTip, GONE_LABEL, GONE_TIP, insertCite, openCite, plainCiteText, removeCite, replaceCite, suggestRefs, textCites, type TextCite } from './textrefs';
 import { refName } from './researchview';
+import { shortcutLetter } from './keys';
 import type { Project } from './types';
 
 /** The key inserting a citation (as in the script, D-149). */
@@ -62,16 +63,47 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
   sug.id = `tcite-sug-${++seq}`;
   sug.hidden = true;
   const chips = h('div', 'tcite-chips');
+  chips.setAttribute('role', 'group');
   chips.setAttribute('aria-label', 'Citace v textu');
+  f.setAttribute('aria-autocomplete', 'list');
   row.append(sug, chips);
   let active = 0;
   let offered: { id: string; name: string }[] = [];
 
-  /** The field's new value, as typing: its own input event records and saves it. */
-  const write = (text: string, caret: number) => {
-    f.value = text;
+  /**
+   * The field's new value, as typing: its own input event records and saves it. Only the changed part is
+   * replaced as an edit of the field (the field's own Ctrl+Z still works); where the browser cannot, the value
+   * is set. A field no longer in the page (redrawn after a colleague's change while a dialog was open) is
+   * never written – its text is out of date and would overwrite the colleague's edit.
+   */
+  const write = (text: string, caret: number): boolean => {
+    if (!f.isConnected) {
+      host.say('Text se mezitím změnil – citaci prosím vložte znovu.');
+      return false;
+    }
+    const old = f.value;
+    let a = 0;
+    while (a < old.length && a < text.length && old[a] === text[a]) a++;
+    let b = 0;
+    while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
+    const put = text.slice(a, text.length - b);
+    if (a === old.length - b && !put) return true;
+    let done = false;
+    if (typeof document.execCommand === 'function') {
+      f.focus();
+      f.setSelectionRange(a, old.length - b);
+      try {
+        done = put ? document.execCommand('insertText', false, put) : document.execCommand('delete');
+      } catch {
+        done = false;
+      }
+    }
+    if (!done || f.value !== text) {
+      f.value = text;
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     f.setSelectionRange(caret, caret);
-    f.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
   };
 
   const closeSug = () => {
@@ -134,7 +166,11 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     for (const x of pieces) {
       if (!('cite' in x)) continue;
       const c = x.cite;
-      const b = h('button', x.ref ? 'tcite tcite-chip' : 'tcite tcite-chip gone', `❝ ${x.ref ? x.label : GONE_LABEL}`);
+      const b = h('button', x.ref ? 'tcite tcite-chip' : 'tcite tcite-chip gone');
+      const q = h('span', '', '❝ ');
+      q.setAttribute('aria-hidden', 'true');
+      b.append(q, x.ref ? x.label : GONE_LABEL);
+      b.setAttribute('aria-label', `Citace: ${x.ref ? x.label : GONE_LABEL}`);
       b.type = 'button';
       b.title = x.ref ? citeTip(p, c) : GONE_TIP;
       b.setAttribute('aria-haspopup', 'menu');
@@ -168,8 +204,8 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
         action: () => {
           const now = findNow(c, raw);
           if (!now) return host.say('Citace se mezitím změnila – zkuste to znovu.');
-          write(removeCite(f.value, now), now.start);
-          f.focus();
+          const next = removeCite(f.value, now);
+          write(next, now.end - (f.value.length - next.length));
         },
       },
     ];
@@ -220,9 +256,13 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
   });
   f.addEventListener('blur', () => closeSug());
   f.addEventListener('click', () => updateSug());
+  // The caret moved without typing (arrows, Home / End): the suggestion follows it.
+  f.addEventListener('keyup', (e) => {
+    if (/^(ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/.test((e as KeyboardEvent).key) || ((e as KeyboardEvent).key.startsWith('Arrow') && sug.hidden)) updateSug();
+  });
   f.addEventListener('keydown', (e) => {
     const k = e as KeyboardEvent;
-    if ((k.ctrlKey || k.metaKey) && k.shiftKey && !k.altKey && k.code === 'KeyK') {
+    if ((k.ctrlKey || k.metaKey) && k.shiftKey && !k.altKey && shortcutLetter(k) === 'k') {
       k.preventDefault();
       k.stopPropagation();
       insert();
@@ -234,6 +274,8 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
       active = (active + (k.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length;
       paintSug();
     } else if (k.key === 'Enter' || k.key === 'Tab') {
+      // The caret left the `[@…` meanwhile: the key does what it always does.
+      if (!openCite(f.value, f.selectionStart ?? f.value.length)) return closeSug();
       k.preventDefault();
       k.stopPropagation();
       choose(active);
