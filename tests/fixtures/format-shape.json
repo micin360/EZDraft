@@ -1,5 +1,5 @@
 {
- "level": 30,
+ "level": 31,
  "shape": {
   "Project": [
    "alts",
@@ -437,12 +437,17 @@
   "Project.pageLayout": [
    "bottom",
    "breakAnywhere",
+   "format",
    "lpi",
    "splitDual",
    "std",
    "target",
    "top",
    "width"
+  ],
+  "Project.pageLayout.format=": [
+   "play",
+   "playcz"
   ],
   "Project.research": [
    "cites",
