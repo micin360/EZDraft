@@ -172,6 +172,8 @@ ed.undo();
 // #541: a right-click on a mark drawn in the script, without a selection – its removal (the app's menu).
 {
   const at = a1.indexOf('auto') + 1;
+  const wasOpen = panelOpen;
+  panelOpen = false;
   eq('#541 marks not drawn (mode off, panel closed): nothing – the native menu stays', mode.menuItemsAt('a1', at), []);
   mode.set(true);
   const its = mode.menuItemsAt('a1', at);
@@ -182,8 +184,8 @@ ed.undo();
   ed.undo();
   mode.set(false);
   panelOpen = true;
-  eq('#541 the panel open (marks drawn): the removal too', mode.menuItemsAt('a1', at).length, 1);
-  panelOpen = false;
+  eq('#541 the panel open (marks drawn): the removal too', [mode.active, mode.menuItemsAt('a1', at).length], [false, 1]);
+  panelOpen = wasOpen;
   const { readProjectFile } = await import('./css-util');
   const main = readProjectFile('src/main.ts');
   eq('#541 main.ts: the script\'s right-click without a selection asks for the marks at the clicked place', /const bdItems = bdId && at \? bdMode\.menuItemsAt\(bdId, at\.offset\) : \[\];\s*if \(bdItems\.length\) \{\s*e\.preventDefault\(\);/.test(main), true);
