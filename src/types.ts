@@ -761,6 +761,11 @@ export interface Project {
    * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
    */
   branches?: BranchRecord[];
+  /**
+   * Translations of the script's paragraphs (#360, D-181; see translation.ts): one record per paragraph and
+   * language. Absent = unknown (an older file): its absence never deletes anything (sync, merge). Synchronised as `tr`.
+   */
+  translations?: Translation[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1379,6 +1384,56 @@ export function cleanAlts(raw: unknown): Alt[] | undefined {
  * were applied (as researchPartial): their pushes write, never delete, alternates.
  */
 export const altsPartial = new WeakSet<object>();
+
+// ------------------------------------------------------------------ translations (#360, D-181; see translation.ts)
+
+/**
+ * The translation of one script paragraph (`b` = its id) into one language (`l`, a BCP 47 tag). The id is always
+ * `<l>:<b>` – the same paragraph translated on two devices is one record (merged, never doubled). `h` = the
+ * fingerprint of the original's text the translation was made from (a changed original is shown as such).
+ */
+export interface Translation {
+  id: string;
+  b: string;
+  l: string;
+  text: string;
+  h?: string;
+}
+/**
+ * Limits (D-181): a translation's text is cut; no new translation past TRANSLATIONS_MAX records or past
+ * TRANSLATIONS_TEXT_TOTAL characters of all of them (a project must always stay small enough to save); reading
+ * cuts only past twice the records (an undo or a merge may go a little past – never dropped then).
+ */
+export const TRANSLATION_TEXT_MAX = 50_000;
+export const TRANSLATIONS_MAX = 100_000;
+export const TRANSLATIONS_TEXT_TOTAL = 10_000_000;
+const TRANSLATIONS_READ_MAX = 2 * TRANSLATIONS_MAX;
+/** A language tag of a translation: „cs“, „en“, „en-GB“, „pt-BR“ … (a newer app's language is kept). */
+export const isLangTag = (v: unknown): v is string => typeof v === 'string' && /^[a-z]{2,3}(-[A-Z][A-Za-z]{1,3})?$/.test(v);
+/** The record id of a paragraph's translation into a language. */
+export const trId = (l: string, b: string): string => `${l}:${b}`;
+
+export function cleanTranslation(v: unknown): Translation | null {
+  if (!isObj(v)) return null;
+  const b = okId(v.b);
+  const l = v.l;
+  if (!b || !isLangTag(l) || typeof v.text !== 'string') return null;
+  const out: Translation = { id: trId(l, b), b, l, text: stripInvisible(v.text).slice(0, TRANSLATION_TEXT_MAX) };
+  if (typeof v.h === 'string' && /^[0-9a-z]{1,16}$/.test(v.h)) out.h = v.h;
+  return out;
+}
+
+/** The translations of a file: unknown (undefined) when the file has none – never „empty“ (as alternates). Idempotent. */
+export function cleanTranslations(raw: unknown): Translation[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return cleanList(raw, cleanTranslation, TRANSLATIONS_READ_MAX);
+}
+
+/**
+ * Projects whose translations were unknown (an older file) and got their first one before the shared document's
+ * were applied (as altsPartial): their pushes write, never delete, translations.
+ */
+export const translationsPartial = new WeakSet<object>();
 
 // ------------------------------------------------------------------ stash and omitted scenes (#355, D-173; see stash.ts)
 
@@ -2567,5 +2622,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
+    ...((x) => (x ? { translations: x } : {}))(cleanTranslations(p.translations)),
   };
 }
