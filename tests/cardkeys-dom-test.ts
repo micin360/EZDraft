@@ -169,8 +169,15 @@ eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-labe
   await settle();
   await press(X.id, 'ArrowLeft');
   eq('timeline in the story’s order: the first card says why', notice(), 'Kartička je v ději už první.');
+  // The view's own card (the timeline's stay in its hidden host after a switch to the acts).
+  const moveHint = (sel: string) => {
+    const c = host2.querySelector<HTMLElement>(sel)!;
+    return [c.title.match(/· (Alt\+[^:·]+): posun/)?.[1], c.getAttribute('aria-description')?.match(/, (Alt\+[^:,]+): posun/)?.[1]];
+  };
+  eq('#522: timeline in the story’s order – the tooltip and description say Alt+arrows', moveHint(`.tl-beat[data-beat="${X.id}"]`), ['Alt+šipky', 'Alt+šipky']);
   b2['setMode']('acts');
   await settle();
+  eq('#522: acts in the story’s order – only Alt+↑ ↓ moves, as the tooltip and description say', moveHint(`.ab-card[data-id="${X.id}"]`), ['Alt+\u2191\uFE0E \u2193\uFE0E', 'Alt+\u2191\uFE0E \u2193\uFE0E']);
   await press(X.id, 'ArrowRight');
   eq('acts in the story’s order: Alt+→ says how to change the act', notice(), 'V pořadí podle děje posouvá kartičku Alt+↑ ↓. Do jiného aktu ji posunete v pořadí podle scénáře.');
   b2['setOrder']('script');
@@ -181,6 +188,7 @@ eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-labe
   eq('acts: Alt+↑ on the first card of its act says why', notice(), 'Kartička je v aktu už první.');
   await press(X.id, 'ArrowDown');
   eq('acts: Alt+↓ moves it within its act, said', host2.querySelector('.bb-sr[aria-live]')!.textContent, 'Začátek: Akt 1, 2. z 2');
+  eq('#522: acts in the script’s order – Alt+arrows again', moveHint(`.ab-card[data-id="${X.id}"]`), ['Alt+šipky', 'Alt+šipky']);
   host2.remove();
   bar2.remove();
 }

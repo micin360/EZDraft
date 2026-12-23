@@ -37,7 +37,7 @@ import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './sce
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
-import { toFountain } from './fountain';
+import { fountainLeftOut, toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
@@ -209,6 +209,8 @@ const versionClock = {
 
 // ------------------------------------------------------------------ components
 
+/** Edits tracked when a new step started (#519), before the refresh: their marks / anchors still to send. */
+let trackedEarly = false;
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -221,6 +223,13 @@ const editor = new ScriptEditor($('#script'), {
   lockEnded: (why) => focusView.lockEnded(why),
   // Pictures of image paragraphs (#359, D-177).
   imageUrl: (src: string): string | null => scriptImageUi.urlOf(src),
+  // Cue suggestions (#518): the Bible's characters too – its own and, in an episode, the season's (D-180).
+  knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
+  // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
+  // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
+  beforeStep: () => {
+    if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
+  },
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -1366,7 +1375,9 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   const p = state.project;
   // Another format template (#356) is another layout: its pages are not written pages.
   const format = pageRules(p).format;
-  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
+  // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
+  return { key: sprintKey(p), title: projectName() || p.meta.title, words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2989,8 +3000,9 @@ function refresh() {
   else delete state.project.textMarks;
   // Marks or a locked page's anchor moved by the typing (#345): sent now, not with the next edit.
   if (state.localEdit) {
-    if (revisions.track(blocks, !state.noRevision)) cloud.changed();
+    if (revisions.track(blocks, !state.noRevision) || trackedEarly) cloud.changed();
   } else revisions.accept(blocks);
+  trackedEarly = false;
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);
@@ -4293,8 +4305,9 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
             );
     const saved = await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
-    // Working notes are left out of Final Draft (#341, D-165): said once the file is written.
-    const left = format === 'fdx' ? fdxLeftOut(out.blocks, out.textMarks) : null;
+    // Working notes are left out of Final Draft (#341, D-165), formatting Fountain has no marks for (#521):
+    // said once the file is written.
+    const left = format === 'fdx' ? fdxLeftOut(out.blocks, out.textMarks) : format === 'fountain' ? fountainLeftOut(out.blocks, out.textMarks) : null;
     const notice = [left, altsNotCarried(FORMAT_NAMES[format])].filter(Boolean).join(' ');
     if (saved && notice) showNotice(notice, 0);
   } catch (e) {
@@ -5404,9 +5417,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.shiftKey && letter === 'o') {
-    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
+    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu, not repeated by a held key (#521).
     e.preventDefault();
-    if (!keyContext(document, null).modalOpen) void scriptImport.pick();
+    if (!e.repeat && !keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
   if (e.shiftKey && letter === 'u') {

@@ -9,7 +9,7 @@ import { settle } from './dom-setup';
 import { readProjectFile, readStyle } from './css-util';
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
-const { TableReadView, TABLE_READ_KEY, forgetVoicesAt } = await import('../src/tablereadview');
+const { TableReadView, TABLE_READ_KEY, forgetVoicesAt, CANCEL_SETTLE_MS } = await import('../src/tablereadview');
 const { getSetting } = await import('../src/settings');
 const { registeredCommand } = await import('../src/commands');
 import type { Block } from '../src/types';
@@ -55,7 +55,8 @@ const synth = {
   getVoices: () => voices as never,
   addEventListener: (_t: 'voiceschanged', fn: () => void) => void changed.push(fn),
 };
-const speech = (over: Partial<SpeechApi> = {}): SpeechApi => ({ synth, utter: (t) => new FakeUtterance(t), ua: 'Mozilla/5.0 (Windows NT 10.0) Edg/159.0.0.0', touchPoints: 0, ...over });
+// No wait after a cancel here (settleMs 0): the wait itself is tested at the end (#524).
+const speech = (over: Partial<SpeechApi> = {}): SpeechApi => ({ synth, utter: (t) => new FakeUtterance(t), ua: 'Mozilla/5.0 (Windows NT 10.0) Edg/159.0.0.0', touchPoints: 0, settleMs: 0, ...over });
 /** The engine says the piece now speaking (start + end). */
 function finish() {
   const u = queue.shift();
@@ -603,6 +604,113 @@ eq('and stops it', main.active, false);
   voices = [jakub, zuzana, google];
 }
 
+// ---- #524: never a speak right after our own cancel (Chromium / WebView2 may start it without a sound)
+{
+  const SETTLE = 60;
+  const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  type Ev = { op: 'speak' | 'cancel'; t: number; text?: string };
+  const evs: Ev[] = [];
+  let q: FakeUtterance[] = [];
+  let waiting = false; // an utterance waits in the engine while none is spoken (`pending` without `speaking`)
+  const s2 = {
+    // As the browsers: what is spoken or waits tells `speaking` / `pending`.
+    get speaking() {
+      return q.length > 0;
+    },
+    get pending() {
+      return q.length > 1 || waiting;
+    },
+    speak(u: UtteranceLike) {
+      q.push(u as FakeUtterance);
+      evs.push({ op: 'speak', t: Date.now(), text: u.text });
+    },
+    cancel() {
+      evs.push({ op: 'cancel', t: Date.now() });
+      const was = q;
+      q = [];
+      for (const u of was) u.onerror?.(Object.assign(new Event('error'), { error: 'interrupted' }));
+    },
+    getVoices: () => voices as never,
+  };
+  const ops = () => evs.map((e) => e.op);
+  /** The gap between the last cancel and the speak after it (ms); null = no such pair. */
+  const gap = () => {
+    const i = evs.map((e) => e.op).lastIndexOf('speak');
+    const c = evs.slice(0, i).map((e) => e.op).lastIndexOf('cancel');
+    return i < 0 || c < 0 ? null : evs[i].t - evs[c].t;
+  };
+  blocks = script();
+  draw();
+  caret = 1;
+  said.length = 0;
+  const v = new TableReadView(host, { synth: s2, utter: (t) => new FakeUtterance(t), ua: 'Mozilla/5.0 (Windows NT 10.0) Edg/159.0.0.0', touchPoints: 0, startTimeoutMs: 5000, settleMs: SETTLE });
+  eq('the real wait is a few hundred ms (enough for the engine, short for the user)', CANCEL_SETTLE_MS >= 200 && CANCEL_SETTLE_MS <= 500, true);
+
+  await v.play();
+  eq('play with nothing spoken: no cancel, the piece at once', [ops(), evs[0]?.text], [['speak'], 'Petr vaří kávu.']);
+
+  v.pause();
+  eq('pause: the voice cancelled', ops(), ['speak', 'cancel']);
+  v.resume();
+  eq('resume right after: no second cancel, the piece not yet sent (the cancel settles)', [ops(), v.playing], [['speak', 'cancel'], true]);
+  await sleep(SETTLE + 30);
+  eq('…then the piece again, a full wait after the cancel', [ops(), evs.at(-1)?.text, (gap() ?? 0) >= SETTLE - 2], [['speak', 'cancel', 'speak'], 'Petr vaří kávu.', true]);
+
+  v.pause();
+  await sleep(SETTLE + 30);
+  const n = evs.length;
+  v.resume();
+  eq('resume long after the pause: at once, no cancel', [ops().slice(n), evs.at(-1)?.text], [['speak'], 'Petr vaří kávu.']);
+
+  v.step(1);
+  eq('next while playing: cancelled, the next element waits', ops().slice(n), ['speak', 'cancel']);
+  await sleep(SETTLE + 30);
+  eq('…and is then said once', [ops().slice(n), evs.at(-1)?.text, (gap() ?? 0) >= SETTLE - 2], [['speak', 'cancel', 'speak'], S1, true]);
+
+  // Two skips in a row while the first next element waits: only the last one is said.
+  const w = evs.length;
+  v.step(1);
+  v.step(1);
+  await sleep(SETTLE + 30);
+  eq('two quick skips: one element said, the second', [evs.slice(w).filter((e) => e.op === 'speak').map((e) => e.text)], [['EXT. ULICE – NOC']]);
+  v.step(-1);
+  await sleep(SETTLE + 30);
+
+  // Paused again before the waiting piece went out: it never goes out.
+  v.step(1);
+  v.pause();
+  const m = evs.length;
+  await sleep(SETTLE + 30);
+  eq('paused while a piece waits: nothing said, still paused', [evs.length - m, v.playing, v.active], [0, false, true]);
+
+  // Something still waiting in the engine (`pending`, nothing spoken): resume cancels it first.
+  await sleep(SETTLE + 30);
+  waiting = true;
+  const p = evs.length;
+  v.resume();
+  waiting = false;
+  eq('resume with an utterance pending in the engine: cancelled first', ops().slice(p), ['cancel']);
+  await sleep(SETTLE + 30);
+
+  // „Vyzkoušet“ while playing: the reading pauses (a cancel), the sample waits for it to settle.
+  v.openVoices();
+  const k = evs.length;
+  v.dlg.querySelector<HTMLElement>('tr[data-who=""] [data-act="try"]')!.click();
+  eq('„Vyzkoušet“ while playing: paused, the sample not right after the cancel', [v.playing, ops().slice(k)], [false, ['cancel']]);
+  await sleep(SETTLE + 30);
+  eq('…the sample then said (#524 point 2)', [ops().slice(k), /Takhle zní hlas/.test(evs.at(-1)?.text ?? ''), (gap() ?? 0) >= SETTLE - 2], [['cancel', 'speak'], true, true]);
+  // A sample waiting while the reading goes on again: the sample is dropped, the reading speaks.
+  v.pause();
+  v.dlg.querySelector<HTMLElement>('tr[data-who=""] [data-act="try"]')!.click();
+  v.resume();
+  const j = evs.length;
+  await sleep(SETTLE + 30);
+  eq('resume while a sample waits: only the reading said', [evs.slice(j).filter((e) => e.op === 'speak').map((e) => /Takhle/.test(e.text ?? '')), v.playing], [[false], true]);
+  v.dlg.close();
+  v.stop();
+  eq('no message along the way', said, []);
+}
+
 // ---- the app's wiring
 {
   const src = readProjectFile('src/main.ts');
@@ -620,6 +728,8 @@ eq('and stops it', main.active, false);
   const css2 = readStyle('tableread.css');
   eq('the player is never a floating layer (no fixed / absolute position)', /\.tr-bar \{[^}]*position:/.test(css2), false);
   const css = readStyle('tableread.css');
+  // #524 point 3: the voices come a moment after the dialog opens – its columns (and the „Vyzkoušet“ buttons) stay put.
+  eq('the voices table has fixed columns in a wide enough window (by its content in a narrow one)', /@media \(min-width: 681px\) \{\s*\.tr-table \{\s*table-layout: fixed;\s*\}[^@]*\.tr-table thead th:last-child \{\s*width: \d[^@]*\.tr-table select \{\s*width: 100%/.test(css), true);
   eq('styles: the highlight with paper tokens only, the bar not printed', [/\.el\.tr-now \{[^}]*var\(--paper-reading-bg\)/.test(css), /var\(--(bg-|text-|accent)[^)]*\)/.test(css.split('.tr-bar {')[0]), /@media print \{\s*\.tr-bar \{\s*display: none/.test(css)], [true, false, true]);
 }
 

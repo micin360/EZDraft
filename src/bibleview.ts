@@ -466,6 +466,14 @@ export class BibleView {
     if (!this.draft) {
       this.draft = toDraft(e, this.bible);
       this.orig = toDraft(e, this.bible);
+    } else {
+      // The entity changed meanwhile (a merge of duplicates, a colleague – #522): the fields not edited here
+      // show it as it is now; the edited ones stay (in place – an image being read keeps its draft).
+      const now = toDraft(e, this.bible);
+      const d = this.draft;
+      const o = this.orig ?? now;
+      for (const f of DRAFT_FIELDS) if (sameField(d, o, f)) (d as unknown as Record<DraftField, unknown>)[f] = f === 'images' ? [...now.images] : now[f];
+      this.orig = now;
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();

@@ -12,6 +12,7 @@ import { SCRIPT_LANGS, isScriptLang, scriptLangLabel, type ScriptLang } from '..
 import type { MenuItem } from '../contextmenu';
 import { SpellClient, type WorkerLike } from './client';
 import { DICTS, SPELL_NOTICES, SPELL_WASM } from './dicts';
+import { systemSpellcheck } from './system';
 import {
   checkForm,
   findMisses,
@@ -89,6 +90,8 @@ function btn(cls: string, text: string, title: string): HTMLButtonElement {
 
 const spawn = (): WorkerLike => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike;
 const abs = (u: string) => new URL(u, location.href).href;
+/** Who underlines when the app's own check does not run (#506): the device's check only in its own language. */
+const fallbackNote = (lang: ScriptLang): string => (systemSpellcheck(lang) ? 'podtrhává systémová kontrola' : 'kontrola zařízení je v jiném jazyce, nepodtrhává se nic');
 
 export class SpellCheck {
   isOpen = false;
@@ -161,7 +164,7 @@ export class SpellCheck {
 
   private stateChanged(lang: ScriptLang) {
     const c = this.clients.get(lang);
-    if (c?.state === 'failed') this.host.say(`Kontrolu pravopisu (${scriptLangLabel(lang)}) se nepodařilo spustit – podtrhává systémová kontrola. ${c.error}`);
+    if (c?.state === 'failed') this.host.say(`Kontrolu pravopisu (${scriptLangLabel(lang)}) se nepodařilo spustit – ${fallbackNote(lang)}. ${c.error}`);
     this.applyAttrs();
     this.refresh(true);
   }
@@ -174,7 +177,8 @@ export class SpellCheck {
     const lang = this.host.lang();
     if (this.host.script.lang !== lang) this.host.script.lang = lang;
     const own = this.active(lang) && this.clients.get(lang)?.state === 'ready';
-    this.host.script.spellcheck = !own && this.enabled;
+    // The device's check only in its own language (#506, system.ts): never a Czech check over an English script.
+    this.host.script.spellcheck = !own && this.enabled && systemSpellcheck(lang);
   }
 
   /** After an edit, another project or language: checked again a moment later (now = at once). */
@@ -547,10 +551,10 @@ export class SpellCheck {
     const cur = this.current;
     let msg: string;
     if (!this.enabled) msg = 'Kontrola pravopisu je vypnutá (zapnete ji níže).';
-    else if (!DICTS[lang]) msg = `Pro jazyk ${scriptLangLabel(lang)} není přibalený slovník – podtrhává systémová kontrola.`;
-    else if (!registry()) msg = 'Tento prohlížeč neumí vlastní podtržení – podtrhává systémová kontrola.';
+    else if (!DICTS[lang]) msg = `Pro jazyk ${scriptLangLabel(lang)} není přibalený slovník – ${fallbackNote(lang)}.`;
+    else if (!registry()) msg = `Tento prohlížeč neumí vlastní podtržení – ${fallbackNote(lang)}.`;
     else if (!c || c.state === 'idle' || c.state === 'loading') msg = `Načítám slovník (${scriptLangLabel(lang)})…`;
-    else if (c.state === 'failed') msg = `Kontrolu se nepodařilo spustit – podtrhává systémová kontrola. ${c.error}`;
+    else if (c.state === 'failed') msg = `Kontrolu se nepodařilo spustit – ${fallbackNote(lang)}. ${c.error}`;
     else if (!this.misses.length) msg = 'Ve scénáři není žádná chyba v pravopisu.';
     else if (!cur) msg = `Chyb ve scénáři: ${this.misses.length}. Další najdete klávesou ${SPELL_KEYS.next}.`;
     else msg = `Chyba ${this.misses.indexOf(cur) + 1} z ${this.misses.length}`;

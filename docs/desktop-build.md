@@ -1,6 +1,6 @@
 # Zkušební build desktopové aplikace pro Windows (D-195)
 
-Aplikace se sestaví na GitHubu (workflow „Desktop build“, `.github/workflows/desktop.yml`) z větve nebo commitu a stáhne se jako artefakt. Na notebooku se nic nesestavuje (D-188). Build není podepsaný ani vydaný; je jen pro ruční testy (issues `manual-test`).
+Aplikace se sestaví na GitHubu (workflow „Desktop build“, `.github/workflows/desktop.yml`) z větve nebo commitu a stáhne se jako artefakt. Na notebooku se nic nesestavuje (D-188). Build není podepsaný ani vydaný; je jen pro ruční testy (issues `manual-test`). Bez cloudu; build s cloudem (vstup `cloud=true`) a druhý profil pro druhého uživatele (`profile=test2`) popisuje [cloud-test-build.md](cloud-test-build.md).
 
 ## Oddělený profil
 

@@ -82,6 +82,8 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   eq('another project: only a new base (its whole script is not „written“)', [s.words, s.eighths, s.base?.key, s.title], [40, 4, 'b', 'Jiný']);
   s = measure(s, m('b', 5070, 404, 'Jiný'));
   eq('writing in the other project counts on', [s.words, s.eighths], [110, 8]);
+  const renamed = measure(s, m('b', 5070, 404, 'Jiný (3)'));
+  eq('#522: the same project under its new name (the same numbers) – the history will say the new one', [renamed.title, renamed.words, renamed.base?.key], ['Jiný (3)', 110, 'b']);
   eq('the words goal reached', dueEnd(s, T0), 'words');
   const p = measure(pause(s, T0 + MIN), m('b', 5200, 420, 'Jiný'));
   eq('paused: changes meanwhile are not counted, the base follows', [p.words, p.eighths, p.base?.words], [110, 8, 5200]);
