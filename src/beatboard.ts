@@ -357,6 +357,7 @@ export class BeatBoard {
       laneMenu: (ids) => this.laneMenu(ids),
       laneForNew: () => this.laneForNew(),
       laneVisible: (laneId) => this.laneShown(laneId),
+      cardVisible: (b) => this.laneVisible(b),
       highlight: () => this.highlight(),
       dimNote: (id) => {
         const x = this.beat(id);
@@ -1566,10 +1567,15 @@ export class BeatBoard {
       a.style.left = `${r.start * z}px`;
       a.style.width = `${r.act.length * z}px`;
       a.style.setProperty('--c', r.act.color);
-      a.append(h('span', 'tl-act-name', r.act.name || `Akt ${r.index + 1}`), h('span', 'tl-act-time', `${fmtMin(r.start)}–${fmtMin(r.end)}`));
+      a.append(h('span', 'tl-act-name', r.act.name || `Akt ${r.index + 1}`));
+      // The act's assignment and status (#348, D-174) on its bar as on the cards (#525).
+      const work = this.markChipsOf(actKey(r.act.id));
+      if (work) a.append(work);
+      a.append(h('span', 'tl-act-time', `${fmtMin(r.start)}–${fmtMin(r.end)}`));
       const ap = paces[r.index];
       if (ap) a.append(this.actPaceEl(ap.real, ap.over, 'tl-act-real'));
-      a.title = `${r.act.name} · ${fmtMin(r.act.length)} min${ap ? ` · ${this.actPaceText(ap.real, ap.plan, ap.over)}` : ''} – kliknutím upravíte, tažením za pravý okraj změníte délku`;
+      const words = this.markWordsOf(actKey(r.act.id));
+      a.title = `${r.act.name} · ${fmtMin(r.act.length)} min${ap ? ` · ${this.actPaceText(ap.real, ap.plan, ap.over)}` : ''}${words ? ` · ${words}` : ''} – kliknutím upravíte, tažením za pravý okraj změníte délku`;
       if (!ro) {
         const edge = h('span', 'tl-act-edge');
         edge.dataset.act = String(r.index);
@@ -1611,7 +1617,8 @@ export class BeatBoard {
       actLines(track);
       // Overlapping beats are stacked in sub-rows (the lane grows), so none hides another.
       const ends: number[] = [];
-      const laneBeats = this.data.beats.filter((x) => x.laneId === lane.id).sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+      // The status filter hides cards here as on the acts (#525) – they take no sub-row either.
+      const laneBeats = this.data.beats.filter((x) => x.laneId === lane.id && this.statusShown(x)).sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
       for (const b of laneBeats) {
         const end = b.start + Math.max(b.length, 16 / z);
         let r = ends.findIndex((e) => e <= b.start + 1e-6);
@@ -1735,7 +1742,7 @@ export class BeatBoard {
       row.dataset.lane = lane.id;
       const track = row.querySelector<HTMLElement>('.tl-track')!;
       this.cardList(track, `Linka ${lane.name || 'Linka'}`, 'horizontal');
-      for (const b of order) if (b.laneId === lane.id) track.append(this.chronoEl(b, place.get(b.id)!, told.get(b.id) ?? 0, jumps.get(b.id)));
+      for (const b of order) if (b.laneId === lane.id && this.statusShown(b)) track.append(this.chronoEl(b, place.get(b.id)!, told.get(b.id) ?? 0, jumps.get(b.id)));
       track.style.minHeight = `${16 + BEAT_H}px`;
       canvas.append(row);
     }
@@ -2385,6 +2392,10 @@ export class BeatBoard {
       // A season's episode (#361): its cards only – the minutes of a column mean nothing there.
       const span = this.season?.word() ? '' : `${fmtMin(g.start)}–${fmtMin(g.end)} min · `;
       head.append(h('strong', '', g.act.name || `${this.season?.word() ?? 'Akt'} ${g.index + 1}`), h('span', 'muted small', `${span}${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
+      // The act's assignment and status (#348, D-174) as on the cards (#525); the chips are hidden from
+      // screen readers, the button's name says them.
+      const work = this.markChipsOf(actKey(g.act.id));
+      if (work) head.append(work, h('span', 'bb-sr', `, ${this.markWordsOf(actKey(g.act.id))}`));
       const epNote = this.season?.colNote(g.act.id);
       if (epNote) head.append(h('span', 'small ab-ep', epNote));
       const ap = paces[g.index];
@@ -2399,8 +2410,12 @@ export class BeatBoard {
         if (sg.id !== null) {
           const sh = h('div', 'ab-seq' + (this.sel?.kind === 'seq' && this.sel.id === sg.id ? ' selected' : ''), sg.name ?? '');
           sh.setAttribute('aria-hidden', 'true');
-          sh.title = 'Sekvence – kliknutím upravíte';
           const sid = sg.id;
+          // The sequence's assignment and status (#348, D-174) as on the cards (#525).
+          const work = this.markChipsOf(seqKey(sid));
+          if (work) sh.append(work);
+          const words = this.markWordsOf(seqKey(sid));
+          sh.title = `Sekvence${words ? ` (${words})` : ''} – kliknutím upravíte`;
           sh.addEventListener('click', () => this.select({ kind: 'seq', id: sid }));
           list.append(sh);
         }
@@ -3983,8 +3998,17 @@ export class BeatBoard {
 
   /** A card's assignment and status in words (its name for screen readers, the canvas' redraw signature). */
   private workText(b: Beat): string {
+    return this.markWordsOf(cardKey(b.id));
+  }
+  /** The assignment and status of a card, an act or a sequence (its mark key) in words; '' = none. */
+  private markWordsOf(key: string): string {
     const ui = this.ev.workUi?.();
-    return ui ? markWords(ui.work(), boardMark(this.data, cardKey(b.id)), ui.me()) : '';
+    return ui ? markWords(ui.work(), boardMark(this.data, key), ui.me()) : '';
+  }
+  /** … and as chips (an act's or a sequence's bar, #525 – as on the cards); null = none. */
+  private markChipsOf(key: string): HTMLElement | null {
+    const ui = this.ev.workUi?.();
+    return ui ? markChips(ui.work(), boardMark(this.data, key), ui.me()) : null;
   }
 
   /** Puts „Práce“ into an inspector's parts – before its footer of actions, when it has one. */
@@ -4483,9 +4507,13 @@ export class BeatBoard {
       el.setAttribute('role', 'button');
       const name = seqName(r.entry);
       el.append(h('span', 'tl-seq-name', (r.overlap ? '⚠ ' : '') + name));
-      el.setAttribute('aria-label', `Sekvence ${name}, ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? ', překrývá jinou sekvenci' : ''}`);
+      // The sequence's assignment and status (#348, D-174) on its bar as on the cards (#525).
+      const work = this.markChipsOf(seqKey(r.id));
+      if (work) el.append(work);
+      const words = this.markWordsOf(seqKey(r.id));
+      el.setAttribute('aria-label', `Sekvence ${name}, ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? ', překrývá jinou sekvenci' : ''}${words ? `, ${words}` : ''}`);
       const keys = this.readOnly ? 'Enter: podrobnosti' : 'Enter: upravit · Alt+←/→: posun · Alt+Shift+←/→: délka · Delete: smazat · tažením posun, za pravý okraj délka';
-      el.title = `${name} · ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? '\n⚠ Překrývá se s jinou sekvencí (vzniklo souběžnou úpravou) – upravte začátek nebo délku.' : ''}\n${keys}`;
+      el.title = `${name} · ${fmtMin(r.start)}–${fmtMin(r.end)} min${words ? ` · ${words}` : ''}${r.overlap ? '\n⚠ Překrývá se s jinou sekvencí (vzniklo souběžnou úpravou) – upravte začátek nebo délku.' : ''}\n${keys}`;
       el.setAttribute('aria-keyshortcuts', 'Enter Delete Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
       const id = r.id;
       // The click selects the block and the focus stays on it (#292): the redraw replaces the element, so its
