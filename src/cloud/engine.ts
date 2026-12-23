@@ -60,12 +60,19 @@ export interface ConcurrentHooks {
   peek(): Map<string, string>;
   /** Merges those versions and writes the records (inside a transaction of the caller's); true = something written. */
   settle(): boolean;
-  /** A local edit (`local`) of an item a collaborator changed (`there`) since this session saw it (`seen`): merged. */
-  merge(col: string, key: string, seen: string, local: string, there: string): { value: string; records: Map<string, string> } | null;
-  /** An element's key (`field`) edited here over this device's own version `value`, replaced and not merged yet. */
-  continued(id: string, field: string, value: string): void;
+  /**
+   * A local edit (`local`) of an item a collaborator changed (`there`) since this session saw it (`seen`; undefined =
+   * new on both sides): merged. `done` = called once `value` is written (its records, what the version holds).
+   */
+  merge(col: string, key: string, seen: string | undefined, local: string, there: string): { value: string; done(): void } | null;
+  /** An element's key (`field`) written here over a collaborator's value: called before the write, the result after it. */
+  clash(m: Y.Map<unknown>, id: string, field: string, local: string, there: string): () => void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
+  /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
+  silentEdit(col: string, was: string, now: string): boolean;
+  /** The record of a metadata field cleared here over a collaborator's edit not read yet. */
+  cleared(key: string, there: string): Map<string, string>;
 }
 export const REMOTE_ORIGIN = { remote: true };
 
@@ -91,14 +98,32 @@ export function docEntries(e: Map<string, string>, m: object): Map<string, strin
   return out;
 }
 
-/** A conflict record of an element's key (#562): kept = written here, other = a collaborator's concurrent value. */
-function blockRecord(id: string, field: string, kept: string, other: string): [string, string] {
-  const place = { col: 'blocks', item: id, field };
-  const rec: Record<string, unknown> = { kind: 'value', place, at: new Date().toISOString() };
-  if (kept.length <= CONFLICT_LIMITS.value) rec.kept = kept;
-  if (other.length <= CONFLICT_LIMITS.value) rec.other = other;
-  if (kept.length > CONFLICT_LIMITS.value || other.length > CONFLICT_LIMITS.value) rec.cut = true;
-  return [valueConflictId('value', place, kept, other), stableStringify(rec)];
+/** Collections whose entries go with another item: places, links, parts of a whole. */
+const WITH_ITEM = new Set(['bpos', 'btype', 'bscn', 'bchr', 'btag', 'bwork', 'bedge', 'bseq', 'strips', 'rord', 'word', 'pord']);
+/** The items (`<collection>/<id>`) such an entry goes with. */
+function itemsOf(col: string, key: string, raw: string): string[] {
+  const id = key.slice(key.indexOf(':') + 1);
+  if (col === 'pord') return [key.replace(':', '/')];
+  if (col === 'rord') return [`${key[0] === 'n' ? 'rnote' : key[0] === 'r' ? 'rref' : 'rcite'}/${id}`];
+  if (col === 'word') return [`${key[0] === 's' ? 'wst' : 'wtask'}/${id}`];
+  if (col === 'bwork') return key.startsWith('c:') ? [`beats/${id}`] : [];
+  if (col !== 'bedge' && col !== 'bseq' && col !== 'strips') return [`beats/${key}`];
+  try {
+    const x = JSON.parse(raw) as Record<string, unknown>;
+    return col === 'bedge' ? [`beats/${String(x.f)}`, `beats/${String(x.t)}`] : [col === 'bseq' ? `acts/${String(x.a)}` : `sdays/${String(x.day)}`];
+  } catch {
+    return [];
+  }
+}
+/** A split item with the addresses of its pictures (only to compare two versions). */
+function withRefs(raw: string, refs: string): string {
+  if (!refs) return raw;
+  try {
+    const list: unknown = JSON.parse(refs);
+    return JSON.stringify({ ...(JSON.parse(raw) as object), ...(Array.isArray(list) ? { images: list } : list ? { image: list } : {}) });
+  } catch {
+    return raw;
+  }
 }
 
 function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
@@ -1078,7 +1103,7 @@ export class SyncEngine {
         const id = blockId(m);
         if (id) byId.set(id, m as Y.Map<unknown>);
       }
-      const clashes = new Map<string, string>();
+      const clashes: (() => void)[] = [];
       for (const b of dom) {
         const m = byId.get(b.id);
         if (!m) continue;
@@ -1091,8 +1116,7 @@ export class SyncEngine {
         const clash = (i: number, field: string, v: string, cur: unknown) => {
           const there = typeof cur === 'string' ? cur : '';
           if (this.concurrent && was && was[i] !== there && was[i] !== v && there !== v) {
-            this.concurrent.continued(b.id, field, was[i]);
-            clashes.set(...blockRecord(b.id, field, v, there));
+            clashes.push(this.concurrent.clash(m, b.id, field, v, there));
           }
         };
         clash(0, 'type', b.type, m.get('type'));
@@ -1135,7 +1159,7 @@ export class SyncEngine {
         // below it the level comes with the join (pushData).
         if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       }
-      if (clashes.size) this.addRecords(clashes);
+      for (const done of clashes) done();
     }, LOCAL_ORIGIN);
   }
 
@@ -1335,10 +1359,20 @@ export class SyncEngine {
         // Deleted in the document since this session saw it, edited here (#571, D-199): the edit wins, as in a file
         // merge – and the conflict list says that the item was deleted.
         const had = this.shadowKV.get(k);
-        if (this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key)) this.addRecords(this.concurrent.deletedEdits(col, key, had, v));
+        const back = this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key);
+        // A silent change alone (a position) brings nothing back: the next read takes the item away here too.
+        if (back && this.concurrent!.silentEdit(col, had, v)) {
+          this.shadowKV.set(k, v);
+          continue;
+        }
+        // (Told once it is written: the record is named after the version that brought the item back.)
+        const tell = () => {
+          if (back) this.addRecords(this.concurrent!.deletedEdits(col, key, had, v));
+        };
         this.wrote.add(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {
           this.shadowKV.set(k, v);
+          tell();
           continue;
         }
         // Changed in the document since this session saw it – a collaborator's edit not read yet (#562): merged with
@@ -1346,10 +1380,10 @@ export class SyncEngine {
         // the merge, a push before it writes nothing again).
         const there = this.map(col).get(key);
         const seen = this.docSeen.get(k);
-        const m = this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen && there !== v && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
+        const m = this.concurrent && typeof there === 'string' && there !== seen && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
           this.map(col).set(key, m.value);
-          this.addRecords(m.records);
+          m.done();
           // The project here still has its own value: the next push before a read merges against it again – against
           // the merged one the collaborator's fields would look changed back here (#571).
           this.docSeen.set(k, v);
@@ -1359,11 +1393,13 @@ export class SyncEngine {
         this.map(col).set(key, v);
         this.docSeen.set(k, v);
         this.shadowKV.set(k, v);
+        tell();
       }
       /** Items deleted here that a collaborator edited meanwhile: they stay (with their place). */
       const stay = new Set<string>();
-      for (const k of [...this.shadowKV.keys()]) {
-        if (cur.has(k)) continue;
+      // (What goes with another item – its place, links, parts – after all the items.)
+      const gone = [...this.shadowKV.keys()].filter((k) => !cur.has(k));
+      for (const k of [...gone.filter((k) => !WITH_ITEM.has(splitKey(k)[0])), ...gone.filter((k) => WITH_ITEM.has(splitKey(k)[0]))]) {
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
         if (k === 'f/rstyle' && keep.has('rnote')) continue;
@@ -1372,14 +1408,22 @@ export class SyncEngine {
         const [col, key] = splitKey(k);
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
         const own = this.wrote.has(k);
-        if (col === 'pord' && (stay.has(key.replace(':', '/')) || (keep.has(key.slice(0, key.indexOf(':'))) && !(own && partial.has(key.slice(0, key.indexOf(':'))))))) continue;
+        if (stay.size && WITH_ITEM.has(col) && itemsOf(col, key, this.shadowKV.get(k)!).some((x) => stay.has(x))) {
+          this.shadowKV.delete(k);
+          continue;
+        }
+        if (col === 'pord' && ((keep.has(key.slice(0, key.indexOf(':'))) && !(own && partial.has(key.slice(0, key.indexOf(':'))))))) continue;
         if (keep.has(col) && !(own && partial.has(col)) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         // Edited by a collaborator since this session saw it (#571, D-199): the edit wins over the deletion, as in a
         // file merge – the next read brings the item back, and the conflict list says why.
         const there = this.map(col).get(key);
         const seen = this.docSeen.get(k);
-        if (this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen) {
-          const told = this.concurrent.deletedEdits(col, key, seen, there);
+        // (A split item's pictures are apart: a picture changed there is an edit too.)
+        const [refsWas, refsNow] = this.concurrent && isImageCollection(col) ? this.refsChanged(col, key) : ['', ''];
+        if (this.concurrent && typeof there === 'string' && seen !== undefined && (there !== seen || refsWas !== refsNow)) {
+          const told = this.concurrent.deletedEdits(col, key, withRefs(seen, refsWas), withRefs(there, refsNow));
+          // A metadata field cleared here, edited there: cleared, the other version in the list.
+          if (col === 'meta') this.addRecords(this.concurrent.cleared(key, there));
           // (An alternate a collaborator edited stays without a record – D-172: it is there to be read.)
           if (told.size || col === 'alt') {
             this.addRecords(told);
@@ -1599,18 +1643,27 @@ export class SyncEngine {
     let own = mine;
     const there = this.map(col).get(key);
     const seen = this.docSeen.get(k);
-    const m = this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen && there !== own ? this.concurrent.merge(col, key, seen, own, there) : null;
-    if (m) {
-      own = m.value;
-      this.addRecords(m.records);
-    }
+    const m = this.concurrent && typeof there === 'string' && there !== seen ? this.concurrent.merge(col, key, seen, own, there) : null;
+    if (m) own = m.value;
     this.map(col).set(key, own);
+    m?.done();
     this.docSeen.set(k, mine); // (what the project here has – as in pushData)
-    this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
+    // Pictures not changed here: a collaborator's picture not read yet stays.
+    const theirs = this.concurrent && split && JSON.stringify(refs) === JSON.stringify(before) ? this.map(refCol).get(key) : undefined;
+    this.map(refCol).set(key, theirs ?? (col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null)));
     const kept = new Set(refs);
     for (const h of before) if (!kept.has(h)) dropped?.add(h);
     this.img.refs.set(k, refs);
     return true;
+  }
+
+  /** The pictures of a split item as this session saw them and as the document has them now (the same = '' twice). */
+  private refsChanged(col: ImageCollection, key: string): [string, string] {
+    const raw = this.map(refCollection(col)).get(key);
+    const known = this.img.refs.get(`${col}/${key}`);
+    if (typeof raw !== 'string' || !known) return ['', ''];
+    const was = col === 'bible' ? JSON.stringify(known) : JSON.stringify(known[0] ?? null);
+    return raw === was ? ['', ''] : [was, raw];
   }
 
   /** Addresses of the pictures the script's elements in the document show (#359, D-177). */

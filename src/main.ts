@@ -719,7 +719,10 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
-  say: (t) => showNotice(t, 0),
+  say: (t) => {
+    showNotice(t, 0);
+    conflictPanel.refresh(); // (the text went into the list of conflicts)
+  },
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 

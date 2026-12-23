@@ -149,11 +149,9 @@ interface JsonCtx {
   taken?: { n: number };
   /**
    * Two versions of the shared document (#571, D-199): a field changed on both sides is kept whole and recorded as
-   * a value (never a marker in the text); `later` = which of two different values of a field one device wrote over
-   * the other itself (1 = the remote one is the later, -1 = the local one, 0 = neither) – then no conflict.
-   * `mark`: a local edit being written (#562) – a conflict in a longer text is marked in it as in a file merge.
+   * a value (never a marker in the text).
    */
-  whole?: { later(field: string, local: string, remote: string): -1 | 0 | 1; mark?: true };
+  whole?: boolean;
 }
 /** A field's value as a record holds it ('' = none). */
 export const fieldText = (v: unknown): string => (v === undefined || v === NONE ? '' : typeof v === 'string' ? v : stableStringify(v));
@@ -231,10 +229,6 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   const fk = fieldKind(ctx, key, local);
   if (fk === 'silent') return silent();
   if (ctx?.whole && !(isObj(local) && isObj(remote)) && !(isPrimList(local) && isPrimList(remote)) && !(hasIds(local) && hasIds(remote))) {
-    const later = ctx.whole.later(ctx.path || key, fieldText(local), fieldText(remote));
-    if (later) return later > 0 ? remote : local;
-  }
-  if (ctx?.whole && !ctx.whole.mark && !(isObj(local) && isObj(remote)) && !(isPrimList(local) && isPrimList(remote)) && !(hasIds(local) && hasIds(remote))) {
     if (typeof local === 'string' && typeof remote === 'string' && (fk === 'long' || fk === 'short')) {
       const b = typeof base === 'string' ? base : '';
       const marks = MARK_FIELDS.has(`${ctx.col}.${ctx.path || key}`);
@@ -313,7 +307,7 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
  * ''). The conflicts found (the local value kept) as candidates of records. `base` undefined = the item is new on
  * both sides; `whole`: two versions of the shared document (JsonCtx.whole).
  */
-export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown, whole?: JsonCtx['whole']): { value: unknown; found: Candidate[] } {
+export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown, whole = false): { value: unknown; found: Candidate[] } {
   const found: Candidate[] = [];
   const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report', whole };
   const value = mergeJson(base === undefined ? NONE : base, local, remote, key, ctx);

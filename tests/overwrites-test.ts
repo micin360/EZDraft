@@ -810,21 +810,123 @@ for (const switches of [1, 2, 5]) {
   eq('typing goes on before a read: both fields, one record with the last synopsis', [day1(f)?.title, day1(f)?.notes, values(f)], ['Den A', 'Vzít deštník', [['value', 'blocks/synopsis', 'Ráno A | Ráno B, dlouhé']]]);
 }
 
+// What the G4 of #571 found: a value returned to an older one, an edit replaced and then deleted, a pair of values that
+// conflicts again, a record both have seen, new items on both sides, a cleared field, silent changes.
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  const n = (x: string) => `clients ${ca}/${cb}, ${x}`;
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.callTime = '08:00'));
+    change(a.e, (p) => (day1(p)!.callTime = '09:00'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (day1(p)!.callTime = '10:00'));
+    change(b.e, (p) => (day1(p)!.callTime = '08:00'));
+    ends(n('back to an older value'), converge(a.e, b.e));
+    eq(n('back to an older value: a record'), values(b.e.read(base())), [['value', 'sdays/callTime', '08:00 | 10:00']]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (p.beatBoard.beats[0].title = 'Titulek A'));
+    change(b.e, (p) => (p.beatBoard.beats[0].start = 7));
+    change(b.e, (p) => (p.beatBoard.beats = []));
+    ends(n('edited × moved and deleted'), converge(a.e, b.e));
+    same(n('edited × moved and deleted'), a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('edited × moved and deleted: the edit stays, told'), [p.beatBoard.beats[0]?.title, open(p).map((c) => [c.kind, c.place?.field, c.other])], ['Titulek A', [['deleted', 'title', 'Titulek A']]]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.notes = 'Y'));
+    for (const v of ['X', 'X2', 'X']) {
+      change(b.e, (p) => (day1(p)!.notes = v));
+      send(b.e, a.e);
+      a.e.read(base());
+    }
+    ends(n('the same pair again'), converge(a.e, b.e));
+    eq(n('the same pair again: one record of the last values'), values(a.e.read(base())), [['value', 'sdays/notes', 'X | Y']]);
+    // Both have seen it: a later knowing change leaves the record.
+    change(b.e, (p) => (day1(p)!.notes = 'Z'));
+    ends(n('a later knowing change'), converge(a.e, b.e));
+    eq(n('a later knowing change: the record stays'), [day1(a.e.read(base()))!.notes, values(a.e.read(base()))], ['Z', [['value', 'sdays/notes', 'X | Y']]]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (q.meta.contactR = 'Agentura B'));
+    send(b.e, a.e); // arrives, not read yet
+    p.meta.contactR = 'Agentura A';
+    a.e.pushData(p);
+    ends(n('a field new on both sides'), converge(a.e, b.e));
+    eq(n('a field new on both sides: a record'), values(b.e.read(base())), [['value', 'f/contactR', 'Agentura A | Agentura B']]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (q) => (q.meta.contactR = 'Agentura'));
+    converge(a.e, b.e);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (q.meta.contactR = 'Agentura B'));
+    send(b.e, a.e);
+    delete p.meta.contactR;
+    a.e.pushData(p);
+    ends(n('a field cleared over an unread edit'), converge(a.e, b.e));
+    eq(n('a field cleared over an unread edit: a record'), [b.e.read(base()).meta.contactR ?? '', values(b.e.read(base()))], ['', [['value', 'f/contactR', ' | Agentura B']]]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (q.beatBoard.beats = []));
+    send(b.e, a.e);
+    p.beatBoard.beats[0].start = 9;
+    a.e.pushData(p);
+    ends(n('moved over an unread deletion'), converge(a.e, b.e));
+    eq(n('moved over an unread deletion: stays deleted'), [a.e.read(base()).beatBoard.beats.length, open(a.e.read(base())).length], [0, 0]);
+    same(n('moved over an unread deletion'), a.e, b.e);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(b.e, (p) => (day1(p)!.notes = 'Vzít'));
+    change(a.e, (p) => (day1(p)!.title = 'Den A'));
+    send(a.e, b.e);
+    b.e.read(base());
+    change(b.e, (p) => (day1(p)!.notes = ''));
+    send(b.e, a.e);
+    const f = a.e.read(base());
+    eq(n('cleared after a merge: stays cleared'), [day1(f)!.title, day1(f)!.notes, values(f)], ['Den A', '', []]);
+  }
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(b.e, (p) => (p.blocks[0].synopsis = 'Ráno B'));
+    const p = clone(b.e.read(base()));
+    change(a.e, (q) => (q.blocks[0].synopsis = 'Ráno A'));
+    send(a.e, b.e);
+    p.blocks[0].synopsis = 'Ráno';
+    b.e.pushBlocks(p.blocks);
+    ends(n('a synopsis returned before a read'), converge(a.e, b.e));
+    const f = b.e.read(base());
+    eq(n('a synopsis returned before a read: one record'), open(f).length, 1);
+    eq(n('a synopsis returned before a read: both values'), open(f).flatMap((c) => [c.kept, c.other]).sort(), ['Ráno', 'Ráno A']);
+  }
+}
+
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
 // device's own field with its last value and no record, and of the field both write no last value lost. In the second
 // round devices also restart (a new document from the local copy, the kept versions from the device's database): the
 // other device cannot tell that the new session continues the old one, so a part typed before the restart may stay in
 // a record – never lost, the same on both.
-for (const restarts of [false, true]) {
+// Then the same with few values that come back and a field cleared (what a version holds is never told by its value).
+for (const [restarts, few] of [[false, false], [true, false], [false, true], [true, true]]) {
   const bad: string[] = [];
-  for (let seed = 1; seed <= 400 && bad.length < 5; seed++) {
+  for (let seed = 1; seed <= (few ? 250 : 400) && bad.length < 5; seed++) {
     let x = seed * 2654435761;
     const rnd = (n: number) => {
       x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
       return (x >>> 8) % n;
     };
     const { a, b } = pairDev(seed % 2 ? 1 : 2, seed % 2 ? 2 : 1);
-    const side = [a, b].map((d) => ({ d, e: d.e, p: clone(d.e.read(base())), out: [] as { u: Uint8Array; n: number }[], sent: 0, wrote: 0, got: 0, seen: 0, seenAtWrite: 0, own: '', shared: '' }));
+    const side = [a, b].map((d) => ({ d, e: d.e, p: clone(d.e.read(base())), out: [] as { u: Uint8Array; n: number }[], sent: 0, wrote: 0, got: 0, seen: 0, seenAtWrite: 0, own: '', shared: '', hist: [] as string[] }));
     const watch = (d: (typeof side)[number]) => d.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && d.out.push({ u, n: d.wrote })));
     side.forEach(watch);
     let client = 10;
@@ -834,6 +936,7 @@ for (const restarts of [false, true]) {
       const d = side[i];
       d.p = clone(d.e.read(base()));
       d.seen = d.got;
+      d.hist[d.wrote] = day1(d.p)!.callTime;
     };
     for (let n = 0; n < 14; n++) {
       const i = rnd(2);
@@ -855,9 +958,12 @@ for (const restarts of [false, true]) {
         const both = op === 2;
         const day = day1(d.p)!;
         if (both) {
-          d.wrote++;
           time++;
-          d.shared = day.callTime = `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(time % 60).padStart(2, '0')}`;
+          const v = few ? ['', '08:00', '09:00', '10:00'][rnd(4)] : `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(time % 60).padStart(2, '0')}`;
+          if (v === day.callTime) continue;
+          d.hist[d.wrote] = day.callTime;
+          d.wrote++;
+          d.shared = day.callTime = v;
           d.seenAtWrite = d.seen;
         } else if (i) d.own = day.notes = `poznámka ${n}`;
         else d.own = day.title = `název ${n}`;
@@ -884,6 +990,8 @@ for (const restarts of [false, true]) {
     const told = open(p).filter((c) => c.place?.field === 'callTime').flatMap((c) => [c.kept, c.other]);
     const lost = side.filter((d, i) => {
       const o = side[1 - i];
+      // (Returned to what the other side knew: nothing changed.)
+      if (d.hist.slice(o.seenAtWrite, d.wrote).includes(d.shared)) return false;
       return d.wrote > 0 && d.shared !== day.callTime && !told.includes(d.shared) && o.seenAtWrite < d.wrote;
     });
     const has = (f: string, v: string) => open(p).some((c) => c.place?.field === f && (c.kept === v || c.other === v));
@@ -897,7 +1005,7 @@ for (const restarts of [false, true]) {
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
   }
-  eq(`any order of edits, deliveries${restarts ? ', restarts' : ''} and reads: nothing lost, the same on both`, bad, []);
+  eq(`any order of edits, deliveries${restarts ? ', restarts' : ''}${few ? ', values coming back' : ''} and reads: nothing lost, the same on both`, bad, []);
 }
 
 // The kept versions: the device's own intermediate ones go first, the one its edits started from stays.

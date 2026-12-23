@@ -350,7 +350,12 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   const q = clone(p);
   eq('deleted item: marked resolved', [resolveConflict(q, c.id, 'done').ok, q.mergeConflicts!.find((x) => x.id === c.id)?.state], [true, 'resolved']);
   p.schedule.days.push({ ...was, notes: 'Teď', items: [] });
-  eq('deleted item back: its text of now, said that it is back', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('vrátila do projektu')], ['Teď', true]);
+  eq('deleted item back with another text: the text of the edit stays shown, said so', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('něco jiného')], ['Nové', true]);
+  p.schedule.days[p.schedule.days.length - 1].notes = 'Nové';
+  eq('deleted item back with the edit: said that it is back', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('vrátila do projektu')], ['Nové', true]);
+  eq('deleted item: never among the outdated ones', bulkTargets(p, [c], 'stale').length, 0);
+  const t = clone(base);
+  eq('deleted item: a time typed digit by digit – one record, the last value', [keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '01:00'), keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '12:00'), t.mergeConflicts?.map((x) => x.other)], [true, true, ['12:00']]);
   eq('an item that is there: nothing recorded', keepDeletedEdit(p, at, was, 'Další'), false);
   // A footnote (#359): no item of its own – in the script's marks, or with a paragraph put away.
   const f = clone(base);
@@ -366,7 +371,7 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   const fr = normalizeProject(clone(f)).mergeConflicts![0];
   eq('footnote: the record survives saving, named by its text', [fr.place, placeLabel(f, fr), viewConflict(f, fr).other], [fat, 'Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
   f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { id: 'fn1', text: 'Vrácená' } }];
-  eq('footnote back: its text of now', [placeLabel(f, fr), viewConflict(f, fr).other], ['Poznámka pod čarou „Viz archiv“ · text', 'Vrácená']);
+  eq('footnote back with another text: the text of the edit', [placeLabel(f, fr), viewConflict(f, fr).other], ['Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
   eq('the message names the list', DELETED_EDIT_MSG.includes('Konflikty sloučení'), true);
 }
 
