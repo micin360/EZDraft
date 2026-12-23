@@ -4444,8 +4444,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       eq('#494: another instance saved the file', [await C.store.save(), n(files.get(path), 'Jiná instance.')], [true, 1]);
       C.store.set({ kind: 'memory' }, 'x');
       B.store.changed();
+      // The first write busy (after the copy was made): the retry reuses the copy – one copy per version.
+      forceOutcome = { kind: 'busy' };
+      const busy = await B.store.save();
       const ok = await B.store.save();
       const fin = files.get(path);
+      eq('#494: busy first -> not written, then written', [busy, ok], [false, true]);
       eq('#494: the restored window saves – the other instance\'s version kept whole as a copy first, said why', [ok, kept.length, n(kept[0]?.p, 'Jiná instance.'), kept[0]?.why, n(fin, 'Neuloženo.'), n(fin, 'Uloženo před pádem.')], [true, 1, 1, RESTORED_COPY_WHY, 1, 1]);
       type(B, 'Dál.');
       eq('#494: … the copy recorded in the file; the next save keeps no other copy', [((JSON.parse(fin!) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').length, await B.store.save(), kept.length], [1, true, 1]);
