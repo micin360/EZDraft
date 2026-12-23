@@ -2599,7 +2599,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
   if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
   const script: Block[] = blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }];
-  return {
+  const out: Project = {
     format: 'aidraft',
     version: 1,
     meta: normalizeMeta(p.meta),
@@ -2631,7 +2631,11 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
     ...((x) => (x ? { translations: x } : {}))(cleanTranslations(p.translations)),
-    ...((x) => (x ? { chat: x } : {}))(cleanChat(p.chat)),
-    ...((x) => (x ? { chatOpts: x } : {}))(cleanChatOpts(p.chatOpts)),
   };
+  // Set after the object (more conditional spreads make a union too complex for TypeScript).
+  const chat = cleanChat(p.chat);
+  if (chat) out.chat = chat;
+  const chatOpts = cleanChatOpts(p.chatOpts);
+  if (chatOpts) out.chatOpts = chatOpts;
+  return out;
 }
