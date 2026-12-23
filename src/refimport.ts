@@ -235,7 +235,7 @@ export function cslToRef(o: Record<string, unknown>): Omit<Reference, 'id'> | nu
   };
   const eds = cslNames(o.editor);
   if (eds.length) ref.editors = eds;
-  const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
+  const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors' | 'zotero'>, v: string) => {
     if (v) ref[k] = v;
   };
   // Only a real citation key: a bare CSL `id` („1“, „ITEM-1“ from Mendeley / EndNote) would make unrelated
@@ -470,7 +470,7 @@ export function parseBibtex(text: string): ParsedImport {
       const ref: Omit<Reference, 'id'> = { type, title: get('title'), authors: f.get('author') ? bibtexNames(f.get('author')!) : [] };
       const eds = f.get('editor') ? bibtexNames(f.get('editor')!) : [];
       if (eds.length) ref.editors = eds;
-      const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
+      const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors' | 'zotero'>, v: string) => {
         if (v) ref[k] = v;
       };
       set('key', keyM[1]);
@@ -559,7 +559,7 @@ export function parseRis(text: string): ParsedImport {
     };
     const eds = all('A2', 'ED', 'A3').map(risName).filter((x): x is RefName => !!x);
     if (eds.length && ref.type !== 'article-journal') ref.editors = eds;
-    const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
+    const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors' | 'zotero'>, v: string) => {
       if (v) ref[k] = v;
     };
     set('key', g('ID'));
