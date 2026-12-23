@@ -49,6 +49,11 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   eq('#491 … and the next one replaces that one', [q.offer(sprint('začal 1 min')), q.offer(sprint('skončil čas', true)), q.shown?.text, q.pending], ['show', 'show', 'skončil čas', 0]);
   eq('#491 closed: nothing out of date shown afterwards', [q.close(), q.shown], [null, null]);
 
+  const k = new NoticeQueue();
+  k.offer(sprint('skončil', true));
+  eq('#491 a sprint’s summary is not replaced by a message of another kind', [k.offer(withConflicts('k')), k.offer(plain('p')), k.shown?.text, k.pending], ['wait', 'wait', 'skončil', 2]);
+  eq('#491 … a newer sprint one replaces it; the others keep waiting in order', [k.offer(sprint('začal')), k.shown?.text, k.pending, k.close()?.text, k.close()?.text], ['show', 'začal', 2, 'k', 'p']);
+
   const r = new NoticeQueue();
   r.offer(withConflicts('konflikty'));
   eq('#491 behind other unread conflicts a sprint message waits', [r.offer(sprint('začal 15 min')), r.pending], ['wait', 1]);
