@@ -533,6 +533,8 @@ export interface BibleEntity {
   dayRate?: number;
   /** Category of the scene breakdown (D-171): a built-in id or a project's own (`bible.cats`); missing = from the kind and `category`. */
   bd?: string;
+  /** A season's character / place in an episode (#361, D-180): the season's item id; its texts and images come from the season. */
+  src?: string;
   updatedAt: number;
 }
 
@@ -762,6 +764,13 @@ export interface Project {
    * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
    */
   branches?: BranchRecord[];
+  /**
+   * This file is a TV season (#361, D-180; see season.ts): its Beat Board's acts are the episodes. Absent = an
+   * ordinary project. Synchronised as `f/season`, `sep` and `scard`.
+   */
+  season?: SeasonData;
+  /** This project is an episode of a season (#361, D-180). Absent = none. Synchronised as `f/episode` and `ecard`. */
+  episode?: EpisodeLink;
   /**
    * Translations of the script's paragraphs (#360, D-181; see translation.ts): one record per paragraph and
    * language. Absent = unknown (an older file): its absence never deletes anything (sync, merge). Synchronised as `tr`.
@@ -1083,6 +1092,24 @@ export interface ResearchNote {
   fm?: Span[];
   created: string;
   updated: string;
+  /** Imported from Zotero (#285, D-193): the annotation or note it came from. */
+  zotero?: ZoteroLink;
+}
+/**
+ * Where a source or a quotation came from in Zotero (#285, D-193) – for „Aktualizovat ze Zotera“ only. Never
+ * anything that identifies the account: `lib` is 'u' (the user's own library, whichever account or the local
+ * program) or 'g<number>' (a group); `key` the item's key; `ver` its version when written; `sum` a hash of what
+ * was written (an edit here = another hash: the user's edit wins over Zotero's, D-193); `coll` the collection
+ * imported whole (its new items come with an update); `lv` the library's version when written (an item of that
+ * collection newer than every `lv` / `ver` is new – one deleted here doesn't come back).
+ */
+export interface ZoteroLink {
+  lib: string;
+  key: string;
+  ver: number;
+  sum: string;
+  coll?: string;
+  lv?: number;
 }
 /** At most this many former titles of a note (D-176). */
 export const RNOTE_AKA_MAX = 10;
@@ -1123,6 +1150,8 @@ export interface Reference {
   isbn?: string;
   accessed?: string;
   lang?: string;
+  /** Imported from Zotero (#285, D-193). */
+  zotero?: ZoteroLink;
 }
 /**
  * A citation in the script: anchored like a ScriptNote (element id + offsets + the cited text, found again
@@ -1190,6 +1219,25 @@ const shortOpt = (v: unknown, max: number): string | undefined => {
   return t ? t : undefined;
 };
 
+/** Zotero's keys of items and collections (8 characters), a library ('u' or 'g' + a group's number). */
+export const ZOTERO_KEY_RE = /^[A-Z0-9]{8}$/;
+export const ZOTERO_LIB_RE = /^(u|g[1-9][0-9]{0,11})$/;
+
+/** A link to Zotero (D-193): an invalid one is dropped (the item stays, it only no longer updates). */
+export function cleanZoteroLink(v: unknown): ZoteroLink | undefined {
+  if (!isObj(v)) return undefined;
+  const lib = str(v.lib);
+  const key = str(v.key);
+  const ver = v.ver;
+  const sum = str(v.sum);
+  if (!ZOTERO_LIB_RE.test(lib) || !ZOTERO_KEY_RE.test(key) || typeof ver !== 'number' || !Number.isSafeInteger(ver) || ver < 0 || !/^[0-9a-z]{1,16}$/.test(sum)) return undefined;
+  const out: ZoteroLink = { lib, key, ver, sum };
+  const coll = str(v.coll);
+  if (ZOTERO_KEY_RE.test(coll)) out.coll = coll;
+  if (typeof v.lv === 'number' && Number.isSafeInteger(v.lv) && v.lv > 0) out.lv = v.lv;
+  return out;
+}
+
 function cleanName(v: unknown): RefName | null {
   if (!isObj(v)) return null;
   const out: RefName = {};
@@ -1248,6 +1296,8 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   // Only the kinds a note has (a highlight or footnote from elsewhere is dropped – D-176).
   const fm = cleanSpans(v.fm, out.text.length).filter((m) => m.k === 'bold' || m.k === 'italic' || m.k === 'underline');
   if (fm.length) out.fm = fm;
+  const z = cleanZoteroLink(v.zotero);
+  if (z) out.zotero = z;
   return out;
 }
 
@@ -1267,6 +1317,8 @@ export function cleanReference(v: unknown): Reference | null {
     const t = shortOpt(v[f], f === 'container' ? REF_TITLE_MAX : REF_FIELD_MAX);
     if (t) out[f] = t;
   }
+  const z = cleanZoteroLink(v.zotero);
+  if (z) out.zotero = z;
   return out;
 }
 
@@ -1624,6 +1676,93 @@ export function cleanBranches(raw: unknown): BranchRecord[] | undefined {
 /** Projects whose branches were unknown (an older file) and got their first one before the shared document's: write, never delete. */
 export const branchesPartial = new WeakSet<object>();
 
+// ------------------------------------------------------------------ TV season (#361, D-180; see season.ts)
+
+/**
+ * A season card's link (D-180): `e` = its episode (the act / column it was taken to the episode from), `t` / `x` =
+ * its title / text as both files last agreed (the base of the next exchange); missing = not exchanged yet;
+ * `ot` / `ox` = the other file's version already kept as a conflict (not reported again).
+ */
+export interface SeasonCard {
+  e: string;
+  t?: string;
+  x?: string;
+  ot?: string;
+  ox?: string;
+}
+/** A season file (D-180): its id, the episodes (act ids) whose script was made and when, the cards taken to them. */
+export interface SeasonData {
+  id: string;
+  eps: Record<string, number>;
+  cards: Record<string, SeasonCard>;
+}
+/** An episode's card taken from the season (D-180): `s` = the season card, `t` / `x` / `ot` / `ox` as SeasonCard's. */
+export interface EpisodeCard {
+  s: string;
+  t?: string;
+  x?: string;
+  ot?: string;
+  ox?: string;
+}
+/** An episode's link to its season (D-180): the season's id, its column (act id), the season's name when last seen. */
+export interface EpisodeLink {
+  sid: string;
+  eid: string;
+  name: string;
+  cards: Record<string, EpisodeCard>;
+}
+export const SEASON_NAME_MAX = 200;
+/** A card's title / text kept as a base: as a beat's (the Beat Board keeps no longer ones). */
+export const SEASON_BASE_MAX = 100_000;
+export const SEASON_CARDS_MAX = 20_000;
+
+const baseText = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= SEASON_BASE_MAX ? v : undefined);
+
+/** A card link's base fields (both kinds): only well-formed texts. */
+function cardBase<T extends { t?: string; x?: string; ot?: string; ox?: string }>(out: T, v: Record<string, unknown>): T {
+  for (const k of ['t', 'x', 'ot', 'ox'] as const) {
+    const t = baseText(v[k]);
+    if (t !== undefined) out[k] = t;
+  }
+  return out;
+}
+
+/** A record of cards keyed by card id: well-formed ones only, at most SEASON_CARDS_MAX. */
+function cleanCards<T>(v: unknown, one: (x: Record<string, unknown>) => T | null): Record<string, T> {
+  const out: Record<string, T> = {};
+  if (!isObj(v)) return out;
+  let n = 0;
+  for (const [k, x] of Object.entries(v)) {
+    if (n >= SEASON_CARDS_MAX) break;
+    if (!okId(k) || !isObj(x)) continue;
+    const c = one(x);
+    if (c) {
+      out[k] = c;
+      n++;
+    }
+  }
+  return out;
+}
+
+export function cleanSeason(v: unknown): SeasonData | undefined {
+  if (!isObj(v)) return undefined;
+  const id = okId(v.id);
+  if (!id) return undefined;
+  const eps: Record<string, number> = {};
+  if (isObj(v.eps)) for (const [k, at] of Object.entries(v.eps)) if (okId(k) && typeof at === 'number' && Number.isFinite(at) && at >= 0) eps[k] = at;
+  const cards = cleanCards<SeasonCard>(v.cards, (x) => (okId(x.e) ? cardBase<SeasonCard>({ e: okId(x.e) }, x) : null));
+  return { id, eps, cards };
+}
+
+export function cleanEpisode(v: unknown): EpisodeLink | undefined {
+  if (!isObj(v)) return undefined;
+  const sid = okId(v.sid);
+  const eid = okId(v.eid);
+  if (!sid || !eid) return undefined;
+  const cards = cleanCards<EpisodeCard>(v.cards, (x) => (okId(x.s) ? cardBase<EpisodeCard>({ s: okId(x.s) }, x) : null));
+  return { sid, eid, name: shortOpt(v.name, SEASON_NAME_MAX) ?? '', cards };
+}
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -1806,6 +1945,7 @@ function normalizeBible(raw: unknown): ProjectBible {
           images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
           ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
           ...(okId(e.bd) ? { bd: okId(e.bd) } : {}),
+          ...(okId(e.src) ? { src: okId(e.src) } : {}),
           updatedAt: num(e.updatedAt, 0),
         }))
     : [];
@@ -2638,8 +2778,14 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
     ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
     ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
-    ...((x) => (x ? { translations: x } : {}))(cleanTranslations(p.translations)),
   };
+  // Set one by one (spread into one literal, the union of the optional parts is too complex for tsc).
+  const season = cleanSeason(p.season);
+  if (season) out.season = season;
+  const episode = cleanEpisode(p.episode);
+  if (episode) out.episode = episode;
+  const translations = cleanTranslations(p.translations);
+  if (translations) out.translations = translations;
   // Set after the object (more conditional spreads make a union too complex for TypeScript).
   const chat = cleanChat(p.chat);
   if (chat) out.chat = chat;

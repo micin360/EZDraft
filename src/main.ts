@@ -42,6 +42,7 @@ import { authorTag } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
+import { zoteroSettingsSection } from './zoteroview';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -54,7 +55,7 @@ import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, copyRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -76,6 +77,8 @@ import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
 import { BranchView } from './branchview';
+import { SeasonView, seasonKindOf } from './seasonview';
+import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
@@ -105,7 +108,7 @@ import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
-import { DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
+import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
@@ -1009,6 +1012,36 @@ const branchView: BranchView = new BranchView({
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
 });
+
+// TV season outline (#361, D-180): the status bar's „Série“, its dialog and the exchange (seasonview.ts); glue only here.
+const seasonView: SeasonView = new SeasonView({
+  project: () => (refresh(), state.project),
+  shown: () => state.project,
+  locKey: () => (cloud.isGuest ? null : store.locKey),
+  refused: () => isReadOnly(),
+  readKey: (key, auto) => readByKey(key, auto),
+  openKey: (key) => openByKey(key),
+  pickFile: async () => {
+    const f = await openScript().catch(() => null);
+    if (!f) return null;
+    return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
+  },
+  createNear: (p, title, near) => createProjectNear(p, title, near),
+  // Taken from the other file as a colleague's change would be: never a step of this window's Zpět.
+  apply: (next) => {
+    applyRemoteProject(next, true);
+    setDirty(true);
+    scheduleAutosave();
+  },
+  showBeat: (id) => {
+    showView('beats');
+    if (id) requestAnimationFrame(() => beatBoard.revealBeat(id));
+  },
+  author: () => authorTag() ?? '',
+  say: (t) => showNotice(t, 0),
+  confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
+});
+beatBoard.season = seasonView.hooks;
 
 /** „Vypustit scénu“ / „Obnovit scénu“ for a scene heading (#355, D-173): the scene menu, the palette. */
 function stashSceneMenu(sceneId: string): MenuItem[] {
@@ -1952,6 +1985,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     stashView.endTyping();
     pr.stash = p.stash;
     pr.branches = p.branches; // a branch's name (D-179)
+    pr.season = p.season; // a season / an episode (D-180)
+    pr.episode = p.episode;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
@@ -2543,6 +2578,7 @@ syncQueue.subscribe((s) => {
 // Back in the app (maybe after making room or restoring the file on drive.google.com): a refused
 // delivery is tried again now (at most every 90 s, #185).
 window.addEventListener('focus', () => void syncQueue.retryRefused());
+window.addEventListener('focus', () => seasonView.focused());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') syncQueue.retryRefused();
 });
@@ -2599,6 +2635,7 @@ const hub = new ProjectsHub({
   },
   recent: () => recentFiles(),
   newerKeys: () => newerKeys(),
+  seasonKind: (key) => seasonKindOf(key),
   editedElsewhere: () => projectLocks.editedElsewhere(),
   forgetRecent: (p) => removeRecent(p),
   isDesktop: () => isTauri(),
@@ -2648,6 +2685,8 @@ const hub = new ProjectsHub({
 });
 // Nastavení → Knihovny projektů (D-164), on the desktop.
 if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg: (e) => errMsg(e) }));
+// Nastavení → Zotero (#285, D-193): the read-only key, the local program on the desktop.
+registerSettingsSection(zoteroSettingsSection());
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
 async function detachDamaged(fileId: string): Promise<boolean> {
@@ -2842,6 +2881,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // Branches of the project (D-179): the shared records; the local list is no longer partial.
   pr.branches = p.branches;
   branchesPartial.delete(pr);
+  // A TV season / an episode (D-180): the shared records.
+  pr.season = p.season;
+  pr.episode = p.episode;
   // The chat (D-182): the shared messages and options – the local ones are no longer partial.
   pr.chat = p.chat;
   pr.chatOpts = p.chatOpts;
@@ -2990,6 +3032,7 @@ function refresh() {
   stashView.refresh();
   translationView.refresh();
   updateBranchStatus();
+  seasonView.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -3575,7 +3618,7 @@ async function rewriteByKey(key: string, change: (content: string) => string | n
 }
 
 /** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */
-async function readByKey(key: string): Promise<string> {
+async function readByKey(key: string, auto = false): Promise<string> {
   if (key.startsWith('drive:')) {
     const id = key.slice('drive:'.length);
     const uid = currentAccount();
@@ -3598,7 +3641,7 @@ async function readByKey(key: string): Promise<string> {
   if (!isTauri()) throw new Error('soubor na lokálním disku jde přečíst jen v desktopové aplikaci.');
   let path = pathOfKey(key);
   if (access) {
-    const a = await access.file(path, { auto: false });
+    const a = await access.file(path, { auto });
     if (a.kind === 'cancel') throw new Error('přístup k souboru nebyl povolen.');
     if (a.kind === 'other') path = a.path;
   }
@@ -3641,6 +3684,39 @@ async function openBranchAsNew(p: Project, title: string, near: string): Promise
   return { key: store.locKey };
 }
 
+/**
+ * A new project saved next to the location `near` without opening it (an episode of a season, #361): a local
+ * project's folder beside the folder of `near` (never an existing one), a Drive project on Drive.
+ */
+async function createProjectNear(p: Project, title: string, near: string): Promise<{ key: string } | { error: string }> {
+  const copy = JSON.parse(JSON.stringify(p)) as Project;
+  copy.rev = nextRev(copy);
+  const content = JSON.stringify(copy);
+  try {
+    if (near.startsWith('drive:')) {
+      if (!cloud.hasDrive) return { error: 'Google Disk teď není dostupný (přihlaste se).' };
+      const made = await createDriveProject(sanitizeName(title), content);
+      return { key: `drive:${made.file.id}` };
+    }
+    if (!isTauri()) return { error: 'projekt na lokálním disku jde založit jen v desktopové aplikaci' };
+    const { dirname } = await import('@tauri-apps/api/path');
+    const parent = await dirname(await dirname(pathOfKey(near)));
+    // Its own new folder and a new file: an existing project is never overwritten (#71).
+    const write = () => store.createLocalDetached(title, parent, copy);
+    let path: string;
+    try {
+      path = await write();
+    } catch (e) {
+      // The folder outside the permitted ones (#115): access confirmed, then tried once more.
+      if (!(e instanceof FileForbidden) || !access || !(await access.folder(e.path, { auto: false, why: 'šlo vedle série uložit scénáře epizod' }))) throw e;
+      path = await write();
+    }
+    return { key: await localKeyOf(path) };
+  } catch (e) {
+    return { error: accessErr(e) };
+  }
+}
+
 /** The status bar's „Větev: …“ (D-179); the places of an open branch / main version remembered on this device. */
 function updateBranchStatus() {
   const link = state.project.branch;
@@ -3667,6 +3743,8 @@ function cmdNew() {
 
 async function newFromTemplate(template: TemplateId, title: string, where: NewProjectTarget) {
   if (!(await opener.newProject(templateProject(template, title), sanitizeName(title || 'Bez názvu'), where))) return;
+  // A season (#361) is its board: the episodes' columns.
+  if (state.project.season) return showView('beats');
   showView('editor');
   editor.focusStart();
 }
@@ -3917,6 +3995,19 @@ function fileMenu(): MenuItem[] {
         ...(state.project.branch ? [{ label: 'Sloučit do hlavní verze…', action: () => void branchView.mergeIntoMain() }] : []),
       ],
     },
+    ...(state.project.season || state.project.episode
+      ? [
+          {
+            // TV season (#361, D-180).
+            label: 'Série',
+            submenu: [
+              { label: state.project.season ? 'Epizody série…' : 'Série…', action: () => void seasonView.open() },
+              ...(state.project.season ? [{ label: 'Vytvořit scénáře epizod', disabled: guest || isReadOnly(), action: () => void seasonView.createEpisodes() }] : [{ label: 'Otevřít sérii', action: () => void seasonView.openSeason(null) }]),
+              { label: state.project.season ? 'Převzít změny z epizod' : 'Převzít změny ze série', action: () => void seasonView.exchangeNow(true) },
+            ],
+          },
+        ]
+      : []),
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
     { label: 'Kontrola scénáře', action: () => void checkFromAnywhere(() => scriptCheck.open(true)) },
     { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(1)) },
@@ -4544,6 +4635,9 @@ async function cmdExportTeam() {
 // ------------------------------------------------------------------ views & dialogs
 
 function showView(v: View) {
+  // A season's file has no script, schedule or budget (#361): its board instead.
+  if (!seasonShows(state.project, v)) v = 'beats';
+  if (state.project.season) state.split = false;
   const from = state.view;
   state.view = v;
   const layout = layoutOf(v, state.split);
@@ -5062,6 +5156,7 @@ registerCommandSource(() => {
 // The Beat Board's tools that went into „Další ▾“ (#291) are not laid out in the bar – offered from its menu,
 // in the same group; and the selected card's menu (#294, D-157).
 registerCommandSource(() => (state.view === 'beats' ? menuCommands(beatBoard.overflowItems(), 'Beat Board – lišta', 'bar:beats') : []));
+registerCommand({ id: 'season.openLink', label: 'Otevřít propojenou kartičku (série ⇄ epizoda)', group: 'Beat Board', keys: 'Alt+Enter', keywords: 'série epizoda propojení TV', when: { views: ['beats'] }, enabled: () => !!seasonView.hooks.linkOf(beatBoard.selectedBeatId() ?? ''), run: () => void seasonView.openLink(beatBoard.selectedBeatId() ?? '') });
 registerCommand({ id: 'beats.cardMenu', label: 'Menu kartičky', group: 'Beat Board', keys: 'Ctrl+Enter', keywords: 'kontextová nabídka Shift+F10 beat', when: { views: ['beats'] }, enabled: () => beatBoard.canCardMenu(), run: () => beatBoard.cardMenu() });
 // Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks
 // them; a button without a tooltip whose name gives its key („Zpět (Ctrl+Z)“) shows that name.

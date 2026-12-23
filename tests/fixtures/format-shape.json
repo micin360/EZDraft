@@ -1,5 +1,5 @@
 {
- "level": 34,
+ "level": 36,
  "shape": {
   "Project": [
    "alts",
@@ -11,6 +11,7 @@
    "budget",
    "chat",
    "chatOpts",
+   "episode",
    "format",
    "mergeConflicts",
    "meta",
@@ -27,6 +28,7 @@
    "schedule",
    "scriptColors",
    "scriptImages",
+   "season",
    "share",
    "shotOpts",
    "shots",
@@ -281,6 +283,7 @@
    "images",
    "kind",
    "name",
+   "src",
    "updatedAt"
   ],
   "Project.bible.entities.kind=": [
@@ -472,7 +475,8 @@
    "text",
    "title",
    "tpl",
-   "updated"
+   "updated",
+   "zotero"
   ],
   "Project.research.notes.links": [
    "id",
@@ -487,6 +491,14 @@
    "character",
    "general",
    "location"
+  ],
+  "Project.research.notes.zotero": [
+   "coll",
+   "key",
+   "lib",
+   "lv",
+   "sum",
+   "ver"
   ],
   "Project.research.refs": [
    "accessed",
@@ -507,7 +519,8 @@
    "type",
    "url",
    "volume",
-   "year"
+   "year",
+   "zotero"
   ],
   "Project.research.refs.authors": [
    "family",
@@ -518,6 +531,14 @@
    "family",
    "given",
    "literal"
+  ],
+  "Project.research.refs.zotero": [
+   "coll",
+   "key",
+   "lib",
+   "lv",
+   "sum",
+   "ver"
   ],
   "Project.research.cites": [
    "blockId",
@@ -784,6 +805,31 @@
    "archived",
    "merged"
   ],
+  "Project.season": [
+   "cards",
+   "eps",
+   "id"
+  ],
+  "Project.season.cards[*]": [
+   "e",
+   "ot",
+   "ox",
+   "t",
+   "x"
+  ],
+  "Project.episode": [
+   "cards",
+   "eid",
+   "name",
+   "sid"
+  ],
+  "Project.episode.cards[*]": [
+   "ot",
+   "ox",
+   "s",
+   "t",
+   "x"
+  ],
   "Project.translations": [
    "b",
    "h",
@@ -837,6 +883,7 @@
    "chat",
    "conflicts",
    "cres",
+   "ecard",
    "hrule",
    "laka",
    "lanes",
@@ -849,8 +896,10 @@
    "rord",
    "rref",
    "sblk",
+   "scard",
    "scenenums",
    "sdays",
+   "sep",
    "shotimg",
    "shots",
    "stash",
@@ -864,6 +913,7 @@
   "doc.f": [
    "budgetCur",
    "chatOpts",
+   "episode",
    "lock",
    "meta",
    "noteTags",
@@ -874,6 +924,7 @@
    "rev",
    "rstyle",
    "rw",
+   "season",
    "shotOpts"
   ],
   "doc.entries": [

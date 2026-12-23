@@ -1,13 +1,15 @@
 /** Starting points offered by the Projects Hub. */
 import { Block, ElementType, emptyBoard, newProject, plotMirror, Project, uid } from './types';
 import { sampleBlocks } from './sample';
+import { newSeason } from './season';
 
-export type TemplateId = 'film' | 'game' | 'sample';
+export type TemplateId = 'film' | 'game' | 'sample' | 'series';
 
 export const TEMPLATES: { id: TemplateId; name: string; description: string }[] = [
   { id: 'film', name: 'Film / seriál', description: 'Prázdný scénář s první scénou.' },
   { id: 'game', name: 'Videohra', description: 'Záhlaví GAMEPLAY. a CINEMATIC., Beat Board s linkami Příběh, Gameplay a Postavy.' },
   { id: 'sample', name: 'Ukázka', description: 'Krátký vzorový scénář na vyzkoušení.' },
+  { id: 'series', name: 'Série (TV)', description: 'Osnova sezóny: sloupec na epizodu, dějové linky a bible série; scénáře epizod z ní vytvoříte jedním příkazem.' },
 ];
 
 const b = (type: ElementType, text: string): Block => ({ id: uid(), type, text });
@@ -28,6 +30,9 @@ export function templateProject(id: TemplateId, title: string): Project {
       break;
     case 'sample':
       p = newProject(sampleBlocks());
+      break;
+    case 'series':
+      p = newSeason(title);
       break;
     default:
       p = newProject([b('scene', '')]);

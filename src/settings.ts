@@ -92,6 +92,8 @@ const DEFS = {
   updatesLastCheck: { key: 'aidraft.updates.lastCheck', def: 0, parse: (r: string) => (/^\d{1,15}$/.test(r) ? Number(r) : undefined), write: (v: number) => String(v) } as Def<number>,
   whatsNew: { key: 'aidraft.whatsNew.show', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   whatsNewSeen: { key: 'aidraft.whatsNew.seen', def: '', parse: (r: string) => r.trim(), write: (v: string) => v.trim() } as Def<string>,
+  // Reading the Zotero program on this computer (#285, D-193): off until the user turns it on (desktop only).
+  zoteroLocal: { key: 'aidraft.zotero.local', def: 'off', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

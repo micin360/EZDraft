@@ -55,7 +55,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   comments: { text: 'long', author: 'silent', at: 'silent' },
   notes: { text: 'long', quote: 'silent', blockId: 'silent', start: 'silent', end: 'silent', author: 'silent' },
   replies: { text: 'long', author: 'silent', at: 'silent' },
-  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', o: 'silent' },
+  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', src: 'silent', o: 'silent' },
   blinks: { note: 'long' },
   // Scene breakdown (D-171): a mark's anchor is silent (as a citation's), its item a value; an own category's name a short text.
   bmark: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', entityId: 'value' },
@@ -68,11 +68,12 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
   // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's). The formatting of a
   // note's text (#352 part B) follows the merged text afterwards (noteMarks).
-  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', readmeAt: 'value', aka: 'value', fm: 'silent', created: 'silent', updated: 'silent', o: 'silent' },
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', kind: 'value', tpl: 'value', readme: 'value', readmeAt: 'value', aka: 'value', fm: 'silent', created: 'silent', updated: 'silent', o: 'silent', zotero: 'silent' },
   links: { k: 'silent', id: 'silent' },
   // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
-  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
-  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value' },
+  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost). A link to
+  // Zotero (D-193) is one silent value (never mixed of two sides; another content than its hash = an edit here).
+  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value', zotero: 'silent' },
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
@@ -91,6 +92,13 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
   brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
+  // A TV season (D-180): when an episode was made, a card's episode and the bases of the exchange silently –
+  // the next exchange compares them again, nothing is lost; the season's name as an episode sees it as a short text.
+  sep: { at: 'silent' },
+  scard: { e: 'silent', t: 'silent', x: 'silent', ot: 'silent', ox: 'silent' },
+  ecard: { s: 'silent', t: 'silent', x: 'silent', ot: 'silent', ox: 'silent' },
+  season: { id: 'silent' },
+  episode: { sid: 'silent', eid: 'silent', name: 'silent' },
   // Translations (D-181): the text merges as a longer text (both versions kept, never lost); its paragraph,
   // language and the original's fingerprint silently.
   tr: { text: 'long', b: 'silent', l: 'silent', h: 'silent' },

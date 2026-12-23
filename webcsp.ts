@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 
 /**
  * The web build's Content-Security-Policy (#115) as a meta tag: scripts only from the app (the inline
- * theme script by its hash) and Google sign-in, connections only to Firebase and Drive. Not in the
+ * theme script by its hash) and Google sign-in, connections only to Firebase, Drive and Zotero's Web API
+ * (#285, D-193 – the user's read-only key from this page's memory). Not in the
  * Tauri build – its CSP is the header from tauri.conf.json (stricter: no web sign-in, Drive through
  * the http plugin) – nor in `vite dev` (HMR). `authDomain`: the sign-in frame (src/cloud/config.ts).
  */
@@ -17,7 +18,7 @@ export function webCsp(html: string, authDomain: string | null): string {
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob: ${photos}`,
     "font-src 'self'",
-    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
+    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com https://api.zotero.org",
     `frame-src ${authDomain ? `https://${authDomain}` : "'none'"}`,
     "object-src 'none'",
     "base-uri 'self'",
