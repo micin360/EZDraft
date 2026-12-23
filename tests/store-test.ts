@@ -859,11 +859,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('canvas: saving writes exact positions and types into the file', saved.beatBoard.canvas, { pos: { k1: { x: 10, y: 20 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } });
 
   // Meanwhile an OLD version (other device) saved the same file: text changed, canvas gone. Merging must keep the positions.
-  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>; rev?: { version: number } };
+  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>; rev?: { version: number; updatedAt: number } };
   delete other.beatBoard.canvas;
   other.blocks[1].text = 'Úprava ze staré verze.';
   // (Saved from this file's version: its save count past it – #548, a version not past it went its own way.)
-  if (other.rev) other.rev.version++;
+  if (other.rev) {
+    other.rev.version++;
+    other.rev.updatedAt++;
+  }
   writeFile(pathOf('Platno'), JSON.stringify(other));
   open.beatBoard.canvas.pos!.k1 = { x: 11, y: 21 };
   store.changed();
@@ -4975,10 +4978,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     A.shown = { ...A.shown, work: { statuses: [{ id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' }], marks: { p: { s: 'st-sug-done' } }, tasks: [] } };
     type(A, 'Uloženo před kopií.');
     eq('#548: saved again', await A.store.save(), true);
-    // The copy (another window / device): the suggested statuses, scene 1 "K revizi", saved – then copied over the file
+    // The copy (another window / device): the suggested statuses, scene 1 "K revizi", autosaved three times before
+    // this window's second save – then copied over the file
     const B = normalizeProject(JSON.parse(copy));
     B.work = { statuses: [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }, { id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' }], marks: { 's:b1': { s: 'st-sug-review' } }, tasks: [] };
-    B.rev = { ...B.rev!, version: B.rev!.version + 1, updatedAt: B.rev!.updatedAt + 1 };
+    B.rev = { ...B.rev!, version: B.rev!.version + 3 }; // (its time: not after this window's second save)
     writeFile(path, JSON.stringify(B));
     const d0 = A.notices.length;
     type(A, 'Psáno potom.');

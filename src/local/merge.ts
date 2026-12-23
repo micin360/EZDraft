@@ -205,10 +205,13 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const place = { col: ctx.col, item: ctx.item, field: ctx.path || key };
     if (ctx.check(kind, place, kept, other) === 'report') ctx.out.push({ kind, place, kept, other });
   };
+  // A silent value (positions, links, marks – no record) with a base that may not be the remote version's
+  // ancestor (#548): decided against the base as with any base – only the remote side's absence is no deletion.
+  const silent = () => (ctx?.unsure && local !== NONE && remote !== NONE && same(local, partsBase) ? remote : local);
   // A whole record of a field-by-field silent collection that is not an object on both sides: the local one.
-  if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return local;
+  if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return silent();
   const fk = fieldKind(ctx, key, local);
-  if (fk === 'silent') return local;
+  if (fk === 'silent') return silent();
   if (typeof local === 'string' && typeof remote === 'string') {
     const b = typeof base === 'string' ? base : '';
     if (fk === 'long') {
@@ -448,11 +451,13 @@ export interface MergeOptions {
 
 /**
  * Whether `other` can be a later save of `base` (#548): every save counts past the version it was made from
- * (`nextRev`, a merge past both), so a version not past the base's count went its own way (a copy of the file
- * made before the base was saved) – the base is not its ancestor. A higher count proves nothing more.
+ * (`nextRev`, a merge past both) and is made after it – a version not past the base's count, or saved before it
+ * (a copy of the file saved before the base was, however many times – autosave counts every pause), went its
+ * own way: the base is not its ancestor. Passing both proves nothing more (a copy saved again after the base);
+ * another device's clock behind only makes a later save look like a copy – merged with nothing lost.
  */
 export function mayFollow(base: Pick<Project, 'rev'>, other: Pick<Project, 'rev'>): boolean {
-  return (other.rev?.version ?? 0) > (base.rev?.version ?? 0);
+  return (other.rev?.version ?? 0) > (base.rev?.version ?? 0) && (other.rev?.updatedAt ?? 0) > (base.rev?.updatedAt ?? 0);
 }
 
 /**
@@ -714,7 +719,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const lm = v ? partMarks(local, v.src.local, m.id) : local.revisions.marks[m.id];
     const rm = v ? partMarks(remote, v.src.remote, m.id) : remote.revisions.marks[m.id];
     const bm = v ? partMarks(base, v.src.base, m.id) : base.revisions.marks[m.id];
-    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
+    // (The base may not be the remote side's ancestor, #548: its marks only for its own text.)
+    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null) && (!unsure || m.text === r.text);
     const br = fromRemote ? rm : v ? lm : merged.revisions.marks[m.id];
     const from = fromRemote ? r.text : l.text;
     if (!br) {
@@ -768,7 +774,20 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // (Not by the local side's text when the base may not be the remote side's ancestor, #548.)
       if (!ap.views.has(m.id) && o && l && r && (r.text === o.text || (!unsure && l.text === o.text))) {
         const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
-        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        const bs = fit(fmtBase, o.text);
+        const rs = fit(sides[2][0], r.text);
+        // Formatting the remote side has otherwise than the base that may not be its ancestor (#548): both
+        // sides' kept (nothing either side has is taken for the other's removal).
+        const spans = mergeSpans(unsure && spansKey(bs) !== spansKey(rs) ? [] : bs, fit(sides[1][0], l.text), rs, m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
+      // Both texts kept when the base may not be the remote side's ancestor (#548): this side's formatting
+      // moved onto the merged text (the other version's text is in a marker, unformatted) – never the replay's.
+      if (unsure && !ap.views.has(m.id) && l && r && (sides[1][0].has(m.id) || l.text === r.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        // (The same text on both sides: both sides' formatting.)
+        const spans = l.text === r.text ? mergeSpans([], fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text) : fit(sides[1][0], l.text);
         if (spans.length) fitted.set(m.id, spans);
         continue;
       }

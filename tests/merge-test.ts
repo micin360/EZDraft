@@ -1570,6 +1570,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const local = clone(base);
   local.blocks.push(B('m2', 'action', 'Psáno potom.'));
   eq('#548 mayFollow: only a version past the base\'s count can follow it', [mayFollow(base, copy), mayFollow(P(1), copy), mayFollow(base, P(3)), mayFollow(newProject(), newProject())], [false, true, true, false]);
+  // Autosave counts every pause: a copy saved more often, but before the base, still went its own way
+  eq('#548 mayFollow: a higher count saved before the base is no later save', mayFollow(base, { rev: { version: 9, updatedAt: 1500 } }), false);
   // The cause: taken for the base's descendant, the copy "deleted" everything it never had
   const old = merge3(base, local, copy).project;
   eq('#548 cause: as a descendant the script\'s status, the author and the saved paragraph are gone', [old.work?.marks.p, old.meta.author ?? '', old.blocks.some((b) => b.id === 'm1')], [undefined, '', false]);
@@ -1609,6 +1611,36 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const copy2 = clone(base);
   copy2.blocks.push(B('k', 'action', 'Z kopie.'));
   eq('#548: this side\'s own deletion stays; the copy\'s addition comes', texts(merge3(base, del, copy2, { unsure: true }).project), ['s1:INT. BYT - DEN', 'a1:Jana čte dopis.', 'k:Z kopie.']);
+}
+{
+  // #548: silent values (a scene's status – no record) still decided against the base: the copy's change of a status
+  // this side didn't touch since its save comes (as before the fix), this side's own change stays.
+  const base = newProject([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jana čte dopis.'), B('s2', 'scene', 'EXT. DVŮR - DEN')]);
+  base.rev = { updatedAt: 2000, version: 2 };
+  base.work = { statuses: [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }], marks: { 's:s1': { s: 'st-sug-wip' }, 's:s2': { s: 'st-sug-wip' } }, tasks: [] };
+  const copy = clone(base);
+  copy.work!.marks['s:s1'] = { s: 'st-sug-review' };
+  const local = clone(base);
+  local.work!.marks['s:s2'] = { s: 'st-sug-review' };
+  const m = merge3(base, local, copy, { unsure: true }).project;
+  eq('#548 silent: the copy\'s change of a status untouched here comes; this side\'s change stays', [m.work?.marks['s:s1'], m.work?.marks['s:s2']], [{ s: 'st-sug-review' }, { s: 'st-sug-review' }]);
+}
+{
+  // #548: formatting and revision marks this side has – never taken for the copy's removal
+  const base = newProject([B('a1', 'action', 'Jana čte dopis.'), B('a2', 'action', 'Venku prší.')]);
+  base.rev = { updatedAt: 2000, version: 2 };
+  base.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'bold' }];
+  base.revisions = { ...base.revisions, marks: { a2: { m: [[0, 5, 'r1']] } } };
+  const copy = clone(base);
+  delete copy.textMarks;
+  copy.revisions = { ...copy.revisions, marks: {} };
+  copy.blocks[1].text = 'Venku sněží.';
+  copy.textMarks = [{ blockId: 'a1', start: 5, end: 8, kind: 'italic' }];
+  const local = clone(base);
+  const m = merge3(base, local, copy, { unsure: true }).project;
+  const fmt = (m.textMarks ?? []).filter((x) => x.blockId === 'a1').map((x) => `${x.kind}:${x.start}-${x.end}`).sort();
+  eq('#548 formatting: this side\'s bold stays, the copy\'s italic comes', fmt, ['bold:0-4', 'italic:5-8']);
+  eq('#548 revision marks: this side\'s stay on its text (the copy\'s text kept beside it)', [!!m.revisions.marks.a2, m.blocks[1].text.includes('prší'), m.blocks[1].text.includes('sněží')], [true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
