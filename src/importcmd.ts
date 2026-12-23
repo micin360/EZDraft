@@ -5,7 +5,7 @@
  * (`ProjectOpener.openImport`). pdf.js is loaded only here, only when a PDF is imported.
  */
 import { isTauri } from './fileio';
-import { ImportGate, ReadingStatus } from './importbusy';
+import { ImportGate, recognise, type ReadingStatus } from './importbusy';
 import { showImportPreview } from './importpreview';
 import type { ProjectOpener } from './opening';
 import { IMPORT_EXTENSIONS, IMPORT_MAX_BYTES, ImportError, importedProject, parseImport, type ImportDeps, type ImportSource } from './scriptimport';
@@ -53,21 +53,9 @@ function chooseFile(accept: string): Promise<File | null> {
 export function createScriptImport(h: ImportCmdHost) {
   /** One import at a time (a PDF can take a while to read; a second drop or Ctrl+Shift+O only says so – #521). */
   const gate = new ImportGate((msg) => h.notify(msg));
-  /** An import with its status line shown while the file is read and recognised (#521). */
-  const once = (name: string, run: (status: ReadingStatus) => Promise<void>) =>
-    gate.run(async () => {
-      const status = new ReadingStatus(name);
-      try {
-        await run(status);
-      } finally {
-        status.done();
-      }
-    });
   const preview = (extra: string[], status: ReadingStatus) => async (src: ImportSource) => {
     status.name = src.name;
-    status.set({ step: 'parse' });
-    // The status line goes before the preview opens (or the import fails).
-    const first = await parseImport(src, 'auto', depsFor(status)).finally(() => status.done());
+    const first = await recognise(status, () => parseImport(src, 'auto', depsFor(status)));
     first.notes.unshift(...extra);
     const r = await showImportPreview(src.name, first, async (mode) => {
       const again = await parseImport(src, mode, depsFor());
@@ -96,7 +84,7 @@ export function createScriptImport(h: ImportCmdHost) {
     },
     /** A file on this device (desktop). */
     fromPath(path: string) {
-      return once(path.split(/[\\/]/).pop() ?? path, (status) =>
+      return gate.run(path.split(/[\\/]/).pop() ?? path, (status) =>
         h.opener.openImport(
           () =>
             h.opener.readImportPath(path, undefined, (name) => {
@@ -115,7 +103,7 @@ export function createScriptImport(h: ImportCmdHost) {
         return void h.openProjectFile(f);
       }
       const extra = count > 1 ? [`Přetáhli jste ${count} ${count < 5 ? 'soubory' : 'souborů'} – importuje se jen „${f.name}“.`] : [];
-      return once(f.name, (status) => h.opener.openImport(() => fromFile(f, status), preview(extra, status)));
+      return gate.run(f.name, (status) => h.opener.openImport(() => fromFile(f, status), preview(extra, status)));
     },
     chooseFile,
   };

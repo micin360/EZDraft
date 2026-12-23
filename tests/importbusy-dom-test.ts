@@ -1,10 +1,11 @@
 // One script import at a time and its status line (#521): a second Ctrl+Shift+O during a long read says
 // „Import scénáře už probíhá“ and opens no other file dialog (not after the read either); a drop or another
 // import then is refused the same way; the gate is free again after an import ends or fails. While the file
-// is read and recognised a status line says so (a PDF page by page) and it is gone before the preview opens.
+// is read and recognised a status line says so (a PDF page by page) and it is gone before the preview opens,
+// after an error, and stays gone when a given-up read still tells a page.
 import './dom-setup';
 import { readFileSync } from 'node:fs';
-import { IMPORT_BUSY, ImportGate, readingText, ReadingStatus } from '../src/importbusy';
+import { IMPORT_BUSY, ImportGate, pageCount, readingText, ReadingStatus, recognise } from '../src/importbusy';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -13,6 +14,9 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+const lines = () => [...document.querySelectorAll<HTMLElement>('.import-reading')];
+const shown = () => lines().map((l) => l.textContent);
 
 // ---- the gate
 {
@@ -21,12 +25,13 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   let finish!: () => void;
   const reading = new Promise<void>((r) => (finish = r));
   let ran = 0;
-  const first = gate.run(async () => {
+  const first = gate.run('a.pdf', async (st) => {
     ran++;
+    st.set({ step: 'file' });
     await reading;
   });
   await tick();
-  eq('G1 an import runs: busy', gate.busy, true);
+  eq('G1 an import runs: busy, its status line shown', [gate.busy, lines().length], [true, 1]);
 
   // Ctrl+Shift+O again while the file is read: no dialog, the message.
   let dialogs = 0;
@@ -42,13 +47,16 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   eq('G3 … and says the import is running', said, [IMPORT_BUSY]);
   eq('G4 the message', IMPORT_BUSY, 'Import scénáře už probíhá – počkejte, až se dokončí.');
 
-  // A drop (or Otevřít… with a PDF) during the read: refused the same way.
-  const second = await gate.run(async () => void ran++);
-  eq('G5 a second import during the read does not run', [second, ran, said.length], [false, 1, 2]);
+  // A drop (or Otevřít… with a PDF) during the read: refused the same way, no second status line.
+  const second = await gate.run('c.pdf', async (st) => {
+    ran++;
+    st.set({ step: 'file' });
+  });
+  eq('G5 a second import during the read does not run', [second, ran, said.length, lines().length], [false, 1, 2, 1]);
 
   finish();
   eq('G6 the first import ends', await first, true);
-  eq('G7 free again', gate.busy, false);
+  eq('G7 free again, the status line gone', [gate.busy, lines().length], [false, 0]);
 
   // After the read: the dialog opens and the picked file goes on.
   const got: string[] = [];
@@ -66,10 +74,15 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   await gate.pick(async () => undefined, (p) => got.push(String(p)));
   eq('G9 a cancelled dialog imports nothing', got, ['c.pdf']);
 
-  // A failed import frees the gate too.
+  // A failed import frees the gate and takes its status line away.
   let err = '';
-  await gate.run(async () => Promise.reject(new Error('boom'))).catch((e: Error) => (err = e.message));
-  eq('G10 a failed import: the error goes on, the gate is free', [err, gate.busy], ['boom', false]);
+  await gate
+    .run('d.pdf', async (st) => {
+      st.set({ step: 'pages', done: 3, all: 9 });
+      throw new Error('boom');
+    })
+    .catch((e: Error) => (err = e.message));
+  eq('G10 a failed import: the error goes on, the gate is free, no status line', [err, gate.busy, lines().length], ['boom', false, 0]);
   eq('G11 nothing more was said', said.length, 2);
 
   // The gate is not held while a dialog is open (a browser may never say it was cancelled).
@@ -85,20 +98,52 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 {
   eq('S1 reading the file', readingText('scénář.pdf', { step: 'file' }), 'Import „scénář.pdf“ – čtu soubor…');
   eq('S2 recognising it', readingText('a.fdx', { step: 'parse' }), 'Import „a.fdx“ – rozpoznávám scénář…');
-  eq('S3 a PDF page by page', readingText('a.pdf', { step: 'pages', done: 12, all: 300 }), 'Import „a.pdf“ – čtu stranu 12 z 300…');
+  eq('S3 a PDF: the step said once, the pages counted beside it', [readingText('a.pdf', { step: 'pages', done: 12, all: 300 }), pageCount({ step: 'pages', done: 12, all: 300 }), pageCount({ step: 'file' })], ['Import „a.pdf“ – čtu strany PDF…', ' 12 / 300', '']);
 
-  const line = () => document.querySelectorAll<HTMLElement>('.import-reading');
   const st = new ReadingStatus('velký.pdf');
-  eq('S4 nothing shown before the read starts', line().length, 0);
+  eq('S4 nothing shown before the read starts', lines().length, 0);
   st.set({ step: 'file' });
-  eq('S5 one status line, announced politely', [line().length, line()[0].getAttribute('role'), line()[0].getAttribute('aria-live'), line()[0].textContent], [1, 'status', 'polite', 'Import „velký.pdf“ – čtu soubor…']);
+  const l = lines()[0];
+  eq('S5 one status line, a live region, filled a frame after it is in the page', [lines().length, l.getAttribute('role'), l.textContent], [1, 'status', '']);
+  await frame();
+  eq('S6 … then its text', shown(), ['Import „velký.pdf“ – čtu soubor…']);
   st.name = 'jiný.pdf';
   st.set({ step: 'pages', done: 1, all: 2 });
-  eq('S6 the same line updated (another file name)', [line().length, line()[0].textContent], [1, 'Import „jiný.pdf“ – čtu stranu 1 z 2…']);
+  const [text, count] = [...l.children] as HTMLElement[];
+  eq('S7 the same line updated (another file name), the page count not read out', [lines().length, text.textContent, count.textContent, count.getAttribute('aria-hidden')], [1, 'Import „jiný.pdf“ – čtu strany PDF…', ' 1 / 2', 'true']);
+  st.set({ step: 'pages', done: 2, all: 2 });
+  eq('S8 the next page: only the count changes', [text.textContent, count.textContent], ['Import „jiný.pdf“ – čtu strany PDF…', ' 2 / 2']);
   st.done();
-  eq('S7 gone when done', line().length, 0);
+  eq('S9 gone when done', lines().length, 0);
+  // A PDF given up after its time limit may still tell a page: never shown again.
+  st.set({ step: 'pages', done: 3, all: 9 });
+  await frame();
+  eq('S10 a step told after done shows nothing', lines().length, 0);
   st.done();
-  eq('S8 done twice is harmless', line().length, 0);
+  eq('S11 done twice is harmless', lines().length, 0);
+
+  // Done before its first frame: nothing left behind.
+  const quick = new ReadingStatus('malý.fountain');
+  quick.set({ step: 'file' });
+  quick.done();
+  await frame();
+  eq('S12 a quick read: gone, nothing filled later', lines().length, 0);
+}
+
+// ---- recognising: the status line is gone before the preview opens, and after an error
+{
+  const st = new ReadingStatus('a.pdf');
+  let during: string[] = [];
+  const r = await recognise(st, async () => {
+    await frame();
+    during = shown();
+    return 7;
+  });
+  eq('R1 recognising says so, gives the result, then the line is gone', [during, r, lines().length], [['Import „a.pdf“ – rozpoznávám scénář…'], 7, 0]);
+  const st2 = new ReadingStatus('b.pdf');
+  let err = '';
+  await recognise(st2, async () => Promise.reject(new Error('sken'))).catch((e: Error) => (err = e.message));
+  eq('R2 a file that can’t be read: the error goes on, the line is gone', [err, lines().length], ['sken', 0]);
 }
 
 // ---- the import command uses them (src/importcmd.ts pulls pdf.js in – read, not loaded)
@@ -107,8 +152,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   const pick = src.slice(src.indexOf('async pick()'), src.indexOf('fromPath(path: string)'));
   eq('C1 both file dialogs of „Importovat scénář…“ open through the gate', (pick.match(/gate\.pick\(/g) ?? []).length, 2);
   eq('C2 nothing awaited (no dialog) before the gate is asked', pick.slice(0, pick.indexOf('gate.pick(')).includes('await'), false);
-  eq('C3 every import runs through the gate', [(src.match(/gate\.run\(/g) ?? []).length, (src.match(/return once\(/g) ?? []).length], [1, 2]);
-  eq('C4 the status line is gone before the preview opens', /parseImport\(src, 'auto', depsFor\(status\)\)\.finally\(\(\) => status\.done\(\)\)/.test(src), true);
+  eq('C3 both imports (a path, a File) run through the gate', (src.match(/return gate\.run\(/g) ?? []).length, 2);
+  eq('C4 the first reading is recognised with the status line (gone before the preview)', /const first = await recognise\(status, \(\) => parseImport\(src, 'auto', depsFor\(status\)\)\);/.test(src), true);
   eq('C5 a PDF says its pages', /pdfPages\(bytes, status && \(\(done, all\) => status\.set\(\{ step: 'pages', done, all \}\)\)\)/.test(src), true);
   const pdf = readFileSync('src/pdfload.ts', 'utf8');
   eq('C6 pdf.js reading tells each page', /progress\?\.\(n, doc\.numPages\)/.test(pdf), true);
@@ -117,6 +162,8 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   eq('C7 the desktop read says when it starts (after the access check and the size)', read.indexOf('reading?.(baseName(path))') > read.indexOf('fileSize(path)') && read.indexOf('reading?.(') < read.indexOf('readFile(path)'), true);
   const css = readFileSync('src/styles/import.css', 'utf8');
   eq('C8 the status line is styled (fixed at the bottom)', /\.import-reading \{[^}]*position: fixed;/.test(css), true);
+  const main = readFileSync('src/main.ts', 'utf8');
+  eq('C9 Ctrl+Shift+O: a held key does not repeat the command', main.includes('if (!e.repeat && !keyContext(document, null).modalOpen) void scriptImport.pick();'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

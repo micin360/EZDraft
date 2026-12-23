@@ -5397,9 +5397,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.shiftKey && letter === 'o') {
-    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
+    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu, not repeated by a held key (#521).
     e.preventDefault();
-    if (!keyContext(document, null).modalOpen) void scriptImport.pick();
+    if (!e.repeat && !keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
   if (e.shiftKey && letter === 'u') {

@@ -10,10 +10,65 @@ export const IMPORT_BUSY = 'Import scénáře už probíhá – počkejte, až s
 /** What the import is doing now. */
 export type ReadStep = { step: 'file' } | { step: 'parse' } | { step: 'pages'; done: number; all: number };
 
-/** The status line's text. */
+/** The status line's text – announced once per step (the page count is not read out page by page). */
 export function readingText(name: string, s: ReadStep): string {
-  const what = s.step === 'file' ? 'čtu soubor' : s.step === 'parse' ? 'rozpoznávám scénář' : `čtu stranu ${s.done} z ${s.all}`;
+  const what = s.step === 'file' ? 'čtu soubor' : s.step === 'parse' ? 'rozpoznávám scénář' : 'čtu strany PDF';
   return `Import „${name}“ – ${what}…`;
+}
+
+/** The page count shown after it (`pages` only). */
+export const pageCount = (s: ReadStep): string => (s.step === 'pages' ? ` ${s.done} / ${s.all}` : '');
+
+/** The status line of a file being read (at the bottom of the window, announced politely). */
+export class ReadingStatus {
+  private el: HTMLElement | null = null;
+  private text: HTMLElement | null = null;
+  private count: HTMLElement | null = null;
+  private wanted = '';
+  /** The live region's text set (it is filled a frame after it is in the page). */
+  private ready = false;
+  private closed = false;
+  /** The file's name (another one when the access check picked another file). */
+  constructor(public name: string) {}
+
+  set(s: ReadStep) {
+    // Never again once done: a read given up (a PDF's time limit) may still tell a page afterwards.
+    if (this.closed) return;
+    this.wanted = readingText(this.name, s);
+    if (!this.el) {
+      const el = (this.el = document.createElement('div'));
+      el.className = 'import-reading';
+      el.setAttribute('role', 'status');
+      this.text = document.createElement('span');
+      this.count = document.createElement('span');
+      this.count.setAttribute('aria-hidden', 'true');
+      el.append(this.text, this.count);
+      document.body.append(el);
+      // Filled after the live region is in the page, so screen readers announce it.
+      requestAnimationFrame(() => {
+        if (!this.text) return;
+        this.ready = true;
+        this.text.textContent = this.wanted;
+      });
+    } else if (this.ready && this.text!.textContent !== this.wanted) this.text!.textContent = this.wanted;
+    this.count!.textContent = pageCount(s);
+  }
+
+  done() {
+    this.closed = true;
+    this.el?.remove();
+    this.el = this.text = this.count = null;
+  }
+}
+
+/** Recognises the file read (`parse`) with the status line on, and takes it away before the preview opens or an error. */
+export async function recognise<T>(status: ReadingStatus, parse: () => Promise<T>): Promise<T> {
+  status.set({ step: 'parse' });
+  try {
+    return await parse();
+  } finally {
+    status.done();
+  }
 }
 
 export class ImportGate {
@@ -24,16 +79,18 @@ export class ImportGate {
     return this.on;
   }
 
-  /** Runs an import; while one runs, only says so (false = not run). */
-  async run(fn: () => Promise<void>): Promise<boolean> {
+  /** Runs an import with its status line (gone when it ends, however); while one runs, only says so (false = not run). */
+  async run(name: string, fn: (status: ReadingStatus) => Promise<void>): Promise<boolean> {
     if (this.on) {
       this.notify(IMPORT_BUSY);
       return false;
     }
     this.on = true;
+    const status = new ReadingStatus(name);
     try {
-      await fn();
+      await fn(status);
     } finally {
+      status.done();
       this.on = false;
     }
     return true;
@@ -48,28 +105,5 @@ export class ImportGate {
     const picked = await choose();
     if (picked === null || picked === undefined) return;
     await go(picked);
-  }
-}
-
-/** The status line of a file being read (at the bottom of the window, announced politely). */
-export class ReadingStatus {
-  private el: HTMLElement | null = null;
-  /** The file's name (another one when the access check picked another file). */
-  constructor(public name: string) {}
-
-  set(s: ReadStep) {
-    if (!this.el) {
-      const el = (this.el = document.createElement('div'));
-      el.className = 'import-reading';
-      el.setAttribute('role', 'status');
-      el.setAttribute('aria-live', 'polite');
-      document.body.append(el);
-    }
-    this.el.textContent = readingText(this.name, s);
-  }
-
-  done() {
-    this.el?.remove();
-    this.el = null;
   }
 }
