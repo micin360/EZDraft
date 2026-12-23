@@ -1,6 +1,6 @@
-import { laterBranchLink, merge3, CAREFUL_SENTENCE, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { laterBranchLink, merge3, CAREFUL_SENTENCE, TAKEN_SENTENCE, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
-import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
+import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash, placeLabel, resolveConflict, shownVersion } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
@@ -1612,8 +1612,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#548: this side\'s own deletion stays; the copy\'s addition comes', texts(merge3(base, del, copy2, { unsure: true }).project), ['s1:INT. BYT - DEN', 'a1:Jana čte dopis.', 'k:Z kopie.']);
 }
 {
-  // #548: silent values (a scene's status – no record) still decided against the base: the copy's change of a status
-  // this side didn't touch since its save comes (as before the fix), this side's own change stays.
+  // #554 (the owner's decision 2026-12-23, replaces #548's silent rule for statuses): the status of the script / a scene
+  // the copy has otherwise than this side's last save is a value as any other – this side's kept, the copy's recorded
+  // (it may be older: the copy may come from before this side's change); this side's own change stays, a status the
+  // copy has as the base too.
   const base = newProject([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jana čte dopis.'), B('s2', 'scene', 'EXT. DVŮR - DEN')]);
   base.rev = { updatedAt: 2000, version: 2 };
   base.work = { statuses: [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }], marks: { 's:s1': { s: 'st-sug-wip' }, 's:s2': { s: 'st-sug-wip' } }, tasks: [] };
@@ -1621,8 +1623,37 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   copy.work!.marks['s:s1'] = { s: 'st-sug-review' };
   const local = clone(base);
   local.work!.marks['s:s2'] = { s: 'st-sug-review' };
-  const m = merge3(base, local, copy, { unsure: true }).project;
-  eq('#548 silent: the copy\'s change of a status untouched here comes; this side\'s change stays', [m.work?.marks['s:s1'], m.work?.marks['s:s2']], [{ s: 'st-sug-review' }, { s: 'st-sug-review' }]);
+  base.work!.marks.p = { s: 'st-sug-review' };
+  copy.work!.marks.p = { s: 'st-sug-wip' };
+  local.work!.marks.p = { s: 'st-sug-review' };
+  const r = merge3(base, local, copy, { unsure: true });
+  const m = r.project;
+  eq('#554 status: this side\'s status stays (scene and script); its own change too', [m.work?.marks['s:s1'], m.work?.marks['s:s2'], m.work?.marks.p], [{ s: 'st-sug-wip' }, { s: 'st-sug-review' }, { s: 'st-sug-review' }]);
+  const recs = (m.mergeConflicts ?? []).filter((c) => c.place?.col === 'wmark');
+  eq('#554 status: the copy\'s statuses recorded', recs.map((c) => [c.place?.item, c.place?.field, c.kept, c.other]).sort(), [['p', 's', 'st-sug-review', 'st-sug-wip'], ['s:s1', 's', 'st-sug-wip', 'st-sug-review']]);
+  const sc = recs.find((c) => c.place?.item === 'p')!;
+  const s1 = recs.find((c) => c.place?.item === 's:s1')!;
+  eq('#554 status: readable – place and versions by name', [placeLabel(m, sc), placeLabel(m, s1), shownVersion(m, sc, sc.kept!), shownVersion(m, sc, sc.other!)], ['Scénář · stav', 'Scéna 1 · stav', 'K revizi', 'Rozpracováno']);
+  const back = JSON.parse(JSON.stringify(m)) as Project;
+  eq('#554 status: the other one can be used', [resolveConflict(back, s1.id, 'other').ok, back.work?.marks['s:s1']], [true, { s: 'st-sug-review' }]);
+  eq('#554 status: no silent value taken – no word of it', r.report.takenSilent, undefined);
+  // A later save (lineage known): statuses merge as before (D-174) – the copy's change of a status untouched here comes.
+  const later = merge3(base, local, copy).project;
+  eq('#554 status, a later save: as before (silent)', [later.work?.marks['s:s1'], (later.mergeConflicts ?? []).some((c) => c.place?.col === 'wmark')], [{ s: 'st-sug-review' }, false]);
+}
+{
+  // #554: other silent values (a card's position) still decided against the base – taken from the copy, and the message
+  // then never says "nothing was lost".
+  const base = newProject([B('s1', 'scene', 'INT. BYT - DEN')]);
+  base.rev = { updatedAt: 2000, version: 2 };
+  base.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: base.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+  base.beatBoard.canvas = { ...base.beatBoard.canvas, pos: { k1: { x: 10, y: 10 } } };
+  const copy = clone(base);
+  copy.beatBoard.canvas.pos!.k1 = { x: 300, y: 10 };
+  const local = clone(base);
+  const r = merge3(base, local, copy, { unsure: true });
+  eq('#554 silent: a position the copy has otherwise is taken, counted', [r.project.beatBoard.canvas.pos?.k1, r.report.takenSilent], [{ x: 300, y: 10 }, 1]);
+  eq('#554 silent: none taken in a merge with known lineage', merge3(base, local, copy).report.takenSilent, undefined);
 }
 {
   // #548: formatting and revision marks this side has – never taken for the copy's removal
@@ -1695,6 +1726,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#554 report: careful only when merged cautiously', [merge3(b0, l, r, { unsure: true }).report.careful, merge3(b0, l, r).report.careful], [true, undefined]);
   eq('#554 notice: nothing lost, and what the other version deleted may be back', mergeNotice('file', 0, 0, { careful: true }), `Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo. ${CAREFUL_SENTENCE}`);
   eq('#554 notice: with conflicts too; never without a cautious merge', [mergeNotice('file', 2, 0, { careful: true, marked: 1 }).endsWith(CAREFUL_SENTENCE), mergeNotice('file', 2, 0, { marked: 1 }).includes(CAREFUL_SENTENCE), mergeNotice('file', 0).includes(CAREFUL_SENTENCE)], [true, false, false]);
+  eq('#554 notice: silent values taken – never "nothing was lost", said what', [mergeNotice('file', 0, 0, { careful: true, takenSilent: 2 }), mergeNotice('drive', 1, 0, { careful: true, takenSilent: 1, marked: 0 }).includes('Nic se neztratilo'), mergeNotice('drive', 1, 0, { careful: true, takenSilent: 1, marked: 0 }).endsWith(TAKEN_SENTENCE)], [`Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny. ${CAREFUL_SENTENCE} ${TAKEN_SENTENCE}`, false, true]);
   eq('#554 notice: the sentence', CAREFUL_SENTENCE, 'Nedalo se ověřit, že druhá verze navazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.');
 }
 

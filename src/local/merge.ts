@@ -145,6 +145,8 @@ interface JsonCtx {
   narrow?: boolean;
   /** The base may not be the remote version's ancestor (MergeOptions.unsure, #548). */
   unsure?: boolean;
+  /** Silent values taken from the remote version over a different local one (counted for the message, #554). */
+  taken?: { n: number };
 }
 /** A conflict found by a merge, before it becomes a record. */
 export interface Candidate {
@@ -157,6 +159,9 @@ export interface Candidate {
 function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
   if (!ctx) return typeof v === 'string' ? 'short' : 'value';
   if (SILENT_COLS.has(ctx.col)) return 'silent';
+  // The status of the script / a scene with a base that may not be the remote version's ancestor (#554, the owner's
+  // decision 2026-12-23): a value as any other – this side's kept, the other one recorded (never taken silently).
+  if (ctx.unsure && ctx.col === 'wmark' && ctx.path === 's') return 'value';
   // A card's lists of further lines and Bible entries (D-143) are sets: both sides' additions kept.
   if (SILENT_FIELD_COLS.has(ctx.col)) return ctx.path ? (ctx.col === 'btag' && isPrimList(v) ? 'value' : 'silent') : 'value';
   if (VALUE_COLS.has(ctx.col)) return 'value';
@@ -207,7 +212,11 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   };
   // A silent value (positions, links, marks – no record) with a base that may not be the remote version's
   // ancestor (#548): decided against the base as with any base – only the remote side's absence is no deletion.
-  const silent = () => (ctx?.unsure && local !== NONE && remote !== NONE && same(local, partsBase) ? remote : local);
+  const silent = () => {
+    if (!(ctx?.unsure && local !== NONE && remote !== NONE && same(local, partsBase))) return local;
+    if (ctx.taken) ctx.taken.n++; // taken from the other version: the message says so (#554)
+    return remote;
+  };
   // A whole record of a field-by-field silent collection that is not an object on both sides: the local one.
   if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return silent();
   const fk = fieldKind(ctx, key, local);
@@ -359,10 +368,14 @@ export interface NoticeDetail {
   hadCopies?: boolean;
   /** Merged cautiously (MergeReport.careful, #554): what the other version deleted may be back. */
   careful?: boolean;
+  /** Silent values taken from the other version in a cautious merge (MergeReport.takenSilent, #554). */
+  takenSilent?: number;
 }
 
 /** Said after a cautious merge (#554): nothing was taken for a deletion. */
 export const CAREFUL_SENTENCE = 'Nedalo se ověřit, že druhá verze navazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.';
+/** Said when a cautious merge took silent values from the other version (#554): no "nothing was lost". */
+export const TAKEN_SENTENCE = 'Některé údaje, které seznam konfliktů nevede (např. pozice kartiček), se převzaly z druhé verze – zkontrolujte je.';
 
 /**
  * The message after a merge (D-063): with conflicts it says where the other versions are; never
@@ -373,8 +386,9 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   const head =
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
   const copies = copySentence(d.copies ?? []);
-  const careful = d.careful ? ` ${CAREFUL_SENTENCE}` : '';
-  if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}${careful}`;
+  const taken = !!d.takenSilent && d.takenSilent > 0;
+  const careful = (d.careful ? ` ${CAREFUL_SENTENCE}` : '') + (taken ? ` ${TAKEN_SENTENCE}` : '');
+  if (!conflicts) return `${head} ${copies || (d.hadCopies || taken ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}${careful}`;
   // A colour / dual mark of a joined or deleted element (#350): told on its own, never as a text kept.
   const fRecs = Math.min(Math.max(d.lostFields?.records ?? 0, 0), conflicts);
   const fHere = fRecs ? Math.max(d.lostFields?.here ?? 0, 0) : 0;
@@ -414,8 +428,9 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
-  else if (!copies && !d.hadCopies && !fHere && !fThere) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  else if (!copies && !d.hadCopies && !fHere && !fThere && !taken) parts.push('Nic se neztratilo, ale zkontrolujte to.');
   if (d.careful) parts.push(CAREFUL_SENTENCE);
+  if (taken) parts.push(TAKEN_SENTENCE);
   return parts.join(' ');
 }
 
@@ -484,6 +499,12 @@ export interface MergeReport {
   marked: number;
   /** Merged cautiously (MergeOptions.unsure, #554): nothing the other version lacks taken for a deletion. */
   careful?: boolean;
+  /**
+   * Of a cautious merge: silent values (positions of cards, links … – no record) the other version has otherwise
+   * than this side's last save, taken from it (it may have changed them later, #548) – the message never says
+   * "nothing was lost" then (#554).
+   */
+  takenSilent?: number;
 }
 export interface MergeResult {
   project: Project;
@@ -610,6 +631,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const lv = Math.min(levelOf(local), levelOf(remote), APP_LEVEL);
   const narrow = lv >= LV_NARROW_MARKERS;
   const cands: Candidate[] = [];
+  /** Silent values a cautious merge took from the remote version (#554). */
+  const taken = { n: 0 };
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
   // Stable places (D-149, #287 D-192) as both pushes above wrote them: from the base the merge documents were seeded with.
@@ -668,7 +691,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
       const item = k.slice(slash + 1);
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
-      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow, unsure };
+      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow, unsure, taken };
       const merged = rv === undefined ? JSON.parse(lv) : mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
       // The metadata is one item per field in the document (#419): the merged fields written there.
       if (k === 'f/meta') {
@@ -1001,6 +1024,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     ...mergedStamp(local.rev, remote.rev),
   };
   if (unsure) report.careful = true;
+  if (taken.n) report.takenSilent = taken.n;
   return { project: merged, report };
 }
 

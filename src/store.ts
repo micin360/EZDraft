@@ -2966,7 +2966,7 @@ export class ProjectStore {
 
   /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
   private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
-    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0), ...(report?.careful || more?.careful ? { careful: true } : {}) };
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), splitBlocks: (report?.splitBlocks ?? 0) + (more?.splitBlocks ?? 0), ...ProjectStore.lostFields(report, more), marked: (report?.marked ?? 0) + (more?.marked ?? 0), ...(report?.careful || more?.careful ? { careful: true } : {}), ...((report?.takenSilent ?? 0) + (more?.takenSilent ?? 0) ? { takenSilent: (report?.takenSilent ?? 0) + (more?.takenSilent ?? 0) } : {}) };
   }
 
   /** A colour / dual mark of a joined or deleted element in either merge (#350): summed, left out when none. */

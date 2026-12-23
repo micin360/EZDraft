@@ -4,7 +4,7 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
-import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, shownVersion, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
@@ -418,7 +418,7 @@ export class ConflictPanel {
       const dl = h('dl', 'cf-versions');
       // A version that is missing here (on the device only / too long) is never shown as deleted.
       const show = (s: string, missing: boolean) =>
-        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : s === '' ? '(smazáno)' : s;
+        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : s === '' ? '(smazáno)' : shownVersion(p, c, s);
       const otherMissing = c.other === undefined && (!!c.onDevice || !!c.cut);
       const mineMissing = c.kept === undefined && (!!c.onDevice || !!c.cut);
       dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine, mineMissing)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other, otherMissing)));
