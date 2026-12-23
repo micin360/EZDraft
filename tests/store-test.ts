@@ -4538,6 +4538,29 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       B2.store.set({ kind: 'memory' }, 'x');
     }
     {
+      // A window that held the file's base before a backup was bound to it: that base is not what the backup
+      // came from – never merged against (its text the backup lacks would be taken for deleted); kept as a copy.
+      writeFile(path, JSON.stringify(projectNamed('Obnova494', 'Základ.')));
+      const mark = contentMark(files.get(path)!);
+      const backup = JSON.parse(files.get(path)!) as Project;
+      backup.blocks.push({ id: 'z494', type: 'action', text: 'Ze zálohy.' });
+      const G = win('O494H');
+      const kept: string[] = [];
+      (G.store as unknown as { host: { saveConflictCopy: (p: Project) => Promise<{ name: string; content: string }> } }).host.saveConflictCopy = async (p) => (kept.push(JSON.stringify(p)), { name: 'Obnova494 (konflikt H)', content: JSON.stringify(p) });
+      await openIn(G, path);
+      type(G, 'G navíc.');
+      await G.store.save();
+      await otherSaves('O494HC', 'Jiná H.');
+      G.shown = backup;
+      G.store.set(loc, 'Obnova494');
+      G.store.adoptBackupBase(mark);
+      G.store.changed();
+      const ok = await G.store.save();
+      const all = [files.get(path), ...kept];
+      eq('#494: the base held before -> the file\'s version kept as a copy, nothing of it lost', [ok, kept.length, all.some((t) => n(t, 'G navíc.') === 1), all.some((t) => n(t, 'Jiná H.') === 1), n(files.get(path), 'Ze zálohy.')], [true, 1, true, true, 1]);
+      G.store.set({ kind: 'memory' }, 'x');
+    }
+    {
       // Nobody wrote meanwhile: the device's record is the backup's version – saved as usual, no copy.
       const { B, kept } = await setup('O494N');
       B.store.changed();
