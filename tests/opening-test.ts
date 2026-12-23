@@ -1372,9 +1372,21 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   });
   await J.opener.openPath('C:/Projekty/jiny.aidraft.json');
   const created = await J.opener.newProject(proj('Nový', 'nový'), 'Nový', 'local');
-  const restored = await J.opener.restoreBackup('kterakoli');
+  // A real abandoned backup (a crashed window): refused, never taken – it stays byte for byte, still listed.
+  onDrive('d536c', proj('Spadlé', 'spadlý soubor'));
+  const crashed = await crashedWith('IMP536crash', 'd536c', 'neuloženo před pádem');
+  const rawBackup = ls.getItem(slotKey(crashed));
+  const restored = await J.opener.restoreBackup(crashed);
+  const kept = [ls.getItem(slotKey(crashed)) === rawBackup, !!hub.holder(lockName.backup(crashed)), (await J.backups.list()).some((b) => b.id === crashed)];
+  // Otevřít nedávné (report = false: the Hub says why): refused quietly – no throw, the file stays in the list.
+  const recent = await J.opener.openPath('C:/Projekty/nedavny.aidraft.json', false).then(
+    () => 'ok',
+    () => 'threw',
+  );
   eq('#536 during an import: nothing opened, nothing asked, no file chosen', [J.w.shown === shown, J.store.locKey, J.w.afterOpens, asked, picked, created], [true, loc, opens, 0, 0, false]);
-  eq('#536 … each says the import runs (the backup on its card)', [J.w.notes.slice(notes), restored.msg], [[IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY], IMPORT_BUSY]);
+  eq('#536 … each says the import runs (the backup on its card)', [J.w.notes.slice(notes), restored.msg], [[IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY, IMPORT_BUSY], IMPORT_BUSY]);
+  eq('#536 the refused backup is kept as it was (not taken, still on the start page)', kept, [true, false, true]);
+  eq('#536 a recent file refused without an error (it stays in the list)', recent, 'ok');
   // The import itself opens (it is the one running).
   await J.opener.openImport(async () => ({ name: 'a.md', bytes: new Uint8Array() }), async () => ({ project: proj('Imp', 'importováno'), name: 'Imp', note: null }));
   eq('#536 the running import itself opens its project', [texts(J.w.shown), J.store.loc.kind], [['importováno'], 'memory']);

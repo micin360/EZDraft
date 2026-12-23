@@ -1781,7 +1781,9 @@ np('#notice-backup-open').addEventListener('click', async () => {
     bar.removeAttribute('aria-busy');
     for (const x of backupButtons()) x.disabled = false;
   }
-  if (notices.shown?.backup === b) {
+  // A script import runs (#536): said; the bar stays as it was – the backup is offered again once it has ended.
+  if (msg === IMPORT_BUSY) void notify(msg);
+  else if (notices.shown?.backup === b) {
     // Not opened (changed or taken meanwhile): said here, the backup is on the start page – not offered again.
     if (msg) {
       np('#notice-text').textContent = msg;
@@ -2107,6 +2109,7 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
 
 /** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
 async function openDeviceCopy(key: string): Promise<string | null> {
+  if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
   const r = await readDeviceCopy(key, currentAccount());
   if (!r) return 'Kopie už v tomto prohlížeči není.';
   let p: Project;
@@ -2680,6 +2683,7 @@ const hub = new ProjectsHub({
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
   openRescued: async (pid) => {
+    if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
     // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
@@ -2695,12 +2699,13 @@ const hub = new ProjectsHub({
       showView(state.view);
       return null;
     }
-    return openAsUnsaved(u.content, u.title);
+    return scriptImport.busy ? IMPORT_BUSY : openAsUnsaved(u.content, u.title); // #536
   },
   downloadUnsent: async (u) => projectFile(u.content, `${u.title} (neodesláno)`),
   discardUnsent: (u) => discardUnsent(u),
   droppedVersions: () => store.listDropped(),
   openDropped: async (d) => {
+    if (scriptImport.busy) return IMPORT_BUSY; // #536
     const c = await store.droppedContent(d.key);
     return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : openAsUnsaved(c, d.title);
   },
@@ -3571,6 +3576,7 @@ const versionsDialog = new VersionsDialog({
     // A new project: never bound to the sharing it came from.
     delete p.share;
     const before = state.project;
+    if (scriptImport.busy) return IMPORT_BUSY; // #536
     const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);

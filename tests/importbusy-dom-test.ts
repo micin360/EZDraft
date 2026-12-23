@@ -197,6 +197,15 @@ const shown = () => lines().map((l) => l.textContent);
   eq('C10 Otevřít… says the import runs before any dialog', /^async function cmdOpen\(\) \{\s*(\/\/[^\n]*\n\s*)?if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);\s*try \{/.test(cmdOpen), true);
   eq('C11 the Hub\'s shared project too, before leaving the open one', /openShared: async \(pid\) => \{\s*if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);[^\n]*\n\s*if \(!\(await beforeSwitch\(\)\)\) return;/.test(main), true);
   eq('C12 the opener knows when an import runs', main.includes('importing: () => scriptImport.busy,'), true);
+  // The start page's other cards and Verze → open a version: said on the card / in the dialog, before anything.
+  eq('C14 rescued, unsent, dropped changes, conflict copies and versions refuse during an import', [
+    /openRescued: async \(pid\) => \{\s*if \(scriptImport\.busy\) return IMPORT_BUSY;/.test(main),
+    main.includes('return scriptImport.busy ? IMPORT_BUSY : openAsUnsaved(u.content, u.title);'),
+    /openDropped: async \(d\) => \{\s*if \(scriptImport\.busy\) return IMPORT_BUSY;/.test(main),
+    /async function openDeviceCopy\(key: string\): Promise<string \| null> \{\s*if \(scriptImport\.busy\) return IMPORT_BUSY;/.test(main),
+    /if \(scriptImport\.busy\) return IMPORT_BUSY;[^\n]*\n\s*const why = await openAsUnsaved\(JSON\.stringify\(p\), cutName\(/.test(main),
+  ], [true, true, true, true, true]);
+  eq('C15 the backup bar: refused during an import, said and offered again later (its button kept)', /if \(msg === IMPORT_BUSY\) void notify\(msg\);\s*else if \(notices\.shown\?\.backup === b\) \{/.test(main), true);
   eq('C13 the import command tells it (its gate)', /get busy\(\) \{\s*return gate\.busy;\s*\}/.test(src), true);
 }
 
