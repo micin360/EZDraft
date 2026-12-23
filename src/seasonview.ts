@@ -204,6 +204,12 @@ export class SeasonView {
     if (this.el.open) this.render();
   }
 
+  /** The Beat Board changed the open project (an episode added or removed, Zpět): the status bar's count and the dialog (#489). */
+  boardChanged() {
+    this.updateChip();
+    if (this.el.open) this.render();
+  }
+
   /** The window got the focus back: the exchange again (not too often). */
   focused() {
     const p = this.host.shown();
