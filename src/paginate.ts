@@ -1,40 +1,34 @@
 import { imageBox } from './scriptimages';
-import { Block, cleanPageLayout, ElementType, PageGeometry, PageSize, Project } from './types';
+import { Block, cleanPageLayout, ElementType, PageGeometry, PageSize, Project, type StoredFormat } from './types';
 import { dualPairs, dualSides, dualWidth, type DualPair } from './dual';
+import { elementStyle, FILM_STYLE } from './scriptformats';
 
 /**
  * Page geometry (inches), Hollywood standard: Courier 12pt = 10 characters per inch,
- * 6 lines per inch, left margin 1.5", text column 6".
- * These values must match the CSS in styles/paper.css (tests/paper-test.ts).
+ * 6 lines per inch, left margin 1.5", text column 6" – the film template (scriptformats.ts FILM_STYLE).
+ * These values must match the CSS in styles/paper.css (tests/paper-test.ts). Another format template
+ * (#356, D-178) comes through `PageRules.format` (`geometryOf`, `spaceBefore`).
  */
-export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = {
-  scene: { indent: 0, width: 6 },
-  action: { indent: 0, width: 6 },
-  character: { indent: 2.2, width: 3.8 },
-  parenthetical: { indent: 1.6, width: 2.4 },
-  dialogue: { indent: 1.0, width: 3.5 },
-  transition: { indent: 0, width: 6 },
-  shot: { indent: 0, width: 6 },
-  general: { indent: 0, width: 6 },
-  act: { indent: 0, width: 6 },
-  note: { indent: 0, width: 6 },
-  image: { indent: 0, width: 6 },
-};
+export const GEOMETRY: Readonly<Record<ElementType, { indent: number; width: number }>> = Object.fromEntries(
+  (Object.keys(FILM_STYLE) as ElementType[]).map((t) => [t, { indent: FILM_STYLE[t].indent, width: FILM_STYLE[t].width }]),
+) as Record<ElementType, { indent: number; width: number }>;
 
-/** Blank lines before an element (when it is not first on the page). */
-export const SPACE_BEFORE: Record<ElementType, number> = {
-  scene: 1,
-  action: 1,
-  character: 1,
-  parenthetical: 0,
-  dialogue: 0,
-  transition: 1,
-  shot: 1,
-  general: 1,
-  act: 1,
-  note: 1,
-  image: 1,
-};
+/** Blank lines before an element (when it is not first on the page) – the film template. */
+export const SPACE_BEFORE: Readonly<Record<ElementType, number>> = Object.fromEntries(
+  (Object.keys(FILM_STYLE) as ElementType[]).map((t) => [t, FILM_STYLE[t].space]),
+) as Record<ElementType, number>;
+
+/** The geometry of an element in the project's format template (#356). */
+export function geometryOf(t: ElementType, rules: PageRules = STANDARD_RULES): { indent: number; width: number } {
+  if (!rules.format) return GEOMETRY[t] ?? GEOMETRY.action;
+  const e = elementStyle(t, rules.format);
+  return { indent: e.indent, width: e.width };
+}
+
+/** Blank lines before an element in the project's format template (#356). */
+export function spaceBefore(t: ElementType, rules: PageRules = STANDARD_RULES): number {
+  return rules.format ? elementStyle(t, rules.format).space : (SPACE_BEFORE[t] ?? 1);
+}
 
 /** An act break's text that ends an act („KONEC AKTU“, „END OF ACT ONE“): it closes the act's last page. */
 export const ACT_END_RE = /^\s*(?:KONEC|END\s+OF)\b/i;
@@ -73,6 +67,8 @@ export interface PageRules {
    * broken across pages (a mark and its note always on one page).
    */
   notes?: ReadonlyMap<string, number>;
+  /** The format template (#356, D-178) other than a film: the geometry and blank lines of its elements. */
+  format?: StoredFormat;
 }
 
 export const STANDARD_RULES: Readonly<PageRules> = { width: 60, anywhere: false };
@@ -81,7 +77,7 @@ export const STANDARD_RULES: Readonly<PageRules> = { width: 60, anywhere: false 
 export function pageRules(p: Pick<Project, 'pageLayout'> & { textMarks?: Project['textMarks'] }): PageRules {
   const l = cleanPageLayout(p.pageLayout);
   // splitDual only when on: the rules of a project without it read as before.
-  const out: PageRules = { width: l?.width === 61 ? 61 : 60, anywhere: l?.breakAnywhere === true, ...(l?.splitDual ? { splitDual: true } : {}) };
+  const out: PageRules = { width: l?.width === 61 ? 61 : 60, anywhere: l?.breakAnywhere === true, ...(l?.splitDual ? { splitDual: true } : {}), ...(l?.format ? { format: l.format } : {}) };
   // Footnotes (#359) only when there are some: the pages of a script without them break as before.
   const notes = footnoteReserve(p.textMarks, out);
   if (notes.size) out.notes = notes;
@@ -114,11 +110,12 @@ export function footnoteReserve(marks: Project['textMarks'], rules: PageRules = 
 }
 
 /** A full-width element (no indent, the whole 6" column): its width follows the width preset. */
-const isFull = (t: ElementType): boolean => GEOMETRY[t].indent === 0 && GEOMETRY[t].width === 6;
+const isFull = (g: { indent: number; width: number }): boolean => g.indent === 0 && g.width === 6;
 
-/** Characters on a line of an element. */
+/** Characters on a line of an element (in the project's format template, #356). */
 export function lineWidth(t: ElementType, rules: PageRules = STANDARD_RULES): number {
-  return isFull(t) ? rules.width : Math.floor(GEOMETRY[t].width * CPI);
+  const g = geometryOf(t, rules);
+  return isFull(g) ? rules.width : Math.floor(g.width * CPI + 1e-9);
 }
 
 // ------------------------------------------------------------------ lines
@@ -519,10 +516,10 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       continue;
     }
 
-    let need = (used === 0 ? 0 : SPACE_BEFORE[t]) + h[i];
+    let need = (used === 0 ? 0 : spaceBefore(t, rules)) + h[i];
     // Keep-with-next rules.
     if (t === 'scene' && i + 1 < blocks.length) {
-      need += SPACE_BEFORE[blocks[i + 1].type] + Math.min(h[i + 1], 2);
+      need += spaceBefore(blocks[i + 1].type, rules) + Math.min(h[i + 1], 2);
     } else if (t === 'parenthetical' && i + 1 < blocks.length && blocks[i + 1].type === 'dialogue') {
       need += Math.min(h[i + 1], 2);
     }
@@ -534,7 +531,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       used = 0;
     } else if (used > 0 && used + Math.min(need, LPP) > LPP) {
       // A paragraph breaks at the end of a sentence rather than move whole to the next page.
-      const sb = SPACE_BEFORE[t];
+      const sb = spaceBefore(t, rules);
       const room = LPP - used - sb;
       const w = lineWidth(t, rules);
       // One taller than a page breaks between lines here rather than leave the rest of the page empty.
@@ -554,7 +551,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       sceneAt = i;
       sceneUsed = used;
     }
-    used += used === 0 ? 0 : SPACE_BEFORE[t];
+    used += used === 0 ? 0 : spaceBefore(t, rules);
     blockPage[i] = page;
     blockLine[i] = used;
     if (SPLITS.has(t) && !whole(i)) flow(i, 0);
@@ -615,7 +612,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       return n;
     };
     for (;;) {
-      const sb = !cont && used > 0 ? SPACE_BEFORE.character : 0;
+      const sb = !cont && used > 0 ? spaceBefore('character', rules) : 0;
       if (used + sb + cueLines + restLines() <= LPP) break;
       // On top of the page – or under a heading that is: moving on would leave the heading alone.
       const top = used === 0 || (!cont && underTopHeading(c));
@@ -661,7 +658,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       cont = true;
     }
     // The (rest of the) speech on this page.
-    used += !cont && used > 0 ? SPACE_BEFORE.character : 0;
+    used += !cont && used > 0 ? spaceBefore('character', rules) : 0;
     if (!cont) {
       blockPage[c] = page;
       blockLine[c] = used;
@@ -727,7 +724,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
     };
     let cont = false;
     for (;;) {
-      const sb = !cont && used > 0 ? SPACE_BEFORE.character : 0;
+      const sb = !cont && used > 0 ? spaceBefore('character', rules) : 0;
       const room = LPP - used - sb;
       if (Math.max(rest(cols[0]), rest(cols[1])) <= room) break;
       // On top of the page – or under a heading that is: moving on would leave the heading alone.
@@ -777,7 +774,7 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
       }
     }
     // The (rest of the) pair on this page.
-    used += !cont && used > 0 ? SPACE_BEFORE.character : 0;
+    used += !cont && used > 0 ? spaceBefore('character', rules) : 0;
     const base = used;
     let tallest = 0;
     for (const x of cols) {
@@ -810,12 +807,15 @@ function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: P
 }
 
 /**
- * The estimated runtime in minutes (1 page = 1 minute) – always of standard pages: a fitted layout
- * changes the page count, not the film's length (D-148).
+ * The estimated runtime in minutes (1 page = 1 minute) – always of standard pages: a fitted layout or a
+ * format template (#356) changes the page count, not the film's length (D-148).
  */
 export function runtimeMinutes(blocks: Block[], size: PageSize, pag?: Pagination, g?: PageGeometry, rules?: PageRules): number {
-  // Footnotes (#359) are no screen time: the pages counted without them.
-  return pag && !g && !rules?.notes ? pag.minutes : paginate(blocks, size, undefined, withoutNotes(rules)).minutes;
+  // Footnotes (#359) are no screen time: the pages counted without them. A format template other than a film
+  // (#356, D-178) neither: the runtime is of the film's pages.
+  if (pag && !g && !rules?.notes && !rules?.format) return pag.minutes;
+  const { format: _format, ...film } = withoutNotes(rules) ?? STANDARD_RULES;
+  return paginate(blocks, size, undefined, film).minutes;
 }
 
 export function formatRuntime(minutes: number): string {
