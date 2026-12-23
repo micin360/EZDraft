@@ -392,9 +392,12 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   input().focus();
   input().value = 'TK-serie';
   input().dispatchEvent(new Event('input'));
-  input().setSelectionRange(2, 2);
+  input().setSelectionRange(2, 5);
   hub['render'](); // drawn again while typing
-  eq('#544 drawn again while typing: the name, the focus and the caret kept', [input().value, document.activeElement === input(), input().selectionStart], ['TK-serie', true, 2]);
+  eq('#544 drawn again while typing: the name, the focus and the selection kept', [input().value, document.activeElement === input(), input().selectionStart, input().selectionEnd], ['TK-serie', true, 2, 5]);
+  document.querySelector<HTMLInputElement>('.hub-search')!.focus();
+  hub['render'](); // drawn again while searching
+  eq('#544 drawn again while searching: the focus not moved to the name', document.activeElement === input(), false);
   [...document.querySelectorAll<HTMLButtonElement>('.hub-template')].find((b) => b.querySelector('strong')?.textContent === 'Série (TV)')!.click();
   hub['render'](); // its lists loaded after the template was chosen
   eq('#544 drawn again after a template was chosen: the name and the template kept', [input().value, document.querySelector('.hub-template[aria-pressed="true"] strong')?.textContent], ['TK-serie', 'Série (TV)']);

@@ -3,7 +3,7 @@ import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { iso } from '../src/shorttext';
-import { ANCHOR_MS, armDownload, ask, blobFor, confirmOpenSize, downloadNow, LargeFileDeclined, LOCAL_OPEN_MAX, openScript, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
+import { ANCHOR_MS, armDownload, ask, blobFor, confirmOpenSize, downloadNow, LargeFileDeclined, LOCAL_OPEN_MAX, notify, openScript, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
 import { checkImageDataUrl, imageBlob, MAX_IMAGE_BYTES, sniffImage } from '../src/imagedata';
 
 let fails = 0;
@@ -169,6 +169,13 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
   await ask(`Smazat „${iso('שלום 2')}“ z Bible?`);
   const said = asked[asked.length - 1];
   eq('#542 a system dialog: no isolate controls, the name embedded between marks', [/[\u2066-\u2069]/.test(said), said], [false, 'Smazat „\u200E\u202Bשלום 2\u202C\u200E“ z Bible?']);
+  const told: string[] = [];
+  const wa = w as unknown as { alert: (m: string) => void };
+  const alertBefore = wa.alert;
+  wa.alert = (m) => void told.push(m);
+  await notify(`Položka „${iso('שלום')}“ smazána.`);
+  wa.alert = alertBefore;
+  eq('#542 a system message: no isolate controls, the name embedded between marks', told, ['Položka „\u200E\u202Bשלום\u202C\u200E“ smazána.']);
   w.confirm = () => {
     throw new Error('dialog selhal');
   };

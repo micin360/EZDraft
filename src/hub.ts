@@ -400,6 +400,7 @@ export class ProjectsHub {
     this.newer = this.host.newerKeys?.() ?? new Set();
     // Typing the new project's name while the page is drawn again: it goes on there (#544).
     const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('hub-new-title') ? document.activeElement : null;
+    const caret = typing && ([typing.selectionStart, typing.selectionEnd, typing.selectionDirection ?? undefined] as const);
     const c = this.host.cloud;
     const parts: HTMLElement[] = [];
 
@@ -557,10 +558,10 @@ export class ProjectsHub {
     const lists = h('div', 'hub-lists');
     parts.push(lists);
     this.body.replaceChildren(...parts);
-    if (typing) {
+    if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
       again?.focus();
-      again?.setSelectionRange(typing.selectionStart, typing.selectionEnd, typing.selectionDirection ?? undefined);
+      again?.setSelectionRange(...caret);
     }
     this.renderLists();
   }

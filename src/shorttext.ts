@@ -191,7 +191,7 @@ const LRE = '\u202A';
 const RLE = '\u202B';
 const PDF = '\u202C';
 /** The first letter decides a name's direction (as FSI does); a right-to-left script = right to left. */
-const RTL_FIRST = /^[^\p{L}]*[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}]/u;
+const RTL_FIRST = /^[^\p{L}]*(?=\p{L})[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}]/u;
 
 /**
  * The text of a system dialog (Windows draws FSI and PDI there as visible boxes – #542): invisible characters

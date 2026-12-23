@@ -141,6 +141,7 @@ const RAINBOW = '🏳️\u200D🌈';
   // direction between left-to-right marks (drawn by no dialog; the sentence around keeps its order).
   eq('dialogText: the isolates of iso as an embedding between marks, everything else invisible removed', dialogText(`Smazat „${iso('\u202Eשלום 2')}“\u202E z Bible?`), 'Smazat „\u200E\u202Bשלום 2\u202C\u200E“ z Bible?');
   eq('dialogText: a left-to-right name (also one with a right-to-left word inside) left to right', [dialogText(`„${iso('Petr')}“`), dialogText(`„${iso('2 Jan שלום')}“`), dialogText(`„${iso('(سلام)')}“`)], ['„\u200E\u202APetr\u202C\u200E“', '„\u200E\u202A2 Jan שלום\u202C\u200E“', '„\u200E\u202B(سلام)\u202C\u200E“']);
+  eq('dialogText: a right-to-left digit before a left-to-right name: the letter decides (left to right)', dialogText(`„${iso('\u0663 Petr')}“`), '„\u200E\u202A\u0663 Petr\u202C\u200E“');
   eq('dialogText: no FSI / PDI left in a system dialog', /[\u2066-\u2069]/.test(dialogText(`${iso('א')} a ${iso('b')}`)), false);
   eq('dialogText: an unbalanced isolate (a raw name) is removed', [dialogText('a\u2068b'), dialogText('a\u2069b'), dialogText('\u2069\u2068x\u2069\u2068')], ['ab', 'ab', '\u200E\u202Ax\u202C\u200E']);
   eq('author name on records: no invisible characters', [nameTag('\u202EJana\u200B'), nameTag('\u200B')], ['Jana', undefined]);
