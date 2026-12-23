@@ -432,6 +432,7 @@ v.init();
   wA2.v.stop();
   wA2.v.dlg.close();
   eq('recorded under its own project', [wA2.v.records[0]?.id, wA2.v.records[0]?.title, wA2.v.records[0]?.words], [id2, 'TC-dlouhy', 15]);
+  eq('…nothing left stored (it moved to the window\'s own key when its project was opened)', storedIds(), []);
 
   // The first window took it without its project before the window with it was opened (windows open one by
   // one after a restart): the window that opens its project takes it from there.
