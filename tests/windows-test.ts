@@ -27,6 +27,7 @@ eq('W1 only true is fresh', parseLaunch({ file: null, fresh: 'yes' }), { file: n
 eq('W1 a window of the last run: its backup (#369)', parseLaunch({ file: null, backup: 'k3x9', fresh: true }), { file: null, backup: 'k3x9', fresh: true });
 for (const bad of ['', 'v1', 'K3', 'a-b', '../x', 'a'.repeat(41), 7]) eq(`W1 backup ${JSON.stringify(bad)} → none`, parseLaunch({ file: null, backup: bad, fresh: true }).backup, null);
 eq('W1 never a file and a backup: the file', parseLaunch({ file: '/d/a.json', backup: 'k3', fresh: true }), { file: '/d/a.json', backup: null, fresh: true });
+eq('W1 the run of the app (#532): kept when it is one, else none', [parseLaunch({ file: null, fresh: true, run: '1a2c-18f3e9' }).run, ...['', 'A1', 'x y', 'a'.repeat(65), 7].map((run) => parseLaunch({ file: null, fresh: true, run }).run)], ['1a2c-18f3e9', undefined, undefined, undefined, undefined, undefined]);
 for (const bad of [null, undefined, 'x', 3, [], { file: 7 }]) eq(`W1 unexpected answer ${JSON.stringify(bad)} → plain`, parseLaunch(bad).file, null);
 
 // ------------------------------------------------------------------ W2 – asking for it
