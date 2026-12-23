@@ -140,6 +140,7 @@ export class SprintView {
   private readonly freeKey = `${ACTIVE_KEY}:free:${this.owner}`;
   /** Sprints of gone windows may wait for this window's project (from the start until ADOPT_WAIT_MS). */
   private waiting = false;
+  private waitTimer = 0;
   /** Taken without its project open here (#532): another project's numbers are never counted into it. */
   private foreign = false;
 
@@ -254,7 +255,7 @@ export class SprintView {
     for (let a = this.adopt(due); a && !this.active; a = this.adopt(due)) this.take(a, true);
     // The others go to the window that opens their project (`report`), else to the first one after a while.
     this.waiting = !this.active && this.adopt(() => true, true) !== null;
-    if (this.waiting) window.setTimeout(() => this.adoptAny(), ADOPT_WAIT_MS);
+    if (this.waiting) this.waitTimer = window.setTimeout(() => this.adoptAny(), ADOPT_WAIT_MS);
     this.paint();
     this.schedule();
   }
@@ -264,7 +265,7 @@ export class SprintView {
     const w = wake(a, this.now());
     this.active = w.sprint;
     this.foreign = foreign;
-    this.waiting = false;
+    this.stopWaiting();
     this.store();
     if (dueEnd(w.sprint, this.now())) {
       this.end(w.sprint.goal.kind === 'time' ? 'time' : 'words');
@@ -276,10 +277,17 @@ export class SprintView {
     this.schedule();
   }
 
+  /** This window no longer takes a sprint of a gone window (it has one, or the while is over). */
+  private stopWaiting() {
+    this.waiting = false;
+    window.clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+  }
+
   /** No window opened the project of a sprint left by a gone window: this one takes it (#532). */
   private adoptAny() {
     if (!this.waiting) return;
-    this.waiting = false;
+    this.stopWaiting();
     if (this.active) return;
     const a = this.adopt(() => true);
     if (a) this.take(a, true);
@@ -327,6 +335,7 @@ export class SprintView {
 
   start(goal: SprintGoal) {
     if (this.active) return this.host.say('Sprint už běží – nejdřív ho ukončete.');
+    this.stopWaiting(); // its own sprint: a gone window's one is left for another window
     this.err('');
     // The base is the script as it is now (typing not yet tracked is counted before the start).
     let at: Measure | null = null;

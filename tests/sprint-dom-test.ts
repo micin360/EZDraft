@@ -37,6 +37,7 @@ const storedIds = () =>
     .map((k) => (JSON.parse(localStorage.getItem(k)!) as { id: string }).id);
 
 /** A window of the app: by default with the shared `project` / `words` / `eighths` (`numbers` = its own project). */
+const views: InstanceType<typeof SprintView>[] = [];
 function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), title: 'Film <b>', words, eighths })) {
   const mine: string[] = [];
   const bar = document.createElement('footer');
@@ -56,6 +57,7 @@ function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), tit
     chip,
     bar,
   );
+  views.push(v);
   return { v, chip, bar, said: mine, report: () => v.report(numbers()) };
 }
 const typed = (v: InstanceType<typeof SprintView>, w: number, e = eighths) => {
@@ -480,5 +482,7 @@ v.init();
 }
 
 await settle();
+// Windows still waiting for a gone window's sprint (#532): their while ends with the test.
+for (const x of views) x['stopWaiting']();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 if (fails) process.exitCode = 1;
