@@ -9,7 +9,7 @@
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
 import { APP_LEVEL, follows, nextRev } from '../src/caps';
-import { CAREFUL_SENTENCE } from '../src/local/merge';
+import { CAREFUL_SENTENCE, TAKEN_SENTENCE } from '../src/local/merge';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { valueHash } from '../src/conflicts';
 
@@ -4960,6 +4960,31 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(B, 'Pryč.');
     eq('#69 fallback: a vanished file is reported, not re-created', [await B.store.save(), files.has(path), B.store.error], [false, false, FILE_MISSING_MSG]);
     nativeFs = true;
+  }
+
+  // #554: a cautious merge that took a silent value from the copy (a card's position) never says "nothing lost" – it
+  // says those values came from the other version.
+  {
+    const A = win('M554', false);
+    const path = pathOf('Kopie554');
+    writeFile(path, JSON.stringify(projectNamed('Kopie554', 'Základ.')));
+    await openIn(A, path);
+    const beat = { id: 'k1', title: 'K', text: '', color: '', laneId: A.shown.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] };
+    A.shown = { ...A.shown, beatBoard: { ...A.shown.beatBoard, beats: [beat], canvas: { ...A.shown.beatBoard.canvas, pos: { k1: { x: 10, y: 10 } } } } };
+    type(A, 'První uložení.');
+    eq('#554 silent: saved', await A.store.save(), true);
+    const copy = normalizeProject(JSON.parse(files.get(path)!));
+    type(A, 'Uloženo před kopií.');
+    eq('#554 silent: saved again', await A.store.save(), true);
+    copy.beatBoard.canvas.pos = { k1: { x: 300, y: 10 } };
+    copy.rev = { ...copy.rev!, version: copy.rev!.version + 3 };
+    writeFile(path, JSON.stringify(copy));
+    const d0 = A.notices.length;
+    type(A, 'Psáno potom.');
+    eq('#554 silent: saved (merged)', await A.store.save(), true);
+    for (let i = 0; i < 200 && A.notices.length === d0; i++) await wait(5);
+    const msg = A.notices[d0] ?? '';
+    eq('#554 silent: the position from the copy; told so, never "nothing lost"', [normalizeProject(JSON.parse(files.get(path)!)).beatBoard.canvas.pos?.k1, msg.includes(TAKEN_SENTENCE), /nic se neztratilo/i.test(msg)], [{ x: 300, y: 10 }, true, false]);
   }
 
   // #548 (the owner's test of #377, step 13): the file replaced by a copy made before this window's last save

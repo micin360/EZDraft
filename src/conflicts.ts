@@ -413,7 +413,11 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
   } else if (col === 'scenenums') return { obj: p.sceneLock.numbers as unknown as Record<string, unknown>, key: item };
   else if (col === 'btype') return p.beatBoard.canvas?.type ? { obj: p.beatBoard.canvas.type as Record<string, unknown>, key: item } : null;
-  else if (col === 'bseq') {
+  else if (col === 'wmark') {
+    // The status of the script / a scene (#554): the mark's `s` (a status id).
+    const m = p.work?.marks && Object.prototype.hasOwnProperty.call(p.work.marks, item) ? p.work.marks[item] : undefined;
+    return m && place.field === 's' ? { obj: m as unknown as Record<string, unknown>, key: 's' } : null;
+  } else if (col === 'bseq') {
     // A sequence's name (D-142): a missing name is an empty one (the field is left out when empty).
     const q = p.beatBoard.canvas?.seq && Object.prototype.hasOwnProperty.call(p.beatBoard.canvas.seq, item) ? p.beatBoard.canvas.seq[item] : undefined;
     return q && place.field === 'n' ? { obj: q as unknown as Record<string, unknown>, key: 'n' } : null;
@@ -528,6 +532,17 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return 'Číslo scény';
     case 'btype':
       return 'Typ kartičky';
+    case 'wmark': {
+      // The status of the script / a scene (#554): „Scénář · stav“, „Scéna 3 · stav“.
+      if (pl.item === 'p') return 'Scénář · stav';
+      const id = pl.item.startsWith('s:') ? pl.item.slice(2) : '';
+      let n = 0;
+      for (const b of p.blocks) {
+        if (b.type === 'scene') n++;
+        if (b.id === id) return `Scéna ${n} · stav`;
+      }
+      return 'Scéna · stav';
+    }
     case 'bseq':
       return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n || 'Bez názvu'}“ · název`;
     case 'f':
@@ -545,6 +560,18 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     default:
       return `${pl.col} · ${sub}`;
   }
+}
+
+/**
+ * A version of a record as shown in the list: a status (#554) by its name – the record keeps its id (what „use the
+ * other“ writes); other values as they are.
+ */
+export function shownVersion(p: Project, c: MergeConflict, v: string): string {
+  if (c.place?.col === 'wmark' && c.place.field === 's' && v) {
+    const st = p.work?.statuses.find((x) => x.id === v);
+    return st ? st.name || 'Bez názvu' : 'smazaný stav';
+  }
+  return v;
 }
 
 /** The value at a record's place as the record writes it (text as is, other values as JSON). */
