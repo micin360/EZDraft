@@ -3,7 +3,8 @@
 // fake IndexedDB, in-memory Web Locks, a fake localStorage and a fake Drive (no network). What is checked
 // is what ends up stored: the backup slots byte for byte, the Drive outbox, Drive's content, the locks.
 import './offline-setup';
-import { newProject, normalizeProject, Project } from '../src/types';
+import { emptyMeta, newProject, normalizeProject, Project } from '../src/types';
+import { toFdx } from '../src/fdx';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
 import type { LockApi } from '../src/local/projectlock';
@@ -1286,6 +1287,9 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const before = F.w.shown;
   await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
   eq('FDX: a refused file opens nothing, told why', [F.w.shown === before, F.w.notes.some((n) => n.includes('DTD'))], [true, true]);
+  // A format template (#356, D-178): an FDX exported as a stage play opens as one, and says so.
+  await F.opener.openChosen(async () => ({ path: null, name: 'hra.fdx', content: toFdx(emptyMeta(), [{ id: 'c', type: 'character', text: 'PETR' }, { id: 'd', type: 'dialogue', text: 'Ahoj.' }], undefined, undefined, undefined, 'playcz') }));
+  eq('FDX: a stage play opens with its template, the note says which', [F.w.shown.pageLayout?.format, F.w.notes.some((n) => n.includes('šablona formátu Divadelní hra (český rukopis)'))], ['playcz', true]);
 }
 
 {

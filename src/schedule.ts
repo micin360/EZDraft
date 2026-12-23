@@ -3,7 +3,7 @@
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
-import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, withoutNotes } from './paginate';
+import { blockLines, linesPerPage, spaceBefore, textLines, type PageRules, withoutNotes } from './paginate';
 import { dualPairs, dualWidth } from './dual';
 import { isOmittedScene, parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
@@ -44,9 +44,9 @@ export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | '
   for (let k = 0; k < part.length; k++) {
     const d = pairs.get(k);
     if (d) {
-      lines += (k ? SPACE_BEFORE.character : 0) + Math.max(col(d.start, d.mid), col(d.mid, d.end));
+      lines += (k ? spaceBefore('character', rules) : 0) + Math.max(col(d.start, d.mid), col(d.mid, d.end));
       k = d.end - 1;
-    } else if (part[k].type !== 'note') lines += (k ? SPACE_BEFORE[part[k].type] : 0) + blockLines(part[k], rules);
+    } else if (part[k].type !== 'note') lines += (k ? spaceBefore(part[k].type, rules) : 0) + blockLines(part[k], rules);
   }
   return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }

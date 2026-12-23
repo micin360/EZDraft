@@ -6,11 +6,27 @@
  */
 import type { PageRules, Pagination } from './paginate';
 import { getSetting, setSetting } from './settings';
+import { formatCss } from './scriptformats';
 
-/** The width preset as a CSS variable (paper.css `--full-w`); Standard = none (6in from the stylesheet). */
+/**
+ * The width preset as a CSS variable (paper.css `--full-w`); Standard = none (6in from the stylesheet). The
+ * format template (#356, D-178) as `data-format` – its CSS (scriptformats.ts formatCss) is added to the page once.
+ */
 export function setRulesVars(el: HTMLElement, rules: PageRules) {
   if (rules.width === 61) el.style.setProperty('--full-w', '6.1in');
   else el.style.removeProperty('--full-w');
+  if (rules.format) {
+    addFormatCss(el.ownerDocument);
+    el.dataset.format = rules.format;
+  } else delete el.dataset.format;
+}
+
+function addFormatCss(doc: Document) {
+  if (doc.getElementById('format-templates')) return;
+  const style = doc.createElement('style');
+  style.id = 'format-templates';
+  style.textContent = formatCss();
+  doc.head.append(style);
 }
 
 /** The width presets: value, name, hint (Nastavení, Soubor › Stránky). */

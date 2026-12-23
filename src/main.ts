@@ -9,6 +9,7 @@ import { WorkApp } from './workapp';
 import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
+import { applyFormatStep, defaultFormat, FORMAT_LOCKED_MSG, FORMATS, formatOf, formatSpec, formatStep, type FormatId } from './scriptformats';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { FocusView } from './focusview';
@@ -92,7 +93,7 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
+import { cleanPageLock, metaWithPid, newPid, projectPid, STANDARD_GEOMETRY } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -1111,6 +1112,9 @@ registerProjectSettings({
     const s = dualSplitStep(state.project, split);
     return s ? pageLayoutStep(s) : undefined;
   },
+  format: () => formatOf(state.project),
+  formatLocked: () => (state.project.pageLock ? FORMAT_LOCKED_MSG : null),
+  setFormat: (id) => chooseFormat(id),
   readOnly: isReadOnly,
 });
 
@@ -1227,13 +1231,16 @@ const tableRead = new TableReadView({
 function sprintRemote() {
   sprintView.remote(() => {
     const blocks = editor.getBlocks();
-    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+    // The pages as the status bar counts them (the project's rules and format template, #356).
+    return sprintNumbers(blocks, pagesOf(state.project, blocks));
   });
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
   const p = state.project;
-  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+  // Another format template (#356) is another layout: its pages are not written pages.
+  const format = pageRules(p).format;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -1250,7 +1257,43 @@ function pagesMenu(): MenuItem[] {
       ? { label: 'Odemknout strany…', disabled: isReadOnly(), action: () => void unlockPagesNow() }
       : { label: 'Zamknout strany', disabled: isReadOnly(), action: () => lockPagesNow() },
     { label: 'Dvojitý dialog přes stranu', submenu: pageRulesMenu().duals },
+    { label: 'Šablona formátu', submenu: formatMenu() },
   ];
+}
+
+/** The format templates (#356, D-178): the one in use ticked; none while the pages are locked (D-169). */
+function formatMenu(): MenuItem[] {
+  const p = state.project;
+  const cur = formatOf(p);
+  const off = isReadOnly() || !!p.pageLock;
+  return [
+    ...(p.pageLock ? [{ label: FORMAT_LOCKED_MSG, disabled: true }] : []),
+    ...FORMATS.map((f) => ({ label: f.id === cur ? `${f.name} ✓` : f.name, disabled: off || f.id === cur, action: () => void chooseFormat(f.id) })),
+    { label: `Obnovit výchozí šablonu (${formatSpec(defaultFormat(p)).name})`, disabled: off || cur === defaultFormat(p), action: () => void chooseFormat(defaultFormat(p)) },
+  ];
+}
+
+/** Chooses a format template: one step of Zpět / Znovu (a film sets its paper too); refused while the pages are locked. */
+function chooseFormat(id: FormatId): boolean {
+  if (layoutLocked()) return false;
+  const locked = () => !!state.project.pageLock && (showNotice(FORMAT_LOCKED_MSG, 0), true);
+  if (locked()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const s = formatStep(state.project, id);
+  if (!s) return true;
+  applyFormatStep(state.project, s, 'redo');
+  const run = (dir: 'undo' | 'redo') => {
+    if (locked()) return;
+    if (applyFormatStep(state.project, s, dir) === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    else titleChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
+  pageTarget.recorded();
+  titleChanged();
+  // A film changes the paper too: said, so the page count changing is no surprise.
+  if (s.size) showNotice(`Šablona ${formatSpec(id).name} – papír ${s.size.to === 'letter' ? 'US Letter' : 'A4'}. Zpět (Ctrl+Z) vrátí obojí.`, 0);
+  return true;
 }
 
 /**
@@ -2794,7 +2837,7 @@ function refresh() {
   state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
   setRulesVars($('#paper-wrap'), rules);
-  editor.applyPagination(pag);
+  editor.applyPagination(pag, rules);
   dualUi?.update();
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
@@ -3143,7 +3186,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
-  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format);
   return toFountain(out.meta, out.blocks, groupMarks(out.textMarks));
 }
 
@@ -3300,6 +3343,7 @@ async function importVersionFile(): Promise<string | null> {
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks;
+      if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // its format template (#356)
       p = normalizeProject(JSON.parse(JSON.stringify(p)));
     } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
@@ -3997,7 +4041,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
     const format = opts.format === 'pdf' ? 'txt' : opts.format;
     const content =
       format === 'fdx'
-        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions)
+        ? toFdx(meta, out.blocks, out.sceneLock, groupMarks(out.textMarks), out.revisions, pageRules(out).format)
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(

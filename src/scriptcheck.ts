@@ -4,7 +4,7 @@
  * undoable step; nothing else in the project is changed. Findings hidden by the user are kept only on
  * this device (`aidraft.check.ignored`), keyed by an id that changes when the checked text changes.
  */
-import { ELEMENT_LABELS, uid, type Block, type Project } from './types';
+import { cleanPageLayout, ELEMENT_LABELS, uid, type Block, type Project } from './types';
 import { characterName, isOmittedHeading, parseHeading, SCENE_RE, sceneLabels } from './scenes';
 import { entityKeys } from './bible';
 import { iso, stripInvisible } from './shorttext';
@@ -289,6 +289,8 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
     ({ id: `${kind}:${b.id}:${h36(b.type + '\n' + b.text)}`, kind, severity: severityOf(kind), blockId: b.id, where, text });
   const add = (kind: CheckKind, b: Block, where: string, text: string) => out.push(mk(kind, b, where, text));
 
+  // A stage play (#356, D-178): its scenes are „1. OBRAZ“, „DRUHÉ DĚJSTVÍ“ – no INT./EXT., no time of day.
+  const stage = !!cleanPageLayout(p.pageLayout)?.format;
   const labels = sceneLabels(blocks, p.sceneLock);
   const names = new Map<string, Seen>();
   const places = new Map<string, Seen>();
@@ -363,9 +365,9 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
         continue;
       }
       textChecks(b);
-      if (!SCENE_RE.test(text)) add('heading-prefix', b, where, `Záhlaví ${iso(text)} nezačíná INT., EXT. ani jinou předponou.`);
+      if (!stage && !SCENE_RE.test(text)) add('heading-prefix', b, where, `Záhlaví ${iso(text)} nezačíná INT., EXT. ani jinou předponou.`);
       const h = parseHeading(text);
-      if (!h.time && !GAME_RE.test(text)) add('heading-time', b, where, `Záhlaví ${iso(text)} nemá denní dobu (např. „– DEN“).`);
+      if (!stage && !h.time && !GAME_RE.test(text)) add('heading-time', b, where, `Záhlaví ${iso(text)} nemá denní dobu (např. „– DEN“).`);
       if (h.location) note(places, h.location, b.id, where);
       continue;
     }

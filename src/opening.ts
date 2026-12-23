@@ -1,7 +1,7 @@
 // Opening projects and the window's crash-recovery backup, without any DOM (#37, #68): main.ts gives
 // the UI steps (loading into the editor, dialogs, messages) as callbacks, so these rules run in tests
 // with the real ProjectStore and WindowBackups.
-import { newProject, normalizeProject, Project } from './types';
+import { newProject, normalizeProject, Project, STANDARD_GEOMETRY } from './types';
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
@@ -1051,6 +1051,7 @@ export class ProjectOpener {
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks; // formatting (#353)
+      if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // the file's format template (#356)
       applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
