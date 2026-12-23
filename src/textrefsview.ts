@@ -158,7 +158,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const ro = host.readOnly();
     const gone = !refById(host.project(), c.ref);
     return [
-      { label: 'Upravit citaci…', disabled: ro, action: () => void edit(c, raw) },
+      { label: 'Upravit citaci…', disabled: ro, action: () => edit(c, raw) },
       { label: 'Otevřít zdroj', disabled: gone, action: () => host.openRef(c.ref) },
       { separator: true, label: '' },
       {
@@ -175,17 +175,18 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     ];
   };
 
-  const edit = async (c: TextCite, raw: string) => {
+  const edit = (c: TextCite, raw: string) => {
     const p = host.project();
     if (!researchOf(p).refs.length) return host.say('Rešerše nemá žádné zdroje – přidejte je v pracovišti Rešerše (Alt+9).');
-    const got = await pickSource(p, { edit: true, ref: c.ref, locator: c.locator });
-    f.focus();
-    if (!got) return;
-    const now = findNow(c, raw);
-    const r = refById(host.project(), got.ref);
-    const mark = r && citeMark(host.project(), r, got.locator);
-    if (!now || !mark) return host.say('Citace se mezitím změnila – zkuste to znovu.');
-    write(replaceCite(f.value, now, mark), now.start + mark.length);
+    pickSource(p, { edit: true, ref: c.ref, locator: c.locator }, (got) => {
+      f.focus();
+      if (!got) return;
+      const now = findNow(c, raw);
+      const r = refById(host.project(), got.ref);
+      const mark = r && citeMark(host.project(), r, got.locator);
+      if (!now || !mark) return host.say('Citace se mezitím změnila – zkuste to znovu.');
+      write(replaceCite(f.value, now, mark), now.start + mark.length);
+    });
   };
 
   const insert = () => {
@@ -200,7 +201,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
     const e = f.selectionEnd ?? s;
     const before = f.value;
     closeSug();
-    void pickSource(p, { quote: before.slice(s, e) }).then((got) => {
+    pickSource(p, { quote: before.slice(s, e) }, (got) => {
       f.focus();
       if (!got) return;
       const r = refById(host.project(), got.ref);

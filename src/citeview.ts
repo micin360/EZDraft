@@ -173,29 +173,30 @@ export class CiteMarks {
   private openDialog(c: Citation | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
     this.dlg?.remove();
     const quote = (c?.quote ?? anchor?.quote ?? '').trim();
-    const got = pickSource(this.host.project(), { edit: !!c, quote, ref: c?.ref, locator: c?.locator }, (d) => (this.dlg = d));
-    void got.then((r) => {
+    pickSource(this.host.project(), { edit: !!c, quote, ref: c?.ref, locator: c?.locator }, (r) => {
       this.dlg = null;
       if (r) {
         if (c) this.host.step((q) => updateCite(q, c.id, { ref: r.ref, locator: r.locator }));
         else if (anchor) this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));
       }
       this.host.editor.restoreCaret();
-    });
+    }, (d) => (this.dlg = d));
   }
 }
 
 /**
  * The dialog choosing a source of the research and the place in it (D-149; also for citations in the text of
- * cards and Bible entries – D-194): resolves with the chosen source and place, null = cancelled. `quote` =
- * the cited text shown above (none = not shown); `opened` gets the dialog (to close it from outside).
+ * cards and Bible entries – D-194): `done` gets the chosen source and place when the dialog closes (null =
+ * cancelled). `quote` = the cited text shown above (none = not shown); `opened` gets the dialog.
  */
 export function pickSource(
   p: Pick<Project, 'research'>,
   opts: { edit?: boolean; quote?: string; ref?: string; locator?: string },
+  done: (r: { ref: string; locator: string } | null) => void,
   opened?: (d: HTMLDialogElement) => void,
-): Promise<{ ref: string; locator: string } | null> {
-  return new Promise((resolve) => {
+): void {
+  {
+    const resolve = done;
     let result: { ref: string; locator: string } | null = null;
     const d = h('dialog', 'prompt-dialog cite-dialog');
     const form = h('form');
@@ -262,7 +263,10 @@ export function pickSource(
       }
       result = { ref: list.value, locator: loc.value.trim() };
     });
+    let closed = false;
     d.addEventListener('close', () => {
+      if (closed) return;
+      closed = true;
       d.remove();
       resolve(result);
     });
@@ -270,6 +274,6 @@ export function pickSource(
     opened?.(d);
     d.showModal();
     search.focus();
-  });
+  }
 }
 

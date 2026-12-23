@@ -36,7 +36,7 @@ export interface TextCite {
 
 /** The citation marks of a text, in order. */
 export function textCites(text: string): TextCite[] {
-  if (!text.includes('[@')) return [];
+  if (typeof text !== 'string' || !text.includes('[@')) return [];
   const out: TextCite[] = [];
   for (const m of text.matchAll(citeTokenRe())) {
     const loc = m[3]?.trim();
@@ -247,8 +247,8 @@ export function textCiteUsage(p: Pick<Project, 'beatBoard' | 'bible'>, id: strin
       out.count += n;
     }
   };
-  for (const b of p.beatBoard.beats) scan(b.text, out.beats, b.id);
-  for (const e of p.bible.entities) scan(e.description, out.entities, e.id);
+  for (const b of p.beatBoard?.beats ?? []) scan(b.text ?? '', out.beats, b.id);
+  for (const e of p.bible?.entities ?? []) scan(e.description ?? '', out.entities, e.id);
   return out;
 }
 
@@ -258,8 +258,8 @@ export function textCiteCounts(p: Pick<Project, 'beatBoard' | 'bible'>): Map<str
   const add = (text: string) => {
     for (const c of textCites(text)) out.set(c.ref, (out.get(c.ref) ?? 0) + 1);
   };
-  for (const b of p.beatBoard.beats) add(b.text);
-  for (const e of p.bible.entities) add(e.description);
+  for (const b of p.beatBoard?.beats ?? []) add(b.text ?? '');
+  for (const e of p.bible?.entities ?? []) add(e.description ?? '');
   return out;
 }
 
