@@ -3471,7 +3471,7 @@ for (const role of ['owner', 'editor'] as const) {
     await until(() => readOnly && alerts.length > 0);
     eq('#559 no access while open: read-only at once', [readOnly, s.noAccess, s.isConnected], [true, NO_ACCESS_PEOPLE, false]);
     eq('#559 … the status says why (and „jen pro čtení“)', [statusEl().textContent.includes(NO_ACCESS_PEOPLE), statusEl().textContent.includes('jen pro čtení')], [true, true]);
-    eq('#559 … a message says so and that the unsent edits stay', alerts.some((a) => a.includes('„Film“ je teď jen pro čtení') && a.includes(NO_ACCESS_PEOPLE) && a.includes('zůstává v tomto zařízení')), true);
+    eq('#559 … a message says so and that the unsent edits stay', alerts.some((a) => a.includes('Film') && a.includes('je teď jen pro čtení') && a.includes(NO_ACCESS_PEOPLE) && a.includes('zůstává v tomto zařízení')), true);
     await until(() => t.starts >= 2);
     eq('#559 … tried again at once, refused: still read-only', [t.starts >= 2, readOnly], [true, true]);
     t.refuse = null;

@@ -778,7 +778,10 @@ export class ProjectsHub {
               p.title,
               `sdílí ${p.ownerName || 'kolega'} · ${sharedAccess(p)}`,
               // Still here after it (the opening failed – no access any more, #560): the lists are read again.
-              p.link === 'off' && !p.member ? null : () => void this.host.openShared(p.id).then(() => this.visible && this.reload()),
+              p.link === 'off' && !p.member ? null : () =>
+                    void this.host.openShared(p.id).then(() => {
+                      if (this.visible) void this.reload();
+                    }),
             );
             card.classList.add('shared');
             const sb = this.statusBadge(`share:${p.id}`);
