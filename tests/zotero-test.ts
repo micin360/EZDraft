@@ -12,7 +12,10 @@ import {
   readQuote,
   readReply,
   readUpdate,
+  resetZoteroBackoff,
+  desktopTransport,
   webTransport,
+  ZOTERO_MAX_TOTAL,
   ZoteroClient,
   ZoteroError,
   zoteroLinks,
@@ -21,13 +24,14 @@ import {
   zoteroSummaryText,
   refSum,
   noteSum,
+  type ZoteroEntry,
   type ZoteroReply,
   type ZoteroSource,
   type ZoteroTransport,
 } from '../src/zotero';
 import { secretStore, SecretError, validSecret, withWebSecret } from '../src/secrets';
 import { applyResearchStep, diffResearch, researchEntries, researchOf } from '../src/research';
-import { newProject, normalizeProject, RNOTE_QUOTE_MAX, type Project } from '../src/types';
+import { newProject, normalizeProject, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, type Project } from '../src/types';
 import { applyImport, parseCslJson } from '../src/refimport';
 
 let fails = 0;
@@ -61,8 +65,8 @@ eq(
 eq('queries: known parameters by their rules', [zoteroQueryOk([['format', 'json'], ['include', 'data,csljson'], ['limit', '100'], ['q', 'Čapek & spol.']]), zoteroQueryOk([['itemKey', 'ABCD2345,EFGH6789']])], [true, true]);
 eq(
   '… anything else refused',
-  [[['format', 'atom']], [['limit', '101']], [['key', FAKE_KEY]], [['q', 'a\nb']], [['format', 'json'], ['format', 'keys']], [['itemKey', 'abcd2345']], [['start', '-1']]].map((q) => zoteroQueryOk(q as [string, string][])),
-  [false, false, false, false, false, false, false],
+  [[['format', 'atom']], [['limit', '101']], [['key', FAKE_KEY]], [['q', 'a\nb']], [['format', 'json'], ['format', 'keys']], [['itemKey', 'abcd2345']], [['start', '-1']], [['q', 'a\u007fb']], [['q', 'a\u0085b']], [['q', 'x'.repeat(201)]]].map((q) => zoteroQueryOk(q as [string, string][])),
+  [false, false, false, false, false, false, false, false, false, false],
 );
 
 // ---------------------------------------------------------------- the key never comes back
@@ -109,6 +113,10 @@ eq(
   eq('… the key info comes back without the key', [r.body.includes(FAKE_KEY), r.body.includes('someone'), r.backoff, r.retryAfter, r.total], [false, false, 3, undefined, 0]);
   const r2 = await t('web', '/users/1/items', [['q', 'a&b=c#d']]);
   eq('… a query is encoded, never part of the path', [new URL(calls[1].url).pathname, new URL(calls[1].url).searchParams.get('q'), r2.status], ['/users/1/items', 'a&b=c#d', 200]);
+  const failing = webTransport((async () => ({ status: 200, headers: new Headers(), text: () => Promise.reject(Object.assign(new Error('t'), { name: 'TimeoutError' })) })) as unknown as typeof fetch);
+  await rejects('… a body cut by the time limit: timeout', () => failing('web', '/users/1/items', []), 'timeout');
+  const huge = webTransport((async () => new Response('[]', { status: 200, headers: { 'Content-Length': String(6 * 1024 * 1024) } })) as unknown as typeof fetch);
+  await rejects('… an answer over 5 MB (Content-Length): too big', () => huge('web', '/users/1/items', []), 'too-big');
   await secretStore().remove('zotero');
 }
 
@@ -142,6 +150,8 @@ const groupsOf = (list: { id: number; name: string }[]) => ok(list.map((g) => ({
   await rejects('a key that can write to the library: refused (D-193)', () => lib({ user: { library: true, write: true } }), 'write-key');
   await rejects('… one that can write to a group: refused too', () => lib({ user: { library: true }, groups: { all: { library: true, write: true } } }), 'write-key');
   await rejects('… one group of many writable: refused', () => lib({ user: { library: true }, groups: { '12': { library: true, write: false }, '13': { library: true, write: true } } }), 'write-key');
+  await rejects('… write given other than as true: refused too', () => lib({ user: { library: true, write: 1 } }), 'write-key');
+  await rejects('… a group written as "true": refused', () => lib({ user: { library: true }, groups: { '12': { library: true, write: 'true' } } }), 'write-key');
   await rejects('… no access to any library', () => lib({ user: { library: false } }), 'no-library');
   eq('… read-only, own library only', await lib({ user: { library: true, notes: true } }), [{ lib: 'u', name: 'Moje knihovna' }]);
   eq(
@@ -163,7 +173,7 @@ const groupsOf = (list: { id: number; name: string }[]) => ok(list.map((g) => ({
 
 // ---- the local program: its answer must be Zotero's; the key is never sent there
 {
-  const notZotero = [ok('<html>Hello</html>'), ok({ items: [] }), ok('"x"')];
+  const notZotero = [ok('<html>Hello</html>'), ok({ items: [] }), ok('"x"'), ok([1, 2]), ok([{ x: 1 }]), { status: 404, body: '[]' }];
   for (const [i, r] of notZotero.entries()) await rejects(`local: another program answering (${i + 1}) = not Zotero`, () => new ZoteroClient(fake(() => r).t, 'local').libraries(), 'not-zotero');
   await rejects('local: 403 = the API not turned on', () => new ZoteroClient(fake(() => ({ status: 403, body: 'Local API is not enabled' })).t, 'local').libraries(), 'local-off');
   const f = fake((p) => (p === '/users/0/items/top' ? ok([]) : p === '/users/0/groups' ? groupsOf([{ id: 5, name: 'Lab' }]) : undefined));
@@ -183,7 +193,9 @@ const groupsOf = (list: { id: number; name: string }[]) => ok(list.map((g) => ({
 }
 {
   const { opts } = clock();
-  await rejects('429 three times: busy (no endless retry)', () => new ZoteroClient(fake(() => ({ status: 429, body: '', retryAfter: 1 })).t, 'local', opts).get('/users/0/items'), 'busy');
+  let tries = 0;
+  await rejects('429 three times: busy (no endless retry)', () => new ZoteroClient(fake(() => (tries++, { status: 429, body: '', retryAfter: 1 })).t, 'local', opts).get('/users/0/items'), 'busy');
+  eq('… exactly 3 requests', tries, 3);
   const { c: c2, opts: o2 } = clock();
   const e = await new ZoteroClient(fake(() => ({ status: 503, body: '', retryAfter: 600 })).t, 'local', o2).get('/users/0/items').catch((x: ZoteroError) => x);
   eq('503 + a long Retry-After: no wait, busy with the time', [e instanceof ZoteroError && e.kind, e instanceof ZoteroError && e.n, c2.slept, e instanceof ZoteroError && /600 s/.test(e.message)], ['busy', 600, [], true]);
@@ -195,12 +207,38 @@ const groupsOf = (list: { id: number; name: string }[]) => ok(list.map((g) => ({
   await cl.get('/users/0/items');
   await cl.get('/users/0/items');
   eq('Backoff 5: the next request waits 5 s', c.slept, [5000]);
+  resetZoteroBackoff();
+}
+{
+  // Zotero's Backoff holds for the next client too (a dialog opened again).
+  const { c, opts } = clock();
+  await new ZoteroClient(fake(() => ok([], { backoff: 4 })).t, 'local', opts).get('/users/0/items');
+  const waits: number[] = [];
+  await new ZoteroClient(fake(() => ok([])).t, 'local', { ...opts, onWait: (s) => waits.push(s) }).get('/users/0/items');
+  eq('… kept for the next client of the same source, told to onWait', [c.slept, waits], [[4000], [4]]);
+  resetZoteroBackoff();
+}
+{
+  const { c, opts } = clock();
+  let n = 0;
+  await new ZoteroClient(fake(() => (++n === 1 ? { status: 503, body: '', retryAfter: 2, backoff: 9 } : ok([]))).t, 'local', opts).get('/users/0/items');
+  eq('503 with Retry-After 2 and Backoff 9: Retry-After waited first, then the rest of the Backoff', [c.slept, n], [[2000, 7000], 2]);
+  resetZoteroBackoff();
+}
+{
+  const big = 'x'.repeat(4 * 1024 * 1024);
+  await rejects('at most 100 MB read in one action', async () => {
+    const cl = new ZoteroClient(fake(() => ok(big)).t, 'local');
+    for (let i = 0; i < 30; i++) await cl.get('/users/0/items');
+  }, 'too-big');
+  eq('… the limit', ZOTERO_MAX_TOTAL, 100 * 1024 * 1024);
 }
 {
   const { opts } = clock();
   const cl = new ZoteroClient(fake(() => ok([], { backoff: 3600 })).t, 'local', opts);
   await cl.get('/users/0/items');
   await rejects('… a Backoff of an hour: the next request ends the action', () => cl.get('/users/0/items'), 'busy');
+  resetZoteroBackoff();
 }
 await rejects('5xx = a server error', () => new ZoteroClient(fake(() => ({ status: 500, body: '' })).t, 'local').get('/users/0/items'), 'server');
 await rejects('a path outside the list never reaches the transport', () => new ZoteroClient(fake(() => ok([])).t, 'local').get('/users/0/items/ABCD2345'), 'refused');
@@ -230,6 +268,14 @@ eq(
   const ann = readQuote(it({ itemType: 'annotation', annotationType: 'highlight', annotationText: '„Film je čas.“', annotationComment: '<p>Důležité</p>', annotationPageLabel: '12' }));
   eq('a highlight: quotation, comment, page', ann, { key: 'NOTE2345', ver: 7, title: '„Film je čas.“', text: 'Důležité', quote: '„Film je čas.“', page: '12' });
   eq('an image without a comment, an attachment: nothing', [readQuote(it({ itemType: 'annotation', annotationType: 'image' })), readQuote(it({ itemType: 'attachment', title: 'PDF' }))], [null, null]);
+  // A huge note of Zotero's editor: its citations carry the account's address in attributes; a tag the cut
+  // ends inside must not become text.
+  const cite = '<span data-citation="%7B%22uris%22%3A%5B%22http%3A%2F%2Fzotero.org%2Fusers%2F4242%2Fitems%2FABCD2345%22%5D%7D">(Novák)</span>';
+  const filler = '<b>x</b>'.repeat(Math.floor((RNOTE_TEXT_MAX * 4 - 60) / 8));
+  const cut = readQuote(it({ itemType: 'note', note: `<p>${filler}${cite}</p>` }));
+  eq('a huge note cut inside a tag: no piece of the tag in the text', [!!cut, cut!.text.includes('users'), cut!.text.includes('<'), cut!.text.includes('4242')], [true, false, false, false]);
+  const bidi = readQuote(it({ itemType: 'annotation', annotationText: 'Film\u202E je\u200B čas', annotationPageLabel: '1\u202E2' }));
+  eq('… direction and invisible characters out of a highlight\'s title and page', [bidi?.title.includes('\u202E'), bidi?.page], [false, '12']);
   const huge = readQuote(it({ itemType: 'annotation', annotationText: 'x'.repeat(RNOTE_QUOTE_MAX * 10), annotationPageLabel: 'p'.repeat(500) }));
   eq('a huge highlight cut, a long page label cut', [huge?.quote?.length, (huge?.page ?? '').length <= 40], [RNOTE_QUOTE_MAX, true]);
 }
@@ -321,23 +367,23 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   const before = researchEntries(p);
   const keys = await cl.collectionKeys('u', 'COLL0001');
   const res = await readEntries(cl, 'u', [...keys, 'STAN0001'], 'COLL0001');
-  const sum = applyZotero(p, 'u', res.entries, '2026-12-23T10:00:00.000Z', cl.libVersion('u'));
+  const sum = applyZotero(p, 'u', res.entries, '2026-12-23T10:00:00.000Z', cl.libVersion('u'), new Set(['COLL0001']));
   const r = researchOf(p);
   const refKey = (id: string | undefined) => r.refs.find((x) => x.id === id)?.zotero?.key ?? '';
   eq('import of a collection: the sources, the non-source left out', [keys, res.skipped, r.refs.map((x) => x.title)], [['BOOK0001', 'BOOK0002'], 1, ['Střih', 'Dějiny filmu']]);
-  eq('… the file\'s duplicate linked, the other added; the library\'s version on the links', [sum.added, sum.updated, r.refs.map((x) => x.zotero && [x.zotero.lib, x.zotero.key, x.zotero.ver, x.zotero.coll, x.zotero.lv])], [1, 1, [['u', 'BOOK0002', 13, 'COLL0001', 14], ['u', 'BOOK0001', 10, 'COLL0001', 14]]]);
+  eq('… the file\'s duplicate linked, the other added; the library\'s version on the links', [sum.added, sum.linked, r.refs.map((x) => x.zotero && [x.zotero.lib, x.zotero.key, x.zotero.ver, x.zotero.coll, x.zotero.lv])], [1, 1, [['u', 'BOOK0002', 13, 'COLL0001', 14], ['u', 'BOOK0001', 10, 'COLL0001', 14]]]);
   eq(
     '… quotations: highlights with page and comment, the note; the file\'s quotation linked, not doubled',
     r.notes.map((n) => [n.quote ?? '', n.text, n.page ?? '', n.zotero?.key ?? '-', refKey(n.ref)]),
     [
-      ['Střih je rytmus.', '', '', 'ANNO0002', 'BOOK0002'],
+      ['Střih je rytmus.', '', '9', 'ANNO0002', 'BOOK0002'],
       ['Film je čas.', 'Klíčové', '5', 'ANNO0001', 'BOOK0001'],
       ['', 'Moje poznámka', '', 'NOTE0001', 'BOOK0001'],
     ],
   );
   const json = JSON.stringify(p);
   eq('nothing identifying the account in the project (user number, name, key, csl id)', [json.includes(String(UID)), json.includes('someone'), json.includes(FAKE_KEY), json.includes('api.zotero.org')], [false, false, false, false]);
-  eq('the summary', zoteroSummaryText(sum), 'Ze Zotera: přidáno 1 zdroj, aktualizováno 1 zdroj, 2 nové citáty nebo poznámky.');
+  eq('the summary', zoteroSummaryText(sum), 'Ze Zotera: přidáno 1 zdroj, propojeno 1 dříve zapsaný zdroj, 2 nové citáty nebo poznámky.');
   const step = diffResearch(before, researchEntries(p))!;
   eq('one step of Zpět takes the whole import back', [applyResearchStep(p, step, 'undo'), researchOf(p).refs.length, researchOf(p).refs.some((x) => x.zotero), researchOf(p).notes.length], [true, 1, false, 1]);
   applyResearchStep(p, step, 'redo');
@@ -363,7 +409,7 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   put({ key: 'ANNO0003', version: 24, type: 'annotation', parent: 'ATTA0001', ann: { text: 'Nový citát', page: '11' } });
   put(book('BOOK0003', 25, 'Zvuk', { colls: ['COLL0001'] }));
   const up = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
-  const s2 = applyZotero(p, 'u', up[0].entries, '2026-12-23T11:00:00.000Z', up[0].lv);
+  const s2 = applyZotero(p, 'u', up[0].entries, '2026-12-23T11:00:00.000Z', up[0].lv, up[0].listed);
   eq(
     'update: the edited source kept, the other updated, a new item of the collection added',
     [researchOf(p).refs.map((x) => [x.title, x.zotero?.ver]), s2.kept, s2.updated, s2.added, up[0].lv],
@@ -381,14 +427,28 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   pr.refs.splice(pr.refs.findIndex((x) => x.zotero?.key === 'BOOK0003'), 1);
   items.splice(items.findIndex((x) => x.key === 'BOOK0002'), 1);
   const up2 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
-  const s3 = applyZotero(p, 'u', up2[0].entries, undefined, up2[0].lv);
+  const s3 = applyZotero(p, 'u', up2[0].entries, undefined, up2[0].lv, up2[0].listed);
   eq('… gone in Zotero: kept here; deleted here: not back; nothing new', [researchOf(p).refs.map((x) => x.title), s3.added, s3.updated, s3.quotes, zoteroSummaryText(s3).startsWith('Ze Zotera není nic nového.')], [['Střih a rytmus', 'Dějiny filmu (moje úprava)'], 0, 0, 0, true]);
-  eq('links of the project by library', [...zoteroLinks(p).entries()].map(([k, v]) => [k, v.keys.length, v.colls, v.mark]), [['u', 2, ['COLL0001'], 25]]);
+  eq('links of the project by library, a collection\'s mark', [...zoteroLinks(p).entries()].map(([k, v]) => [k, v.keys.length, [...v.colls]]), [['u', 2, [['COLL0001', 25]]]]);
   // A new item added to the collection later (a newer version) still comes.
   put(book('BOOK0004', 26, 'Hudba', { colls: ['COLL0001'] }));
   const up3 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
-  const s4 = applyZotero(p, 'u', up3[0].entries, undefined, up3[0].lv);
+  const s4 = applyZotero(p, 'u', up3[0].entries, undefined, up3[0].lv, up3[0].listed);
   eq('… a later item of the collection comes', [s4.added, researchOf(p).refs.map((x) => x.title).includes('Hudba'), researchOf(p).refs.map((x) => x.title).includes('Zvuk')], [1, true, false]);
+
+  // ---- a quotation deleted here doesn't come back; a newer annotation of the same PDF does
+  const pn = researchOf(p).notes;
+  pn.splice(pn.findIndex((n) => n.zotero?.key === 'ANNO0003'), 1);
+  const up4 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
+  const s5 = applyZotero(p, 'u', up4[0].entries, undefined, up4[0].lv, up4[0].listed);
+  eq('a quotation deleted here: not back', [s5.quotes, !!noteOf('ANNO0003')], [0, false]);
+  put({ key: 'ANNO0004', version: 30, type: 'annotation', parent: 'ATTA0001', ann: { text: 'Ještě novější', page: '12' } });
+  const up5 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
+  const s6 = applyZotero(p, 'u', up5[0].entries, undefined, up5[0].lv, up5[0].listed);
+  eq('… a newer annotation comes, the deleted one still not', [s6.quotes, !!noteOf('ANNO0004'), !!noteOf('ANNO0003')], [1, true, false]);
+  const up6 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
+  const s7 = applyZotero(p, 'u', up6[0].entries, undefined, up6[0].lv, up6[0].listed);
+  eq('… and after it, nothing comes twice', [s7.quotes, s7.added, researchOf(p).notes.filter((n) => n.zotero?.key === 'ANNO0004').length], [0, 0, 1]);
 }
 
 // ---- a group's library: its own address, nothing else about it in the project
@@ -407,5 +467,129 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   eq('… the key lost the group: told, the sources kept', [up[0].lib, !!up[0].error, up[0].entries.length], ['g77', true, 0]);
 }
 
+
+// ---------------------------------------------------------------- applying: versions, the user's choices, collections
+{
+  const entry = (key: string, ver: number, title: string, extra: Partial<ZoteroEntry> = {}): ZoteroEntry => ({ key, ver, ref: { type: 'book', title, authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' }, quotes: [], ...extra });
+  const quote = (key: string, ver: number, text: string) => ({ key, ver, title: text, text: '', quote: text });
+  const p: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+  applyZotero(p, 'u', [entry('BOOK0001', 120, 'Nová', { quotes: [quote('ANNO0001', 120, 'Citát')] })], undefined, 120);
+  const older = applyZotero(p, 'u', [entry('BOOK0001', 110, 'Stará', { quotes: [{ ...quote('ANNO0001', 110, 'Starý citát') }] })], undefined, 110);
+  eq('an older version (a Zotero not synced) never overwrites a newer one', [researchOf(p).refs[0].title, researchOf(p).notes[0].quote, older.updated, older.quotesUpdated], ['Nová', 'Citát', 0, 0]);
+  const before = researchEntries(p);
+  const same = applyZotero(p, 'u', [entry('BOOK0001', 130, 'Nová', { quotes: [quote('ANNO0001', 131, 'Citát')] })], undefined, 131);
+  eq('a newer version with the same content: nothing written, nothing told', [diffResearch(before, researchEntries(p)), same.updated, same.quotesUpdated], [null, 0, 0]);
+  // The user moves the quotation to another source; Zotero changes it: its source stays the user's.
+  const other = applyZotero(p, 'u', [entry('BOOK0002', 140, 'Jiná')], undefined, 140);
+  const r = researchOf(p);
+  const otherId = r.refs.find((x) => x.zotero?.key === 'BOOK0002')!.id;
+  r.notes[0].ref = otherId;
+  applyZotero(p, 'u', [entry('BOOK0001', 150, 'Nová', { quotes: [quote('ANNO0001', 150, 'Citát změněný')] })], undefined, 150);
+  eq('a quotation moved to another source: updated, but stays where the user put it', [other.added, r.notes[0].quote, r.notes[0].ref === otherId], [1, 'Citát změněný', true]);
+  // Read because linked, deleted here while reading: not added again.
+  r.refs.splice(r.refs.findIndex((x) => x.zotero?.key === 'BOOK0002'), 1);
+  const gone = applyZotero(p, 'u', [entry('BOOK0002', 160, 'Jiná II', { was: true })], undefined, 160);
+  eq('a linked source deleted here during the update: not added again', [gone.added, r.refs.some((x) => x.zotero?.key === 'BOOK0002')], [0, false]);
+  // The same book in another library: not the first one's duplicate.
+  const g = applyZotero(p, 'g77', [entry('BOOK0001', 5, 'Nová')], undefined, 5);
+  eq('the same book in a group: its own source (a linked source is nobody\'s duplicate)', [g.added, g.linked, r.refs.filter((x) => x.title === 'Nová').map((x) => x.zotero?.lib)], [1, 0, ['u', 'g77']]);
+}
+{
+  // A source from a file with a field Zotero lacks: linked, the field stays, its hash is Zotero's (an edit).
+  const p: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+  applyImport(p, parseCslJson(JSON.stringify([{ type: 'book', title: 'Střih', author: [{ family: 'Novák', given: 'Jan' }], issued: { 'date-parts': [[2020]] }, publisher: 'Ufo' }])));
+  const e = (ver: number, title: string): ZoteroEntry => ({ key: 'BOOK0009', ver, ref: { type: 'book', title, authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' }, quotes: [] });
+  const s1 = applyZotero(p, 'u', [e(3, 'Střih')], undefined, 3);
+  const ref = researchOf(p).refs[0];
+  eq('a file\'s source linked: the user\'s field kept, nothing overwritten', [s1.linked, s1.updated, ref.publisher, ref.zotero?.key], [1, 0, 'Ufo', 'BOOK0009']);
+  const s2 = applyZotero(p, 'u', [e(4, 'Střih II')], undefined, 4);
+  eq('… it differs from Zotera\'s, so an update keeps it (the user\'s edit wins)', [s2.kept, researchOf(p).refs[0].title], [1, 'Střih']);
+  // An edit through the app's own path keeps the link (and so the edit counts).
+  const { updateRef } = await import('../src/research');
+  const p2: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+  applyZotero(p2, 'u', [e(3, 'Zvuk')], undefined, 3);
+  updateRef(p2, researchOf(p2).refs[0].id, { title: 'Zvuk (moje)' });
+  const s3 = applyZotero(p2, 'u', [e(4, 'Zvuk II')], undefined, 4);
+  eq('… an edit in the app (updateRef) keeps the link: kept', [researchOf(p2).refs[0].zotero?.key, s3.kept, researchOf(p2).refs[0].title], ['BOOK0009', 1, 'Zvuk (moje)']);
+}
+{
+  // A collection's mark is its own: a chosen item imported later (a newer library version) doesn't hide the
+  // collection's new item; a collection without quotations: its deleted newest source doesn't come back.
+  const items: FItem[] = [book('COLB0001', 100, 'První', { colls: ['COLL0002'] })];
+  const lib = library(items);
+  const p: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+  const c1 = new ZoteroClient(lib.t, 'web');
+  await c1.libraries();
+  const k1 = await c1.collectionKeys('u', 'COLL0002');
+  applyZotero(p, 'u', (await readEntries(c1, 'u', k1, 'COLL0002')).entries, undefined, c1.libVersion('u'), new Set(['COLL0002']));
+  items.push(book('COLB0002', 150, 'Druhá', { colls: ['COLL0002'] }));
+  items.push(book('SOLO0001', 200, 'Samostatná'));
+  const c2 = new ZoteroClient(lib.t, 'web');
+  await c2.libraries();
+  applyZotero(p, 'u', (await readEntries(c2, 'u', ['SOLO0001'])).entries, undefined, c2.libVersion('u'));
+  const up = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
+  const s = applyZotero(p, 'u', up[0].entries, undefined, up[0].lv, up[0].listed);
+  eq('a collection\'s new item comes though a newer item was imported alone before', [s.added, researchOf(p).refs.map((x) => x.title)], [1, ['První', 'Samostatná', 'Druhá']]);
+  const rr = researchOf(p).refs;
+  rr.splice(rr.findIndex((x) => x.title === 'Druhá'), 1);
+  const up2 = await readUpdate(new ZoteroClient(lib.t, 'web'), p);
+  const s2 = applyZotero(p, 'u', up2[0].entries, undefined, up2[0].lv, up2[0].listed);
+  eq('… deleted here (a collection without quotations): not back', [s2.added, researchOf(p).refs.map((x) => x.title)], [0, ['První', 'Samostatná']]);
+}
+{
+  // A collection bigger than an import may be: told, never cut quietly.
+  const many: FItem[] = Array.from({ length: 1001 }, (_, i) => book(`B${String(i).padStart(7, '0')}`, 5, `Kniha ${i}`, { colls: ['COLL0003'] }));
+  const lib = library(many);
+  const cl = new ZoteroClient(lib.t, 'web');
+  await cl.libraries();
+  await rejects('a collection of more than 1000 items: big-collection (not cut quietly)', () => cl.collectionKeys('u', 'COLL0003'), 'big-collection');
+}
+
+// ---------------------------------------------------------------- the desktop: the app's commands (faked)
+{
+  const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+  let answer: (cmd: string, args: Record<string, unknown>) => unknown = () => undefined;
+  const g = globalThis as unknown as Record<string, unknown>;
+  g.__TAURI_INTERNALS__ = {
+    async invoke(cmd: string, args: Record<string, unknown>) {
+      calls.push({ cmd, args });
+      return answer(cmd, args);
+    },
+  };
+  const s = secretStore();
+  answer = (cmd) => (cmd === 'secret_has' ? true : null);
+  eq('keychain: persistent, has via the command', [s.persistent, await s.has('zotero')], [true, true]);
+  await s.set('zotero', FAKE_KEY);
+  await s.remove('zotero');
+  eq('… only the narrow commands (no command ever reads the key back)', calls.map((c) => c.cmd), ['secret_has', 'secret_set', 'secret_delete']);
+  await rejects('… a key of a wrong shape never reaches the command', () => s.set('zotero', 'short'), 'secret:invalid');
+  eq('… (nothing sent)', calls.length, 3);
+  answer = () => {
+    throw 'unavailable';
+  };
+  await rejects('… the command\'s code becomes the error', () => s.has('zotero'), 'secret:unavailable');
+  answer = () => {
+    throw new Error('Credential Manager: some text');
+  };
+  await rejects('… an unknown error = unavailable (its text never shown)', () => s.has('zotero'), 'secret:unavailable');
+  calls.length = 0;
+  const t = desktopTransport();
+  answer = () => ({ status: 200, body: '[]', version: 7 });
+  const r = await t('local', '/users/0/items/top', [['limit', '1']]);
+  eq('desktop transport: the one command, source/path/query only', [calls.map((c) => [c.cmd, Object.keys(c.args).sort()]), r.version], [[['zotero_get', ['path', 'query', 'source']]], 7]);
+  await rejects('… a path outside the list: refused before the command', () => t('web', '/users/1/items/ABCD2345/file', []), 'refused');
+  eq('… (not sent)', calls.length, 1);
+  answer = () => {
+    throw 'not-running';
+  };
+  await rejects('… the command\'s code', () => t('local', '/users/0/items', []), 'not-running');
+  answer = () => {
+    throw 'write-key';
+  };
+  await rejects('… a code the command never sends = offline', () => t('local', '/users/0/items', []), 'offline');
+  answer = () => ({ status: '200' });
+  await rejects('… an answer of another shape = not Zotero', () => t('local', '/users/0/items', []), 'not-zotero');
+  delete g.__TAURI_INTERNALS__;
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

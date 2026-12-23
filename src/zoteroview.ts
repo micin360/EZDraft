@@ -16,6 +16,7 @@ import {
   emptySummary,
   readEntries,
   readUpdate,
+  IMPORT_MAX_ITEMS,
   webTransport,
   ZoteroClient,
   ZoteroError,
@@ -39,6 +40,11 @@ export function setZoteroTransport(t: ZoteroTransport | null) {
 const transport = (): ZoteroTransport => transportOverride ?? (isTauri() ? desktopTransport() : webTransport());
 
 const errText = (e: unknown): string => (e instanceof ZoteroError || e instanceof SecretError ? e.message : 'Neočekávaná chyba při čtení Zotera.');
+
+/** A key found to be able to write (D-193) is taken out of this device at once, wherever it is found. */
+async function dropWriteKey(e: unknown) {
+  if (e instanceof ZoteroError && e.kind === 'write-key') await secretStore().remove('zotero').catch(() => undefined);
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -97,6 +103,8 @@ export function zoteroSettingsSection(): SettingsSection {
     }
   };
   const saveKey = async () => {
+    // One check at a time (Enter while one runs only empties the field).
+    if (save.disabled) return void (input.value = '');
     const value = input.value.trim();
     // The key never stays in the page: the field is emptied at once.
     input.value = '';
@@ -110,15 +118,12 @@ export function zoteroSettingsSection(): SettingsSection {
       showState(true);
       say(`Připojeno (jen čtení): ${libs.some((l) => l.lib === 'u') ? 'vaše knihovna' : 'bez vlastní knihovny'}${groups ? ` a ${plural(groups, 'skupinová knihovna', 'skupinové knihovny', 'skupinových knihoven')}` : ''}.`);
     } catch (e) {
-      // A key Zotero refuses, or one that can write (D-193), is not kept.
-      if (e instanceof ZoteroError && (e.kind === 'bad-key' || e.kind === 'write-key' || e.kind === 'no-library')) {
-        await store.remove('zotero').catch(() => undefined);
-        showState(false);
-        say(e.message);
-      } else {
-        await refresh();
-        say(e instanceof ZoteroError ? `Klíč je uložený, ale ověřit ho teď nešlo: ${e.message}` : errText(e));
-      }
+      // A key that wasn't checked is not kept: one Zotero refuses, one that can write (D-193), and one that
+      // couldn't be checked now (it may be one that can write) – put it in again when Zotero answers.
+      await store.remove('zotero').catch(() => undefined);
+      await refresh();
+      const checked = e instanceof ZoteroError && (e.kind === 'bad-key' || e.kind === 'write-key' || e.kind === 'no-library');
+      say(checked || !(e instanceof ZoteroError) ? errText(e) : `Klíč se nepodařilo ověřit, a proto se neuložil: ${e.message} Vložte ho znovu, až bude Zotero dostupné.`);
     } finally {
       save.disabled = false;
     }
@@ -405,6 +410,7 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
     try {
       libs = await client.libraries();
     } catch (e) {
+      await dropWriteKey(e);
       return fail(e);
     }
     if (state.closed) return;
@@ -424,25 +430,40 @@ export async function openZoteroImport(host: ZoteroHost): Promise<void> {
     count();
     renderItems();
   });
+  /** While an import reads, the choice (source, library, collection, items) can't change under it. */
+  const lock = (on: boolean) => {
+    for (const x of [srcSel, libSel, search, whole, more, ...cols.querySelectorAll('button'), ...items.querySelectorAll('input')] as (HTMLInputElement | HTMLButtonElement | HTMLSelectElement)[]) x.disabled = on;
+  };
   ok.addEventListener('click', async () => {
     if (!client || host.readOnly()) return;
+    // What the import is of – taken now, not read again after a wait.
+    const [K, L, C] = [client, lib, coll];
+    const byColl = whole.checked && !!C;
+    if (!byColl && picked.size > IMPORT_MAX_ITEMS) return void setStatus(`Vyberte nejvýš ${IMPORT_MAX_ITEMS} položek najednou.`);
+    const keys0 = [...picked];
     ok.disabled = true;
-    const byColl = whole.checked && !!coll;
+    lock(true);
     try {
       setStatus('Načítám položky ze Zotera…');
-      const keys = byColl ? await client.collectionKeys(lib, coll) : [...picked];
-      const res = await readEntries(client, lib, keys, byColl ? coll : undefined, (done, all) => !state.closed && setStatus(`Načítám ${done} / ${all}…`));
+      const keys = byColl ? await K.collectionKeys(L, C) : keys0;
+      const res = await readEntries(K, L, keys, byColl ? C : undefined, (done, all) => !state.closed && setStatus(`Načítám ${done} / ${all}…`));
       if (state.closed) return;
       let sum = emptySummary();
-      if (host.readOnly()) return;
-      host.edit((p) => (sum = applyZotero(p, lib, res.entries, undefined, client!.libVersion(lib))));
+      if (host.readOnly()) return void setStatus('Projekt je teď jen ke čtení – nic se nezapsalo.');
+      host.edit((p) => (sum = applyZotero(p, L, res.entries, undefined, K.libVersion(L), new Set(byColl ? [C] : []))));
       if (res.skipped) sum.errors.push(`${plural(res.skipped, 'položka není zdroj', 'položky nejsou zdroje', 'položek nejsou zdroje')} (samostatná poznámka nebo příloha) – vynecháno.`);
       dlg.d.close();
       host.done();
       host.say(`${zoteroSummaryText(sum)} Celý import vrátíte jedním Zpět (Ctrl+Z).`);
     } catch (e) {
+      await dropWriteKey(e);
       fail(e);
-      count();
+    } finally {
+      if (!state.closed) {
+        lock(false);
+        renderItems();
+        count();
+      }
     }
   });
   await openSource();
@@ -462,16 +483,18 @@ export async function zoteroUpdate(host: ZoteroHost): Promise<void> {
   try {
     status.textContent = 'Připojuji se k Zoteru…';
     const libs = await readUpdate(client, host.project(), (done, all) => !state.closed && (status.textContent = `Načítám ${done} / ${all}…`));
-    if (state.closed || host.readOnly()) return;
+    if (state.closed) return;
+    if (host.readOnly()) return void (status.textContent = 'Projekt je teď jen ke čtení – nic se nezapsalo.');
     let sum = emptySummary();
     host.edit((p) => {
-      for (const l of libs) sum = addSummary(sum, applyZotero(p, l.lib, l.entries, undefined, l.lv));
+      for (const l of libs) sum = addSummary(sum, applyZotero(p, l.lib, l.entries, undefined, l.lv, l.listed));
     });
     for (const l of libs) if (l.error) sum.errors.push(l.error);
     dlg.d.close();
     host.done();
     host.say(`${zoteroSummaryText(sum)}${sum.added + sum.updated + sum.quotes + sum.quotesUpdated ? ' Celou aktualizaci vrátíte jedním Zpět (Ctrl+Z).' : ''}`);
   } catch (e) {
+    await dropWriteKey(e);
     if (!state.closed) status.textContent = errText(e);
   }
 }

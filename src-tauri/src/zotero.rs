@@ -156,6 +156,32 @@ fn send_error(source: Source, e: &reqwest::Error) -> ZoteroError {
     }
 }
 
+/// The request for one GET: the source's fixed address, the checked path and query, and the key's header for
+/// the web only – never for the local program (whatever listens on its port gets no key).
+pub fn request(client: &reqwest::Client, source: Source, path: &str, query: &[(String, String)], key: Option<&str>) -> Result<reqwest::Request, ZoteroError> {
+    if !path_ok(source, path) || !query_ok(query) {
+        return Err(ZoteroError::Refused);
+    }
+    let base = if source == Source::Web { WEB } else { LOCAL };
+    let url = reqwest::Url::parse_with_params(&format!("{base}{path}"), query).map_err(|_| ZoteroError::Refused)?;
+    let mut req = client.get(url).header("Zotero-API-Version", "3");
+    if source == Source::Web {
+        let mut value = reqwest::header::HeaderValue::from_str(key.ok_or(ZoteroError::NoKey)?).map_err(|_| ZoteroError::NoKey)?;
+        value.set_sensitive(true);
+        req = req.header("Zotero-API-Key", value);
+    }
+    req.build().map_err(|_| ZoteroError::Refused)
+}
+
+/// The body as the page gets it: the key's own info without the key and the account's name.
+pub fn page_body(path: &str, text: String) -> String {
+    if path == "/keys/current" {
+        key_info_only(&text)
+    } else {
+        text
+    }
+}
+
 /// One GET to Zotero (see the module's comment).
 #[tauri::command]
 pub async fn zotero_get(source: Source, path: String, query: Vec<(String, String)>) -> Result<Reply, ZoteroError> {
@@ -165,20 +191,18 @@ pub async fn zotero_get(source: Source, path: String, query: Vec<(String, String
     if !path_ok(source, &path) || !query_ok(&query) {
         return Err(ZoteroError::Refused);
     }
-    let base = if source == Source::Web { WEB } else { LOCAL };
-    let url = reqwest::Url::parse_with_params(&format!("{base}{path}"), &query).map_err(|_| ZoteroError::Refused)?;
-    let mut req = client(source)?.get(url).header("Zotero-API-Version", "3");
-    if source == Source::Web {
+    let client = client(source)?;
+    let req = if source == Source::Web {
         // The key is read from the keychain only here and goes only into this request's header.
         let key = tauri::async_runtime::spawn_blocking(|| secrets::with_secret(SecretName::Zotero, |k| k.to_owned()))
             .await
             .map_err(|_| ZoteroError::NoKey)?
             .map_err(|e| if e == SecretError::Unsupported { ZoteroError::Unsupported } else { ZoteroError::NoKey })?;
-        let mut value = reqwest::header::HeaderValue::from_str(&key).map_err(|_| ZoteroError::NoKey)?;
-        value.set_sensitive(true);
-        req = req.header("Zotero-API-Key", value);
-    }
-    let mut res = req.send().await.map_err(|e| send_error(source, &e))?;
+        request(&client, source, &path, &query, Some(&key))?
+    } else {
+        request(&client, source, &path, &query, None)?
+    };
+    let mut res = client.execute(req).await.map_err(|e| send_error(source, &e))?;
     if res.content_length().map_or(false, |n| n > MAX_BYTES as u64) {
         return Err(ZoteroError::TooBig);
     }
@@ -192,8 +216,7 @@ pub async fn zotero_get(source: Source, path: String, query: Vec<(String, String
         }
         bytes.extend_from_slice(&chunk);
     }
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let body = if path == "/keys/current" { key_info_only(&text) } else { text };
+    let body = page_body(&path, String::from_utf8_lossy(&bytes).into_owned());
     Ok(Reply { status, body, total, version, backoff, retry_after })
 }
 
@@ -242,6 +265,10 @@ mod tests {
             "//evil.example/users/1/items",
             "/users/1/collections/ABCD2345/items/top/x",
             "/keys/abc",
+            "/users/1/collections/abcd2345/items/top",
+            "/users/1/collections/ABCD234/items/top",
+            "/users/1/collections/abcd2345/collections",
+            "/users/1/collections/abcd2345/items",
         ] {
             assert!(!path_ok(Source::Web, p), "{p}");
         }
@@ -265,6 +292,12 @@ mod tests {
             q(&[("format", "json"), ("format", "keys")]),
             q(&[("include", "bib")]),
             q(&[("itemType", "a b")]),
+            q(&[("since", "x")]),
+            q(&[("qmode", "all")]),
+            q(&[("sort", "random")]),
+            q(&[("direction", "up")]),
+            q(&[("q", "a\u{7f}b")]),
+            q(&[("q", "a\u{85}b")]),
         ] {
             assert!(!query_ok(&bad), "{bad:?}");
         }
@@ -314,5 +347,42 @@ mod tests {
         assert_eq!(serde_json::to_string(&ZoteroError::NotRunning).unwrap(), "\"not-running\"");
         assert_eq!(serde_json::to_string(&ZoteroError::NoKey).unwrap(), "\"no-key\"");
         assert_eq!(serde_json::to_string(&ZoteroError::TooBig).unwrap(), "\"too-big\"");
+    }
+
+    const FAKE: &str = "FAKEFAKEFAKEFAKEFAKE0000";
+
+    #[test]
+    fn the_local_program_never_gets_the_key() {
+        let c = client(Source::Local).unwrap();
+        let r = request(&c, Source::Local, "/users/0/items/top", &q(&[("limit", "1")]), Some(FAKE)).unwrap();
+        assert_eq!(r.url().host_str(), Some("127.0.0.1"));
+        assert_eq!(r.url().port(), Some(23119));
+        assert_eq!(r.url().path(), "/api/users/0/items/top");
+        assert!(r.headers().get("Zotero-API-Key").is_none());
+        assert!(!format!("{:?}", r.headers()).contains(FAKE));
+        assert!(!r.url().as_str().contains(FAKE));
+    }
+
+    #[test]
+    fn the_web_gets_the_key_in_a_sensitive_header_only() {
+        let c = client(Source::Web).unwrap();
+        let r = request(&c, Source::Web, "/users/1/items", &q(&[("q", "x")]), Some(FAKE)).unwrap();
+        assert_eq!(r.url().host_str(), Some("api.zotero.org"));
+        assert_eq!(r.url().scheme(), "https");
+        let h = r.headers().get("Zotero-API-Key").unwrap();
+        assert!(h.is_sensitive());
+        assert_eq!(h.to_str().unwrap(), FAKE);
+        assert!(!r.url().as_str().contains(FAKE));
+        assert_eq!(request(&c, Source::Web, "/users/1/items", &[], None).unwrap_err(), ZoteroError::NoKey);
+        assert_eq!(request(&c, Source::Web, "/users/1/items/ABCD2345/file", &[], Some(FAKE)).unwrap_err(), ZoteroError::Refused);
+        assert_eq!(request(&c, Source::Local, "/keys/current", &[], None).unwrap_err(), ZoteroError::Refused);
+        assert_eq!(request(&c, Source::Web, "/users/1/items", &q(&[("key", FAKE)]), Some(FAKE)).unwrap_err(), ZoteroError::Refused);
+    }
+
+    #[test]
+    fn the_page_never_gets_the_key_back() {
+        let body = format!(r#"{{"key":"{FAKE}","userID":1,"username":"x","access":{{}}}}"#);
+        assert!(!page_body("/keys/current", body.clone()).contains(FAKE));
+        assert_eq!(page_body("/users/1/items", "[]".into()), "[]");
     }
 }

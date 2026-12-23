@@ -11,6 +11,7 @@ const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { researchOf } = await import('../src/research');
 const { closeContextMenu } = await import('../src/contextmenu');
+const { ZoteroError } = await import('../src/zotero');
 type Project = import('../src/types').Project;
 type ZoteroReply = import('../src/zotero').ZoteroReply;
 
@@ -24,6 +25,10 @@ const eq = (name: string, a: unknown, b: unknown) => {
 const FAKE_KEY = 'AbCdEfGhIjKlMnOpQrStUv12';
 const WRITE_KEY = 'WrItEkEyWrItEkEyWrItEk12';
 let current = '';
+/** Zotero not reachable (the fake answers as offline). */
+let down = false;
+/** Holds the items' answer until released (an import in progress). */
+let gate: Promise<void> | null = null;
 const sent: { source: string; path: string }[] = [];
 const ok = (v: unknown, extra: Partial<ZoteroReply> = {}): ZoteroReply => ({ status: 200, body: typeof v === 'string' ? v : JSON.stringify(v), ...extra });
 const item = (key: string, version: number, title: string) => ({
@@ -35,6 +40,7 @@ const item = (key: string, version: number, title: string) => ({
 });
 const ITEMS = [item('BOOK0001', 5, 'Dějiny filmu'), item('BOOK0002', 6, '<img src=x onerror="alert(1)">Střih')];
 setZoteroTransport(async (source, path, q) => {
+  if (down) throw new ZoteroError('offline');
   sent.push({ source, path });
   // The web store's key decides what the fake account allows (as Zotero would).
   const key = (await secretStore().has('zotero')) ? current : '';
@@ -43,6 +49,7 @@ setZoteroTransport(async (source, path, q) => {
   if (path === '/users/4242/collections') return ok([{ key: 'COLL0001', version: 1, meta: { numItems: 2 }, data: { key: 'COLL0001', name: 'Film <b>noir</b>', parentCollection: false } }]);
   if (path === '/users/4242/items/top' || path === '/users/4242/collections/COLL0001/items/top') return ok(ITEMS, { total: ITEMS.length });
   if (path === '/users/4242/items') {
+    if (gate) await gate;
     const keys = new Map(q).get('itemKey')?.split(',') ?? [];
     return ok(ITEMS.filter((x) => keys.includes(x.key)), { version: 6 });
   }
@@ -72,7 +79,26 @@ await save(WRITE_KEY);
 eq('a key that can write: refused and taken out again (D-193)', [/jen pro čtení/.test(statusText()), await secretStore().has('zotero'), input.value], [true, false, '']);
 await save(FAKE_KEY);
 eq('a read-only key: checked, kept (this page only), the field emptied', [statusText(), await secretStore().has('zotero'), input.value, offBtn.hidden], ['Připojeno (jen čtení): vaše knihovna a 1 skupinová knihovna.', true, '', false]);
-eq('… the key is nowhere in the page', document.documentElement.outerHTML.includes(FAKE_KEY), false);
+eq('… the key is nowhere in the page (no field\'s value, no text)', [document.documentElement.outerHTML.includes(FAKE_KEY), [...document.querySelectorAll('input')].some((x) => x.value.includes(FAKE_KEY)), (document.body.textContent ?? '').includes(FAKE_KEY)], [false, false, false]);
+{
+  // Enter again while a check runs: no second check, the field emptied.
+  const before = sent.filter((x) => x.path === '/keys/current').length;
+  current = FAKE_KEY;
+  input.value = FAKE_KEY;
+  saveBtn.click();
+  input.value = WRITE_KEY;
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await settle(60);
+  eq('… Enter during a check: one check only, the field emptied', [sent.filter((x) => x.path === '/keys/current').length - before, input.value, await secretStore().has('zotero')], [1, '', true]);
+}
+{
+  // A key that can't be checked now (offline) isn't kept – it might be one that can write.
+  down = true;
+  await save(FAKE_KEY);
+  eq('a key not checked (offline): told, not kept', [/neuložil/.test(statusText()), await secretStore().has('zotero'), input.value], [true, false, '']);
+  down = false;
+  await save(FAKE_KEY);
+}
 eq('… nor in the device storage', Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes(FAKE_KEY)) || [...Array(localStorage.length).keys()].some((i) => (localStorage.getItem(localStorage.key(i)!) ?? '').includes(FAKE_KEY)), false);
 const local = secEl.querySelector<HTMLInputElement>('.zt-local input')!;
 local.click();
@@ -128,6 +154,43 @@ view.run('redo');
 pick('Aktualizovat ze Zotera');
 await settle(80);
 eq('update: nothing new told', said.at(-1), 'Ze Zotera není nic nového.');
+ITEMS[0] = item('BOOK0001', 7, 'Dějiny filmu II');
+pick('Aktualizovat ze Zotera');
+await settle(80);
+eq('update: a newer item updates its source, told', [researchOf(p).refs.map((x) => x.title), said.at(-1)], [['Dějiny filmu II'], 'Ze Zotera: aktualizováno 1 zdroj. Celou aktualizaci vrátíte jedním Zpět (Ctrl+Z).']);
+view.run('undo');
+eq('… one Zpět takes the update back', researchOf(p).refs.map((x) => [x.title, x.zotero?.ver]), [['Dějiny filmu', 5]]);
+view.run('redo');
+
+// An import in progress: the choice can't change under it; the sources come from the library chosen.
+pick('Import ze Zotera');
+await settle(80);
+{
+  const d = document.querySelector<HTMLDialogElement>('.zt-dialog')!;
+  const boxes = [...d.querySelectorAll<HTMLInputElement>('.zt-item input')];
+  boxes[1].click();
+  let release!: () => void;
+  gate = new Promise<void>((res) => (release = res));
+  d.querySelector<HTMLButtonElement>('.dlg-actions .primary')!.click();
+  await settle(20);
+  eq('import in progress: library, collections and items locked', [d.querySelector<HTMLSelectElement>('.zt-lib')!.disabled, [...d.querySelectorAll<HTMLButtonElement>('.zt-coll-btn')].every((b) => b.disabled), [...d.querySelectorAll<HTMLInputElement>('.zt-item input')].every((b) => b.disabled)], [true, true, true]);
+  release();
+  gate = null;
+  await settle(80);
+  eq('… then imported from the library chosen', researchOf(p).refs.map((x) => [x.zotero?.lib, x.zotero?.key]), [['u', 'BOOK0001'], ['u', 'BOOK0002']]);
+}
+
+// The key got write access on zotero.org meanwhile: found at the next import, taken out at once.
+current = WRITE_KEY;
+pick('Import ze Zotera');
+await settle(80);
+{
+  const d = document.querySelector<HTMLDialogElement>('.zt-dialog');
+  eq('a key found able to write at an import: told, taken out of the device', [/jen pro čtení/.test(d?.querySelector('.zt-status')?.textContent ?? ''), await secretStore().has('zotero')], [true, false]);
+  d?.close();
+}
+current = FAKE_KEY;
+await save(FAKE_KEY);
 eq('requests went only to the fake Zotero\'s account source', [...new Set(sent.map((s) => s.source))], ['web']);
 
 ro = true;
