@@ -70,9 +70,12 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
     { blockId: 'b', start: 1, end: 2, kind: 'footnote' },
     { blockId: 'b', start: 8, end: 9, kind: 'footnote', note: { id: 'n2', text: 'Dvě' } },
   ];
-  eq('V1 one id = one footnote; invalid ones dropped', cleanTextMarks(raw, blocks), [
-    { blockId: 'a', start: 3, end: 4, kind: 'footnote', note: { id: 'n1', text: 'Jedna' } },
-    { blockId: 'b', start: 8, end: 9, kind: 'footnote', note: { id: 'n2', text: 'Dvě' } },
+  // One id = one footnote: a second one with that id gets its own (#457 – never dropped); invalid ones dropped.
+  const v1 = cleanTextMarks(raw, blocks) ?? [];
+  eq('V1 one id = one footnote (a second one renamed); invalid ones dropped', v1.map((m) => [m.blockId, m.start, m.note?.id === 'n1', m.note?.text]), [
+    ['a', 3, true, 'Jedna'],
+    ['b', 3, false, 'Duplicitní'],
+    ['b', 8, false, 'Dvě'],
   ]);
   const p = normalizeProject(JSON.parse(JSON.stringify({ ...newProject(), blocks, textMarks: raw.slice(0, 1) })));
   eq('V2 kept across a save and a restart (normalizeProject)', p.textMarks, raw.slice(0, 1));

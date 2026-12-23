@@ -1,5 +1,5 @@
 {
- "level": 28,
+ "level": 30,
  "shape": {
   "Project": [
    "alts",
@@ -451,14 +451,19 @@
    "style"
   ],
   "Project.research.notes": [
+   "aka",
    "created",
    "id",
+   "kind",
    "links",
    "page",
    "quote",
+   "readme",
+   "readmeAt",
    "ref",
    "text",
    "title",
+   "tpl",
    "updated"
   ],
   "Project.research.notes.links": [
@@ -469,6 +474,11 @@
    "ent",
    "note",
    "scene"
+  ],
+  "Project.research.notes.kind=": [
+   "character",
+   "general",
+   "location"
   ],
   "Project.research.refs": [
    "accessed",
@@ -595,6 +605,7 @@
   "Project.alts": [
    "at",
    "b",
+   "fm",
    "id",
    "o",
    "src",
@@ -618,6 +629,33 @@
    "k",
    "l"
   ],
+  "Project.alts.fm": [
+   "c",
+   "e",
+   "k",
+   "n",
+   "s"
+  ],
+  "Project.alts.fm.k=": [
+   "bold",
+   "footnote",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.alts.fm.c=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
+  "Project.alts.fm.n": [
+   "id",
+   "text"
+  ],
   "Project.stash": [
    "items",
    "paras"
@@ -625,14 +663,43 @@
   "Project.stash.items": [
    "at",
    "heading",
+   "hfm",
    "id",
    "o",
    "omit",
    "title"
   ],
+  "Project.stash.items.hfm": [
+   "c",
+   "e",
+   "k",
+   "n",
+   "s"
+  ],
+  "Project.stash.items.hfm.k=": [
+   "bold",
+   "footnote",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.stash.items.hfm.c=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
+  "Project.stash.items.hfm.n": [
+   "id",
+   "text"
+  ],
   "Project.stash.paras": [
    "color",
    "dual",
+   "fm",
    "id",
    "img",
    "o",
@@ -659,6 +726,33 @@
    "size",
    "src",
    "w"
+  ],
+  "Project.stash.paras.fm": [
+   "c",
+   "e",
+   "k",
+   "n",
+   "s"
+  ],
+  "Project.stash.paras.fm.k=": [
+   "bold",
+   "footnote",
+   "highlight",
+   "italic",
+   "strike",
+   "underline"
+  ],
+  "Project.stash.paras.fm.c=": [
+   "blue",
+   "green",
+   "orange",
+   "pink",
+   "violet",
+   "yellow"
+  ],
+  "Project.stash.paras.fm.n": [
+   "id",
+   "text"
   ],
   "Project.branch": [
    "at",
