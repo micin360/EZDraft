@@ -11,6 +11,7 @@
  */
 import { toCsv } from './csv';
 import { formatEighths } from './schedule';
+import { RUN_RE } from './windows';
 
 export type SprintGoal = { kind: 'time'; minutes: number } | { kind: 'words'; words: number };
 /** How a sprint ended: its time ran out, its words were reached, or it was stopped. */
@@ -57,7 +58,13 @@ export interface ActiveSprint {
   title: string;
   /** The place of the project it counts in (`Measure.place`); '' = not saved – known by its title (#532). */
   place: string;
+  /**
+   * The run of the desktop app (one process) its window was in, when known (#532): a sprint of an earlier run is
+   * left by a window that can't be running any more – the app crashed.
+   */
+  run?: string;
 }
+
 
 export interface SprintRecord {
   id: string;
@@ -251,7 +258,7 @@ export function parseActive(raw: string | null): ActiveSprint | null {
   if (!isInt(v.words) || !isInt(v.eighths)) return null;
   let base: ActiveSprint['base'] = null;
   if (isObj(v.base) && typeof v.base.key === 'string' && isInt(v.base.words, 0) && isInt(v.base.eighths, 0)) base = { key: v.base.key, words: v.base.words, eighths: v.base.eighths, layout: str(v.base.layout, 500) };
-  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title), place: str(v.place, 2000) };
+  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title), place: str(v.place, 2000), ...(typeof v.run === 'string' && RUN_RE.test(v.run) ? { run: v.run } : {}) };
 }
 
 function parseRecord(v: unknown): SprintRecord | null {

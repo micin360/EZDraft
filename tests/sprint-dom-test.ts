@@ -596,6 +596,128 @@ v.init();
   w.bar.remove();
 }
 {
+  // #532 (a crash): a sprint of an earlier run of the desktop app is gone at once – its windows can't be running
+  // (one instance) – without waiting the minutes for a sprint not seen; one of this run is a running window's.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const pk = { id: 'K' };
+  const mK = (): Measure => ({ key: sprintKey(pk), title: 'TK-pad', words: 40, eighths: 4, place: 'local:K/TK-pad.aidraft.json' });
+  const left = (key: string, id: string, run?: string) =>
+    localStorage.setItem(`${ACTIVE_KEY}:${key}`, JSON.stringify({ id, goal: { kind: 'time', minutes: 15 }, started: now - 2 * MIN, pausedMs: 0, pausedAt: null, seen: now - 68000, words: 5, eighths: 0, base: null, title: 'TK-pad', place: 'local:K/TK-pad.aidraft.json', ...(run ? { run } : {}) }));
+  left('crashed', 'cr1', 'a1-1');
+  const web = makeView(mK);
+  web.v.init(); // the browser (no run known): as before, a sprint seen 68 s ago is a running window's
+  web.report();
+  web.v['adoptAny']();
+  eq('#532 crash: no run known (the browser) – a sprint seen 68 s ago is not taken', [web.v.running, storedIds()], [null, ['cr1']]);
+  const k1 = makeView(mK);
+  k1.v.init();
+  k1.v.setRun('b2-2'); // the app started again: another run
+  eq('#532 crash: started again within a minute – the window with its project takes it at once, paused, said', [k1.v.running?.id, k1.v.running?.pausedAt !== null, k1.v.running?.words, k1.said.some((t) => t.startsWith('Psací sprint je pozastavený od zavření aplikace'))], ['cr1', true, 5, true]);
+  eq('…stored with this run, the crashed copy gone', [storedIds(), JSON.parse(localStorage.getItem(`${ACTIVE_KEY}:${k1.v['owner']}`)!).run], [['cr1'], 'b2-2']);
+  // A window of the same run started a minute later never takes it (its window runs).
+  const k2 = makeView(mK);
+  k2.v.init();
+  k2.v.setRun('b2-2');
+  k2.report();
+  k2.v['adoptAny']();
+  eq('#532 crash: a window of the same run never takes the running window\'s sprint', [k2.v.running, k1.v.running?.id], [null, 'cr1']);
+  // Not one with its project open: the first window takes it after a while (without counting its own project).
+  k1.v.stop();
+  k1.v.dlg.close();
+  left('crashed2', 'cr2', 'a1-1');
+  const k3 = makeView();
+  k3.v.init();
+  k3.v.setRun('b2-2');
+  k3.report();
+  eq('#532 crash: another project shown – not at once', k3.v.running, null);
+  k3.v['adoptAny']();
+  eq('…after the while the first window holds it', [k3.v.running?.id, k3.v.running?.title], ['cr2', 'TK-pad']);
+  k3.v.stop();
+  k3.v.dlg.close();
+  // Taken before its run is known (the native part answers a moment after the start): never stored with the
+  // earlier run (a window of this run would take it) – with this run as soon as it is known.
+  left('free:f9', 'cr3', 'a1-1');
+  const k4 = makeView(mK);
+  k4.v.init();
+  const ownRec = () => JSON.parse(localStorage.getItem(`${ACTIVE_KEY}:${k4.v['owner']}`) ?? 'null') as { run?: string } | null;
+  eq('#532 taken before its run is known: stored without the earlier run', [k4.v.running?.id, ownRec()?.run ?? null], ['cr3', null]);
+  k4.v.setRun('c3');
+  eq('…its run known: stored with it at once', ownRec()?.run ?? null, 'c3');
+  k4.v.stop();
+  k4.v.dlg.close();
+  // Held without its project and closed: only the free copy is left.
+  left('h5', 'cr5', 'a1-1');
+  const k5 = makeView();
+  k5.v.init();
+  k5.v.setRun('b2-2');
+  k5.v['adoptAny']();
+  const held = k5.v.running?.id;
+  k5.v.closing();
+  document.dispatchEvent(new Event('visibilitychange'));
+  eq('#532 held without its project, then closed: only the free copy left', [held, allKeys().filter((k) => k.startsWith(ACTIVE_KEY)).map((k) => k.slice(0, k.lastIndexOf(':')))], ['cr5', [`${ACTIVE_KEY}:free`]]);
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  for (const x of [web, k1, k2, k3, k4, k5]) x.bar.remove();
+}
+{
+  // #532: an ended sprint never comes back – a closing window never writes it back under its own key, a copy
+  // with the same id goes when it is taken, and one whose id is in the history is dropped.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const pe = { id: 'E' };
+  let ew = 30;
+  const mE = (): Measure => ({ key: sprintKey(pe), title: 'TE-konec', words: ew, eighths: 2, place: 'local:E/TE-konec.aidraft.json' });
+  const e1 = makeView(mE);
+  e1.v.init();
+  e1.v.start({ kind: 'time', minutes: 15 });
+  ew = 34;
+  e1.report();
+  const id = e1.v.running!.id;
+  e1.v.closing(); // closed by the app – then hidden, saved and still ticking a moment
+  document.dispatchEvent(new Event('visibilitychange'));
+  ew = 35;
+  e1.report();
+  now += 6000;
+  e1.v.tick();
+  window.dispatchEvent(new Event('pagehide'));
+  eq('#532 closed: only the free copy is left (nothing written back under its own key)', [storedIds(), allKeys().filter((k) => k.startsWith(`${ACTIVE_KEY}:free:`)).length], [[id], 1]);
+  now += MIN;
+  const e2 = makeView(mE);
+  e2.v.init();
+  e2.report();
+  e2.v.togglePause();
+  e2.v.stop();
+  e2.v.dlg.close();
+  eq('…taken by the window with its project and ended: no copy left, one row in the history', [storedIds(), e2.v.records.filter((r) => r.id === id).length], [[], 1]);
+  // Two copies with the same id (an older app's close): taking one drops the other.
+  const two = (key: string, seen: number) =>
+    localStorage.setItem(`${ACTIVE_KEY}:${key}`, JSON.stringify({ id: 'dup1', goal: { kind: 'time', minutes: 15 }, started: now - 10 * MIN, pausedMs: 0, pausedAt: null, seen, words: 4, eighths: 0, base: null, title: 'TE-konec', place: 'local:E/TE-konec.aidraft.json' }));
+  two('free:old', now - MIN);
+  two('old', now - 5 * MIN);
+  const e3 = makeView(mE);
+  e3.v.init();
+  e3.report();
+  eq('#532 two copies with the same id: taking one drops the other', [e3.v.running?.id, storedIds()], ['dup1', ['dup1']]);
+  e3.v.stop();
+  e3.v.dlg.close();
+  // A copy whose id is in the history: ended already – never taken, dropped.
+  two('old2', now - 5 * MIN);
+  const e4 = makeView(mE);
+  e4.v.init();
+  e4.report();
+  e4.v['adoptAny']();
+  eq('#532 a copy of an ended sprint (its id in the history): never taken, dropped', [e4.v.running, storedIds()], [null, []]);
+  // Shown again from the back-forward cache after its close: its own again, stored.
+  e4.v.start({ kind: 'time', minutes: 15 });
+  const id4 = e4.v.running!.id;
+  window.dispatchEvent(new Event('pagehide'));
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  now += 6000;
+  e4.v.tick();
+  eq('#532 shown again after pagehide: stored under its own key again', [storedIds(), allKeys().includes(`${ACTIVE_KEY}:${e4.v['owner']}`)], [[id4], true]);
+  e4.v.stop();
+  e4.v.dlg.close();
+  for (const x of [e1, e2, e3, e4]) x.bar.remove();
+}
+{
   // The app: the command with its key in the File menu, the status bar's button, the key handler
   const html = readProjectFile('index.html');
   const main = readProjectFile('src/main.ts');
