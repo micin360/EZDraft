@@ -37,7 +37,7 @@ import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './sce
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
-import { toFountain } from './fountain';
+import { fountainLeftOut, toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
@@ -4323,8 +4323,9 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
             );
     const saved = await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
-    // Working notes are left out of Final Draft (#341, D-165): said once the file is written.
-    const left = format === 'fdx' ? fdxLeftOut(out.blocks, out.textMarks) : null;
+    // Working notes are left out of Final Draft (#341, D-165), formatting Fountain has no marks for (#521):
+    // said once the file is written.
+    const left = format === 'fdx' ? fdxLeftOut(out.blocks, out.textMarks) : format === 'fountain' ? fountainLeftOut(out.blocks, out.textMarks) : null;
     const notice = [left, altsNotCarried(FORMAT_NAMES[format])].filter(Boolean).join(' ');
     if (saved && notice) showNotice(notice, 0);
   } catch (e) {
@@ -5434,9 +5435,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.shiftKey && letter === 'o') {
-    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu.
+    // Ctrl/⌘+Shift+O – Importovat scénář… (#301); not under a dialog or a menu, not repeated by a held key (#521).
     e.preventDefault();
-    if (!keyContext(document, null).modalOpen) void scriptImport.pick();
+    if (!e.repeat && !keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
   if (e.shiftKey && letter === 'u') {

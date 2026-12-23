@@ -11,7 +11,7 @@
  * changed. One SVG layer under the cards draws the causal links of stage 2 (D-111).
  */
 import { shortcutLetter } from './keys';
-import { BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
+import { Beat, BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
 import {
   arrange,
@@ -92,6 +92,8 @@ export interface BoardHost {
   /** Lane for a new card (same rule as "+ Beat"). */
   laneForNew(): string;
   laneVisible(laneId: string): boolean;
+  /** A card the filters show (its lane and the status filter, #525); a hidden card is not drawn. */
+  cardVisible(b: Beat): boolean;
   /** The highlight (#165 / #166): cards and links that stay undimmed; null = nothing highlighted. */
   highlight(): { ids: ReadonlySet<string>; links: ReadonlySet<string> } | null;
   /** Why a card is dimmed by the highlight (its tooltip; the same words in all three views). */
@@ -543,7 +545,7 @@ export class CanvasView {
       return true;
     }
     if (mod && !e.altKey && shortcutLetter(e) === 'a') {
-      return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace'));
+      return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.cardVisible(b)).map((b) => b.id), 'replace'));
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {
       if (this.selLink) this.selectLink(null); // the keyboard goes back to the cards
@@ -748,7 +750,7 @@ export class CanvasView {
 
   private visibleBeat(id: string): boolean {
     const b = this.host.data().beats.find((x) => x.id === id);
-    return !!b && this.host.laneVisible(b.laneId);
+    return !!b && this.host.cardVisible(b);
   }
 
   private renderCards(l: Layout, vp: ViewState) {
@@ -766,10 +768,10 @@ export class CanvasView {
     // Only the cards in view are rendered: the reader gets the place in the whole story (D-099).
     const pos = storyPositions(d, (id) => {
       const b = byId.get(id);
-      return !!b && this.host.laneVisible(b.laneId);
+      return !!b && this.host.cardVisible(b);
     });
     for (const [id, node] of this.cards) {
-      if (!visible.has(id) || !byId.has(id) || !this.host.laneVisible(byId.get(id)!.laneId)) {
+      if (!visible.has(id) || !byId.has(id) || !this.host.cardVisible(byId.get(id)!)) {
         // A focused card scrolled out of view: the keyboard stays with the canvas.
         if (node.el.contains(document.activeElement)) this.el.focus({ preventScroll: true });
         node.el.remove();
@@ -778,7 +780,7 @@ export class CanvasView {
     }
     for (const id of visible) {
       const b = byId.get(id);
-      if (!b || !this.host.laneVisible(b.laneId)) continue;
+      if (!b || !this.host.cardVisible(b)) continue;
       const p = l.pos.get(id)!;
       const t = cardTypeOf(d, id);
       const lane = d.lanes.find((x) => x.id === b.laneId);
@@ -896,7 +898,7 @@ export class CanvasView {
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const shown = (id: string) => {
       const b = byId.get(id);
-      return !!b && this.host.laneVisible(b.laneId);
+      return !!b && this.host.cardVisible(b);
     };
     let selFound = false;
     // With a chronology (D-119) the warning compares the order things happen in – computed once.
@@ -1537,7 +1539,7 @@ export class CanvasView {
         });
       }
       items.push({ separator: true, label: '' });
-      items.push({ label: 'Vybrat vše', hint: 'Ctrl+A', action: () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace') });
+      items.push({ label: 'Vybrat vše', hint: 'Ctrl+A', action: () => this.host.select(this.host.data().beats.filter((b) => this.host.cardVisible(b)).map((b) => b.id), 'replace') });
       items.push({ label: 'Zobrazit vše', hint: 'Shift+1', action: () => this.fit() });
     }
     // Back to where the focus was (a card, the canvas); if that card is gone by then (e.g. deleted by

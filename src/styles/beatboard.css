@@ -1278,6 +1278,25 @@
 .ab-seq.selected {
   background: var(--accent-weak);
 }
+/* An act's / a sequence's assignment and status on its bar or heading (#525) – the chips of the cards. */
+.tl-act > .wk-chips,
+.tl-seq > .wk-chips {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.tl-seq > .wk-chips {
+  margin-left: 6px;
+}
+.ab-col-head > .wk-chips {
+  justify-self: start;
+}
+.ab-seq > .wk-chips {
+  margin-left: 6px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  vertical-align: middle;
+}
 .bb-seq-list {
   display: flex;
   flex-wrap: wrap;

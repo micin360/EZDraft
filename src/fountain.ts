@@ -7,10 +7,10 @@
  * A note alone on its line(s) is a working note of the script (#341, D-165) – read as one, written as one;
  * a note inside a line of text is a ScriptNote on that element (only on an import, #301).
  */
-import { Block, ElementType, TitleMeta, uid } from './types';
+import { Block, ElementType, emptyMeta, TitleMeta, uid } from './types';
 import { FOUNTAIN_SCENE_RE, SCENE_RE } from './scenes';
 import { dualPairs } from './dual';
-import { flatMarks, sliceSpans, type Span, type TextMark } from './textmarks';
+import { flatMarks, groupMarks, sliceSpans, type Span, type TextMark } from './textmarks';
 import { parseEmphasis, writeEmphasis } from './markcodec';
 
 const TITLE_KEYS: Record<string, keyof TitleMeta> = {
@@ -311,11 +311,74 @@ export const FOUNTAIN_IMAGE = 'Obrázek';
 export const FOUNTAIN_FOOTNOTE = 'Poznámka pod čarou';
 
 /**
+ * Where bold, italic and underline don't go into Fountain, as the export's notice names it (#521): only action,
+ * general text, dialogue and the inside of a parenthetical's brackets have them (D-175) – elsewhere the marks
+ * would change what the element is.
+ */
+const LEFT_IN: Partial<Record<ElementType, string>> = {
+  scene: 'v záhlaví scény',
+  character: 've jménu postavy',
+  parenthetical: 'v poznámce v závorce bez úplných závorek',
+  transition: 'v přechodu',
+  shot: 'v záběru',
+  act: 'v novém aktu',
+  note: 'v pracovní poznámce',
+  image: 'v popisku obrázku',
+};
+const STYLE_NAMES = { bold: 'tučné', italic: 'kurzíva', underline: 'podtržení' } as const;
+type Emphasis = keyof typeof STYLE_NAMES;
+
+/** What a Fountain export left out of the formatting (#521) – collected by `toFountain` as it writes. */
+export interface FountainLeft {
+  strike: boolean;
+  highlight: boolean;
+  styles: Set<Emphasis>;
+  where: Set<ElementType>;
+}
+
+const list = (xs: readonly string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} a ${xs[xs.length - 1]}` : xs[0]);
+
+/**
+ * The formatting a Fountain export leaves out (#521), said once the file is written (as `fdxLeftOut` for FDX):
+ * strikethrough and highlights (Fountain has neither) and bold, italic and underline where Fountain doesn't
+ * write them (D-175). The text itself always goes in. Null = nothing left out.
+ */
+export function fountainLeftOut(blocks: Block[], marks?: readonly TextMark[]): string | null {
+  const left: FountainLeft = { strike: false, highlight: false, styles: new Set(), where: new Set() };
+  // What the export writes is what is said: the same writer, its text not needed here.
+  toFountain(emptyMeta(), blocks, groupMarks(marks), left);
+  const out: string[] = [];
+  if (left.strike) out.push('Přeškrtnutí se do Fountainu nepřenáší (Fountain ho nezná) – text se přenese bez něj, přeškrtnutí zůstává v projektu.');
+  if (left.highlight) out.push('Zvýraznění barvou se do Fountainu nepřenáší (Fountain ho nezná) – zůstává v projektu.');
+  if (left.styles.size) {
+    const styles = (Object.keys(STYLE_NAMES) as Emphasis[]).filter((k) => left.styles.has(k)).map((k) => STYLE_NAMES[k]);
+    const where = (Object.keys(LEFT_IN) as ElementType[]).filter((t) => left.where.has(t)).map((t) => LEFT_IN[t]!);
+    const what = list(styles);
+    const many = styles.length > 1;
+    out.push(`${what[0].toUpperCase()}${what.slice(1)} ${list(where)} se do Fountainu ${many ? 'nepřenášejí' : 'nepřenáší'} (formát se ve Fountainu zapisuje jen v akci, obecném textu, replice a uvnitř závorek poznámky) – ${many ? 'zůstávají' : 'zůstává'} v projektu.`);
+  }
+  return out.length ? out.join(' ') : null;
+}
+
+/**
  * `marks`: the formatting of the elements by id (#353, D-175) – bold, italic and underline as Fountain emphasis
  * in action, general text, dialogue and parentheticals (elsewhere it would hide what the element is).
  */
-export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>): string {
+export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>, left?: FountainLeft): string {
   const out: string[] = [];
+  /** The formatting of an element not written (#521): strikethrough and highlights always, emphasis `where` it isn't. */
+  const lose = (spans: readonly Span[] | undefined, where: ElementType | null) => {
+    if (!left || !spans) return;
+    for (const m of spans) {
+      if (m.e <= m.s) continue;
+      if (m.k === 'strike') left.strike = true;
+      else if (m.k === 'highlight') left.highlight = true;
+      else if (where && m.k !== 'footnote') {
+        left.styles.add(m.k);
+        left.where.add(where);
+      }
+    }
+  };
 
   if (hasTitlePage(meta)) {
     const tp: [string, string][] = [
@@ -369,6 +432,7 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
       if (out.length && out[out.length - 1] !== '') out.push('');
       const cap = b.text.replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
       out.push(`[[${FOUNTAIN_IMAGE}${cap ? `: ${cap}` : ''}]]`);
+      lose(marks?.get(b.id), 'image');
       footnotesOf(b.id);
       prev = b.type;
       continue;
@@ -390,6 +454,9 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
     if (spaced && !right.has(k)) flushNotes();
     if (spaced && out.length && out[out.length - 1] !== '') out.push('');
     if (b.type !== 'note') footnotesOf(b.id);
+    // Emphasis is written in these (where it can be read back – D-175), elsewhere it is left out.
+    const written = b.type === 'action' || b.type === 'general' || b.type === 'dialogue';
+    if (b.type !== 'parenthetical') lose(spans, written ? null : b.type);
 
     switch (b.type) {
       case 'scene': {
@@ -420,7 +487,9 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
         let p = text.replace(/\n/g, ' ').trim();
         // Emphasis only inside the brackets (they must stay the first and last character).
         const lead = text.length - text.replace(/^\s+/, '').length;
-        if (p.length === text.length - lead && p.startsWith('(') && p.endsWith(')')) p = `(${writeEmphasis(p.slice(1, -1), spans?.length ? sliceSpans(spans as Span[], lead + 1, lead + p.length - 1) : [])})`;
+        const whole = p.length === text.length - lead && p.startsWith('(') && p.endsWith(')');
+        lose(spans, whole ? null : 'parenthetical');
+        if (whole) p = `(${writeEmphasis(p.slice(1, -1), spans?.length ? sliceSpans(spans as Span[], lead + 1, lead + p.length - 1) : [])})`;
         else p = writeEmphasis(p, []);
         if (!p.startsWith('(')) p = '(' + p;
         if (!p.endsWith(')')) p += ')';
