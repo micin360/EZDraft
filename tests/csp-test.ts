@@ -155,5 +155,25 @@ eq('web hosting: no workflow deploys the web (GitHub Pages can\'t send the heade
 const fsPlugin = /name = "tauri-plugin-fs"\r?\nversion = "([^"]+)"/.exec(read('src-tauri', 'Cargo.lock'))?.[1];
 eq('fs plugin: the version whose refusal text isForbidden was checked against', fsPlugin, '2.7.1');
 
+// ---- a dropped file (#543): no path, no access granted – only the bytes of a file the user dropped
+// The native drop is off in every window, so the web view gets HTML drop events with the file's content (a
+// `File`), never a path; no web code listens to Tauri's native drop, and the import reads only the `File`'s
+// bytes – nothing in the fs scope changes (that is widened only by a native dialog, `grant_folder` and the
+// libraries). A drop forged by a script can only carry bytes the page already has: it can't read a path.
+{
+  const windows = conf.app.windows as { label: string; dragDropEnabled?: boolean }[];
+  eq('drop: the native drag and drop is off in the configured window(s)', windows.map((w) => [w.label, w.dragDropEnabled]), [['main', false]]);
+  const winRs = read('src-tauri', 'src', 'windows.rs');
+  eq('drop: every new window takes the main window\'s settings (its drop off too)', /app\.config\(\)\.app\.windows\.iter\(\)\.find\(\|w\| w\.label == MAIN\)\.cloned\(\)/.test(winRs) && /WebviewWindowBuilder::from_config\(app, &config\)/.test(winRs) && !/WebviewWindowBuilder::new\(/.test(winRs), true);
+  const srcFiles = (dir: string): string[] => readdirSync(join(process.cwd(), dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? srcFiles(join(dir, e.name)) : /\.ts$/.test(e.name) ? [join(dir, e.name)] : []));
+  const native = srcFiles('src').filter((f) => /onDragDropEvent|tauri:\/\/drag|tauri:\/\/drop|DragDropEvent/.test(read(f)));
+  eq('drop: no web code listens to Tauri\'s native drop (it would hand over paths)', native, []);
+  const cmd = read('src', 'importcmd.ts');
+  const fromFile = cmd.slice(cmd.indexOf('async function fromFile('), cmd.indexOf('/** A file picked in the browser'));
+  eq('drop: the import reads only the dropped File\'s bytes – no path, no fs plugin', [fromFile.includes('await f.arrayBuffer()'), /readImportPath|plugin-fs|readFile|\.path\b|webkitRelativePath/.test(fromFile)], [true, false]);
+  const drop = read('src', 'filedrop.ts');
+  eq('drop: the handler hands on the File objects of the drop only', [/host\.dropped\(files\[0\], files\.length\)/.test(drop), /\.path\b|getData\(|invoke\(|@tauri-apps/.test(drop)], [true, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

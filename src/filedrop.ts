@@ -3,7 +3,9 @@
  * the app react – dragging cards, rows or text inside the app is untouched. A dropped file is never opened
  * by the web view itself (that would leave the app). The window's native drop is off (tauri.conf.json
  * `dragDropEnabled: false`), so the desktop app gets the same HTML drop events as the browser – the file's
- * content, never its path.
+ * content, never its path. So a drop needs no access confirmation (#115, #543): no path is read and the fs
+ * scope is not widened – the bytes are those of a file the user dropped (a drop forged by a script carries only
+ * bytes the page already has).
  */
 
 const carriesFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
