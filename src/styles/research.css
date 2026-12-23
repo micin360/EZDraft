@@ -445,6 +445,159 @@
   width: auto;
 }
 
+/* ------------------------------------------------------------------ Zotero (#285, D-193): the import dialog, Nastavení */
+.zt-dialog {
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+}
+.zt-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.zt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  flex: 1;
+}
+.zt-top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.zt-top select {
+  width: auto;
+  min-height: var(--ctl-h);
+}
+.zt-search {
+  flex: 1;
+  min-width: 180px;
+}
+.zt-main {
+  display: grid;
+  grid-template-columns: minmax(160px, 240px) 1fr;
+  gap: 8px;
+  min-height: 0;
+  height: min(52vh, 460px);
+}
+.zt-colls,
+.zt-items {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-panel);
+}
+.zt-right {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.zt-items {
+  flex: 1;
+}
+.zt-coll-btn {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.zt-coll-btn:hover {
+  background: var(--bg-hover);
+}
+.zt-coll-btn[aria-pressed='true'] {
+  font-weight: 600;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.zt-coll-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+.zt-item label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 0 8px;
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: var(--r-2);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-1);
+  cursor: pointer;
+}
+/* A checkbox in a dialog: not a text field's size (dialog input). */
+.zt-dialog input[type='checkbox'] {
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.zt-item input[type='checkbox'] {
+  grid-row: span 2;
+}
+.zt-whole {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.zt-whole input[type='checkbox'] {
+  margin: 0;
+}
+.zt-item label:hover {
+  background: var(--bg-hover);
+}
+.zt-item-title {
+  overflow-wrap: anywhere;
+}
+.zt-item-meta {
+  grid-column: 2;
+}
+.zt-more {
+  align-self: flex-start;
+}
+.zt-status:empty {
+  display: none;
+}
+.zt-key {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.zt-key-input {
+  width: 16em;
+  max-width: 100%;
+}
+.zt-local {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+@media (max-width: 640px) {
+  .zt-main {
+    grid-template-columns: 1fr;
+    height: auto;
+  }
+  .zt-colls {
+    max-height: 30vh;
+  }
+  .zt-items {
+    max-height: 40vh;
+  }
+}
 /* Citations in the text of cards and Bible entries (#286, D-194): labels in read views, a row under the field. */
 .tcite {
   display: inline;

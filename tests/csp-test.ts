@@ -46,6 +46,14 @@ eq('opener: only the Google sign-in and the exact page of the versions (UPDATE_U
 eq('opener: no default URLs (any http/https) granted', perms.filter((p) => /^opener:(default|allow-default-urls)$/.test(p)), []);
 eq('web: the CSP anchor is in index.html (the build fails without it)', [read('index.html').includes('<meta charset="UTF-8" />'), /throw new Error\('index\.html/.test(read('vite.config.ts'))], [true, true]);
 const rust = read('src-tauri', 'src', 'lib.rs');
+// Zotero (#285, D-193): the desktop page gets no new connection – the app's command reads Zotero; the http
+// plugin's scope stays Google's; the keychain and Zotero's commands only in the desktop capability.
+const http = cap.permissions.find((p) => typeof p === 'object' && p.identifier === 'http:default') as unknown as { allow: { url: string }[] };
+eq('Zotero: no new address for the page nor the http plugin on the desktop', [words(sec.csp['connect-src']).some((v) => /zotero|23119|localhost:|127\.0\.0\.1/.test(v)), http.allow.map((a) => a.url)], [false, ['https://oauth2.googleapis.com/*', 'https://www.googleapis.com/*']]);
+const desk = JSON.parse(read('src-tauri', 'capabilities', 'desktop.json')) as { permissions: string[]; platforms: string[] };
+eq('Zotero: the keychain (no read command) and Zotero\'s command on the desktop only', [desk.permissions.filter((p) => /secret|zotero/.test(p)), perms.filter((p) => /secret|zotero/.test(p)), desk.platforms], [['allow-secret-set', 'allow-secret-delete', 'allow-secret-has', 'allow-zotero-get'], [], ['windows', 'macOS', 'linux']]);
+const zrs = read('src-tauri', 'src', 'zotero.rs');
+eq('Zotero: the command\'s two fixed addresses, no redirects', [zrs.includes('pub const WEB: &str = "https://api.zotero.org";'), zrs.includes('pub const LOCAL: &str = "http://127.0.0.1:23119/api";'), zrs.includes('redirect::Policy::none()')], [true, true, true]);
 eq('the app\'s command uses the same folders', /const PROJECT_SCOPE: &\[&str\] = &\["\$DOCUMENT\/\*\*", "\$DESKTOP\/\*\*", "\$DOWNLOAD\/\*\*"\];/.test(rust), true);
 eq('the refusal text is the command\'s', read('src-tauri', 'src', 'localfile.rs').includes(`pub const OUTSIDE_SCOPE: &str = "${OUTSIDE_SCOPE}";`), true);
 
@@ -56,7 +64,7 @@ const hash = `'sha256-${createHash('sha256').update(inline[0] ?? '').digest('bas
 const web = parse(webCsp(html, null));
 eq('web: one inline script (the theme) – allowed by its hash only; WebAssembly of the app (#303)', [inline.length, web['script-src']], [1, ["'self'", "'wasm-unsafe-eval'", hash, 'https://apis.google.com'].sort()]);
 eq('web: never unsafe-inline / unsafe-eval in scripts', Object.values(web['script-src']).some((v) => v === "'unsafe-eval'" || v === "'unsafe-inline'"), false);
-eq('web: connections – Firebase and Drive only', web['connect-src'], ["'self'", ...FIREBASE, 'https://www.googleapis.com'].sort());
+eq('web: connections – Firebase, Drive and Zotero\'s Web API only (#285)', web['connect-src'], ["'self'", ...FIREBASE, 'https://api.zotero.org', 'https://www.googleapis.com'].sort());
 eq('web: the sign-in frame only from the configured domain; none without', [web['frame-src'], parse(webCsp(html, 'x.firebaseapp.com'))['frame-src']], [["'none'"], ['https://x.firebaseapp.com']]);
 eq('web: no other hosts for images, fonts, objects', [web['img-src'], web['font-src'], web['object-src']], [["'self'", 'blob:', 'data:', ...PHOTOS].sort(), ["'self'"], ["'none'"]]);
 const vite = read('vite.config.ts');

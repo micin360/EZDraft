@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "Google sign-in loopback server (desktop only).",
+  "description": "Google sign-in loopback server; the keychain (put in, take out, is there one – never read) and reading Zotero (#285, D-193) – desktop only.",
   "windows": ["main", "w-*"],
   "platforms": ["windows", "macOS", "linux"],
-  "permissions": ["oauth:allow-start", "oauth:allow-cancel"]
+  "permissions": ["oauth:allow-start", "oauth:allow-cancel", "allow-secret-set", "allow-secret-delete", "allow-secret-has", "allow-zotero-get"]
 }
