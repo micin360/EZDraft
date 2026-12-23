@@ -56,7 +56,9 @@ function caret(id: string, at: number) {
 }
 let ro = false;
 const said: string[] = [];
-const bubble = new FootnoteBubble({ editor: ed, readOnly: () => ro, notify: (m) => said.push(m), showScript: () => {} });
+/** The script's language as the app gives it (#535). */
+let fnLang = 'cs';
+const bubble = new FootnoteBubble({ editor: ed, readOnly: () => ro, notify: (m) => said.push(m), showScript: () => {}, lang: () => fnLang });
 const input = bubble.el.querySelector<HTMLTextAreaElement>('textarea')!;
 const label = () => bubble.el.querySelector('.fn-bubble-n')?.textContent;
 const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -116,6 +118,19 @@ eq('E6 removed: one step, the text of the script stays', [ed.removeFootnote(id),
 ed.undo();
 eq('E7 Zpět: back', notes(), ['a@3:Jiný text.']);
 bubble.open(id, 'Jiný text.', false);
+{
+  // #535: the footnote's text is part of the script – its language, the device's check only in its own (this DOM's
+  // device is English).
+  const { systemSpellcheck } = await import('../src/spell/system');
+  const czech = [systemSpellcheck('cs'), input.lang, input.spellcheck];
+  bubble.close(false);
+  fnLang = 'en';
+  bubble.open(id, 'Jiný text.', false);
+  eq('#535 a Czech script: lang cs, no device check; an English one: lang en, checked', [czech, [input.lang, input.spellcheck]], [[false, 'cs', false], ['en', true]]);
+  fnLang = 'cs';
+  const { readProjectFile } = await import('./css-util');
+  eq('#535 main.ts gives the footnotes the script\'s language', /new FootnoteBubble\(\{\s*editor,\s*lang: \(\) => scriptLang\(state\.project\),/.test(readProjectFile('src/main.ts')), true);
+}
 input.value = '';
 enter();
 eq('E8 its text emptied: the footnote removed', notes(), []);

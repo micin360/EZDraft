@@ -303,6 +303,7 @@ const findBar = new FindBar({
 // click on a mark opens its bubble.
 const footnotes = new FootnoteBubble({
   editor,
+  lang: () => scriptLang(state.project),
   readOnly: () => isReadOnly() || !!keyContext(document, null).modalOpen,
   notify: (msg) => showNotice(msg, 0),
   showScript: () => {

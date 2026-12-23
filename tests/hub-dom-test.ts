@@ -381,5 +381,34 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 
+{
+  // #544: the new project's name typed, then a template chosen while the page is drawn again (its lists
+  // loaded, the account changed): the name stays – the project is created with it (a season too).
+  const made: string[][] = [];
+  host.newProject = async (t, title, where) => void made.push([t, title, where]);
+  await hub.show();
+  await settle();
+  const input = () => document.querySelector<HTMLInputElement>('.hub-new-title')!;
+  input().focus();
+  input().value = 'TK-serie';
+  input().dispatchEvent(new Event('input'));
+  input().setSelectionRange(2, 5);
+  hub['render'](); // drawn again while typing
+  eq('#544 drawn again while typing: the name, the focus and the selection kept', [input().value, document.activeElement === input(), input().selectionStart, input().selectionEnd], ['TK-serie', true, 2, 5]);
+  document.querySelector<HTMLInputElement>('.hub-search')!.focus();
+  hub['render'](); // drawn again while searching
+  eq('#544 drawn again while searching: the focus not moved to the name', document.activeElement === input(), false);
+  [...document.querySelectorAll<HTMLButtonElement>('.hub-template')].find((b) => b.querySelector('strong')?.textContent === 'Série (TV)')!.click();
+  hub['render'](); // its lists loaded after the template was chosen
+  eq('#544 drawn again after a template was chosen: the name and the template kept', [input().value, document.querySelector('.hub-template[aria-pressed="true"] strong')?.textContent], ['TK-serie', 'Série (TV)']);
+  document.querySelector<HTMLFormElement>('form.hub-new')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await settle();
+  eq('#544 the season created with the name typed', made, [['series', 'TK-serie', 'local']]);
+  hub.hide();
+  await hub.show();
+  eq('#544 the page left: the next new project starts with no name', input().value, '');
+  host.newProject = async () => undefined;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

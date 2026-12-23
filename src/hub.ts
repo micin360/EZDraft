@@ -180,6 +180,8 @@ export class ProjectsHub {
   private driveError: string | null = null;
   private loading = false;
   private template: TemplateId = 'film';
+  /** The new project's name as typed: kept when the page is drawn again (its lists loaded – #544). */
+  private newTitle = '';
   private target: NewProjectTarget = 'local';
   visible = false;
 
@@ -227,6 +229,7 @@ export class ProjectsHub {
   hide() {
     this.visible = false;
     this.root.hidden = true;
+    this.newTitle = '';
     document.body.classList.remove('hub-open');
     this.host.hidden?.();
   }
@@ -395,6 +398,9 @@ export class ProjectsHub {
 
   private render() {
     this.newer = this.host.newerKeys?.() ?? new Set();
+    // Typing the new project's name while the page is drawn again: it goes on there (#544).
+    const typing = document.activeElement instanceof HTMLInputElement && document.activeElement.classList.contains('hub-new-title') ? document.activeElement : null;
+    const caret = typing && ([typing.selectionStart, typing.selectionEnd, typing.selectionDirection ?? undefined] as const);
     const c = this.host.cloud;
     const parts: HTMLElement[] = [];
 
@@ -455,9 +461,11 @@ export class ProjectsHub {
 
     const create = h('form', 'hub-card hub-new');
     create.append(h('span', 'hub-kicker', 'Nový projekt'));
-    const title = h('input', 'hub-input');
+    const title = h('input', 'hub-input hub-new-title');
     title.placeholder = 'Název projektu';
     title.setAttribute('aria-label', 'Název nového projektu');
+    title.value = this.newTitle;
+    title.addEventListener('input', () => (this.newTitle = title.value));
     create.append(title);
     const tpl = h('div', 'hub-templates');
     for (const t of TEMPLATES) {
@@ -550,6 +558,11 @@ export class ProjectsHub {
     const lists = h('div', 'hub-lists');
     parts.push(lists);
     this.body.replaceChildren(...parts);
+    if (caret) {
+      const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
+      again?.focus();
+      again?.setSelectionRange(...caret);
+    }
     this.renderLists();
   }
 
