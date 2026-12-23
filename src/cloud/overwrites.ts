@@ -471,18 +471,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   };
 
   /**
-   * A local edit continues this device's own version `value`, which waits to be merged with the one shown: it waits
-   * no more (the edit takes its place). The version both sides come from, when it is known; else it goes on waiting.
+   * A local edit continues this device's own version (with `value` given: only that one), which waits to be merged
+   * with the one shown: it waits no more (the edit takes its place). That version and the one both sides come from,
+   * when it is known; else null – it goes on waiting.
    */
-  const continued = (k: string, value: unknown): unknown => {
+  const continued = (k: string, value?: string): { own: unknown; base: unknown } | null => {
     for (const [id, r] of pending) {
-      if (placeKey(r.where) !== k || r.other !== value || !anc.isMine(id)) continue;
+      if (placeKey(r.where) !== k || !anc.isMine(id) || (value !== undefined && r.other !== value)) continue;
       const base = typeof r.base === 'string' ? anc.get(r.base) : undefined;
-      if (base === undefined) return undefined;
+      if (base === undefined) return null;
       pending.delete(id);
-      return base;
+      return { own: r.other, base };
     }
-    return undefined;
+    return null;
   };
 
   const hooks: ConcurrentHooks & { ancestors: Ancestors } = {
@@ -515,11 +516,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       return s.writes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => {
-      // The version seen is this device's own, replaced by the one shown and not merged with it yet (no read since):
-      // the edit continues it, so both are compared with the version they come from – against its own one the
-      // collaborator's fields would look changed back there.
-      const base = continued(col === 'meta' ? 'f/meta/' + key : `${col}/${key}/`, seen);
-      return mergeConcurrent(col, key, typeof base === 'string' ? base : seen, local, there);
+      // This device's own version was replaced by the one shown and they are not merged yet (no read since): the
+      // edit continues the own one (which may hold a merge the project here has not read), then both are compared
+      // with the version they come from – against the own one the collaborator's fields would look changed back.
+      const c = continued(col === 'meta' ? `f/meta/${key}` : `${col}/${key}/`);
+      if (!c || typeof c.own !== 'string' || typeof c.base !== 'string') return mergeConcurrent(col, key, seen, local, there);
+      const mine = c.own === seen ? null : mergeConcurrent(col, key, seen, local, c.own);
+      const both = mergeConcurrent(col, key, c.base, mine?.value ?? local, there);
+      return both && { value: both.value, records: new Map([...(mine?.records ?? []), ...both.records]) };
     },
     continued: (id, field, value) => void continued(`blocks/${id}/${field}`, value),
     deletedEdits: (col, key, was, now) => {
