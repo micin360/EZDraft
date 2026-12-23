@@ -53,7 +53,7 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NoticeHost } from './noticehost';
+import { barPart, NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
@@ -1300,7 +1300,8 @@ $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
 const sprintView = new SprintView(
   {
     flush: () => refresh(),
-    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay),
+    // A newer sprint message replaces an older one, shown or waiting (#491: never a stale one later).
+    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay, false, 'sprint'),
     save: async (name, text) => {
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -1722,30 +1723,34 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   readOnly: isReadOnly,
 });
 $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, 'open'));
+// The message bar and its parts, held here (#491): a dialog holding the bar (#320) re-rendered or taken out of
+// the page takes the bar with it until NoticeHost brings it back – a lookup in the page would miss it then.
+const noticeBar = $('#notice');
+const np = <T extends HTMLElement = HTMLElement>(sel: string): T => barPart<T>(noticeBar, sel);
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
-$('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
-$('#notice-close').addEventListener('click', () => hideNotice());
+np('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
+np('#notice-close').addEventListener('click', () => hideNotice());
 // How to update (#127): the page of the app's versions – in the system browser on the desktop.
 function openUpdatePage() {
   if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
   else window.open(UPDATE_URL, '_blank', 'noopener,noreferrer');
 }
-$('#notice-update').addEventListener('click', openUpdatePage);
+np('#notice-update').addEventListener('click', openUpdatePage);
 // A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
-$('#notice-download').addEventListener('click', () => {
+np('#notice-download').addEventListener('click', () => {
   const d = notices.shown?.download;
   if (!d) return;
   downloadNow(d.name, d.content);
-  $('#notice-download').textContent = 'Stáhnout znovu';
-  $('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
+  np('#notice-download').textContent = 'Stáhnout znovu';
+  np('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
 });
 
 // A backup with changes that aren't in its file (#66): its content opened unsaved (the file untouched) …
-const backupButtons = () => ['#notice-backup-open', '#notice-backup-download', '#notice-later'].map((s) => $(s) as HTMLButtonElement);
-$('#notice-backup-open').addEventListener('click', async () => {
+const backupButtons = () => ['#notice-backup-open', '#notice-backup-download', '#notice-later'].map((s) => np<HTMLButtonElement>(s));
+np('#notice-backup-open').addEventListener('click', async () => {
   const b = notices.shown?.backup;
   if (!b) return;
-  const bar = $('#notice');
+  const bar = noticeBar;
   for (const x of backupButtons()) x.disabled = true;
   bar.setAttribute('aria-busy', 'true');
   let msg: string | null = null;
@@ -1758,20 +1763,20 @@ $('#notice-backup-open').addEventListener('click', async () => {
   if (notices.shown?.backup === b) {
     // Not opened (changed or taken meanwhile): said here, the backup is on the start page – not offered again.
     if (msg) {
-      $('#notice-text').textContent = msg;
-      const open = $('#notice-backup-open') as HTMLButtonElement;
+      np('#notice-text').textContent = msg;
+      const open = np<HTMLButtonElement>('#notice-backup-open');
       open.hidden = true;
-      ($('#notice-later') as HTMLButtonElement).focus();
+      np('#notice-later').focus();
     }
   } else if (state.view === 'editor') editor.focusStart(); // opened: back to writing (the bar is gone)
 });
 // … downloaded (the backup stays) – in the click itself (a browser blocks it later) …
-$('#notice-backup-download').addEventListener('click', async () => {
+np('#notice-backup-download').addEventListener('click', async () => {
   const b = notices.shown?.backup;
   if (!b) return;
   const r = backupFile(b.id);
   const say = (m: string) => {
-    if (notices.shown?.backup === b) $('#notice-text').textContent = m;
+    if (notices.shown?.backup === b) np('#notice-text').textContent = m;
   };
   if (typeof r === 'string') return say(r);
   if (!isTauri()) {
@@ -1785,7 +1790,7 @@ $('#notice-backup-download').addEventListener('click', async () => {
   }
 });
 // … or left for the start page (the Hub shows it; startup doesn't open it again).
-$('#notice-later').addEventListener('click', () => hideNotice());
+np('#notice-later').addEventListener('click', () => hideNotice());
 
 /** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */
 let noticeTimer = 0;
@@ -1796,22 +1801,23 @@ const notices = new NoticeQueue();
 function noticeCountdown() {
   clearTimeout(noticeTimer);
   const n = notices.shown;
-  if (n && !$('#notice').hidden && !sticky(n) && !noticeHost.modalOpen) noticeTimer = window.setTimeout(hideNotice, 8000);
+  if (n && !noticeBar.hidden && !sticky(n) && !noticeHost.modalOpen) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 // The bar over a modal dialog (#320): moved into it while it is open – seen, read out and closable there.
-const noticeHost = new NoticeHost($('#notice'), {
+const noticeHost = new NoticeHost(noticeBar, {
   modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()),
   moved: () => {
     // Said again where it is now (a live region moved is not read out by itself).
     const n = notices.shown;
-    if (!n || $('#notice').hidden) return;
-    $('#notice-text').textContent = '';
-    requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
+    if (!n || noticeBar.hidden) return;
+    np('#notice-text').textContent = '';
+    requestAnimationFrame(() => (np('#notice-text').textContent = notices.shown?.text ?? n.text));
   },
 });
-function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false) {
-  // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
-  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string) {
+  // A message that stays still showing: the next one waits until it is closed – never replaces it unread
+  // (one of the same kind, #491: the newer one replaces it).
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}) }) === 'show') renderNotice(notices.shown!);
 }
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
 const olderPending = new OlderPending(() => store.locKey);
@@ -1822,39 +1828,41 @@ onOlderVersionSaved((loc, lost) => {
   if (olderPending.told(loc, lost)) showOlder(loc);
   else if (olderPending.isUp(loc) && olderPending.lost(loc).length > had) {
     // The only message with „Jak aktualizovat“ is this one (one per project at a time).
-    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') $('#notice-text').textContent = notices.shown!.text;
+    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') np('#notice-text').textContent = notices.shown!.text;
   }
 });
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
+  // Where it belongs now (#491): back in the page at once when a dialog holding it was re-rendered or removed.
+  noticeHost.update();
   noticeFilter = n.copies || n.download ? 'all' : 'open';
-  const dl = $('#notice-download') as HTMLButtonElement;
+  const dl = np<HTMLButtonElement>('#notice-download');
   dl.hidden = !n.download;
-  $('#notice-update').hidden = !n.update;
+  np('#notice-update').hidden = !n.update;
   dl.textContent = 'Stáhnout kopii';
-  $('#notice-backup-open').hidden = !n.backup;
-  $('#notice-backup-download').hidden = !n.backup;
-  $('#notice-later').hidden = !n.backup;
+  np('#notice-backup-open').hidden = !n.backup;
+  np('#notice-backup-download').hidden = !n.backup;
+  np('#notice-later').hidden = !n.backup;
   // Told now (#66): startup leaves this backup for the Hub from here on – until it changes. Not stored =
   // told again next time (never left unseen).
   if (n.backup) backups.tell(n.backup.id, n.backup.at);
-  const show = $('#notice-show');
+  const show = np('#notice-show');
   show.hidden = n.conflicts === 0 && !n.download;
   // Only a copy (no conflicts): it is shown in the list, not "conflicts" (G4 UI 2.17).
   show.textContent = n.conflicts ? 'Zobrazit konflikty' : 'Zobrazit v seznamu';
   // One main action per bar: the download when there is one.
   show.classList.toggle('primary', !n.download && !n.backup);
-  $('#notice').hidden = false;
+  noticeBar.hidden = false;
   // Set after showing it, so screen readers announce it.
   // (Its text possibly replaced meanwhile – a later save told more, #149.)
-  requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
+  requestAnimationFrame(() => (np('#notice-text').textContent = notices.shown?.text ?? n.text));
   // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
-  $('#notice').classList.toggle('keep', sticky(n));
+  noticeBar.classList.toggle('keep', sticky(n));
   noticeCountdown();
 }
 function hideNotice() {
   clearTimeout(noticeTimer);
-  $('#notice').hidden = true;
+  noticeBar.hidden = true;
   if (notices.shown?.update) olderPending.closed();
   const next = notices.close();
   if (next) renderNotice(next);
@@ -1864,7 +1872,7 @@ function dropNotices() {
   notices.drop();
   olderPending.dropped();
   clearTimeout(noticeTimer);
-  $('#notice').hidden = true;
+  noticeBar.hidden = true;
 }
 
 /**

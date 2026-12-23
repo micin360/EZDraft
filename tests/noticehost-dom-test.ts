@@ -4,7 +4,7 @@
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
 import { readProjectFile } from './css-util';
-const { NoticeHost } = await import('../src/noticehost');
+const { barPart, NoticeHost } = await import('../src/noticehost');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -92,17 +92,64 @@ h.close();
 await settle();
 eq('the neighbour gone: still back in its parent', [bar.parentElement === app, bar.isConnected], [true, true]);
 app.append(status);
+
+// #491: a dialog holding the bar re-rendered (its content replaced) or removed, and a message shown in the same
+// task – before the observer runs. The bar is out of the page then: its parts are found in the bar itself, and
+// update() (called before the bar is shown) brings it back at once.
+{
+  const text = document.createElement('span');
+  text.id = 'bar-text';
+  const dl = document.createElement('button');
+  dl.id = 'bar-dl';
+  bar.append(text, dl);
+  const r = dialog('dlg-r');
+  r.showModal();
+  await settle();
+  eq('#491 in the dialog', where(), 'dlg-r');
+  r.replaceChildren(document.createElement('form'));
+  eq('#491 the dialog re-rendered: the bar out of the page, a lookup in the page misses its parts', [bar.isConnected, document.querySelector('#bar-dl')], [false, null]);
+  eq('#491 … its parts found in the bar all the same (no error)', [barPart(bar, '#bar-dl') === dl, barPart(bar, '#bar-text') === text], [true, true]);
+  host.update();
+  eq('#491 … update() brings it back into the open dialog at once', [where(), bar.isConnected, document.querySelector('#bar-dl') === dl, r.lastElementChild === bar], ['dlg-r', true, true, true]);
+  r.remove();
+  host.update();
+  eq('#491 the dialog removed: at its place at once', [where(), bar.isConnected], ['app:1', true]);
+  const s2 = dialog('dlg-s');
+  s2.showModal();
+  await settle();
+  s2.close();
+  s2.replaceChildren();
+  host.update();
+  eq('#491 closed and re-rendered in one go: at its place at once', [where(), bar.isConnected], ['app:1', true]);
+  await settle();
+  eq('#491 the observer afterwards leaves it there', [where(), host.modalOpen], ['app:1', false]);
+  let err = '';
+  try {
+    barPart(bar, '#bar-none');
+  } catch (e) {
+    err = (e as Error).message;
+  }
+  eq('#491 a part the bar really doesn’t have is still an error', err, 'Missing element #bar-none');
+  text.remove();
+  dl.remove();
+  s2.remove();
+  log.splice(0);
+}
 host.disconnect();
 
 // The app (main.ts can't be loaded in Node: its wiring read from the source) and the bar's look in a dialog.
 {
   const m = readProjectFile('src/main.ts');
   const css = readProjectFile('src/styles/conflicts.css');
-  eq('the bar of the app is moved over modal dialogs', /new NoticeHost\(\$\('#notice'\)/.test(m), true);
+  eq('the bar of the app is moved over modal dialogs', /const noticeBar = \$\('#notice'\);[\s\S]*new NoticeHost\(noticeBar, /.test(m), true);
+  // #491: the bar's parts are never looked up in the page (out of it while a dialog holding it is re-rendered).
+  eq('#491 no part of the bar looked up in the page; found in the bar', [/\$(<[^>]*>)?\('#notice/.test(m.replace("const noticeBar = $('#notice');", '')), /const np = <T extends HTMLElement = HTMLElement>\(sel: string\): T => barPart<T>\(noticeBar, sel\);/.test(m)], [false, true]);
+  eq('#491 before a message is shown, the bar is brought where it belongs', /function renderNotice\(n: Notice\) \{\n  clearTimeout\(noticeTimer\);\n[^\n]*\n  noticeHost\.update\(\);\n[\s\S]*?noticeBar\.hidden = false;/.test(m), true);
+  eq('#491 a sprint’s messages are of one kind (a newer one replaces the older one)', [/say: \(t, stay\) => showNotice\(t, 0, 0, undefined, undefined, !!stay, false, 'sprint'\)/.test(m), /notices\.offer\(\{[^\n]*\.\.\.\(kind \? \{ kind \} : \{\}\) \}\) === 'show'/.test(m)], [true, true]);
   eq('the 8 s only while no modal dialog is open; paused when one opens, counted anew when the last closes', [/!sticky\(n\) && !noticeHost\.modalOpen\) noticeTimer = window\.setTimeout\(hideNotice, 8000\)/.test(m), /modal: \(open\) => \(open \? clearTimeout\(noticeTimer\) : noticeCountdown\(\)\)/.test(m)], [true, true]);
   eq('a shown message counts through the same place (no other 8 s timer)', [/function renderNotice[\s\S]*?noticeCountdown\(\);\n\}/.test(m), (m.match(/setTimeout\(hideNotice/g) ?? []).length], [true, 1]);
-  eq('moved: said again there (the text set anew)', /moved: \(\) => \{[\s\S]{0,300}\$\('#notice-text'\)\.textContent = '';[\s\S]{0,200}requestAnimationFrame/.test(m), true);
-  eq('a message that stays is marked (its close waits for the dialog)', /\$\('#notice'\)\.classList\.toggle\('keep', sticky\(n\)\)/.test(m), true);
+  eq('moved: said again there (the text set anew)', /moved: \(\) => \{[\s\S]{0,300}np\('#notice-text'\)\.textContent = '';[\s\S]{0,200}requestAnimationFrame/.test(m), true);
+  eq('a message that stays is marked (its close waits for the dialog)', /noticeBar\.classList\.toggle\('keep', sticky\(n\)\)/.test(m), true);
   eq('in a dialog: kept in view at its bottom; the actions for the app wait; one that stays can’t be closed there', [/\.notice\.in-dialog \{[^}]*position: sticky;[^}]*bottom:/.test(css), /\.notice\.in-dialog \.btn:not\(#notice-close\),\s*\.notice\.in-dialog\.keep #notice-close \{\s*display: none;/.test(css)], [true, true]);
   const html = readProjectFile('index.html');
   eq('the bar is a live region (read out where it is)', /id="notice"[^>]*role="status"[^>]*aria-live="polite"/.test(html), true);

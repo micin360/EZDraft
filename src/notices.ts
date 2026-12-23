@@ -18,6 +18,8 @@ export interface Notice {
   stay?: boolean;
   /** An older app saved the project (#127): the bar offers how to update. */
   update?: boolean;
+  /** Messages of one kind (a writing sprint's, #491): a newer one replaces the older one, shown or waiting. */
+  kind?: string;
 }
 
 /** Stays until closed: conflicts to look at, a file to download, a backup to decide about, or an app to update. */
@@ -170,9 +172,13 @@ export class NoticeQueue {
   shown: Notice | null = null;
   private waiting: Notice[] = [];
 
-  /** 'show' = show it now (replacing a message that doesn't stay); 'wait' = after the one shown. */
+  /**
+   * 'show' = show it now (replacing a message that doesn't stay, or one of its kind); 'wait' = after the one
+   * shown. One of a kind drops the waiting ones of that kind (#491: out of date, never shown later).
+   */
   offer(n: Notice): 'show' | 'wait' {
-    if (this.shown && sticky(this.shown)) {
+    if (n.kind) this.waiting = this.waiting.filter((w) => w.kind !== n.kind);
+    if (this.shown && sticky(this.shown) && !(n.kind && this.shown.kind === n.kind)) {
       this.waiting.push(n);
       return 'wait';
     }
