@@ -488,7 +488,7 @@ export class BibleView {
       };
       followProject(
         el,
-        () => (this.orig && !sameField(dr, this.orig, f) ? dr[f] : theirs()),
+        theirs,
         () => {
           const v = theirs();
           if (v === undefined || !this.orig) return;

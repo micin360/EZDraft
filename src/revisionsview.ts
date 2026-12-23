@@ -122,10 +122,10 @@ export class RevisionsView {
 
   /**
    * Where the colour `c` drawn at place `i` is in the list now (the colours have no ids): the same one wherever it
-   * is, else at its place renamed or recoloured; -1 = gone. Colours just added share one paper – then only its
-   * name tells it from its neighbour.
+   * is, else at its place recoloured, or renamed – then only in a list of the `drawn` length: colours just added
+   * share one paper, and in place of a deleted one stands its neighbour; -1 = gone.
    */
-  private placeOf(c: RevColor, i: number): number {
+  private placeOf(c: RevColor, i: number, drawn: number): number {
     const list = paletteOf(this.rs);
     const same = (x: RevColor | undefined) => !!x && x.name === c.name && x.paper === c.paper;
     if (same(list[i])) return i;
@@ -133,8 +133,9 @@ export class RevisionsView {
     if (at >= 0) return at;
     const x = list[i];
     if (!x) return -1;
-    if (x.name === c.name) return i;
-    const renamed = x.paper === c.paper && list.filter((y) => y.paper === c.paper).length === 1 && !list.some((y) => y.name === c.name);
+    const named = list.findIndex((y) => y.name === c.name);
+    if (named >= 0) return named;
+    const renamed = x.paper === c.paper && list.length === drawn;
     return renamed ? i : -1;
   }
 
@@ -142,8 +143,8 @@ export class RevisionsView {
    * Changes the colour list as the project has it now. `c` = the colour the control was drawn for, `i` its place
    * then: found again wherever it is (the colours have no ids), renamed or recoloured at its place; gone = nothing.
    */
-  private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0) {
-    const at = c ? this.placeOf(c, i) : i;
+  private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0, drawn = 0) {
+    const at = c ? this.placeOf(c, i, drawn) : i;
     if (at < 0) return this.render();
     this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
   }
@@ -260,7 +261,7 @@ export class RevisionsView {
       col.dataset.key = `pc${i}`;
       col.title = `Barva ${c.name}`;
       col.setAttribute('aria-label', col.title);
-      col.addEventListener('change', () => this.editPalette((l, k) => paletteEdits.update(l, k, makeColor(l[k].name, col.value)), c, i));
+      col.addEventListener('change', () => this.editPalette((l, k) => paletteEdits.update(l, k, makeColor(l[k].name, col.value)), c, i, pal.length));
       const nm = h('input', 'rev-name');
       nm.value = c.name;
       nm.maxLength = REV_COLOR_NAME_MAX;
@@ -269,22 +270,22 @@ export class RevisionsView {
       nm.setAttribute('aria-label', `Název ${i + 1}. barvy`);
       nm.addEventListener('change', () => {
         const v = nm.value.trim();
-        if (v && v !== c.name) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i);
+        if (v && v !== c.name) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i, pal.length);
         else nm.value = c.name;
       });
-      followProject(nm, () => paletteOf(this.rs)[this.placeOf(c, i)]?.name);
+      followProject(nm, () => paletteOf(this.rs)[this.placeOf(c, i, pal.length)]?.name);
       const up = btn('↑', 'btn small', `Posunout ${c.name} výš`);
       up.disabled = ro || i === 0;
       up.dataset.key = `pu${i}`;
-      up.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, -1), c, i));
+      up.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, -1), c, i, pal.length));
       const down = btn('↓', 'btn small', `Posunout ${c.name} níž`);
       down.disabled = ro || i === pal.length - 1;
       down.dataset.key = `pd${i}`;
-      down.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, 1), c, i));
+      down.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, 1), c, i, pal.length));
       const del = btn('×', 'btn small', `Odebrat ${c.name}`);
       del.disabled = ro || pal.length <= 2;
       del.dataset.key = `px${i}`;
-      del.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.remove(l, k), c, i));
+      del.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.remove(l, k), c, i, pal.length));
       li.append(col, nm, up, down, del);
       plist.append(li);
     });

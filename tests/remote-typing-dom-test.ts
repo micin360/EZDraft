@@ -242,11 +242,27 @@ const div = () => document.body.appendChild(document.createElement('div'));
   setPalette(p.revisions, [...was.slice(0, 2).map((name, i) => ({ ...paletteOf(p.revisions)[i], name })), ...['Barva 3', 'Barva 4'].map((name) => ({ name, mark: '#8b8d98', paper: '#e0e0e0' }))] as never);
   v.refresh();
   const c2 = pal()[2];
+  eq('(the list as set)', c2.value, 'Barva 3');
   c2.focus();
   type(c2, 'Šedá');
   remote((q) => setPalette(q.revisions, paletteOf(q.revisions).filter((x) => x.name !== 'Barva 3')), () => v.refresh());
   await leave(c2);
   eq('Revize: a deleted colour\'s name never goes to its neighbour', paletteOf(p.revisions).map((c) => c.name), [was[0], was[1], 'Barva 4']);
+  const c1 = pal()[2];
+  c1.focus();
+  type(c1, 'Moje šedá');
+  remote((q) => setPalette(q.revisions, paletteOf(q.revisions).map((x) => (x.name === 'Barva 4' ? { ...x, name: 'Od A' } : x))), () => v.refresh());
+  await leave(c1);
+  eq('… renamed by the collaborator at its place: it is still that colour', paletteOf(p.revisions).map((c) => c.name), [was[0], was[1], 'Moje šedá']);
+  setPalette(p.revisions, [...paletteOf(p.revisions), { name: 'Barva 5', mark: '#8b8d98', paper: '#e0e0e0' }] as never);
+  v.refresh();
+  pal()[0].focus();
+  const gone = dlg.querySelector<HTMLButtonElement>('[data-key="px2"]')!;
+  remote((q) => setPalette(q.revisions, paletteOf(q.revisions).filter((x) => x.name !== 'Moje šedá')), () => v.refresh());
+  gone.click();
+  await settle();
+  eq('… × of a colour already deleted takes no other', paletteOf(p.revisions).map((c) => c.name), [was[0], was[1], 'Barva 5']);
+  pal()[0]?.blur();
   const col = dlg.querySelector<HTMLInputElement>('.rev-list input[type=color]')!;
   remote((q) => q.revisions.list.unshift(rev('r0', 'Od A')), () => {});
   col.value = '#123456';
@@ -430,6 +446,11 @@ const div = () => document.body.appendChild(document.createElement('div'));
   eq('Bible: a field entered shows the collaborator\'s text, an edited one stays', [name.value, cat.value, desc.value], ['Jana A', 'moje', 'popis A + B']);
   v.save();
   eq('… saved so', p.bible.entities.map((x) => [x.name, x.category, x.description]), [['Jana A', 'moje', 'popis A + B']]);
+  const again = () => root.querySelector<HTMLTextAreaElement>('.bible-detail textarea')!;
+  root.querySelector<HTMLInputElement>('.bible-detail input[name="name"]')!.focus();
+  remote((q) => (q.bible.entities[0].description = 'popis A 2'), () => v.refresh());
+  again().focus();
+  eq('… only entered: shown, nothing to save', [again().value, v.isDirty()], ['popis A 2', false]);
   root.remove();
 }
 {
@@ -501,7 +522,8 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   n.el.focus();
   eq('… nor after more typing and another change', n.el.value, '12xy');
   // Saved normalized (names, a cut title): the browser's `change` after it saves nothing more – it is saved.
-  const nn = mk('input', 'x');
+  const nn = { el: box.appendChild(document.createElement('input')), st: { v: 'x' } };
+  nn.el.value = 'x';
   nn.el.addEventListener('input', () => (nn.st.v = nn.el.value.replace(',', ', ')));
   followProject(nn.el, () => nn.st.v);
   nn.el.focus();
@@ -522,10 +544,10 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   // Only standing in the field when the edit comes: shown at once, the caret where it was; typed in: never.
   const w = mk('input', 'Popis karty');
   w.el.focus();
-  w.el.setSelectionRange(11, 11);
+  w.el.setSelectionRange(7, 7);
   w.st.v = 'Popis nové karty';
   syncActive(box);
-  eq('a field stood in, not typed in: follows, the caret with its place', [w.el.value, w.el.selectionStart], ['Popis nové karty', 16]);
+  eq('a field stood in, not typed in: follows, the caret with its place', [w.el.value, w.el.selectionStart], ['Popis nové karty', 12]);
   type(w.el, 'Popis nové karty X');
   w.st.v = 'něco jiného';
   syncActive(box);
