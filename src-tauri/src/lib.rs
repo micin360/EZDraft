@@ -1,6 +1,7 @@
 mod crashlog;
 mod libraries;
 mod localfile;
+mod mt;
 mod secrets;
 mod updates;
 mod windows;
@@ -24,7 +25,7 @@ pub fn run() {
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
         .manage(updates::Updates::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail, secrets::secret_set, secrets::secret_delete, secrets::secret_has, zotero::zotero_get]);
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail, secrets::secret_set, secrets::secret_delete, secrets::secret_has, zotero::zotero_get, mt::mt_translate]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]

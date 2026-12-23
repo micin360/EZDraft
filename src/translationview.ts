@@ -34,7 +34,26 @@ import {
   startLang,
   trKey,
 } from './translation';
-import { ask } from './fileio';
+import { ask, isTauri } from './fileio';
+import { secretStore, SecretError, validSecret } from './secrets';
+import {
+  applyMt,
+  appCall,
+  asMtError,
+  hasConsent,
+  MT_PROVIDERS,
+  mtErrorText,
+  mtLabel,
+  mtLang,
+  mtProvider,
+  sceneWork,
+  sentState,
+  setConsent,
+  setMtProvider,
+  translateItems,
+  type MtCall,
+  type MtProvider,
+} from './mt';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { iso } from './shorttext';
 import { pageKeyFree } from './workspaces';
@@ -56,6 +75,10 @@ export interface TranslationViewHost {
   openBlock(id: string): void;
   /** Opens the export dialog with this language's translation chosen. */
   exportTranslation(lang: string): void;
+  /** The project's key on this device (the consent to machine translation is kept per project); null = none yet. */
+  projectKey(): string | null;
+  /** The machine translation's call (tests give a fake service; the app's command by default). */
+  mtCall?: MtCall;
 }
 
 /** The language last chosen on this device. */
@@ -112,6 +135,10 @@ export class TranslationView {
   private shown = CHUNK;
   /** The paragraph whose field had the focus last (commands from the palette act on it). */
   private lastRow: string | null = null;
+  /** A machine translation is running (one at a time). */
+  private busy = false;
+  /** Bumped by another project: an answer arriving for the previous one is dropped. */
+  private gen = 0;
 
   constructor(
     private root: HTMLElement,
@@ -149,6 +176,7 @@ export class TranslationView {
 
   /** Another project: its own history, its language. */
   load() {
+    this.gen++;
     this.history.clear();
     this.lang = '';
     this.shown = CHUNK;
@@ -304,6 +332,146 @@ export class TranslationView {
     if (n) this.host.say(`Překlad do jazyka ${langLabel(l)} smazán. Vrátíte ho přes Zpět (Ctrl+Z).`);
   }
 
+  // ------------------------------------------------------------------ machine translation (D-196)
+
+  /**
+   * The part of the script a paragraph is in – a scene by its heading's id, the paragraphs before the first
+   * scene, or the whole script without scenes; none given = the scene with something to translate first.
+   */
+  private sceneOf(at: string | undefined): { ref: string; label: string } | null {
+    const p = this.host.project();
+    const scenes = this.host.scenes();
+    if (!scenes.length) return p.blocks.length ? { ref: '', label: 'celý scénář' } : null;
+    const i = at ? p.blocks.findIndex((b) => b.id === at) : -1;
+    if (i >= 0 && i < scenes[0].start) return { ref: ':intro', label: 'úvod před první scénou' };
+    const hit = i >= 0 ? scenes.find((s) => i >= s.start && i < s.end) : undefined;
+    const s = hit ?? scenes.find((x) => sceneWork(p, x, this.language, false).items.length) ?? scenes[0];
+    return { ref: s.id, label: `scéna ${s.label}` };
+  }
+
+  /** The blocks of a part (`sceneOf`) as the script has them now (a collaborator may have moved them); null = gone. */
+  private rangeOf(ref: string): { start: number; end: number } | null {
+    const p = this.host.project();
+    const scenes = this.host.scenes();
+    if (ref === '') return scenes.length ? null : { start: 0, end: p.blocks.length };
+    if (ref === ':intro') return scenes.length ? { start: 0, end: scenes[0].start } : null;
+    const s = scenes.find((x) => x.id === ref);
+    return s ? { start: s.start, end: s.end } : null;
+  }
+
+  /**
+   * „Přeložit scénu strojově“: the scene of the paragraph with the focus goes to the chosen service (desktop,
+   * the user's own key in the keychain), after a dialog naming the service, the scene and how much text; only
+   * the paragraphs the dialog counted are sent; the answers come back as one step of Zpět.
+   */
+  async machineTranslate(at: string | undefined = this.lastRow ?? undefined) {
+    if (!isTauri()) return this.host.say('Strojový překlad je v aplikaci pro Windows – na webu ho zatím nejde použít. Ručně překládat můžete i tady.');
+    if (this.host.readOnly()) return this.host.say('Projekt je teď jen pro čtení.');
+    if (this.busy) return this.host.say('Strojový překlad už běží.');
+    // The project this run is for: any wait (the key, the dialog, the service) may see another one opened.
+    const gen = this.gen;
+    const key = this.host.projectKey();
+    const same = () => gen === this.gen && key === this.host.projectKey();
+    const l = this.language;
+    const src = this.host.sourceLang();
+    if (l.split('-')[0] === src.split('-')[0]) return this.host.say(`Jazyk překladu je stejný jako jazyk scénáře (${langLabel(src)}).`);
+    const scene = this.sceneOf(at);
+    if (!scene) return this.host.say('Scénář zatím nemá text k překladu – napište ho v Editoru (Alt+1).');
+    this.busy = true;
+    try {
+      let provider = mtProvider();
+      const ready = await this.keyReady(provider);
+      if (ready === 'error') return;
+      if (ready === 'no') {
+        if (!(await this.mtSetup())) return;
+        provider = mtProvider();
+        if ((await this.keyReady(provider)) !== 'yes') return;
+      }
+      if (!same()) return this.host.say('Mezitím se otevřel jiný projekt – nic se neodeslalo.');
+      if (!mtLang(provider, src, 'source') || !mtLang(provider, l, 'target')) return this.host.say(mtErrorText('rejected', provider));
+      const range0 = this.rangeOf(scene.ref);
+      if (!range0) return this.host.say('Scéna se mezitím změnila – zkuste to znovu.');
+      const p0 = this.host.project();
+      const all = sceneWork(p0, range0, l, true);
+      const todo = sceneWork(p0, range0, l, false);
+      if (!all.items.length) return this.host.say(all.tooLong ? `V části „${scene.label}“ jsou jen odstavce příliš dlouhé pro jeden požadavek (přes 30 000 znaků) – přeložte je ručně.` : `V části „${scene.label}“ není text k překladu.`);
+      const choice = await mtConfirm({ provider, scene: scene.label, from: langLabel(src), to: langLabel(l), todo, all, consent: hasConsent(key, provider), remember: !!key });
+      if (!choice) return;
+      if (!same()) return this.host.say('Mezitím se otevřel jiný projekt – nic se neodeslalo.');
+      if (this.host.readOnly()) return this.host.say('Projekt je mezitím jen pro čtení – nic se neodeslalo.');
+      // Only what the dialog counted (by id), as the script has it now; more text than it said = asked again.
+      const shown = choice.overwrite ? all : todo;
+      const allowed = new Set(shown.items.map((x) => x.id));
+      const range = this.rangeOf(scene.ref);
+      const items = range ? sceneWork(this.host.project(), range, l, choice.overwrite).items.filter((x) => allowed.has(x.id)) : [];
+      if (!items.length) return this.host.say(`V části „${scene.label}“ už není co přeložit.`);
+      if (items.reduce((n, x) => n + [...x.text].length, 0) > shown.chars) return this.host.say('Scéna se mezitím změnila – zkuste to znovu, dialog ukáže, co odejde.');
+      if (choice.consent) setConsent(key, provider, true);
+      // The translations as sent: one changed while waiting (by hand, a collaborator) is kept.
+      const sent = sentState(this.host.project(), l, items);
+      this.root.classList.add('tr-busy');
+      this.host.say(`Překládám (${mtLabel(provider)}): ${scene.label}, ${items.length} ${plural(items.length, 'odstavec', 'odstavce', 'odstavců')}…`);
+      const got = await translateItems(items, provider, src, l, this.host.mtCall ?? appCall, (i, n) => n > 1 && this.host.say(`Překládám (${mtLabel(provider)}): část ${i + 1} z ${n}…`));
+      if (!same()) return this.host.say('Mezitím se otevřel jiný projekt – strojový překlad se nepoužil.');
+      if (this.host.readOnly()) return this.host.say('Projekt je mezitím jen pro čtení – strojový překlad se nepoužil.');
+      this.history.seal();
+      let r = 0 as number | 'full';
+      this.edit(items.map((x) => trId(l, x.id)), (p) => (r = applyMt(p, l, items, got, choice.overwrite, sent)));
+      this.history.seal();
+      this.render();
+      if (r === 'full') this.host.say(TR_FULL_MSG);
+      else this.host.say(r ? `Strojově přeloženo ${r} ${plural(r, 'odstavec', 'odstavce', 'odstavců')} (${mtLabel(provider)}). Zpět (Ctrl+Z) vrátí celý překlad scény.` : 'Strojový překlad nic nezměnil.');
+    } catch (e) {
+      this.host.say(mtErrorText(asMtError(e).code, mtProvider()));
+    } finally {
+      this.busy = false;
+      this.root.classList.remove('tr-busy');
+    }
+  }
+
+  /** Whether the keychain has the key (a keychain error is said, false). */
+  private async keyReady(provider: MtProvider): Promise<'yes' | 'no' | 'error'> {
+    try {
+      return (await secretStore().has('translate')) ? 'yes' : 'no';
+    } catch (e) {
+      this.host.say(e instanceof SecretError ? e.message : mtErrorText('no-key', provider));
+      return 'error';
+    }
+  }
+
+  /** „Strojový překlad – služba a klíč“: the service and its key (into the keychain, never back); true = a key is set. */
+  async mtSetup(): Promise<boolean> {
+    if (!isTauri()) {
+      this.host.say('Strojový překlad je v aplikaci pro Windows – na webu ho zatím nejde použít.');
+      return false;
+    }
+    const store = secretStore();
+    const had = await store.has('translate').catch(() => false);
+    const r = await mtKeyDialog(mtProvider(), had);
+    if (!r) return false;
+    try {
+      if (r.action === 'delete') {
+        await store.remove('translate');
+        this.host.say('Klíč pro strojový překlad je smazaný z tohoto zařízení.');
+        return false;
+      }
+      if (r.key) await store.set('translate', r.key);
+      setMtProvider(r.provider);
+      this.host.say(`Strojový překlad: ${mtLabel(r.provider)}${r.key ? ', klíč uložený v systémové klíčence tohoto zařízení' : ''}.`);
+      return true;
+    } catch (e) {
+      this.host.say(e instanceof SecretError ? e.message : 'Klíč se nepodařilo uložit.');
+      return false;
+    }
+  }
+
+  /** The consent of this project (on this device) withdrawn: the next machine translation asks again. */
+  mtForget() {
+    const key = this.host.projectKey();
+    for (const x of MT_PROVIDERS) setConsent(key, x.id, false);
+    this.host.say('Před dalším strojovým překladem tohoto projektu se aplikace znovu zeptá na souhlas.');
+  }
+
   /** The next paragraph to translate after the one with the focus (round); false = everything is translated. */
   next(): boolean {
     const p = this.host.project();
@@ -407,6 +575,10 @@ export class TranslationView {
   menu(): MenuItem[] {
     const l = langLabel(this.language);
     return [
+      { label: 'Přeložit scénu strojově…', disabled: this.host.readOnly(), action: () => void this.machineTranslate() },
+      { label: 'Strojový překlad – služba a klíč…', action: () => void this.mtSetup() },
+      { label: 'Strojový překlad: znovu se ptát na souhlas (tento projekt)', disabled: !MT_PROVIDERS.some((x) => hasConsent(this.host.projectKey(), x.id)), action: () => this.mtForget() },
+      { label: '', separator: true },
       { label: `Exportovat překlad (${l})…`, action: () => this.host.exportTranslation(this.language) },
       { label: `Smazat překlad (${l})…`, danger: true, disabled: this.host.readOnly() || !langIds(this.host.project(), this.language).length, action: () => void this.deleteLanguage() },
     ];
@@ -459,6 +631,9 @@ export class TranslationView {
     const next = btn('btn tr-next', 'Další k překladu', `Další nepřeložený odstavec nebo odstavec se změněným originálem (${TR_KEYS.next})`);
     next.addEventListener('click', () => this.next());
 
+    const mt = btn('btn tr-mt', 'Přeložit strojově…', isTauri() ? 'Přeložit scénu u kurzoru strojově – DeepL nebo Google s vaším klíčem; před odesláním se zeptá' : 'Strojový překlad je v aplikaci pro Windows');
+    mt.addEventListener('click', () => void this.machineTranslate());
+
     const exp = btn('btn tr-export', 'Exportovat…', `Exportovat nebo vytisknout přeložený scénář (PDF, Final Draft, Fountain, text)`);
     exp.addEventListener('click', () => this.host.exportTranslation(this.language));
 
@@ -469,7 +644,7 @@ export class TranslationView {
       showContextMenu(r.left, r.bottom + 4, this.menu(), { opener: more });
     });
     // Reading a translation, choosing its language and exporting it are never refused – only the fields are read-only.
-    return [label, filter, next, exp, more];
+    return [label, filter, next, mt, exp, more];
   }
 
   private renderRow(r: { block: Block; tr?: { text: string }; state: string }, scene: SceneInfo | undefined, ro: boolean, src: string, l: string): HTMLElement {
@@ -604,4 +779,124 @@ export function fillTextLangs(select: HTMLSelectElement, p: Project, source: str
   select.value = langs.includes(chosen) ? chosen : '';
   const label = select.closest<HTMLElement>('label');
   if (label) label.hidden = !langs.length;
+}
+
+const plural = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+
+/** A modal form (the app's dialog look): resolves with `read()` on the confirming button, null on Zrušit / Esc. */
+function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: string, read: (submitter: HTMLElement | null) => T | null, extra?: HTMLButtonElement, focus?: HTMLElement): Promise<T | null> {
+  return new Promise((resolve) => {
+    const d = h('dialog', `prompt-dialog ${cls}`);
+    let result: T | null = null;
+    const form = h('form');
+    form.method = 'dialog';
+    const actions = h('div', 'dlg-actions');
+    const cancel = btn('btn', 'Zrušit');
+    cancel.addEventListener('click', () => d.close());
+    const okBtn = h('button', 'btn primary', ok);
+    okBtn.type = 'submit';
+    // The extra action (Smazat klíč) is no submit button: Enter in a field submits with the first one – the
+    // confirming one, never a deletion.
+    if (extra) {
+      extra.addEventListener('click', () => {
+        result = read(extra);
+        d.close();
+      });
+      actions.append(extra);
+    }
+    actions.append(cancel, okBtn);
+    form.append(h('h2', '', title), ...body, actions);
+    d.append(form);
+    document.body.append(d);
+    form.addEventListener('submit', (e) => {
+      const by = (e as SubmitEvent).submitter;
+      if (by === okBtn) result = read(by);
+      if (by === okBtn && result === null) e.preventDefault(); // not ready (an empty key): stays open
+    });
+    d.addEventListener('close', () => {
+      d.remove();
+      resolve(result);
+    });
+    d.showModal();
+    // „Zrušit“ first (Enter on a checkbox would send the text) unless a field is to be filled in.
+    (focus ?? cancel).focus();
+  });
+}
+
+function check(label: string, on: boolean): [HTMLLabelElement, HTMLInputElement] {
+  const l = h('label', 'check');
+  const i = h('input');
+  i.type = 'checkbox';
+  i.checked = on;
+  l.append(i, document.createTextNode(` ${label}`));
+  return [l, i];
+}
+
+/**
+ * Before sending: which service, which scene, how many paragraphs and characters go out, from and to which
+ * language; „Přepsat i hotové překlady“; the first time in a project (per service) the consent itself.
+ */
+function mtConfirm(o: { provider: MtProvider; scene: string; from: string; to: string; todo: ReturnType<typeof sceneWork>; all: ReturnType<typeof sceneWork>; consent: boolean; remember: boolean }): Promise<{ overwrite: boolean; consent: boolean } | null> {
+  const s = mtLabel(o.provider);
+  const what = h('p', 'tr-mt-what');
+  const say = (w: ReturnType<typeof sceneWork>) =>
+    (what.textContent = w.items.length
+      ? `Odejde ${w.items.length} ${plural(w.items.length, 'odstavec', 'odstavce', 'odstavců')} (${w.chars.toLocaleString('cs')} znaků) – ${o.scene}, z jazyka ${o.from} do jazyka ${o.to}.`
+      : 'Nic k odeslání – všechno v této části je přeložené (pro nový překlad zaškrtněte Přepsat i hotové).');
+  say(o.todo);
+  const body: HTMLElement[] = [h('p', '', `Text přeloží služba ${s} na vašem účtu s vaším klíčem.`), what];
+  const [owLabel, ow] = check(`Přepsat i hotové překlady (${o.all.done})`, false);
+  ow.addEventListener('change', () => say(ow.checked ? o.all : o.todo));
+  if (o.all.done) body.push(owLabel);
+  const long = o.all.tooLong;
+  if (long) body.push(h('p', 'muted', `${long} ${plural(long, 'odstavec je', 'odstavce jsou', 'odstavců je')} na jeden požadavek příliš ${plural(long, 'dlouhý', 'dlouhé', 'dlouhých')} – zůstanou k ručnímu překladu.`));
+  if (!o.consent) {
+    body.push(h('p', 'tr-mt-consent', `Souhlas: odeslaný text zpracuje ${s} podle svých podmínek; u bezplatných tarifů ho služba může uchovávat a používat ke zlepšování svých služeb – u důvěrného scénáře zvažte placený tarif. Posílá se jen text odstavců této části (bez poznámek, názvu a údajů projektu), nic se neposílá samo. Nad bezplatný limit může služba účtovat poplatky podle vašeho účtu.`));
+    if (o.remember) body.push(h('p', 'muted', 'Souhlas si toto zařízení pamatuje u tohoto projektu (zrušíte ho v Překlad › ⋯). Spolupracovníci souhlasí každý sám.'));
+  }
+  return formDialog('tr-mt-dialog', 'Přeložit strojově', body, o.consent ? 'Přeložit' : 'Souhlasím a přeložit', () => ((ow.checked ? o.all : o.todo).items.length ? { overwrite: ow.checked, consent: !o.consent } : null));
+}
+
+/** The service and its key: the key goes straight into the keychain (never shown back – only „uložený“). */
+function mtKeyDialog(current: MtProvider, hasKey: boolean): Promise<{ action: 'save' | 'delete'; provider: MtProvider; key: string } | null> {
+  const sel = h('select', 'bible-input');
+  for (const x of MT_PROVIDERS) sel.append(opt(x.label, x.id));
+  sel.value = current;
+  const selLabel = h('label', '', 'Služba ');
+  selLabel.append(sel);
+  const help = h('p', 'muted');
+  const input = h('input', 'bible-input');
+  input.type = 'password';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.maxLength = 200;
+  const keyLabel = h('label', '', 'Klíč API ');
+  keyLabel.append(input);
+  const state = h('p', 'muted');
+  const update = () => {
+    const p = sel.value as MtProvider;
+    help.textContent = MT_PROVIDERS.find((x) => x.id === p)?.keyHelp ?? '';
+    // A key belongs to one service: another service needs its own.
+    const keep = hasKey && p === current;
+    input.placeholder = keep ? 'uložený – nový jen pro výměnu' : 'vložte klíč';
+    state.textContent = keep ? 'Klíč je uložený v systémové klíčence tohoto zařízení. Zpět se nezobrazuje.' : 'Klíč se uloží jen do systémové klíčenky tohoto zařízení (Správce pověření Windows) – ne do projektu, nastavení ani cloudu, a se spolupracovníky se nesdílí.';
+  };
+  sel.addEventListener('change', update);
+  update();
+  const del = hasKey ? btn('btn danger', 'Smazat klíč') : undefined;
+  return formDialog('tr-mt-dialog', 'Strojový překlad – služba a klíč', [selLabel, help, keyLabel, state], 'Uložit', (by) => {
+    const provider = sel.value as MtProvider;
+    if (del && by === del) return { action: 'delete', provider, key: '' };
+    const key = input.value.trim();
+    if (!key && !(hasKey && provider === current)) {
+      input.focus();
+      return null;
+    }
+    if (key && !validSecret('translate', key)) {
+      state.textContent = 'Klíč nemá správný tvar (8–200 znaků bez mezer a diakritiky) – zkontrolujte, že je vložený celý.';
+      input.focus();
+      return null;
+    }
+    return { action: 'save', provider, key };
+  }, del, input);
 }
