@@ -351,5 +351,19 @@ function project(): Project {
   eq('start language: else one the project has, else English (Czech for an English script)', [startLang(p, 'cs', null), startLang(project(), 'en', null), startLang(project(), 'cs', null)], ['fr', 'cs', 'en']);
 }
 
+// #506: the translation field checks spelling only in a language of the device (its check never follows `lang`):
+// a German translation on a Czech device has no check at all – never the Czech one; said why, in the help too.
+{
+  const { trSpellcheck, trSpellOff } = await import('../src/translation');
+  const { readProjectFile } = await import('./css-util');
+  eq('#506 German on a Czech device: off; Czech, English with en-US: on', [trSpellcheck('de', ['cs-CZ']), trSpellcheck('de', ['cs', 'en']), trSpellcheck('cs', ['cs-CZ', 'en']), trSpellcheck('en-GB', ['en-US']), trSpellcheck('de', ['de-AT'])], [false, false, true, true, true]);
+  eq('#506 no languages known: off', [trSpellcheck('cs', []), trSpellcheck('', ['cs'])], [false, false]);
+  eq('#506 the reason names the language', trSpellOff('de').includes('němčina') && trSpellOff('de').includes('vypnutá'), true);
+  const view = readProjectFile('src/translationview.ts');
+  eq('#506 the field asks the device check for its language (never spellcheck on for every language)', [/ta\.spellcheck = this\.spell\(l\);/.test(view), /ta\.spellcheck = true/.test(view), /if \(!this\.spell\(l\)\) trCol\.append\(h\('span', 'tr-spell-off muted', trSpellOff\(l\)\)\)/.test(view)], [true, false, true]);
+  const { helpTopics } = await import('../src/helptopics');
+  eq('#506 the help says where the check comes from', helpTopics([], false).find((t) => t.id === 'translation')?.lines.some((x) => x.includes('jazyky zařízení')), true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -130,6 +130,29 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('no element of the lock left: plain pages', labels(paginateLocked(acts(4), 5, R, l)), ['1', '2']);
 }
 
+// #511 (D-169): a whole locked page deleted – its number joins the page before („1–2“), in the middle and at the
+// end, also when the deletion leaves its first element empty or joins the next page's first element into it.
+{
+  const blocks = acts(12); // pages 1 … 4
+  const l0 = lock(blocks, 5);
+  const fresh = () => JSON.parse(JSON.stringify(l0)) as PageLock;
+  const textOf = (b: Block[]) => new Map(b.map((x) => [x.id, x.text]));
+  // Page 2's elements removed: as before.
+  eq('#511 page 2 deleted (its elements gone): 1–2, 3, 4', labels(paginateLocked([...blocks.slice(0, 3), ...blocks.slice(6)], 5, R, fresh())), ['1–2', '3', '4']);
+  // Page 2 selected and deleted: its first element stays, empty.
+  const emptied = [...blocks.slice(0, 3), { ...blocks[3], text: '' }, ...blocks.slice(6)];
+  eq('#511 … its first element left empty: 1–2, 3, 4', labels(paginateLocked(emptied, 5, R, fresh())), ['1–2', '3', '4']);
+  // The selection up to the start of page 3: page 3's first element joined into page 2's (which keeps its id).
+  const joined = [...blocks.slice(0, 3), { ...blocks[3], text: blocks[6].text }, ...blocks.slice(7)];
+  const lj = fresh();
+  eq('#511 … joined with page 3\'s first element: page 3\'s anchor goes with its text', [carryAnchors(lj, textOf(blocks), joined, 'join'), lj.pages[2].b, lj.pages[2].o], [true, blocks[3].id, 0]);
+  eq('#511 … 1–2, 3, 4 (not 1, 2–3, 4)', labels(paginateLocked(joined, 5, R, lj)), ['1–2', '3', '4']);
+  // The last page deleted: the page before gets its number.
+  eq('#511 the last page deleted (its elements gone): 1, 2, 3–4', labels(paginateLocked(blocks.slice(0, 9), 5, R, fresh())), ['1', '2', '3–4']);
+  eq('#511 … its first element left empty: 1, 2, 3–4', labels(paginateLocked([...blocks.slice(0, 9), { ...blocks[9], text: ' ' }], 5, R, fresh())), ['1', '2', '3–4']);
+  eq('#511 nothing deleted: 1 … 4; text added at the end: 4A', [labels(paginateLocked(blocks, 5, R, fresh())), labels(paginateLocked([...blocks, ...acts(3)], 5, R, fresh())).at(-1)], [['1', '2', '3', '4'], '4A']);
+}
+
 // A page moved to the end of a long script: only its own anchor is skipped – the pages after it keep their numbers.
 {
   const blocks = acts(30); // pages 1 … 10, 3 actions each
