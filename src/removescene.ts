@@ -20,8 +20,8 @@ export interface RemoveSceneHost {
   say(text: string): void;
 }
 
-/** What of a paragraph is the user's work (its colour, revision marks and the like don't count as writing). */
-const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.src ?? ''];
+/** What of a paragraph is the user's work (its colour, bold and the like don't count as writing). */
+const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.src ?? '', ...(b.fm ?? []).flatMap((x) => (x.n ? [x.n.id, x.n.text] : []))];
 
 /** Asks and deletes the scene; true = deleted. */
 export async function removeScene(host: RemoveSceneHost, id: string): Promise<boolean> {

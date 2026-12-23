@@ -826,7 +826,8 @@ export class ResearchView {
         const answer = await askDelete({
           now: () => {
             const u = uses();
-            return u.ref && [u.ref, u.cites.map((c) => c.id), u.notes.map((x) => x.id), u.inText];
+            // The notes and the citations in cards stay: only the source and its citations in the script would be lost.
+            return u.ref && new Map<string, unknown>([['', u.ref], ...u.cites.map((c): [string, unknown] => [c.id, c])]);
           },
           text: () => {
             const { ref, cites, notes, inText } = uses();
@@ -838,7 +839,10 @@ export class ResearchView {
               ? `Zdroj „${name}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notesSay}${textSay} Vše vrátíte jedním Zpět.`
               : `Smazat zdroj „${name}“?${textSay} Vše vrátíte jedním Zpět.`;
           },
-          labels: { ok: !first.cites.length ? 'Smazat zdroj' : first.inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' },
+          labels: () => {
+            const { cites, inText } = uses();
+            return { ok: !cites.length ? 'Smazat zdroj' : inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' };
+          },
           readOnly: () => this.host.readOnly(),
         });
         if (answer === 'changed') this.host.say(STILL_CHANGING);

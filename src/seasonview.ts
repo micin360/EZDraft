@@ -397,6 +397,7 @@ export class SeasonView {
     if (this.busy) return;
     const names = todo.map((c) => c.act.name || `Epizoda ${c.index + 1}`);
     if (!(await this.host.confirm(`Vytvořit ${todo.length} ${plural(todo.length, 'scénář epizody', 'scénáře epizod', 'scénářů epizod')} vedle souboru série?\n\n${names.join(', ')}\n\nKaždý bude samostatný projekt s kartičkami své epizody v řádku „Ze série“ a s postavami a místy ze série. Nic existujícího se nepřepíše; Zpět vytvořené soubory nemaže.`, 'Vytvořit'))) return;
+    if (this.busy || this.host.locKey() !== near || this.host.refused() || !this.host.project().season) return; // another project or read-only meanwhile (#575)
     this.busy = true;
     const made: Project[] = [];
     const failed: string[] = [];

@@ -25,7 +25,8 @@ import {
 } from './schedule';
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
-import { ask } from './fileio';
+import { notify } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -95,7 +96,7 @@ export class Stripboard {
       scrollers: () => [this.daysEl, this.bankEl].filter(Boolean),
       accepts: (item, list) => !this.host.readOnly() && !(item.classList.contains('banner') && list.dataset.list === BANK),
       onDrop: (item, _from, to, index) => {
-        if (moveStrip(this.schedule, item.dataset.id!, to.dataset.list!, index)) this.host.change();
+        if (this.place(item.dataset.id!, item.dataset.scene, to.dataset.list!, index)) this.host.change();
         this.render();
       },
     });
@@ -162,6 +163,15 @@ export class Stripboard {
    */
   private dayNow(id: string): ShootingDay | undefined {
     return this.schedule.days.find((x) => x.id === id);
+  }
+
+  /**
+   * Moves a strip. One a collaborator sent back to the bank meanwhile (#575) is its scene again; a banner they
+   * deleted stays deleted – the id of a strip that is gone is never taken for a scene.
+   */
+  private place(id: string, sceneId: string | undefined, to: string, index: number): boolean {
+    const what = this.stripNow(id) ? id : sceneId;
+    return !!what && moveStrip(this.schedule, what, to, index);
   }
 
   private stripNow(id: string): StripItem | undefined {
@@ -414,8 +424,21 @@ export class Stripboard {
       });
       const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
       del.addEventListener('click', async () => {
-        const n = (this.dayNow(d.id) ?? d).items.filter((x) => x.sceneId).length;
-        if (n && !(await ask(`Smazat den ${i + 1}? ${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`))) return;
+        // Read again after the question (#575): what a collaborator wrote into the day meanwhile is never deleted unseen.
+        const count = () => (this.dayNow(d.id) ?? d).items.filter((x) => x.sceneId).length;
+        if (count()) {
+          const answer = await askDelete({
+            now: () => {
+              const x = this.dayNow(d.id);
+              // Its scenes go back to the bank; the rest would be lost.
+              return x && [x.date, x.title, x.callTime, x.notes, x.items.filter((it) => !it.sceneId || it.pageCountEighths)];
+            },
+            text: () => `Smazat den ${this.schedule.days.findIndex((x) => x.id === d.id) + 1}? ${plural(count(), 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`,
+            readOnly: () => this.host.readOnly(),
+          });
+          if (answer === 'changed') void notify(STILL_CHANGING);
+          if (answer !== 'yes') return;
+        }
         removeDay(this.schedule, d.id);
         this.changed();
       });
@@ -515,7 +538,7 @@ export class Stripboard {
         label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
         disabled: !!item && d.items.some((x) => x.id === item.id),
         action: () => {
-          moveStrip(this.schedule, item ? item.id : s.id, d.id, d.items.length);
+          this.place(item ? item.id : s.id, s.id, d.id, d.items.length);
           this.changed();
         },
       }));

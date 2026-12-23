@@ -32,6 +32,7 @@ import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { askDelete, STILL_CHANGING } from './askdelete';
+import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardEntities, extraLines, hasLine, nextValue, tagHighlightChoices, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
@@ -1002,10 +1003,10 @@ export class BeatBoard {
           now: () => {
             if (this.data !== data) return null; // another project opened while asking
             list = current();
-            return list.length ? list.map((b) => [b.id, b.title, b.text, b.comments, b.image ?? '', b.sceneId ?? '']) : null;
+            return new Map(list.map((b) => [b.id, this.cardWork(b)]));
           },
           text: msg,
-          labels: { ok: 'Smazat', cancel: 'Zrušit' },
+          labels: () => ({ ok: 'Smazat', cancel: 'Zrušit' }),
           readOnly: () => this.readOnly,
         });
         if (answer === 'changed') this.showNotice(STILL_CHANGING);
@@ -2627,8 +2628,16 @@ export class BeatBoard {
     const msg = this.data.beats.length
       ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
-    // The project may have become read-only while the question was open (another window, sharing).
-    if (!(await ask(msg)) || this.readOnly) return false;
+    // While the question is open (#575) the project may become read-only or be closed, and a collaborator may
+    // change the acts and sequences the template replaces.
+    const data = this.data;
+    const answer = await askDelete({
+      now: () => (this.data !== data ? null : [data.acts.map((a) => [a.id, a.name, a.length]), data.canvas.seq ?? {}]),
+      text: () => msg,
+      readOnly: () => this.readOnly,
+    });
+    if (answer === 'changed') this.showNotice(STILL_CHANGING);
+    if (answer !== 'yes') return false;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window
@@ -3269,7 +3278,8 @@ export class BeatBoard {
       pick.addEventListener('click', async () => {
         try {
           const [src] = await pickImages(900, false);
-          if (!src) return;
+          if (!src || this.readOnly) return;
+          if (!this.beat(beatId)) return this.showNotice('Kartičku mezitím někdo smazal – obrázek se nevložil.');
           this.record();
           live((x) => (x.image = src));
           this.changed();
@@ -4559,12 +4569,17 @@ export class BeatBoard {
     if (!r) return;
     const q = r.entry;
     const off = this.readOnly || !!this.canvasLock;
+    // From where the sequence is when the item is chosen (#575), not where it was when the menu opened.
+    const by = (start: number, length: number) => {
+      const now = this.seqRange(id)?.entry;
+      if (now) this.setSeq(id, now.s + start, now.l + length);
+    };
     const items: MenuItem[] = [
       { label: 'Upravit sekvenci…', hint: 'Enter', action: () => { this.select({ kind: 'seq', id }); this.focusInspector(); } },
-      { label: 'Posunout dřív o 0,5 min', hint: 'Alt+←', disabled: off, action: () => this.setSeq(id, q.s - 0.5, q.l) },
-      { label: 'Posunout později o 0,5 min', hint: 'Alt+→', disabled: off, action: () => this.setSeq(id, q.s + 0.5, q.l) },
-      { label: 'Zkrátit o 0,5 min', hint: 'Alt+Shift+←', disabled: off, action: () => this.setSeq(id, q.s, q.l - 0.5) },
-      { label: 'Prodloužit o 0,5 min', hint: 'Alt+Shift+→', disabled: off, action: () => this.setSeq(id, q.s, q.l + 0.5) },
+      { label: 'Posunout dřív o 0,5 min', hint: 'Alt+←', disabled: off, action: () => by(-0.5, 0) },
+      { label: 'Posunout později o 0,5 min', hint: 'Alt+→', disabled: off, action: () => by(0.5, 0) },
+      { label: 'Zkrátit o 0,5 min', hint: 'Alt+Shift+←', disabled: off, action: () => by(0, -0.5) },
+      { label: 'Prodloužit o 0,5 min', hint: 'Alt+Shift+→', disabled: off, action: () => by(0, 0.5) },
       { label: 'Smazat sekvenci (kartičky zůstanou)', hint: 'Delete', disabled: off, action: () => this.deleteSeq(id) },
     ];
     showContextMenu(x, y, items, { label: `Sekvence ${seqName(q)}`, ...(opener ? { opener } : {}) });
@@ -4867,7 +4882,19 @@ export class BeatBoard {
           // A season's episode with its script (#361): the script stays, its cards keep coming back to the season.
           const made = ep ? this.season?.colNote(a.id) === 'Scénář vytvořen' : false;
           const why = made ? '\n\nEpizoda už má scénář: jeho soubor zůstane a propojené kartičky se do série dál převezmou.' : '';
-          if ((n || made) && !(await ask(`Smazat „${iso(a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`))) return;
+          const count = () => this.data.beats.filter((b) => actIndexAt(this.data, b.start) === at()).length;
+          const data = this.data;
+          // The act as it is after the question (#575): its cards stay, its name and sequences go.
+          const now = () => {
+            const x = this.data === data ? data.acts[at()] : undefined;
+            return x && [x.name, x.length, Object.entries(data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
+          };
+          const text = () => `Smazat „${iso(data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
+          if (count() || made) {
+            const answer = await askDelete({ now, text, readOnly: () => this.readOnly });
+            if (answer === 'changed') this.showNotice(STILL_CHANGING);
+            if (answer !== 'yes') return;
+          }
           if (at() < 0) return;
           this.record();
           removeAct(this.data, at());
@@ -5043,17 +5070,26 @@ export class BeatBoard {
     this.phLive.textContent = `Linka ${this.lane(id)?.name || 'Linka'}: ${j + dir + 1}. z ${this.data.lanes.length}`;
   }
 
-  /** The cards of a lane as the user sees them now: what deleting it with its cards would take. */
-  private laneCards(id: string): Map<string, string> {
-    return new Map(this.data.beats.filter((b) => b.laneId === id).map((b) => [b.id, JSON.stringify([b.title, b.text, b.comments.length, b.image ?? ''])]));
+  /** What is lost with a card (deleteBeats), not its place: its texts, discussion, image, scenes, links and tags. */
+  private cardWork(b: Beat): unknown {
+    return [b.title, b.text, b.comments, b.image ?? '', b.sceneId ?? '', moreScenes(this.data, b.id), shownLinks(this.data).filter((l) => l.from === b.id || l.to === b.id).map((l) => l.id).sort(), tagsOf(this.data, b.id) ?? null];
+  }
+
+  /** The cards and scenes of a lane now: what deleting it with its cards would take. */
+  private laneContent(id: string): Map<string, string> {
+    const lines = lineMap(this.data.lanes);
+    return new Map([
+      ...this.data.beats.filter((b) => b.laneId === id).map((b): [string, string] => [b.id, stableStringify(this.cardWork(b))]),
+      ...this.ctx.scenes.filter((s) => s.color && lines.get(s.color)?.id === id).map((s): [string, string] => [`scene:${s.id}`, '']),
+    ]);
   }
 
   /**
-   * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its cards when the menu offering it
-   * opened: a card a collaborator added or wrote into since is never deleted unseen (#575).
+   * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its content when the menu offering it
+   * opened: a card or a scene a collaborator added, or a card they wrote into since, never goes unseen (#575).
    */
   private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
-    if (!moveTo && seen && [...this.laneCards(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil kartičky v této lince – nic se nesmazalo. Zkuste to znovu.');
+    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
     if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
     this.record();
@@ -5083,7 +5119,7 @@ export class BeatBoard {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
     const scenes = this.sceneCount(id);
     if (!count && !scenes) return null;
-    const seen = this.laneCards(id);
+    const seen = this.laneContent(id);
     const what = [count ? plural(count, 'beat', 'beaty', 'beatů') : '', scenes ? plural(scenes, 'scénu', 'scény', 'scén') : ''].filter(Boolean).join(' a ');
     return [
       ...this.data.lanes
@@ -5153,7 +5189,7 @@ export class BeatBoard {
     const ro = this.readOnly;
     const i = this.data.lanes.indexOf(l);
     const del = this.laneDeleteItems(id);
-    const seen = this.laneCards(id);
+    const seen = this.laneContent(id);
     const items: MenuItem[] = [
       {
         label: 'Upravit linku',

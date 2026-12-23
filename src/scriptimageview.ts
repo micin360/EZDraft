@@ -71,9 +71,11 @@ export class ScriptImages {
   /** „Vložit obrázek…“: pictures chosen in a file dialog go under the paragraph with the caret. */
   async pick(): Promise<void> {
     if (this.host.readOnly() || this.busy) return;
+    // The paragraph with the caret, by its id (#575): its place may be another one's when the dialog closes.
+    const at = this.host.editor.caretParagraph();
     const files = await pickFiles(true);
     if (!files) return;
-    await this.insert(files);
+    await this.insert(files, at);
   }
 
   /** Pictures dropped into the script: under the paragraph they were dropped on. */
@@ -199,6 +201,6 @@ export class ScriptImages {
     if (!pics.length) return;
     this.host.showScript();
     const list: BlockImage[] = pics.map((p) => ({ src: imageAddress(p.url), w: p.w, h: p.h }));
-    if (!this.host.editor.insertImages(list, afterId)) this.host.notify('Obrázek sem nejde vložit – scénář je jen pro čtení nebo je tato část zamčená („Jen piš dál“).');
+    if (!this.host.editor.insertImages(list, afterId)) this.host.notify('Obrázek sem nejde vložit – scénář je jen pro čtení, je tato část zamčená („Jen piš dál“), nebo odstavec mezitím někdo smazal.');
   }
 }

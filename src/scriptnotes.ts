@@ -12,7 +12,7 @@ import { NoteTag, Project, ScriptNote, uid } from './types';
 import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
-import { ask, notify } from './fileio';
+import { notify } from './fileio';
 import { askDelete, STILL_CHANGING } from './askdelete';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
@@ -614,14 +614,30 @@ export class ScriptNotes {
           this.refresh();
         });
         followProject(name, () => this.tagNow(t.id)?.name);
-        const count = p.notes.filter((n) => this.tagOf(n, p.noteTags).id === t.id).length;
+        const countNow = () => {
+          const q = this.host.project();
+          return q.notes.filter((n) => this.tagOf(n, q.noteTags).id === t.id).length;
+        };
+        const count = countNow();
         const del = btn('btn danger', 'Smazat', `Smazat štítek ${t.name}`);
         del.disabled = p.noteTags.length <= 1;
         del.addEventListener('click', async () => {
           const others = () => this.host.project().noteTags.filter((x) => x.id !== t.id);
           const to = others()[0];
           if (!to) return;
-          if (count && !(await ask(`Štítek „${iso(t.name)}“ má ${plural(count, 'poznámku', 'poznámky', 'poznámek')}. ${count === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso(to.name)}“. Pokračovat?`))) return;
+          if (countNow()) {
+            // The notes only move; the name a collaborator gives the tag meanwhile would be lost (#575).
+            const answer = await askDelete({
+              now: () => this.tagNow(t.id)?.name,
+              text: () => {
+                const k = countNow();
+                return `Štítek „${iso(this.tagNow(t.id)!.name)}“ má ${plural(k, 'poznámku', 'poznámky', 'poznámek')}. ${k === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso((this.tagNow(to.id) ?? to).name)}“. Pokračovat?`;
+              },
+              readOnly: () => document.body.classList.contains('read-only'),
+            });
+            if (answer === 'changed') void notify(STILL_CHANGING);
+            if (answer !== 'yes') return;
+          }
           // The tags and notes as they are now (#572): a collaborator may have changed them while asking.
           const q = this.host.project();
           const rest = others();

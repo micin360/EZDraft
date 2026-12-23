@@ -450,7 +450,8 @@ const board = new Board($('#board-view'), {
     if (!lane) return;
     const name = lane.name || 'Linka';
     const done = (ok: boolean) => {
-      if (!ok) return;
+      // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
+      if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah. Zkuste to znovu.`);
       refresh();
       board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
@@ -3976,8 +3977,9 @@ async function cmdRename() {
   if (cloud.isGuest) return;
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
+  const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
-  if (!name || sanitizeName(name) === old) return;
+  if (!name || sanitizeName(name) === old || state.project !== asked) return; // another project meanwhile (#575)
   try {
     await store.flush();
     const renamed = state.project;

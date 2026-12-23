@@ -28,6 +28,9 @@ const { removeScene, SCENE_GONE } = await import('../src/removescene');
 const { askDelete, CHANGED_WHILE_ASKING, STILL_CHANGING } = await import('../src/askdelete');
 const { applySharedBoard, newBeat } = await import('../src/story');
 const { newEntity } = await import('../src/bible');
+const { addLink } = await import('../src/links');
+const { setValue } = await import('../src/beattags');
+const { addSequence } = await import('../src/sequences');
 const { closeContextMenu } = await import('../src/contextmenu');
 const { ScriptEditor } = await import('../src/editor');
 
@@ -82,6 +85,15 @@ const twice = () => [asked.length, asked.slice(1).every((m) => m.includes(CHANGE
   eq('ask: changed again – left alone, no third question', [await askDelete(q), asked.length], ['changed', 2]);
   plan(() => void (ro = true));
   eq('ask: read-only meanwhile – no', await askDelete(q), 'no');
+  ro = false;
+  const m = (...e: [string, string][]) => new Map(e);
+  v = m(['a', '1'], ['b', '1']);
+  plan(() => void (v = m(['b', '1'])));
+  eq('ask: one of several taken away – not asked again', [await askDelete(q), asked.length], ['yes', 1]);
+  plan(() => void (v = m(['b', '1'], ['c', '1'])), () => void (v = m(['b', '2'], ['c', '1'])));
+  eq('ask: one added, then one changed – asked again, then left', [await askDelete(q), asked.length], ['changed', 2]);
+  plan(() => void (v = m()));
+  eq('ask: none left – gone', await askDelete(q), 'gone');
 }
 
 // ---------------------------------------------------------------- „Smazat scénu“
@@ -143,6 +155,16 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
   await removeScene(host, 's2');
   eq('scene: its line changed meanwhile does not ask again', [asked.length, ids()], [1, 's1 a1 s3 a3']);
 
+  const foot = (text: string): Block => ({ ...script()[3], fm: [{ s: 0, e: 1, k: 'footnote', n: { id: 'f1', text } }] });
+  blocks = script();
+  blocks[3] = foot('stará');
+  plan(() => void (blocks = blocks.map((b) => (b.id === 'a2' ? foot('od kolegy') : b))), () => false);
+  await removeScene(host, 's2');
+  eq('scene: a footnote rewritten meanwhile counts', [asked.length, blocks.length], [2, 6]);
+  blocks = [...script().slice(0, 4), { id: 'act', type: 'act', text: 'AKT 2' }, ...script().slice(4)];
+  plan();
+  await removeScene(host, 's2');
+  eq('scene: an act break after it stays', ids(), 's1 a1 act s3 a3');
   blocks = script();
   plan(() => void (ro = true));
   await removeScene(host, 's2');
@@ -164,6 +186,8 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
   eq('move: behind / in front of another scene', [order(moveSceneTo(b, 's1', 's2', true)), order(moveSceneTo(b, 's1', 's3', true)), order(moveSceneTo(b, 's3', 's2', false)), order(moveSceneTo(b, 's3', 's1', false))], ['s2 s1 s3', 's2 s3 s1', 's1 s3 s2', 's3 s1 s2']);
   eq('move: the order turned round meanwhile – still next to the scene meant', [order(moveSceneTo(b, 's3', 's1', true)), order(moveSceneTo(b, 's1', 's3', false))], ['s1 s3 s2', 's2 s1 s3']);
   eq('move: a scene gone / the same place', [moveSceneTo(b, 'x', 's1', true), moveSceneTo(b, 's1', 'x', true), moveSceneTo(b, 's1', 's1', true) === b], [null, null, true]);
+  const withAct = [...b.slice(0, 2), { id: 'act', type: 'act', text: 'AKT 2' } as Block, ...b.slice(2)];
+  eq('move: across an act break – the break stays between the same places', moveSceneTo(withAct, 's1', 's2', true)?.map((x) => x.id).join(' '), 's2 a2 act s1 a1 s3 a3');
   const n: Block[] = [{ id: 'n', type: 'scene', text: '' }];
   eq('insert: in front of a scene, at the end, the scene gone', [order(insertBefore(b, 's2', n)), order(insertBefore(b, null, n)), insertBefore(b, 'x', n)], ['s1 n s2 s3', 's1 s2 s3 n', null]);
 }
@@ -171,9 +195,13 @@ const added: Block[] = [{ id: 'sX', type: 'scene', text: 'INT. OD KOLEGY' }, { i
 // ---------------------------------------------------------------- the Nástěnka and the panel of scenes: menus, a drag
 for (const which of ['Nástěnka', 'panel'] as const) {
   const calls: unknown[][] = [];
+  let onMove: (() => void) | null = null;
   const ev = {
     open: () => {}, select: () => {}, synopsis: () => {}, color: () => {}, renamePlotLine: () => {}, addPlotLine: () => '', removePlotLine: () => {}, setPlotLineColor: () => {},
-    move: (...a: unknown[]) => void calls.push(['move', ...a]),
+    move: (...a: unknown[]) => {
+      calls.push(['move', ...a]);
+      onMove?.();
+    },
     remove: (...a: unknown[]) => void calls.push(['remove', ...a]),
     insert: (...a: unknown[]) => void calls.push(['insert', ...a]),
   };
@@ -203,10 +231,11 @@ for (const which of ['Nástěnka', 'panel'] as const) {
 
   // A drag of scene 1 behind the last one; a collaborator's scene comes meanwhile (no layout here: right = the end).
   const pe = (type: string, x: number, target: EventTarget) => target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: 0, button: 0, bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse' }));
-  const drag = async (end: () => void) => {
-    pe('pointerdown', 0, items()[0].querySelector('.drag-handle')!);
-    pe('pointermove', 40, window);
+  const drag = async (end: () => void, i = 0, x = 40, came = [...added, ...script()]) => {
+    pe('pointerdown', 0, items()[i].querySelector('.drag-handle')!);
+    pe('pointermove', x, window);
     show([...added, ...script()]);
+    if (came.length !== 8) show(came);
     eq(`${which}: nothing is redrawn under a drag`, items().filter((x) => !x.classList.contains('sort-placeholder')).length, 3);
     end();
     await wait(260);
@@ -217,6 +246,15 @@ for (const which of ['Nástěnka', 'panel'] as const) {
   show(script());
   await drag(() => pe('pointercancel', 40, window));
   eq(`${which}: … after a drag given up too`, [calls.splice(0), items().length], [[], 4]);
+  show(script());
+  await drag(() => pe('pointercancel', 40, window), 0, 40, script());
+  eq(`${which}: a change taken back during the drag is not drawn after it`, items().length, 3);
+  if (!isBoard) {
+    // Back to the front (no layout: left = the start); the app draws the moved script while the drop is being done.
+    onMove = () => show([...script().slice(4), ...script().slice(0, 4)]);
+    await drag(() => pe('pointerup', -40, window), 2, -40);
+    eq('panel: a drag back goes in front; what the drop drew stays', [calls.splice(0), items().map((x) => x.querySelector('.heading')!.textContent)], [[['move', 's3', 's1', false]], ['INT. BYT - RÁNO', 'INT. KAVÁRNA - DEN', 'EXT. ULICE - NOC']]);
+  }
   root.remove();
 }
 
@@ -230,7 +268,7 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   const next = clone(p);
   edit(next);
   applySharedBoard(p.beatBoard, next.beatBoard);
-  for (const k of ['noteTags', 'notes', 'schedule', 'bible', 'budget', 'shots', 'research'] as const) (p as unknown as Record<string, unknown>)[k] = next[k];
+  for (const k of ['blocks', 'noteTags', 'notes', 'schedule', 'bible', 'budget', 'shots', 'research'] as const) (p as unknown as Record<string, unknown>)[k] = next[k];
   refresh();
 };
 
@@ -263,6 +301,25 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   plan(() => swap((q) => (q.beatBoard.beats[0].start = 5)));
   await del(k2);
   eq('Beat Board: a card only moved meanwhile – one question, deleted', [asked.length, cards()], [1, []]);
+  // Everything lost with a card counts; one of several deleted by the collaborator does not.
+  for (const [what, edit] of [
+    ['a comment', (q: Project, id: string) => void q.beatBoard.beats.find((b) => b.id === id)!.comments.push({ id: 'c1', author: 'A', text: 'Pozor', created: '2026-12-24T10:00:00Z' })],
+    ['a link', (q: Project, id: string) => void addLink(q.beatBoard, id, undefined, 'setup', 'Zbraň')],
+    ['a value', (q: Project, id: string) => void setValue(q.beatBoard, id, '+')],
+  ] as const) {
+    const id = add('Kx');
+    board.refreshExternal();
+    plan(() => swap((q) => edit(q, id)), () => false);
+    await del(id);
+    eq(`Beat Board: ${what} added while asking – asked again, declined = kept`, [asked.length, cards()], [2, ['Kx']]);
+    plan();
+    await del(id);
+  }
+  const several = [add('M1'), add('M2'), add('M3')];
+  board.refreshExternal();
+  plan(() => swap((q) => (q.beatBoard.beats = q.beatBoard.beats.filter((b) => b.id !== several[0]))));
+  await del(...several);
+  eq('Beat Board: one of three deleted by a collaborator – one question, the rest deleted', [asked.length, cards()], [1, []]);
   const k3 = add('K3');
   board.refreshExternal();
   plan(() => swap((q) => (q.beatBoard.beats = [])));
@@ -278,7 +335,7 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   let m = menu();
   swap((q) => void newBeat(q.beatBoard, 'lane2', 1, { title: 'Od kolegy' }));
   last(m);
-  eq('Beat Board: a card added into the line since the menu opened – nothing deleted, said', [cards(), p.beatBoard.lanes.some((l) => l.id === 'lane2'), host.textContent!.includes('Kolega mezitím změnil kartičky')], [['L1', 'Od kolegy'], true, true]);
+  eq('Beat Board: a card added into the line since the menu opened – nothing deleted, said', [cards(), p.beatBoard.lanes.some((l) => l.id === 'lane2'), host.textContent!.includes('Kolega mezitím změnil obsah této linky')], [['L1', 'Od kolegy'], true, true]);
   m = menu();
   swap((q) => (q.beatBoard.beats[0].text = 'přepsáno'));
   last(m);
@@ -294,7 +351,88 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   [...document.querySelectorAll<HTMLButtonElement>('.ctx-item')].find((x) => x.textContent!.includes('Smazat linku'))!.click();
   eq('Beat Board: an empty line that got a card since its menu opened stays', [cards(), p.beatBoard.lanes.some((l) => l.id === other)], [['Nová'], true]);
   closeContextMenu();
+  const priv = board as unknown as { select(s: unknown): void; seqMenu(id: string, x: number, y: number): void; useTemplate(id: string): Promise<boolean>; laneContextMenu(id: string, x: number, y: number): void };
+  const menuItem = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.ctx-item')].find((x) => x.textContent!.includes(t))!;
+
+  // A line that got a scene since its menu opened.
+  p.beatBoard.beats = [];
+  board.refreshExternal();
+  const setScenes = (color?: string) => board.setContext({ scenes: getScenes(script().map((b) => (b.id === 's1' && color ? { ...b, color } : b)), undefined, p.beatBoard.lanes), blocks: p.blocks, pageSize: 'a4' });
+  setScenes();
+  priv.laneContextMenu(other, 5, 5);
+  setScenes(other);
+  menuItem('Smazat linku').click();
+  eq('Beat Board: an empty line that got a scene since its menu opened stays', p.beatBoard.lanes.some((l) => l.id === other), true);
+  closeContextMenu();
+
+  // The menu of a sequence.
+  const seq = addSequence(p.beatBoard, p.beatBoard.acts[0].id, 0, 5)!;
+  board.refreshExternal();
+  const q1 = () => p.beatBoard.canvas.seq![seq];
+  priv.seqMenu(seq, 5, 5);
+  swap((q) => Object.assign(q.beatBoard.canvas.seq![seq], { s: 2, l: 8 }));
+  menuItem('Prodloužit').click();
+  eq('Beat Board: a sequence made longer by its menu goes on from the collaborator\'s', [q1().s, q1().l], [2, 8.5]);
+  closeContextMenu();
+
+  // A template, an act.
+  const acts = () => p.beatBoard.acts.map((a) => a.name);
+  const act = p.beatBoard.acts[0].id;
+  const nameAct = (n: string) => () => swap((q) => (q.beatBoard.acts.find((a) => a.id === act)!.name = n));
+  const { STRUCTURE_TEMPLATES } = await import('../src/story');
+  plan(nameAct('Od kolegy'), () => false);
+  eq('Beat Board: an act renamed while a template is asked about – asked again, declined = kept', [await priv.useTemplate(STRUCTURE_TEMPLATES[0].id), asked.length, acts()[0]], [false, 2, 'Od kolegy']);
+  const delAct = async () => {
+    priv.select({ kind: 'act', id: act });
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('.bb-inspector .btn.danger')].find((b) => b.textContent === 'Smazat akt')!.click();
+    await settle();
+  };
+  const inAct = add('V aktu');
+  board.refreshExternal();
+  plan(nameAct('Znovu'), () => false);
+  await delAct();
+  eq('Beat Board: an act renamed while its deletion is asked about – kept', [asked.length, acts()[0]], [2, 'Znovu']);
+  plan();
+  await delAct();
+  eq('Beat Board: … confirmed = deleted, its card stays', [asked.length, p.beatBoard.acts.some((a) => a.id === act), p.beatBoard.beats.some((b) => b.id === inAct)], [1, false, true]);
   host.remove();
+}
+
+// ---- Natáčení: a day, a strip sent back to the bank
+{
+  const { Stripboard } = await import('../src/stripboard');
+  const root = div();
+  const sb = new Stripboard(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => ro, exportPdf: () => {} });
+  let ro = false;
+  const day = (id: string, ...items: string[]) => ({ id, date: '', title: '', callTime: '', notes: '', items: items.map((s) => ({ id: `st-${s}`, sceneId: s })) });
+  p.schedule.days = [day('d1', 's1'), day('d2', 's2')];
+  sb.setVisible(true);
+  await settle();
+  const days = () => p.schedule.days.map((d) => d.id);
+  const edit = (f: (s: Project['schedule']) => void) => () => remote((q) => f(q.schedule), () => sb.refresh());
+  const del = async (id: string) => {
+    root.querySelector<HTMLButtonElement>(`[data-day="${id}"] [aria-label^="Smazat den"]`)!.click();
+    await settle();
+  };
+  plan(edit((s) => (s.days[1].notes = 'Parkování za domem')), () => false);
+  await del('d2');
+  eq('Natáčení: notes written into a day while asking – asked again, declined = kept', [...twice(), days(), p.schedule.days[1].notes], [2, true, ['d1', 'd2'], 'Parkování za domem']);
+  plan(edit((s) => s.days.unshift(day('d0'))));
+  await del('d2');
+  eq('Natáčení: a day added before it – the day meant goes, one question', [asked.length, days()], [1, ['d0', 'd1']]);
+  plan(() => void (ro = true));
+  await del('d1');
+  eq('Natáčení: read-only while asking – the day stays', days(), ['d0', 'd1']);
+  ro = false;
+  const strip = () => root.querySelector<HTMLElement>('.strip[data-scene="s1"]')!;
+  strip().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
+  const place = (sb as unknown as { place(id: string, scene: string | undefined, to: string, i: number): boolean }).place.bind(sb);
+  edit((s) => (s.days[1].items = []))();
+  eq('Natáčení: a strip sent back to the bank meanwhile is moved as its scene', [place('st-s1', 's1', 'd0', 0), p.schedule.days[0].items.map((x) => x.sceneId)], [true, ['s1']]);
+  eq('Natáčení: a banner deleted meanwhile is not made a scene', [place('sBanner', undefined, 'd0', 0), p.schedule.days[0].items.length], [false, 1]);
+  closeContextMenu();
+  root.remove();
 }
 
 // ---- Bible, Rozpočet: an entry, its daily rate
@@ -320,6 +458,21 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   plan(set((e) => (e.description = '1')), set((e) => (e.description = '2')));
   await del();
   eq('Bible: still being changed – kept, said', [now()?.description, alerts], ['2', [STILL_CHANGING]]);
+
+  plan(() => remote((q) => (q.bible.marks = [{ id: 'm1', blockId: 'a1', start: 0, end: 4, quote: 'Jana', entityId: jana.id }]), () => v.refresh()), () => false);
+  await del();
+  eq('Bible: marked in the script while asking – asked again, declined = kept', [asked.length, p.bible.marks?.length], [2, 1]);
+
+  // Pictures: added here (unsaved) and by the collaborator.
+  set((e) => (e.images = ['A', 'B']))();
+  await v.focus(jana.id);
+  await settle();
+  const draft = (v as unknown as { draft: { images: string[] } }).draft;
+  root.querySelector<HTMLInputElement>('.bible-detail input[name="name"]')!.focus();
+  draft.images.push('C');
+  set((e) => (e.images = ['B', 'D']))();
+  v.save();
+  eq('Bible: a picture added here, one added and one taken away by the collaborator', now()?.images, ['B', 'C', 'D']);
 
   const broot = div();
   const bv = new BudgetView(broot, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {} });
@@ -359,6 +512,21 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   plan(() => remote((q) => q.notes[0].replies.push({ id: 'r1', author: 'B', text: 'Odpověď', created: '2026-12-24T10:00:00Z' }), () => v.refresh()), () => false);
   await del();
   eq('ScriptNotes: a reply sent while asking – asked again, declined = kept', [...twice(), p.notes[0].replies.length], [2, true, 1]);
+  const tag = p.noteTags[0].id;
+  const tags = (v as unknown as { tagDlg: HTMLDialogElement }).tagDlg;
+  (v as unknown as { renderTagRows(): void }).renderTagRows();
+  const delTag = async () => {
+    tags.querySelector<HTMLButtonElement>('[aria-label^="Smazat štítek"]')!.click();
+    await settle();
+  };
+  plan(() => remote((q) => (q.noteTags[0].name = 'Od kolegy'), () => v.refresh()), () => false);
+  await delTag();
+  eq('ScriptNotes: a tag renamed while asking – asked again, declined = kept', [asked.length, p.noteTags[0].name], [2, 'Od kolegy']);
+  plan(() => document.body.classList.add('read-only'));
+  await delTag();
+  await del();
+  eq('ScriptNotes: read-only while asking – the tag and the note stay', [p.noteTags[0].id === tag, p.notes.length], [true, 1]);
+  document.body.classList.remove('read-only');
   plan(() => remote((q) => (q.notes[0].resolved = true), () => v.refresh()));
   await del();
   eq('ScriptNotes: resolved meanwhile – one question, deleted', [asked.length, p.notes.length], [1, 0]);
@@ -384,6 +552,10 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   plan(() => remote((q) => void addCite(q, { blockId: 'a2', start: 0, end: 4, quote: 'Prší' }, ref.id), () => v.refresh()), () => false);
   await del();
   eq('Rešerše: cited once more while asking – asked again with both, declined = kept', [...twice(), asked[0].includes('citovaný 1×'), asked[1].includes('citovaný 2×'), researchOf(p).cites.length], [2, true, true, true, 2]);
+  plan(() => remote((q) => (q.research!.cites = q.research!.cites.slice(1)), () => v.refresh()), () => false);
+  await del();
+  eq('Rešerše: a citation taken away while asking – no second question', [asked.length, researchOf(p).refs.length], [1, 0]);
+  v.undo();
   said.length = 0;
   plan(() => remote((q) => { q.research!.refs = []; q.research!.cites = []; }, () => v.refresh()));
   await del();
@@ -445,6 +617,15 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   remote((q) => (q.research!.cites[0].locator = 's. 9'), () => {});
   submit(pick(r3.id));
   eq('citation: another source chosen – the page a collaborator gave stays', [cites()[0].ref === r3.id, cites()[0].locator], [true, 's. 9']);
+  Object.assign(c, clone(cites()[0]));
+  open();
+  remote((q) => (q.research!.cites[0].ref = r2.id), () => {});
+  submit((d) => {
+    const l = d.querySelector<HTMLInputElement>('input:not([type="search"])')!;
+    l.value = '12';
+    l.dispatchEvent(new Event('input'));
+  });
+  eq('citation: another page given – the source a collaborator chose stays', [cites()[0].ref === r2.id, cites()[0].locator], [true, '12']);
   open();
   remote((q) => (q.research!.cites = []), () => {});
   steps = 0;
@@ -495,6 +676,17 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   const got = await replace(doc(50), doc(75));
   eq('image: replaced – the width a collaborator set meanwhile stays', [got?.src !== 'stary', got?.w, got?.size, said], [true, 40, 75, []]);
   eq('image: removed meanwhile – nothing replaced, said', [await replace(doc(50), script()), said.length], [undefined, 1]);
+  // „Vložit obrázek…“ at the last caret, a collaborator's paragraphs before it while the dialog is open.
+  ed.load(script());
+  delete (ed as unknown as { imageAtCaret?: unknown }).imageAtCaret;
+  ed.focusBlockEnd('a1');
+  chosen = () => {
+    window.getSelection()!.removeAllRanges();
+    ed.applyExternal([...added, ...script()], true, []);
+    window.getSelection()!.removeAllRanges();
+  };
+  await si.pick();
+  eq('image: inserted under the paragraph the caret was in', ed.getBlocks().map((x) => (x.type === 'image' ? 'IMG' : x.id)).join(' '), 'sX aX s1 a1 IMG s2 a2 s3 a3');
   wrap.remove();
 
   const shot = addShot(p, 's1') as unknown as { id: string };

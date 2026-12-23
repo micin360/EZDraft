@@ -256,11 +256,12 @@ export class BranchView {
     if (this.host.guest()) return this.tell('Větev sdíleného projektu kolegy tu vytvořit nejde – nejdřív si ho uložte jako vlastní (Soubor › Uložit jako).');
     const near = this.host.locKey();
     if (!near) return this.tell('Nejdřív projekt uložte (Soubor › Uložit jako) – větev vznikne vedle něj.');
+    const asked = this.host.project();
     const name = await this.host.prompt('Vytvořit větev', 'Název větve (např. Varianta konce)', '', 'Vytvořit');
     if (name === null) return;
     const clean = cleanBranchName(name);
     if (!clean) return this.tell('Zadejte název větve.');
-    if (this.busy || this.host.refused()) return; // read-only meanwhile (#575)
+    if (this.busy || this.host.refused() || this.host.project() !== asked) return; // read-only or another project meanwhile (#575)
     this.busy = true;
     try {
       const p = this.host.project();

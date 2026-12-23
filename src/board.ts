@@ -68,7 +68,8 @@ export class Board {
       const before = this.cols;
       this.updateLayout();
       // Only a different number of cards per row changes the "+" slots at the row breaks.
-      if (this.cols !== before && this.scenes.length) this.render(this.scenes, this.plot);
+      // During a drag: after it, with what came meanwhile (#575).
+      if (this.cols !== before && this.scenes.length && !(isSorting(this.grid) && this.waiting)) this.render(this.scenes, this.plot);
       // Border-box: the centring padding changes the content box, not the space available.
     }).observe(this.grid, { box: 'border-box' });
 
@@ -311,6 +312,7 @@ export class Board {
     if (boardSig(scenes, plot) === this.shownSig) {
       this.scenes = scenes;
       this.plot = plot;
+      this.waiting = null; // a change that came during a drag was taken back
       return;
     }
     const a = document.activeElement;

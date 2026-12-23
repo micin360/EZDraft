@@ -46,6 +46,11 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   return e;
 }
 
+/** Images chosen here, with those a collaborator added or took away since the entry was opened (#575). */
+function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
+  return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
+}
+
 /** The kind in the accusative: „Smazat postavu / lokaci / rekvizitu“ (#310). */
 const DELETE_OBJECT: Record<BibleKind, string> = { character: 'postavu', location: 'lokaci', prop: 'rekvizitu' };
 
@@ -260,7 +265,7 @@ export class BibleView {
     if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
     if (!sameField(d, o, 'aliases'))
       e.aliases = [...new Set(d.aliases.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
-    if (!sameField(d, o, 'images')) e.images = [...d.images];
+    if (!sameField(d, o, 'images')) e.images = mergeImages(o.images, d.images, e.images);
     if (!sameField(d, o, 'dayRate')) {
       if (rate > 0) e.dayRate = rate;
       else delete e.dayRate;
@@ -731,13 +736,19 @@ export class BibleView {
         const answer = await askDelete({
           now: () => {
             const x = now();
-            return x && [x.name, x.description, x.aliases, x.images, x.dayRate ?? 0];
+            if (!x) return null;
+            // All that goes with it (removeEntity): its scenes and its marks in the script too.
+            const lost = new Map<string, unknown>([['', [x.name, x.description, x.aliases, x.images, x.dayRate ?? 0, x.category, x.bd ?? '']]]);
+            for (const l of this.bible.links) if (l.entityId === e.id) lost.set(`link:${l.sceneId}`, l);
+            for (const m of this.bible.marks ?? []) if (m.entityId === e.id) lost.set(`mark:${m.id}`, m);
+            return lost;
           },
-          text: () => `Smazat „${iso(now()?.name ?? e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`,
+          text: () => `Smazat „${iso(now()?.name ?? e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám a značky ve scénáři (text scénáře zůstane).`,
           readOnly: () => this.host.readOnly(),
         });
         if (answer === 'changed') void notify(STILL_CHANGING);
-        if (answer === 'no' || answer === 'changed') return;
+        if (answer === 'gone') void notify('Položku už mezitím smazal kolega.');
+        if (answer !== 'yes') return;
         removeEntity(this.bible, e.id);
         this.selected = null;
         this.draft = this.orig = null;

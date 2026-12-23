@@ -27,11 +27,13 @@ const raw = (code: number, words: string) => `failed to open file at path: ${PAT
 const clean = (t: string) => !/failed to|os error|tester|AIDraft|[A-Z]:\\/i.test(t);
 
 const said: string[] = [];
+let placeNow = 'local:serie-v-testu';
+let onConfirm: (() => void) | null = null;
 const view = (project: Project, readKey: (key: string) => Promise<string>, createNear?: () => Promise<{ key: string } | { error: string }>) => {
   const v = new SeasonView({
     project: () => project,
     shown: () => project,
-    locKey: () => 'local:serie-v-testu',
+    locKey: () => placeNow,
     refused: () => false,
     readKey,
     openKey: async () => false,
@@ -41,7 +43,7 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
     showBeat: () => {},
     author: () => '',
     say: (t) => void said.push(t),
-    confirm: async () => !!createNear,
+    confirm: async () => (onConfirm?.(), !!createNear),
   });
   document.body.append(v.el);
   return v;
@@ -107,6 +109,20 @@ const view = (project: Project, readKey: (key: string) => Promise<string>, creat
   await settle();
   const all = [s.el.textContent ?? '', ...said].join('\n');
   eq('a failed write: the Czech reason, no English, no path', [/na disku není dost místa/.test(all), clean(all)], [true, true]);
+  s.el.remove();
+}
+
+// Another project opened while the question is open (#575): no episode file is made next to it.
+{
+  let made = 0;
+  const s = view(newSeason('Hotel', 2), async () => '', async () => (made++, { error: 'x' }));
+  onConfirm = () => void (placeNow = 'local:jiny');
+  await s.createEpisodes();
+  eq('#575: another project while asking – no episode made', made, 0);
+  onConfirm = null;
+  placeNow = 'local:serie-v-testu';
+  await s.createEpisodes();
+  eq('… the same project – they are made', made, 2);
   s.el.remove();
 }
 
