@@ -30,6 +30,7 @@ import {
   sliceNote,
   toggleDone,
   toggleMark,
+  touchedKinds,
   type Edited,
   type LineKind,
   type NoteDoc,
@@ -216,8 +217,17 @@ export class NoteEditor {
       const d = toggleMark(this.doc, s, e, c);
       return this.apply({ ...d, s, e }, true);
     }
-    this.apply(setKind(this.doc, s, e, c as SetKind), true);
+    if (c !== 'todo') return this.apply(setKind(this.doc, s, e, c as SetKind), true);
+    // A checklist: ticked, unticked, the third press on the same lines removes it (#486, D-176).
+    const again = this.unticked !== null && this.unticked.text === this.doc.text && this.unticked.s === s && this.unticked.e === e;
+    const kinds = touchedKinds(this.doc, s, e);
+    const untick = !again && kinds.length > 0 && kinds.every((k) => k === 'done');
+    this.apply(setKind(this.doc, s, e, 'todo', again), true);
+    const now = this.selection();
+    this.unticked = untick ? { text: this.doc.text, s: now.s, e: now.e } : null;
   }
+  /** The text and selection right after Ctrl+Shift+9 unticked lines (the next press removes the checklist). */
+  private unticked: { text: string; s: number; e: number } | null = null;
 
   /** Text put in over the selection – e.g. a link chosen in the suggestion; one step when `step`. */
   replaceRange(s: number, e: number, text: string, caret?: number, step = true) {

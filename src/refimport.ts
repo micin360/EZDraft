@@ -723,11 +723,14 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
 
 /** The import's result in words (Czech plurals). */
 export function importSummaryText(s: ImportSummary): string {
-  const pl = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+  const form = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+  const pl = (n: number, one: string, few: string, many: string) => `${n} ${form(n, one, few, many)}`;
+  // The verb agrees with the count (#485, #486): přidán 1 zdroj, přidány 2 zdroje, přidáno 5 zdrojů.
+  const done = (stem: string, n: number) => `${stem}${form(n, '', 'y', 'o')} ${pl(n, 'zdroj', 'zdroje', 'zdrojů')}`;
   const parts = [
-    s.added ? `přidáno ${pl(s.added, 'zdroj', 'zdroje', 'zdrojů')}` : '',
-    s.updated ? `aktualizováno ${pl(s.updated, 'zdroj', 'zdroje', 'zdrojů')}` : '',
-    s.skipped ? `přeskočeno ${pl(s.skipped, 'zdroj', 'zdroje', 'zdrojů')}` : '',
+    s.added ? done('přidán', s.added) : '',
+    s.updated ? done('aktualizován', s.updated) : '',
+    s.skipped ? done('přeskočen', s.skipped) : '',
     s.quotes ? `${pl(s.quotes, 'citát nebo poznámka', 'citáty nebo poznámky', 'citátů nebo poznámek')}` : '',
   ].filter(Boolean);
   const head = parts.length ? `Import: ${parts.join(', ')}.` : 'Import nic nepřidal.';

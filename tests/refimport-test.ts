@@ -140,7 +140,8 @@ const MD = `# Anotace
   const before = researchEntries(p);
   const s1 = applyImport(p, parseImport(CSL, 'csl'), 'update', 'T');
   eq('first import: added, quotations as notes', [s1.added, s1.updated, s1.quotes, researchOf(p).refs.length, researchOf(p).notes[0].quote, researchOf(p).notes[0].page, researchOf(p).notes[0].ref === researchOf(p).refs[0].id], [2, 0, 1, 2, 'Film je čas.', '5', true]);
-  eq('summary in words', importSummaryText(s1), 'Import: přidáno 2 zdroje, 1 citát nebo poznámka. Problém: Záznam 3: chybí název i autor.');
+  eq('summary in words', importSummaryText(s1), 'Import: přidány 2 zdroje, 1 citát nebo poznámka. Problém: Záznam 3: chybí název i autor.');
+  eq('summary: the verb agrees with 1 and 5 (#486)', importSummaryText({ added: 5, updated: 1, skipped: 3, quotes: 0, errors: [] }), 'Import: přidáno 5 zdrojů, aktualizován 1 zdroj, přeskočeny 3 zdroje.');
   // The same sources from BibTeX / RIS: found by ISBN / DOI, updated, a quotation already there not twice.
   const s2 = applyImport(p, parseImport(RIS, 'ris'), 'update', 'T');
   eq('again from RIS: updated by ISBN and DOI, only the new quotation added', [s2.added, s2.updated, researchOf(p).refs.length, s2.quotes], [0, 2, 2, 1]);

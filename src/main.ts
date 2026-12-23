@@ -81,7 +81,7 @@ import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
-import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
+import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
@@ -761,7 +761,7 @@ const researchView = new ResearchView($('#research-view'), {
   scenes: () => state.scenes,
   change: () => researchChanged(),
   readOnly: isReadOnly,
-  skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  skipped: () => showNotice(researchSkippedMsg(!!state.project.share, 'research'), 0),
   say: (t) => showNotice(t, 0),
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   openEntity: (id) => {
@@ -832,7 +832,8 @@ function citeStep(f: (p: Project) => boolean): boolean {
   const step = diffResearch(before, researchEntries(state.project));
   if (!step) return false;
   const run = (dir: 'undo' | 'redo') => {
-    if (!applyResearchStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    // Changed meanwhile: by a colleague only in a shared project – else by Rešerše (#486).
+    if (!applyResearchStep(state.project, step, dir)) showNotice(researchSkippedMsg(!!state.project.share, 'script'), 0);
     else researchChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
