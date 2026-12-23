@@ -325,6 +325,32 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     ['S m3', 'sdílí Kolega · sdílení vypnuto', true],
     ['S m4', 'sdílí Kolega · úpravy', false],
   ]);
+  // #566: a search text left from before (it stays when the Hub is shown again) never hides a waiting invitation,
+  // and „Sdíleno se mnou“ says nothing matches instead of disappearing.
+  {
+    const c = cloud as unknown as { listInvites: () => Promise<unknown[]>; online: boolean };
+    const listInvites = c.listInvites;
+    c.listInvites = async () => [{ pid: 'pSearch', title: 'Pozvaný film', from: 'ota@example.com', at: AT }];
+    c.online = true;
+    await hub.show();
+    const search = document.querySelector<HTMLInputElement>('.hub-search')!;
+    search.value = 'nic takového';
+    search.dispatchEvent(new Event('input'));
+    hub.hide();
+    await hub.show();
+    const heads = () => [...document.querySelectorAll<HTMLElement>('.hub-lists h2')].map((x) => x.textContent);
+    const sharedSec = () => [...document.querySelectorAll<HTMLElement>('.hub-section')].find((s) => s.querySelector('h2')?.textContent === 'Sdíleno se mnou');
+    eq('#566: the search text stays when the Hub is shown again', document.querySelector<HTMLInputElement>('.hub-search')!.value, 'nic takového');
+    eq('#566: a waiting invitation is never hidden by the search', [heads().includes('Pozvánky'), document.querySelector('.hub-invite .hub-title')?.textContent], [true, 'Pozvaný film']);
+    eq('#566: „Sdíleno se mnou“ with no match – shown, says nothing was found', [sharedSec()?.querySelector('p.muted')?.textContent, sharedSec()?.querySelectorAll('.hub-card').length], ['Nic nenalezeno.', 0]);
+    const s2 = document.querySelector<HTMLInputElement>('.hub-search')!;
+    s2.value = 'S m2';
+    s2.dispatchEvent(new Event('input'));
+    eq('#566: a matching search – only its shared card', [...(sharedSec()?.querySelectorAll('.hub-title') ?? [])].map((t) => t.textContent), ['S m2']);
+    s2.value = '';
+    s2.dispatchEvent(new Event('input'));
+    c.listInvites = listInvites;
+  }
   (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
 }
 
@@ -367,6 +393,32 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: offline – nothing to press, the message of before gone', [btns().map((b) => b.disabled), document.querySelector('.hub-invite-msg')], [[true, true], null]);
   c.online = true;
   await hub.show();
+  // #566 2: the connection lost while the card is shown – its buttons can't be pressed (and say why) at once,
+  // the „Odmítnout“ of the question too; back online they can.
+  {
+    const answers = () => [...card()!.querySelectorAll<HTMLButtonElement>('.hub-answer')].map((b) => [b.textContent, b.disabled, !!b.title]);
+    eq('#566 2: online – both answers can be pressed', answers(), [['Přijmout', false, false], ['Odmítnout', false, false]]);
+    window.dispatchEvent(new Event('online')); // the app's connection state known as online first
+    c.online = false;
+    window.dispatchEvent(new Event('offline'));
+    eq('#566 2: offline now – nothing to press, the reason in the tooltip', answers(), [['Přijmout', true, true], ['Odmítnout', true, true]]);
+    btns()[1].click();
+    eq('#566 2: offline – „Odmítnout“ asks nothing', card()!.querySelector('.hub-backup-confirm'), null);
+    // The question asked online, the connection lost while it is shown: its „Odmítnout“ can't be pressed.
+    c.online = true;
+    window.dispatchEvent(new Event('online'));
+    btns()[1].click();
+    c.online = false;
+    window.dispatchEvent(new Event('offline'));
+    eq('#566 2: offline during the question – its „Odmítnout“ can’t be pressed', answers(), [['Odmítnout', true, true]]);
+    [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Zpět')!.click();
+    eq('#566 2: „Zpět“ offline – the card’s answers still can’t be pressed', answers(), [['Přijmout', true, true], ['Odmítnout', true, true]]);
+    c.online = true;
+    window.dispatchEvent(new Event('online'));
+    await settle(10);
+    eq('#566 2: back online – they can again', answers(), [['Přijmout', false, false], ['Odmítnout', false, false]]);
+    eq('#566 2: nothing was answered meanwhile', answered.at(-1), 'pInv1:joined');
+  }
   btns()[1].click();
   [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Odmítnout')!.click();
   await settle(30);

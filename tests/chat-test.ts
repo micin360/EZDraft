@@ -18,6 +18,7 @@ import {
   mentionParts,
   mentionsMe,
   newMessage,
+  ownsProject,
   quoteOf,
   reportId,
   sendMessage,
@@ -136,6 +137,12 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   eq('someone else may not', canDelete(m, petr, false), false);
   eq('a message without an account: by name', canDelete(msg('n', 1, 'x', petr), { n: 'petr' }, false), true);
   eq('a deleted one can’t be deleted again', canDelete({ ...m, del: true, t: '' }, jana, true), false);
+  // #563: who owns the open project – a colleague's shared project shows without a share of its own.
+  eq('#563 own project (not shared): the owner', ownsProject(undefined, 'u1', false), true);
+  eq('#563 own shared project: the owner', ownsProject({ owner: 'u1' }, 'u1', false), true);
+  eq('#563 a colleague who opened a shared project (no share in it): never the owner', ownsProject(undefined, 'u2', true), false);
+  eq('#563 … not even with the owner’s share in it', ownsProject({ owner: 'u2' }, 'u2', true), false);
+  eq('#563 a project shared by another account: not the owner', ownsProject({ owner: 'u9' }, 'u1', false), false);
   const long = msg('q', 1, `${'slovo '.repeat(100)}\nkonec`);
   const q = quoteOf(long);
   eq('a quotation: one line, cut with …', [q.id, q.a, q.t.length <= 300, q.t.endsWith('…'), q.t.includes('\n')], ['q', 'Jana Nováková', true, true, false]);

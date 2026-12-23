@@ -107,5 +107,28 @@ priv.info = { pid: pid2, title: 'Sdílený C', role: 'owner', link: 'edit', loca
 await priv.stopSharing();
 eq('stop: the share of the project is dropped', [open.share, shares], [undefined, [null]]);
 
+// #566: shared under the project's name (as in the window title), not the title page's; renamed by the owner
+// later – the shared title follows (invitations, colleagues' „Sdíleno se mnou“, the Sharing dialog).
+{
+  open = newProject();
+  open.meta.title = 'Ukázkový scénář';
+  (host as unknown as { projectName: () => string }).projectName = () => 'Můj film';
+  priv.info = null;
+  await ctrl.startSharing().catch(() => undefined);
+  await wait(30);
+  const mine = () => [...store.entries()].filter(([k, d]) => /^projects\/[^/]+$/.test(k) && ![`projects/${pid2}`].includes(k) && d.owner === 'u1');
+  eq('#566: shared under the project’s name, not the title page’s', mine().map(([, d]) => d.title), ['Můj film']);
+  const [key] = mine()[0] ?? [''];
+  const pid3 = key.slice(9);
+  priv.info = { pid: pid3, title: 'Můj film', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
+  ctrl.renamed('Film po přejmenování');
+  await wait(20);
+  eq('#566: renamed by the owner – the shared title follows', [store.get(key)?.title, (priv.info as { title: string }).title], ['Film po přejmenování', 'Film po přejmenování']);
+  priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
+  ctrl.renamed('Cizí název');
+  await wait(20);
+  eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po přejmenování');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

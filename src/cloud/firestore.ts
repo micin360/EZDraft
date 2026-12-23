@@ -68,6 +68,10 @@ const CHUNK = 900_000;
 const RECHECK_QUIET_MS = 10 * 60_000;
 /** A check that could not be made (offline) is made again after this, when nothing else would tell (#559). */
 const RECHECK_RETRY_MS = 60_000;
+/** A colleague's access refused (a listener, a write, the link switched off, the team deleted): checked this
+ *  long after – ending sharing switches the link off and deletes the team first and the project right after,
+ *  and then the end is told, not a switched-off link or a removal (#566 3). */
+const LINK_OFF_SETTLE_MS = 5_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 
@@ -601,6 +605,9 @@ export class FirestoreTransport implements Transport {
       // A failed attempt leaves nothing running (the session retries later).
       this.h = null;
       this.teamLive = false;
+      this.projLive = false;
+      clearTimeout(this.settleTimer);
+      this.settleTimer = 0;
       for (const u of this.unsubs) u();
       this.unsubs = [];
       throw e;
@@ -710,8 +717,8 @@ export class FirestoreTransport implements Transport {
       const onErr = (first: () => boolean) => (err: Error) => {
         h.status('error', err.message);
         if (first()) reject(err);
-        // Refused while connected: the access may have changed (#559).
-        else if (errCode(err) === 'permission-denied') void this.recheck();
+        // Refused while connected: the access may have changed (#559) – checked a moment later (#566 3).
+        else if (errCode(err) === 'permission-denied') this.settle();
       };
       this.unsubs.push(
         F.onSnapshot(
@@ -795,19 +802,44 @@ export class FirestoreTransport implements Transport {
           F.doc(db, 'teams', this.pid),
           (snap) => {
             if (snap.metadata.fromCache) return;
-            const t = snap.exists() ? ((snap.data() ?? {}) as Record<string, unknown>) : {};
+            // The team deleted: the sharing is ending (the project goes right after) – checked a moment later.
+            if (!snap.exists()) return this.settle();
+            const t = (snap.data() ?? {}) as Record<string, unknown>;
             // Made a Správce or no longer one (the same role to the rules): only the menu changes, no read.
             const m = memberRole(t, this.user);
             if (m && m !== this.member) {
               this.member = m;
               h.member?.(m);
             }
-            if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) void this.recheck();
+            if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) this.checkNow();
           },
-          // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why.
+          // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why, a moment later.
           () => {
             this.teamLive = false;
-            void this.recheck();
+            this.settle();
+          },
+        ),
+      );
+    }
+    // 5. a guest through the link only (#566 3): no team tells it the link was switched off, changed or the
+    // sharing ended – the project document does (one read when it starts, then one per change of it).
+    if (roleNow !== 'owner' && !this.member) {
+      this.projLive = true;
+      this.unsubs.push(
+        F.onSnapshot(
+          F.doc(db, 'projects', this.pid),
+          (snap) => {
+            if (snap.metadata.fromCache) return;
+            if (!snap.exists()) return this.checkNow();
+            const d = (snap.data() ?? {}) as Record<string, unknown>;
+            if (roleOf({ owner: d.owner, link: d.link, visitors: d.visitors }, this.user) === this.role) return;
+            if (d.link === 'off') this.settle();
+            else this.checkNow();
+          },
+          // Denied (the link switched off – or the sharing is ending): the listener has ended – checked a moment later.
+          () => {
+            this.projLive = false;
+            this.settle();
           },
         ),
       );
@@ -824,6 +856,10 @@ export class FirestoreTransport implements Transport {
   private member: PersonRole | null = null;
   /** The listener of the team is running (an accepted person's connection, until it is refused). */
   private teamLive = false;
+  /** The listener of the project document is running (a guest through the link only, #566 3). */
+  private projLive = false;
+  private settleTimer = 0;
+  private settleWrite = false;
   private checking = false;
   /** A reason to check came while one was running: checked once more after it. */
   private again = false;
@@ -838,6 +874,29 @@ export class FirestoreTransport implements Transport {
    * reads; a refused read as at connecting); a change is reported once through `access`. When it can't be
    * asked now (offline) and nothing else would tell any more (no listener of the team), asked again later.
    */
+  /**
+   * A refusal (#566 3): a colleague's access is checked LINK_OFF_SETTLE_MS later, once for all the refusals
+   * meanwhile (a full check if any of them was not a write); the owner's at once.
+   */
+  private settle(write = false) {
+    const h = this.h;
+    if (!h) return;
+    if (this.role === 'owner') return void this.recheck(write);
+    this.settleWrite = this.settleTimer ? this.settleWrite && write : write;
+    if (this.settleTimer) return;
+    this.settleTimer = window.setTimeout(() => {
+      this.settleTimer = 0;
+      if (this.h === h) void this.recheck(this.settleWrite);
+    }, LINK_OFF_SETTLE_MS);
+  }
+
+  /** A change that gives another role: checked at once (a check waiting for a refusal is made now). */
+  private checkNow() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = 0;
+    void this.recheck();
+  }
+
   private async recheck(write = false) {
     const h = this.h;
     if (!h || (write && Date.now() - this.quietAt < RECHECK_QUIET_MS)) return;
@@ -858,7 +917,7 @@ export class FirestoreTransport implements Transport {
     if (this.h !== h) return;
     if (e === null) this.quietAt = Date.now();
     else if (e === undefined) {
-      if (!this.teamLive && !this.retryTimer)
+      if (!this.teamLive && !this.projLive && !this.retryTimer)
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = 0;
           if (this.h === h) void this.recheck();
@@ -963,7 +1022,7 @@ export class FirestoreTransport implements Transport {
       const commit = batch.commit();
       const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes)).catch((e: unknown) => {
         // Refused: the account's access may have changed since it connected (#559) – checked, reported once.
-        if (errCode(e) === 'permission-denied') void this.recheck(true);
+        if (errCode(e) === 'permission-denied') this.settle(true);
         throw e;
       });
       if (!ok) {
@@ -1087,8 +1146,11 @@ export class FirestoreTransport implements Transport {
   async stop() {
     this.h = null;
     this.teamLive = false;
+    this.projLive = false;
     clearTimeout(this.retryTimer);
     this.retryTimer = 0;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = 0;
     for (const u of this.unsubs) u();
     this.unsubs = [];
     clearInterval(this.heartbeat);
