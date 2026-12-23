@@ -6,6 +6,8 @@ import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { WorkApp } from './workapp';
+import { ChatApp } from './chatapp';
+import { chatPartial } from './chatdata';
 import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
@@ -68,6 +70,8 @@ import { ResearchView, RESEARCH_KEYS } from './researchview';
 import { TranslationView, fillTextLangs } from './translationview';
 import { translatedProject, TR_KEYS } from './translation';
 import { CiteMarks, CITE_KEY } from './citeview';
+import type { CiteFieldHost } from './textrefsview';
+import { missingNotice, plainCiteText } from './textrefs';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
@@ -81,7 +85,7 @@ import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
 import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlinePrefs } from './outline';
-import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentText, type TreatmentPrefs } from './treatment';
+import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentMissing, treatmentText, type TreatmentPrefs } from './treatment';
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
@@ -248,6 +252,8 @@ const scriptImageUi: ScriptImages = new ScriptImages({
 
 // Assignments, statuses and tasks (#348, D-174): made below the editor; the views read it lazily.
 let workApp: WorkApp | undefined;
+/** Chat, notifications, progress reports and writing reminders (#357, D-182). */
+let chatApp: ChatApp | undefined;
 
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
@@ -483,9 +489,25 @@ function undoLines(mark: object | undefined) {
   };
 }
 
+/**
+ * Citations of research sources in the text of cards and Bible entries (#286, D-194): the research is read
+ * live; „Otevřít zdroj“ goes through the switcher (an unsaved edit is asked about first – D-088).
+ */
+const textCiteHost: CiteFieldHost = {
+  project: () => state.project,
+  readOnly: () => isReadOnly(),
+  say: (t) => showNotice(t, 0),
+  openRef: (id) =>
+    void switchWorkspace('research').then(() => {
+      if (state.view === 'research') researchView.focusRef(id);
+    }),
+  openResearch: () => void switchWorkspace('research'),
+};
+
 const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
+  cites: () => textCiteHost,
   workUi: () => workApp?.ui,
   change: () => {
     setDirty(true);
@@ -508,7 +530,8 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     const blocks = editor.getBlocks();
     const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
     const id = uid();
-    const synopsis = [beat.title, beat.text].filter(Boolean).join(' – ');
+    // Citations as readable text (#286, D-194): a scene's synopsis has no citation marks.
+    const synopsis = [beat.title, plainCiteText(state.project, beat.text)].filter(Boolean).join(' – ');
     const heading: Block = { id, type: 'scene', text: '', ...(synopsis ? { synopsis } : {}) };
     editor.replaceBlocks([...blocks.slice(0, at), heading, { id: uid(), type: 'action', text: '' }, ...blocks.slice(at)]);
     refresh();
@@ -664,6 +687,7 @@ const bibleView = new BibleView($('#bible-view'), {
     void switchWorkspace('research').then(() => {
       if (state.view === 'research') researchView.focusNote(id);
     }),
+  cites: () => textCiteHost,
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -740,6 +764,7 @@ const researchView = new ResearchView($('#research-view'), {
     showView('bible');
     void bibleView.focus(id);
   },
+  openBeat: (id) => reveal({ kind: 'beat', id }, 'beats'),
   openCite: (c) => {
     showView('editor');
     const at = anchorCite(editor.blockEl(c.blockId)?.textContent ?? '', c);
@@ -1065,6 +1090,29 @@ function updateWorkStatus() {
 }
 document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
+chatApp = new ChatApp({
+  project: () => state.project,
+  readOnly: () => (!isReadOnly() ? null : cloud.session?.role === 'viewer' ? 'Máte k projektu jen čtení – chat vidíte, psát mohou vlastník a lidé s právem úprav.' : 'Projekt je jen pro čtení – chat můžete číst, ale ne psát.'),
+  user: () => cloud.user,
+  peers: () => (cloud.session?.peers ?? []).map((x) => ({ n: x.name, u: x.uid })),
+  changed: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  recordSide: (side) => editor.recordSide(side),
+  notice: (t) => showNotice(t, 0),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
+  locKey: () => locKeyOf(store.loc),
+  openNote: (id) => void switchWorkspace('editor').then(() => scriptNotes.reveal(id)),
+  openCard: (id) => {
+    showView('beats');
+    beatBoard.revealBeat(id);
+  },
+  openTasks: () => workApp?.open('tasks'),
+  startSprint: () => sprintView.open(),
+  numbers: () => ({ pages: state.pagination?.pageCount ?? 0, scenes: state.scenes.length, words: scriptWords(editor.getBlocks()) }),
+});
+
 // Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
 const colorsView = new ScriptColorsView({
   project: () => state.project,
@@ -1294,6 +1342,7 @@ function sprintRemote() {
     // The pages as the status bar counts them (the project's rules and format template, #356).
     return sprintNumbers(blocks, pagesOf(state.project, blocks));
   });
+  chatApp?.remote();
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
@@ -2828,6 +2877,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // A TV season / an episode (D-180): the shared records.
   pr.season = p.season;
   pr.episode = p.episode;
+  // The chat (D-182): the shared messages and options – the local ones are no longer partial.
+  pr.chat = p.chat;
+  pr.chatOpts = p.chatOpts;
+  chatPartial.delete(pr);
+  chatApp?.remoteApplied();
   branchView.refresh();
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
@@ -2933,6 +2987,7 @@ function refresh() {
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
   workApp?.refresh();
   updateWorkStatus();
+  chatApp?.refresh();
 
   const words = scriptWords(blocks);
   $('#st-pages').textContent = String(pag.pageCount);
@@ -2948,6 +3003,7 @@ function refresh() {
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
   sprintView.report(sprintNumbers(blocks, pag, words));
+  chatApp?.measure(sprintNumbers(blocks, pag, words));
   tableRead.repaint();
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
@@ -3198,6 +3254,7 @@ function loadProject(p: Project) {
   // A footnote's text being written belongs to the previous project (#359): written there first.
   footnotes.close(true);
   state.project = p;
+  chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
   tableRead.projectChanged();
   editor.load(p.blocks, p.textMarks);
@@ -4029,6 +4086,8 @@ function fileMenu(): MenuItem[] {
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
+    // Chat and notifications (#357, D-182): no shortcut (none free) – the buttons in the top bar and the palette.
+    { label: 'Chat a oznámení', submenu: chatApp?.menu() ?? [] },
     // Assignments, statuses and tasks (#348, D-174): no shortcut – the palette finds them here.
     {
       label: 'Úkoly a stavy',
@@ -4387,6 +4446,8 @@ async function exportOutline(prefs: OutlinePrefs) {
     refresh();
     const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
     const outline = buildOutline(out, getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes), prefs);
+    // Citations of a deleted source are left out (D-194): said, the export goes on.
+    if (outline.missing) showNotice(missingNotice(outline.missing), 0);
     if (prefs.format === 'txt') {
       const base = suggestName('json').replace(/\.json$/, '');
       await saveTextFile(`${base} – osnova.txt`, outlineText(outline), { name: 'Text (.txt)', extensions: ['txt'] });
@@ -4468,7 +4529,11 @@ async function exportTreatment(prefs: TreatmentPrefs) {
       blocks: out.blocks,
       scenes: getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes),
       entities: out.bible.entities,
+      research: out,
     });
+    // Citations of a deleted source are left out (D-194): said, the export goes on.
+    const gone = missingNotice(treatmentMissing(t, prefs));
+    if (gone) showNotice(gone, 0);
     if (prefs.format === 'txt') {
       const base = suggestName('json').replace(/\.json$/, '');
       await saveTextFile(`${base} – treatment.txt`, treatmentText(t, prefs), { name: 'Text (.txt)', extensions: ['txt'] });

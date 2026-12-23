@@ -4,7 +4,8 @@ rules_version = '2';
 // Paste into Firebase console → Firestore Database → Rules (or deploy with `firebase deploy --only firestore:rules`).
 //
 // Projects themselves live on each user's Google Drive. Firestore only holds the temporary live
-// copy of a project while its owner shares it; it is deleted when sharing ends.
+// copy of a project while its owner shares it; it is deleted when sharing ends. Besides, each account
+// keeps its notification read marks (`notifyState/{uid}`: project keys and times only, D-182).
 //
 // Access model:
 //  - the owner can do everything with their project
@@ -253,6 +254,15 @@ service cloud.firestore {
                 || !(myEmail() in getAfter(teamPath(resource.data.pid)).data.get('people', []))
                 || myEmail() in getAfter(teamPath(resource.data.pid)).data.get('joined', [])
                 || myEmail() in getAfter(teamPath(resource.data.pid)).data.get('declined', []))));
+    }
+
+    // What of the notifications an account read and how it mutes projects (#357, D-182): the account's own
+    // document, read and written only by it – only the marks per project (`p`: key -> { r, m, t }), at most 500.
+    match /notifyState/{uid} {
+      allow get, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['p'])
+        && request.resource.data.p is map && request.resource.data.p.size() <= 500;
     }
   }
 }

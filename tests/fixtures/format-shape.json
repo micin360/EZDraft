@@ -1,5 +1,5 @@
 {
- "level": 33,
+ "level": 34,
  "shape": {
   "Project": [
    "alts",
@@ -9,6 +9,8 @@
    "branch",
    "branches",
    "budget",
+   "chat",
+   "chatOpts",
    "format",
    "mergeConflicts",
    "meta",
@@ -789,6 +791,27 @@
    "l",
    "text"
   ],
+  "Project.chat": [
+   "a",
+   "at",
+   "del",
+   "id",
+   "k",
+   "q",
+   "t",
+   "u"
+  ],
+  "Project.chat.q": [
+   "a",
+   "id",
+   "t"
+  ],
+  "Project.chat.k=": [
+   "report"
+  ],
+  "Project.chatOpts": [
+   "weekly"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -811,6 +834,7 @@
    "bwork",
    "ccol",
    "cgone",
+   "chat",
    "conflicts",
    "cres",
    "hrule",
@@ -839,6 +863,7 @@
   ],
   "doc.f": [
    "budgetCur",
+   "chatOpts",
    "lock",
    "meta",
    "noteTags",

@@ -20,6 +20,7 @@ import { pageRules } from './paginate';
 import { lastPageNumber, pageLabel, pagesOf } from './pagelock';
 import type { SceneInfo } from './scenes';
 import type { PageDoc } from './printpages';
+import { CiteCollector, type CitedSources } from './textrefs';
 
 export interface OutlineOptions {
   /** Include cards of the type Poznámka (not story beats). */
@@ -93,6 +94,10 @@ export interface Outline {
   pageCount: number;
   /** A TV season's outline (#361, D-180): episodes, no script – no minutes, pages or scenes. */
   season?: true;
+  /** The sources cited in the cards' texts (#286, D-194) for the end of the export; absent = none. */
+  sources?: CitedSources;
+  /** Citations leading to a missing source (left out – the export says so). */
+  missing?: number;
 }
 
 /** Characters of a synopsis piece in the PDF (a piece is never split across pages). */
@@ -142,6 +147,8 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
   // Locked pages (#345): their labels („12A“) and the last page number.
   const pag = pagesOf(p, blocks, pageGeometry(p), pageRules(p));
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
+  // Citations of research sources (D-194): written out from their sources now, listed at the end.
+  const cites = new CiteCollector(p);
 
   const item = (beat: Beat): OutlineBeat => {
     // The scene that comes first in the script (a card may cover several, in any order).
@@ -150,7 +157,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
       const s = sceneById.get(id);
       if (s && (!first || s.start < first.start)) first = s;
     }
-    const synopsis = beatSynopsis(board, beat, blocks, sceneById);
+    const synopsis = cites.text(beatSynopsis(board, beat, blocks, sceneById));
     return {
       id: beat.id,
       title: oneLine(beat.title),
@@ -170,7 +177,16 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
     const sequences = groupBySequence(board, index, beats, ranges).map((g) => ({ name: g.name, beats: g.beats.map(item) }));
     return { name: clean(act.name) || 'Akt', start, end, sequences };
   });
-  return { title: oneLine(p.meta.title) || 'Bez názvu', acts, beatCount, pageCount: hasText ? lastPageNumber(pag) : 0, ...(p.season ? { season: true as const } : {}) };
+  const sources = cites.sources();
+  return {
+    title: oneLine(p.meta.title) || 'Bez názvu',
+    acts,
+    beatCount,
+    pageCount: hasText ? lastPageNumber(pag) : 0,
+    ...(sources ? { sources } : {}),
+    ...(cites.missing ? { missing: cites.missing } : {}),
+    ...(p.season ? { season: true as const } : {}),
+  };
 }
 
 /** „str. 3 · sc. 2 · A-linka“ (only the parts there are). */
@@ -203,6 +219,11 @@ export function outlineText(o: Outline): string {
         out.push('');
       }
     }
+  }
+  if (o.sources) {
+    const t = o.sources.title.toUpperCase();
+    out.push(t, '-'.repeat(t.length), '');
+    for (const e of o.sources.entries) out.push(e.map((r) => r.t).join(''), '');
   }
   return out.join('\n').replace(/\n+$/, '\n');
 }
@@ -320,6 +341,18 @@ export function outlineDocs(o: Outline): PageDoc[] {
       }
       for (const e of els) put(e);
     }
+  }
+  if (o.sources) {
+    // The list of sources (D-194): its heading with the first entry, never alone at a page's bottom.
+    const [one, ...more] = o.sources.entries;
+    const entry = (e: typeof one) => {
+      const el = h('div', 'ol-syn ol-src');
+      for (const r of e) el.append(r.i ? h('i', '', r.t) : document.createTextNode(r.t));
+      return el;
+    };
+    const head = h('div', 'ol-block');
+    head.append(h('h3', 'ol-act', o.sources.title), entry(one));
+    blocks.push(head, ...more.map(entry));
   }
   return [{ first, cont, blocks }];
 }

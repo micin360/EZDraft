@@ -19,6 +19,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
+import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
@@ -59,7 +60,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'pord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'tr', 'sep', 'scard', 'ecard', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'bmark', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'pord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'meta', 'brn', 'tr', 'chat', 'sep', 'scard', 'ecard', ...CONFLICT_COLLECTIONS] as const;
 
 /**
  * The project's metadata in the shared document (#419): one item per field (`meta/title`, `meta/intro` …,
@@ -398,6 +399,9 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // Translations (#360, D-181): one record per paragraph and language (`<lang>:<paragraph id>`) – two people
   // translating different paragraphs never overwrite each other; unknown translations write nothing.
   for (const x of p.translations ?? []) e.set(`tr/${x.id}`, s(x));
+  // The chat (#357, D-182): a message one record; the options one setting; an unknown chat writes nothing.
+  for (const x of p.chat ?? []) e.set(`chat/${x.id}`, s(x));
+  if (p.chatOpts) e.set('f/chatOpts', s(p.chatOpts));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   ordered('sdays', p.schedule.days, (d) => ({ id: d.id, date: d.date, title: d.title, callTime: d.callTime, notes: d.notes }));
@@ -803,6 +807,9 @@ export class SyncEngine {
             .filter((x) => typeof x.l === 'string' && typeof x.b === 'string' && x.id === trId(x.l, x.b))
             .sort((a, b) => (a.id < b.id ? -1 : 1)),
         ),
+        // The chat (D-182): known here as branches are; a project that never had any stays without it.
+        chat: ((c) => (c.length || base.chat ? c : undefined))(items('chat')),
+        chatOpts: get('f/chatOpts', undefined),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: placeIn('sdays', d) })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -1189,6 +1196,8 @@ export class SyncEngine {
     if (!p.episode) keep.add('ecard');
     // Unknown translations (an older file, D-181) delete nothing either.
     if (!p.translations || translationsPartial.has(p)) keep.add('tr');
+    // An unknown chat (an older file, D-182) deletes nothing either.
+    if (!p.chat || chatPartial.has(p)) keep.add('chat');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected

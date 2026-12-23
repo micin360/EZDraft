@@ -132,6 +132,11 @@ export class ScriptNotes {
     this.open(!this.isOpen);
   }
 
+  /** Opens the panel on a note and selects its text (a notification – #357). */
+  reveal(id: string) {
+    this.focusNote(id, true);
+  }
+
   /** Re-anchor, repaint highlights and flags, update the panel. Call after the script changed. */
   refresh() {
     const p = this.host.project();
