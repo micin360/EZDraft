@@ -169,8 +169,11 @@ eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-labe
   await settle();
   await press(X.id, 'ArrowLeft');
   eq('timeline in the story’s order: the first card says why', notice(), 'Kartička je v ději už první.');
+  const moveHint = (id: string) => [card(id).title.match(/· (Alt\+[^:·]+): posun/)?.[1], card(id).getAttribute('aria-description')?.match(/, (Alt\+[^:,]+): posun/)?.[1]];
+  eq('#522: timeline in the story’s order – the tooltip and description say Alt+arrows', moveHint(X.id), ['Alt+šipky', 'Alt+šipky']);
   b2['setMode']('acts');
   await settle();
+  eq('#522: acts in the story’s order – only Alt+↑ ↓ moves, as the tooltip and description say', moveHint(X.id), ['Alt+↑ ↓', 'Alt+↑ ↓']);
   await press(X.id, 'ArrowRight');
   eq('acts in the story’s order: Alt+→ says how to change the act', notice(), 'V pořadí podle děje posouvá kartičku Alt+↑ ↓. Do jiného aktu ji posunete v pořadí podle scénáře.');
   b2['setOrder']('script');
@@ -181,6 +184,7 @@ eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-labe
   eq('acts: Alt+↑ on the first card of its act says why', notice(), 'Kartička je v aktu už první.');
   await press(X.id, 'ArrowDown');
   eq('acts: Alt+↓ moves it within its act, said', host2.querySelector('.bb-sr[aria-live]')!.textContent, 'Začátek: Akt 1, 2. z 2');
+  eq('#522: acts in the script’s order – Alt+arrows again', moveHint(X.id), ['Alt+šipky', 'Alt+šipky']);
   host2.remove();
   bar2.remove();
 }

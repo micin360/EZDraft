@@ -354,6 +354,7 @@ v.init();
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
+  eq('#522: the history\'s „Projekt“ is the project\'s name (as in the status bar), not the title page\'s title', /function sprintNumbers\([\s\S]*?return \{ key: sprintKey\(p\), title: projectName\(\) \|\| p\.meta\.title,/.test(main), true);
   eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);

@@ -4,7 +4,8 @@
   position: fixed;
   right: max(16px, env(safe-area-inset-right));
   bottom: calc(40px + env(safe-area-inset-bottom));
-  z-index: 40;
+  /* Over the hub (50) – a start may begin there (#522) – and under the chat and the format panels (60). */
+  z-index: 55;
   display: flex;
   flex-direction: column;
   align-items: flex-end;

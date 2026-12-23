@@ -234,5 +234,14 @@ const closeDialogs = () => document.querySelectorAll('dialog').forEach((d) => (d
   eq('the failure told, not hidden by the late „checking“ answer', barText('update'), 'Novou verzi se nepodařilo zjistit nebo stáhnout: offline');
 }
 
+{
+  // #522: a start may begin on the hub – the bars (errors since the last start, an update) are over it.
+  const { readStyle, rules } = await import('./css-util');
+  const z = (file: string, sel: string) => Number(/z-index:\s*(\d+)/.exec(rules(readStyle(file)).find((r) => r.path.length === 1 && r.path[0] === sel)?.body ?? '')?.[1] ?? NaN);
+  const bars = z('shell.css', '.shell-bars');
+  const hub = z('hub.css', '.hub');
+  eq('the app\'s bars over the hub', [Number.isFinite(bars), Number.isFinite(hub), bars > hub], [true, true, true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
