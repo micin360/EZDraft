@@ -1597,10 +1597,12 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   copy.blocks.splice(2, 1); // the copy lacks a paragraph this side has (and hasn't touched since the base)
   const local = clone(base);
   local.blocks[0].text = 'INT. BYT - NOC';
+  local.meta.title = 'Film 2';
   const r = merge3(base, local, copy, { unsure: true });
   const t = r.project.blocks.find((b) => b.id === 'a1')?.text ?? '';
   eq('#548: a text the copy has otherwise – both versions in it (a conflict), never only one', [t.includes('Jana čte dopis.'), t.includes('Petr spí.'), r.report.total > 0], [true, true, true]);
   eq('#548: a single value the copy has otherwise – this side\'s kept, the other one recorded', [r.project.meta.author, (r.project.mergeConflicts ?? []).some((c) => c.place?.field === 'author')], ['Jana', true]);
+  eq('#548: a field the copy has as the base (the title) – this side\'s change, no record', [r.project.meta.title, (r.project.mergeConflicts ?? []).some((c) => c.place?.field === 'title')], ['Film 2', false]);
   eq('#548: a paragraph the copy lacks stays; this side\'s own edit too', [r.project.blocks.some((b) => b.id === 'a2'), r.project.blocks[0].text], [true, 'INT. BYT - NOC']);
   // A real later save (not unsure): its deletion and change are the other side's – as before
   const later = merge3(base, local, copy).project;
