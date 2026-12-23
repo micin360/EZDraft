@@ -113,7 +113,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -246,6 +246,8 @@ export class BackupWriter {
     const project = h.project();
     const key = this.key();
     const pending = h.store.pending;
+    // Taken with the content: the version of the local file it was made from (#490).
+    const base = h.store.loc.kind === 'local' ? h.store.baseMark?.() : undefined;
     const r = await h.backups.write({
       project,
       loc: h.store.loc,
@@ -256,6 +258,7 @@ export class BackupWriter {
       backupId: this.id,
       at: Date.now(),
       pending,
+      ...(base ? { base } : {}),
     });
     if (r === 'quota' && !this.quotaWarned) {
       this.quotaWarned = true;
@@ -715,6 +718,8 @@ export class ProjectOpener {
         return res(true, true);
       }
       store.set(loc, name);
+      // Bound without reading the file: the version of it the backup was made from, if known (#490).
+      store.adoptBackupBase(data.base);
       // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
       if (loc.kind !== 'memory') {
         const mine = await store.claimLock();

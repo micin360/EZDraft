@@ -961,6 +961,31 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('W3: another project opened while writing -> false', await mk({ bump: true }).write(), false);
 }
 {
+  // #490: a local file's backup carries the mark of the version its work came from; restored and bound to
+  // the file (not read), the store knows it – and the next backup carries it again.
+  const A = win('M490');
+  await A.backups.start();
+  const loc = { kind: 'local', dir: '/m490', file: 'M490.aidraft.json' } as const;
+  const res = await A.opener.openBackupData({ project: proj('M490', 'ze zálohy'), loc, name: 'M490', dirty: false, backupId: 'm490', at: 1, pending: true, base: '12.abc' } as never);
+  eq('#490: restored and bound to its file; the store knows the version it came from', [res.r, A.store.loc.kind, A.store.baseMark()], [true, 'local', '12.abc']);
+  await A.writer.write();
+  eq('#490: the next backup carries the mark again', slot(A)?.base, '12.abc');
+  const B = win('M490b');
+  await B.backups.start();
+  await B.opener.openBackupData({ project: proj('M490', 'ze zálohy'), loc, name: 'M490', dirty: false, backupId: 'm490b', at: 1, pending: true } as never);
+  await B.writer.write();
+  eq('#490: an older backup (no mark) -> none known, none written', [B.store.baseMark(), slot(B)?.base, 'base' in (slot(B) ?? {})], [undefined, undefined, false]);
+  // Another file bound (the window opened it): the mark is not its; back to the file – gone (told only by the opening).
+  A.store.set({ kind: 'local', dir: '/m490', file: 'Jiny.aidraft.json' }, 'Jiny');
+  const other = A.store.baseMark();
+  A.store.set(loc, 'M490');
+  eq('#490: another file bound -> no mark, also when the same file is bound again', [other, A.store.baseMark()], [undefined, undefined]);
+  // No autosave into the (absent) file after the test.
+  A.store.set({ kind: 'memory' }, 'x');
+  B.store.set({ kind: 'memory' }, 'x');
+  eq('#490: another location -> the mark is dropped', [A.store.baseMark(), B.store.baseMark()], [undefined, undefined]);
+}
+{
   // C3: a backup taken over and then let go by mistake stays this window's; let go twice – one new backup
   const X = win('C3x');
   await X.backups.start();
