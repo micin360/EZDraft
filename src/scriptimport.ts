@@ -16,6 +16,7 @@ import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
 import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, STANDARD_GEOMETRY, type StoredFormat, type TitleMeta } from './types';
 import { ZipError } from './unzip';
+import { decodeText } from './textdecode';
 import { flatMarks, groupMarks, shiftMany, tidy, type Run, type TextMark } from './textmarks';
 import { alignRuns } from './markcodec';
 
@@ -102,20 +103,8 @@ export function importFormat(name: string, bytes: Uint8Array): ImportFormat | nu
   return null;
 }
 
-/** Text of a text file: UTF-8 (BOM or not), UTF-16 with a BOM, else Windows-1250 (older Czech files). */
-export function decodeText(b: Uint8Array): string {
-  if (startsWith(b, [0xff, 0xfe])) return new TextDecoder('utf-16le').decode(b.subarray(2));
-  if (startsWith(b, [0xfe, 0xff])) return new TextDecoder('utf-16be').decode(b.subarray(2));
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(b).replace(/^\uFEFF/, '');
-  } catch {
-    try {
-      return new TextDecoder('windows-1250').decode(b);
-    } catch {
-      return new TextDecoder('utf-8').decode(b);
-    }
-  }
-}
+// The text of a text file: one recognition for importing and opening (#509).
+export { decodeText } from './textdecode';
 
 // ------------------------------------------------------------------ Markdown
 

@@ -191,7 +191,7 @@ function project(blocks: Block[], images?: Record<string, string>): Project {
   eq('Fountain: a note where each picture is, with its caption', f.includes('[[Obrázek: Mapa ] ] okolí]]') && f.includes('[[Obrázek]]'), true);
   const x = toFdx(newProject().meta, blocks);
   eq('FDX: a General line „[Obrázek: …]“', [x.includes('<Paragraph Type="General"><Text>[Obrázek: Mapa ]] okolí]</Text></Paragraph>'), x.includes('<Text>[Obrázek]</Text>')], [true, true]);
-  eq('… and the export says the pictures are left out', /2 obrázky ve scénáři se do FDX nepřenáší/.test(fdxLeftOut(blocks) ?? ''), true);
+  eq('… and the export says the pictures are left out', /2 obrázky ve scénáři se do FDX nepřenášejí –/.test(fdxLeftOut(blocks) ?? ''), true);
   eq('no words of captions', scriptWords(blocks), 5);
   const p = project(blocks);
   const kinds = checkScript(p).findings.map((x) => x.kind);
