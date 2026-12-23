@@ -1252,11 +1252,11 @@ const tableRead = new TableReadView({
 }, undefined, $('#statusbar'));
 
 function sprintRemote() {
-  chatApp?.remote();
   sprintView.remote(() => {
     const blocks = editor.getBlocks();
     return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
   });
+  chatApp?.remote();
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
