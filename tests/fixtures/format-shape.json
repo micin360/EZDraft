@@ -1,5 +1,5 @@
 {
- "level": 30,
+ "level": 33,
  "shape": {
   "Project": [
    "alts",
@@ -30,6 +30,7 @@
    "shots",
    "stash",
    "textMarks",
+   "translations",
    "version",
    "work"
   ],
@@ -437,12 +438,17 @@
   "Project.pageLayout": [
    "bottom",
    "breakAnywhere",
+   "format",
    "lpi",
    "splitDual",
    "std",
    "target",
    "top",
    "width"
+  ],
+  "Project.pageLayout.format=": [
+   "play",
+   "playcz"
   ],
   "Project.research": [
    "cites",
@@ -776,6 +782,13 @@
    "archived",
    "merged"
   ],
+  "Project.translations": [
+   "b",
+   "h",
+   "id",
+   "l",
+   "text"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -805,6 +818,7 @@
    "lanes",
    "meta",
    "notes",
+   "pord",
    "rcite",
    "revmarks",
    "rnote",
@@ -817,6 +831,7 @@
    "shots",
    "stash",
    "strips",
+   "tr",
    "wmark",
    "word",
    "wst",
