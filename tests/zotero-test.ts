@@ -543,6 +543,7 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   const cl = new ZoteroClient(lib.t, 'web');
   await cl.libraries();
   await rejects('a collection of more than 1000 items: big-collection (not cut quietly)', () => cl.collectionKeys('u', 'COLL0003'), 'big-collection');
+  eq('… known from the first page (Total-Results), no more requests', lib.log.filter((x) => x.path.includes('/collections/COLL0003/')).length, 1);
 }
 
 // ---------------------------------------------------------------- the desktop: the app's commands (faked)

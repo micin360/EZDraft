@@ -528,10 +528,32 @@
 .zt-item label {
   display: grid;
   grid-template-columns: auto 1fr;
-  column-gap: 8px;
+  align-items: start;
+  gap: 0 8px;
+  margin: 0;
   padding: 4px 6px;
   border-radius: var(--r-2);
+  font-size: var(--fs-sm);
+  font-weight: 400;
+  color: var(--text-1);
   cursor: pointer;
+}
+/* A checkbox in a dialog: not a text field's size (dialog input). */
+.zt-dialog input[type='checkbox'] {
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.zt-item input[type='checkbox'] {
+  grid-row: span 2;
+}
+.zt-whole {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.zt-whole input[type='checkbox'] {
+  margin: 0;
 }
 .zt-item label:hover {
   background: var(--bg-hover);
