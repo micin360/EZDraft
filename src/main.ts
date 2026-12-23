@@ -134,7 +134,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
-import { captureFocus, restoreFocus, type FocusReturn } from './focusreturn';
+import { captureFocus, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -5286,8 +5286,10 @@ function loadPalette(): Promise<CommandPalette> {
         closed: () => {
           const { range, el } = paletteReturn;
           paletteReturn = { range: null, el: null };
-          if (range && scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreSelection(range);
-          else restoreFocus(el);
+          if (range && scriptOnScreen(layoutOf(state.view, state.split))) {
+            releaseFocus();
+            editor.restoreSelection(range);
+          } else restoreFocus(el);
         },
         failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
       })),

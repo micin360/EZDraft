@@ -8,20 +8,41 @@ export interface FocusReturn {
   el: HTMLElement;
   /** The selection inside an editing host. */
   range: Range | null;
-  /** The selection of an input / textarea. */
-  text: { start: number; end: number; dir: 'forward' | 'backward' | 'none' } | null;
+  /** The selection of an input / textarea, with its value then. */
+  text: { start: number; end: number; dir: 'forward' | 'backward' | 'none'; value: string } | null;
+}
+
+/** The element a dialog (the palette) holds the focus for – captured, not yet given back. */
+let held: HTMLElement | null = null;
+
+/**
+ * The element being typed into, as far as a view drawing itself again must know: the focused one – or, while the
+ * palette has the focus (or it is leaving the field for it: `change` comes before the palette is focused), the one
+ * it gives the focus back to. A view never draws that field again meanwhile (#535: the focus and the caret had
+ * nothing to come back to).
+ */
+export function typingTarget(doc: Document = document): Element | null {
+  const a = doc.activeElement;
+  if (held?.isConnected && (!a || a === doc.body || a === held || a.closest('dialog[open]'))) return held;
+  return a;
+}
+
+/** Nothing held any more (the palette closed without giving the focus back here – the script has its own way). */
+export function releaseFocus(): void {
+  held = null;
 }
 
 const textField = (el: Element): el is HTMLInputElement | HTMLTextAreaElement => el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement;
 
-/** The focused element and its selection (null = nothing to return to: the page itself). */
+/** The focused element and its selection, held for typingTarget until restoreFocus / releaseFocus (null = the page itself). */
 export function captureFocus(doc: Document = document): FocusReturn | null {
+  held = null;
   const el = doc.activeElement;
   if (!(el instanceof HTMLElement) || el === doc.body) return null;
   let text: FocusReturn['text'] = null;
   if (textField(el)) {
     try {
-      if (el.selectionStart !== null && el.selectionEnd !== null) text = { start: el.selectionStart, end: el.selectionEnd, dir: el.selectionDirection ?? 'none' };
+      if (el.selectionStart !== null && el.selectionEnd !== null) text = { start: el.selectionStart, end: el.selectionEnd, dir: el.selectionDirection ?? 'none', value: el.value };
     } catch {
       /* an input type without a selection (a checkbox) */
     }
@@ -29,14 +50,18 @@ export function captureFocus(doc: Document = document): FocusReturn | null {
   const sel = doc.getSelection();
   const r = !text && el.isContentEditable && sel?.rangeCount ? sel.getRangeAt(0) : null;
   const range = r && el.contains(r.startContainer) && el.contains(r.endContainer) ? r.cloneRange() : null;
+  held = el;
   return { el, range, text };
 }
 
 /** Back to the element and its selection; false = it is gone (nothing focused). */
 export function restoreFocus(f: FocusReturn | null, doc: Document = document): boolean {
+  held = null;
   if (!f || !f.el.isConnected) return false;
   f.el.focus({ preventScroll: true });
-  if (f.text && textField(f.el)) {
+  // A value changed meanwhile (a collaborator's text taken in): the field's own selection stays – the old
+  // numbers would point elsewhere.
+  if (f.text && textField(f.el) && f.el.value === f.text.value) {
     const n = f.el.value.length;
     try {
       f.el.setSelectionRange(Math.min(f.text.start, n), Math.min(f.text.end, n), f.text.dir);
@@ -45,7 +70,8 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
     }
   } else if (f.range) {
     const r = f.range;
-    // Its nodes still in the field (not drawn again meanwhile): exactly there; else where focus() put it.
+    // Still in the field (a range follows the edits; a removed node moves it to its parent): there; else where
+    // focus() put it.
     if (r.startContainer.isConnected && r.endContainer.isConnected && f.el.contains(r.startContainer) && f.el.contains(r.endContainer)) {
       const sel = doc.getSelection();
       sel?.removeAllRanges();

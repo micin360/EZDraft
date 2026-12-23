@@ -2,7 +2,7 @@
 // text (an editing host) got its caret at its start after the palette – typing went there. The app's modules are
 // imported after the DOM is installed.
 import './dom-setup';
-const { captureFocus, restoreFocus } = await import('../src/focusreturn');
+const { captureFocus, restoreFocus, typingTarget, releaseFocus } = await import('../src/focusreturn');
 const { readProjectFile } = await import('./css-util');
 
 let fails = 0;
@@ -74,10 +74,61 @@ palette.focus();
 ta.setSelectionRange(0, 0);
 restoreFocus(t);
 eq('… restored', [document.activeElement === ta, ta.selectionStart, ta.selectionEnd], [true, 9, 14]);
+ta.focus();
+ta.setSelectionRange(9, 14);
+const t2 = captureFocus();
 palette.focus();
-ta.value = 'Krátký';
-restoreFocus(t);
-eq('… a shorter value meanwhile: within its length', [ta.selectionStart, ta.selectionEnd], [6, 6]);
+ta.value = 'Krátký text';
+ta.setSelectionRange(2, 2);
+restoreFocus(t2);
+eq('… a value changed meanwhile (a collaborator\'s text taken in): the field\'s own selection stays, not the old numbers', [document.activeElement === ta, ta.selectionStart, ta.selectionEnd], [true, 2, 2]);
+
+// Fields without a selection: no error, focused again.
+const num = Object.assign(document.createElement('input'), { type: 'number' });
+const box = Object.assign(document.createElement('input'), { type: 'checkbox' });
+const pick = document.createElement('select');
+pick.append(new Option('a'), new Option('b'));
+document.body.append(num, box, pick);
+for (const el of [num, box, pick, palette]) {
+  el.focus();
+  const c = captureFocus();
+  ta.focus();
+  let ok = true;
+  try {
+    ok = restoreFocus(c) && document.activeElement === el;
+  } catch {
+    ok = false;
+  }
+  eq(`a field without a selection (${el.tagName.toLowerCase()} ${(el as HTMLInputElement).type ?? ''}): focused again, nothing thrown`, ok, true);
+}
+
+// The field the palette gives the focus back to counts as typed into meanwhile (views do not draw it again).
+const dlg = document.createElement('dialog');
+const dlgInput = document.createElement('input');
+dlg.append(dlgInput);
+document.body.append(dlg);
+dlg.setAttribute('open', '');
+host.focus();
+const held = captureFocus();
+eq('typingTarget: the focused field', typingTarget() === host, true);
+(document.activeElement as HTMLElement).blur();
+eq('… leaving it for the palette (the page focused for a moment): still that field', typingTarget() === host, true);
+dlgInput.focus();
+eq('… the palette focused: still that field', typingTarget() === host, true);
+restoreFocus(held);
+ta.focus();
+eq('… given back, then another field: that one', typingTarget() === ta, true);
+host.focus();
+captureFocus();
+releaseFocus();
+dlgInput.focus();
+eq('… released (the script\'s own way): the focused element', typingTarget() === dlgInput, true);
+host.focus();
+captureFocus();
+ta.focus();
+eq('… held, but another field focused outside a dialog: that field', typingTarget() === ta, true);
+releaseFocus();
+dlg.removeAttribute('open');
 
 // Gone, or nothing focused: nothing to return to.
 const gone = document.createElement('textarea');
