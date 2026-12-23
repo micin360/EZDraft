@@ -550,6 +550,9 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   let answer: (cmd: string, args: Record<string, unknown>) => unknown = () => undefined;
   const g = globalThis as unknown as Record<string, unknown>;
+  // The app's desktop check (fileio isTauri) looks at window.
+  const hadWindow = 'window' in g;
+  if (!hadWindow) g.window = globalThis;
   g.__TAURI_INTERNALS__ = {
     async invoke(cmd: string, args: Record<string, unknown>) {
       calls.push({ cmd, args });
@@ -590,6 +593,7 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
   answer = () => ({ status: '200' });
   await rejects('… an answer of another shape = not Zotero', () => t('local', '/users/0/items', []), 'not-zotero');
   delete g.__TAURI_INTERNALS__;
+  if (!hadWindow) delete g.window;
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
