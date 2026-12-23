@@ -8,7 +8,8 @@
  */
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
-import { anchorCite, citedRefs, citeOf, citeStyleOf, lettersOf, linkLabel, refById, researchOf } from './research';
+import { anchorCite, citedRefs, citeOf, citeStyleOf, lettersOf, linkLabel, noteKindLabel, refById, researchOf } from './research';
+import { isLive, plainLinks } from './notelinks';
 import { bibliography, bibliographyTitle, plain, type Run } from './citations';
 import { CITE_STYLES } from './types';
 import type { PageDoc } from './printpages';
@@ -76,6 +77,8 @@ const runs = (r: readonly Run[]): Node[] => r.map((x) => (x.i ? el('i', '', x.t)
 export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[] {
   const letters = lettersOf(p);
   const r = researchOf(p);
+  // Templates are not notes of the research (D-176): never in its PDF.
+  const notes = r.notes.filter(isLive);
   const style = citeStyleOf(p);
   const title = p.meta.title || 'Bez názvu';
   const first = el('header', 'sr-head');
@@ -85,7 +88,7 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
   top.append(left);
   const facts = el('div', 'sr-facts');
   for (const [k, v] of [
-    ['Poznámek', String(r.notes.length)],
+    ['Poznámek', String(notes.length)],
     ['Zdrojů', String(r.refs.length)],
     ['Styl', CITE_STYLES.find((s) => s.id === style)?.label ?? ''],
   ]) {
@@ -100,17 +103,20 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
     return c;
   };
   const blocks: HTMLElement[] = [];
-  if (r.notes.length) blocks.push(el('h3', 'sr-sec-title', 'Poznámky'));
-  for (const n of r.notes) {
+  if (notes.length) blocks.push(el('h3', 'sr-sec-title', 'Poznámky'));
+  for (const n of notes) {
     const box = el('div', 'rr-note');
-    box.append(el('div', 'rr-title', n.title || 'Bez názvu'));
+    const head = el('div', 'rr-title', n.title || 'Bez názvu');
+    head.append(' ', el('span', 'rr-kind', `· ${noteKindLabel(n)}`));
+    box.append(head);
     if (n.quote) {
       const q = el('blockquote', 'rr-quote', `„${n.quote}“`);
       const ref = n.ref ? refById(p, n.ref) : undefined;
       if (ref) q.append(' ', el('span', 'rr-cite', citeOf(p, ref, n.page, letters)));
       box.append(q);
     }
-    if (n.text) box.append(el('div', 'rr-text', n.text));
+    // `[[Název]]` printed as the name (D-176).
+    if (n.text) box.append(el('div', 'rr-text', plainLinks(n.text)));
     const links = n.links.map((l) => linkLabel(p, l, scenes)).filter((x): x is string => !!x);
     if (links.length) box.append(el('div', 'rr-links', `Propojeno: ${links.join(' · ')}`));
     blocks.push(box);
