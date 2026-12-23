@@ -505,7 +505,7 @@
   content: attr(data-placeholder);
   position: absolute;
   inset: 6px 10px auto;
-  color: var(--text-3, #888);
+  color: var(--text-3);
   pointer-events: none;
 }
 .read-only .rs-note-text {
@@ -515,12 +515,12 @@
   min-height: 1.45em;
 }
 .rs-nl-h1 {
-  font-size: 1.35em;
+  font-size: var(--fs-title);
   font-weight: 700;
   margin-top: 0.3em;
 }
 .rs-nl-h2 {
-  font-size: 1.18em;
+  font-size: var(--fs-lg);
   font-weight: 700;
   margin-top: 0.2em;
 }
@@ -548,7 +548,7 @@
   cursor: pointer;
 }
 .rs-nl-done .rs-nl-text {
-  color: var(--text-2, #666);
+  color: var(--text-2);
   text-decoration: line-through;
 }
 .rs-nl-fig {
@@ -566,7 +566,7 @@
 .rs-nl-fig figcaption,
 .rs-nl-missing {
   font-size: 0.85em;
-  color: var(--text-2, #666);
+  color: var(--text-2);
 }
 .rs-nl-missing {
   padding: 12px;
