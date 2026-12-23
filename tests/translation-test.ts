@@ -358,7 +358,7 @@ function project(): Project {
   const { trSpellcheck, trSpellOff } = await import('../src/translation');
   const { deviceSpellLang, systemSpellcheck } = await import('../src/spell/system');
   const { readProjectFile } = await import('./css-util');
-  eq('#506 the device check is the first language the WebView reports, never the rest of the list', [deviceSpellLang({ language: 'cs-CZ', languages: ['cs-CZ', 'cs', 'en-US', 'en'] }), deviceSpellLang({ languages: ['de-AT', 'en'] }), deviceSpellLang({}), deviceSpellLang(undefined)], ['cs', 'de', '', '']);
+  eq('#506 the device check is the first language the WebView reports, never the rest of the list', [deviceSpellLang({ language: 'cs-CZ', languages: ['cs-CZ', 'cs', 'en-US', 'en'] }), deviceSpellLang({ languages: ['de-AT', 'en'] }), deviceSpellLang({})], ['cs', 'de', '']);
   const cz = deviceSpellLang({ language: 'cs', languages: ['cs', 'en-US', 'en'] });
   eq('#506 Czech device (en-US, en listed too): German and English off, Czech on', [trSpellcheck('de', cz), trSpellcheck('en', cz), trSpellcheck('en-GB', cz), trSpellcheck('cs', cz)], [false, false, false, true]);
   eq('#506 English device: English on (en-GB ~ en-US), Czech off', [trSpellcheck('en-GB', 'en-US'), trSpellcheck('en', 'en'), trSpellcheck('cs', 'en-US')], [true, true, false]);

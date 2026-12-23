@@ -99,9 +99,12 @@ const texts = () => ed.getBlocks().map((b) => b.text);
   const l0 = await fresh();
   deleteRange('b3', 0, 'b5', START[5].text.length);
   const after = labels();
-  eq('#519 page 2 emptied: page 2 joined with page 1', [after[0].startsWith('1'), after.includes('2'), texts()[3]], [true, false, '']);
+  const l1 = lockNow();
+  eq('#519 page 2 emptied: its first element left empty, its others gone', [texts()[3], texts().length], ['', 10]);
   await undo();
   eq('#519 … Zpět: 1, 2, 3, 4, the anchors as locked', [labels(), lockNow()], [['1', '2', '3', '4'], l0]);
+  await redo();
+  eq('#519 … Znovu: as after the deletion', [labels(), lockNow()], [after, l1]);
 }
 
 // Pages 2 and 3 at once.
