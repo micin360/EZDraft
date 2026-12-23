@@ -168,6 +168,7 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   const saved = measure(u, { ...m('a', 1, 0, 'TG-zaloha2'), place: 'local:N' });
   eq('saved meanwhile (the same numbers): the place follows', [saved !== u, saved.place], [true, 'local:N']);
   eq('another project opened in its window: the place follows (D-155)', measure(s, { ...m('d', 7, 0, 'Jiný'), place: 'local:D' }).place, 'local:D');
+  eq('#532 the run of the app stored with it: read back when it is one', [parseActive(JSON.stringify({ ...s, run: 'a1-b2' }))?.run, parseActive(JSON.stringify({ ...s, run: 'A1<' }))?.run, parseActive(JSON.stringify(s))?.run], ['a1-b2', undefined, undefined]);
   eq('stored and read back; an older stored sprint has none', [parseActive(JSON.stringify(s))?.place, parseActive(JSON.stringify({ ...s, place: undefined }))?.place], ['local:C', '']);
 }
 

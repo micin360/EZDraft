@@ -40,6 +40,24 @@ impl Launch {
     }
 }
 
+/// This run of the app (one process; the page's src/windows.ts `parseLaunch`, `RUN_RE`): a writing
+/// sprint stored in an earlier run was left by a window that can't be running any more – one instance (#532).
+pub fn run_id() -> &'static str {
+    static RUN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("{:x}-{:x}", std::process::id(), nanos)
+    })
+}
+
+/// A launch for the page with this run of the app.
+pub fn with_run(mut launch: serde_json::Value) -> serde_json::Value {
+    if let Some(o) = launch.as_object_mut() {
+        o.insert("run".into(), serde_json::Value::String(run_id().to_owned()));
+    }
+    launch
+}
+
 #[derive(Default)]
 pub struct Launches(Mutex<State>);
 
@@ -340,6 +358,11 @@ mod tests {
         assert_eq!(l.take(&r), launch(None, Some("k3x9"), true));
         assert_eq!(l.take(&r), launch(None, None, true));
         assert_eq!(launch(None, Some("k3x9"), true).to_json(), serde_json::json!({ "file": null, "backup": "k3x9", "fresh": true }));
+        // This run of the app (#532): one for the process, as the page reads it (hex and `-`, at most 64).
+        let run = with_run(launch(None, None, true).to_json());
+        assert_eq!(run["run"], serde_json::Value::String(run_id().to_owned()));
+        assert_eq!(run_id(), run_id());
+        assert!(!run_id().is_empty() && run_id().len() <= 64 && run_id().bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b'-')));
         // A window that could not be made leaves nothing behind.
         let c = l.add(Some("C:/c.json".into()), None).unwrap();
         l.drop_label(&c);
