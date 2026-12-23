@@ -201,8 +201,6 @@ const rows = (ed: InstanceType<typeof NoteEditor>) => [...ed.el.querySelectorAll
   eq('…the picture with its caption', [box.querySelector('.rr-fig img')?.getAttribute('src') === P1, box.querySelector('.rr-fig figcaption')?.textContent], [true, 'Praha']);
 }
 
-if (fails) {
-  console.log(`\n${fails} FAILED`);
-  process.exit(1);
-}
-console.log('\nnoteeditor-dom: all passed');
+await settle(5);
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

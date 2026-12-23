@@ -249,8 +249,5 @@ const sync = (...ds: { doc: Y.Doc }[]) => {
   eq('…removed from the note: marked for the cleanup', owner.doc.getMap(GONE_MAP).has(H1), true);
 }
 
-if (fails) {
-  console.log(`\n${fails} FAILED`);
-  process.exit(1);
-}
-console.log('\nnotedoc: all passed');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

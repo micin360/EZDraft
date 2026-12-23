@@ -516,7 +516,12 @@ export class ResearchView {
   /** The editor of the note last focused, while it is shown. */
   private edLive(): { ed: NoteEditor; id: string } | null {
     const l = this.lastEd;
-    return l && l.ed.el.isConnected && noteById(this.host.project(), l.id) ? l : null;
+    if (l && l.ed.el.isConnected && noteById(this.host.project(), l.id)) return l;
+    // None focused yet (the workspace just opened): the text of the note shown on the left.
+    const el = this.root.querySelector<HTMLElement>('[data-pane="left"] [data-field="text"]');
+    const ed = editorOf(el);
+    const id = el?.closest<HTMLElement>('[data-note]')?.dataset.note;
+    return ed && id && noteById(this.host.project(), id) ? { ed, id } : null;
   }
 
   /** A command of a note's text from the menu / palette: on the note last edited, the focus back in it. */
