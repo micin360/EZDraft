@@ -729,7 +729,7 @@ eq('and stops it', main.active, false);
   eq('the player is never a floating layer (no fixed / absolute position)', /\.tr-bar \{[^}]*position:/.test(css2), false);
   const css = readStyle('tableread.css');
   // #524 point 3: the voices come a moment after the dialog opens – its columns (and the „Vyzkoušet“ buttons) stay put.
-  eq('the voices table has fixed columns (by its content in a narrow window)', [/\.tr-table \{[^}]*table-layout: fixed/.test(css), /\.tr-table thead th:last-child \{\s*width: \d/.test(css), /@media \(max-width: 680px\) \{\s*\.tr-table \{\s*table-layout: auto/.test(css)], [true, true, true]);
+  eq('the voices table has fixed columns in a wide enough window (by its content in a narrow one)', /@media \(min-width: 681px\) \{\s*\.tr-table \{\s*table-layout: fixed;\s*\}[^@]*\.tr-table thead th:last-child \{\s*width: \d[^@]*\.tr-table select \{\s*width: 100%/.test(css), true);
   eq('styles: the highlight with paper tokens only, the bar not printed', [/\.el\.tr-now \{[^}]*var\(--paper-reading-bg\)/.test(css), /var\(--(bg-|text-|accent)[^)]*\)/.test(css.split('.tr-bar {')[0]), /@media print \{\s*\.tr-bar \{\s*display: none/.test(css)], [true, false, true]);
 }
 
