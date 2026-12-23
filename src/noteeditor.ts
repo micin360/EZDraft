@@ -11,6 +11,8 @@ import { alignRuns, htmlRuns, toHtml } from './markcodec';
 import { runNodes } from './formatdom';
 import { MARK_LIMITS, shift, sliceSpans, toRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { stripInvisible } from './shorttext';
+import { DEFAULT_SCRIPT_LANG } from './scriptlang';
+import { systemSpellcheck } from './spell/system';
 import {
   backspace,
   contentStart,
@@ -76,6 +78,8 @@ export interface NoteEditorHost {
   readOnly(): boolean;
   /** Longest text. */
   max: number;
+  /** The text's language (the project's script language, #535); absent = the default (Czech). */
+  lang?(): string;
 }
 
 const ACT = new Set(['insertText', 'insertReplacementText', 'insertParagraph', 'insertLineBreak']);
@@ -108,7 +112,8 @@ export class NoteEditor {
     el.contentEditable = host.readOnly() ? 'false' : 'true';
     el.setAttribute('role', 'textbox');
     el.setAttribute('aria-multiline', 'true');
-    el.spellcheck = true;
+    // The device's spelling check only in its own language (#535, as #506 – src/spell/system.ts).
+    el.spellcheck = systemSpellcheck(host.lang?.() ?? DEFAULT_SCRIPT_LANG);
     el.tabIndex = 0;
     el.addEventListener('beforeinput', (e) => this.onBeforeInput(e));
     el.addEventListener('input', () => {
