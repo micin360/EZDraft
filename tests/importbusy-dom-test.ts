@@ -122,12 +122,21 @@ const shown = () => lines().map((l) => l.textContent);
   st.done();
   eq('S11 done twice is harmless', lines().length, 0);
 
-  // Done before its first frame: nothing left behind.
+  // Done before its first frame: nothing left behind, and its frame does not fail (an uncaught error).
+  const raf = globalThis.requestAnimationFrame;
+  let later: FrameRequestCallback | null = null;
+  globalThis.requestAnimationFrame = (f: FrameRequestCallback) => ((later = f), 0);
   const quick = new ReadingStatus('malý.fountain');
   quick.set({ step: 'file' });
   quick.done();
-  await frame();
-  eq('S12 a quick read: gone, nothing filled later', lines().length, 0);
+  globalThis.requestAnimationFrame = raf;
+  let threw = false;
+  try {
+    (later as FrameRequestCallback | null)?.(0);
+  } catch {
+    threw = true;
+  }
+  eq('S12 a quick read: gone, its frame comes to nothing', [lines().length, later !== null, threw], [0, true, false]);
 }
 
 // ---- recognising: the status line is gone before the preview opens, and after an error
@@ -151,7 +160,25 @@ const shown = () => lines().map((l) => l.textContent);
   const src = readFileSync('src/importcmd.ts', 'utf8');
   const pick = src.slice(src.indexOf('async pick()'), src.indexOf('fromPath(path: string)'));
   eq('C1 both file dialogs of „Importovat scénář…“ open through the gate', (pick.match(/gate\.pick\(/g) ?? []).length, 2);
-  eq('C2 nothing awaited (no dialog) before the gate is asked', pick.slice(0, pick.indexOf('gate.pick(')).includes('await'), false);
+  /** The command without what it hands to the gate (each `gate.pick(…)` call cut out up to its closing bracket). */
+  let outside = '';
+  for (let i = 0; i < pick.length; ) {
+    const at = pick.indexOf('gate.pick(', i);
+    if (at < 0) {
+      outside += pick.slice(i);
+      break;
+    }
+    outside += pick.slice(i, at);
+    let depth = 0;
+    let j = at + 'gate.pick'.length;
+    do {
+      if (pick[j] === '(') depth++;
+      else if (pick[j] === ')') depth--;
+      j++;
+    } while (depth > 0 && j < pick.length);
+    i = j;
+  }
+  eq('C2 no dialog opened and nothing awaited outside the gate', [/\bawait\b/.test(outside), /\b(open|chooseFile)\(/.test(outside)], [false, false]);
   eq('C3 both imports (a path, a File) run through the gate', (src.match(/return gate\.run\(/g) ?? []).length, 2);
   eq('C4 the first reading is recognised with the status line (gone before the preview)', /const first = await recognise\(status, \(\) => parseImport\(src, 'auto', depsFor\(status\)\)\);/.test(src), true);
   eq('C5 a PDF says its pages', /pdfPages\(bytes, status && \(\(done, all\) => status\.set\(\{ step: 'pages', done, all \}\)\)\)/.test(src), true);
