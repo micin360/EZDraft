@@ -1,4 +1,4 @@
-import { merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { laterBranchLink, merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
 import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
@@ -1522,6 +1522,24 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('locked differently on both sides: this side’s whole lock, no conflict record', [m.project.pageLock?.pages[1].b, m.project.pageLock?.pages.length, (m.project.mergeConflicts ?? []).length], ['d1', 2, 0]);
   const none = merge3(base, clone(base), clone(base)).project;
   eq('no lock anywhere: none', 'pageLock' in none, false);
+}
+
+// #507: a branch's link is this window's (D-179) – except a later merge's moved base from the other side.
+{
+  const L = (mt?: number, id = 'b1') => ({ id, name: 'V', of: 'F', at: 1, base: mt ? `AT${mt}` : 'FIRST', ...(mt ? { mt, ob: 'FIRST' } : {}) });
+  const withLink = (link?: ReturnType<typeof L>) => {
+    const p = newProject([B('x', 'action', 'Text.')]);
+    if (link) p.branch = link;
+    return p;
+  };
+  eq('#507 later link: the other side\'s later merge / none here yet', [laterBranchLink(withLink(L(10)), withLink(L(20)))?.mt, laterBranchLink(withLink(L()), withLink(L(20)))?.base], [20, 'AT20']);
+  eq('#507 later link: never an earlier or the same merge, another branch, none there', [laterBranchLink(withLink(L(20)), withLink(L(10))), laterBranchLink(withLink(L(20)), withLink(L(20))), laterBranchLink(withLink(L(10)), withLink(L(20, 'b2'))), laterBranchLink(withLink(L(10)), withLink()), laterBranchLink(withLink(), withLink(L(20)))], [null, null, null, null, null]);
+  const b0 = withLink(L());
+  const mine = withLink(L());
+  mine.blocks.push(B('m', 'action', 'Moje.'));
+  const theirs = withLink(L(30));
+  eq('#507 merge3: the moved base from the other side, this side\'s text too', [merge3(b0, mine, theirs).project.branch, merge3(b0, mine, theirs).project.blocks.some((b) => b.id === 'm')], [L(30), true]);
+  eq('#507 merge3: this side\'s later link stays; another branch\'s never taken', [merge3(b0, withLink(L(40)), theirs).project.branch?.mt, merge3(b0, mine, withLink(L(30, 'b2'))).project.branch?.id], [40, 'b1']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

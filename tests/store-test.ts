@@ -1004,6 +1004,38 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('merged save: the similar edit once (not duplicated), the other device\'s element kept, shown the same', [saved.blocks.find((b) => b.id === 'b2')?.text, saved.blocks.some((b) => b.id === 'jine'), open.blocks.find((b) => b.id === 'b2')?.text], ['Ahoj XYZW', true, 'Ahoj XYZW']);
 }
 
+// #507: a branch open in this window while the main version's merge moved its base in the file – the save
+// keeps the moved base (never puts its own older link back); a link of a later merge here stays.
+{
+  const name = 'Vetev507';
+  const own = projectNamed(name, 'Základ větve.');
+  own.branch = { id: 'b507', name: 'Varianta', of: 'Film', at: 1, base: 'PUVODNI' };
+  writeFile(pathOf(name), JSON.stringify(own));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf(name));
+  const moved = JSON.parse(files.get(pathOf(name))!) as Project;
+  moved.branch = { ...moved.branch!, base: 'POSUNUTA', mt: 7000, ob: 'PUVODNI' };
+  writeFile(pathOf(name), JSON.stringify(moved));
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf(name))!) as Project;
+  eq('#507 local: only the link moved in the file – the save keeps it, the window takes it', [saved.branch?.base, saved.branch?.mt, saved.branch?.ob, open.branch?.mt], ['POSUNUTA', 7000, 'PUVODNI', 7000]);
+  const again = JSON.parse(files.get(pathOf(name))!) as Project;
+  again.branch = { ...again.branch!, base: 'DALSI', mt: 9000 };
+  writeFile(pathOf(name), JSON.stringify(again));
+  await userEdits('Psaní ve větvi.');
+  const saved2 = JSON.parse(files.get(pathOf(name))!) as Project;
+  eq('#507 local: moved again while typing – both kept', [saved2.branch?.mt, saved2.branch?.base, saved2.blocks.some((b) => b.text === 'Psaní ve větvi.')], [9000, 'DALSI', true]);
+  const older = JSON.parse(files.get(pathOf(name))!) as Project;
+  older.branch = { ...older.branch!, base: 'STARSI', mt: 5000 };
+  older.blocks.push({ id: 'o507', type: 'action', text: 'Odjinud.' });
+  writeFile(pathOf(name), JSON.stringify(older));
+  await userEdits('Ještě.');
+  const saved3 = JSON.parse(files.get(pathOf(name))!) as Project;
+  eq('#507 local: an earlier merge\'s link in the file – this window\'s later one stays', [saved3.branch?.mt, saved3.branch?.base, saved3.blocks.some((b) => b.id === 'o507')], [9000, 'DALSI', true]);
+}
+
 // K0 (D-037): a save after a merge failed – the retry writes the merged project, no second merge
 {
   writeFile(pathOf('Kzero'), JSON.stringify(projectNamed('Kzero', 'Základ.')));
@@ -1074,6 +1106,33 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const last = JSON.parse(uploads[uploads.length - 1]) as Project;
   eq('K0 Drive: upload works – merged once, both changes uploaded, nothing left queued', [merges, last.blocks.some((b) => b.id === 'k0r2'), last.blocks.some((b) => b.id === 'k0m2'), await outbox('dK')], [2, true, true, []]);
   eq('K0 Drive: after the upload the base is what was uploaded', (await getDoc('base:drive:uT:dK'))?.content === uploads[uploads.length - 1], true);
+}
+
+// #507: a branch on Drive whose base the main version's merge moved (another device): this device's save of the
+// same content with its older link merges the moved base in – never uploaded over it.
+{
+  const own = projectNamed('Vetev', 'Základ.');
+  own.branch = { id: 'b507', name: 'Varianta', of: 'Film', at: 1, base: 'PUVODNI' };
+  const base = JSON.stringify(own);
+  const remoteP = JSON.parse(base) as Project;
+  remoteP.branch = { ...remoteP.branch!, base: 'POSUNUTA', mt: 7000, ob: 'PUVODNI' };
+  const remote = JSON.stringify(remoteP);
+  const uploads: string[] = [];
+  const io = {
+    version: async () => '2',
+    read: async () => remote,
+    upload: async (_id: string, content: string) => {
+      uploads.push(content);
+      return { version: '3' };
+    },
+  };
+  const shown: Project[] = [];
+  await putDoc({ key: 'base:drive:uT:d507', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'd507', base, true);
+  await deliverDriveSnapshot('d507', base, io, (_s, m) => void shown.push(m));
+  const up = JSON.parse(uploads[uploads.length - 1] ?? '{}') as Project;
+  eq('#507 Drive: only the link moved there – merged (shown), the moved base uploaded', [shown.length, shown[0]?.branch?.mt, up.branch?.base, up.branch?.mt, up.branch?.ob], [1, 7000, 'POSUNUTA', 7000, 'PUVODNI']);
+  await syncQueue.discard('drive-save', 'd507');
 }
 
 // D-082 (#28, #54): Drive has no conditional update – the version is read again right before uploading
