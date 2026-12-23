@@ -165,3 +165,22 @@ dialog .ip-check {
 dialog .ip-check input {
   min-height: 0;
 }
+
+/* The status line while a script file is read and recognised (#521): at the bottom of the window, over the app. */
+.import-reading {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 1500;
+  max-width: calc(100vw - 32px);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  box-shadow: var(--sh-2);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}

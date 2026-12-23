@@ -311,6 +311,49 @@ export const FOUNTAIN_IMAGE = 'Obrázek';
 export const FOUNTAIN_FOOTNOTE = 'Poznámka pod čarou';
 
 /**
+ * Where bold, italic and underline don't go into Fountain, as the export's notice names it (#521): only action,
+ * general text, dialogue and parentheticals have them (D-175) – elsewhere the marks would change what the element is.
+ */
+const EMPHASIS_LEFT_IN: Partial<Record<ElementType, string>> = {
+  scene: 'v záhlaví scény',
+  character: 've jménu postavy',
+  transition: 'v přechodu',
+  shot: 'v záběru',
+  act: 'v novém aktu',
+  note: 'v pracovní poznámce',
+  image: 'v popisku obrázku',
+};
+
+/**
+ * The formatting a Fountain export leaves out (#521), said once the file is written (as `fdxLeftOut` for FDX):
+ * strikethrough and highlights (Fountain has neither) and bold, italic and underline outside the elements
+ * Fountain writes them in (D-175). The text itself always goes in. Null = nothing left out.
+ */
+export function fountainLeftOut(blocks: readonly Block[], marks?: readonly TextMark[]): string | null {
+  // Only the elements the export writes (an empty one is skipped).
+  const written = new Map(blocks.filter((b) => b.text.trim()).map((b) => [b.id, b.type] as const));
+  let strike = false;
+  let highlight = false;
+  const left = new Set<ElementType>();
+  for (const m of marks ?? []) {
+    const type = written.get(m.blockId);
+    if (type === undefined || m.end <= m.start) continue;
+    if (m.kind === 'strike') strike = true;
+    else if (m.kind === 'highlight') highlight = true;
+    else if (m.kind !== 'footnote' && EMPHASIS_LEFT_IN[type]) left.add(type);
+  }
+  const out: string[] = [];
+  if (strike) out.push('Přeškrtnutí se do Fountainu nepřenáší (Fountain ho nezná) – text se přenese bez něj, přeškrtnutí zůstává v projektu, v PDF a v exportu FDX.');
+  if (highlight) out.push('Zvýraznění barvou se do Fountainu nepřenáší (Fountain ho nezná) – zůstává v projektu a v exportu FDX.');
+  if (left.size) {
+    const where = Object.entries(EMPHASIS_LEFT_IN).filter(([t]) => left.has(t as ElementType)).map(([, w]) => w);
+    const list = where.length > 1 ? `${where.slice(0, -1).join(', ')} a ${where[where.length - 1]}` : where[0];
+    out.push(`Tučné, kurzíva a podtržení ${list} se do Fountainu nepřenášejí (Fountain je zapisuje jen v akci, obecném textu, replice a poznámce v závorce) – zůstávají v projektu, v PDF a v exportu FDX.`);
+  }
+  return out.length ? out.join(' ') : null;
+}
+
+/**
  * `marks`: the formatting of the elements by id (#353, D-175) – bold, italic and underline as Fountain emphasis
  * in action, general text, dialogue and parentheticals (elsewhere it would hide what the element is).
  */

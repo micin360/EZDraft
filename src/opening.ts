@@ -1023,14 +1023,16 @@ export class ProjectOpener {
   /**
    * A file on this device read for an import (desktop): outside the permitted folders access confirmed first
    * (#115; another file picked instead is read), above the format's limit refused before reading. Null = cancelled.
+   * `reading`: told with the file's name when its reading starts (the import's status line, #521).
    */
-  async readImportPath(path: string, maxBytes = Math.max(...Object.values(IMPORT_MAX_BYTES))): Promise<ImportSource | null> {
+  async readImportPath(path: string, maxBytes = Math.max(...Object.values(IMPORT_MAX_BYTES)), reading?: (name: string) => void): Promise<ImportSource | null> {
     if (this.h.access) {
       const a = await this.h.access.file(path, { auto: false });
       if (a.kind === 'cancel') return null;
       if (a.kind === 'other') path = a.path;
     }
     if ((await fileSize(path)) > maxBytes) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(maxBytes / (1024 * 1024))} MB).`);
+    reading?.(baseName(path));
     const { readFile } = await import('@tauri-apps/plugin-fs');
     return { name: baseName(path), bytes: await readFile(path) };
   }

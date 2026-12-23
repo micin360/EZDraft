@@ -16,7 +16,8 @@ const PDF_TIMEOUT_MS = 120_000;
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 
-export async function pdfPages(bytes: Uint8Array): Promise<PdfPage[]> {
+/** `progress`: told after each page read (the import's status line, #521). */
+export async function pdfPages(bytes: Uint8Array, progress?: (done: number, all: number) => void): Promise<PdfPage[]> {
   if (bytes.byteLength > PDF_LIMITS.bytes) throw new ImportError(`PDF je na import příliš velké (víc než ${PDF_LIMITS.bytes / (1024 * 1024)} MB).`);
   const task = getDocument({
     // A copy: pdf.js hands the buffer over to its worker.
@@ -68,6 +69,7 @@ export async function pdfPages(bytes: Uint8Array): Promise<PdfPage[]> {
       }
       pages.push({ width: vp.width, height: vp.height, items: out });
       page.cleanup();
+      progress?.(n, doc.numPages);
     }
     return pages;
   }
