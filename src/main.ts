@@ -81,7 +81,7 @@ import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
 import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
-import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, setCiteStyle } from './research';
+import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
@@ -109,7 +109,7 @@ import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } fro
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
-import { merge3, sameContent } from './local/merge';
+import { merge3, sameContent, takeLaterBranchLink } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -212,6 +212,10 @@ const versionClock = {
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  // Nothing to undo in the script, but a source deleted in Rešerše took citations of it (#520): its Zpět has it.
+  nothingToUndo: () => {
+    if (researchView.history.undoesCites) showNotice(SCRIPT_UNDO_IN_RESEARCH_MSG, 0);
+  },
   // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
   smartTyping: () => smartTypingFor(state.project),
   lockEnded: (why) => focusView.lockEnded(why),
@@ -2179,6 +2183,8 @@ const store: ProjectStore = new ProjectStore({
     // The script's Zpět / Znovu stay (#248): `cur` is what was shown, the merge only adds the other side.
     applyRemoteProject(result, true);
     state.project.rev = result.rev;
+    // A branch's base moved by a later merge into the main version (D-179, #507): this window saves it from now on.
+    takeLaterBranchLink(state.project, result);
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
   },
@@ -5181,6 +5187,8 @@ registerCommandSource(() => {
 // The Beat Board's tools that went into „Další ▾“ (#291) are not laid out in the bar – offered from its menu,
 // in the same group; and the selected card's menu (#294, D-157).
 registerCommandSource(() => (state.view === 'beats' ? menuCommands(beatBoard.overflowItems(), 'Beat Board – lišta', 'bar:beats') : []));
+// Rešerše's tools in its „Další ▾“ (#520) likewise.
+registerCommandSource(() => (state.view === 'research' ? menuCommands(researchView.overflowItems(), 'Rešerše – lišta', 'bar:research') : []));
 registerCommand({ id: 'season.openLink', label: 'Otevřít propojenou kartičku (série ⇄ epizoda)', group: 'Beat Board', keys: 'Alt+Enter', keywords: 'série epizoda propojení TV', when: { views: ['beats'] }, enabled: () => !!seasonView.hooks.linkOf(beatBoard.selectedBeatId() ?? ''), run: () => void seasonView.openLink(beatBoard.selectedBeatId() ?? '') });
 registerCommand({ id: 'beats.cardMenu', label: 'Menu kartičky', group: 'Beat Board', keys: 'Ctrl+Enter', keywords: 'kontextová nabídka Shift+F10 beat', when: { views: ['beats'] }, enabled: () => beatBoard.canCardMenu(), run: () => beatBoard.cardMenu() });
 // Shortcuts in the tooltips of the bars' buttons (#302): a registered command's keys where the tooltip lacks

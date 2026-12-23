@@ -362,6 +362,62 @@ const main = readFileSync('src/main.ts', 'utf8');
 eq('Soubor ▾ → Rešerše lists every key', (['addNote', 'addRef', 'up', 'down', 'del', 'find'] as const).every((k) => main.includes(`hint: RESEARCH_KEYS.${k}`)) && main.includes('hint: CITE_KEY'), true);
 eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');
 
+// ---- #520: the bar in a narrow window – the tools that do not fit the context bar go into „Další ▾“
+{
+  const { menuCommands } = await import('../src/commands');
+  const ctx = document.createElement('div');
+  ctx.className = 'bar bar-ctx';
+  const slot = document.createElement('div');
+  ctx.append(slot);
+  const root2 = document.createElement('div');
+  document.body.append(ctx, root2);
+  const p2 = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);
+  const v2 = new ResearchView(root2, { project: () => p2, scenes: () => [], change: () => {}, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {} }, slot);
+  v2.setVisible(true);
+  await settle();
+  const more = () => slot.querySelector<HTMLButtonElement>('.rs-more')!;
+  const moved = (el: Element) => el.hasAttribute('data-overflow');
+  const ov = () => v2['overflow'] as { el: HTMLElement }[];
+  const label = (el: Element) => (el.textContent ?? '').trim() || el.getAttribute('aria-label');
+  eq('#520 „Další ▾“ is a menu button at the end of the bar, hidden while everything fits (no layout here)', [more().getAttribute('aria-haspopup'), more().hidden, slot.lastElementChild === more()], ['menu', true, true]);
+  // A bar 700 px wide: every tool that may move is 100 px, the rest 400 px.
+  let width = 700;
+  Object.defineProperty(ctx, 'clientWidth', { configurable: true, get: () => width });
+  Object.defineProperty(ctx, 'scrollWidth', { configurable: true, get: () => 400 + 100 * ov().filter((o) => o.el.isConnected && !moved(o.el)).length });
+  slot.getClientRects = (() => [{}]) as never;
+  v2['fitBar'](null);
+  const inBar = () => [...slot.children].filter((el) => !moved(el) && !(el as HTMLElement).hidden).map(label);
+  eq('#520 narrow: the least used go first (Zotero, Import, the style), Export stays; the adding and history stay', [inBar().includes('Zotero ▾'), inBar().includes('Import…'), !!slot.querySelector('.rs-style[data-overflow]'), inBar().includes('Export ▾'), inBar().includes('+ Poznámka'), inBar().includes('+ Zdroj'), inBar().includes('←'), more().hidden], [false, false, true, true, true, true, true, false]);
+  more().click();
+  await settle();
+  const menu = [...document.querySelectorAll('[role="menu"]')].map((m) => m.textContent ?? '').join(' | ');
+  eq('#520 the menu: the moved tools in the bar’s order', [menu.includes('Import…'), menu.indexOf('Import…') < menu.indexOf('Zotero'), menu.indexOf('Zotero') < menu.indexOf('Citační styl')], [true, true, true]);
+  document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  const cmds = menuCommands(v2.overflowItems(), 'Rešerše – lišta', 'bar:research');
+  eq('#520 the palette offers the moved tools (the style’s choices, Zotero’s commands), not those in the bar', [cmds.some((c) => c.label === 'Import…'), cmds.some((c) => c.label.includes('Chicago') || c.label.includes('APA')), cmds.some((c) => c.label === 'Import ze Zotera…'), cmds.some((c) => c.label.includes('PDF rešerše'))], [true, true, true, false]);
+  const style = cmds.find((c) => !!c.group?.endsWith('Citační styl') && !c.label.startsWith('✓'))!;
+  style.run();
+  await settle();
+  eq('#520 a style chosen in „Další ▾“ is the project’s style', [style.label, researchOf(p2).style], ['APA 7', 'apa']);
+  width = 350;
+  v2['fitBar'](null);
+  eq('#520 narrower still: Export goes last; the bar still scrolls beyond (never wraps)', [inBar().includes('Export ▾'), inBar().includes('+ Poznámka'), more().hidden], [false, true, false]);
+  more().focus();
+  width = 5000;
+  v2['fitBar'](document.activeElement);
+  eq('#520 wide again: all back in the bar, „Další ▾“ hidden, its focus to a tool back in the bar', [ov().some((o) => moved(o.el)), more().hidden, slot.contains(document.activeElement), document.activeElement !== more(), (document.activeElement?.textContent ?? '').trim()], [false, true, true, true, 'Zotero ▾']);
+  width = 700;
+  v2['render']();
+  eq('#520 drawn again (an edit): fitted again at once; the focused tool now in „Další ▾“ gives it the focus', [more().hidden, !!slot.querySelector('[data-overflow]'), document.activeElement === more()], [false, true, true]);
+  const css = readFileSync('src/styles/research.css', 'utf8').replace(/\r\n/g, '\n');
+  eq('#520 a moved tool and a hidden „Další ▾“ are not drawn in the context bar', /#ctx-research \[data-overflow\],\n#ctx-research \[hidden\],\n\.rs-tools \[hidden\] \{\n {2}display: none !important;/.test(css), true);
+  const main = readFileSync('src/main.ts', 'utf8');
+  eq('#520 the app offers them in the palette', main.includes("menuCommands(researchView.overflowItems(), 'Rešerše – lišta', 'bar:research')"), true);
+  ctx.remove();
+  root2.remove();
+}
+
 await settle(5);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
