@@ -216,6 +216,14 @@
   gap: 8px;
   align-items: center;
 }
+/* The actions (Smazat …) always in view at the bottom of a long detail – never under the status bar (#486). */
+.rs-detail > .rs-acts {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding: 8px 0;
+  background: var(--bg-app);
+}
 .research.read-only .rs-detail textarea,
 .research.read-only .rs-detail input {
   background: transparent;

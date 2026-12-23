@@ -128,6 +128,7 @@ addCite(p, { blockId: 'a1', start: 0, end: 4, quote: 'Hana' }, src.id, 's. 12');
 addNote(p, { title: 'Citát', quote: 'Kronika praví…', ref: src.id });
 view.focusRef(src.id);
 eq('the source shows where it is cited', root.querySelector('.rs-use')!.textContent!.includes('„Hana“ (s. 12)'), true);
+eq('„Smazat zdroj“ is in the detail’s row of actions (it sticks above the status bar, #486)', root.querySelector('.rs-detail > .rs-acts .btn.danger')?.textContent, 'Smazat zdroj');
 eq('the preview follows the project style (ISO 690)', root.querySelector('.rs-bib')!.textContent, 'NOVÁK, Jan. Dějiny města. 1990.');
 let asked = '';
 let answer = false;
@@ -334,6 +335,10 @@ const { CITE_KEY } = await import('../src/citeview');
 const html = readFileSync('index.html', 'utf8');
 eq('the switcher button: Alt+9 in its tooltip', /data-workspace="research"[^>]*aria-keyshortcuts="Alt\+9"[^>]*title="[^"]*\(Alt\+9\)"/.test(html), true);
 eq('the Citace button names its key', html.includes(`id="btn-cite"`) && /id="btn-cite"[^>]*title="[^"]*\(Ctrl\+Shift\+K\)"/.test(html), true);
+// A long source's „Smazat zdroj“ stays in view above the status bar (#486): its row sticks to the bottom.
+const css = readFileSync('src/styles/research.css', 'utf8').replace(/\r\n/g, '\n');
+const acts = /\.rs-detail > \.rs-acts \{([^}]*)\}/.exec(css)?.[1] ?? '';
+eq('the actions of a note / source stick to the bottom of the detail', [/position: sticky;/.test(acts), /bottom: 0;/.test(acts), /background: var\(--bg-app\);/.test(acts)], [true, true, true]);
 const main = readFileSync('src/main.ts', 'utf8');
 eq('Soubor ▾ → Rešerše lists every key', (['addNote', 'addRef', 'up', 'down', 'del', 'find'] as const).every((k) => main.includes(`hint: RESEARCH_KEYS.${k}`)) && main.includes('hint: CITE_KEY'), true);
 eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');
