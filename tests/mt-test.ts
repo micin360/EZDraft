@@ -188,6 +188,6 @@ class Mem {
     eq('Google’s refused key names its daily limit too', mtErrorText('bad-key', 'google').includes('limit'), true);
   }
 
-  console.log(fails ? `\n${fails} FAIL` : '\nall OK');
-  if (fails) process.exitCode = 1;
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+  process.exit(fails ? 1 : 0);
 })();

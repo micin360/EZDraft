@@ -758,6 +758,7 @@ const plural = (n: number, one: string, few: string, many: string) => (n === 1 ?
 function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: string, read: (submitter: HTMLElement | null) => T | null, extra?: HTMLButtonElement): Promise<T | null> {
   return new Promise((resolve) => {
     const d = h('dialog', `prompt-dialog ${cls}`);
+    let result: T | null = null;
     const form = h('form');
     form.method = 'dialog';
     const actions = h('div', 'dlg-actions');
@@ -765,18 +766,22 @@ function formDialog<T>(cls: string, title: string, body: HTMLElement[], ok: stri
     cancel.addEventListener('click', () => d.close());
     const okBtn = h('button', 'btn primary', ok);
     okBtn.type = 'submit';
+    // The extra action (Smazat klíč) is no submit button: Enter in a field submits with the first one – the
+    // confirming one, never a deletion.
     if (extra) {
-      extra.type = 'submit';
+      extra.addEventListener('click', () => {
+        result = read(extra);
+        d.close();
+      });
       actions.append(extra);
     }
     actions.append(cancel, okBtn);
     form.append(h('h2', '', title), ...body, actions);
     d.append(form);
     document.body.append(d);
-    let result: T | null = null;
     form.addEventListener('submit', (e) => {
       const by = (e as SubmitEvent).submitter;
-      if (by === okBtn || (extra && by === extra)) result = read(by);
+      if (by === okBtn) result = read(by);
       if (by === okBtn && result === null) e.preventDefault(); // not ready (an empty key): stays open
     });
     d.addEventListener('close', () => {
