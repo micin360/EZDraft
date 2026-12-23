@@ -12,6 +12,7 @@ import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
+import { followProject, syncActive } from './livefield';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
@@ -162,7 +163,7 @@ export class StashView {
     const active = document.activeElement;
     if (this.doc && !stashOf(this.host.project()).items.some((x) => x.id === this.doc!.id)) this.keepGoneDoc();
     else this.syncDoc();
-    if (active && this.panel.contains(active) && active !== this.panel) return;
+    if (active && this.panel.contains(active) && active !== this.panel) return syncActive(this.panel);
     this.render();
   }
 
@@ -432,6 +433,7 @@ export class StashView {
       title.setAttribute('aria-label', 'Název položky (nepovinný)');
       setSpellcheck(title, systemSpellcheck(scriptLang(p)));
       title.addEventListener('change', () => this.rename(it.id, title.value));
+      followProject(title, () => stashOf(this.host.project()).items.find((x) => x.id === it.id)?.title);
       title.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') title.blur();
       });

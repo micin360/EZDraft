@@ -17,6 +17,9 @@ export interface ThreadOptions {
 /** Comments being written and not sent yet, by `draftKey` (this window only). */
 const drafts = new Map<string, { text: string; name: string }>();
 
+/** Another project: its notes and cards may have the same ids (a copy) – nothing written in the previous one. */
+export const clearDrafts = () => drafts.clear();
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;

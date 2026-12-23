@@ -137,6 +137,12 @@ const div = () => document.body.appendChild(document.createElement('div'));
   save();
   eq('ScriptNotes: the note\'s text into the current note, the collaborator\'s tag stays', [p.notes.map((x) => x.id), n('N2')?.text, n('N2')?.tag], [['N2'], 'N2 od B', t1.id]);
 
+  btnOf(itemEl('N2'), 'Upravit').click();
+  btnOf(noteDlg.querySelector('.sn-dlg-tags')!, t2.name).click();
+  remote((q) => (q.notes[0].text = 'N2 od A'), () => v.refresh());
+  save();
+  eq('… and the other way: the tag chosen here, the collaborator\'s text stays', [n('N2')?.text, n('N2')?.tag], ['N2 od A', t2.id]);
+
   btnOf(itemEl('N2'), 'Diskuse').click();
   const reply = () => itemEl('N2').querySelector<HTMLTextAreaElement>('.thread-input')!;
   reply().focus();
@@ -144,6 +150,9 @@ const div = () => document.body.appendChild(document.createElement('div'));
   reply().setSelectionRange(3, 3);
   remote((q) => q.notes.push({ ...note('N3'), text: 'nová od A' }), () => v.refresh());
   eq('ScriptNotes: a reply being written keeps its text, the focus and the caret', [reply().value, document.activeElement === reply(), reply().selectionStart], ['rozepsaná odpověď', true, 3]);
+  remote((q) => (q.notes.find((x) => x.id === 'N2')!.resolved = true), () => v.refresh());
+  eq('… also when the collaborator resolves the note: it stays in the list while written to', [reply()?.value, document.activeElement === reply()], ['rozepsaná odpověď', true]);
+  remote((q) => (q.notes.find((x) => x.id === 'N2')!.resolved = false), () => v.refresh());
   btnOf(itemEl('N2'), 'Přidat komentář').closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   eq('… sent into the current note, the field empty', [n('N2')?.replies.map((r) => r.text), reply().value], [['rozepsaná odpověď'], '']);
 
@@ -156,13 +165,17 @@ const div = () => document.body.appendChild(document.createElement('div'));
     q.noteTags.push({ id: 'tA', name: 'Od A', color: '#112233' });
   }, () => v.refresh());
   type(nm, 'Přejmenováno B');
+  remote((q) => (q.noteTags.find((x) => x.id === t2.id)!.name = 'Jméno od A'), () => v.refresh());
+  const nm2 = names()[2];
+  nm2.focus();
+  eq('ScriptNotes: another tag\'s name entered shows the collaborator\'s', nm2.value, 'Jméno od A');
   eq('ScriptNotes: a tag\'s name into the current tag', p.noteTags.find((x) => x.id === t1.id)?.name, 'Přejmenováno B');
   nm.blur();
   v.refresh();
   eq('… the rows as the project has them once the field is left', names().map((x) => x.value), p.noteTags.map((x) => x.name));
   // A tag deleted in the rows drawn before a collaborator's new tag: the new one stays.
   names()[0].focus();
-  const row2 = names().findIndex((x) => x.value === t2.name);
+  const row2 = names().findIndex((x) => x.value === 'Jméno od A');
   const del = tagDlg.querySelectorAll<HTMLElement>('.sn-tag-row')[row2].querySelector<HTMLButtonElement>('button')!;
   remote((q) => q.noteTags.push({ id: 'tB', name: 'Druhý od A', color: '#112233' }), () => v.refresh());
   del.click();
@@ -221,6 +234,15 @@ const div = () => document.body.appendChild(document.createElement('div'));
   }, () => v.refresh());
   await leave(c3);
   eq('Revize: a colour\'s name onto the current list (moved, renamed and removed ones of the other side stay)', paletteOf(p.revisions).map((c) => c.name), [was[0], was[1], 'Moje', was[4], 'Od A', ...was.slice(6)]);
+  // Colours just added share one paper: the next one is never renamed instead of the deleted one.
+  setPalette(p.revisions, [...was.slice(0, 2).map((name, i) => ({ ...paletteOf(p.revisions)[i], name })), ...['Barva 3', 'Barva 4'].map((name) => ({ name, mark: '#8b8d98', paper: '#e0e0e0' }))] as never);
+  v.refresh();
+  const c2 = pal()[2];
+  c2.focus();
+  type(c2, 'Šedá');
+  remote((q) => setPalette(q.revisions, paletteOf(q.revisions).filter((x) => x.name !== 'Barva 3')), () => v.refresh());
+  await leave(c2);
+  eq('Revize: a deleted colour\'s name never goes to its neighbour', paletteOf(p.revisions).map((c) => c.name), [was[0], was[1], 'Barva 4']);
   const col = dlg.querySelector<HTMLInputElement>('.rev-list input[type=color]')!;
   remote((q) => q.revisions.list.unshift(rev('r0', 'Od A')), () => {});
   col.value = '#123456';
@@ -266,11 +288,19 @@ const div = () => document.body.appendChild(document.createElement('div'));
   eq('Úkoly: a task\'s text being written is not taken away', t2.isConnected, true);
   await leave(t2);
   eq('… and goes to its task', p.work!.tasks.map((t) => t.text), ['rozepsaný', 'U3', 'U2 od B']);
+  // „Přidat“ pressed while another task's text is written: both are saved (the blur sends the browser's change).
+  type(f('new-task'), 'další');
+  const dirty = f(`text-${u3}`);
+  dirty.focus();
+  type(dirty, 'U3 od B');
+  dirty.addEventListener('blur', () => dirty.dispatchEvent(new Event('change', { bubbles: true })), { once: true });
+  [...v.dlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Přidat')!.click();
+  eq('Úkoly: „Přidat“ saves the text written in another task too', [p.work!.tasks.some((t) => t.text === 'další'), p.work!.tasks.find((t) => t.id === u3)?.text, f('new-task').value], [true, 'U3 od B', '']);
   const t3 = f(`text-${u3}`);
   t3.focus();
   type(t3, 'U3 x');
   remote((q) => void editTask(q.work!, u2, { done: true }), () => v.refresh());
-  t3.value = 'U3'; // written back: no change event, only the blur
+  t3.value = 'U3 od B'; // written back: no change event, only the blur
   t3.blur();
   await settle();
   eq('Úkoly: what waited is drawn once the field is left', f(`done-${u2}`).checked, true);
@@ -336,6 +366,14 @@ const div = () => document.body.appendChild(document.createElement('div'));
   swap((q) => (q.beatBoard.canvas.seq!.q1.l = 9));
   start.value = '4';
   await leave(start);
+  const seqLen = host.querySelectorAll<HTMLInputElement>('.bb-inspector input[type=number]')[1];
+  seqLen.focus();
+  swap((q) => (q.beatBoard.canvas.seq!.q1.s = 6));
+  seqLen.value = '9';
+  seqLen.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('Beat Board: a sequence\'s length keeps the start a collaborator set', p.beatBoard.canvas.seq?.q1.s, 6);
+  swap((q) => (q.beatBoard.canvas.seq!.q1.s = 4));
+  seqLen.blur();
   eq('Beat Board: a sequence\'s start keeps the length a collaborator set meanwhile', [p.beatBoard.canvas.seq?.q1.s, p.beatBoard.canvas.seq?.q1.l], [4, 9]);
   host.remove();
 }
@@ -374,6 +412,20 @@ const div = () => document.body.appendChild(document.createElement('div'));
   type(f, 'od B');
   v.save();
   eq('Bible: the description into the current entry, its new name stays', p.bible.entities.map((x) => [x.name, x.description]), [['Jana Nová', 'od B']]);
+  // Another field entered while the first one holds the focus: the collaborator's text first, edits here stay.
+  await v.focus(e2.id);
+  const g = [...root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('.bible-detail textarea, .bible-detail input')];
+  const [name, cat, desc] = [g.find((x) => x.name === 'name')!, g[1], root.querySelector<HTMLTextAreaElement>('.bible-detail textarea')!];
+  cat.focus();
+  type(cat, 'moje');
+  remote((q) => Object.assign(q.bible.entities[0], { description: 'popis A', category: 'jejich', name: 'Jana A' }), () => v.refresh());
+  desc.focus();
+  type(desc, `${desc.value} + B`);
+  name.focus();
+  cat.focus();
+  eq('Bible: a field entered shows the collaborator\'s text, an edited one stays', [name.value, cat.value, desc.value], ['Jana A', 'moje', 'popis A + B']);
+  v.save();
+  eq('… saved so', p.bible.entities.map((x) => [x.name, x.category, x.description]), [['Jana A', 'moje', 'popis A + B']]);
   root.remove();
 }
 {
@@ -405,7 +457,7 @@ const enter = async (el: HTMLInputElement | HTMLTextAreaElement, saveOnLeave = f
   return was;
 };
 
-const { followProject } = await import('../src/livefield');
+const { followProject, movedCaret, syncActive } = await import('../src/livefield');
 // ---- the helper itself
 {
   const box = div();
@@ -444,6 +496,37 @@ const { followProject } = await import('../src/livefield');
   n.st.v = '30';
   n.el.focus();
   eq('… nor after more typing and another change', n.el.value, '12xy');
+  // Saved normalized (names, a cut title): the browser's `change` after it saves nothing more – it is saved.
+  const nn = mk('input', 'x');
+  nn.el.addEventListener('input', () => (nn.st.v = nn.el.value.replace(',', ', ')));
+  followProject(nn.el, () => nn.st.v);
+  nn.el.focus();
+  type(nn.el, 'Novák,Jan');
+  nn.el.dispatchEvent(new Event('change'));
+  other.focus();
+  nn.st.v = 'Nová, Eva';
+  nn.el.focus();
+  eq('a text saved in another form is no unsaved one', nn.el.value, 'Nová, Eva');
+  const back = mk('change', 'A');
+  back.el.focus();
+  type(back.el, 'B');
+  back.st.v = 'C';
+  type(back.el, 'A');
+  other.focus();
+  back.el.focus();
+  eq('typed and put back: the collaborator\'s text', back.el.value, 'C');
+  // Only standing in the field when the edit comes: shown at once, the caret where it was; typed in: never.
+  const w = mk('input', 'Popis karty');
+  w.el.focus();
+  w.el.setSelectionRange(11, 11);
+  w.st.v = 'Popis nové karty';
+  syncActive(box);
+  eq('a field stood in, not typed in: follows, the caret with its place', [w.el.value, w.el.selectionStart], ['Popis nové karty', 16]);
+  type(w.el, 'Popis nové karty X');
+  w.st.v = 'něco jiného';
+  syncActive(box);
+  eq('… typed in: stays', w.el.value, 'Popis nové karty X');
+  eq('the caret: before, after and inside the changed part', [movedCaret('abcd', 'abXcd', 1), movedCaret('abcd', 'abXcd', 3), movedCaret('abcdef', 'aZf', 3)], [1, 4, 2]);
   const g = mk('input', 'G');
   g.st.v = undefined;
   g.el.focus();
@@ -511,9 +594,15 @@ const { followProject } = await import('../src/livefield');
   const unit = root.querySelector<HTMLSelectElement>('[data-row="K"] select')!;
   unit.focus();
   eq('… the unit', unit.value, 'week');
+  remote((q) => Object.assign(q.budget.items[0], { unit: 'day' }), () => v.refresh());
   const auto = root.querySelector<HTMLInputElement>('.budget-auto .budget-num')!;
   auto.focus();
   eq('… the day rate of a Bible entry', auto.value.replace(/\s/g, ' '), '1 500');
+  remote((q) => (q.budget.items[0].perShootDay = true), () => v.refresh());
+  const box = root.querySelector<HTMLInputElement>('[data-row="K"] .budget-perday input')!;
+  eq('… „× natáčecí dny“ set by the collaborator: shown, the quantity locked', [box.checked, qty.disabled], [true, true]);
+  remote((q) => Object.assign(q.budget.items[0], { perShootDay: undefined, quantity: 3 }), () => v.refresh());
+  eq('… and taken off: the quantity as set, free', [box.checked, qty.disabled, qty.value], [false, false, '3']);
   root.remove();
 }
 
@@ -558,6 +647,9 @@ const { followProject } = await import('../src/livefield');
   await enter(title, true);
   eq('Natáčení: notes, banner and title go on from the collaborator\'s text', [day().title, day().notes, day().items[0].label], ['Hrad A + B', 'Déšť A + B', 'Přesun A + B']);
   eq('… the date and the call time shown', [date.value, call.value], ['2026-02-06', '08:30']);
+  const wd = document.createElement('i');
+  wd.textContent = new Date('2026-02-06T12:00:00').toLocaleDateString('cs', { weekday: 'long' }).slice(0, 2);
+  eq('… with its weekday', root.querySelector('.sched-weekday')!.textContent!.toLowerCase().startsWith(wd.textContent), true);
   // A strip's length written by hand: opened with the current one, left untouched nothing is written.
   const old = day().items[1];
   const pages = (it: typeof old) => (v as unknown as { editPages(c: HTMLElement, i: unknown, f: unknown): void }).editPages(root.querySelector<HTMLElement>('.strip:not(.banner)')!.appendChild(document.createElement('span')), it, { eighths: 1 });
@@ -590,6 +682,9 @@ const { followProject } = await import('../src/livefield');
   f('title').focus();
   remote((q) => Object.assign(q.research!.notes[0], { title: 'Pozn A', text: 'Text A', quote: 'Citát A', page: '2' }), () => v.refresh());
   eq('Rešerše: the note\'s text follows while another field is written in', editorOf(f('text'))?.value, 'Text A');
+  remote((q) => (q.research!.notes[0].fm = [{ s: 0, e: 4, b: true }] as never), () => v.refresh());
+  eq('… its formatting alone too', editorOf(f('text'))?.spans.length, 1);
+  remote((q) => delete q.research!.notes[0].fm, () => v.refresh());
   await enter(f('quote'));
   await enter(f('page'));
   await enter(f('title'));
@@ -625,6 +720,10 @@ const { followProject } = await import('../src/livefield');
   f('.bb-title-input').focus();
   swap((q) => Object.assign(q.beatBoard.beats.find((x) => x.id === id)!, { title: 'Karta A', text: 'Popis A', length: 7 }));
   await enter(f<HTMLTextAreaElement>('.bb-area'));
+  board.workChanged();
+  const area = f<HTMLTextAreaElement>('.bb-area');
+  swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
+  eq('Beat Board: a text stood in follows once left and entered', area.value, 'Popis A + B');
   const len = host.querySelectorAll<HTMLInputElement>('.bb-inspector .bb-time input')[1];
   len.focus();
   await enter(f<HTMLInputElement>('.bb-title-input'));

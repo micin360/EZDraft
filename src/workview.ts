@@ -294,11 +294,14 @@ export class WorkView {
     input.addEventListener('input', () => (this.newText = input.value));
     const addBtn = btn('btn small-btn', 'Přidat', 'Přidat úkol (Enter)');
     addBtn.disabled = ro;
-    // The field keeps the focus: leaving it may draw the dialog again and this click would be lost (#572).
+    // The field keeps the focus: leaving it may draw the dialog again and this click would be lost (#572). Another
+    // field being written in is saved by `doAdd`.
     addBtn.addEventListener('mousedown', (e) => e.preventDefault());
     const doAdd = () => {
       const text = input.value;
       if (!text.trim()) return;
+      const a = document.activeElement;
+      if (a instanceof HTMLInputElement && a !== input && this.body.contains(a) && this.writing(a)) a.blur(); // saves it
       this.newText = ''; // the edit draws the dialog again, with an empty field
       if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
         input.value = '';

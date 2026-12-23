@@ -91,6 +91,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
+import { clearDrafts } from './thread';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -3350,6 +3351,7 @@ function loadProject(p: Project) {
   translationView.load();
   altsView.load();
   stashView.load();
+  clearDrafts();
   state.localEdit = false;
   setDirty(false);
   refresh();

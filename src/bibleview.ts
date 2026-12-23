@@ -13,6 +13,7 @@ import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, remov
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
+import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
@@ -209,6 +210,7 @@ export class BibleView {
     this.renderSuggestions();
     this.renderList();
     if (!this.detailEl.contains(document.activeElement) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+    else syncActive(this.detailEl);
   }
 
   private render() {
@@ -478,6 +480,24 @@ export class BibleView {
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
+    // A field not edited here, entered after a collaborator's change, shows it (#572); an edited one stays.
+    const follow = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, f: Exclude<DraftField, 'images'>, after?: () => void) => {
+      const theirs = () => {
+        const x = this.draft === dr ? this.entityOf(dr) : undefined;
+        return x && toDraft(x, this.bible)[f];
+      };
+      followProject(
+        el,
+        () => (this.orig && !sameField(dr, this.orig, f) ? dr[f] : theirs()),
+        () => {
+          const v = theirs();
+          if (v === undefined || !this.orig) return;
+          dr[f] = this.orig[f] = v;
+          edited();
+          after?.();
+        },
+      );
+    };
 
     const head = h('div', 'bible-detail-head');
     head.append(avatar({ ...e, name: dr.name, images: dr.images }, 'bible-avatar big'), h('span', 'bible-kind', BIBLE_LABELS[e.kind].one));
@@ -502,6 +522,7 @@ export class BibleView {
       dr.name = name.value;
       edited();
     });
+    follow(name, 'name');
     field('Jméno', name);
 
     const cat = h('input', 'bible-input');
@@ -515,6 +536,7 @@ export class BibleView {
       dr.category = cat.value;
       edited();
     });
+    follow(cat, 'category');
     field('Kategorie', cat);
     d.append(dl);
 
@@ -526,6 +548,7 @@ export class BibleView {
       dr.bd = bdSel.value;
       edited();
     });
+    follow(bdSel, 'bd');
     field('Kategorie rozpisu scény', bdSel);
 
     const desc = h('textarea', 'bible-input');
@@ -538,11 +561,13 @@ export class BibleView {
       dr.description = desc.value;
       edited();
     });
+    let citesOf: ReturnType<typeof citeField> | undefined;
+    follow(desc, 'description', () => citesOf?.refresh());
     field('Popis', desc);
     const cites = this.host.cites?.();
     if (cites) {
       // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
-      const cf = citeField(desc, cites);
+      const cf = (citesOf = citeField(desc, cites));
       const row = h('div', 'bible-field tcite-field');
       if (!ro) {
         const add = btn('btn small tcite-add', 'Citace');
@@ -569,6 +594,7 @@ export class BibleView {
         dr.dayRate = rate.value;
         edited();
       });
+      follow(rate, 'dayRate');
       field(`Denní sazba (${this.host.project().budget.currency}) – pro rozpočet × natáčecí dny`, rate);
     }
 
@@ -581,6 +607,7 @@ export class BibleView {
         dr.aliases = al.value;
         edited();
       });
+      follow(al, 'aliases');
       field(e.kind === 'character' ? 'Jména ve scénáři (aliasy)' : e.kind === 'location' ? 'Názvy v záhlaví scén (aliasy)' : 'Názvy ve scénáři (aliasy)', al);
     }
 

@@ -20,7 +20,7 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
-import { followProject } from './livefield';
+import { followProject, syncActive } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -592,6 +592,7 @@ export class BeatBoard {
     if (!this.visible) return;
     this.renderMain();
     if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+    else syncActive(this.inspector);
   }
 
   setSplit(on: boolean) {

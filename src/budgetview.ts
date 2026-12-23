@@ -11,7 +11,7 @@ import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
-import { followProject } from './livefield';
+import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 
@@ -77,10 +77,27 @@ export class BudgetView {
     if (!this.visible) return;
     if (this.root.contains(document.activeElement)) {
       this.pending = true;
+      syncActive(this.root);
+      this.syncPerDay();
       this.update();
       return;
     }
     this.render();
+  }
+
+  /** „× natáčecí dny“ as the items have it now (#572): the box, and the quantity it counts – locked, or free again. */
+  private syncPerDay() {
+    const ro = this.host.readOnly();
+    for (const it of this.budget.items) {
+      const row = this.root.querySelector<HTMLElement>(`[data-row="${CSS.escape(it.id)}"]`);
+      const box = row?.querySelector<HTMLInputElement>('.budget-perday input');
+      const qty = row?.querySelector<HTMLInputElement>('.budget-num');
+      if (!box || !qty || box.checked === !!it.perShootDay) continue;
+      box.checked = !!it.perShootDay;
+      if (qty === document.activeElement) continue; // being written in
+      qty.disabled = ro || box.checked;
+      qty.value = formatNumber(box.checked ? shootingDayCount(this.host.project()) : it.quantity);
+    }
   }
 
   /** `print`: as exported – notes without conflict markers (D-063). */

@@ -34,7 +34,7 @@ import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
-import { followProject } from './livefield';
+import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -185,6 +185,7 @@ export class ShotView {
     // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
     if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
       this.pending = true;
+      syncActive(this.root);
       this.paintNumbers();
       return;
     }

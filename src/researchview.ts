@@ -75,7 +75,7 @@ import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
-import { followProject } from './livefield';
+import { followProject, movedCaret, syncActive } from './livefield';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -657,6 +657,7 @@ export class ResearchView {
     const a = document.activeElement;
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
+      syncActive(this.root);
       this.syncTexts(a);
       return;
     }
@@ -666,14 +667,20 @@ export class ResearchView {
   /**
    * The notes' texts shown but not being written in, as the project has them now (#572). At once, not on entry
    * as the other fields (`followProject`): redrawing the text under a click would lose the caret's place.
+   * The one with the focus too, until it is typed in.
    */
+  private typedText = false;
   private syncTexts(active: Element) {
     for (const w of this.root.querySelectorAll<HTMLElement>('[data-note]')) {
       const ed = editorOf(w.querySelector('[data-field="text"]'));
       const n = noteById(this.host.project(), w.dataset.note!);
-      if (!ed || !n || ed.el.contains(active)) continue;
+      if (!ed || !n || (ed.el.contains(active) && this.typedText)) continue;
       const fm = n.fm ?? [];
-      if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) ed.set({ text: n.text, spans: fm });
+      if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) {
+        const [was, s, e] = [ed.value, ed.selectionStart, ed.selectionEnd];
+        ed.set({ text: n.text, spans: fm });
+        if (ed.el.contains(active)) ed.setSelectionRange(movedCaret(was, n.text, s), movedCaret(was, n.text, e));
+      }
     }
   }
 
@@ -1355,7 +1362,7 @@ export class ResearchView {
     return w;
   }
 
-  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false): HTMLInputElement | HTMLTextAreaElement {
+  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false, after?: () => void): HTMLInputElement | HTMLTextAreaElement {
     const el = area ? h('textarea', 'bible-input') : h('input', 'bible-input');
     el.dataset.field = field;
     el.value = value;
@@ -1364,7 +1371,7 @@ export class ResearchView {
     el.setAttribute('aria-label', label);
     if (area) (el as HTMLTextAreaElement).rows = field === 'text' ? 8 : 3;
     el.addEventListener('input', () => on(stripInvisible(el.value)));
-    followProject(el, now);
+    followProject(el, now, after);
     return el;
   }
 
@@ -1386,7 +1393,10 @@ export class ResearchView {
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = noteById(this.host.project(), id);
       if (item && now) item.textContent = noteName(now);
-    }, () => noteNow()?.title);
+    }, () => noteNow()?.title, false, () => {
+      // A collaborator's rename while the focus stands here: not this one's (its links are theirs to follow).
+      if (this.renaming?.id === id) this.renaming.from = title.value;
+    });
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
     // The note's language (#535, as its text): the device's spelling check only in its own language.
@@ -1446,6 +1456,7 @@ export class ResearchView {
       {
         image: (hh) => this.imageOf(hh),
         change: (d, step) => {
+          this.typedText = true;
           if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
           // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
           if (step) this.history.seal();
@@ -1467,7 +1478,10 @@ export class ResearchView {
     text.el.setAttribute('aria-label', 'Text poznámky');
     text.el.dataset.placeholder = 'Rešerše, fakta, nápady… [[ odkáže na jinou poznámku, # nadpis, - seznam, - [ ] úkol';
     text.el.title = `[[ = odkaz na poznámku nebo postavu · ${RESEARCH_KEYS.follow} nebo Ctrl+klik = následovat odkaz · ${RESEARCH_KEYS.beside} = otevřít odkaz vedle · obrázek vložíte přetažením nebo ze schránky`;
-    text.el.addEventListener('focus', () => (this.lastEd = { ed: text, id }));
+    text.el.addEventListener('focus', () => {
+      this.lastEd = { ed: text, id };
+      this.typedText = false;
+    });
     if (!ro) this.paintTools(tools, text, id);
     this.wireText(text, id);
     const textField = h('div', 'rs-field wide rs-text-field');

@@ -26,7 +26,7 @@ import {
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
-import { followProject } from './livefield';
+import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 
@@ -138,6 +138,7 @@ export class Stripboard {
     if (!this.visible) return;
     if (this.dnd.isDragging() || this.root.contains(document.activeElement)) {
       this.pending = true;
+      syncActive(this.root);
       return;
     }
     this.render();

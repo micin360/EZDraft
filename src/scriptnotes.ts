@@ -13,6 +13,7 @@ import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { ask, notify } from './fileio';
+import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
@@ -148,7 +149,11 @@ export class ScriptNotes {
     this.renderFlags(p);
     if (this.isOpen) this.renderList();
     // The tags as they are now (#572) – not under a field being written in (it goes to its tag by id).
-    if (this.tagDlg.open && !this.tagDlg.querySelector('.sn-tag-rows')!.contains(document.activeElement)) this.renderTagRows();
+    if (this.tagDlg.open) {
+      const rows = this.tagDlg.querySelector('.sn-tag-rows')!;
+      if (rows.contains(document.activeElement)) syncActive(rows);
+      else this.renderTagRows();
+    }
     this.host.count(p.notes.filter((n) => !n.resolved).length);
   }
 
@@ -292,7 +297,7 @@ export class ScriptNotes {
     const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.listEl.contains(a) ? a : null;
     const id = field?.closest<HTMLElement>('[data-id]')?.dataset.id;
     const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : [0, 0];
-    this.drawList();
+    this.drawList(id);
     if (!field || !id) return;
     const again = this.listEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-id="${CSS.escape(id)}"] .${field.classList[0]}`);
     if (!again) return;
@@ -300,7 +305,8 @@ export class ScriptNotes {
     again.setSelectionRange(sel[0], sel[1]);
   }
 
-  private drawList() {
+  /** `writing` = the note a reply is being written to: it stays in the list, whatever the filter says (#572). */
+  private drawList(writing?: string) {
     const p = this.host.project();
     const tags = p.noteTags;
     const open = p.notes.filter((n) => !n.resolved).length;
@@ -337,6 +343,7 @@ export class ScriptNotes {
     const notes = p.notes
       .filter(
         (n) =>
+          n.id === writing ||
           (!this.filter.size || this.filter.has(this.tagOf(n, tags).id)) &&
           (this.resolvedEl.checked || !n.resolved) &&
           (!draft || n.draft === draft) &&
@@ -594,6 +601,7 @@ export class ScriptNotes {
           this.host.change();
           this.refresh();
         });
+        followProject(name, () => this.tagNow(t.id)?.name);
         const count = p.notes.filter((n) => this.tagOf(n, p.noteTags).id === t.id).length;
         const del = btn('btn danger', 'Smazat', `Smazat štítek ${t.name}`);
         del.disabled = p.noteTags.length <= 1;

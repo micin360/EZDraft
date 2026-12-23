@@ -6,6 +6,7 @@
 import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
+import { followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -47,20 +48,36 @@ export class RevisionsView {
   private dlg: HTMLDialogElement;
   /** A change came while a name was being written: drawn after the field is left (#572). */
   private pending = false;
+  /** A button is being pressed: the redraw waits for its click. */
+  private pressed = false;
 
   constructor(private host: RevisionsViewHost) {
     this.dlg = h('dialog', 'rev-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
     this.dlg.addEventListener('focusout', () =>
-      setTimeout(() => {
-        if (this.pending && this.dlg.open && !this.writing()) this.render();
-      }, 0),
+      setTimeout(() => this.drawPending(), 0),
     );
+    this.dlg.addEventListener('pointerdown', () => (this.pressed = true), true);
+    for (const up of ['pointerup', 'pointercancel'])
+      document.addEventListener(
+        up,
+        () => {
+          if (!this.pressed) return;
+          this.pressed = false;
+          setTimeout(() => this.drawPending(), 0); // after the click
+        },
+        true,
+      );
     document.body.append(this.dlg);
   }
 
   get isOpen(): boolean {
     return this.dlg.open;
+  }
+
+  /** What waited for a field or a click is drawn. */
+  private drawPending() {
+    if (this.pending && !this.pressed && this.dlg.open && !this.writing()) this.render();
   }
 
   /** A name being written (its text is saved when the field is left). */
@@ -72,8 +89,10 @@ export class RevisionsView {
   /** Redrawn when open (after Zpět / Znovu or a collaborator's change); a name being written is never taken away. */
   refresh() {
     if (!this.dlg.open) return;
-    if (this.writing()) this.pending = true;
-    else this.render();
+    if (this.writing()) {
+      this.pending = true;
+      syncActive(this.dlg);
+    } else this.render();
   }
 
   open() {
@@ -102,19 +121,31 @@ export class RevisionsView {
   }
 
   /**
+   * Where the colour `c` drawn at place `i` is in the list now (the colours have no ids): the same one wherever it
+   * is, else at its place renamed or recoloured; -1 = gone. Colours just added share one paper – then only its
+   * name tells it from its neighbour.
+   */
+  private placeOf(c: RevColor, i: number): number {
+    const list = paletteOf(this.rs);
+    const same = (x: RevColor | undefined) => !!x && x.name === c.name && x.paper === c.paper;
+    if (same(list[i])) return i;
+    const at = list.findIndex(same);
+    if (at >= 0) return at;
+    const x = list[i];
+    if (!x) return -1;
+    if (x.name === c.name) return i;
+    const renamed = x.paper === c.paper && list.filter((y) => y.paper === c.paper).length === 1 && !list.some((y) => y.name === c.name);
+    return renamed ? i : -1;
+  }
+
+  /**
    * Changes the colour list as the project has it now. `c` = the colour the control was drawn for, `i` its place
    * then: found again wherever it is (the colours have no ids), renamed or recoloured at its place; gone = nothing.
    */
   private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0) {
-    const list = paletteOf(this.rs);
-    const same = (x: RevColor | undefined) => !!x && !!c && x.name === c.name && x.paper === c.paper;
-    let at = i;
-    if (c && !same(list[i])) {
-      at = list.findIndex(same);
-      if (at < 0 && (list[i]?.name === c.name || list[i]?.paper === c.paper)) at = i;
-      if (at < 0) return this.render();
-    }
-    this.change(() => setPalette(this.rs, f(list, at)));
+    const at = c ? this.placeOf(c, i) : i;
+    if (at < 0) return this.render();
+    this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
   }
 
   private render() {
@@ -191,6 +222,10 @@ export class RevisionsView {
           if (v) x.name = v;
         }),
       );
+      followProject(name, () => {
+        const x = this.rs.list.find((y) => y.id === r.id);
+        return x && revisionLook(this.rs, x).name;
+      });
       const state = r.locked ? 'uzamčená' : r.id === rs.current ? (rs.active ? 'právě se píše' : 'otevřená (režim vypnutý)') : '';
       row.append(color, name, h('span', 'muted small', [formatDate(r.date), `${counts.get(r.id) ?? 0} úprav`, state].filter(Boolean).join(' · ')));
       list.append(row);
@@ -237,6 +272,7 @@ export class RevisionsView {
         if (v && v !== c.name) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i);
         else nm.value = c.name;
       });
+      followProject(nm, () => paletteOf(this.rs)[this.placeOf(c, i)]?.name);
       const up = btn('↑', 'btn small', `Posunout ${c.name} výš`);
       up.disabled = ro || i === 0;
       up.dataset.key = `pu${i}`;
