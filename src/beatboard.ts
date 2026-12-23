@@ -193,6 +193,9 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 const snap = (t: number, step = SNAP) => Math.round(t / step) * step;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
+/** What the screen reader hears when the board turns the status filter off itself (#525). */
+const STATUS_FILTER_OFF = 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.';
+
 export class BeatBoard {
   private data: BeatBoardData = emptyBoard();
   private ctx: BeatBoardContext = { scenes: [], blocks: [], pageSize: 'a4' };
@@ -508,6 +511,8 @@ export class BeatBoard {
     this.multi.clear();
     // The lane ids repeat across projects (lane1 …): the filter of the previous one never carries over.
     this.laneFilter = '';
+    // The screen reader's last word about the previous project's status filter goes with it (#525).
+    if (this.statusFilter) this.phLive.textContent = '';
     this.statusFilter = '';
     this.knownBeats = null;
     this.playhead = 0;
@@ -795,8 +800,16 @@ export class BeatBoard {
     if (!known || !this.statusFilter || this.sel?.kind !== 'beat' || known.has(this.sel.id)) return;
     const b = this.beat(this.sel.id);
     if (!b || this.statusShown(b)) return;
-    this.statusFilter = '';
+    this.statusFilterOff();
     this.showNotice('Nová kartička nemá stav vybraný ve filtru – filtr stavu je vypnutý, zobrazeny jsou kartičky všech stavů.');
+  }
+  /**
+   * The status filter turned off by the board itself (a card revealed or made, its status deleted): the screen
+   * reader hears it as the select shows it – never the words of the filter that was (#525).
+   */
+  private statusFilterOff() {
+    this.statusFilter = '';
+    this.phLive.textContent = STATUS_FILTER_OFF;
   }
   /** „Zobrazit všechny stavy“ (the empty canvas under the status filter, #525). */
   private showAllStatuses() {
@@ -3559,7 +3572,7 @@ export class BeatBoard {
     this.select({ kind: 'beat', id });
     if (this.mode === 'canvas') this.canvas.reveal(id);
     // The select and the screen reader say it at once (the manual test of #525: the select kept the old status).
-    if (offStatus) this.phLive.textContent = 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.';
+    if (offStatus) this.statusFilterOff();
   }
 
   /** A change of the causal links: like positions, not while the canvas is locked (D-090 (4), D-111). */
@@ -4155,7 +4168,8 @@ export class BeatBoard {
   private statusFilterSelect(): HTMLSelectElement | null {
     const ui = this.ev.workUi?.();
     const list = ui?.work().statuses ?? [];
-    if (this.statusFilter && this.statusFilter !== '-' && !list.some((x) => x.id === this.statusFilter)) this.statusFilter = '';
+    // The filtered status was deleted (also by a colleague or Zpět): all statuses, and the screen reader hears it.
+    if (this.statusFilter && this.statusFilter !== '-' && !list.some((x) => x.id === this.statusFilter)) this.statusFilterOff();
     if (!list.length && !this.statusFilter) {
       this.statusFilterEl = null;
       return null;

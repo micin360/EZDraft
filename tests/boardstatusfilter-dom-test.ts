@@ -247,6 +247,8 @@ eq('+ Beat under „Stav: Hotovo“: the card made, selected and shown, the filt
   fsel().value,
   (board['notice'] as HTMLElement).textContent?.startsWith('Nová kartička nemá stav vybraný ve filtru'),
 ], [true, true, true, '', '', true]);
+// The screen reader hears the filter is off too – never the words of the filter that was (manual test of #551).
+eq('+ Beat under the filter: the screen reader hears „Filtr stavu vypnut“ as after a reveal', live(), 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.');
 // … under „Bez stavu“ it is shown anyway: the filter stays.
 await filter('-');
 const before2 = new Set(cur().beats.map((b) => b.id));
@@ -292,6 +294,25 @@ eq('a card in the sequence says its status', label().includes('sekvence Honička
 board['setMode']('acts');
 await settle();
 eq('… in Akty too', acts().querySelector<HTMLElement>(`.ab-card[data-id="${inSeq.id}"]`)?.getAttribute('aria-label')?.includes('sekvence Honička (stav: Hotovo)'), true);
+
+// The filtered status deleted (Úkoly a stavy, a colleague, Zpět): the select shows all statuses, the screen
+// reader hears the filter is off (not its last „Zobrazeny jen kartičky se stavem …“).
+{
+  const gone = addStatus(w, 'Dočasný', '#666666');
+  board.workChanged();
+  await settle();
+  await filter(gone);
+  eq('a status filter on: the screen reader says it', live(), 'Zobrazeny jen kartičky se stavem Dočasný.');
+  w.statuses.splice(w.statuses.findIndex((x) => x.id === gone), 1);
+  board.workChanged();
+  await settle();
+  eq('its status deleted: the select „Všechny stavy“, the screen reader hears the filter is off', [board['statusFilter'], fsel().value, live()], ['', '', 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.']);
+}
+// Another project: the screen reader's words about the previous project's filter go.
+await filter(done);
+board.load(newProject().beatBoard);
+await settle();
+eq('another project loaded: no word about the previous filter left', [board['statusFilter'], live()], ['', '']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
