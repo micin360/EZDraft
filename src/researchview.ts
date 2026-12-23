@@ -64,7 +64,7 @@ import { printPages } from './printpages';
 import { ask, baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
-import { showContextMenu, type MenuItem } from './contextmenu';
+import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { iso, stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -259,6 +259,13 @@ export class ResearchView {
   private sugg: { box: HTMLElement; items: Suggestion[]; index: number; ta: NoteEditor; id: string } | null = null;
   /** The editor of a note's text last focused (menu commands). */
   private lastEd: { ed: NoteEditor; id: string } | null = null;
+  /**
+   * Tools of the bar that go into „Další ▾“ when the context bar is too narrow (#520, as the Beat Board's –
+   * D-157), in the order they go (the least used first); `items` = the same actions in the menu.
+   */
+  private overflow: { el: HTMLElement; items: () => MenuItem[] }[] = [];
+  private moreBtn: HTMLButtonElement | null = null;
+  private fitObserver: ResizeObserver | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -1010,6 +1017,45 @@ export class ResearchView {
     }
   }
 
+  /**
+   * Hides the tools that do not fit the context bar into „Další ▾“ (#520, as the Beat Board – D-157), the
+   * least used first; all are shown again when they fit. Only in the context bar (it scrolls, never wraps –
+   * D-081); `active` = the focused element on a resize (after a render the render puts the focus back).
+   */
+  private fitBar(active: Element | null) {
+    const more = this.moreBtn;
+    const bar = this.bar?.closest<HTMLElement>('.bar-ctx');
+    if (!more || !this.bar || !bar) return;
+    for (const o of this.overflow) o.el.removeAttribute('data-overflow');
+    more.hidden = true;
+    // Not shown (another workspace): measured when it is shown again (the observer).
+    if (!bar.clientWidth || !this.bar.getClientRects().length) return;
+    const over = () => bar.scrollWidth > bar.clientWidth + 1;
+    if (over()) {
+      more.hidden = false;
+      for (const o of this.overflow) {
+        o.el.setAttribute('data-overflow', '');
+        if (!over()) break;
+      }
+    }
+    // A focused tool that went into the menu: the focus to „Další ▾“ (never lost on the page); a focused
+    // „Další ▾“ no longer needed: the focus to the last tool it held, now back in the bar.
+    if (this.overflow.some((o) => o.el.hasAttribute('data-overflow') && o.el === active)) more.focus({ preventScroll: true });
+    else if (active === more && !more.hidden) {
+      if (document.activeElement !== more) more.focus({ preventScroll: true });
+    } else if (active === more) this.overflow[0]?.el.focus({ preventScroll: true });
+  }
+
+  /** „Další ▾“: the tools moved there, in the bar's order – the command palette offers them too (#302). */
+  overflowItems(): MenuItem[] {
+    const hidden = this.overflow.filter((o) => o.el.isConnected && o.el.hasAttribute('data-overflow'));
+    hidden.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    return hidden.flatMap((o) => o.items());
+  }
+  private moreItems(): MenuItem[] {
+    return this.overflowItems();
+  }
+
   // ------------------------------------------------------------------ render
 
   private render() {
@@ -1072,7 +1118,30 @@ export class ResearchView {
     const split = btn('btn rs-split-btn', '◫', `${this.selNote2 ? 'Zavřít poznámku vpravo' : 'Dvě poznámky vedle sebe'} (${RESEARCH_KEYS.beside})`);
     split.setAttribute('aria-pressed', String(!!this.selNote2));
     split.addEventListener('click', () => this.toggleBeside());
-    tools.append(prevB, nextB, addN, fromTpl, addR, imp, zot, split, style, exp);
+    // „Další ▾“ (#520): the tools that do not fit the context bar – the least used go first, Export last. Each
+    // keeps its name, its shortcut (as the menu's hint) and its action; the bar still scrolls beyond that.
+    this.overflow = [
+      { el: zot, items: () => [{ label: 'Zotero', submenu: this.zoteroMenu() }] },
+      { el: imp, items: () => [{ label: 'Import…', disabled: ro, action: () => void this.importFile() }] },
+      {
+        el: style,
+        items: () => {
+          const now = citeStyleOf(this.host.project());
+          return [{ label: 'Citační styl', disabled: ro, submenu: ro ? undefined : CITE_STYLES.map((s): MenuItem => ({ label: `${s.id === now ? '✓ ' : ''}${s.label}`, action: () => this.setStyle(s.id) })) }];
+        },
+      },
+      { el: split, items: () => [{ label: this.selNote2 ? 'Zavřít poznámku vpravo' : 'Dvě poznámky vedle sebe', hint: RESEARCH_KEYS.beside, action: () => this.toggleBeside() }] },
+      { el: fromTpl, items: () => [{ label: 'Ze šablony', disabled: ro, submenu: ro ? undefined : this.templateMenu() }] },
+      { el: exp, items: () => [{ label: 'Export', submenu: this.exportMenu() }] },
+    ];
+    const more = menuButton(btn('btn rs-more', 'Další ▾', 'Nástroje, které se do lišty nevešly'));
+    more.hidden = true;
+    more.addEventListener('click', () => {
+      const b = more.getBoundingClientRect();
+      showContextMenu(b.left, b.bottom + 4, this.moreItems(), { opener: more, label: 'Další nástroje' });
+    });
+    this.moreBtn = more;
+    tools.append(prevB, nextB, addN, fromTpl, addR, imp, zot, split, style, exp, more);
 
     // Side: tabs, search, list
     const side = h('nav', 'rs-side');
@@ -1152,6 +1221,14 @@ export class ResearchView {
     if (this.bar) {
       this.bar.replaceChildren(...Array.from(tools.childNodes));
       this.root.replaceChildren(layout);
+      this.fitBar(null);
+      // The context bar's width (the window) and the slot's own (shown again after another workspace) change.
+      if (!this.fitObserver && typeof ResizeObserver !== 'undefined') {
+        this.fitObserver = new ResizeObserver(() => this.fitBar(document.activeElement));
+        this.fitObserver.observe(this.bar);
+        const ctx = this.bar.closest<HTMLElement>('.bar-ctx');
+        if (ctx) this.fitObserver.observe(ctx);
+      }
     } else this.root.replaceChildren(tools, layout);
     this.root.classList.toggle('read-only', ro);
     main.scrollTop = scroll;
@@ -1164,7 +1241,10 @@ export class ResearchView {
         (back.field ? scope.querySelector<HTMLElement>(`[data-field="${esc(back.field)}"]`) : null) ??
         (back.id ? this.root.querySelector<HTMLElement>(`.rs-item[data-id="${esc(back.id)}"]`) : null) ??
         (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
-      el?.focus();
+      // A tool of the bar now in „Další ▾“: the focus to „Další ▾“; „Další ▾“ no longer needed: to the tool
+      // it held last, back in the bar (#520) – never lost on the page.
+      const gone = !!el && (el.hidden || el.hasAttribute('data-overflow'));
+      (gone ? (el === this.moreBtn ? this.overflow[0]?.el : this.moreBtn) : el)?.focus();
       // The caret where it was (Zpět in a note's text keeps the place).
       const ed = editorOf(el);
       if (back.sel && ed && back.sel[0] !== null) {
