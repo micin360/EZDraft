@@ -57,6 +57,10 @@ export function plural(n: number, one: string, few: string, many: string): strin
   return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
 }
 
+/** The note of a record for the conflicts the list couldn't hold (D-063), declined by the count. */
+export const summaryNote = (n: number): string =>
+  `${plural(n, 'Další', 'Další', 'Dalších')} ${n} ${plural(n, 'místo', 'místa', 'míst')} se do seznamu ${plural(n, 'nevešlo', 'nevešla', 'nevešlo')}. Druhá verze projektu je uložená celá jako konfliktní kopie.`;
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -409,7 +413,7 @@ export class ConflictPanel {
       } catch {
         /* unreadable */
       }
-      li.append(h('p', 'cf-note', `Dalších ${n} míst se do seznamu nevešlo. Druhá verze projektu je uložená celá jako konfliktní kopie.`));
+      li.append(h('p', 'cf-note', summaryNote(n)));
     } else {
       const dl = h('dl', 'cf-versions');
       // A version that is missing here (on the device only / too long) is never shown as deleted.

@@ -1,6 +1,6 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
 import { bulkResolve, bulkTargets, canDeleteConflict, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
-import { plural, visibleConflicts, whenText } from '../src/conflictview';
+import { plural, summaryNote, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
@@ -211,6 +211,7 @@ const rec = (p: Project, item: string) => p.mergeConflicts!.find((c) => c.place?
   m.mergeConflicts!.push({ id: 'mcsum1', state: 'open', kind: 'summary', other: '{"n":5}' });
   const st = bulkTargets(m, visibleConflicts(m, 'all'), 'stale').map((c) => c.id).sort();
   eq('stale targets: a record whose place is gone, a summary', st, [rec(m, 's2').id, 'mcsum1'].sort());
+  eq('summary note declined by the count', [1, 3, 5].map((k) => summaryNote(k).split('.')[0]), ['Další 1 místo se do seznamu nevešlo', 'Další 3 místa se do seznamu nevešla', 'Dalších 5 míst se do seznamu nevešlo']);
 }
 eq('plural forms', [plural(1, 'a', 'b', 'c'), plural(3, 'a', 'b', 'c'), plural(5, 'a', 'b', 'c'), plural(0, 'a', 'b', 'c')], ['a', 'b', 'c', 'c']);
 
