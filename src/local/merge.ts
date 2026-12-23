@@ -19,7 +19,7 @@ import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, n
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { APP_LEVEL, contentLevel, joinAncestry, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, saveId, tooNew, writeLevelOf } from '../caps';
+import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -316,7 +316,7 @@ export interface NoticeDetail {
 }
 
 /** Said after a cautious merge (#554): nothing was taken for a deletion. */
-export const CAREFUL_SENTENCE = 'Druhá verze nenavazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.';
+export const CAREFUL_SENTENCE = 'Nedalo se ověřit, že druhá verze navazuje na vaše poslední uložení, proto se do projektu mohlo vrátit i to, co v ní bylo smazané.';
 
 /**
  * The message after a merge (D-063): with conflicts it says where the other versions are; never
@@ -943,7 +943,6 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // At least one list of lines (D-132): the merge is written by this app – older apps open it read-only.
   // A merged project with a sequence (D-142) or a tagged card (D-143) is written at its level.
   const rw = Math.max(writeLevelOf(local), writeLevelOf(remote), LINES_LEVEL, contentLevel(merged));
-  const anc = joinAncestry(local.rev, remote.rev);
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
@@ -953,8 +952,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // The higher write level of the two (D-099): a change only apps from that level keep stays protected.
     ...(rw >= 2 ? { rw } : {}),
     // A save of its own coming from both versions (#554): a later merge knows both lines are in it.
-    id: saveId(),
-    ...(anc.length ? { anc } : {}),
+    ...mergedStamp(local.rev, remote.rev),
   };
   if (unsure) report.careful = true;
   return { project: merged, report };

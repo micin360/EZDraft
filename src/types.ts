@@ -689,10 +689,11 @@ export interface Project {
   /**
    * Revision stamp: last change (Unix ms) and incremental version, bumped on every save; `lv` = the
    * level of the app that wrote it (D-098, `src/caps.ts`; missing = an app before levels). `id` = this
-   * save's own id, `anc` = the ids of the saves it comes from, the latest first (#554, `nextRev`, at most
-   * REV_ANC_MAX): whether a version follows another one or went its own way (missing = not known).
+   * save's own id `<writer>.<n>`, `anc` = for each writer the last of its saves the version comes from (#554,
+   * a version vector – `nextRev`, at most REV_ANC_MAX writers): whether a version follows another one or went
+   * its own way (missing = not known).
    */
-  rev?: { updatedAt: number; version: number; lv?: number; rw?: number; id?: string; anc?: string[] };
+  rev?: { updatedAt: number; version: number; lv?: number; rw?: number; id?: string; anc?: Record<string, number> };
   /** Characters, locations and props with their scene assignments. */
   bible: ProjectBible;
   /** Shooting days with their strips (scenes not in any day are in the "bank"). */
@@ -2694,18 +2695,27 @@ export const RW_UNREADABLE = 1001;
  * that may write the project (`rw`, D-099): 2…1000 kept, 1 = anyone (dropped), anything else there
  * (damaged) = RW_UNREADABLE – never taken for "anyone may write".
  */
-/** How many ancestors a save stamp keeps (#554): a version saved more often since is merged cautiously (nothing lost). */
-export const REV_ANC_MAX = 500;
-/** A save's id (#554): a short random id. */
-const SAVE_ID = /^[a-z0-9]{6,24}$/;
+/** How many writers a save stamp keeps (#554): one dropped (more others since) – merged cautiously, nothing lost. */
+export const REV_ANC_MAX = 200;
+/** A save's id (#554): its writer and number. */
+const SAVE_ID = /^[a-z0-9]{6,24}\.\d{1,9}$/;
+/** A writer's id (#554). */
+const WRITER_ID = /^[a-z0-9]{6,24}$/;
 
 export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Project['rev']> {
   const out: NonNullable<Project['rev']> = { updatedAt: num(r.updatedAt, 0), version: Math.max(0, Math.floor(num(r.version, 0))) };
   // The saves it comes from (#554): unreadable ids are left out (a version not known to follow merges cautiously).
   if (typeof r.id === 'string' && SAVE_ID.test(r.id)) out.id = r.id;
-  if (Array.isArray(r.anc)) {
-    const anc = [...new Set((r.anc as unknown[]).slice(0, REV_ANC_MAX * 2).filter((x): x is string => typeof x === 'string' && SAVE_ID.test(x)))].slice(0, REV_ANC_MAX);
-    if (anc.length) out.anc = anc;
+  if (r.anc && typeof r.anc === 'object' && !Array.isArray(r.anc)) {
+    const anc: Record<string, number> = {};
+    let n = 0;
+    for (const [w, v] of Object.entries(r.anc as Record<string, unknown>)) {
+      if (n >= REV_ANC_MAX) break;
+      if (!WRITER_ID.test(w) || typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 999_999_999) continue;
+      anc[w] = v;
+      n++;
+    }
+    if (n) out.anc = anc;
   }
   const lv = r.lv;
   if (typeof lv === 'number' && Number.isInteger(lv) && lv >= 2 && lv <= 1000) out.lv = lv;

@@ -8,7 +8,7 @@
 // ProjectOpener); only main.ts's UI steps (loading into the editor, messages) are stand-ins (#37).
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
-import { APP_LEVEL, nextRev } from '../src/caps';
+import { APP_LEVEL, follows, nextRev } from '../src/caps';
 import { CAREFUL_SENTENCE } from '../src/local/merge';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { valueHash } from '../src/conflicts';
@@ -5032,7 +5032,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#554: the script\'s status and the author set here stay', [f.work?.marks.p, f.meta.author], [{ s: 'st-sug-done' }, 'Jana Nováková']);
     eq('#554: the copy\'s edits and this window\'s text, each once', ['B jedna.', 'B čtyři.', 'První uložení.', 'Psáno potom.'].map((t) => n(files.get(path), t)), [1, 1, 1, 1]);
     eq('#554: told – nothing lost, deleted things may be back', [A.notices.length - d0, (A.notices[d0] ?? '').includes(CAREFUL_SENTENCE)], [1, true]);
-    eq('#554: the file written comes from both lines (a later merge against either knows it)', [f.rev?.anc?.includes(B.rev!.id!), !!f.rev?.id], [true, true]);
+    eq('#554: the file written comes from both lines (a later merge against either knows it)', [follows(B, f), !!f.rev?.id], [true, true]);
   }
   writeGate = null;
   onStat = null;
