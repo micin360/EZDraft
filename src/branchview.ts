@@ -28,6 +28,7 @@ import {
   type BranchStep,
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
+import { errText } from './local/access';
 import { sameContent } from './local/merge';
 import { clipGraphemes } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type BranchRecord, type BranchState, type Project } from './types';
@@ -356,7 +357,7 @@ export class BranchView {
         key = f.key;
       }
     } catch (e) {
-      return this.say(`Soubor větve se nepodařilo přečíst: ${e instanceof Error ? e.message : String(e)} Vyberte ho ručně (Vybrat soubor větve a sloučit…).`);
+      return this.say(`Soubor větve se nepodařilo přečíst: ${errText(e)} Vyberte ho ručně (Vybrat soubor větve a sloučit…).`);
     }
     let branch: Project;
     try {
@@ -558,7 +559,7 @@ export class BranchView {
     try {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
-      return stays(`soubor větve se nepodařilo uložit (${e instanceof Error ? e.message : String(e)})`);
+      return stays(`soubor větve se nepodařilo uložit (${errText(e)})`);
     }
     if (r === 'written') return null;
     if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
@@ -630,7 +631,7 @@ export class BranchView {
       // only what changed since).
       const moved = await this.moveBase(src, at);
       this.host.say(
-        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${archived ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.${moved ? ` ${moved}` : ''}`,
+        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} ${plan.items.length === 1 ? 'změny' : 'změn'} scénáře)${archived ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.${moved ? ` ${moved}` : ''}`,
       );
     } finally {
       this.busy = false;

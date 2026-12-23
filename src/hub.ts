@@ -16,7 +16,7 @@ import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/deviceco
 import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
 import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
-import { isForbidden } from './local/access';
+import { errText, isForbidden } from './local/access';
 
 const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
 /** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
@@ -122,7 +122,8 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A raw file system error in Czech (#485).
+const errMsg = errText;
 
 /** What a colleague's shared project allows the account: its role by e-mail (D-183), otherwise the link. */
 function sharedAccess(p: CloudProjectInfo): string {

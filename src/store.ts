@@ -45,7 +45,7 @@ import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
-import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
+import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
@@ -199,7 +199,8 @@ export interface StoreSnapshot {
   restoredBase?: { lk: string; mark: string; had: { content: string; version: string } | undefined } | null;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A raw file system error in Czech (#485).
+const errMsg = errText;
 const parse = (s: string) => normalizeProject(JSON.parse(s));
 
 async function fsMtime(path: string): Promise<string> {

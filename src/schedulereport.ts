@@ -243,7 +243,7 @@ export function buildReport(ctx: ReportContext, opts: ScheduleReportOptions): Re
       short: 'Natáčecí plán – přehled',
       facts: [
         ['Natáčecí dny', String(chosen.length)],
-        ['Naplánováno', `${scenes} z ${ctx.scenes.length} scén`],
+        ['Naplánováno', `${scenes} z ${ctx.scenes.length} ${ctx.scenes.length === 1 ? 'scény' : 'scén'}`],
         ['Stránky', formatEighths(eighths)],
         ['Stopáž', `≈ ${formatScreenTime(std)}`],
       ],
