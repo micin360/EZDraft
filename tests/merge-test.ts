@@ -1,4 +1,4 @@
-import { laterBranchLink, merge3, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { laterBranchLink, mayFollow, merge3, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
 import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
@@ -1543,6 +1543,107 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#507 the window takes a merge\'s later link (its own content untouched)', [takeLaterBranchLink(shown, withLink(L(20))), shown.branch, shown.blocks.length], [true, L(20), 1]);
   eq('#507 …never an earlier one or another branch\'s', [takeLaterBranchLink(shown, withLink(L(15))), takeLaterBranchLink(shown, withLink(L(30, 'b2'))), shown.branch?.mt], [false, false, 20]);
   eq('#507 merge3: this side\'s later link stays; another branch\'s never taken', [merge3(b0, withLink(L(40)), theirs).project.branch?.mt, merge3(b0, mine, withLink(L(30, 'b2'))).project.branch?.id], [40, 'b1']);
+}
+
+// #548: a copy of the file that went its own way (made before this side's last save) replaced the file. The base
+// (this side's last save) is not the copy's ancestor: nothing the copy lacks or has otherwise is its deletion / change.
+{
+  const p0 = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('a1', 'action', 'Petr sedí u okna.'), B('s2', 'scene', 'EXT. ULICE - NOC'), B('a2', 'action', 'Prší.')]);
+  p0.meta.title = 'Film';
+  const P = (version: number) => {
+    const p = clone(p0);
+    p.rev = { updatedAt: version * 1000, version };
+    return p;
+  };
+  const DONE = { id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' };
+  const SUG = [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }, DONE];
+  // The copy: the first save (v1) copied, then its own save (v2) – statuses added, scene 1 "K revizi", a scene deleted
+  const copy = P(2);
+  copy.work = { statuses: SUG.map((x) => ({ ...x })), marks: { 's:s1': { s: 'st-sug-review' } }, tasks: [] };
+  copy.blocks.push(B('k1', 'action', 'Z kopie.'));
+  // This side's save (v2): the script's status "Hotovo", an author, a paragraph
+  const base = P(2);
+  base.work = { statuses: [{ ...DONE }], marks: { p: { s: 'st-sug-done' } }, tasks: [] };
+  base.meta.author = 'Jana';
+  base.blocks.splice(2, 0, B('m1', 'action', 'Uloženo tady.'));
+  // … then typed here
+  const local = clone(base);
+  local.blocks.push(B('m2', 'action', 'Psáno potom.'));
+  eq('#548 mayFollow: only a version past the base\'s count can follow it', [mayFollow(base, copy), mayFollow(P(1), copy), mayFollow(base, P(3)), mayFollow(newProject(), newProject())], [false, true, true, false]);
+  // Autosave counts every pause: a copy saved more often, but before the base, still went its own way
+  eq('#548 mayFollow: a higher count saved before the base is no later save', mayFollow(base, { rev: { version: 9, updatedAt: 1500 } }), false);
+  eq('#548 mayFollow: saved after the base but not past its count is no later save either', mayFollow(base, { rev: { version: 2, updatedAt: 9000 } }), false);
+  // The cause: taken for the base's descendant, the copy "deleted" everything it never had
+  const old = merge3(base, local, copy).project;
+  eq('#548 cause: as a descendant the script\'s status, the author and the saved paragraph are gone', [old.work?.marks.p, old.meta.author ?? '', old.blocks.some((b) => b.id === 'm1')], [undefined, '', false]);
+  const r = merge3(base, local, copy, { unsure: true });
+  const m = r.project;
+  eq('#548: the script\'s status set only here stays; the copy\'s scene status and statuses come too (each once)', [m.work?.marks.p, m.work?.marks['s:s1'], (m.work?.statuses ?? []).map((x) => x.id).sort()], [{ s: 'st-sug-done' }, { s: 'st-sug-review' }, ['st-sug-done', 'st-sug-review', 'st-sug-wip']]);
+  eq('#548: a single value set only here stays (the author)', m.meta.author, 'Jana');
+  eq('#548: the script – what this side saved before, typed after, the copy\'s paragraph, each once in place', texts(m), ['s1:INT. KAVÁRNA - DEN', 'a1:Petr sedí u okna.', 'm1:Uloženo tady.', 's2:EXT. ULICE - NOC', 'a2:Prší.', 'k1:Z kopie.', 'm2:Psáno potom.']);
+  eq('#548: nothing to report (only additions on each side)', r.report.total, 0);
+  // Both directions: the copy as the local side and this side's save as the remote one (another window merging)
+  const back = merge3(copy, clone(copy), local, { unsure: true }).project;
+  eq('#548 swapped: the same content', [back.work?.marks.p, back.work?.marks['s:s1'], back.meta.author, back.blocks.length], [{ s: 'st-sug-done' }, { s: 'st-sug-review' }, 'Jana', 7]);
+}
+{
+  // #548: a value the copy has otherwise than the base, unchanged here since: not known who changed it – both kept.
+  const base = newProject([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jana čte dopis.'), B('a2', 'action', 'Venku prší.')]);
+  base.meta.title = 'Film';
+  base.meta.author = 'Jana';
+  base.rev = { updatedAt: 2000, version: 2 };
+  const copy = clone(base);
+  copy.blocks[1].text = 'Petr spí.';
+  copy.meta.author = 'Petr';
+  copy.blocks.splice(2, 1); // the copy lacks a paragraph this side has (and hasn't touched since the base)
+  const local = clone(base);
+  local.blocks[0].text = 'INT. BYT - NOC';
+  local.meta.title = 'Film 2';
+  const r = merge3(base, local, copy, { unsure: true });
+  const t = r.project.blocks.find((b) => b.id === 'a1')?.text ?? '';
+  eq('#548: a text the copy has otherwise – both versions in it (a conflict), never only one', [t.includes('Jana čte dopis.'), t.includes('Petr spí.'), r.report.total > 0], [true, true, true]);
+  eq('#548: a single value the copy has otherwise – this side\'s kept, the other one recorded', [r.project.meta.author, (r.project.mergeConflicts ?? []).some((c) => c.place?.field === 'author')], ['Jana', true]);
+  eq('#548: a field the copy has as the base (the title) – this side\'s change, no record', [r.project.meta.title, (r.project.mergeConflicts ?? []).some((c) => c.place?.field === 'title')], ['Film 2', false]);
+  eq('#548: a paragraph the copy lacks stays; this side\'s own edit too', [r.project.blocks.some((b) => b.id === 'a2'), r.project.blocks[0].text], [true, 'INT. BYT - NOC']);
+  // A real later save (not unsure): its deletion and change are the other side's – as before
+  const later = merge3(base, local, copy).project;
+  eq('#548 a later save: its deletion and its edit win as before', [later.blocks.some((b) => b.id === 'a2'), later.blocks[1].text, later.meta.author], [false, 'Petr spí.', 'Petr']);
+  // What this side deleted after its save stays deleted (this side does follow its base)
+  const del = clone(base);
+  del.blocks.splice(2, 1);
+  const copy2 = clone(base);
+  copy2.blocks.push(B('k', 'action', 'Z kopie.'));
+  eq('#548: this side\'s own deletion stays; the copy\'s addition comes', texts(merge3(base, del, copy2, { unsure: true }).project), ['s1:INT. BYT - DEN', 'a1:Jana čte dopis.', 'k:Z kopie.']);
+}
+{
+  // #548: silent values (a scene's status – no record) still decided against the base: the copy's change of a status
+  // this side didn't touch since its save comes (as before the fix), this side's own change stays.
+  const base = newProject([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jana čte dopis.'), B('s2', 'scene', 'EXT. DVŮR - DEN')]);
+  base.rev = { updatedAt: 2000, version: 2 };
+  base.work = { statuses: [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }], marks: { 's:s1': { s: 'st-sug-wip' }, 's:s2': { s: 'st-sug-wip' } }, tasks: [] };
+  const copy = clone(base);
+  copy.work!.marks['s:s1'] = { s: 'st-sug-review' };
+  const local = clone(base);
+  local.work!.marks['s:s2'] = { s: 'st-sug-review' };
+  const m = merge3(base, local, copy, { unsure: true }).project;
+  eq('#548 silent: the copy\'s change of a status untouched here comes; this side\'s change stays', [m.work?.marks['s:s1'], m.work?.marks['s:s2']], [{ s: 'st-sug-review' }, { s: 'st-sug-review' }]);
+}
+{
+  // #548: formatting and revision marks this side has – never taken for the copy's removal
+  const base = newProject([B('a1', 'action', 'Jana čte dopis.'), B('a2', 'action', 'Venku prší.')]);
+  base.rev = { updatedAt: 2000, version: 2 };
+  base.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'bold' }];
+  base.revisions = { ...base.revisions, marks: { a2: { m: [[0, 5, 'r1']] } } };
+  const copy = clone(base);
+  delete copy.textMarks;
+  copy.revisions = { ...copy.revisions, marks: {} };
+  copy.blocks[1].text = 'Venku sněží.';
+  copy.textMarks = [{ blockId: 'a1', start: 5, end: 8, kind: 'italic' }];
+  const local = clone(base);
+  const m = merge3(base, local, copy, { unsure: true }).project;
+  const fmt = (m.textMarks ?? []).filter((x) => x.blockId === 'a1').map((x) => `${x.kind}:${x.start}-${x.end}`).sort();
+  eq('#548 formatting: this side\'s bold stays, the copy\'s italic comes', fmt, ['bold:0-4', 'italic:5-8']);
+  eq('#548 revision marks: this side\'s stay on its text (the copy\'s text kept beside it)', [!!m.revisions.marks.a2, m.blocks[1].text.includes('prší'), m.blocks[1].text.includes('sněží')], [true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

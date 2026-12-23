@@ -859,9 +859,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('canvas: saving writes exact positions and types into the file', saved.beatBoard.canvas, { pos: { k1: { x: 10, y: 20 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } });
 
   // Meanwhile an OLD version (other device) saved the same file: text changed, canvas gone. Merging must keep the positions.
-  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown> };
+  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown>; rev?: { version: number; updatedAt: number } };
   delete other.beatBoard.canvas;
   other.blocks[1].text = 'Úprava ze staré verze.';
+  // (Saved from this file's version: its save count past it – #548, a version not past it went its own way.)
+  if (other.rev) {
+    other.rev.version++;
+    other.rev.updatedAt++;
+  }
   writeFile(pathOf('Platno'), JSON.stringify(other));
   open.beatBoard.canvas.pos!.k1 = { x: 11, y: 21 };
   store.changed();
@@ -4957,6 +4962,44 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(B, 'Pryč.');
     eq('#69 fallback: a vanished file is reported, not re-created', [await B.store.save(), files.has(path), B.store.error], [false, false, FILE_MISSING_MSG]);
     nativeFs = true;
+  }
+
+  // #548 (the owner's test of #377, step 13): the file replaced by a copy made before this window's last save
+  // – the script's status set here, a paragraph saved here and the copy's scene statuses all stay; "nothing lost".
+  {
+    const A = win('M548', false);
+    const path = pathOf('Kopie548');
+    writeFile(path, JSON.stringify(projectNamed('Kopie548', 'Základ.')));
+    await openIn(A, path);
+    type(A, 'První uložení.');
+    eq('#548: saved', await A.store.save(), true);
+    const copy = files.get(path)!;
+    // This window: the script's status "Hotovo" (a suggested status) and a paragraph, saved
+    A.shown = { ...A.shown, work: { statuses: [{ id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' }], marks: { p: { s: 'st-sug-done' } }, tasks: [] } };
+    type(A, 'Uloženo před kopií.');
+    eq('#548: saved again', await A.store.save(), true);
+    // The copy (another window / device): the suggested statuses, scene 1 "K revizi", autosaved three times before
+    // this window's second save – then copied over the file
+    const B = normalizeProject(JSON.parse(copy));
+    B.work = { statuses: [{ id: 'st-sug-wip', name: 'Rozpracováno', color: '#f5a524' }, { id: 'st-sug-review', name: 'K revizi', color: '#3e8ef7' }, { id: 'st-sug-done', name: 'Hotovo', color: '#2fbf71' }], marks: { 's:b1': { s: 'st-sug-review' } }, tasks: [] };
+    B.rev = { ...B.rev!, version: B.rev!.version + 3 }; // (its time: not after this window's second save)
+    writeFile(path, JSON.stringify(B));
+    const d0 = A.notices.length;
+    type(A, 'Psáno potom.');
+    eq('#548: saved (merged)', await A.store.save(), true);
+    // (The message may follow the device's list of known copies – waited for, bounded.)
+    for (let i = 0; i < 200 && A.notices.length === d0; i++) await wait(5);
+    const f = normalizeProject(JSON.parse(files.get(path)!));
+    eq('#548: the script\'s status set here stays, the copy\'s scene status comes, each status once', [f.work?.marks.p, f.work?.marks['s:b1'], (f.work?.statuses ?? []).map((x) => x.id).sort()], [{ s: 'st-sug-done' }, { s: 'st-sug-review' }, ['st-sug-done', 'st-sug-review', 'st-sug-wip']]);
+    eq('#548: everything typed here exactly once', [n(files.get(path), 'První uložení.'), n(files.get(path), 'Uloženo před kopií.'), n(files.get(path), 'Psáno potom.')], [1, 1, 1]);
+    eq('#548: the window shows it too; told "nothing lost"', [A.shown.work?.marks.p, A.notices.length - d0, /Obě verze byly sloučeny – nic se neztratilo/.test(A.notices[d0] ?? '')], [{ s: 'st-sug-done' }, 1, true]);
+    // A real later save of the file (past this window's count) deleting a paragraph: its deletion stays a deletion
+    const later = normalizeProject(JSON.parse(files.get(path)!));
+    later.blocks = later.blocks.filter((b) => b.text !== 'Uloženo před kopií.');
+    later.rev = { ...later.rev!, version: later.rev!.version + 1, updatedAt: later.rev!.updatedAt + 1 };
+    writeFile(path, JSON.stringify(later));
+    type(A, 'Ještě.');
+    eq('#548: a later save\'s deletion is not undone', [await A.store.save(), n(files.get(path), 'Uloženo před kopií.'), n(files.get(path), 'Ještě.')], [true, 0, 1]);
   }
   writeGate = null;
   onStat = null;

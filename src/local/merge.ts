@@ -143,6 +143,8 @@ interface JsonCtx {
   seen?: (kind: string, place: ConflictPlace, kept: string, other: string) => boolean;
   /** Narrow markers allowed: both sides written by an app that has them (D-098, #112). */
   narrow?: boolean;
+  /** The base may not be the remote version's ancestor (MergeOptions.unsure, #548). */
+  unsure?: boolean;
 }
 /** A conflict found by a merge, before it becomes a record. */
 export interface Candidate {
@@ -176,9 +178,18 @@ const NONE = Symbol('none');
  * by id, sets of simple values united; longer texts with markers, short texts merged where certain;
  * a real conflict keeps the local value and (with `ctx`) is reported. Absent on one side: deleted
  * there (if the other side didn't change it) or added on the other; deleted vs changed: the change.
+ * A base that may not be the remote version's ancestor (`ctx.unsure`, #548): only a remote value equal to the
+ * base's is known to be unchanged there; any other – absent too – is not taken for the remote side's deletion
+ * or change of the base: absent there -> the local one, different -> both kept as if new on both sides.
  */
 export function mergeJson(base: unknown, local: unknown, remote: unknown, key = '', ctx?: JsonCtx): unknown {
   if (same(local, remote)) return local;
+  /** The base of the parts (fields, items of a list): each part decides against its own base again. */
+  const partsBase = base;
+  if (ctx?.unsure) {
+    if (same(remote, base)) return local;
+    base = NONE;
+  }
   // Sentences with markers aligned first (#32): another order of the same versions is not an edit.
   if (typeof local === 'string' && typeof remote === 'string') {
     // (once: no recursion – the aligned texts are merged as they are)
@@ -194,10 +205,13 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const place = { col: ctx.col, item: ctx.item, field: ctx.path || key };
     if (ctx.check(kind, place, kept, other) === 'report') ctx.out.push({ kind, place, kept, other });
   };
+  // A silent value (positions, links, marks – no record) with a base that may not be the remote version's
+  // ancestor (#548): decided against the base as with any base – only the remote side's absence is no deletion.
+  const silent = () => (ctx?.unsure && local !== NONE && remote !== NONE && same(local, partsBase) ? remote : local);
   // A whole record of a field-by-field silent collection that is not an object on both sides: the local one.
-  if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return local;
+  if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return silent();
   const fk = fieldKind(ctx, key, local);
-  if (fk === 'silent') return local;
+  if (fk === 'silent') return silent();
   if (typeof local === 'string' && typeof remote === 'string') {
     const b = typeof base === 'string' ? base : '';
     if (fk === 'long') {
@@ -220,7 +234,7 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     return local;
   }
   if (isObj(local) && isObj(remote)) {
-    const b = isObj(base) ? base : {};
+    const b = isObj(partsBase) ? partsBase : {};
     const own = (o: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(o, k);
     const out: Record<string, unknown> = {};
     for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
@@ -241,7 +255,7 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   }
   if (hasIds(local) && hasIds(remote)) {
     const byId = (list: { id: string }[]) => new Map(list.map((x) => [x.id, x]));
-    const B = byId(hasIds(base) ? base : []);
+    const B = byId(hasIds(partsBase) ? partsBase : []);
     const L = byId(local);
     const R = byId(remote);
     const out: unknown[] = [];
@@ -427,6 +441,52 @@ export interface MergeOptions {
   limit?: number;
   /** Who merged (the author's name on this device, K5); not part of a record's id. */
   by?: string;
+  /**
+   * The base may not be the remote version's ancestor (#548): a file another program or device replaced with a
+   * copy that went its own way (`mayFollow`). Nothing the remote version lacks or has otherwise than the base is
+   * taken for its deletion or change: what only this side has stays, a difference is kept as both versions.
+   */
+  unsure?: boolean;
+}
+
+/**
+ * Whether `other` can be a later save of `base` (#548): every save counts past the version it was made from
+ * (`nextRev`, a merge past both) and is made after it – a version not past the base's count, or saved before it
+ * (a copy of the file saved before the base was, however many times – autosave counts every pause), went its
+ * own way: the base is not its ancestor. Passing both proves nothing more (a copy saved again after the base);
+ * another device's clock behind only makes a later save look like a copy – merged with nothing lost.
+ */
+export function mayFollow(base: Pick<Project, 'rev'>, other: Pick<Project, 'rev'>): boolean {
+  return (other.rev?.version ?? 0) > (base.rev?.version ?? 0) && (other.rev?.updatedAt ?? 0) > (base.rev?.updatedAt ?? 0);
+}
+
+/**
+ * The remote version with the base's script elements it lacks and the local one still has (#548, `unsure`):
+ * put back after the element before them in the base (with their formatting and revision marks) – unchanged
+ * against the base, so the local side's text decides. Never a deletion of the remote side's taken for one.
+ */
+function withBaseBlocks(base: Project, local: Project, remote: Project): Project {
+  const there = new Set(remote.blocks.map((x) => x.id));
+  const here = new Set(local.blocks.map((x) => x.id));
+  const add = new Set(base.blocks.filter((x) => !there.has(x.id) && here.has(x.id)).map((x) => x.id));
+  if (!add.size) return remote;
+  const blocks = [...remote.blocks];
+  base.blocks.forEach((x, i) => {
+    if (!add.has(x.id)) return;
+    let at = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const k = blocks.findIndex((y) => y.id === base.blocks[j].id);
+      if (k >= 0) {
+        at = k + 1;
+        break;
+      }
+    }
+    blocks.splice(at, 0, { ...x });
+  });
+  const marks = { ...remote.revisions.marks };
+  for (const id of add) if (base.revisions.marks[id]) marks[id] = base.revisions.marks[id];
+  const textMarks = [...(remote.textMarks ?? []), ...(base.textMarks ?? []).filter((m) => add.has(m.blockId))];
+  return { ...remote, blocks, revisions: { ...remote.revisions, marks }, ...(textMarks.length ? { textMarks } : {}) };
 }
 
 /**
@@ -463,6 +523,8 @@ function orderRun<T extends { id: string }>(run: T[], local: Project, remote: Pr
 export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
   // A version of a newer app (#128, D-099): never merged here – the result would lose what this app can't keep.
   if (tooNew(base) || tooNew(local) || tooNew(remote)) throw new NewerVersion();
+  const unsure = !!opts.unsure;
+  if (unsure) remote = withBaseBlocks(base, local, remote);
   // Always inline (D-084): the merge's own documents never have split images, and its direct writes of
   // whole items must never meet references.
   const a = new SyncEngine('inline');
@@ -515,9 +577,17 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     for (const [k, lv] of el) {
       const rv = er.get(k);
       const bv = eb.get(k);
-      if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
+      if (lv === rv || rv === bv) continue;
+      // Absent on the remote side: deleted there – unless the base may not be its ancestor (#548): then it never
+      // had it, and this side's stays (written back over the replay's deletion).
+      if (rv === undefined && (!unsure || bv === undefined)) continue;
+      // Changed only on the remote side – not known when the base may not be its ancestor (both kept below).
+      if (lv === bv && !unsure) continue;
       // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
-      if (k === 'f/plotLines') continue;
+      if (k === 'f/plotLines') {
+        if (rv === undefined) a.doc.getMap<string>('f').set('plotLines', lv);
+        continue;
+      }
       // Locked pages (#345, D-169): one whole value – changed on both sides, this side's (they are where pages
       // start, not text: never merged anchor by anchor).
       if (k === 'f/pageLock') {
@@ -530,6 +600,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // ever added); the same record with different content -> the same choice on every device
       // (the smaller one), as in unionConflicts.
       if ((CONFLICT_COLLECTIONS as readonly string[]).includes(col)) {
+        // (never deleted because one side lacks it – the replay kept it)
+        if (rv === undefined) continue;
         const id = k.slice(slash + 1);
         // A deleted record's mark: only the chosen versions compared (as unionConflicts trims a trace).
         if (col === 'cres' && (el.has(`cgone/${id}`) || er.has(`cgone/${id}`))) {
@@ -552,8 +624,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
       const item = k.slice(slash + 1);
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
-      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
-      const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow, unsure };
+      const merged = rv === undefined ? JSON.parse(lv) : mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
       // The metadata is one item per field in the document (#419): the merged fields written there.
       if (k === 'f/meta') {
         const fields = docEntries(new Map([[k, '']]), isObj(merged) ? merged : {});
@@ -562,7 +634,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         for (const key of [...m.keys()]) if (!fields.has(`meta/${key}`)) m.delete(key);
         continue;
       }
-      if (col === 'rnote' && isObj(merged)) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
+      if (col === 'rnote' && isObj(merged) && rv !== undefined) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
@@ -572,7 +644,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const lockPagesKey = (v: string) => JSON.stringify((JSON.parse(v) as { pages?: { b: string; p: number }[] }).pages?.map((x) => [x.b, x.p]) ?? null);
   const bl = eb.get('f/pageLock');
   const lockKept = el.get('f/pageLock') ?? er.get('f/pageLock');
-  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
+  // (Not the remote side's when the base may not be its ancestor, #548: it never had the lock.)
+  if (bl !== undefined && lockKept !== undefined && (el.get('f/pageLock') === undefined) !== (er.get('f/pageLock') === undefined) && !(unsure && er.get('f/pageLock') === undefined) && lockPagesKey(lockKept) === lockPagesKey(bl)) {
     a.doc.getMap<string>('f').delete('pageLock');
   }
 
@@ -622,7 +695,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const L = byId(local);
   const R = byId(remote);
   const M = byId(merged);
-  const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check, seen, narrow });
+  const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check, seen, narrow, unsure });
   /** Image paragraphs added by the merge (#359, D-177): put in after the loop, under `after`. */
   const extraImages: { after: string | null; block: Project['blocks'][number] }[] = [];
   for (const m of merged.blocks) {
@@ -646,8 +719,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const lm = v ? partMarks(local, v.src.local, m.id) : local.revisions.marks[m.id];
     const rm = v ? partMarks(remote, v.src.remote, m.id) : remote.revisions.marks[m.id];
     const bm = v ? partMarks(base, v.src.base, m.id) : base.revisions.marks[m.id];
-    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
-    const br = fromRemote ? rm : v ? lm : merged.revisions.marks[m.id];
+    // (The base may not be the remote side's ancestor, #548: its marks only for its own text.)
+    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null) && (!unsure || m.text === r.text);
+    // (Not the replay's when the base may not be the remote side's ancestor, #548: it dropped this side's.)
+    const br = fromRemote ? rm : v || unsure ? lm : merged.revisions.marks[m.id];
     const from = fromRemote ? r.text : l.text;
     if (!br) {
       if (v) delete merged.revisions.marks[m.id];
@@ -663,16 +738,19 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     if (col) m.color = col;
     else delete m.color;
     // Dual dialogue (#350, D-170): the side that changed the mark wins (a yes / no – both changing it agree).
-    const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
+    // (The base may not be the remote side's ancestor, #548, and it differs there: a mark set on either side stays.)
+    const dual = unsure && (r.dual ?? 0) !== (o?.dual ?? 0) ? (l.dual === 1 || r.dual === 1 ? 1 : 0) : (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
     if (dual === 1 && m.type === 'character') m.dual = 1;
     else delete m.dual;
     // An image paragraph's picture (#359, D-177): the picture (address and size in pixels) and its width
     // each from the side that changed it. Both replacing it with different pictures: the local one here,
     // the other in an image paragraph of its own right under it – no picture is lost.
-    const img = mergeImage(o?.img, l.img, r.img);
+    // The base may not be the remote side's ancestor (#548) and its picture differs there: both pictures kept.
+    const oi = unsure && !same(r.img ?? null, o?.img ?? null) ? undefined : o?.img;
+    const img = mergeImage(oi, l.img, r.img);
     if (img && m.type === 'image') {
       m.img = img;
-      if (l.img && r.img && o?.img && l.img.src !== o.img.src && r.img.src !== o.img.src && l.img.src !== r.img.src) {
+      if (l.img && r.img && l.img.src !== r.img.src && (oi ? l.img.src !== oi.src && r.img.src !== oi.src : unsure)) {
         extraImages.push({ after: m.id, block: { id: `${m.id}.${r.img.src.slice(2, 10)}`, type: 'image', text: '', img: r.img } });
       }
     } else delete m.img;
@@ -694,9 +772,23 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const o = B.get(m.id);
       const l = L.get(m.id);
       const r = R.get(m.id);
-      if (!ap.views.has(m.id) && o && l && r && (l.text === o.text || r.text === o.text)) {
+      // (Not by the local side's text when the base may not be the remote side's ancestor, #548.)
+      if (!ap.views.has(m.id) && o && l && r && (r.text === o.text || (!unsure && l.text === o.text))) {
         const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
-        const spans = mergeSpans(fit(fmtBase, o.text), fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text);
+        const bs = fit(fmtBase, o.text);
+        const rs = fit(sides[2][0], r.text);
+        // Formatting the remote side has otherwise than the base that may not be its ancestor (#548): both
+        // sides' kept (nothing either side has is taken for the other's removal).
+        const spans = mergeSpans(unsure && spansKey(bs) !== spansKey(rs) ? [] : bs, fit(sides[1][0], l.text), rs, m.text);
+        if (spans.length) fitted.set(m.id, spans);
+        continue;
+      }
+      // Both texts kept when the base may not be the remote side's ancestor (#548): this side's formatting
+      // moved onto the merged text (the other version's text is in a marker, unformatted) – never the replay's.
+      if (unsure && !ap.views.has(m.id) && l && r && (sides[1][0].has(m.id) || l.text === r.text)) {
+        const fit = (by: Map<string, Span[]>, from: string) => shiftMarks(by.get(m.id) ?? [], from, m.text);
+        // (The same text on both sides: both sides' formatting.)
+        const spans = l.text === r.text ? mergeSpans([], fit(sides[1][0], l.text), fit(sides[2][0], r.text), m.text) : fit(sides[1][0], l.text);
         if (spans.length) fitted.set(m.id, spans);
         continue;
       }
@@ -739,7 +831,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
           // Its character with the words around it (at least 8 characters – near the start of the text too).
           const ctx = o.text.slice(Math.max(0, n.s - 7), Math.max(n.s + 1, 8));
           if (!ctx.trim()) continue;
-          if ((l && !localNotes.has(n.n.id) && l.text.includes(ctx)) || (r && !remoteNotes.has(n.n.id) && r.text.includes(ctx))) gone.add(n.n.id);
+          // (Never the remote side's lack of it when the base may not be its ancestor, #548.)
+          if ((l && !localNotes.has(n.n.id) && l.text.includes(ctx)) || (!unsure && r && !remoteNotes.has(n.n.id) && r.text.includes(ctx))) gone.add(n.n.id);
         }
         const markers = /⟦|\{\{/.test(m.text) ? findMarkers(m.text) : [];
         let spans = fitted.get(m.id) ?? [];

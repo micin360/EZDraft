@@ -47,7 +47,7 @@ import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/p
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
-import { laterBranchLink, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { laterBranchLink, mayFollow, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -2811,7 +2811,11 @@ export class ProjectStore {
             if (disk !== base.content && tryParse(disk) && (!sameShared(parse(disk), toWrite) || laterBranchLink(toWrite, parse(disk)))) {
               if (!otherWindow) tellOlder(`local:${dir}/${file}`, olderSince(base.content, disk));
               const snapshot = toWrite;
-              const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });
+              // A file replaced by a copy that went its own way (#548: copied before this window's last save) is
+              // not past the base's count: the base isn't its ancestor – nothing it lacks counts as deleted there.
+              const baseP = parse(base.content);
+              const diskP = parse(disk);
+              const res = merge3(baseP, snapshot, diskP, { by: authorTag(), unsure: !mayFollow(baseP, diskP) });
               toWrite = res.project;
               // The other image can't be kept on the device (storage full / unavailable): the file's version
               // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
