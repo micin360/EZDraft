@@ -223,7 +223,7 @@ export class TranslationView {
     const p = this.host.project();
     const g = progress(p, this.language);
     if (!g.total) return `Překlad – ${langLabel(this.language)}`;
-    return `${langLabel(this.language)}: přeloženo ${g.done} z ${g.total} odstavců${g.stale ? ` · ${g.stale} se změněným originálem` : ''}`;
+    return `${langLabel(this.language)}: přeloženo ${g.done} z ${g.total} ${g.total === 1 ? 'odstavce' : 'odstavců'}${g.stale ? ` · ${g.stale} se změněným originálem` : ''}`;
   }
 
   setLang(l: string) {
@@ -420,7 +420,7 @@ export class TranslationView {
       this.history.seal();
       this.render();
       if (r === 'full') this.host.say(TR_FULL_MSG);
-      else this.host.say(r ? `Strojově přeloženo ${r} ${plural(r, 'odstavec', 'odstavce', 'odstavců')} (${mtLabel(provider)}). Zpět (Ctrl+Z) vrátí celý překlad scény.` : 'Strojový překlad nic nezměnil.');
+      else this.host.say(r ? `Strojově ${plural(r, 'přeložen', 'přeloženy', 'přeloženo')} ${r} ${plural(r, 'odstavec', 'odstavce', 'odstavců')} (${mtLabel(provider)}). Zpět (Ctrl+Z) vrátí celý překlad scény.` : 'Strojový překlad nic nezměnil.');
     } catch (e) {
       this.host.say(mtErrorText(asMtError(e).code, mtProvider()));
     } finally {
@@ -774,7 +774,7 @@ export function fillTextLangs(select: HTMLSelectElement, p: Project, source: str
   select.replaceChildren(opt(`Originál (${langLabel(source)})`, ''));
   for (const l of langs) {
     const g = progress(p, l);
-    select.append(opt(`Překlad – ${langLabel(l)} (${g.done} z ${g.total} odstavců)`, l));
+    select.append(opt(`Překlad – ${langLabel(l)} (${g.done} z ${g.total} ${g.total === 1 ? 'odstavce' : 'odstavců'})`, l));
   }
   select.value = langs.includes(chosen) ? chosen : '';
   const label = select.closest<HTMLElement>('label');

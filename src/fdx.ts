@@ -498,7 +498,7 @@ export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>
 /** What the import should tell the user (null = nothing). */
 export function importNote(p: ParsedFdx): string | null {
   const parts: string[] = [];
-  if (p.numbered > 0 && !p.sceneLock && !p.plainNumbers) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} scén${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
+  if (p.numbered > 0 && !p.sceneLock && !p.plainNumbers) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} ${p.scenes === 1 ? 'scény' : 'scén'}${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
   if (p.format) parts.push(`Úprava ze souboru: šablona formátu ${formatSpec(p.format).name} (změníte ji v Soubor › Stránky › Šablona formátu).`);
   else if (p.otherLayout) parts.push('Úprava prvků v souboru neodpovídá filmu (např. divadelní hra) – šablonu formátu zvolíte v Soubor › Stránky › Šablona formátu.');
   if (p.unknown > 0) parts.push(p.unknown === 1 ? '1 odstavec neznámého typu je ve scénáři jako akce.' : `${p.unknown} ${p.unknown < 5 ? 'odstavce' : 'odstavců'} neznámého typu ${p.unknown < 5 ? 'jsou' : 'je'} ve scénáři jako akce.`);

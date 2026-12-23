@@ -259,7 +259,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
             if (!ok) return;
             pick.hidden = true;
             say.textContent = added
-              ? `Přidáno ${added} ${added === 1 ? 'člověk' : added < 5 ? 'lidé' : 'lidí'}${over ? `, ${over} se nevešlo (nejvýš ${MAX_PEOPLE})` : ''}.`
+              ? `${added === 1 ? 'Přidán 1 člověk' : added < 5 ? `Přidáni ${added} lidé` : `Přidáno ${added} lidí`}${over ? `, ${over} se nevešlo (nejvýš ${MAX_PEOPLE})` : ''}.`
               : 'Všichni z toho projektu už v seznamu jsou.';
           });
           pick.append(sel, go);

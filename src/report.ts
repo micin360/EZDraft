@@ -10,6 +10,9 @@ import { formatDate, getAuthor } from './identity';
 import { placeLabel } from './conflicts';
 import { plainCiteText } from './textrefs';
 
+/** „1 otevřená“, „2 otevřené“, „5 otevřených“ (a note; #485). */
+export const openNotes = (n: number) => `${n} ${n === 1 ? 'otevřená' : n >= 2 && n <= 4 ? 'otevřené' : 'otevřených'}`;
+
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ').trim();
 
 function thread(comments: Comment[], indent = '  '): string[] {
@@ -50,7 +53,7 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
   };
   const notes = [...p.notes].sort((a, b) => (blockOrder.get(a.blockId) ?? 1e9) - (blockOrder.get(b.blockId) ?? 1e9) || a.start - b.start);
   const open = notes.filter((n) => !n.resolved).length;
-  out.push(`## ScriptNotes (${open} otevřených z ${notes.length})`, '');
+  out.push(`## ScriptNotes (${openNotes(open)} z ${notes.length})`, '');
   if (!notes.length) out.push('_Žádné poznámky._', '');
   for (const n of notes) {
     const s = sceneOf(n.blockId);
