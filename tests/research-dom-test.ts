@@ -272,6 +272,22 @@ eq('search filters the notes (also by text and quote)', items().sort(), ['Citát
   view.undo();
   view.undo();
   eq('Zpět: the note and the title back', [researchOf(p).notes.length, researchOf(p).notes.some((n) => n.title === was)], [n0, true]);
+  // A change that came while typing (a colleague's note) is drawn after the press is released, never during it.
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  field('title').focus();
+  const extra = addNote(p, { title: 'Od kolegy' });
+  view.refresh();
+  const zot = bar.querySelector<HTMLButtonElement>('.rs-zotero')!;
+  zot.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  zot.focus();
+  await settle();
+  const during = items().includes('Od kolegy');
+  zot.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  await settle();
+  eq('a change while typing: not drawn while the mouse is pressed, drawn after the release', [during, items().includes('Od kolegy')], [false, true]);
+  researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra.id);
+  await blur();
+  view.refresh();
 }
 
 // ---- read-only (an older app's level, D-114)
