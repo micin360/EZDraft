@@ -17,6 +17,7 @@ import {
   mtText,
   MtError,
   sceneWork,
+  sentState,
   setConsent,
   setMtProvider,
   translateItems,
@@ -93,6 +94,12 @@ class Mem {
     const om = project();
     blk(om, 's2').text = 'OMITTED';
     eq('an omitted scene’s heading never', sceneWork(om, { start: 6, end: 8 }, 'en', false).items.map((x) => x.id), ['a2']);
+    const edge = project();
+    blk(edge, 'a1').text = 'x'.repeat(MT_CALL_CHARS);
+    eq('a paragraph of exactly 30 000 characters: sent', sceneWork(edge, scene1, 'en', false).items.some((x) => x.id === 'a1'), true);
+    const ctl = project();
+    blk(ctl, 'a1').text = '\u0085';
+    eq('a paragraph of control characters only: never sent', sceneWork(ctl, scene1, 'en', false).items.some((x) => x.id === 'a1'), false);
     const long = project();
     blk(long, 'a1').text = 'x'.repeat(MT_CALL_CHARS + 1);
     const lw = sceneWork(long, scene1, 'en', false);
@@ -156,6 +163,27 @@ class Mem {
     const full = project();
     full.translations = Array.from({ length: 100_000 }, (_, i) => ({ id: `en:x${i}`, b: `x${i}`, l: 'en', text: 'a' }));
     eq('the project’s translations full: said, nothing cut', applyMt(full, 'en', [{ id: 'a1', text: 'Petr vaří.' }], new Map([['a1', 'Petr cooks.']]), false), 'full');
+    // Full halfway: the first (an edit of a record) fits, the second (a new one) does not – nothing kept.
+    const half = project();
+    half.translations = Array.from({ length: 99_999 }, (_, i) => ({ id: `en:x${i}`, b: `x${i}`, l: 'en', text: 'a' }));
+    setTranslation(half, 'en', blk(half, 'a1'), 'Old.');
+    eq('full halfway: all or nothing', [applyMt(half, 'en', [{ id: 'a1', text: 'Petr vaří.' }, { id: 'd1', text: 'Dobré ráno.' }], new Map([['a1', 'New.'], ['d1', 'Morning.']]), true), trMap(half, 'en').get('a1')?.text, half.translations.length], ['full', 'Old.', 100_000]);
+    // „Přepsat i hotové“ with what was sent: a translation changed while waiting is kept.
+    const ow = project();
+    setTranslation(ow, 'en', blk(ow, 'a1'), 'Before.');
+    const its = sceneWork(ow, scene1, 'en', true).items;
+    const sent = sentState(ow, 'en', its);
+    setTranslation(ow, 'en', blk(ow, 'a1'), 'Changed while waiting.');
+    const r3 = new Map(its.map((x) => [x.id, `EN ${x.text}`]));
+    eq('overwrite keeps a translation changed while waiting', [applyMt(ow, 'en', its, r3, true, sent), trMap(ow, 'en').get('a1')?.text, trMap(ow, 'en').get('d1')?.text], [3, 'Changed while waiting.', 'EN Dobré ráno.']);
+    const kept = project();
+    setTranslation(kept, 'en', blk(kept, 'a1'), 'Done.');
+    eq('an empty answer never clears a translation (also overwriting)', [applyMt(kept, 'en', [{ id: 'a1', text: 'Petr vaří.' }], new Map([['a1', ' ']]), true), trMap(kept, 'en').get('a1')?.text], [0, 'Done.']);
+    const cr = project();
+    blk(cr, 'a1').text = 'Petr\u000bvaří.';
+    const crw = sceneWork(cr, scene1, 'en', false).items;
+    applyMt(cr, 'en', crw, new Map(crw.map((x) => [x.id, 'T'])), false);
+    eq('the fingerprint of the original (not of the text sent): current', [crw.find((x) => x.id === 'a1')?.text, stateOf(blk(cr, 'a1'), trMap(cr, 'en').get('a1'))], ['Petr vaří.', 'done']);
   }
 
   // ---- the device's choices: the service, the consent per project and service (never in the project)
@@ -182,7 +210,7 @@ class Mem {
 
   // ---- errors: Czech, what to do, never the service's text
   {
-    const codes: MtErrorCode[] = ['refused', 'no-key', 'bad-key', 'quota', 'rejected', 'service', 'offline', 'timeout', 'too-big', 'unsupported'];
+    const codes: MtErrorCode[] = ['refused', 'no-key', 'bad-key', 'quota', 'rejected', 'service', 'offline', 'timeout', 'too-big', 'unsupported', 'busy'];
     const texts = codes.flatMap((c) => [mtErrorText(c, 'deepl'), mtErrorText(c, 'google')]);
     eq('every error has its text', texts.every((t) => t.length > 10), true);
     eq('Google’s refused key names its daily limit too', mtErrorText('bad-key', 'google').includes('limit'), true);

@@ -193,6 +193,97 @@ g.__TAURI_INTERNALS__ = {
   eq('another project meanwhile: nothing applied', [/jiný projekt/.test(last()), trMap(project, 'en').size], [true, 0]);
 }
 
+// ---- G4: one at a time, same language, read-only, Esc, the project or the scene changing during the dialog
+{
+  const fresh = (blocks: Block[]) => {
+    project = newProject(blocks);
+    view.load();
+  };
+  const sentTexts = (from: number) => calls.slice(from).filter((c) => c.cmd === 'mt_translate').map((c) => c.args.texts);
+  keychain.set('translate', FAKE_KEY);
+  fresh([B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.'), B('s2', 'scene', 'EXT. LES - NOC'), B('a2', 'action', 'Tma.')]);
+  let at = calls.length;
+  const run1 = view.machineTranslate('a2');
+  await view.machineTranslate('a2');
+  eq('a second run while one is open: told, one dialog', [/už běží/.test(last()), document.querySelectorAll('dialog.tr-mt-dialog').length <= 1], [true, true]);
+  await settle(50);
+  dlg()!.dispatchEvent(new Event('cancel'));
+  dlg()!.close();
+  await run1;
+  eq('Esc: nothing sent', sentTexts(at), []);
+  view.setLang('cs');
+  await view.machineTranslate('a1');
+  eq('the translation in the script’s language: told, no dialog', [/stejný jako jazyk scénáře/.test(last()), dlg()], [true, null]);
+  view.setLang('en');
+  readOnly = true;
+  await view.machineTranslate('a1');
+  eq('read-only: told, no dialog', [/jen pro čtení/.test(last()), dlg()], [true, null]);
+  readOnly = false;
+  // A collaborator adds paragraphs while the dialog is open: the scene by its heading, only what it counted.
+  at = calls.length;
+  const run2 = view.machineTranslate('a2');
+  await settle(50);
+  project.blocks.unshift(B('z0', 'action', 'Nový úvod.'));
+  project.blocks.push(B('a3', 'action', 'Nový odstavec.'));
+  await submit();
+  await run2;
+  eq('paragraphs added meanwhile: the scene by its heading, only those the dialog counted', sentTexts(at), [['EXT. LES - NOC', 'Tma.']]);
+  // Another project opened while the dialog is open (the same paragraph ids): nothing sent.
+  at = calls.length;
+  const run3 = view.machineTranslate('a1');
+  await settle(50);
+  fresh([B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.'), B('s2', 'scene', 'EXT. LES - NOC'), B('a2', 'action', 'Tma.')]);
+  await submit();
+  await run3;
+  eq('another project during the dialog: nothing sent, nothing applied', [sentTexts(at), trMap(project, 'en').size, /nic se neodeslalo/.test(last())], [[], 0, true]);
+  // … and while waiting for the service (same ids): the answer dropped.
+  let release = () => {};
+  hold = new Promise<void>((r) => (release = r));
+  const run4 = view.machineTranslate('a1');
+  await settle(50);
+  await submit();
+  fresh([B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.')]);
+  release();
+  hold = null;
+  await run4;
+  eq('another project with the same ids while waiting: nothing applied', trMap(project, 'en').size, 0);
+  // Before the first scene, and a script without scenes.
+  fresh([B('p0', 'action', 'Úvod.'), B('s1', 'scene', 'INT. KUCHYNĚ - DEN'), B('a1', 'action', 'Petr vaří.')]);
+  at = calls.length;
+  const run5 = view.machineTranslate('p0');
+  await settle(50);
+  eq('before the first scene: that part', /úvod před první scénou/.test(dlg()?.textContent ?? ''), true);
+  await submit();
+  await run5;
+  eq('… only it sent', sentTexts(at), [['Úvod.']]);
+  fresh([B('x1', 'action', 'Jedna.'), B('x2', 'action', 'Dvě.')]);
+  at = calls.length;
+  const run6 = view.machineTranslate();
+  await settle(50);
+  eq('a script without scenes: the whole script', /celý scénář/.test(dlg()?.textContent ?? ''), true);
+  await submit();
+  await run6;
+  eq('… all of it sent', sentTexts(at), [['Jedna.', 'Dvě.']]);
+}
+
+// ---- the key dialog: a key of a wrong shape and another service without its own key keep it open
+{
+  const p = view.mtSetup();
+  await settle(50);
+  const input = dlg()!.querySelector<HTMLInputElement>('input[type="password"]')!;
+  input.value = 'short';
+  await submit(false);
+  eq('a key of a wrong shape: the dialog stays, the key kept as it was', [!!dlg(), keychain.get('translate') === FAKE_KEY, /správný tvar/.test(dlg()?.textContent ?? '')], [true, true, true]);
+  input.value = '';
+  const sel = dlg()!.querySelector<HTMLSelectElement>('select')!;
+  sel.value = 'google';
+  sel.dispatchEvent(new Event('change'));
+  await submit(false);
+  eq('another service without a key of its own: the dialog stays', [!!dlg(), localStorage.getItem(MT_PROVIDER_KEY)], [true, 'deepl']);
+  await cancel();
+  await p;
+}
+
 delete g.__TAURI_INTERNALS__;
 delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
 localStorage.removeItem(MT_CONSENT_KEY);

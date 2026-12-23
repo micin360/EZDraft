@@ -29,8 +29,6 @@ export const MT_CONSENT_KEY = 'aidraft.mt.consent';
 /** One call (src-tauri/src/mt.rs checks the same): at most 50 texts and 30 000 characters. */
 export const MT_CALL_TEXTS = 50;
 export const MT_CALL_CHARS = 30_000;
-/** At most this many characters of one scene (a longer one is translated in parts – the user picks less). */
-export const MT_SCENE_CHARS = 200_000;
 
 // ------------------------------------------------------------------ languages
 
@@ -53,7 +51,10 @@ export function mtLang(provider: MtProvider, tag: string, role: 'source' | 'targ
 /** A paragraph sent: its id and the original's text as sent (its fingerprint marks the translation). */
 export interface MtItem {
   id: string;
+  /** The text sent (characters the service refuses as spaces). */
   text: string;
+  /** The original as the script has it (its fingerprint marks the translation); absent = `text`. */
+  orig?: string;
 }
 
 /** Characters the service would refuse (control characters but line breaks and tabs) as spaces. */
@@ -80,7 +81,7 @@ export function sceneWork(p: Pick<Project, 'blocks' | 'translations'>, range: { 
   const map = trMap(p, lang);
   const out: SceneWork = { items: [], done: 0, tooLong: 0, chars: 0 };
   for (const b of p.blocks.slice(range.start, range.end)) {
-    if (!translatable(b)) continue;
+    if (!translatable(b) || !mtText(b.text).trim()) continue;
     if (stateOf(b, map.get(b.id)) === 'done') {
       out.done++;
       if (!overwrite) continue;
@@ -91,7 +92,7 @@ export function sceneWork(p: Pick<Project, 'blocks' | 'translations'>, range: { 
       out.tooLong++;
       continue;
     }
-    out.items.push({ id: b.id, text });
+    out.items.push({ id: b.id, text, orig: b.text });
     out.chars += n;
   }
   return out;
@@ -118,8 +119,8 @@ export function mtCalls(items: readonly MtItem[]): MtItem[][] {
 
 // ------------------------------------------------------------------ the call
 
-export type MtErrorCode = 'refused' | 'no-key' | 'bad-key' | 'quota' | 'rejected' | 'service' | 'offline' | 'timeout' | 'too-big' | 'unsupported';
-const CODES: readonly MtErrorCode[] = ['refused', 'no-key', 'bad-key', 'quota', 'rejected', 'service', 'offline', 'timeout', 'too-big', 'unsupported'];
+export type MtErrorCode = 'refused' | 'no-key' | 'bad-key' | 'quota' | 'rejected' | 'service' | 'offline' | 'timeout' | 'too-big' | 'unsupported' | 'busy';
+const CODES: readonly MtErrorCode[] = ['refused', 'no-key', 'bad-key', 'quota', 'rejected', 'service', 'offline', 'timeout', 'too-big', 'unsupported', 'busy'];
 
 /** An error of the service as a code (its text is never shown – it could repeat the texts or the key). */
 export class MtError extends Error {
@@ -138,8 +139,8 @@ export function mtErrorText(code: MtErrorCode, provider: MtProvider): string {
       return `Klíč pro ${s} není v tomto zařízení uložený – zadejte ho v Překlad › ⋯ › Strojový překlad – služba a klíč.`;
     case 'bad-key':
       return provider === 'google'
-        ? `${s} klíč odmítl nebo je vyčerpaný denní limit – zkontrolujte klíč a limity v Google Cloud Console.`
-        : `${s} klíč odmítl – zkontrolujte ho v Překlad › ⋯ › Strojový překlad – služba a klíč.`;
+        ? `${s} klíč odmítl nebo je vyčerpaný denní limit – zkontrolujte klíč (patří ke zvolené službě?) a limity v Google Cloud Console.`
+        : `${s} klíč odmítl – zkontrolujte, že patří ke zvolené službě (Překlad › ⋯ › Strojový překlad – služba a klíč).`;
     case 'quota':
       return `${s}: vyčerpaný limit znaků nebo příliš mnoho požadavků – zkuste to později nebo zkontrolujte účet u služby.`;
     case 'rejected':
@@ -152,6 +153,8 @@ export function mtErrorText(code: MtErrorCode, provider: MtProvider): string {
       return `Odpověď služby ${s} je příliš velká.`;
     case 'unsupported':
       return 'Strojový překlad je v aplikaci pro Windows.';
+    case 'busy':
+      return 'Strojový překlad už běží – počkejte, až doběhne.';
     case 'refused':
       return 'Tento text nebo jazyk nejde poslat k překladu.';
     default:
@@ -196,21 +199,39 @@ export async function translateItems(items: readonly MtItem[], provider: MtProvi
   return out;
 }
 
+/** The translations of the items as they are when sent (`applyMt` keeps one changed since). */
+export function sentState(p: Pick<Project, 'translations'>, lang: string, items: readonly MtItem[]): Map<string, string | undefined> {
+  const map = trMap(p, lang);
+  return new Map(items.map((x) => [x.id, map.get(x.id)?.text]));
+}
+
 /**
  * Puts the answers into the project (the caller makes it one step of Zpět): each by its paragraph's id with
- * the fingerprint of the text sent – a paragraph changed meanwhile shows „Originál se změnil“; a deleted one is
- * skipped; one translated meanwhile is kept unless `overwrite`. 'full' = the project's translations are full.
+ * the fingerprint of the original sent – a paragraph changed meanwhile shows „Originál se změnil“; a deleted
+ * one is skipped; one translated meanwhile is kept (without `overwrite` any translated one; with `sent`, any
+ * whose translation changed since it was sent – also with `overwrite`). 'full' = the project's translations
+ * are full: nothing is put back (all or nothing).
  */
-export function applyMt(p: Project, lang: string, items: readonly MtItem[], results: ReadonlyMap<string, string>, overwrite: boolean): number | 'full' {
+export function applyMt(p: Project, lang: string, items: readonly MtItem[], results: ReadonlyMap<string, string>, overwrite: boolean, sent?: ReadonlyMap<string, string | undefined>): number | 'full' {
   const blocks = new Map<string, Block>(p.blocks.map((b) => [b.id, b]));
+  const saved = p.translations ? p.translations.slice() : null;
   let n = 0;
   for (const it of items) {
     const text = results.get(it.id);
     const b = blocks.get(it.id);
     if (text === undefined || !b || !text.trim()) continue;
-    if (!overwrite && stateOf(b, trMap(p, lang).get(it.id)) === 'done') continue;
-    const r = setTranslation(p, lang, { id: it.id, text: it.text }, text);
-    if (r === 'full') return 'full';
+    const now = trMap(p, lang).get(it.id);
+    if (sent && sent.has(it.id) && sent.get(it.id) !== now?.text) continue;
+    if (!overwrite && stateOf(b, now) === 'done') continue;
+    const r = setTranslation(p, lang, { id: it.id, text: it.orig ?? it.text }, text);
+    if (r === 'full') {
+      // (no spread: a full project has 100 000 records – too many arguments for one call)
+      if (p.translations) {
+        p.translations.length = 0;
+        for (const x of saved ?? []) p.translations.push(x);
+      }
+      return 'full';
+    }
     if (r) n++;
   }
   return n;

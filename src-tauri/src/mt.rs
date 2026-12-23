@@ -47,6 +47,8 @@ pub enum MtError {
     Timeout,
     TooBig,
     Unsupported,
+    /// Another call is running (one at a time).
+    Busy,
 }
 
 /// A language as the service takes it: DeepL `DE`, `EN-GB`, `PT-BR`, `ZH-HANS`; Google `de`, `pt-BR`, `zh-CN`.
@@ -78,6 +80,26 @@ pub fn texts_ok(texts: &[String]) -> bool {
     n <= MAX_CHARS
 }
 
+/// A DeepL key's shape: a UUID (hex 8-4-4-4-12), a Free account's with `:fx`.
+pub fn looks_deepl(key: &str) -> bool {
+    let k = key.strip_suffix(":fx").unwrap_or(key);
+    let parts: Vec<&str> = k.split('-').collect();
+    parts.len() == 5 && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A Google API key's shape: it starts with `AIza`.
+pub fn looks_google(key: &str) -> bool {
+    key.starts_with("AIza")
+}
+
+/// A key that plainly belongs to the other service is never sent (it would go to another company).
+pub fn key_fits(provider: Provider, key: &str) -> bool {
+    match provider {
+        Provider::Deepl => !looks_google(key),
+        Provider::Google => !looks_deepl(key),
+    }
+}
+
 /// DeepL's address by the key: a Free account's key ends with `:fx`.
 pub fn deepl_url(key: &str) -> &'static str {
     if key.ends_with(":fx") {
@@ -90,6 +112,7 @@ pub fn deepl_url(key: &str) -> &'static str {
 fn client() -> Result<reqwest::Client, MtError> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
         .timeout(TIMEOUT)
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
@@ -101,6 +124,9 @@ fn client() -> Result<reqwest::Client, MtError> {
 pub fn request(client: &reqwest::Client, provider: Provider, source: &str, target: &str, texts: &[String], key: &str) -> Result<reqwest::Request, MtError> {
     if !lang_ok(provider, source) || !lang_ok(provider, target) || !texts_ok(texts) {
         return Err(MtError::Refused);
+    }
+    if !key_fits(provider, key) {
+        return Err(MtError::BadKey);
     }
     let (url, header, value, body) = match provider {
         Provider::Deepl => (
@@ -147,6 +173,24 @@ pub fn parse(provider: Provider, body: &str, count: usize) -> Result<Vec<String>
     list.iter().map(|x| x.get(field).and_then(|t| t.as_str()).map(str::to_owned).ok_or(MtError::Service)).collect()
 }
 
+/// One call at a time (the page calls one after another; a second one at once is refused).
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Running;
+impl Running {
+    fn start() -> Result<Running, MtError> {
+        if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Err(MtError::Busy)
+        } else {
+            Ok(Running)
+        }
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 fn send_error(e: &reqwest::Error) -> MtError {
     if e.is_timeout() {
         MtError::Timeout
@@ -164,6 +208,7 @@ pub async fn mt_translate<R: tauri::Runtime>(app: tauri::AppHandle<R>, provider:
     if !lang_ok(provider, &source) || !lang_ok(provider, &target) || !texts_ok(&texts) {
         return Err(MtError::Refused);
     }
+    let _running = Running::start()?;
     let client = client()?;
     // The key is read from the keychain only here and goes only into this request's header.
     let store = secrets::SystemStore::of_app(&app);
@@ -287,6 +332,24 @@ mod tests {
         assert_eq!(request(&c, Provider::Google, "cs", "de", &[], FAKE_GOOGLE).unwrap_err(), MtError::Refused);
         assert_eq!(request(&c, Provider::Google, "cs", "de\",\"x", &t(&["x"]), FAKE_GOOGLE).unwrap_err(), MtError::Refused);
         assert_eq!(request(&c, Provider::Google, "cs", "de", &t(&["x"]), "bad\nkey").unwrap_err(), MtError::NoKey);
+    }
+
+    #[test]
+    fn a_key_of_the_other_service_is_never_sent() {
+        let c = client().unwrap();
+        assert!(looks_deepl(FAKE_FREE) && looks_deepl(FAKE_PRO) && !looks_deepl(FAKE_GOOGLE));
+        let google_shaped = "AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE000";
+        assert_eq!(request(&c, Provider::Deepl, "CS", "DE", &t(&["x"]), google_shaped).unwrap_err(), MtError::BadKey);
+        assert_eq!(request(&c, Provider::Google, "cs", "de", &t(&["x"]), FAKE_FREE).unwrap_err(), MtError::BadKey);
+        assert_eq!(request(&c, Provider::Google, "cs", "de", &t(&["x"]), google_shaped).unwrap().url().as_str(), GOOGLE);
+    }
+
+    #[test]
+    fn one_call_at_a_time() {
+        let a = Running::start().unwrap();
+        assert_eq!(Running::start().err(), Some(MtError::Busy));
+        drop(a);
+        assert!(Running::start().is_ok());
     }
 
     #[test]
