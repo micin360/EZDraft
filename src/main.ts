@@ -1103,7 +1103,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
-  sharedPid: () => (cloud.isGuest ? (cloud.info?.pid ?? null) : null),
+  sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
     showView('beats');
@@ -2667,7 +2667,10 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
-  hidden: () => sprintSayPending(),
+  hidden: () => {
+    sprintSayPending();
+    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+  },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
@@ -2693,6 +2696,8 @@ const hub = new ProjectsHub({
     if (!(await beforeSwitch())) return;
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
+    // Its shared content shown now: the script status remembered for its card (#566).
+    if (cloud.guestPidShown) workApp?.remember();
   },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {

@@ -3506,6 +3506,15 @@ for (const role of ['owner', 'editor'] as const) {
     await until(() => !readOnly);
     eq('#559 access back: editable again, said', [readOnly, s.noAccess, s.isConnected, alerts.some((a) => a.includes('se vrátil'))], [false, '', true, true]);
     eq('#559 … the status shows editing again', statusEl().textContent.includes('úpravy · synchronizováno'), true);
+    // #566 b: the transport's listeners ended, the access unchanged – the session connects again by itself (stop,
+    // start), nothing said, still editable.
+    {
+      const before = t.starts;
+      alerts.length = 0;
+      t.h!.reconnect!();
+      await until(() => t.starts > before && s.isConnected);
+      eq('#566 b: asked to listen again – connected again, nothing said, editable', [t.starts - before, s.isConnected, readOnly, alerts.length], [1, true, false, 0]);
+    }
     // #566: lost while the Projects page is over the project – no message now (the status and read-only still
     // follow); said when the user goes back to it („Pokračovat“), once; never after the project was left.
     hubShown = true;

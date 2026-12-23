@@ -220,11 +220,14 @@ eq('read-only project: nothing added, no step, said why', [ro.addSuggested(), wo
   const guest = new WorkApp({ ...app['host'], project: () => g, locKey: () => null, sharedPid: () => 'pGuest566' });
   guest.remember();
   eq('#566: the guest\'s card gets the script status of the shared project', getSetting('hubStatus')['share:pGuest566']?.n, 'Hotovo');
+  // Before the shared state is known: the status remembered from before stays (never cleared by an empty project).
+  const { setSetting } = await import('../src/settings');
+  setSetting('hubStatus', { ...getSetting('hubStatus'), 'share:pGuest566b': { n: 'Hotovo', c: '#2e7d32' } });
   const unknown = newProject();
   delete unknown.work;
   const early = new WorkApp({ ...app['host'], project: () => unknown, locKey: () => null, sharedPid: () => 'pGuest566b' });
   early.remember();
-  eq('#566: before the shared state is known – nothing remembered', getSetting('hubStatus')['share:pGuest566b'], undefined);
+  eq('#566: before the shared state is known – the status remembered before stays', getSetting('hubStatus')['share:pGuest566b']?.n, 'Hotovo');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

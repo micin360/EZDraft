@@ -554,6 +554,11 @@ export class CloudController {
     return !!this.session;
   }
 
+  /** A colleague's shared project whose shared content is shown now: its id (the guest's card status, #566). */
+  get guestPidShown(): string | null {
+    return this.isGuest && this.loaded ? (this.info?.pid ?? null) : null;
+  }
+
   /** Viewing / editing someone else's shared project (it is saved in their copy, not ours). */
   get isGuest(): boolean {
     return !!this.info && !this.info.local && this.info.role !== 'owner';
@@ -839,11 +844,13 @@ export class CloudController {
           if (this.host.hubShown?.()) this.accessNotice = { s, text };
           else void notify(text);
         } else {
+          // The loss never said (the Projects page was shown): its return is not said either.
+          const unseen = this.accessNotice?.s === s;
           this.accessNotice = null;
           // Connected again: the safe read-only modes stay said (as in `status`); editing is promised only when it is.
           if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
           else this.setStatus('online');
-          if (s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
+          if (!unseen && s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
             void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
         }
       },
