@@ -219,5 +219,79 @@ board.workChanged();
 await settle();
 eq('a deleted status: no chip on the act', chip(colHead()), null);
 
+// ------------------------------------------------------------------ 3. follow-up of the manual test (#525)
+const live = () => (board['phLive'] as HTMLElement).textContent;
+const fsel = () => (bar.querySelector<HTMLSelectElement>('.bb-status-filter') ?? host.querySelector<HTMLSelectElement>('.bb-status-filter'))!;
+const cur = () => board['data'] as typeof data;
+board['setMode']('timeline');
+await settle();
+
+// „Otevřít kartičku …“ from the editor while the filter hides it: the select and the screen reader say
+// „Všechny stavy“ at once (it kept the old status until the next view).
+await filter(review);
+board.revealBeat(C.id);
+await settle();
+eq('reveal under the filter: the select shows „Všechny stavy“, the screen reader hears the filter is off', [fsel().value, fsel().selectedOptions[0]?.textContent, live(), shown().includes(C.id)], ['', 'Všechny stavy', 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.', true]);
+
+// A new card under the filter (+ Beat): never vanishes unexplained – the filter goes off with a notice.
+await filter(done);
+const before = new Set(cur().beats.map((b) => b.id));
+[...bar.querySelectorAll<HTMLButtonElement>('button'), ...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '+ Beat')!.click();
+await settle();
+const made = cur().beats.find((b) => !before.has(b.id));
+eq('+ Beat under „Stav: Hotovo“: the card made, selected and shown, the filter off in the select, said', [
+  !!made,
+  (board['sel'] as { id?: string } | null)?.id === made?.id,
+  !!made && shown().includes(made.id),
+  board['statusFilter'],
+  fsel().value,
+  (board['notice'] as HTMLElement).textContent?.startsWith('Nová kartička nemá stav vybraný ve filtru'),
+], [true, true, true, '', '', true]);
+// … under „Bez stavu“ it is shown anyway: the filter stays.
+await filter('-');
+const before2 = new Set(cur().beats.map((b) => b.id));
+[...bar.querySelectorAll<HTMLButtonElement>('button'), ...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '+ Beat')!.click();
+await settle();
+const made2 = cur().beats.find((b) => !before2.has(b.id));
+eq('+ Beat under „Bez stavu“: shown, the filter stays', [!!made2 && shown().includes(made2.id), board['statusFilter']], [true, '-']);
+// A colleague's new card (not selected) stays filtered: no notice, the filter stays.
+(board['notice'] as HTMLElement).textContent = '';
+await filter(done);
+const theirs = newBeat(cur(), 'lane2', 40, { title: 'Od kolegy', length: 2 });
+board['render']();
+await settle();
+eq('a card made elsewhere (not selected): the filter stays, it is hidden', [board['statusFilter'], shown().includes(theirs.id)], [done, false]);
+await filter('');
+
+// The empty canvas under the status filter says why and offers to show all statuses.
+const empty = addStatus(w, 'Nikdo', '#555555');
+board.workChanged();
+board['setMode']('canvas');
+await settle();
+await filter(empty);
+const emptyEl = () => cv().querySelector<HTMLElement>('.cv-empty')!;
+eq('canvas: no card with the status – the empty state says the status filter hides them', [emptyEl().hidden, emptyEl().querySelector('.cv-empty-title')?.textContent, emptyEl().querySelector('button')?.textContent], [false, 'Filtr stavu skrývá všechny kartičky.', 'Zobrazit všechny stavy']);
+emptyEl().querySelector('button')!.click();
+await settle();
+eq('… „Zobrazit všechny stavy“: the filter off, the cards back', [board['statusFilter'], fsel().value, shown().length > 0, emptyEl().hidden], ['', '', true, true]);
+
+// The canvas' ruler shows the act's status as the timeline does.
+board['setMarks']([actKey(act2.id)], { s: done }, 'Stav: Hotovo.');
+await settle();
+const rulerChips = () => [...cv().querySelectorAll<HTMLElement>('.cv-ruler-top .cv-rlabel')].map((x) => x.querySelector('.wk-status-name')?.textContent ?? null);
+eq('canvas ruler: „Hotovo“ by Akt 2 only', rulerChips().filter(Boolean), ['Hotovo']);
+
+// The sequence's status for screen readers: the cards in it say it (its heading in Akty is hidden from them).
+board['setMode']('timeline');
+await settle();
+const inSeq = newBeat(cur(), 'lane1', 26, { title: 'V sekvenci', length: 2 });
+board['setMarks']([seqKey(seq)], { s: done }, 'Stav: Hotovo.');
+await settle();
+const label = () => tl().querySelector<HTMLElement>(`.tl-beat[data-beat="${inSeq.id}"]`)?.getAttribute('aria-label') ?? '';
+eq('a card in the sequence says its status', label().includes('sekvence Honička (stav: Hotovo)'), true);
+board['setMode']('acts');
+await settle();
+eq('… in Akty too', acts().querySelector<HTMLElement>(`.ab-card[data-id="${inSeq.id}"]`)?.getAttribute('aria-label')?.includes('sekvence Honička (stav: Hotovo)'), true);
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

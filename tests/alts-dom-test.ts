@@ -110,6 +110,12 @@ eq('the save button’s tooltip names the key', tip, 'Uložit odstavec jako alte
 panel.querySelector<HTMLButtonElement>('[data-focus^="use:"]')!.click();
 eq('„Použít jako hlavní“: swapped', [textOf('d1'), alts('d1')], ['Kde jsi byl?', ['Kdes byl?']]);
 const ta = panel.querySelector<HTMLTextAreaElement>('.alt-edit')!;
+{
+  // #535: an alternative is a paragraph of the script – its language, the device's check only in its own (this
+  // DOM's device is English, the script Czech: off).
+  const { systemSpellcheck } = await import('../src/spell/system');
+  eq('#535 an alternative of a Czech script on an English device: lang cs, no device spelling check', [systemSpellcheck('cs'), ta.lang, ta.spellcheck], [false, 'cs', false]);
+}
 ta.focus();
 ta.value = 'Kdes byl celou noc?';
 ta.dispatchEvent(new Event('input', { bubbles: true }));

@@ -100,6 +100,12 @@ export interface BoardHost {
   dimNote(id: string): string;
   /** Turns the lane filter off (all lanes shown). */
   showAllLanes(): void;
+  /** Turns the status filter off (#525). */
+  showAllStatuses(): void;
+  /** The status filter is on (#525). */
+  statusFiltered(): boolean;
+  /** An act's assignment and status as chips for its ruler label (#525); null = none. */
+  actChips(actId: string): HTMLElement | null;
   /** Selects a lane (its name tapped in the ruler, #138): the inspector shows it. */
   selectLane(laneId: string): void;
   focusInspector(): void;
@@ -612,10 +618,17 @@ export class CanvasView {
     const lockH = `${lock ? this.lockEl.offsetHeight + 12 : 0}px`;
     if (this.el.style.getPropertyValue('--cv-lock-h') !== lockH) this.el.style.setProperty('--cv-lock-h', lockH);
     if (lock) this.hintEl.hidden = true;
-    const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.laneVisible(b.laneId)).length);
+    const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.cardVisible(b)).length);
+    // Hidden by the status filter (#525): cards in the shown lanes, none with the status.
+    const byStatus = state === 'filtered' && this.host.statusFiltered() && d.beats.some((b) => this.host.laneVisible(b.laneId));
     this.emptyEl.hidden = state === 'none';
-    const key = `${state}:${ro}:${!!lock}`;
-    if (state === 'filtered' && this.emptyEl.dataset.key !== key) {
+    const key = `${state}:${byStatus}:${ro}:${!!lock}`;
+    if (byStatus && this.emptyEl.dataset.key !== key) {
+      this.emptyEl.dataset.key = key;
+      const all = btn('btn primary cv-empty-btn', 'Zobrazit všechny stavy', 'Zrušit filtr stavu');
+      all.addEventListener('click', () => this.host.showAllStatuses());
+      this.emptyEl.replaceChildren(h('p', 'cv-empty-title', 'Filtr stavu skrývá všechny kartičky.'), h('p', 'cv-empty-text', 'Žádná kartička zatím nemá vybraný stav.'), all);
+    } else if (state === 'filtered' && !byStatus && this.emptyEl.dataset.key !== key) {
       // Cards exist, the lane filter hides them all: say so (never „empty“).
       this.emptyEl.dataset.key = key;
       const all = btn('btn primary cv-empty-btn', 'Zobrazit všechny linky', 'Zrušit filtr linek');
@@ -728,7 +741,12 @@ export class CanvasView {
       const r = actRanges(this.host.data())[a.index];
       const lab = h('div', 'cv-rlabel');
       lab.style.cssText = `left:${x}px;width:${w}px;--c:${a.color}`;
-      lab.append(h('strong', '', a.name), h('span', 'muted', r ? ` ${fmtMin(r.start)}–${fmtMin(r.end)} min` : ''));
+      lab.append(h('strong', '', a.name));
+      // The act's assignment and status (#348, D-174) as on the timeline's bar (#525).
+      const act = this.host.data().acts[a.index];
+      const chips = act ? this.host.actChips(act.id) : null;
+      if (chips) lab.append(' ', chips);
+      lab.append(h('span', 'muted', r ? ` ${fmtMin(r.start)}–${fmtMin(r.end)} min` : ''));
       top.push(lab);
     }
     this.rulerTop.replaceChildren(...top);

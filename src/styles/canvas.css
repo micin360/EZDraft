@@ -653,3 +653,10 @@
 .cv[data-lod='2'] .cv-card > .bb-tags {
   display: none;
 }
+
+/* An act's assignment and status in its ruler label (#525) – the chips of the timeline's bar. */
+.cv-rlabel .wk-chips {
+  display: inline-flex;
+  vertical-align: middle;
+  flex-wrap: nowrap;
+}
