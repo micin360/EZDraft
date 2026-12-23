@@ -176,6 +176,8 @@ export interface SessionEvents {
    * rarely, and calls this with null once it is connected again.
    */
   access?(message: string | null): void;
+  /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
+  member?(m: 'admin' | 'editor' | 'viewer'): void;
 }
 
 export class CollabSession {
@@ -205,6 +207,8 @@ export class CollabSession {
   private readonly uid: string;
   /** Why the account has no access now (lost while connected, #559); '' = it has. */
   noAccess = '';
+  /** A change of the access reported while connecting: handled once connected. */
+  private pendingAccess: Error | null = null;
 
   constructor(
     private transport: Transport,
@@ -402,12 +406,16 @@ export class CollabSession {
     // A replica of what the server has, to find what it is missing afterwards.
     const server = this.queued ? new Y.Doc() : null;
     let serverRole: Role | null = null;
+    this.pendingAccess = null; // only what this connection reports
     await this.transport.start(
       {
         role: (r) => {
           serverRole = r;
         },
         access: (e) => void this.accessChanged(e),
+        member: (m) => {
+          if (!this.stopped) this.ev.member?.(m);
+        },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);
           Y.applyUpdate(this.engine.doc, u, REMOTE_ORIGIN);
@@ -462,6 +470,10 @@ export class CollabSession {
     this.connected = true;
     this.ready = true;
     this.sendPresence();
+    // A change reported while connecting (its own role is no change): handled now.
+    const pending = this.pendingAccess;
+    this.pendingAccess = null;
+    if (pending && !(pending instanceof RoleChangedError && pending.role === this.role)) return void this.accessChanged(pending);
     // Connected again after the access was lost (#559): the project may be edited again.
     if (this.noAccess) {
       this.noAccess = '';
@@ -473,10 +485,15 @@ export class CollabSession {
    * The server changed the account's access while connected (#559). Another role: reopened with it (the
    * controller; what was typed meanwhile stays in the queue). Sharing ended: as when connecting. No access
    * now: disconnected, the queued edits wait (never delivered without the right to write, never dropped)
-   * and the local copy stays; tried again soon once (the end of sharing finishes in steps), then rarely.
+   * and the local copy stays; tried again after half a minute (the end of sharing finishes in steps), then
+   * rarely. Reported while still connecting: handled once connected (start).
    */
   private async accessChanged(e: Error) {
-    if (this.stopped || !this.connected) return;
+    if (this.stopped) return;
+    if (!this.connected) {
+      this.pendingAccess = e;
+      return;
+    }
     if (e instanceof RoleChangedError) {
       if (e.role !== this.role) this.ev.roleChanged?.(e.role);
       return;
@@ -494,12 +511,14 @@ export class CollabSession {
 
   /**
    * Keeps trying to connect (online event, then backoff) while working on the local copy. `soon`: the access
-   * was just lost (#559) – the first retry after no access comes after half a minute, not ten.
+   * was just lost (#559) – the first attempt comes after half a minute (or when the connection comes back),
+   * not at once (the loss was just checked), then as after no access.
    */
   async connectInBackground(soon = false) {
-    let delay = 2_000;
+    let delay = soon ? NO_ACCESS_SOON_MS : 2_000;
+    let skip = soon;
     while (!this.stopped && !this.connected) {
-      if (connectivity.online) {
+      if (connectivity.online && !skip) {
         try {
           await this.start();
           return;
@@ -516,14 +535,20 @@ export class CollabSession {
             return;
           }
           if (e instanceof NoAccessError) {
+            // Found when (re)connecting – e.g. opened offline from the local copy (#559): read-only and said
+            // once, as when lost while connected; afterwards only the status.
+            if (!this.noAccess) {
+              this.noAccess = e.message;
+              this.ev.access?.(e.message);
+            }
             this.ev.status('error', e.message);
             // The owner switched the link off: tried again rarely (each check reads the visited
             // projects, G4 F3) – or right away when the connection comes back.
-            delay = soon ? Math.max(delay, NO_ACCESS_SOON_MS) : Math.max(delay, NO_ACCESS_RETRY_MS);
-            soon = false;
+            delay = Math.max(delay, NO_ACCESS_RETRY_MS);
           } else this.ev.status('offline');
         }
       }
+      skip = false;
       await new Promise<void>((res) => {
         const t = window.setTimeout(done, delay);
         const off = connectivity.onChange((on) => on && done());

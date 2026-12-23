@@ -1534,7 +1534,8 @@ export class ProjectsHub {
    * again; the focus stays on the same control (or the lists wait for their next drawing).
    */
   private async refreshInvites() {
-    if (!this.visible || this.loading || this.inviteBusy || Date.now() - this.invitesReadAt < 30_000) return;
+    // Offline nothing is read (the list would be empty – the invitations shown stay until the next drawing).
+    if (!this.visible || this.loading || this.inviteBusy || !this.host.cloud.online || Date.now() - this.invitesReadAt < 30_000) return;
     this.invitesReadAt = Date.now();
     const gen = ++this.invitesGen;
     const next = await Promise.resolve()

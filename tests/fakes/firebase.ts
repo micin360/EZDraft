@@ -121,6 +121,8 @@ const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void
 const docListeners = new Set<{ path: string; fn: (s: unknown) => void; err?: (e: unknown) => void }>();
 /** Number of live document listeners (tests check that a stopped transport leaves none). */
 export const docListening = () => docListeners.size;
+/** Every document a listener was started on (in order). */
+export const docListened: string[] = [];
 const tellDoc = (l: { path: string; fn: (s: unknown) => void; err?: (e: unknown) => void }) => {
   if (!denied(l.path)) return l.fn({ ...snap(l.path), metadata: { fromCache: cache.on } });
   docListeners.delete(l);
@@ -216,6 +218,7 @@ const F = {
     if ('path' in c) {
       const d = { path: c.path, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void, err: (typeof a === 'function' ? b : e) as ((e: unknown) => void) | undefined };
       docListeners.add(d);
+      docListened.push(c.path);
       setTimeout(() => docListeners.has(d) && tellDoc(d), 0);
       return () => void docListeners.delete(d);
     }

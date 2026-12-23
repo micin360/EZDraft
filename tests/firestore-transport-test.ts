@@ -6,7 +6,7 @@
 //  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, auth, bytes, commitHook, docListening, failList, firebase, reads, rules, store, unavailable } from './fakes/firebase';
+import { afterGetFromServer, auth, bytes, commitHook, docListened, docListening, failList, firebase, reads, rules, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
 import { clientId, NO_ACCESS_INVITED, NO_ACCESS_LINK, NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
@@ -368,9 +368,70 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const v = new FirestoreTransport('p559g', userB, false);
     await v.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
     await wait(10);
-    eq('#559 f: a link visitor does not listen to the team', docListening(), listening);
+    eq('#559 f: the owner and a link visitor never start a listener of the team', [docListened.includes('teams/p559f'), docListened.includes('teams/p559g')], [false, false]);
     await v.stop();
     eq('#559: the link message is unchanged for a visitor', new NoAccessError().message, NO_ACCESS_LINK);
+  }
+
+  // g) Removed while the link still lets the project be read: no access because of the people.
+  shared('p559h');
+  store.set('projects/p559h', { ...store.get('projects/p559h')!, link: 'view' });
+  {
+    const { t, got } = await watch('p559h');
+    await F.updateDoc(team('p559h'), { people: [], roles: {}, joined: [] });
+    eq('#559 g: removed, the link on (never confirmed) – no access because of the people', await until(() => got.length > 0) && got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    await t.stop();
+  }
+
+  // h) Stopped while the access is being checked: nothing reported to a connection that ended.
+  shared('p559i');
+  {
+    const { t, got } = await watch('p559i');
+    afterGetFromServer.fn = () => void t.stop();
+    await F.updateDoc(team('p559i'), { roles: { [b]: 'viewer' } });
+    await wait(50);
+    afterGetFromServer.fn = null;
+    eq('#559 h: stopped during the check – nothing reported', got, []);
+  }
+
+  // i) A reason to check that comes while a check runs is not dropped: checked once more after it (the first
+  //    check read the people before they changed).
+  shared('p559j');
+  {
+    const { t, got } = await watch('p559j');
+    const recheck = () => (t as unknown as { recheck(): Promise<void> }).recheck();
+    // Check 1 reads the project (another reason comes meanwhile) and the people (unchanged); before check 2 reads
+    // the project, the person is removed (silently – no listener told).
+    afterGetFromServer.fn = () => {
+      void recheck();
+      afterGetFromServer.fn = () => {
+        afterGetFromServer.fn = () => void store.set('teams/p559j', { people: [], roles: {}, joined: [], declined: [] });
+      };
+    };
+    await recheck();
+    afterGetFromServer.fn = null;
+    eq('#559 i: a reason that came during a check – checked again after it, the removal reported', got, [`noAccess:${NO_ACCESS_PEOPLE}`]);
+    await t.stop();
+  }
+
+  // j) A refused write that is not about the access checks at most once per 10 minutes (Spark).
+  shared('p559k');
+  {
+    const { t, got } = await watch('p559k');
+    commitHook.fn = () => 'denied';
+    const n0 = reads.get + reads.list;
+    let fromServer = 0;
+    const count = () => void fromServer++;
+    for (let i = 0; i < 3; i++) {
+      afterGetFromServer.fn = count;
+      await t.sendBatch([{ id: `k-${i}`, update: x }]).catch(() => undefined);
+      await wait(20);
+    }
+    afterGetFromServer.fn = null;
+    commitHook.fn = null;
+    commitHook.n = 0;
+    eq('#559 j: three refused writes, the access unchanged – checked once, nothing reported', [fromServer, got, reads.get + reads.list - n0], [1, [], 0]);
+    await t.stop();
   }
   auth.email = '';
   rules.getMissing = false;

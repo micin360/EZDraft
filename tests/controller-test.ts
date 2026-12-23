@@ -594,8 +594,13 @@ const ftGate = new Map<string, Promise<void>>();
 const ftRole = new Map<string, 'owner' | 'editor' | 'viewer'>();
 const ftStarts = new Map<string, number>();
 const ftStops = new Map<string, number>();
+/** The handlers of each pid's connection (#559: the test reports a change of the access through them). */
+const ftH = new Map<string, TransportHandlers>();
+/** Pids whose writes the server refuses (permission-denied). */
+const ftDeny = new Set<string>();
 FT.start = async function (this: { pid: string }, h: TransportHandlers) {
   ftStarts.set(this.pid, (ftStarts.get(this.pid) ?? 0) + 1);
+  ftH.set(this.pid, h);
   await ftGate.get(this.pid);
   const r = ftRole.get(this.pid);
   if (r) h.role?.(r);
@@ -608,6 +613,7 @@ FT.stop = async function (this: { pid: string }) {
   ftStops.set(this.pid, (ftStops.get(this.pid) ?? 0) + 1);
 };
 FT.sendBatch = async function (this: { pid: string }, items: unknown[]) {
+  if (ftDeny.has(this.pid)) throw Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' });
   sent.set(this.pid, (sent.get(this.pid) ?? 0) + items.length);
 };
 
@@ -3472,8 +3478,12 @@ for (const role of ['owner', 'editor'] as const) {
     eq('#559 no access while open: read-only at once', [readOnly, s.noAccess, s.isConnected], [true, NO_ACCESS_PEOPLE, false]);
     eq('#559 … the status says why (and „jen pro čtení“)', [statusEl().textContent.includes(NO_ACCESS_PEOPLE), statusEl().textContent.includes('jen pro čtení')], [true, true]);
     eq('#559 … a message says so and that the unsent edits stay', alerts.some((a) => a.includes('Film') && a.includes('je teď jen pro čtení') && a.includes(NO_ACCESS_PEOPLE) && a.includes('zůstává v tomto zařízení')), true);
+    await wait(30);
+    eq('#559 … not tried again at once (the loss was just checked)', t.starts, 1);
+    connectivity.report(false);
+    connectivity.report(true); // the connection back: tried again
     await until(() => t.starts >= 2);
-    eq('#559 … tried again at once, refused: still read-only', [t.starts >= 2, readOnly], [true, true]);
+    eq('#559 … tried again when the connection came back, refused: still read-only, said once', [t.starts, readOnly, alerts.filter((a) => a.includes('je teď jen pro čtení')).length], [2, true, 1]);
     t.refuse = null;
     alerts.length = 0;
     connectivity.report(false);
@@ -3485,6 +3495,61 @@ for (const role of ['owner', 'editor'] as const) {
     connectivity.report(false);
   }
 
+
+  // d) Opened from the local copy (offline) and the access is found lost when connecting: read-only and said too.
+  {
+    connectivity.report(true);
+    await ctrl.leave();
+    local = project();
+    editorBlocks = clone(local.blocks);
+    const t = new GateTransport();
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    const s = new CollabSession(t, 'editor', me, priv.events() as never);
+    priv.session = s;
+    priv.sessionLoads = priv.loads;
+    priv.loaded = true;
+    priv.info = { pid: null, title: 'Film', role: 'editor', link: 'off', local: true, ownerName: 'A' };
+    readOnly = false;
+    alerts.length = 0;
+    void s.connectInBackground();
+    await until(() => readOnly && alerts.length > 0);
+    eq('#559 found when connecting: read-only, said', [readOnly, s.noAccess, alerts.some((a) => a.includes('je teď jen pro čtení'))], [true, NO_ACCESS_PEOPLE, true]);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // e) What was typed before the loss (the server refusing it already) stays queued and in the local copy, is
+  //    never delivered without the access, and goes once the access is back.
+  {
+    const pid = 'pT559queue';
+    server.set(pid, Y.encodeStateAsUpdate(seeded(sharedProject()).doc));
+    ftDeny.add(pid);
+    connectivity.report(true);
+    const got: (string | null)[] = [];
+    const s = new CollabSession(new FirestoreTransport(pid, { uid: 'u1', name: 'Eva', email: '', photo: null } as never, true), 'editor', me, { remote() {}, peers() {}, status() {}, access: (m) => void got.push(m) }, pid);
+    await s.start();
+    const pr = s.read(sharedProject());
+    pr.blocks.push(B('t559', 'action', 'napsáno před odebráním'));
+    s.pushBlocks(pr.blocks);
+    for (let i = 0; i < 100 && (await outbox(pid)) === 0; i++) await wait(10);
+    eq('#559 e: typed, the server refuses it – queued', (await outbox(pid)) > 0, true);
+    ftH.get(pid)!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    for (let i = 0; i < 100 && !got.length; i++) await wait(10);
+    const sentBefore = sent.get(pid) ?? 0;
+    ftDeny.delete(pid); // the server would take it now – but the session has no access: nothing delivered
+    const { syncQueue } = await import('../src/local/syncqueue');
+    syncQueue.flushSoon();
+    await wait(600); // and the local copy written (400 ms after a change)
+    eq('#559 e: lost – said, still queued, never delivered, in the local copy', [got, (await outbox(pid)) > 0, (sent.get(pid) ?? 0) - sentBefore, (await stored(pid))?.includes('napsáno před odebráním')], [[NO_ACCESS_PEOPLE], true, 0, true]);
+    connectivity.report(false);
+    connectivity.report(true); // the connection back: connected again (the access was returned)
+    for (let i = 0; i < 300 && ((await outbox(pid)) > 0 || !s.isConnected); i++) await wait(10);
+    eq('#559 e: access back – said, delivered, the queue empty', [got, s.noAccess, (sent.get(pid) ?? 0) > sentBefore, await outbox(pid)], [[NO_ACCESS_PEOPLE, null], '', true, 0]);
+    await s.stop();
+    connectivity.report(false);
+    server.delete(pid);
+  }
+
   // c) #560 point 4: an accepted Správce opens the Sharing dialog from the menu; an editor does not have it.
   {
     await open('editor', project());
@@ -3494,6 +3559,9 @@ for (const role of ['owner', 'editor'] as const) {
     eq('#560 4: a Správce has „Sdílení…“ in the menu', labels().includes('Sdílení…'), true);
     priv.info = { ...info, member: 'editor' };
     eq('#560 4: an editor does not', labels().includes('Sdílení…'), false);
+    // Made a Správce while the project is open (the team's listener tells): the menu follows at once.
+    (priv.events() as unknown as { member(m: string): void }).member('admin');
+    eq('#560 4: made a Správce while open – „Sdílení…“ at once', labels().includes('Sdílení…'), true);
     await ctrl.leave();
   }
 }

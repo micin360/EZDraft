@@ -34,6 +34,8 @@ export interface TransportHandlers {
    * NoAccessError = none now (removed from the people, link switched off), SharedGoneError = sharing ended.
    */
   access?(e: Error): void;
+  /** After connecting, the account's place among the people changed (made a Správce or no longer one, #560). */
+  member?(m: 'admin' | 'editor' | 'viewer'): void;
   peers(p: Peer[]): void;
   status(s: 'online' | 'offline' | 'error', message?: string): void;
 }

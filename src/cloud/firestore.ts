@@ -64,6 +64,10 @@ function infoOf(id: string, x: Record<string, unknown>, user: CloudUser, team: R
 }
 
 const CHUNK = 900_000;
+/** A refused write checks the access again only this long after a check that found nothing changed (#559). */
+const RECHECK_QUIET_MS = 10 * 60_000;
+/** A check that could not be made (offline) is made again after this, when nothing else would tell (#559). */
+const RECHECK_RETRY_MS = 60_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 
@@ -198,16 +202,17 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
 /**
  * The team of a project (D-183): {} when there is none or the account may not read it (not the owner and
  * not in it, or rules older than D-183). Another error (no connection) is thrown. `server`: never the
- * device's cache (what the people are now – the sharing dialog, an access check, #560).
+ * device's cache (what the people are now – the sharing dialog, an access check, #560). `strict`: a refused
+ * read is thrown too (never taken for „nobody“ – the sharing dialog of a Správce removed meanwhile, #560).
  */
-export async function readTeam(pid: string, server = false): Promise<Record<string, unknown>> {
+export async function readTeam(pid: string, server = false, strict = false): Promise<Record<string, unknown>> {
   const { db, F } = await firebase();
   try {
     const ref = F.doc(db, 'teams', pid);
     const t = await (server ? F.getDocFromServer(ref) : F.getDoc(ref));
     return t.exists() ? ((t.data() ?? {}) as Record<string, unknown>) : {};
   } catch (e) {
-    if (errCode(e) === 'permission-denied') return {};
+    if (errCode(e) === 'permission-denied' && !strict) return {};
     throw e;
   }
 }
@@ -595,6 +600,7 @@ export class FirestoreTransport implements Transport {
     } catch (e) {
       // A failed attempt leaves nothing running (the session retries later).
       this.h = null;
+      this.teamLive = false;
       for (const u of this.unsubs) u();
       this.unsubs = [];
       throw e;
@@ -625,6 +631,7 @@ export class FirestoreTransport implements Transport {
     h.role?.(roleNow);
     this.h = h;
     this.role = roleNow;
+    this.member = memberRole(team, this.user);
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -781,17 +788,27 @@ export class FirestoreTransport implements Transport {
     // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
     // when it starts, then one per change of the people. A change that differs from the role the session has
     // is checked on the server first (the link may give a role too).
-    if (roleNow !== 'owner' && memberRole(team, this.user)) {
+    if (roleNow !== 'owner' && this.member) {
+      this.teamLive = true;
       this.unsubs.push(
         F.onSnapshot(
           F.doc(db, 'teams', this.pid),
           (snap) => {
             if (snap.metadata.fromCache) return;
             const t = snap.exists() ? ((snap.data() ?? {}) as Record<string, unknown>) : {};
+            // Made a Správce or no longer one (the same role to the rules): only the menu changes, no read.
+            const m = memberRole(t, this.user);
+            if (m && m !== this.member) {
+              this.member = m;
+              h.member?.(m);
+            }
             if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) void this.recheck();
           },
           // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why.
-          () => void this.recheck(),
+          () => {
+            this.teamLive = false;
+            void this.recheck();
+          },
         ),
       );
     }
@@ -801,40 +818,68 @@ export class FirestoreTransport implements Transport {
 
   /** The handlers of the connection running now (null = not connected). */
   private h: TransportHandlers | null = null;
-  /** The account's role this connection was made with. */
+  /** The account's role this connection was made with (then the last one reported). */
   private role: Role | null = null;
+  /** The account's place among the people as last seen (a Správce, #560). */
+  private member: PersonRole | null = null;
+  /** The listener of the team is running (an accepted person's connection, until it is refused). */
+  private teamLive = false;
   private checking = false;
+  /** A reason to check came while one was running: checked once more after it. */
+  private again = false;
+  /** When a check last found nothing changed: a refused write checks again only after RECHECK_QUIET_MS. */
+  private quietAt = 0;
+  private retryTimer = 0;
 
   /**
    * The server may have changed the account's access while connected (#559): the people changed, a read or a
-   * write was refused. Asked on the server (the project, its team – 2 reads; a refused read as at
-   * connecting); a change is reported once through `access` – nothing when it can't be asked now (offline:
-   * the next connection asks anyway).
+   * write was refused (`write` – at most once per RECHECK_QUIET_MS when nothing changed: a write refused for
+   * another reason never costs reads at the queue's pace). Asked on the server (the project, its team – 2
+   * reads; a refused read as at connecting); a change is reported once through `access`. When it can't be
+   * asked now (offline) and nothing else would tell any more (no listener of the team), asked again later.
    */
-  private async recheck() {
+  private async recheck(write = false) {
     const h = this.h;
-    if (!h || this.checking) return;
+    if (!h || (write && Date.now() - this.quietAt < RECHECK_QUIET_MS)) return;
+    if (this.checking) {
+      this.again = true;
+      return;
+    }
     this.checking = true;
+    let e: Error | null | undefined;
     try {
-      const e = await this.accessNow();
-      if (!e || this.h !== h) return;
-      // Reported once: the same role is not reported again on the next change of the people.
-      if (e instanceof RoleChangedError) this.role = e.role;
-      h.access?.(e);
+      do {
+        this.again = false;
+        e = await this.accessNow();
+      } while (this.again && e === null && this.h === h);
     } finally {
       this.checking = false;
     }
+    if (this.h !== h) return;
+    if (e === null) this.quietAt = Date.now();
+    else if (e === undefined) {
+      if (!this.teamLive && !this.retryTimer)
+        this.retryTimer = window.setTimeout(() => {
+          this.retryTimer = 0;
+          if (this.h === h) void this.recheck();
+        }, RECHECK_RETRY_MS);
+    } else {
+      // Reported once: the same role is not reported again on the next change of the people.
+      if (e instanceof RoleChangedError) this.role = e.role;
+      h.access?.(e);
+    }
   }
 
-  private async accessNow(): Promise<Error | null> {
+  /** The account's access now: an error = changed, null = unchanged, undefined = can't be asked now (offline). */
+  private async accessNow(): Promise<Error | null | undefined> {
     const { db, F } = await firebase();
     let proj;
     try {
       proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
     } catch (e) {
-      if (errCode(e) !== 'permission-denied') return null;
+      if (errCode(e) !== 'permission-denied') return undefined;
       const why = await deniedReason(this.user, this.pid);
-      return why instanceof NoAccessError || why instanceof SharedGoneError ? why : null;
+      return why instanceof NoAccessError || why instanceof SharedGoneError ? why : undefined;
     }
     if (!proj.exists()) return new SharedGoneError();
     const pd = proj.data() ?? {};
@@ -843,7 +888,7 @@ export class FirestoreTransport implements Transport {
     try {
       team = await readTeam(this.pid, true);
     } catch {
-      return null;
+      return undefined;
     }
     const role = roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...team }, this.user);
     if (!role) return peopleReason(this.user, this.pid);
@@ -918,7 +963,7 @@ export class FirestoreTransport implements Transport {
       const commit = batch.commit();
       const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes)).catch((e: unknown) => {
         // Refused: the account's access may have changed since it connected (#559) – checked, reported once.
-        if (errCode(e) === 'permission-denied') void this.recheck();
+        if (errCode(e) === 'permission-denied') void this.recheck(true);
         throw e;
       });
       if (!ok) {
@@ -1041,6 +1086,9 @@ export class FirestoreTransport implements Transport {
 
   async stop() {
     this.h = null;
+    this.teamLive = false;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = 0;
     for (const u of this.unsubs) u();
     this.unsubs = [];
     clearInterval(this.heartbeat);

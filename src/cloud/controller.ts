@@ -826,12 +826,19 @@ export class CloudController {
         if (message) {
           this.setStatus('error', message);
           const title = this.info?.title ? ` „${iso(cleanShortText(this.info.title, 120))}“` : '';
-          const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí.';
+          const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí. Svou verzi si můžete uložit přes Soubor → Uložit jako.';
           void notify(`Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`);
         } else {
-          this.setStatus('online');
-          if (s.role !== 'viewer') void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
+          // Connected again: the safe read-only modes stay said (as in `status`); editing is promised only when it is.
+          if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
+          else this.setStatus('online');
+          if (s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
+            void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
         }
+      },
+      // Made a Správce or no longer one while open (#560): „Sdílení…“ in the menu follows.
+      member: (m: PersonRole) => {
+        if (current() && this.info && !this.info.local) this.info.member = m;
       },
       roleChanged: (role: Role) => {
         if (!current()) return;
@@ -871,6 +878,8 @@ export class CloudController {
     const now = Date.now();
     const times = (this.roleReopens.get(pid) ?? []).filter((t) => now - t < 60_000);
     if (times.length >= 3) {
+      // Never editable under a role the server no longer gives (#559): read-only until opened again.
+      this.host.setReadOnly(true);
       this.setStatus('error', 'Oprávnění k projektu se nepodařilo ověřit – zkuste ho otevřít znovu.');
       return;
     }
@@ -1796,7 +1805,7 @@ export class CloudController {
               if (this.info === info) info.people = list;
             },
             // As the server has it now (#560): accepted or declined since the project was opened.
-            fresh: connectivity.online ? readTeam(pid, true).then(readPeople) : undefined,
+            fresh: connectivity.online ? readTeam(pid, true, true).then(readPeople) : undefined,
           }),
         );
       }
