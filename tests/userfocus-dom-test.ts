@@ -22,8 +22,11 @@ doc.contentEditable = 'true';
 doc.append(document.createElement('div'));
 doc.firstElementChild!.textContent = 'Spravny pravopysu text';
 const button = document.createElement('button');
+// The browser's default (spellcheck on for text fields and editing hosts) – the test DOM has none.
+for (const el of [ta, title, doc]) el.spellcheck = true;
 panel.append(ta, title, doc, button);
 const outside = document.createElement('textarea');
+outside.spellcheck = true;
 document.body.append(panel, outside);
 
 // Synthetic events stand for the user's here (the app takes only trusted ones).
@@ -35,7 +38,7 @@ const press = (t: Element, init: PointerEventInit = {}) => t.dispatchEvent(new P
 const release = (t: Element) => t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
 const active = () => document.activeElement;
 
-eq('fields the device checks: a textarea, a text input, an editing host – not a button, a read-only field, a checkbox', [spellField(ta), spellField(title), spellField(doc), spellField(button), spellField(Object.assign(document.createElement('textarea'), { readOnly: true })), spellField(Object.assign(document.createElement('input'), { type: 'checkbox' }))], [true, true, true, false, false, false]);
+eq('fields the device checks: a textarea, a text input, an editing host – not a button, a read-only field, a checkbox', [spellField(ta), spellField(title), spellField(doc), spellField(button), spellField(Object.assign(document.createElement('textarea'), { readOnly: true, spellcheck: true })), spellField(Object.assign(document.createElement('input'), { type: 'checkbox', spellcheck: true }))], [true, true, true, false, false, false]);
 
 // The app focuses a field (Odkladiště „Upravit“, Rešerše „+ Poznámka“): remembered.
 ta.focus();
