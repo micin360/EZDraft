@@ -459,6 +459,50 @@ v.init();
   eq('…the window that opens its project takes it from there, paused, said', [wC3.v.running?.id, wC3.v.running?.pausedAt !== null, wC3.v.running?.words, paused(wC3.said), wA3.v.running, storedIds()], [id3, true, 5, true, null, [id3]]);
   wC3.v.stop();
   wC3.v.dlg.close();
+
+  // Its project opened later than the 20 s (every window begins on the start page after a restart): taken all
+  // the same while it is paused there – not once the window holding it has run it.
+  const heldOnce = (n: number) => {
+    const c = makeView(mC);
+    c.v.start({ kind: 'time', minutes: 15 });
+    cw += n;
+    c.report();
+    const sid = c.v.running!.id;
+    c.v.closing();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    now += MIN;
+    aShows = mA();
+    const a = makeView(() => aShows);
+    a.v.init();
+    a.v['adoptAny']();
+    cShows = sample({});
+    const later = makeView(() => cShows);
+    later.v.init();
+    later.v['adoptAny'](); // its 20 s over, its project not opened yet
+    now += 5 * MIN;
+    a.v.tick(); // the holding window still runs („seen“)
+    return { c, a, later, sid };
+  };
+  const h1 = heldOnce(3);
+  eq('held, the other window\'s while over: nothing taken yet', [h1.a.v.running?.id, h1.later.v.running], [h1.sid, null]);
+  cShows = mC();
+  h1.later.report();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('…its project opened minutes later: taken from the window holding it, paused, said', [h1.later.v.running?.id, h1.later.v.running?.pausedAt !== null, paused(h1.later.said), h1.a.v.running, storedIds()], [h1.sid, true, true, null, [h1.sid]]);
+  h1.later.v.stop();
+  h1.later.v.dlg.close();
+  const h2 = heldOnce(2);
+  h2.a.v.togglePause(); // run in the window holding it: its own from now on
+  eq('run where it is held: stored as that window\'s own, its project still not counted', [h2.a.v.running?.pausedAt, storedIds(), allKeys().some((k) => k.startsWith(`${ACTIVE_KEY}:foreign:`)), h2.a.v.running?.title], [null, [h2.sid], false, 'TC-dlouhy']);
+  h2.a.v.togglePause(); // paused again: still that window's own
+  cShows = mC();
+  h2.later.report();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('…never taken by the window that opens its project then (also paused again)', [h2.later.v.running, h2.a.v.running?.id], [null, h2.sid]);
+  h2.a.v.stop();
+  h2.a.v.dlg.close();
+  eq('…recorded under its project, nothing left stored', [h2.a.v.records[0]?.id, h2.a.v.records[0]?.title, storedIds()], [h2.sid, 'TC-dlouhy', []]);
+  for (const x of [h1.c, h1.a, h1.later, h2.c, h2.a, h2.later]) x.bar.remove();
   for (const x of [c1, c2, c3, wA, wC, wA2, wA3, wC3]) x.bar.remove();
 }
 {
