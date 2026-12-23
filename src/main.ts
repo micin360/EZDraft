@@ -719,6 +719,7 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
+  say: (t) => showNotice(t, 0),
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 

@@ -12,11 +12,11 @@ import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { watchOverwrites } from './overwrites';
+import { watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
+import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
@@ -224,7 +224,8 @@ export class CollabSession {
     this.me = me;
     this.uid = me.uid;
     // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
-    if (this.canWrite) watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN]);
+    // The versions its edits write over are kept on the device with the queue of edits (#571, D-199).
+    if (this.canWrite) this.ancestors = watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN], this.ancestorStore()).ancestors;
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
@@ -234,6 +235,30 @@ export class CollabSession {
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
       if (this.pid && origin !== PERSIST_ORIGIN && !this.stopped) this.schedulePersist();
     });
+  }
+
+  private ancestors: Ancestors | null = null;
+
+  /** Where the versions this device's edits write over are stored (rows of the local database); none for a local session. */
+  private ancestorStore(): AncestorStore | undefined {
+    if (!this.pid) return undefined;
+    const prefix = ancestorPrefix(this.uid, this.pid);
+    // Storage unavailable: kept in memory only (a concurrent edit after a restart is then reported field by field).
+    return {
+      put: (rows) => void db.docs.bulkPut(rows.map((r) => ({ key: prefix + r.id, info: r, updatedAt: r.t }))).catch(() => undefined),
+      del: (ids) => void deleteDocs(...ids.map((id) => prefix + id)),
+    };
+  }
+
+  /** The stored versions of earlier sessions (and other windows) of this device, before anything is applied. */
+  private async loadAncestors() {
+    if (!this.pid || !this.ancestors) return;
+    try {
+      const rows = await db.docs.where('key').startsWith(ancestorPrefix(this.uid, this.pid)).toArray();
+      this.ancestors.load(rows.map((r) => r.info as AncestorRow).filter((r) => !!r && typeof r.id === 'string' && typeof r.t === 'number'));
+    } catch {
+      this.ancestors.unknown = true;
+    }
   }
 
   private get queued(): boolean {
@@ -256,6 +281,7 @@ export class CollabSession {
    */
   async loadPersisted(): Promise<boolean> {
     if (!this.pid) return false;
+    await this.loadAncestors();
     let row = await getDoc(copyKey(this.uid, this.pid));
     if (!row && ownsLegacy(this.uid)) {
       row = await getDoc(legacyCopyKey(this.pid));
@@ -401,6 +427,7 @@ export class CollabSession {
   static async forget(pid: string, uid: string) {
     await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
     const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
+    await deleteDocs(...(await keysWithPrefix(ancestorPrefix(uid, pid)).catch(() => [])));
     await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, `newercopy:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'), canvasMarkKey(pid, 'bscn'), canvasMarkKey(pid, 'bchr'), canvasMarkKey(pid, 'bseq'), canvasMarkKey(pid, 'btag'));
   }
 

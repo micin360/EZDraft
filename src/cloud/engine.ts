@@ -56,12 +56,14 @@ export const LOCAL_ORIGIN = { local: true };
 
 /** Concurrent edits of one item in a session (#562, D-198) – see `overwrites.ts`. */
 export interface ConcurrentHooks {
-  /** The records of versions replaced by another device's concurrent edit, against the values shown now. */
+  /** The conflict records of versions replaced by another device's concurrent edit, against the values shown now. */
   peek(): Map<string, string>;
-  /** As `peek`, and forgotten (written by the caller). */
-  take(): Map<string, string>;
+  /** Merges those versions and writes the records (inside a transaction of the caller's); true = something written. */
+  settle(): boolean;
   /** A local edit (`local`) of an item a collaborator changed (`there`) since this session saw it (`seen`): merged. */
   merge(col: string, key: string, seen: string, local: string, there: string): { value: string; records: Map<string, string> } | null;
+  /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
+  deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
 }
 export const REMOTE_ORIGIN = { remote: true };
 
@@ -554,6 +556,11 @@ export class SyncEngine {
   concurrent: ConcurrentHooks | null = null;
   /** The raw value of each item as this session last read or wrote it (#562: has a collaborator changed it since?). */
   private docSeen = new Map<string, string>();
+  /**
+   * Entries this session wrote since its last read (#573): they are its project's own, so their absence is a deletion
+   * also in a section still marked partial (its first item was made here, in a project that had none).
+   */
+  private wrote = new Set<string>();
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
@@ -902,6 +909,7 @@ export class SyncEngine {
     }
     this.shadowKV = shadow;
     this.docSeen = new Map(kv);
+    this.wrote.clear();
     // The places in the records as just parsed (#287, D-192): the next push parses no record again.
     for (const [k, raw] of shadow) {
       const col = k.slice(0, k.indexOf('/'));
@@ -1029,15 +1037,18 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
   }
 
-  /** The records of `overwrites` into the document (#562): a record there already, or deleted, stays as it is. */
+  /** Versions replaced concurrently merged, their records written (#562, #571 – `overwrites`). */
   private writeOverwrites() {
-    const found = this.concurrent?.take();
-    if (!found?.size) return;
-    this.doc.transact(() => this.addRecords(found), LOCAL_ORIGIN);
+    const hooks = this.concurrent;
+    if (!hooks) return;
+    this.doc.transact(() => {
+      // The format number with it, as with any write (D-185; below one list of lines it comes with the join).
+      if (hooks.settle() && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+    }, LOCAL_ORIGIN);
   }
 
   /** Conflict records into the document (in a transaction): one already there, or deleted, stays as it is. */
-  private addRecords(recs: ReadonlyMap<string, string>) {
+  addRecords(recs: ReadonlyMap<string, string>) {
     for (const [id, rec] of recs) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
   }
 
@@ -1203,6 +1214,15 @@ export class SyncEngine {
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
     const canvas = p.beatBoard.canvas;
     const keep = new Set<string>(keepCanvas);
+    // A section started here without knowing the document's (partial) deletes what this session wrote itself (#573 –
+    // the alternate taken into the script again, a stash item returned), never anything else.
+    const partial = new Set<string>();
+    const hold = (known: boolean, ...cols: string[]) => {
+      for (const c of cols) {
+        keep.add(c);
+        if (known) partial.add(c);
+      }
+    };
     if (!canvas?.pos) keep.add('bpos');
     if (!canvas?.type) keep.add('btype');
     if (!canvas?.links) keep.add('bedge');
@@ -1210,37 +1230,21 @@ export class SyncEngine {
     if (!canvas?.chrono) keep.add('bchr');
     if (!canvas?.seq) keep.add('bseq');
     if (!canvas?.tags) keep.add('btag');
-    if (!canvas?.work || boardWorkPartial.has(canvas.work)) keep.add('bwork');
+    if (!canvas?.work || boardWorkPartial.has(canvas.work)) hold(!!canvas?.work, 'bwork');
     // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
-    if (!p.shots || shotsPartial.has(p)) keep.add('shots');
+    if (!p.shots || shotsPartial.has(p)) hold(!!p.shots, 'shots');
     // Unknown colours of the script (an app before colours, D-147) delete nothing either.
-    if (!p.scriptColors || colorsPartial.has(p)) {
-      keep.add('hrule');
-      keep.add('ccol');
-    }
+    if (!p.scriptColors || colorsPartial.has(p)) hold(!!p.scriptColors, 'hrule', 'ccol');
     // Unknown research (an app before research, D-149) deletes nothing either – nor resets the style.
-    if (!p.research || researchPartial.has(p)) {
-      keep.add('rnote');
-      keep.add('rref');
-      keep.add('rcite');
-      keep.add('rord');
-    }
+    if (!p.research || researchPartial.has(p)) hold(!!p.research, 'rnote', 'rref', 'rcite', 'rord');
     // An unknown section of assignments, statuses and tasks (a file from before it, D-174) deletes nothing either.
-    if (!p.work || workPartial.has(p)) {
-      keep.add('wst');
-      keep.add('wmark');
-      keep.add('wtask');
-      keep.add('word');
-    }
+    if (!p.work || workPartial.has(p)) hold(!!p.work, 'wst', 'wmark', 'wtask', 'word');
     // Unknown alternates (an older file, D-172) delete nothing either.
-    if (!p.alts || altsPartial.has(p)) keep.add('alt');
+    if (!p.alts || altsPartial.has(p)) hold(!!p.alts, 'alt');
     // An unknown stash (an older file, D-173) deletes nothing either.
-    if (!p.stash || stashPartial.has(p)) {
-      keep.add('stash');
-      keep.add('sblk');
-    }
+    if (!p.stash || stashPartial.has(p)) hold(!!p.stash, 'stash', 'sblk');
     // Unknown branches (an older file, D-179) delete nothing either.
-    if (!p.branches || branchesPartial.has(p)) keep.add('brn');
+    if (!p.branches || branchesPartial.has(p)) hold(!!p.branches, 'brn');
     // Not a season / an episode here (D-180): their records are never deleted on that account.
     if (!p.season) {
       keep.add('sep');
@@ -1248,9 +1252,9 @@ export class SyncEngine {
     }
     if (!p.episode) keep.add('ecard');
     // Unknown translations (an older file, D-181) delete nothing either.
-    if (!p.translations || translationsPartial.has(p)) keep.add('tr');
+    if (!p.translations || translationsPartial.has(p)) hold(!!p.translations, 'tr');
     // An unknown chat (an older file, D-182) deletes nothing either.
-    if (!p.chat || chatPartial.has(p)) keep.add('chat');
+    if (!p.chat || chatPartial.has(p)) hold(!!p.chat, 'chat');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -1323,6 +1327,11 @@ export class SyncEngine {
           this.shadowKV.set(k, send);
           continue;
         }
+        // Deleted in the document since this session saw it, edited here (#571, D-199): the edit wins, as in a file
+        // merge – and the conflict list says that the item was deleted.
+        const had = this.shadowKV.get(k);
+        if (this.concurrent && had !== undefined && this.docSeen.has(k) && !this.map(col).has(key)) this.addRecords(this.concurrent.deletedEdits(col, key, had, v));
+        this.wrote.add(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {
           this.shadowKV.set(k, v);
           continue;
@@ -1344,6 +1353,8 @@ export class SyncEngine {
         this.docSeen.set(k, v);
         this.shadowKV.set(k, v);
       }
+      /** Items deleted here that a collaborator edited meanwhile: they stay (with their place). */
+      const stay = new Set<string>();
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
@@ -1353,10 +1364,26 @@ export class SyncEngine {
         if ((k === 'f/season' && keep.has('sep')) || (k === 'f/episode' && keep.has('ecard'))) continue;
         const [col, key] = splitKey(k);
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
-        if (col === 'pord' && keep.has(key.slice(0, key.indexOf(':')))) continue;
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
+        const own = this.wrote.has(k);
+        if (col === 'pord' && (stay.has(key.replace(':', '/')) || (keep.has(key.slice(0, key.indexOf(':'))) && !(own && partial.has(key.slice(0, key.indexOf(':'))))))) continue;
+        if (keep.has(col) && !(own && partial.has(col)) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bwork' && key.startsWith('c:') && goneBeats.has(key.slice(2))) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
+        // Edited by a collaborator since this session saw it (#571, D-199): the edit wins over the deletion, as in a
+        // file merge – the next read brings the item back, and the conflict list says why.
+        const there = this.map(col).get(key);
+        const seen = this.docSeen.get(k);
+        if (this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen) {
+          const told = this.concurrent.deletedEdits(col, key, seen, there);
+          if (told.size) {
+            this.addRecords(told);
+            this.shadowKV.delete(k);
+            stay.add(k);
+            continue;
+          }
+        }
         this.map(col).delete(key);
         this.shadowKV.delete(k);
+        this.wrote.delete(k);
+        this.docSeen.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
         if (isImageCollection(col)) {
           this.map(refCollection(col)).delete(key);
@@ -1559,7 +1586,17 @@ export class SyncEngine {
     const known = new Set(before);
     const imgs = this.doc.getMap<string>(IMG_MAP);
     for (const [h, s] of pairs) if (!known.has(h) || !this.image(h)) imgs.set(h, s);
-    this.map(col).set(key, stableStringify(item));
+    // Changed by a collaborator since this session saw it (#562): merged as any item (its images are apart).
+    let own = stableStringify(item);
+    const there = this.map(col).get(key);
+    const seen = this.docSeen.get(k);
+    const m = this.concurrent && typeof there === 'string' && seen !== undefined && there !== seen && there !== own ? this.concurrent.merge(col, key, seen, own, there) : null;
+    if (m) {
+      own = m.value;
+      this.addRecords(m.records);
+    }
+    this.map(col).set(key, own);
+    this.docSeen.set(k, own);
     this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
     const kept = new Set(refs);
     for (const h of before) if (!kept.has(h)) dropped?.add(h);

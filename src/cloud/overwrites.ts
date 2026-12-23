@@ -1,27 +1,31 @@
 /**
- * Concurrent edits of one item in the shared document (#562, D-198). An item of the document is one value (a card, a
- * sequence, a shot, one metadata field, an element's synopsis …): two devices changing it at once leave one version,
- * the other was replaced without a word. Two ways it happens, both handled here (hooks of `SyncEngine.concurrent`,
- * set by a session that may write – file merges and temporary engines have none):
+ * Concurrent edits of one item in the shared document (#562, D-198; #571, D-199). An item of the document is one value
+ * (a card, a sequence, a shot, one metadata field, an element's synopsis …): two devices changing it at once leave one
+ * version, the other was replaced without a word. Two ways it happens, both handled here (hooks of
+ * `SyncEngine.concurrent`, set by a session that may write – file merges and temporary engines have none):
  *
  * - **Both versions written before either device saw the other** (one device offline, or both at the same moment):
- *   when the other device's edits arrive, a version that the shown one does not descend from (each version of a key
- *   points at the version its writer saw – `origin`) was replaced concurrently. It is kept (its value read before
- *   Yjs drops it) and turned into conflict records on the engine's next read: every field that differs from the
- *   value shown then (kind 'value': kept = shown, other = replaced), the same record on every device that reads the
- *   same state (valueConflictId). A replaced version that a later one of the same device was written over (an
- *   offline device's edits arriving one update at a time) is no edit of its own – only the latest counts.
+ *   every device keeps the version its own edit wrote over (`Ancestors`, stored on the device as reliably as the
+ *   outbox). When the other device's edits arrive, a version that the shown one does not descend from (each version
+ *   of a key points at the version its writer saw – `origin`) is merged with it on the engine's next read, against
+ *   the last version both come from: a field changed on one side is taken, the same field changed on both keeps the
+ *   shown value and leaves a record (kind 'value': kept = shown, other = replaced) – the same merge and the same
+ *   record on every device. Without that version (`base`) every differing field is a record, nothing is merged.
+ *   Only a device that wrote one of the two versions acts (a third one has no ancestor and nothing to add).
+ * - **A version of a series still arriving** (an offline device's first letter delivered before the rest): when the
+ *   next one comes, written without seeing the merge, the records of the earlier one are replaced by its own.
  * - **A local edit pushed over a collaborator's edit not read yet** (`merge`): merged with it against the version
- *   this session saw, as a file merge does (fields changed on one side taken, the same field changed on both sides
- *   reported) – never written over it.
+ *   this session saw, as a file merge does – never written over it.
+ * - **An edit of an item the other side deleted**: the edit wins, as in a file merge, and a record says so
+ *   (kind 'deleted'); a part of a deleted whole (a banner of a deleted day) leaves its text in the record.
  *
  * Script text is a shared text (merged by characters) and needs none of this. Records too long are written without
  * their versions (`cut`), as a merge's.
  */
 import * as Y from 'yjs';
 import { CONFLICT_COLLECTIONS, COLLECTIONS, stableStringify, type ConcurrentHooks, type SyncEngine } from './engine';
-import { mergeItem, overwrittenFields, type Candidate } from '../local/merge';
-import { valueConflictId } from '../conflicts';
+import { fieldText, mergeItem, overwrittenFields, type Candidate } from '../local/merge';
+import { conflictId, deletedRecord, valueConflictId } from '../conflicts';
 import { CONFLICT_LIMITS } from '../types';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
@@ -35,7 +39,7 @@ const BLOCK_KEYS = new Set(['type', 'synopsis', 'color']);
  */
 const F_SKIP = new Set(['rw', 'plotLines', 'pageLock']);
 /** Steps followed back through the versions of one key (a long offline session writes many). */
-const CHAIN_MAX = 2_000;
+const CHAIN_MAX = 5_000;
 
 interface Where {
   col: string;
@@ -54,6 +58,12 @@ interface Replaced {
   key: string;
   where: Where;
   other: unknown;
+  /** The last version both sides come from: its id, null = the item is new on both, undefined = not known. */
+  base: string | null | undefined;
+  /** How far the base is from the item's first version (the nearest common version is merged first). */
+  depth: number;
+  /** The version that arrived, and its value: with a base this device had merged already, it continues that one. */
+  came: { id: string; value: unknown };
 }
 
 /** The value a version holds (undefined: deleted earlier, its content dropped). */
@@ -64,6 +74,31 @@ function valueOf(it: Y.Item): unknown {
 }
 
 const idKey = (id: Y.ID) => `${id.client}:${id.clock}`;
+/** A version's id as the versions written over it point at it. */
+const verId = (it: Y.Item): Y.ID => Y.createID(it.id.client, it.id.clock + it.length - 1);
+
+/** The struct holding `id` (versions replaced long ago are joined into one); null = not there. */
+function structAt(doc: Y.Doc, id: Y.ID): Y.Item | null {
+  try {
+    const x: Y.AbstractStruct = Y.getItem(doc.store, id);
+    return x instanceof Y.Item ? x : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The versions `id` was written over, itself first; `whole` = followed to the item's first version. */
+function chainOf(doc: Y.Doc, id: Y.ID | null): { ids: string[]; whole: boolean } {
+  const ids: string[] = [];
+  for (let o = id; ids.length < CHAIN_MAX; ) {
+    if (!o) return { ids, whole: true };
+    const x = structAt(doc, o);
+    if (!x) return { ids, whole: false };
+    ids.push(idKey(o));
+    o = o.clock > x.id.clock ? Y.createID(o.client, o.clock - 1) : x.origin;
+  }
+  return { ids, whole: false };
+}
 
 /** Where a key of a map is in the project. */
 function placeOf(blocks: unknown, names: Map<unknown, string>, type: Y.AbstractType<unknown>, key: string): Where | null {
@@ -114,85 +149,152 @@ export function conflictRecord(c: Candidate, at: string): [string, string] {
   return [id, stableStringify(rec)];
 }
 
+/** A kept version (`anc:<uid>:<pid>:<id>` on the device). */
+export interface AncestorRow {
+  /** `<client>:<clock>` of the version; `c<client>` = a client this device wrote as. */
+  id: string;
+  /** The item (`<collection>/<item>`). */
+  k?: string;
+  /** Its value (a collection's item: JSON). */
+  v?: unknown;
+  /** Merged into a version of this device already. */
+  a?: 1;
+  /** When it was kept (Unix ms) – the oldest go first. */
+  t: number;
+}
+
+/** Where the kept versions are stored; none = only in memory. */
+export interface AncestorStore {
+  put(rows: AncestorRow[]): void;
+  del(ids: string[]): void;
+}
+
+/** Versions kept at most, and the characters of them all; one longer than ANC_VALUE is not kept. */
+const ANC_MAX = 4_000;
+const ANC_CHARS = 8_000_000;
+const ANC_VALUE = 300_000;
+const ANC_DAYS = 90;
+
 /**
- * The versions a transaction replaced concurrently, keyed by the replaced version's id (the caller keeps them for the
- * next read). `superseded`: versions some version of this transaction was written over – kept from an earlier
- * transaction, they are no edit of their own any more. The first load of a document (nothing in it before) finds
- * none: what was replaced there was found when it happened (and a big first load stays cheap). `deep`: versions
- * are kept from earlier transactions – older versions followed back too (else only to the first older one).
+ * The versions this device's edits wrote over (the common ancestors of a later concurrent edit, D-199) and the
+ * clients it wrote as. Over the limits, versions this device wrote itself go first (nobody saw most of them: the
+ * version an offline session started from stays), then the oldest.
  */
-export function findOverwrites(engine: SyncEngine, tr: Y.Transaction, deep = true): { found: Map<string, Replaced>; superseded: Set<string> } {
-  const found = new Map<string, Replaced>();
-  const superseded = new Set<string>();
-  const doc = engine.doc;
-  if (![...tr.beforeState.values()].some((n) => n > 0)) return { found, superseded };
-  const isNew = (it: Y.Item) => it.id.clock >= (tr.beforeState.get(it.id.client) ?? 0);
-  // The versions this transaction brought, by key (a root map not opened yet is still a plain type).
-  const fresh = new Map<Y.AbstractType<unknown>, Map<string, Y.Item[]>>();
-  for (const [client, after] of tr.afterState) {
-    const before = tr.beforeState.get(client) ?? 0;
-    if (after <= before) continue;
-    const structs = doc.store.clients.get(client);
-    if (!structs) continue;
-    let i: number;
-    try {
-      i = Y.findIndexSS(structs, before);
-    } catch {
-      continue;
+export class Ancestors {
+  private rows = new Map<string, AncestorRow>();
+  private mine = new Set<string>();
+  private chars = 0;
+  /** The device's rows could not be read: who wrote what is not known (every replaced version counts). */
+  unknown = false;
+
+  constructor(private store?: AncestorStore) {}
+
+  load(rows: readonly AncestorRow[]) {
+    const old: string[] = [];
+    for (const r of [...rows].sort((a, b) => a.t - b.t)) {
+      if (r.t < Date.now() - ANC_DAYS * 86_400_000) old.push(r.id);
+      else if (r.id.startsWith('c')) this.mine.add(r.id.slice(1));
+      else if (!this.rows.has(r.id)) this.add(r);
     }
-    for (; i < structs.length && structs[i].id.clock < after; i++) {
-      const s = structs[i];
-      if (!(s instanceof Y.Item) || s.parentSub === null || !(s.parent instanceof Y.AbstractType) || s.id.clock < before) continue;
-      const byKey = fresh.get(s.parent) ?? new Map<string, Y.Item[]>();
-      fresh.set(s.parent, byKey);
-      const list = byKey.get(s.parentSub) ?? [];
-      list.push(s);
-      byKey.set(s.parentSub, list);
-    }
+    if (old.length) this.store?.del(old);
+    this.trim();
   }
-  if (!fresh.size) return { found, superseded };
-  const names = new Map<unknown, string>();
-  for (const [n, t] of doc.share) names.set(t, n);
-  const blocks: unknown = engine.blocks;
-  for (const [type, byKey] of fresh) {
-    for (const [key, added] of byKey) {
-      const where = placeOf(blocks, names, type, key);
-      if (!where) continue;
-      // Versions some version of this transaction was written over (followed back through older ones too: a
-      // version replaced in an earlier transaction and kept since may be one of them) – no tip of an edit.
-      const over = new Set<Y.Item>();
-      for (const it of added) {
-        for (let o = it.origin, n = 0; o && n < CHAIN_MAX; n++) {
-          let x: Y.AbstractStruct;
-          try {
-            x = Y.getItem(doc.store, o);
-          } catch {
-            break;
-          }
-          if (!(x instanceof Y.Item) || over.has(x)) break;
-          over.add(x);
-          superseded.add(idKey(x.id));
-          if (!deep && !isNew(x)) break;
-          o = x.origin;
-        }
-      }
-      const cur = type._map.get(key);
-      if (!cur || cur.deleted) continue; // the key deleted: no version shown to keep
-      // The version shown before: the rightmost one older than this transaction, if it was shown then.
-      let prev: Y.Item | null = null;
-      for (let it: Y.Item | null = cur; it; it = it.left) {
-        if (isNew(it)) continue;
-        if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id)) prev = it;
-        break;
-      }
-      const tips = [...added, ...(prev ? [prev] : [])].filter((it) => it !== cur && !over.has(it));
-      for (const t of tips) {
-        const other = valueOf(t);
-        if (other !== undefined) found.set(idKey(t.id), { type, key, where, other });
+
+  private add(r: AncestorRow) {
+    this.chars += (typeof r.v === 'string' ? r.v.length : 0) - this.size(r.id);
+    this.rows.set(r.id, r);
+  }
+  private size(id: string): number {
+    const v = this.rows.get(id)?.v;
+    return typeof v === 'string' ? v.length : 0;
+  }
+
+  keep(list: readonly { id: string; k: string; v: unknown; a?: 1 }[]) {
+    const put: AncestorRow[] = [];
+    for (const { id, k, v, a } of list) {
+      const had = this.rows.get(id);
+      if (v === undefined || (typeof v === 'string' && v.length > ANC_VALUE) || (had && (had.a || !a))) continue;
+      const r: AncestorRow = { id, k, v, t: Date.now(), ...(a ? { a } : {}) };
+      this.add(r);
+      put.push(r);
+    }
+    if (!put.length) return;
+    this.store?.put(put);
+    this.trim();
+  }
+
+  private trim() {
+    if (this.rows.size <= ANC_MAX && this.chars <= ANC_CHARS) return;
+    const gone: string[] = [];
+    // Down to nine tenths, so a full store is not trimmed at every edit.
+    const over = () => this.rows.size > ANC_MAX * 0.9 || this.chars > ANC_CHARS * 0.9;
+    for (const own of [true, false]) {
+      for (const [id, r] of this.rows) {
+        if (!over()) break;
+        if (own && (r.a || !this.isMine(id))) continue;
+        this.chars -= this.size(id);
+        this.rows.delete(id);
+        gone.push(id);
       }
     }
+    if (gone.length) this.store?.del(gone);
   }
-  return { found, superseded };
+
+  wroteAs(client: number) {
+    if (this.mine.has(String(client))) return;
+    this.mine.add(String(client));
+    this.store?.put([{ id: `c${client}`, t: Date.now() }]);
+  }
+  isMine(id: string): boolean {
+    return this.mine.has(id.slice(0, id.indexOf(':')));
+  }
+  get(id: string): unknown {
+    return this.rows.get(id)?.v;
+  }
+  absorbed(id: string): boolean {
+    return this.rows.get(id)?.a === 1;
+  }
+  /** The kept versions of one item. */
+  of(k: string): AncestorRow[] {
+    return [...this.rows.values()].filter((r) => r.k === k);
+  }
+}
+
+/** Items whose edit is told when a collaborator deleted them (parts and positions go with their whole). */
+const TOLD = new Set(['beats', 'acts', 'lanes', 'bseq', 'notes', 'bible', 'blinks', 'bcat', 'sdays', 'strips', 'budget', 'shots', 'rnote', 'rref', 'rcite', 'wtask', 'wst', 'stash', 'sblk', 'tr', 'brn']);
+/** Parts shown only in their whole: the collection of the whole and the part's field naming it. */
+const WHOLE: Record<string, { col: string; field: string }> = { strips: { col: 'sdays', field: 'day' }, bseq: { col: 'acts', field: 'a' } };
+
+const placeKey = (w: Where) => `${w.col}/${w.item}/${w.metaField ?? w.field ?? ''}`;
+
+/** The value of a record's field in a version of an item, as the record writes it. */
+function fieldOf(where: Where, raw: unknown, field: string): string {
+  if (!where.json) return fieldText(raw);
+  let v = parse(raw);
+  if (where.metaField !== undefined || (where.col === 'f' && field === where.item)) return fieldText(v);
+  for (const part of field.split('.')) {
+    const m = /^([^[\]]*)\[([^\]]*)\]$/.exec(part);
+    const o = v as Record<string, unknown> | undefined;
+    v = o && typeof o === 'object' ? o[m ? m[1] : part] : undefined;
+    if (m) v = Array.isArray(v) ? (v as { id?: unknown }[]).find((x) => x?.id === m[2]) : undefined;
+  }
+  return fieldText(v);
+}
+
+/** Two versions of an item merged against the one both come from; the same field changed on both = `found`. */
+function mergeVersions(where: Where, base: unknown, shown: unknown, other: unknown, later: (field: string, a: string, b: string) => -1 | 0 | 1): { value: unknown; found: Candidate[] } | null {
+  if (!where.json) {
+    const [b, s, o] = [fieldText(base), fieldText(shown), fieldText(other)];
+    if (s === o || o === b) return { value: shown, found: [] };
+    if (s === b) return { value: other, found: [] };
+    const l = later(where.field ?? '', s, o);
+    if (l) return { value: l > 0 ? other : shown, found: [] };
+    return { value: shown, found: fieldsOf(where, shown, other) };
+  }
+  const [b, s, o] = [base === undefined ? undefined : parse(base), parse(shown), parse(other)];
+  if (s === undefined || o === undefined || (base !== undefined && b === undefined)) return null;
+  const m = where.metaField !== undefined ? mergeItem('f', 'meta', where.metaField, b, s, o, { later }) : mergeItem(where.col, where.item, where.col === 'f' ? where.item : '', b, s, o, { later });
+  return { value: stableStringify(m.value), found: m.found };
 }
 
 /** Merges a local edit with a collaborator's not read yet (`ConcurrentHooks.merge`); null = written as it is. */
@@ -213,42 +315,316 @@ export function mergeConcurrent(col: string, key: string, seen: string, local: s
   return { value: stableStringify(m.value), records };
 }
 
+/** What the next read does with the versions found (computed from the document as it is then). */
+interface Settled {
+  records: Map<string, string>;
+  /** Records of an earlier version of a series still arriving. */
+  gone: Set<string>;
+  writes: { map: Y.Map<unknown>; key: string; value: unknown }[];
+  /** Records whose text is brought up to date (a part of a deleted whole, edited again). */
+  update: Set<string>;
+}
+
 /**
- * Watches the transactions of `origins` (the other devices' edits, the local copy loaded) for versions replaced
- * concurrently, and sets the engine's hooks (`SyncEngine.concurrent`).
+ * Watches the document's transactions: keeps the versions this device's edits write over, and in those of `origins`
+ * (the other devices' edits, the local copy loaded) looks for versions replaced concurrently. Sets the engine's hooks
+ * (`SyncEngine.concurrent`). `store`: where the kept versions are stored on the device.
  */
-export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[]): ConcurrentHooks {
+export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[], store?: AncestorStore): ConcurrentHooks & { ancestors: Ancestors } {
+  const doc = engine.doc;
+  const anc = new Ancestors(store);
   const pending = new Map<string, Replaced>();
-  const records = (): Map<string, string> => {
-    const out = new Map<string, string>();
+  /** Items edited over their deletion: the version deleted (raw), by `<collection>/<item>`. */
+  const revived = new Map<string, { col: string; item: string; was: unknown }>();
+  /** Parts whose whole may be gone: by `<collection>/<item>`; `*<collection>/<item>` = every part of that whole. */
+  const parts = new Set<string>();
+
+  /** Which of two values of a field one device wrote over the other itself (see JsonCtx.whole). */
+  const laterIn = (where: Where, tips: { id: string; value: unknown }[]) => {
+    let all: { id: string; v: unknown }[] | null = null;
+    return (field: string, a: string, b: string): -1 | 0 | 1 => {
+      all ??= [...anc.of(placeKey(where)).map((r) => ({ id: r.id, v: r.v })), ...tips.map((t) => ({ id: t.id, v: t.value }))];
+      const over = (x: string, y: string): boolean => {
+        const old = new Set(all!.filter((r) => fieldOf(where, r.v, field) === x).map((r) => r.id));
+        if (!old.size) return false;
+        return all!.some((r) => {
+          if (fieldOf(where, r.v, field) !== y) return false;
+          const [client, clock] = r.id.split(':').map(Number);
+          const { ids } = chainOf(doc, Y.createID(client, clock));
+          return ids.slice(1).some((i) => old.has(i) && i.startsWith(`${client}:`));
+        });
+      };
+      const [ab, ba] = [over(a, b), over(b, a)];
+      return ab === ba ? 0 : ab ? 1 : -1;
+    };
+  };
+
+  /** The id of a 'deleted' record: one deleted or resolved before is another event. */
+  const freeId = (id: string): string => {
+    for (let n = 0; n < 8 && (doc.getMap('cgone').has(id) || doc.getMap('cres').has(id)); n++) id = conflictId([id, 'again']);
+    return id;
+  };
+
+  const settle = (): Settled => {
+    const out: Settled = { records: new Map(), gone: new Set(), writes: [], update: new Set() };
     const at = new Date().toISOString();
+    const recs = doc.getMap<string>('conflicts');
+    const goneMap = doc.getMap<string>('cgone');
+    const resolved = doc.getMap<string>('cres');
+    const byKey = new Map<string, Replaced[]>();
     for (const r of pending.values()) {
-      const cur = r.type._map.get(r.key);
+      const k = placeKey(r.where);
+      byKey.set(k, [...(byKey.get(k) ?? []), r]);
+    }
+    for (const list of byKey.values()) {
+      const { type, key, where } = list[0];
+      const cur = type._map.get(key);
       if (!cur || cur.deleted) continue;
-      const kept = valueOf(cur);
-      if (kept === undefined) continue;
-      for (const c of fieldsOf(r.where, kept, r.other)) {
-        const [id, rec] = conflictRecord(c, at);
-        out.set(id, rec);
+      const shown = valueOf(cur);
+      if (shown === undefined) continue;
+      const later = laterIn(where, [{ id: idKey(verId(cur)), value: shown }, ...list.map((r) => ({ id: r.came.id, value: r.came.value }))]);
+      const found: Candidate[] = [];
+      let value = shown;
+      for (const r of [...list].sort((a, b) => b.depth - a.depth)) {
+        const b = typeof r.base === 'string' ? anc.get(r.base) : undefined;
+        const known = r.base === null || b !== undefined;
+        const m = known ? mergeVersions(where, r.base === null ? undefined : b, value, r.other, later) : null;
+        if (m) {
+          value = m.value;
+          found.push(...m.found);
+        } else found.push(...fieldsOf(where, value, r.other).filter((c) => !later(c.place.field, c.kept, c.other)));
       }
+      const records = new Map(found.map((c) => conflictRecord(c, at)));
+      // A version merged here before, written over by its own device that had not seen the merge: the records of
+      // the earlier version are not its edit any more – the same conflict with the later one instead.
+      for (const r of list) {
+        if (typeof r.base !== 'string' || !anc.absorbed(r.base) || r.base.split(':')[0] !== r.came.id.split(':')[0]) continue;
+        const was = anc.get(r.base);
+        for (const [id, raw] of recs.entries()) {
+          if (goneMap.has(id) || resolved.has(id)) continue;
+          const rec = parse(raw) as { kind?: unknown; place?: Candidate['place']; kept?: unknown; other?: unknown } | undefined;
+          const p = rec?.place;
+          if (rec?.kind !== 'value' || !p || p.col !== where.col || p.item !== where.item || (where.metaField ?? where.field ?? p.field) !== p.field) continue;
+          const [x, now] = [fieldOf(where, was, p.field), fieldOf(where, r.came.value, p.field)];
+          if (x === now || (rec.kept !== x && rec.other !== x)) continue;
+          out.gone.add(id);
+          const opposite = rec.kept === x ? rec.other : rec.kept;
+          if (typeof opposite !== 'string' || opposite === now) continue;
+          const kept = fieldOf(where, value, p.field) === opposite ? opposite : now;
+          records.set(...conflictRecord({ kind: 'value', place: p, kept, other: kept === now ? opposite : now }, at));
+        }
+      }
+      for (const id of out.gone) records.delete(id);
+      const fresh = [...records].filter(([id]) => !recs.has(id) && !goneMap.has(id));
+      for (const [id, rec] of fresh) out.records.set(id, rec);
+      // Written also when only a record is new: what is written over this version has then seen both.
+      // (A collection's map is taken by its name: the one a transaction showed may be a plain type not opened yet.)
+      const map = where.json ? doc.getMap<unknown>(where.metaField !== undefined ? 'meta' : where.col) : (type as Y.Map<unknown>);
+      if (value !== shown || fresh.length) out.writes.push({ map, key, value });
+    }
+    const told = (place: Candidate['place'], was: unknown, text: string, update: boolean) => {
+      const { id: own, state: _s, ...rec } = deletedRecord(place, was, text, undefined, at);
+      const id = freeId(own);
+      const old = parse(recs.get(id)) as { other?: unknown } | undefined;
+      if (old && (!update || old.other === rec.other)) return;
+      if (old) out.update.add(id);
+      out.records.set(id, stableStringify(rec));
+    };
+    const wholeOf = (col: string, v: unknown): boolean => {
+      const w = WHOLE[col];
+      const id = w && (v as Record<string, unknown> | undefined)?.[w.field];
+      return !w || (typeof id === 'string' && doc.getMap(w.col).has(id));
+    };
+    for (const { col, item, was } of revived.values()) {
+      const now = parse(doc.getMap<string>(col).get(item));
+      const b = parse(was);
+      if (now === undefined || b === undefined || !wholeOf(col, now)) continue;
+      for (const c of overwrittenFields(col, item, now, b)) told(c.place, b, c.kept, false);
+    }
+    const items = new Set<string>();
+    for (const k of parts) {
+      if (!k.startsWith('*')) {
+        items.add(k);
+        continue;
+      }
+      const [wcol, wid] = [k.slice(1, k.indexOf('/')), k.slice(k.indexOf('/') + 1)];
+      for (const [col, w] of Object.entries(WHOLE)) {
+        if (w.col !== wcol) continue;
+        for (const [id, raw] of doc.getMap<string>(col).entries()) if ((parse(raw) as Record<string, unknown> | undefined)?.[w.field] === wid) items.add(`${col}/${id}`);
+      }
+    }
+    for (const k of items) {
+      const [col, item] = [k.slice(0, k.indexOf('/')), k.slice(k.indexOf('/') + 1)];
+      const now = parse(doc.getMap<string>(col).get(item));
+      if (now === undefined || wholeOf(col, now)) continue;
+      for (const c of overwrittenFields(col, item, now, {})) if (['label', 'n'].includes(c.place.field) && c.kept.trim()) told(c.place, now, c.kept, true);
     }
     return out;
   };
-  const hooks: ConcurrentHooks = {
-    peek: records,
-    take: () => {
-      const out = records();
+
+  const hooks: ConcurrentHooks & { ancestors: Ancestors } = {
+    ancestors: anc,
+    peek: () => settle().records,
+    settle: () => {
+      if (!pending.size && !revived.size && !parts.size) return false;
+      const s = settle();
+      // Every version compared is merged here now: what a device writes over one of them later, without having seen
+      // the merge, continues that version (its ancestor).
+      const merged: { id: string; k: string; v: unknown; a: 1 }[] = [];
+      for (const [id, r] of pending) {
+        const k = placeKey(r.where);
+        merged.push({ id, k, v: r.other, a: 1 }, { id: r.came.id, k, v: r.came.value, a: 1 });
+        const cur = r.type._map.get(r.key);
+        if (cur && !cur.deleted) merged.push({ id: idKey(verId(cur)), k, v: valueOf(cur), a: 1 });
+      }
+      anc.keep(merged);
       pending.clear();
-      return out;
+      revived.clear();
+      parts.clear();
+      for (const w of s.writes) w.map.set(w.key, w.value);
+      const recs = doc.getMap<string>('conflicts');
+      for (const id of s.gone) {
+        recs.delete(id);
+        doc.getMap<string>('cgone').set(id, '{}');
+      }
+      for (const id of s.update) recs.delete(id);
+      engine.addRecords(s.records);
+      return s.writes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => mergeConcurrent(col, key, seen, local, there),
+    deletedEdits: (col, key, was, now) => {
+      const out = new Map<string, string>();
+      const [w, n] = [parse(was), parse(now)];
+      if (!TOLD.has(col) || w === undefined || n === undefined) return out;
+      const at = new Date().toISOString();
+      for (const c of overwrittenFields(col, key, n, w)) {
+        const { id, state: _s, ...rec } = deletedRecord(c.place, w, c.kept, undefined, at);
+        out.set(freeId(id), stableStringify(rec));
+      }
+      return out;
+    },
   };
-  engine.doc.on('afterTransaction', (tr: Y.Transaction) => {
-    if (!origins.includes(tr.origin)) return;
+
+  /** What a transaction brought into the document, by item and key. */
+  const look = (tr: Y.Transaction) => {
+    // The first load of a document (nothing in it before) finds nothing: what was replaced there was found when it
+    // happened (and a big first load stays cheap).
+    if (![...tr.beforeState.values()].some((n) => n > 0)) return;
+    const watched = origins.includes(tr.origin);
+    const isNew = (it: Y.Item) => it.id.clock >= (tr.beforeState.get(it.id.client) ?? 0);
+    const fresh = new Map<Y.AbstractType<unknown>, Map<string, Y.Item[]>>();
+    for (const [client, after] of tr.afterState) {
+      const before = tr.beforeState.get(client) ?? 0;
+      if (after <= before) continue;
+      const structs = doc.store.clients.get(client);
+      if (!structs) continue;
+      let i: number;
+      try {
+        i = Y.findIndexSS(structs, before);
+      } catch {
+        continue;
+      }
+      for (; i < structs.length && structs[i].id.clock < after; i++) {
+        const s = structs[i];
+        if (!(s instanceof Y.Item) || s.parentSub === null || !(s.parent instanceof Y.AbstractType) || s.id.clock < before) continue;
+        const byKey = fresh.get(s.parent) ?? new Map<string, Y.Item[]>();
+        fresh.set(s.parent, byKey);
+        byKey.set(s.parentSub, [...(byKey.get(s.parentSub) ?? []), s]);
+      }
+    }
+    const names = new Map<unknown, string>();
+    for (const [n, t] of doc.share) names.set(t, n);
+    const blocks: unknown = engine.blocks;
+    const keep: { id: string; k: string; v: unknown; a?: 1 }[] = [];
+    // Items deleted (not written over): their last version – an edit made without knowing continues it.
+    Y.iterateDeletedStructs(tr, tr.deleteSet, (x) => {
+      if (!(x instanceof Y.Item) || x.parentSub === null || !(x.parent instanceof Y.AbstractType) || x.parent._map.get(x.parentSub) !== x) return;
+      const where = placeOf(blocks, names, x.parent, x.parentSub);
+      if (!where?.json) return;
+      keep.push({ id: idKey(verId(x)), k: placeKey(where), v: valueOf(x) });
+      if (Object.values(WHOLE).some((w) => w.col === where.col)) parts.add(`*${where.col}/${where.item}`);
+    });
+    for (const [type, byKey] of fresh) {
+      for (const [key, added] of byKey) {
+        const where = placeOf(blocks, names, type, key);
+        if (!where) continue;
+        const k = placeKey(where);
+        if (WHOLE[where.col]) parts.add(`${where.col}/${where.item}`);
+        if (tr.local) {
+          for (const it of added) {
+            const o = it.origin && structAt(doc, it.origin);
+            if (o) keep.push({ id: idKey(it.origin!), k, v: valueOf(o) });
+          }
+        }
+        if (!watched) continue;
+        // (`over`: versions some version of this transaction was written over – no edit of their own any more.)
+        const cur = type._map.get(key);
+        if (!cur || cur.deleted) continue; // the key deleted: no version shown to keep
+        // The version shown before: the last one older than this transaction, if it was shown then.
+        let prev: Y.Item | null = null;
+        for (let it: Y.Item | null = cur; it; it = it.left) {
+          if (isNew(it)) continue;
+          if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id)) prev = it;
+          break;
+        }
+        // An ordinary later edit: written over the version shown.
+        if (prev && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
+          pending.delete(idKey(cur.origin));
+          continue;
+        }
+        const over = new Set<string>();
+        for (const it of added) for (const id of chainOf(doc, it.origin).ids) over.add(id);
+        for (const id of over) pending.delete(id);
+        const curId = idKey(verId(cur));
+        const curChain = chainOf(doc, verId(cur));
+        if (!prev && where.json && TOLD.has(where.col)) {
+          // Nothing shown before, yet written over an older version: that one was deleted – an edit made without
+          // knowing it. (The same content again is the deletion taken back, no edit.)
+          const first = curChain.ids.findIndex((id) => {
+            const [client, clock] = id.split(':').map(Number);
+            return clock < (tr.beforeState.get(client) ?? 0);
+          });
+          const was = first > 0 ? anc.get(curChain.ids[first]) : undefined;
+          const [client, clock] = (curChain.ids[first - 1] ?? '0:0').split(':').map(Number);
+          const back = first > 0 ? structAt(doc, Y.createID(client, clock)) : null;
+          if (was !== undefined && (!back || valueOf(back) !== was)) revived.set(`${where.col}/${where.item}`, { col: where.col, item: where.item, was });
+        }
+        for (const t of [...added, ...(prev ? [prev] : [])]) {
+          const id = idKey(verId(t));
+          if (t === cur || over.has(id)) continue;
+          const other = valueOf(t);
+          if (other === undefined) continue;
+          // The side that arrived continues some version the other side has: the nearest one – in its own line, or
+          // merged into it here before.
+          const old = isNew(cur) ? t : cur;
+          const came = isNew(cur) && !isNew(t) ? cur : t;
+          const line = came === cur ? curChain : chainOf(doc, verId(t));
+          const against = came === cur ? chainOf(doc, verId(old)) : curChain;
+          const known = new Set(against.ids);
+          const at = line.ids.findIndex((x, i) => i > 0 && (known.has(x) || anc.absorbed(x)));
+          const met = at < 0 ? -1 : against.ids.indexOf(line.ids[at]);
+          const both = [...(at < 0 ? line.ids : line.ids.slice(0, at)), ...(met < 0 ? against.ids : against.ids.slice(0, met))];
+          if (!anc.unknown && !both.some((x) => anc.isMine(x))) continue; // the devices that wrote them see to it
+          pending.set(id, {
+            type,
+            key,
+            where,
+            other,
+            base: at >= 0 ? line.ids[at] : line.whole && against.whole ? null : undefined,
+            depth: at >= 0 ? line.ids.length - at : 0,
+            came: { id: came === cur ? curId : id, value: valueOf(came) },
+          });
+        }
+      }
+    }
+    anc.keep(keep);
+  };
+
+  doc.on('afterTransaction', (tr: Y.Transaction) => {
+    if (tr.local && [...tr.afterState].some(([c, n]) => c === doc.clientID && n > (tr.beforeState.get(c) ?? 0))) anc.wroteAs(doc.clientID);
+    if (!tr.local && !origins.includes(tr.origin)) return;
     try {
-      const { found, superseded } = findOverwrites(engine, tr, pending.size > 0);
-      for (const id of superseded) pending.delete(id);
-      for (const [id, r] of found) pending.set(id, r);
+      look(tr);
     } catch {
       /* never in the way of applying the other device's edits */
     }

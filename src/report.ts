@@ -90,6 +90,11 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
       const by = [c.by ? oneLine(c.by) : '', c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
       out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
       if (c.kind === 'copy' || c.kind === 'summary') continue;
+      // An edit of an item a collaborator deleted (#571, D-199).
+      if (c.kind === 'deleted') {
+        out.push(`  - Položku mezitím smazal kolega. Text úpravy: ${version(c, c.other)}`);
+        continue;
+      }
       out.push(`  - Ponecháno: ${version(c, c.kept)}`, `  - Druhá verze: ${version(c, c.other)}`);
     }
     out.push('');
