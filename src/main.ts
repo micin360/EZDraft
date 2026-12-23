@@ -109,7 +109,7 @@ import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } fro
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
-import { laterBranchLink, merge3, sameContent } from './local/merge';
+import { merge3, sameContent, takeLaterBranchLink } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -2180,8 +2180,7 @@ const store: ProjectStore = new ProjectStore({
     applyRemoteProject(result, true);
     state.project.rev = result.rev;
     // A branch's base moved by a later merge into the main version (D-179, #507): this window saves it from now on.
-    const link = laterBranchLink(state.project, result);
-    if (link) state.project.branch = link;
+    takeLaterBranchLink(state.project, result);
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
   },

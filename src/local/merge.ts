@@ -939,6 +939,16 @@ export function laterBranchLink(mine: Pick<Project, 'branch'>, other: Pick<Proje
   return JSON.parse(JSON.stringify(b)) as BranchLink;
 }
 
+/**
+ * The project shown takes a merge's later branch link (#507) – the merge shown in a window replaces its content,
+ * never its own link otherwise – so its next save keeps the moved base. True = taken.
+ */
+export function takeLaterBranchLink(shown: Project, merged: Pick<Project, 'branch'>): boolean {
+  const link = laterBranchLink(shown, merged);
+  if (link) shown.branch = link;
+  return !!link;
+}
+
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
   // The formatting (#353) and an image paragraph's picture (#359) of an element count only when it has some,

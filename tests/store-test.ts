@@ -1118,12 +1118,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   remoteP.branch = { ...remoteP.branch!, base: 'POSUNUTA', mt: 7000, ob: 'PUVODNI' };
   const remote = JSON.stringify(remoteP);
   const uploads: string[] = [];
+  let version = '2';
   const io = {
-    version: async () => '2',
-    read: async () => remote,
+    version: async () => version,
+    read: async () => (version === '2' ? remote : uploads[uploads.length - 1]),
     upload: async (_id: string, content: string) => {
       uploads.push(content);
-      return { version: '3' };
+      version = String(Number(version) + 1);
+      return { version };
     },
   };
   const shown: Project[] = [];
@@ -1132,6 +1134,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await deliverDriveSnapshot('d507', base, io, (_s, m) => void shown.push(m));
   const up = JSON.parse(uploads[uploads.length - 1] ?? '{}') as Project;
   eq('#507 Drive: only the link moved there – merged (shown), the moved base uploaded', [shown.length, shown[0]?.branch?.mt, up.branch?.base, up.branch?.mt, up.branch?.ob], [1, 7000, 'POSUNUTA', 7000, 'PUVODNI']);
+  // The window's next save (it took the link): nothing merged or uploaded again – no loop.
+  await deliverDriveSnapshot('d507', uploads[uploads.length - 1], io, (_s, m) => void shown.push(m));
+  eq('#507 Drive: the next round – no second merge, no second upload', [shown.length, uploads.length, await outbox('d507')], [1, 1, []]);
   await syncQueue.discard('drive-save', 'd507');
 }
 

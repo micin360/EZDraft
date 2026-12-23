@@ -1,4 +1,4 @@
-import { laterBranchLink, merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { laterBranchLink, merge3, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
 import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
@@ -1539,6 +1539,9 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   mine.blocks.push(B('m', 'action', 'Moje.'));
   const theirs = withLink(L(30));
   eq('#507 merge3: the moved base from the other side, this side\'s text too', [merge3(b0, mine, theirs).project.branch, merge3(b0, mine, theirs).project.blocks.some((b) => b.id === 'm')], [L(30), true]);
+  const shown = withLink(L(10));
+  eq('#507 the window takes a merge\'s later link (its own content untouched)', [takeLaterBranchLink(shown, withLink(L(20))), shown.branch, shown.blocks.length], [true, L(20), 1]);
+  eq('#507 …never an earlier one or another branch\'s', [takeLaterBranchLink(shown, withLink(L(15))), takeLaterBranchLink(shown, withLink(L(30, 'b2'))), shown.branch?.mt], [false, false, 20]);
   eq('#507 merge3: this side\'s later link stays; another branch\'s never taken', [merge3(b0, withLink(L(40)), theirs).project.branch?.mt, merge3(b0, mine, withLink(L(30, 'b2'))).project.branch?.id], [40, 'b1']);
 }
 
