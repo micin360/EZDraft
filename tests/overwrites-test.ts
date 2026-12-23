@@ -915,6 +915,13 @@ for (const [ca, cb] of [
 // Pictures kept apart from their item (D-084), and what goes with a card that stays.
 {
   const pic = (c: string) => `data:image/png;base64,${c.repeat(40)}`;
+  // (An unused picture gets its cleanup mark with a push: exchanged by hand, no push of what was read.)
+  const exchange = (...es: SyncEngine[]) => {
+    for (let n = 0; n < 4; n++) {
+      for (const x of es) for (const y of es) if (x !== y) send(x, y);
+      for (const e of es) e.read(base());
+    }
+  };
   const start = () => {
     const p = full();
     p.beatBoard.beats[0].image = pic('A');
@@ -923,7 +930,7 @@ for (const [ca, cb] of [
     a.e.ownerReady();
     change(a.e, (q) => (q.beatBoard.beats[0].text = 'Začátek')); // the owner's first write
     change(a.e, (q) => (q.beatBoard.beats[0].text = 'Text')); // … from now on split
-    converge(a.e, b.e);
+    exchange(a.e, b.e);
     return { a, b, p: clone(a.e.read(base())) };
   };
   {
@@ -933,7 +940,7 @@ for (const [ca, cb] of [
     send(b.e, a.e); // not read yet
     p.beatBoard.beats[0].title = 'Titulek A';
     a.e.pushData(p);
-    ends('a title over an unread picture', converge(a.e, b.e));
+    exchange(a.e, b.e);
     const f = b.e.read(base());
     eq('a title over an unread picture: both', [f.beatBoard.beats[0].title, f.beatBoard.beats[0].image === pic('B'), open(f).length], ['Titulek A', true, 0]);
   }
@@ -945,7 +952,7 @@ for (const [ca, cb] of [
     delete p.beatBoard.canvas.pos!.k1;
     a.e.pushData(p);
     a.e.pushData(p); // (again before a read)
-    ends('a card with an unread picture deleted', converge(a.e, b.e));
+    exchange(a.e, b.e);
     const f = a.e.read(base());
     eq('a card with an unread picture deleted: it stays with its place, told', [f.beatBoard.beats[0]?.image === pic('B'), f.beatBoard.canvas.pos?.k1, open(f).map((c) => [c.kind, c.place?.field, c.other])], [true, { x: 10, y: 20 }, [['deleted', 'image', '(obrázek)']]]);
   }
