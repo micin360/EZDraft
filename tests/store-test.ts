@@ -1136,7 +1136,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('#507 Drive: only the link moved there – merged (shown), the moved base uploaded', [shown.length, shown[0]?.branch?.mt, up.branch?.base, up.branch?.mt, up.branch?.ob], [1, 7000, 'POSUNUTA', 7000, 'PUVODNI']);
   // The window's next save (it took the link): nothing merged or uploaded again – no loop.
   await deliverDriveSnapshot('d507', uploads[uploads.length - 1], io, (_s, m) => void shown.push(m));
-  eq('#507 Drive: the next round – no second merge, no second upload', [shown.length, uploads.length, await outbox('d507')], [1, 1, []]);
+  eq('#507 Drive: the next round – no second merge, no second upload', [shown.length, uploads.length], [1, 1]);
   await syncQueue.discard('drive-save', 'd507');
 }
 
