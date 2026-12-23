@@ -47,7 +47,7 @@ import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/p
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
-import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { laterBranchLink, merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
 import { decodeText } from './textdecode';
@@ -614,7 +614,8 @@ async function deliverDriveRound(
   else if (!base.version || !remoteVersion || remoteVersion !== base.version) {
     const remote = await readRemote(fileId, remoteVersion, io, a, sent);
     if (sent === remote && remote !== base.content) await putDoc({ key, content: remote, version: remoteVersion });
-    else if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
+    // A branch's base moved meanwhile (#507) counts as a difference: merged in, never uploaded over.
+    else if (remote !== base.content && (!sameShared(parse(remote), parse(content)) || laterBranchLink(parse(content), parse(remote)))) {
       tellOlder(`drive:${fileId}`, olderSince(base.content, remote));
       const snapshot = parse(content);
       const res = merge3(parse(base.content), snapshot, parse(remote), { by: authorTag() });
@@ -2806,7 +2807,8 @@ export class ProjectStore {
             if (tooNewJson(disk)) throw new NewerVersion();
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
             // A file that isn't a project (damaged, #27) is never merged: the command reports it.
-            if (disk !== base.content && tryParse(disk) && !sameShared(parse(disk), toWrite)) {
+            // A branch's base moved meanwhile (#507) counts as a difference: merged in, never written over.
+            if (disk !== base.content && tryParse(disk) && (!sameShared(parse(disk), toWrite) || laterBranchLink(toWrite, parse(disk)))) {
               if (!otherWindow) tellOlder(`local:${dir}/${file}`, olderSince(base.content, disk));
               const snapshot = toWrite;
               const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });

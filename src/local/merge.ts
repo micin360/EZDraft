@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
-import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
+import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
@@ -578,6 +578,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
 
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
+  // … but a branch's base moved by a later merge into the main version (D-179, #507) is never put back.
+  const link = laterBranchLink(local, remote);
+  if (link) merged.branch = link;
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
   for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'work'] as const) {
@@ -922,6 +925,28 @@ export function sameContent(a: Project, b: Project): boolean {
 /** The same project apart from its revision stamp (the Beat Board view counts – it is uploaded as before, D-096). */
 export function sameExceptRev(a: Project, b: Project): boolean {
   return stableStringify({ ...a, rev: undefined }) === stableStringify({ ...b, rev: undefined });
+}
+
+/**
+ * A branch's link the other side has from a later merge into the main version (D-179, #507): the base that merge
+ * moved – written into the branch file while a window (another device) had the branch open with the link before.
+ * Only the same branch's and only a later merge's (never an earlier one: that would hide changes); null = none.
+ */
+export function laterBranchLink(mine: Pick<Project, 'branch'>, other: Pick<Project, 'branch'>): BranchLink | null {
+  const a = mine.branch;
+  const b = other.branch;
+  if (!a || !b || a.id !== b.id || b.mt === undefined || b.mt <= (a.mt ?? -Infinity)) return null;
+  return JSON.parse(JSON.stringify(b)) as BranchLink;
+}
+
+/**
+ * The project shown takes a merge's later branch link (#507) – the merge shown in a window replaces its content,
+ * never its own link otherwise – so its next save keeps the moved base. True = taken.
+ */
+export function takeLaterBranchLink(shown: Project, merged: Pick<Project, 'branch'>): boolean {
+  const link = laterBranchLink(shown, merged);
+  if (link) shown.branch = link;
+  return !!link;
 }
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
