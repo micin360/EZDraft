@@ -4,6 +4,7 @@
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
 import { errText } from './local/access';
+import { decodeText } from './textdecode';
 import { dialogText, stripHidden } from './shorttext';
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -66,14 +67,26 @@ function saveFilters(kind: FileKind) {
   return kind === 'json' ? [json, fountain] : [fountain, json];
 }
 
+/** A project (.json) as UTF-8 text; a screenplay by its bytes – UTF-8, UTF-16 or Windows-1250, as on import (#509). */
+export const isProjectName = (name: string) => /\.json$/i.test(name);
+
+async function readPathText(path: string): Promise<string> {
+  const { readFile, readTextFile } = await import('@tauri-apps/plugin-fs');
+  return isProjectName(path) ? readTextFile(path) : decodeText(await readFile(path));
+}
+
+/** The same for a file picked in the browser (#509). */
+export async function fileText(f: Blob & { name: string }): Promise<string> {
+  return isProjectName(f.name) ? f.text() : decodeText(new Uint8Array(await f.arrayBuffer()));
+}
+
 export async function openScript(): Promise<OpenedFile | null> {
   if (isTauri()) {
     const { open } = await import('@tauri-apps/plugin-dialog');
-    const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const path = await open({ multiple: false, directory: false, filters: OPEN_FILTERS });
     if (!path || typeof path !== 'string') return null;
     await confirmPathSize(path);
-    const content = await readTextFile(path);
+    const content = await readPathText(path);
     return { path, name: baseName(path), content };
   }
   return new Promise((resolve, reject) => {
@@ -84,7 +97,7 @@ export async function openScript(): Promise<OpenedFile | null> {
       const f = input.files?.[0];
       try {
         if (f) await confirmOpenSize(f.name, f.size);
-        resolve(f ? { path: null, name: f.name, content: await f.text() } : null);
+        resolve(f ? { path: null, name: f.name, content: await fileText(f) } : null);
       } catch (e) {
         reject(e);
       }
@@ -95,9 +108,8 @@ export async function openScript(): Promise<OpenedFile | null> {
 
 /** Re-opens a file by path (recent files, Tauri only). */
 export async function readTextPath(path: string): Promise<OpenedFile> {
-  const { readTextFile } = await import('@tauri-apps/plugin-fs');
   await confirmPathSize(path);
-  return { path, name: baseName(path), content: await readTextFile(path) };
+  return { path, name: baseName(path), content: await readPathText(path) };
 }
 
 /** Asks for a target path (Tauri only). */

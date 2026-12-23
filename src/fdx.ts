@@ -16,6 +16,7 @@ import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
+import { pluralForm } from './plural';
 
 /** Limits of an imported file. */
 export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_000, paragraphChars: 200_000, nodes: 1_000_000 };
@@ -528,12 +529,21 @@ export function fdxLeftOut(blocks: readonly Block[], marks?: readonly TextMark[]
   const n = blocks.filter((b) => b.type === 'note' && b.text.trim()).length;
   // Pictures of image paragraphs (#359, D-177): a line „[Obrázek: …]“ marks where each was.
   const k = blocks.filter((b) => b.type === 'image').length;
-  const notes = n ? `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.` : '';
-  const pics = k ? `${k === 1 ? 'Obrázek ve scénáři se' : `${k} ${k < 5 ? 'obrázky ve scénáři se' : 'obrázků ve scénáři se'}`} do FDX nepřenáší – na jeho místě je řádek „[${FDX_IMAGE}: popisek]“; obrázky zůstávají v projektu a v PDF.` : '';
+  // The verb by the count (#508): 1 „se nepřenáší“, 2–4 „se nepřenášejí“, 5+ „se nepřenáší“.
+  const verb = (x: number) => pluralForm(x, 'nepřenáší', 'nepřenášejí', 'nepřenáší');
+  const stay = (x: number) => (x === 1 ? 'zůstává' : 'zůstávají');
+  const notes = n
+    ? `${n === 1 ? 'Pracovní poznámka' : `${n} ${pluralForm(n, '', 'pracovní poznámky', 'pracovních poznámek')}`} se do FDX ${verb(n)} (Final Draft ${n === 1 ? 'ji' : 'je'} nezná) – ${stay(n)} v projektu a v exportu Fountain.`
+    : '';
+  const pics = k
+    ? `${k === 1 ? 'Obrázek' : `${k} ${pluralForm(k, '', 'obrázky', 'obrázků')}`} ve scénáři se do FDX ${verb(k)} – na ${k === 1 ? 'jeho' : 'jejich'} místě je řádek „[${FDX_IMAGE}: popisek]“; ${k === 1 ? 'obrázek zůstává' : 'obrázky zůstávají'} v projektu a v PDF.`
+    : '';
   // Footnotes (#359, D-177): Final Draft's files have none – their marks are left out, the text stays.
   const printed = new Set(blocks.filter((b) => b.type !== 'note').map((b) => b.id));
   const f = (marks ?? []).filter((m) => m.kind === 'footnote' && printed.has(m.blockId)).length;
-  const fns = f ? `${f === 1 ? 'Poznámka pod čarou se' : `${f} ${f < 5 ? 'poznámky pod čarou se' : 'poznámek pod čarou se'}`} do FDX nepřenáší (soubor Final Draftu je nezná) – zůstávají v projektu, v PDF a v exportu Fountain.` : '';
+  const fns = f
+    ? `${f === 1 ? 'Poznámka pod čarou' : `${f} ${pluralForm(f, '', 'poznámky pod čarou', 'poznámek pod čarou')}`} se do FDX ${verb(f)} (soubor Final Draftu ${f === 1 ? 'ji' : 'je'} nezná) – ${stay(f)} v projektu, v PDF a v exportu Fountain.`
+    : '';
   return [notes, pics, fns].filter(Boolean).join(' ') || null;
 }
 

@@ -50,6 +50,7 @@ import { APP_LEVEL, copyRev, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVers
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 import { imageKey } from './scriptimages';
+import { decodeText } from './textdecode';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -183,6 +184,12 @@ export const projectNameFromFile = (file: string) =>
 
 /** Opening this file binds the store to it (`openLocal`); other files (Fountain, text) are imports. */
 export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
+
+/** A screenplay file's text by its bytes: UTF-8, UTF-16 or Windows-1250, as Importovat scénář… reads it (#509). */
+export async function readScriptText(path: string): Promise<string> {
+  const { readFile } = await import('@tauri-apps/plugin-fs');
+  return decodeText(await readFile(path));
+}
 
 /** Where the open project is bound and the state of its saving – taken before opening another one. */
 export interface StoreSnapshot {
@@ -3472,7 +3479,8 @@ export class ProjectStore {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const file = await basename(path);
-    if (!opensAsProjectFile(file)) return readTextFile(path);
+    // A screenplay (Fountain, text, FDX): its encoding recognised as on import (#509: Windows-1250 too).
+    if (!opensAsProjectFile(file)) return readScriptText(path);
     // A project file under its short lock, as when it is opened (#52: never half written by another window).
     const dir = await dirname(path);
     const read = () => readTextFile(path);
@@ -3530,7 +3538,8 @@ export class ProjectStore {
     // Above 200 MB only when the user confirms (#219, D-131): declined = nothing read, nothing bound.
     // `sized`: confirmed by the caller already (before the open project was left).
     if (!sized) await confirmPathSize(path);
-    if (!opensAsProjectFile(file)) return readTextFile(path);
+    // A screenplay (Fountain, text, FDX): its encoding recognised as on import (#509: Windows-1250 too).
+    if (!opensAsProjectFile(file)) return readScriptText(path);
     const dir = await dirname(path);
     const read = async () => {
       // The time of change BEFORE the content, and again after: a write in between (another program,

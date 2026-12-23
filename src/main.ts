@@ -52,7 +52,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
-import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { barPart, NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
@@ -3791,7 +3791,8 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
 /** A file picked in the browser for Otevřít…, asked about above 200 MB (#219) like openScript. */
 async function openChosenFile(f: File) {
   await confirmOpenSize(f.name, f.size);
-  return { path: null, name: f.name, content: await f.text() };
+  // A screenplay's encoding recognised as on import (#509: Windows-1250 too).
+  return { path: null, name: f.name, content: await fileText(f) };
 }
 
 /** Soubor → Otevřít… (a project .json, or a .fountain / .cau screenplay to import). */

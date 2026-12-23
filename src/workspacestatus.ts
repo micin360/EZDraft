@@ -11,15 +11,8 @@ import type { SceneInfo } from './scenes';
 import type { Project } from './types';
 import type { Layout } from './workspaces';
 
-/** Czech plural: 1 / 2–4 / 0, 5+. */
-export function plural(n: number, one: string, few: string, many: string): string {
-  return `${n} ${pluralForm(n, one, few, many)}`;
-}
-
-/** Only the form that goes with `n` (the number written by the caller, e.g. „1 234 slov“). */
-export function pluralForm(n: number, one: string, few: string, many: string): string {
-  return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
-}
+// Czech plural: 1 / 2–4 / 0, 5+ (kept here for the modules that import it from the workspace status).
+export { plural, pluralForm } from './plural';
 
 /** The text of the workspace summary; '' = the layout shows the script counters instead. */
 export function workspaceStatus(l: Layout, p: Project, scenes: SceneInfo[]): string {
