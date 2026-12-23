@@ -55,6 +55,8 @@ const PATHS = {
   bell: 'M4.25 11.25V7.5a3.75 3.75 0 0 1 7.5 0v3.75l1.25 1.25H3l1.25-1.25ZM6.75 13.25a1.25 1.25 0 0 0 2.5 0',
   // A footnote (#359, D-177): lines of text with a raised „1“ after the first.
   footnote: 'M2.75 5h6.5M2.75 8.5h10.5M2.75 12h10.5M11.25 3.25 12.5 2.5v3.75',
+  // Two scripts side by side: the Překlad workspace (#360, D-181).
+  translate: 'M2.25 3.75h6.5M5.5 2.25v1.5M3.75 3.75c.5 2 1.75 3.5 3.75 4.5M7.25 3.75c-.5 2-1.75 3.5-3.75 4.5M8.5 13.75l2.5-6 2.5 6M9.25 12h3.5',
 } as const;
 
 export type IconName = keyof typeof PATHS;

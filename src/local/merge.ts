@@ -86,6 +86,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
   // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
   brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
+  // Translations (D-181): the text merges as a longer text (both versions kept, never lost); its paragraph,
+  // language and the original's fingerprint silently.
+  tr: { text: 'long', b: 'silent', l: 'silent', h: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -558,6 +561,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.stash && !remote.stash) delete merged.stash;
   // Branches neither side knows stay unknown (D-179).
   if (!local.branches && !remote.branches) delete merged.branches;
+  // Translations neither side knows (both older files) stay unknown (D-181).
+  if (!local.translations && !remote.translations) delete merged.translations;
   // A chat neither side knows stays unknown (D-182).
   if (!local.chat && !remote.chat) delete merged.chat;
   else if (merged.chat) merged.chat = chatDeletionsWin(merged.chat, local.chat, remote.chat);

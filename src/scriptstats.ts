@@ -5,7 +5,7 @@
  */
 import type { Block, ElementType, PageGeometry, PageSize } from './types';
 import { characterName, countWords, isOmittedScene, parseHeading, type SceneInfo } from './scenes';
-import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, type Pagination } from './paginate';
+import { blockLines, linesPerPage, spaceBefore, STANDARD_RULES, textLines, type PageRules, type Pagination } from './paginate';
 import { dualSides, dualWidth } from './dual';
 import { sceneEighths } from './schedule';
 import { stripInvisible } from './shorttext';
@@ -114,7 +114,9 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   let speaker: { row: CharacterRow; lines: number; scenes: Set<number> } | null = null;
   // A speech in a dual dialogue (#350, D-170) takes the lines of its column.
   const sides = dualSides(blocks);
-  const linesOf = (b: Block, i: number) => (sides[i] ? textLines(b.text, dualWidth(b.type)) : blockLines(b));
+  // A character's lines in the project's format template (#356); otherwise at the standard widths, as before.
+  const own = rules?.format ? { ...STANDARD_RULES, format: rules.format } : undefined;
+  const linesOf = (b: Block, i: number) => (sides[i] ? textLines(b.text, dualWidth(b.type)) : blockLines(b, own));
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     // A working note (#341, D-165) is not part of the script: no words, and a speech goes on past it.
@@ -142,7 +144,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
         cues++;
         e.scenes.add(sceneOf[i]);
         e.row.last = label(sceneOf[i]);
-        e.lines += (i ? SPACE_BEFORE.character : 0) + linesOf(b, i);
+        e.lines += (i ? spaceBefore('character', rules) : 0) + linesOf(b, i);
         speaker = e;
         break;
       }

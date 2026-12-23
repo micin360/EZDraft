@@ -61,7 +61,8 @@ const block = (rs: typeof paperRules, sel: string) => {
   eq('the standard margins and line spacing in the tokens', [root.get('--mt'), root.get('--mb'), root.get('--line')], ['1in', '1in', 'calc(1in / 6)']);
   eq('page size and background', [sc.get('width'), sc.get('min-height'), sc.get('background')], ['var(--page-w)', 'var(--page-h)', 'var(--paper)']);
   const el = block(paperRules, '.el');
-  eq('element default: no indent, 6in (the Modern preset 6.1in via --full-w, #298), one blank line before', [el.get('--indent'), el.get('--w'), el.get('margin')], ['0in', 'var(--full-w, 6in)', 'var(--line) 0 0 var(--indent)']);
+  // --sb: blank lines before (#356: a format template sets its own, scriptformats.ts) – one by default.
+  eq('element default: no indent, 6in (the Modern preset 6.1in via --full-w, #298), one blank line before', [el.get('--indent'), el.get('--w'), el.get('margin')], ['0in', 'var(--full-w, 6in)', 'calc(var(--line) * var(--sb, 1)) 0 0 var(--indent)']);
 
   const inch = (v: string | undefined) => (v === undefined ? undefined : parseFloat(v));
   for (const t of Object.keys(GEOMETRY) as ElementType[]) {
@@ -70,7 +71,8 @@ const block = (rs: typeof paperRules, sel: string) => {
     const indent = inch(d.get('--indent')) ?? 0;
     const width = inch(d.get('--w')) ?? 6;
     eq(`${t}: geometry matches paginate.ts`, { indent, width }, GEOMETRY[t]);
-    const before = d.get('margin-top') === '0' ? 0 : 1;
+    const before = d.has('--sb') ? Number(d.get('--sb')) : 1;
+    eq(`${t}: blank lines only through --sb (a page break's margin-top: 0 still wins)`, d.has('margin-top') || d.has('margin'), false);
     eq(`${t}: blank lines before match paginate.ts`, before, SPACE_BEFORE[t]);
   }
 

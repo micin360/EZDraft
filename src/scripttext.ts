@@ -9,7 +9,8 @@
  */
 import type { Block, ElementType, PageGeometry, PageLock, PageSize, TitleMeta } from './types';
 import { inLabelRange, pageLabel, pagesOf } from './pagelock';
-import { FOOTNOTE_INDENT, GEOMETRY, lineStarts, lineWidth, MORE_TEXT, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
+import { FOOTNOTE_INDENT, geometryOf, lineStarts, lineWidth, MORE_TEXT, spaceBefore, type PageRules, STANDARD_RULES } from './paginate';
+import { elementStyle } from './scriptformats';
 import type { Span } from './textmarks';
 import { FOUNTAIN_IMAGE, hasTitlePage } from './fountain';
 import { imageBox } from './scriptimages';
@@ -44,27 +45,23 @@ export interface ScriptTextInput {
 const EOL = '\r\n';
 /** The left gutter for scene numbers (0.75" in the PDF margin, here 6 characters). */
 const GUTTER = 6;
-/** Elements written in capitals, as the editor shows them. Types added later keep their own case. */
-const CAPS: ReadonlySet<string> = new Set(['scene', 'character', 'transition', 'shot', 'act']);
-/** Right-aligned and centred elements (a new act / the end of an act is centred, #297). */
-const RIGHT: ReadonlySet<string> = new Set(['transition']);
-const CENTER: ReadonlySet<string> = new Set(['act', 'image']);
-
 const cols = (inches: number) => Math.round(inches * 10);
 
-/** Lines of one piece of a block, laid out in the column (indent, width, right alignment, capitals). */
+/**
+ * Lines of one piece of a block, laid out in the column (indent, width, alignment, capitals) of the project's
+ * format template (#356, D-178; a film without one) – as the editor shows it.
+ */
 function blockText(type: ElementType, text: string, rules: PageRules): string[] {
-  const t = CAPS.has(type) ? text.toUpperCase() : text;
+  const st = elementStyle(type, rules.format);
+  const t = st.caps ? text.toUpperCase() : text;
   const width = lineWidth(type, rules);
-  const g = GEOMETRY[type] ?? GEOMETRY.action;
-  const indent = ' '.repeat(cols(g.indent));
+  const indent = ' '.repeat(cols(geometryOf(type, rules).indent));
   const starts = lineStarts(t, width);
-  const full = g.indent === 0 ? rules.width : width;
   return starts.map((s, k) => {
     let line = t.slice(s, k + 1 < starts.length ? starts[k + 1] : t.length).replace(/\s+$/, '');
     if (line.length > width) line = line.slice(0, width);
-    if (RIGHT.has(type)) return line.padStart(full);
-    if (CENTER.has(type)) return ' '.repeat(Math.max(0, Math.floor((full - line.length) / 2))) + line;
+    if (st.align === 'right') return indent + line.padStart(width);
+    if (st.align === 'center') return indent + ' '.repeat(Math.max(0, Math.floor((width - line.length) / 2))) + line;
     return indent + line;
   });
 }
@@ -161,7 +158,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     [...columns.keys()].sort((a, b) => a - b).forEach((p, k) => {
       const [l, r] = columns!.get(p)!;
       const rows = Array.from({ length: Math.max(l.length, r.length) }, (_, j) => (r[j] ? (l[j] ?? '').padEnd(right) + r[j] : l[j] ?? ''));
-      put(p, rows, k === 0 ? SPACE_BEFORE.character ?? 1 : 0);
+      put(p, rows, k === 0 ? spaceBefore('character', rules) : 0);
     });
     columns = null;
   };
@@ -217,7 +214,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     }
     // An omitted scene is always numbered – „12 OMITTED 12“ as in PDF and FDX (#355, D-173).
     const label = b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b)) ? input.labels.get(b.id) ?? '' : undefined;
-    const space = SPACE_BEFORE[b.type] ?? 1;
+    const space = spaceBefore(b.type, rules);
     if (b.type === 'image') {
       put(pag ? pag.blockPage[i] : 1, imageText(b, rules), space);
       return;
