@@ -4411,6 +4411,68 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     }
   }
   {
+    // #494: restored from the backup while the file couldn't be read (no base of this window); another
+    // instance then wrote the file (and the device's record). The autosave never writes over it unseen:
+    // its version kept as a conflict copy first – but no copy when it holds the same work (only the stamps differ).
+    const loc = { kind: 'local', dir: `${ROOT}/Obnova494`, file: 'Obnova494.aidraft.json' } as const;
+    const path = pathOf('Obnova494');
+    const setup = async (id: string) => {
+      writeFile(path, JSON.stringify(projectNamed('Obnova494', 'Základ.')));
+      const A = win(`${id}A`);
+      await openIn(A, path);
+      type(A, 'Uloženo před pádem.');
+      await A.store.save();
+      type(A, 'Neuloženo.');
+      const mark = A.store.baseMark();
+      const backup = JSON.stringify(A.shown);
+      A.store.set({ kind: 'memory' }, 'x'); // the app killed (nothing more saved there)
+      // ProjectOpener.openBackupData: the file couldn't be read -> the backup bound to it, its mark told
+      const B = win(`${id}B`);
+      const kept: { p: string; why?: string }[] = [];
+      (B.store as unknown as { host: { saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string }> } }).host.saveConflictCopy = async (p, why) => (kept.push({ p: JSON.stringify(p), why }), { name: `Obnova494 (konflikt ${kept.length})`, content: JSON.stringify(p) });
+      B.shown = JSON.parse(backup) as Project;
+      B.store.set(loc, 'Obnova494');
+      B.store.adoptBackupBase(mark);
+      return { B, kept, backup };
+    };
+    {
+      const { B, kept } = await setup('O494');
+      // Another instance opens the file meanwhile and saves its own change (the file and the device's record).
+      const C = win('O494C');
+      await openIn(C, path);
+      type(C, 'Jiná instance.');
+      eq('#494: another instance saved the file', [await C.store.save(), n(files.get(path), 'Jiná instance.')], [true, 1]);
+      C.store.set({ kind: 'memory' }, 'x');
+      B.store.changed();
+      const ok = await B.store.save();
+      const fin = files.get(path);
+      eq('#494: the restored window saves – the other instance\'s version kept whole as a copy first, said why', [ok, kept.length, n(kept[0]?.p, 'Jiná instance.'), kept[0]?.why, n(fin, 'Neuloženo.'), n(fin, 'Uloženo před pádem.')], [true, 1, 1, RESTORED_COPY_WHY, 1, 1]);
+      type(B, 'Dál.');
+      eq('#494: … the copy recorded in the file; the next save keeps no other copy', [((JSON.parse(fin!) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').length, await B.store.save(), kept.length], [1, true, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // The other instance saved the same work (only the stamps differ): no copy (#490's point).
+      const { B, kept, backup } = await setup('O494S');
+      const C = win('O494T');
+      await openIn(C, path);
+      C.shown = JSON.parse(backup) as Project;
+      C.store.changed();
+      eq('#494: another instance saved the same work', await C.store.save(), true);
+      C.store.set({ kind: 'memory' }, 'x');
+      B.store.changed();
+      eq('#494: same work on the disk -> saved, no conflict copy', [await B.store.save(), kept.length, n(files.get(path), 'Neuloženo.')], [true, 0, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+    {
+      // Nobody wrote meanwhile: the device's record is the backup's version – saved as usual, no copy.
+      const { B, kept } = await setup('O494N');
+      B.store.changed();
+      eq('#494: the device\'s record is the backup\'s version -> saved, no copy', [await B.store.save(), kept.length, n(files.get(path), 'Neuloženo.')], [true, 0, 1]);
+      B.store.set({ kind: 'memory' }, 'x');
+    }
+  }
+  {
     // G4 C6: a retry with ANOTHER version of the other instance on the device keeps that one too (never the old copy reused).
     const path = pathOf('Pad7');
     const good = JSON.stringify(projectNamed('Pad7', 'Poslední dobrá.'));
