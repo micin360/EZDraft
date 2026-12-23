@@ -61,7 +61,8 @@ import { errText } from './local/access';
 import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
-import { ask, baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
+import { baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
@@ -814,21 +815,35 @@ export class ResearchView {
     if (this.tab === 'refs' && this.selRef) {
       const r = refById(p, this.selRef);
       if (!r) return;
-      const use = refUsage(p, r.id);
+      // Read again after the question (#575): the citations a collaborator adds meanwhile go only when asked about.
+      const uses = () => ({ ref: refById(this.host.project(), r.id), ...refUsage(this.host.project(), r.id), inText: textCiteUsage(this.host.project(), r.id).count });
+      const first = uses();
       // Citations in the text of cards and Bible entries (#286, D-194) stay – those texts are never rewritten
       // (a colleague's edit of a card would be lost); they show „Smazaný zdroj“ until Zpět brings the source back.
-      const inText = textCiteUsage(p, r.id).count;
-      const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
       // D-149: a source cited in the script is deleted only when asked, and its citations go with it; notes
       // quoting it stay (without the source).
-      if (use.cites.length) {
-        const n = use.cites.length;
-        const notes = use.notes.length ? ` ${use.notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : use.notes.length < 5 ? `${use.notes.length} poznámky, které z něj citují, zůstanou` : `${use.notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes}${textSay} Vše vrátíte jedním Zpět.`, { ok: inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
-        if (!ok) return;
-      } else if (inText) {
-        const ok = await ask(`Smazat zdroj „${iso(refName(r))}“?${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj', cancel: 'Zrušit' }).catch(() => false);
-        if (!ok) return;
+      if (first.cites.length || first.inText) {
+        const answer = await askDelete({
+          now: () => {
+            const u = uses();
+            return u.ref && [u.ref, u.cites.map((c) => c.id), u.notes.map((x) => x.id), u.inText];
+          },
+          text: () => {
+            const { ref, cites, notes, inText } = uses();
+            const name = iso(refName(ref ?? r));
+            const n = cites.length;
+            const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
+            const notesSay = notes.length ? ` ${notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : notes.length < 5 ? `${notes.length} poznámky, které z něj citují, zůstanou` : `${notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
+            return n
+              ? `Zdroj „${name}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notesSay}${textSay} Vše vrátíte jedním Zpět.`
+              : `Smazat zdroj „${name}“?${textSay} Vše vrátíte jedním Zpět.`;
+          },
+          labels: { ok: !first.cites.length ? 'Smazat zdroj' : first.inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' },
+          readOnly: () => this.host.readOnly(),
+        });
+        if (answer === 'changed') this.host.say(STILL_CHANGING);
+        if (answer === 'gone') this.host.say('Zdroj už mezitím někdo smazal.');
+        if (answer !== 'yes') return;
       }
       const list = filterRefs(p, this.query);
       const i = list.findIndex((x) => x.id === r.id);

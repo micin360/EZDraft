@@ -20,6 +20,7 @@ import { iso, stripInvisible } from './shorttext';
 const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
 import { ask, notify } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
 import { citePieces, citeTip, plainCiteText } from './textrefs';
@@ -725,7 +726,18 @@ export class BibleView {
     if (!ro && !e.src) {
       const del = btn('btn danger', `Smazat ${DELETE_OBJECT[e.kind]}`);
       del.addEventListener('click', async () => {
-        if (!(await ask(`Smazat „${iso(e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
+        // What the entry holds now, read again after the question (#575).
+        const now = () => this.bible.entities.find((x) => x.id === e.id);
+        const answer = await askDelete({
+          now: () => {
+            const x = now();
+            return x && [x.name, x.description, x.aliases, x.images, x.dayRate ?? 0];
+          },
+          text: () => `Smazat „${iso(now()?.name ?? e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`,
+          readOnly: () => this.host.readOnly(),
+        });
+        if (answer === 'changed') void notify(STILL_CHANGING);
+        if (answer === 'no' || answer === 'changed') return;
         removeEntity(this.bible, e.id);
         this.selected = null;
         this.draft = this.orig = null;

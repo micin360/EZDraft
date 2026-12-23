@@ -260,6 +260,7 @@ export class BranchView {
     if (name === null) return;
     const clean = cleanBranchName(name);
     if (!clean) return this.tell('Zadejte název větve.');
+    if (this.busy || this.host.refused()) return; // read-only meanwhile (#575)
     this.busy = true;
     try {
       const p = this.host.project();

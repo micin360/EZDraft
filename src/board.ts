@@ -17,25 +17,28 @@ const SLOT_LEAD = 9;
 
 export interface BoardEvents {
   open(id: string): void;
-  move(from: number, to: number): void;
+  /** Moves scene `id` next to scene `targetId`: behind it (`after`) or in front (ids, never places – #575). */
+  move(id: string, targetId: string, after: boolean): void;
   synopsis(id: string, text: string): void;
   color(id: string, color: string | undefined): void;
   renamePlotLine(id: string, name: string): void;
   /** Adds a new (empty-named) plot line and returns its id. */
   addPlotLine(): string;
-  /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
-  insert(index: number): void;
+  /** Inserts a new scene in front of scene `beforeId` (null = at the end). */
+  insert(beforeId: string | null): void;
   /** Deletes a story line (asks where its cards and scenes go, from `anchor`; D-132). */
   removePlotLine(id: string, anchor: HTMLElement): void;
   /** Changes the colour of a plot line (the scenes pick it up through their colour id). */
   setPlotLineColor(id: string, color: string): void;
   /** A line's menu items beyond the legend's own (where else to show it, #193); none = no menu. */
   lineMenu?(id: string): MenuItem[];
-  remove(index: number): void;
+  remove(id: string): void;
 }
 
 /** Beat board – one index card per scene with synopsis and plot-line colour tags. */
 export class Board {
+  /** The scenes and lines that came during a drag (#575): drawn when it ends – the cards being dragged keep their places. */
+  private waiting: { scenes: SceneInfo[]; plot: PlotLine[] } | null = null;
   private legend: HTMLElement;
   private grid: HTMLElement;
   /** A change of the lines done here, with „Zpět“ (it is a step of the Beat Board's history, D-132). */
@@ -81,7 +84,7 @@ export class Board {
       const t = e.target as HTMLElement;
       const add = t.closest<HTMLElement>('.card-add');
       if (add) {
-        this.ev.insert(Number(add.dataset.before));
+        this.ev.insert(this.scenes[Number(add.dataset.before)]?.id ?? null);
         return;
       }
       const card = t.closest<HTMLElement>('.card');
@@ -97,9 +100,9 @@ export class Board {
         // Keyboard activation (Enter/Space) still opens; a mouse click does not – double-click does.
         this.ev.open(scene.id);
       } else if (t.closest('.left')) {
-        if (idx > 0) this.ev.move(idx, idx - 1);
+        if (idx > 0) this.moveTo(idx, idx - 1);
       } else if (t.closest('.right')) {
-        if (idx < this.scenes.length - 1) this.ev.move(idx, idx + 1);
+        if (idx < this.scenes.length - 1) this.moveTo(idx, idx + 1);
       }
     });
 
@@ -172,7 +175,12 @@ export class Board {
       ignore: 'textarea, input, .chip, .card-ins, .reorder-h button',
       layout: 'grid',
       scroller: host,
-      onDrop: (from, to) => this.ev.move(from, to),
+      onDrop: (from, to) => this.moveTo(from, to),
+      onEnd: () => {
+        const w = this.waiting;
+        this.waiting = null;
+        if (w) this.update(w.scenes, w.plot);
+      },
       onPress: (pos, x, y) => this.openMenu(pos, x, y),
     });
 
@@ -208,6 +216,13 @@ export class Board {
     this.noticeTimer = window.setTimeout(hide, undo ? 8000 : 4000);
   }
 
+  /** A card moved from one place to another among the cards drawn: said by the scenes' ids (#575). */
+  private moveTo(from: number, to: number) {
+    const s = this.scenes[from];
+    const t = this.scenes[to];
+    if (s && t && s !== t) this.ev.move(s.id, t.id, to > from);
+  }
+
   private openMenu(index: number, x: number, y: number) {
     const s = this.scenes[index];
     if (!s) return;
@@ -215,7 +230,7 @@ export class Board {
       { label: 'Otevřít v editoru', action: () => this.ev.open(s.id) },
       ...revealMenu({ kind: 'scene', id: s.id }, ['board', 'editor']),
       { separator: true, label: '' },
-      { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) },
+      { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.id) },
     ]);
   }
 
@@ -318,7 +333,11 @@ export class Board {
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
-    if (isSorting(this.grid)) return; // re-rendered after the drop
+    if (isSorting(this.grid)) {
+      this.waiting = { scenes, plot }; // drawn after the drag
+      return;
+    }
+    this.waiting = null;
     const keep = this.focusKey();
     this.renderAll(scenes, plot);
     this.restoreFocus(keep);

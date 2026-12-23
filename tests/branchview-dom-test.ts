@@ -43,11 +43,13 @@ let writes = 0;
 /** This window's file (null = none: an unsaved project). */
 let ownKey: string | null = 'local:/projekty/Film.aidraft.json';
 let prompts = 0;
+let refused = false;
+let onPrompt: (() => string) | null = null;
 const host: BranchHost = {
   project: () => main,
   name: () => 'Film',
   locKey: () => ownKey,
-  refused: () => false,
+  refused: () => refused,
   guest: () => false,
   openAsNew: async () => null,
   openKey: async () => false,
@@ -78,7 +80,7 @@ const host: BranchHost = {
   say: (t) => void said.push(t),
   prompt: async () => {
     prompts++;
-    return null;
+    return onPrompt?.() ?? null;
   },
   confirm: async () => true,
 };
@@ -171,6 +173,16 @@ for (const how of [null, 'throw'] as const) {
   await view.create();
   eq('unsaved project: „Nejdřív projekt uložte…“ said, no name asked, no branch made', [said.at(-1), prompts - p0, main.branches?.length ?? 0], ['Nejdřív projekt uložte (Soubor › Uložit jako) – větev vznikne vedle něj.', 0, n0]);
   ownKey = 'local:/projekty/Film.aidraft.json';
+}
+
+// The project became read-only while the branch's name was asked for (#575): no branch, no record.
+{
+  const before = JSON.stringify(main.branches);
+  onPrompt = () => ((refused = true), 'Pozdní');
+  await view.create();
+  eq('#575: read-only while asking for the name – no branch made', JSON.stringify(main.branches), before);
+  refused = false;
+  onPrompt = null;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

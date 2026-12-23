@@ -33,7 +33,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
-import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './scenes';
+import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -61,6 +61,7 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
+import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
@@ -80,7 +81,7 @@ import { BranchView } from './branchview';
 import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
-import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
+import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -335,9 +336,9 @@ const sidebar = new Sidebar($('#sidebar'), {
   select: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  move: (id, target, after) => moveSceneBy(id, target, after),
+  remove: (id) => void removeSceneById(id),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   stashMenu: (sid) => stashSceneMenu(sid),
   beatsOf: (sid) => {
     const board = state.project.beatBoard;
@@ -388,12 +389,12 @@ function setSceneLine(id: string, color: string | undefined): boolean {
 }
 
 const board = new Board($('#board-view'), {
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  remove: (id) => void removeSceneById(id),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   open: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
+  move: (id, target, after) => moveSceneBy(id, target, after),
   synopsis: (id, text) => {
     if (refused()) return;
     editor.setMeta(id, { synopsis: text }, 'typing'); // Zpět on the Nástěnka undoes it (#193)
@@ -549,7 +550,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
   createScene: (beat) => {
     const blocks = editor.getBlocks();
-    const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
+    const at = sceneInsertIndex(state.project.beatBoard, beat, getScenes(blocks), blocks.length);
     const id = uid();
     // Citations as readable text (#286, D-194): a scene's synopsis has no citation marks.
     const synopsis = [beat.title, plainCiteText(state.project, beat.text)].filter(Boolean).join(' – ');
@@ -668,6 +669,7 @@ function lockPagesNow() {
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
   if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
+  // revStepRun asks again whether the project may be changed (it may have become read-only while asking).
   revStepRun([], () => delete state.project.pageLock);
 }
 
@@ -3013,7 +3015,7 @@ async function toggleSceneLock() {
   const lock = state.project.sceneLock;
   if (lock.locked) {
     const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
-    if (!ok) return;
+    if (!ok || refused()) return; // read-only meanwhile (#575)
     state.project.sceneLock = { locked: false, numbers: {} };
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
@@ -4663,29 +4665,29 @@ function focusSceneEnd(id: string) {
   editor.focusBlockEnd(lastId ?? id);
 }
 
-/** Inserts a new empty scene before scene `index` (or after the last one). */
-function insertSceneAt(index: number) {
+/** Inserts a new empty scene in front of scene `beforeId` (null = after the last one). */
+function insertSceneBefore(beforeId: string | null) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const at = state.scenes[index]?.start ?? blocks.length;
   const id = uid();
-  editor.replaceBlocks([
-    ...blocks.slice(0, at),
+  const next = insertBefore(editor.getBlocks(), beforeId, [
     { id, type: 'scene', text: '' },
     { id: uid(), type: 'action', text: '' },
-    ...blocks.slice(at),
   ]);
+  if (!next) return showNotice(SCENE_GONE, 0);
+  editor.replaceBlocks(next);
   if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   refresh();
   // The caret goes into the new heading, ready for "INT. …".
   editor.focusBlockEnd(id);
 }
 
-function moveScenes(from: number, to: number) {
+/** Moves a scene next to another one – both found by id in the script as it is now (#575). */
+function moveSceneBy(id: string, targetId: string, after: boolean) {
   if (refused()) return;
   const blocks = editor.getBlocks();
   const caretId = blocks[state.caretIndex]?.id;
-  const moved = moveScene(blocks, from, to);
+  const moved = moveSceneTo(blocks, id, targetId, after);
+  if (!moved) return showNotice(SCENE_GONE, 0);
   if (moved === blocks) return;
   // The caret (and the sidebar's active scene) follows the same content to its new position.
   if (caretId) {
@@ -4698,14 +4700,13 @@ function moveScenes(from: number, to: number) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
-async function removeScene(index: number) {
+async function removeSceneById(id: string) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const s = getScenes(blocks)[index];
-  if (!s) return;
-  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: state.project.stash, blocks }, s.id)} Vrátit to jde přes Zpět (Ctrl+Z).`);
-  if (!ok) return;
-  editor.replaceBlocks(deleteScene(blocks, index));
+  const done = await removeScene(
+    { project: () => state.project, blocks: () => editor.getBlocks(), readOnly: refused, replace: (b) => editor.replaceBlocks(b), say: (t) => showNotice(t, 0) },
+    id,
+  );
+  if (!done) return;
   refresh();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }

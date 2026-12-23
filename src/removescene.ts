@@ -1,0 +1,52 @@
+/**
+ * „Smazat scénu“ from the Nástěnka and the panel of scenes (#575): the scene is known by its id, and the script
+ * is read again after the question – a collaborator may write into it, add scenes before it or delete it while
+ * the question is open. Kept out of main.ts so that it can be tested.
+ */
+import { askDelete, STILL_CHANGING } from './askdelete';
+import { deleteScene, getScenes } from './scenes';
+import { iso } from './shorttext';
+import { deleteSceneNote } from './stash';
+import type { Block, Project } from './types';
+
+export const SCENE_GONE = 'Scéna už ve scénáři není – nic se nezměnilo.';
+
+export interface RemoveSceneHost {
+  project(): Project;
+  /** The script as the editor has it now. */
+  blocks(): Block[];
+  readOnly(): boolean;
+  replace(blocks: Block[]): void;
+  say(text: string): void;
+}
+
+/** What of a paragraph is the user's work (its colour, revision marks and the like don't count as writing). */
+const written = (b: Block) => [b.id, b.type, b.text, b.synopsis ?? '', b.img?.src ?? ''];
+
+/** Asks and deletes the scene; true = deleted. */
+export async function removeScene(host: RemoveSceneHost, id: string): Promise<boolean> {
+  const project = host.project();
+  const find = () => {
+    if (host.project() !== project) return null; // another project opened while asking
+    const blocks = host.blocks();
+    const s = getScenes(blocks, project.sceneLock).find((x) => x.id === id);
+    return s ? { s, blocks } : null;
+  };
+  const answer = await askDelete({
+    now: () => {
+      const f = find();
+      return f && f.blocks.slice(f.s.start, f.s.end).map(written);
+    },
+    text: () => {
+      const { s, blocks } = find()!;
+      return `Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: project.stash, blocks }, id)} Vrátit to jde přes Zpět (Ctrl+Z).`;
+    },
+    readOnly: () => host.readOnly(),
+  });
+  if (answer === 'gone') host.say(SCENE_GONE);
+  if (answer === 'changed') host.say(STILL_CHANGING);
+  const f = answer === 'yes' ? find() : null;
+  if (!f) return false;
+  host.replace(deleteScene(f.blocks, f.s.index));
+  return true;
+}

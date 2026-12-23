@@ -8,7 +8,8 @@ import { BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUn
 import type { SceneInfo } from './scenes';
 import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, entityDays, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
-import { ask, notify, saveTextFile } from './fileio';
+import { notify, saveTextFile } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { followProject, syncActive } from './livefield';
@@ -369,7 +370,13 @@ export class BudgetView {
     if (!ro) {
       const x = btn('banner-del', '×', `Odebrat denní sazbu – ${l.description}`);
       x.addEventListener('click', async () => {
-        if (!(await ask(`Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`))) return;
+        const answer = await askDelete({
+          now: () => this.host.project().bible.entities.find((y) => y.id === a.entityId)?.dayRate,
+          text: () => `Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
+          readOnly: () => this.host.readOnly(),
+        });
+        if (answer === 'changed') void notify(STILL_CHANGING);
+        if (answer !== 'yes') return;
         const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
         if (e) delete e.dayRate;
         this.host.change();

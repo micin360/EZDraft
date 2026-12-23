@@ -13,6 +13,7 @@ import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { ask, notify } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { openNotes } from './report';
@@ -429,7 +430,18 @@ export class ScriptNotes {
   }
 
   private async deleteNote(n: ScriptNote) {
-    if (!(await ask(`Smazat poznámku „${iso(Array.from(n.text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`))) return;
+    // A reply a collaborator sends while asking is not deleted unseen (#575).
+    const now = () => this.host.project().notes.find((x) => x.id === n.id);
+    const answer = await askDelete({
+      now: () => {
+        const x = now();
+        return x && [x.text, x.replies];
+      },
+      text: () => `Smazat poznámku „${iso(Array.from((now() ?? n).text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`,
+      readOnly: () => document.body.classList.contains('read-only'),
+    });
+    if (answer === 'changed') void notify(STILL_CHANGING);
+    if (answer !== 'yes') return;
     const p = this.host.project();
     p.notes = p.notes.filter((x) => x.id !== n.id);
     if (this.active === n.id) this.active = null;

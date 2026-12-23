@@ -31,6 +31,7 @@ import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
+import { askDelete, STILL_CHANGING } from './askdelete';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardEntities, extraLines, hasLine, nextValue, tagHighlightChoices, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
@@ -984,21 +985,35 @@ export class BeatBoard {
    */
   private async deleteBeatsAsk(ids: string[]) {
     if (this.readOnly || this.asking) return;
-    const list = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    const current = () => ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    const data = this.data;
+    let list = current();
     if (!list.length) return;
     const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || moreScenes(this.data, b.id).length || hasLinks(this.data, b));
     if (list.length > 1 || rich) {
-      const msg =
+      const msg = () =>
         list.length > 1
           ? `Smazat ${list.length} ${list.length <= 4 ? 'kartičky' : 'kartiček'} ze všech pohledů Beat Boardu?\n\nVrátit je můžete pomocí Ctrl+Z.`
           : `Smazat kartičku „${list[0].title || 'Bez názvu'}“ i s jejím obsahem${hasLinks(this.data, list[0]) ? ' a vazbami' : ''} ze všech pohledů?\n\nVrátit ji můžete pomocí Ctrl+Z.`;
       this.asking = true; // one dialog at a time (Delete key repeat)
       try {
-        if (!(await ask(msg, { ok: 'Smazat', cancel: 'Zrušit' }))) return;
+        // What the cards hold, not their places: a card a collaborator writes into while asking is asked about again (#575).
+        const answer = await askDelete({
+          now: () => {
+            if (this.data !== data) return null; // another project opened while asking
+            list = current();
+            return list.length ? list.map((b) => [b.id, b.title, b.text, b.comments, b.image ?? '', b.sceneId ?? '']) : null;
+          },
+          text: msg,
+          labels: { ok: 'Smazat', cancel: 'Zrušit' },
+          readOnly: () => this.readOnly,
+        });
+        if (answer === 'changed') this.showNotice(STILL_CHANGING);
+        if (answer === 'gone' && this.data === data) this.showNotice(ids.length > 1 ? 'Kartičky už mezitím smazal kolega.' : 'Kartičku už mezitím smazal kolega.');
+        if (answer !== 'yes') return;
       } finally {
         this.asking = false;
       }
-      if (this.readOnly) return; // became read-only while asking
     }
     this.record();
     deleteBeats(
@@ -5028,8 +5043,17 @@ export class BeatBoard {
     this.phLive.textContent = `Linka ${this.lane(id)?.name || 'Linka'}: ${j + dir + 1}. z ${this.data.lanes.length}`;
   }
 
-  /** Deletes a lane; its cards go to `moveTo`, or with it (null). */
-  private dropLane(id: string, moveTo: string | null) {
+  /** The cards of a lane as the user sees them now: what deleting it with its cards would take. */
+  private laneCards(id: string): Map<string, string> {
+    return new Map(this.data.beats.filter((b) => b.laneId === id).map((b) => [b.id, JSON.stringify([b.title, b.text, b.comments.length, b.image ?? ''])]));
+  }
+
+  /**
+   * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its cards when the menu offering it
+   * opened: a card a collaborator added or wrote into since is never deleted unseen (#575).
+   */
+  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
+    if (!moveTo && seen && [...this.laneCards(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil kartičky v této lince – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
     if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
     this.record();
@@ -5059,6 +5083,7 @@ export class BeatBoard {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
     const scenes = this.sceneCount(id);
     if (!count && !scenes) return null;
+    const seen = this.laneCards(id);
     const what = [count ? plural(count, 'beat', 'beaty', 'beatů') : '', scenes ? plural(scenes, 'scénu', 'scény', 'scén') : ''].filter(Boolean).join(' a ');
     return [
       ...this.data.lanes
@@ -5069,7 +5094,7 @@ export class BeatBoard {
         label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
         hint: scenes ? 'scény zůstanou bez linky' : undefined,
         danger: true,
-        action: () => this.dropLane(id, null),
+        action: () => this.dropLane(id, null, seen),
       },
     ];
   }
@@ -5128,6 +5153,7 @@ export class BeatBoard {
     const ro = this.readOnly;
     const i = this.data.lanes.indexOf(l);
     const del = this.laneDeleteItems(id);
+    const seen = this.laneCards(id);
     const items: MenuItem[] = [
       {
         label: 'Upravit linku',
@@ -5149,7 +5175,7 @@ export class BeatBoard {
       { separator: true, label: '' },
       del
         ? { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, submenu: del }
-        : { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, action: () => this.dropLane(id, null) },
+        : { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, action: () => this.dropLane(id, null, seen) },
     ];
     // The lane's name is redrawn by most of the items: the board keeps the focus then (never the page).
     showContextMenu(x, y, items, { label: `Linka ${l.name || 'Linka'}`, fallbackFocus: this.host });

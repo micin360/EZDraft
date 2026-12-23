@@ -102,7 +102,10 @@ export class ScriptImages {
     const pics = await this.fit(files.slice(0, 1), at.id);
     if (!pics.length) return;
     const p = pics[0];
-    this.host.editor.setImage(at.id, { src: imageAddress(p.url), w: p.w, h: p.h, ...(at.img?.size ? { size: at.img.size } : {}) });
+    // The paragraph as it is now (#575): its width may have been changed, or it may be gone, since the dialog opened.
+    const now = this.host.editor.getBlocks().find((b) => b.id === at.id && b.type === 'image');
+    if (!now) return this.host.notify('Obrázek mezitím někdo ze scénáře odstranil – nic se nevyměnilo.');
+    this.host.editor.setImage(at.id, { src: imageAddress(p.url), w: p.w, h: p.h, ...(now.img?.size ? { size: now.img.size } : {}) });
   }
 
   /** „Odstranit obrázek“: the image paragraph at the caret goes (with its caption). */

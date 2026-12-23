@@ -302,6 +302,7 @@ export class ShotView {
     void pickImages(900, false)
       .then(([img]) => {
         if (!img) return;
+        if (!shotsOf(this.host.project()).some((x) => x.id === id)) return this.host.say('Záběr mezitím někdo smazal – obrázek se nevložil.');
         this.edit((p) => {
           const s = shotsOf(p).find((x) => x.id === id);
           if (s) s.image = img;
