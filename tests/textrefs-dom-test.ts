@@ -333,6 +333,14 @@ p.research!.refs = saved;
 
 // ---- the Bible's list shows an entry's citations as labels (#486)
 {
+  // happy-dom has no `Option` constructor (the browser's `new Option(text, value, defaultSelected, selected)`).
+  (globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _def = false, selected = false) {
+    const o = document.createElement('option');
+    o.textContent = text;
+    if (value !== undefined) o.value = value;
+    o.selected = selected;
+    return o;
+  };
   const { BibleView } = await import('../src/bibleview');
   const q: Project = newProject([{ id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' }]);
   ensureResearch(q).refs.push({ id: 'r1', type: 'book', title: 'Kronika', authors: [{ family: 'Novák', given: 'Jan' }], year: '2001' });
