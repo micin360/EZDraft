@@ -170,9 +170,9 @@ export class Stripboard {
     return undefined;
   }
 
-  /** Removes a strip from its day as the project has it now (#564). */
-  private dropStrip(dayId: string, id: string) {
-    const day = this.dayNow(dayId);
+  /** Removes a strip from the day it is in now (#564: a collaborator may have moved it meanwhile). */
+  private dropStrip(id: string) {
+    const day = this.schedule.days.find((d) => d.items.some((y) => y.id === id));
     if (day) day.items = day.items.filter((y) => y.id !== id);
   }
 
@@ -443,10 +443,10 @@ export class Stripboard {
     list.dataset.list = d.id;
     list.dataset.empty = ro ? 'Prázdný den.' : 'Přetáhněte sem scény z banky.';
     for (const it of d.items) {
-      if (it.isBanner) list.append(this.bannerStrip(d, it));
+      if (it.isBanner) list.append(this.bannerStrip(it));
       else {
         const s = it.sceneId ? byId.get(it.sceneId) : undefined;
-        list.append(s ? this.sceneStrip(s, it) : this.missingStrip(d, it));
+        list.append(s ? this.sceneStrip(s, it) : this.missingStrip(it));
       }
     }
 
@@ -506,7 +506,7 @@ export class Stripboard {
     if (!ro) {
       const dayItems: MenuItem[] = sched.days.map((d, i) => ({
         label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
-        disabled: !!item && d.items.includes(item),
+        disabled: !!item && d.items.some((x) => x.id === item.id),
         action: () => {
           moveStrip(this.schedule, item ? item.id : s.id, d.id, d.items.length);
           this.changed();
@@ -577,7 +577,7 @@ export class Stripboard {
     input.addEventListener('blur', () => commit(true));
   }
 
-  private bannerStrip(d: ShootingDay, it: StripItem): HTMLElement {
+  private bannerStrip(it: StripItem): HTMLElement {
     const ro = this.host.readOnly();
     const kind = it.bannerKind ?? 'note';
     const el = h('div', `strip banner banner-${kind}`);
@@ -598,7 +598,7 @@ export class Stripboard {
     if (!ro) {
       const x = btn('banner-del', '×', `Odebrat ${BANNER_LABELS[kind]}`);
       x.addEventListener('click', () => {
-        this.dropStrip(d.id, it.id);
+        this.dropStrip(it.id);
         this.changed();
       });
       el.append(x);
@@ -607,14 +607,14 @@ export class Stripboard {
   }
 
   /** A strip whose scene was deleted from the script. */
-  private missingStrip(d: ShootingDay, it: StripItem): HTMLElement {
+  private missingStrip(it: StripItem): HTMLElement {
     const el = h('div', 'strip missing');
     el.dataset.id = it.id;
     el.append(h('span', 'strip-set', 'Scéna byla ze scénáře smazána'));
     if (!this.host.readOnly()) {
       const x = btn('banner-del', '×', 'Odebrat z plánu');
       x.addEventListener('click', () => {
-        this.dropStrip(d.id, it.id);
+        this.dropStrip(it.id);
         this.changed();
       });
       el.append(x);

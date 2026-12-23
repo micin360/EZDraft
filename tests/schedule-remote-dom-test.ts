@@ -83,6 +83,21 @@ const d = (id: string) => p.schedule.days.find((x) => x.id === id);
   await settle();
 }
 
+// A banner the collaborator moved to another day meanwhile: × removes it from where it is now.
+{
+  const title = fields('d3')[0];
+  title.focus();
+  remote((s) => {
+    const from = s.days.find((x) => x.id === 'd4')!;
+    const it = from.items.find((x) => x.id === 'b4')!;
+    from.items = from.items.filter((x) => x.id !== 'b4');
+    s.days.find((x) => x.id === 'd3')!.items.push(it);
+  });
+  root.querySelector<HTMLButtonElement>('[data-id="b4"] .banner-del')!.click();
+  eq('× of a banner moved meanwhile: removed from the day it is in now', [d('d3')?.items.some((x) => x.id === 'b4'), d('d4')?.items.some((x) => x.id === 'b4')], [false, false]);
+  await settle();
+}
+
 // The day written into deleted by the collaborator meanwhile: nothing written, nothing comes back.
 {
   const notes = fields('d4')[1];
