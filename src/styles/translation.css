@@ -180,3 +180,17 @@
     min-height: var(--touch);
   }
 }
+
+/* Machine translation (D-196): the fields wait while a scene is being translated. */
+.translation.tr-busy .tr-list {
+  opacity: 0.7;
+  cursor: progress;
+}
+.tr-mt-dialog .tr-mt-what {
+  font-weight: 600;
+}
+.tr-mt-dialog label:not(.check) {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}

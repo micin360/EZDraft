@@ -797,6 +797,8 @@ const translationView = new TranslationView($('#translation-view'), {
     exportTextLang = l;
     cmdExport();
   },
+  // The consent to machine translation is kept per project on the device (D-196).
+  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
 }, $('#ctx-translation'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -3970,6 +3972,8 @@ function fileMenu(): MenuItem[] {
       submenu: ((here) => [
         { label: 'Otevřít pracoviště Překlad', hint: TR_KEYS.open, action: () => switchWorkspace('translation') },
         { label: 'Další odstavec k překladu', hint: TR_KEYS.next, disabled: !here, action: () => translationView.run('next') },
+        { label: 'Přeložit scénu strojově…', disabled: !here || isReadOnly(), action: () => void translationView.machineTranslate() },
+        { label: 'Strojový překlad – služba a klíč…', action: () => void translationView.mtSetup() },
         { label: 'Exportovat přeložený scénář…', action: () => translationView.run('export') },
         { label: 'Smazat překlad jazyka…', disabled: !here || isReadOnly(), action: () => void translationView.deleteLanguage() },
       ])(state.view === 'translation'),
@@ -5038,6 +5042,7 @@ registerCommands([
 registerCommands([
   { id: 'translation.done', label: 'Překlad: odpovídá změněnému originálu (Hotovo)', group: 'Překlad', keys: TR_KEYS.done, keywords: 'translation hotovo změněný originál', when: { views: ['translation'], write: true }, run: () => translationView.run('done') },
   { id: 'translation.editor', label: 'Překlad: ukázat odstavec v Editoru', group: 'Překlad', keys: TR_KEYS.editor, keywords: 'translation originál editor', when: { views: ['translation'] }, run: () => translationView.run('editor') },
+  { id: 'translation.mtSetup', label: 'Strojový překlad – služba a klíč…', group: 'Překlad', keywords: 'translation strojový překlad deepl google klíč api', run: () => void translationView.mtSetup() },
   { id: 'translation.export', label: 'Exportovat přeložený scénář…', group: 'Překlad', keywords: 'translation export tisk pdf fountain final draft překlad', run: () => translationView.run('export') },
   { id: 'translation.delete', label: 'Smazat překlad jazyka…', group: 'Překlad', keywords: 'translation smazat jazyk', when: { views: ['translation'], write: true }, run: () => void translationView.deleteLanguage() },
 ]);
