@@ -775,6 +775,77 @@ for (const switches of [1, 2, 5]) {
   eq('an alternate edited meanwhile stays', a.e.read(base()).alts?.map((x) => x.text), ['Přepsaná alternativa']);
 }
 
+// Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
+// device's own field with its last value and no record, and of the field both write no last value lost.
+{
+  const bad: string[] = [];
+  for (let seed = 1; seed <= 400 && bad.length < 5; seed++) {
+    let x = seed * 2654435761;
+    const rnd = (n: number) => {
+      x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
+      return (x >>> 8) % n;
+    };
+    const { a, b } = pairDev(seed % 2 ? 1 : 2, seed % 2 ? 2 : 1);
+    const side = [a, b].map((d) => ({ e: d.e, p: clone(d.e.read(base())), out: [] as { u: Uint8Array; n: number }[], sent: 0, wrote: 0, got: 0, seen: 0, seenAtWrite: 0, own: '', shared: '' }));
+    side.forEach((d) => d.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && d.out.push({ u, n: d.wrote }))));
+    const log: string[] = [];
+    let time = 0;
+    const read = (i: number) => {
+      const d = side[i];
+      d.p = clone(d.e.read(base()));
+      d.seen = d.got;
+    };
+    for (let n = 0; n < 14; n++) {
+      const i = rnd(2);
+      const d = side[i];
+      const o = side[1 - i];
+      const op = rnd(6);
+      if (op < 3) {
+        const both = op === 2;
+        const day = day1(d.p)!;
+        if (both) {
+          d.wrote++;
+          time++;
+          d.shared = day.callTime = `${String(Math.floor(time / 60)).padStart(2, '0')}:${String(time % 60).padStart(2, '0')}`;
+          d.seenAtWrite = d.seen;
+        } else if (i) d.own = day.notes = `poznámka ${n}`;
+        else d.own = day.title = `název ${n}`;
+        log.push(`${i ? 'b' : 'a'}${both ? '*' : ''}`);
+        d.e.pushBlocks(d.p.blocks);
+        d.e.pushData(d.p);
+      } else if (op < 5) {
+        for (let k = 1 + rnd(3); k && o.sent < o.out.length; k--) {
+          const { u, n: w } = o.out[o.sent++];
+          Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
+          d.got = w;
+        }
+        log.push(`>${i ? 'b' : 'a'}`);
+      } else {
+        read(i);
+        log.push(`r${i ? 'b' : 'a'}`);
+      }
+    }
+    const rounds = converge(a.e, b.e);
+    const p = a.e.read(base());
+    const day = day1(p)!;
+    const told = open(p).filter((c) => c.place?.field === 'callTime').flatMap((c) => [c.kept, c.other]);
+    const lost = side.filter((d, i) => {
+      const o = side[1 - i];
+      return d.wrote > 0 && d.shared !== day.callTime && !told.includes(d.shared) && o.seenAtWrite < d.wrote;
+    });
+    const why = [
+      rounds >= 8 && 'never ends',
+      JSON.stringify(content(a.e)) !== JSON.stringify(content(b.e)) && 'documents differ',
+      side[0].own && day.title !== side[0].own && `title ${day.title} ≠ ${side[0].own}`,
+      side[1].own && day.notes !== side[1].own && `notes ${day.notes} ≠ ${side[1].own}`,
+      open(p).some((c) => c.place?.field !== 'callTime') && 'a record of a field only one device writes',
+      lost.length && `lost ${lost.map((d) => d.shared).join()} (shown ${day.callTime}, records ${told.join()})`,
+    ].filter(Boolean);
+    if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
+  }
+  eq('any order of edits, deliveries and reads: nothing lost, the same on both', bad, []);
+}
+
 // The kept versions: the device's own intermediate ones go first, the one its edits started from stays.
 {
   const { a, b } = pairDev(1, 2);
