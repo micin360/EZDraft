@@ -41,6 +41,8 @@ import { addMoreScene, bibleCharacterOf, cardsForScenes, charactersOfBeat, cover
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import { clipGraphemes, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { beatParagraph, buildTreatment } from './treatment';
+import { citedEl, citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
+import { plainCiteText } from './textrefs';
 import { chronoJumps, chronoLabel, chronoOrder, clearChrono, dropInChrono, hasChrono, JUMP_TEXT, moveInChrono, setChronoLabel, stepInChrono, CHRONO_LABEL_MAX, type ChronoJump } from './chrono';
 import {
   actIndexAt,
@@ -84,6 +86,8 @@ export interface BeatBoardEvents {
   sceneLine?(sceneId: string, key: string): (() => void) | null;
   /** The Project Bible's entries (characters and places tag cards, #256); none = no Bible. */
   entities?(): readonly BibleEntity[];
+  /** Citations of research sources in a card's text (#286, D-194); none = the text as it is. */
+  cites?(): CiteFieldHost | undefined;
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
   workUi?(): WorkUi | undefined;
 }
@@ -357,6 +361,8 @@ export class BeatBoard {
         const x = this.beat(id);
         return x ? this.tagSig(x) : '';
       },
+      cardText: (text) => this.citedText('p', 'cv-card-text', text),
+      readText: (text) => this.readText(text),
       cycleValue: (ids, dir) => this.cycleValue(ids, dir),
       tagMenus: (ids) => this.tagMenus(ids),
       focusLink: (linkId) => {
@@ -1028,7 +1034,7 @@ export class BeatBoard {
     const selected = this.sel?.kind === 'beat' && (this.sel.id === b.id || this.selectedBeats().has(b.id));
     const sq = place ? null : seqOfBeat(this.data, b);
     const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}` : '');
-    const text = b.text.replace(/\s+/g, ' ').trim();
+    const text = this.readText(b.text).replace(/\s+/g, ' ').trim();
     const tags = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
     el.setAttribute(
       'aria-label',
@@ -1112,6 +1118,7 @@ export class BeatBoard {
       scenes: this.ctx.scenes,
       entities: this.entities(),
       laneId: this.laneFilter || undefined,
+      research: this.ev.cites?.()?.project(),
     });
     const doc = h('article', 'tr-doc');
     doc.setAttribute('aria-label', 'Treatment');
@@ -1125,7 +1132,7 @@ export class BeatBoard {
         if (!s.beats.length) continue;
         if (s.name !== null) doc.append(h('h3', 'tr-seq', s.name || 'Bez názvu'));
         for (const b of s.beats) {
-          const p = beatParagraph(b, true);
+          const p = beatParagraph(b, true, b.synopsis, t.research);
           p.tabIndex = -1;
           p.title = this.readOnly ? 'Kliknutím vyberete kartičku · šipky ↑ ↓: další beat' : 'Kliknutím vyberete kartičku · Enter: upravit v panelu · šipky ↑ ↓: další beat';
           if (b.id === sel) {
@@ -2135,7 +2142,7 @@ export class BeatBoard {
     } else if (pace) el.classList.add('pace-notch');
     const dim = this.dimNote(b);
     const said = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
-    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${said ? `\n${said}` : ''}${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}\n${this.keysHint()}`;
+    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${said ? `\n${said}` : ''}${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${this.readText(b.text)}` : ''}\n${this.keysHint()}`;
     this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
     this.cardA11y(el, b);
@@ -2399,7 +2406,7 @@ export class BeatBoard {
     const title = h('strong', 'ab-title', b.title || 'Beat');
     title.prepend(typeIcon(type));
     card.append(title);
-    if (b.text) card.append(h('p', 'ab-text', b.text));
+    if (b.text) card.append(this.citedText('p', 'ab-text', b.text));
     const tags = this.tagMarks(b);
     if (tags) card.append(tags);
     const foot = h('div', 'ab-foot');
@@ -2978,7 +2985,23 @@ export class BeatBoard {
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
     parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), false, 'bb-title-input')));
-    parts.push(this.field('Popis', this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), true)));
+    const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), true);
+    parts.push(this.field('Popis', desc));
+    const cites = this.ev.cites?.();
+    if (cites) {
+      // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
+      const cf = citeField(desc, cites);
+      if (!ro) {
+        const add = btn('btn small tcite-add', 'Citace', `Vložit citaci zdroje z Rešerše (${TEXT_CITE_KEY})`);
+        add.addEventListener('click', () => {
+          desc.focus();
+          cf.insert();
+        });
+        const bar = h('div', 'tcite-bar');
+        bar.append(add);
+        parts.push(bar, cf.row);
+      } else parts.push(cf.row);
+    }
 
     const lane = h('select', 'bb-field');
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
@@ -3656,6 +3679,19 @@ export class BeatBoard {
   /** The Project Bible's entries – read when drawn (a card's characters and places, #256). */
   private entities(): readonly BibleEntity[] {
     return this.ev.entities?.() ?? [];
+  }
+
+  /** A card's text with citations of research sources as labels (#286, D-194). */
+  private citedText<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text: string): HTMLElementTagNameMap[K] {
+    const c = this.ev.cites?.();
+    if (!c) return h(tag, cls, text);
+    return citedEl(tag, cls, c.project(), text);
+  }
+
+  /** A card's text as it reads (citations written out from their sources now). */
+  private readText(text: string): string {
+    const c = this.ev.cites?.();
+    return c ? plainCiteText(c.project(), text) : text;
   }
 
   /**
