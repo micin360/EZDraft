@@ -209,6 +209,8 @@ const versionClock = {
 
 // ------------------------------------------------------------------ components
 
+/** Edits tracked when a new step started (#519), before the refresh: their marks / anchors still to send. */
+let trackedEarly = false;
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
@@ -219,6 +221,11 @@ const editor = new ScriptEditor($('#script'), {
   imageUrl: (src: string): string | null => scriptImageUi.urlOf(src),
   // Cue suggestions (#518): the Bible's characters too – its own and, in an episode, the season's (D-180).
   knownNames: () => state.project.bible.entities.flatMap((e) => (e.kind === 'character' ? [e.name, ...e.aliases] : [])),
+  // A new step starts (#519): the edits not yet tracked (typing within the refresh's 200 ms) are tracked now, so
+  // the locked pages' anchors they moved join their own step of Zpět; sent with the next refresh.
+  beforeStep: () => {
+    if (state.localEdit && revisions.track(editor.getBlocks(), !state.noRevision)) trackedEarly = true;
+  },
   // Formatting (#353): the bar follows the selection; Ctrl/⌘+Shift+A highlights with the last colour.
   format: () => notifyFormat(),
   highlightColor: () => getSetting('formatColor'),
@@ -2987,8 +2994,9 @@ function refresh() {
   else delete state.project.textMarks;
   // Marks or a locked page's anchor moved by the typing (#345): sent now, not with the next edit.
   if (state.localEdit) {
-    if (revisions.track(blocks, !state.noRevision)) cloud.changed();
+    if (revisions.track(blocks, !state.noRevision) || trackedEarly) cloud.changed();
   } else revisions.accept(blocks);
+  trackedEarly = false;
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);

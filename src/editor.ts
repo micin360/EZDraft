@@ -152,6 +152,11 @@ export interface EditorEvents {
   imageUrl?(src: string): string | null;
   /** Character names known besides the script (the Bible's characters and their aliases, #518) – suggested in a cue. */
   knownNames?(): readonly string[];
+  /**
+   * A new step of Zpět / Znovu is about to start (#519): what the app derives from the edits so far (the locked
+   * pages' anchors) is taken now, so it joins the step it belongs to – not the next one.
+   */
+  beforeStep?(): void;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -706,6 +711,7 @@ export class ScriptEditor {
     const r = this.rebase(s);
     if (!r) return;
     this.redoStack.push({ ...r.now, side: s.side });
+    this.historyMoves++;
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
@@ -720,6 +726,7 @@ export class ScriptEditor {
     const r = this.rebase(s);
     if (!r) return;
     this.undoStack.push({ ...r.now, side: s.side });
+    this.historyMoves++;
     s.side?.redo();
     this.replay(() => this.restore({ blocks: r.blocks, marks: r.marks, after: null, caret: s.caret }));
     this.lockToCaret();
@@ -727,6 +734,12 @@ export class ScriptEditor {
 
   /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
   replaying = false;
+  /**
+   * How many times Zpět / Znovu moved through the history (#519): data the app derives later from a change (the
+   * locked pages' anchors, tracked a moment after) knows whether the change was a step of the history put back
+   * – then it belongs to no new step.
+   */
+  historyMoves = 0;
   private replay(f: () => void) {
     this.replaying = true;
     try {
@@ -1949,6 +1962,7 @@ export class ScriptEditor {
   }
 
   private pushUndo(s: Snapshot) {
+    this.ev.beforeStep?.();
     // The step before ends where this one starts (unless it ended already – a collaborator's change).
     const top = this.undoStack[this.undoStack.length - 1];
     if (top && !top.after) {
