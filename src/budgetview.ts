@@ -225,6 +225,18 @@ export class BudgetView {
 
   // ------------------------------------------------------------------ tables
 
+  /**
+   * Edits an item as the project has it now (#572, as the Natáčení in #564): a collaborator's edit replaces the
+   * budget while the table is still being written (the re-render waits) – never the object of the last render,
+   * which nothing saves any more. False = deleted meanwhile, nothing written.
+   */
+  private editItem(id: string, f: (it: BudgetItem) => void): boolean {
+    const it = this.budget.items.find((x) => x.id === id);
+    if (!it) return false; // #571: what was typed into a deleted item is dropped (to be kept as a conflict)
+    f(it);
+    return true;
+  }
+
   private categoryEl(cat: BudgetCategoryId, name: string, hint: string, lines: BudgetLine[], ro: boolean): HTMLElement {
     const sec = h('section', 'budget-card budget-cat');
     sec.dataset.cat = cat;
@@ -352,8 +364,8 @@ export class BudgetView {
     desc.disabled = ro;
     desc.setAttribute('aria-label', 'Popis položky');
     desc.addEventListener('input', () => {
-      it.description = stripInvisible(desc.value); // D-120
-      this.host.change();
+      // D-120
+      if (this.editItem(l.id, (x) => (x.description = stripInvisible(desc.value)))) this.host.change();
     });
     item.append(desc);
 
@@ -363,9 +375,14 @@ export class BudgetView {
     unit.disabled = ro;
     unit.setAttribute('aria-label', 'Jednotka');
     unit.addEventListener('change', () => {
-      it.unit = unit.value as BudgetUnit;
-      if (it.unit !== 'day' && it.perShootDay) {
-        delete it.perShootDay;
+      let perDayOff = false;
+      const ok = this.editItem(l.id, (x) => {
+        x.unit = unit.value as BudgetUnit;
+        perDayOff = x.unit !== 'day' && !!x.perShootDay;
+        if (perDayOff) delete x.perShootDay;
+      });
+      if (!ok) return;
+      if (perDayOff) {
         this.host.change();
         this.render();
         return;
@@ -376,8 +393,7 @@ export class BudgetView {
 
     const qtyTd = h('td', 'c-qty');
     const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
-      it.quantity = n;
-      this.changed();
+      if (this.editItem(l.id, (x) => (x.quantity = n))) this.changed();
     });
     qtyTd.append(qty);
     if (it.unit === 'day') {
@@ -387,12 +403,14 @@ export class BudgetView {
       cb.checked = !!it.perShootDay;
       cb.disabled = ro;
       cb.addEventListener('change', () => {
-        if (cb.checked) it.perShootDay = true;
-        else {
-          delete it.perShootDay;
-          it.quantity = shootingDayCount(this.host.project());
-        }
-        this.host.change();
+        const ok = this.editItem(l.id, (x) => {
+          if (cb.checked) x.perShootDay = true;
+          else {
+            delete x.perShootDay;
+            x.quantity = shootingDayCount(this.host.project());
+          }
+        });
+        if (ok) this.host.change();
         this.render();
       });
       lab.append(cb, ' × natáčecí dny');
@@ -403,8 +421,7 @@ export class BudgetView {
     const rateTd = h('td', 'c-rate');
     rateTd.append(
       this.numInput(it.rate, 'Sazba', ro, (n) => {
-        it.rate = n;
-        this.changed();
+        if (this.editItem(l.id, (x) => (x.rate = n))) this.changed();
       }),
     );
     const total = h('td', 'c-sum');
@@ -413,7 +430,7 @@ export class BudgetView {
     if (!ro) {
       const x = btn('banner-del', '×', 'Smazat položku');
       x.addEventListener('click', () => {
-        this.budget.items = this.budget.items.filter((y) => y.id !== it.id);
+        this.budget.items = this.budget.items.filter((y) => y.id !== l.id);
         this.host.change();
         this.render();
       });

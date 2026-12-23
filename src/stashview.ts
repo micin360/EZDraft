@@ -262,6 +262,7 @@ export class StashView {
   }
 
   private rename(id: string, title: string) {
+    // #571: the title of an item gone meanwhile is dropped (its text is kept – keepGoneDoc).
     this.step((p) => renameItem(p, id, title));
   }
 

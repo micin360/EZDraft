@@ -237,6 +237,7 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
+    // #571: the edits of an entry deleted meanwhile are dropped (here and in renderDetail; to be kept as a conflict).
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
     const name = stripInvisible(d.name).trim();

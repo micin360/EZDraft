@@ -236,7 +236,7 @@ export class ShotView {
   private set(id: string, f: (s: Shot) => unknown, group?: string) {
     this.edit((p) => {
       const t = shotsOf(p).find((x) => x.id === id);
-      if (t) f(t);
+      if (t) f(t); // #571: what is typed into a shot deleted meanwhile is dropped (to be kept as a conflict)
     }, group);
   }
 

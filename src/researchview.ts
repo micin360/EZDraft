@@ -1600,6 +1600,7 @@ export class ResearchView {
     if (changed.length) this.host.say(`Odkazy na poznámku přepsány v ${changed.length === 1 ? '1 poznámce' : `${changed.length} poznámkách`} (vrátíte je jedním Zpět).`);
   }
 
+  // #571: the text is not kept yet (to be kept as a conflict).
   /** Typing into an item a collaborator deleted meanwhile: said once, never silently (the field is kept until left). */
   private goneSaid = '';
   private gone(what: 'Poznámku' | 'Zdroj') {

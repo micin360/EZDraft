@@ -116,6 +116,7 @@ export class FootnoteBubble {
   /** The script changed by someone else: a bubble whose footnote is gone closes (nothing to write it to). */
   refresh() {
     if (this.cur && !this.markOf(this.cur.id)) {
+      // #571: the text being written is dropped (to be kept as a conflict).
       this.cur = null;
       this.el.hidden = true;
     }

@@ -95,6 +95,8 @@ export class WorkView {
   private done = 0;
   private undone = 0;
   private shown = '';
+  /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
+  private newText = '';
 
   constructor(private host: WorkViewHost) {
     const d = (this.dlg = h('dialog', 'work-dialog'));
@@ -128,6 +130,7 @@ export class WorkView {
     this.done = 0;
     this.undone = 0;
     this.shown = '';
+    this.newText = '';
     this.render();
     if (!this.dlg.open) this.dlg.showModal();
     this.focus(tab === 'tasks' ? 'new-task' : 'add-status');
@@ -189,18 +192,27 @@ export class WorkView {
     showContextMenu(r.left, r.bottom + 4, items, { opener: anchor });
   }
 
+  /** A change not saved yet: a text other than the one drawn, a date half typed. „Nový úkol“ is kept in `newText`. */
+  private writing(f: HTMLInputElement): boolean {
+    if (f.type === 'date') return !!f.validity?.badInput;
+    return f.type === 'text' && f.dataset.saved !== undefined && f.value !== f.dataset.saved;
+  }
+
   private render(force = false) {
     const p = this.host.project();
     const w = workOf(p);
     const me = this.host.ui.me();
     const sig = JSON.stringify([w, this.tab, this.filter, me, this.host.locked()]);
     if (!force && sig === this.shown) return;
-    // Typing in a text field of the list is never interrupted by a collaborator's change: drawn after it.
+    // A text being written is never interrupted by a collaborator's change: drawn after it. A field only focused
+    // (the dialog opens in „Nový úkol“) doesn't stop the drawing – its text, focus and caret are put back (#572).
     const active = document.activeElement as HTMLElement | null;
-    if (!force && active && this.body.contains(active) && active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'text') {
-      active.addEventListener('blur', () => this.refresh(), { once: true });
+    const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
+    if (!force && field && this.writing(field)) {
+      field.addEventListener('blur', () => this.refresh(), { once: true });
       return;
     }
+    const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();
     this.lock.hidden = !why;
@@ -262,7 +274,10 @@ export class WorkView {
     if (this.tab === 'tasks') this.renderTasks(panel, w, ro);
     else this.renderStatuses(panel, w, ro);
     this.body.replaceChildren(head, tabs, panel);
-    if (focusKey) this.focus(focusKey);
+    if (!focusKey) return;
+    this.focus(focusKey);
+    const again = document.activeElement;
+    if (caret && again instanceof HTMLInputElement && again.dataset.key === focusKey) again.setSelectionRange(caret[0], caret[1]);
   }
 
   private renderTasks(panel: HTMLElement, w: ProjectWork, ro: boolean) {
@@ -275,15 +290,23 @@ export class WorkView {
     input.maxLength = WORK_TASK_TEXT_MAX * 2;
     input.dataset.key = 'new-task';
     input.disabled = ro;
+    input.value = this.newText;
+    input.addEventListener('input', () => (this.newText = input.value));
     const addBtn = btn('btn small-btn', 'Přidat', 'Přidat úkol (Enter)');
     addBtn.disabled = ro;
+    // The field keeps the focus: leaving it may draw the dialog again and this click would be lost (#572).
+    addBtn.addEventListener('mousedown', (e) => e.preventDefault());
     const doAdd = () => {
       const text = input.value;
       if (!text.trim()) return;
+      this.newText = ''; // the edit draws the dialog again, with an empty field
       if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
         input.value = '';
         this.focus('new-task');
-      } else if (!this.ro() && workOf(this.host.project()).tasks.length >= WORK_TASKS_MAX) {
+        return;
+      }
+      this.newText = text;
+      if (!this.ro() && workOf(this.host.project()).tasks.length >= WORK_TASKS_MAX) {
         this.host.say(`Úkolů je nejvíc, kolik projekt unese (${WORK_TASKS_MAX}) – nejdřív hotové smažte.`);
       }
     };
@@ -324,17 +347,18 @@ export class WorkView {
       cb.addEventListener('change', () => this.edit((x) => editTask(x, t.id, { done: cb.checked }), cb.checked ? 'Úkol je hotový.' : 'Úkol je znovu otevřený.'));
       const text = h('input', 'hub-input wk-text');
       text.type = 'text';
-      text.value = t.text;
+      text.value = text.dataset.saved = t.text;
       text.maxLength = WORK_TASK_TEXT_MAX * 2;
       text.disabled = ro;
       text.dataset.key = `text-${t.id}`;
       text.setAttribute('aria-label', 'Text úkolu');
       text.addEventListener('change', () => {
         if (!text.value.trim()) {
-          text.value = t.text;
+          text.value = workOf(this.host.project()).tasks.find((x) => x.id === t.id)?.text ?? t.text;
           this.host.say('Úkol bez textu nejde uložit – smažete ho tlačítkem ×.');
           return;
         }
+        // #571: the text of a task deleted meanwhile is dropped (to be kept as a conflict).
         this.edit((x) => editTask(x, t.id, { text: text.value }));
       });
       const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));
@@ -414,7 +438,7 @@ export class WorkView {
       color.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { color: color.value })));
       const name = h('input', 'hub-input wk-status-input');
       name.type = 'text';
-      name.value = s.name;
+      name.value = name.dataset.saved = s.name;
       name.placeholder = 'Bez názvu';
       name.maxLength = WORK_STATUS_NAME_MAX * 2;
       name.disabled = ro;

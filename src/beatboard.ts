@@ -3117,6 +3117,7 @@ export class BeatBoard {
     // Collaborators' changes replace the beat objects while the inspector may stay open (and
     // focused): every change is written to the CURRENT beat with this id, never to `b`.
     const beatId = b.id;
+    // #571: what is typed into a card deleted meanwhile is dropped (acts, lines and sequences too).
     const live = (f: (x: Beat) => void) => {
       const x = this.beat(beatId);
       if (x) f(x);
@@ -3282,6 +3283,7 @@ export class BeatBoard {
         this.renderInspector();
       },
       placeholder: 'Komentář pro tým…',
+      draftKey: `beat:${beatId}`,
     });
     parts.push(thread);
 
@@ -4715,8 +4717,13 @@ export class BeatBoard {
     name.disabled = off;
     parts.push(this.field('Název', name));
     parts.push(h('p', 'muted small', `Akt: ${act?.name || 'Akt'}`));
-    const start = this.numInput(q.s, 0, (v) => void setSeqSpan(this.data, id, v, q.l));
-    const len = this.numInput(q.l, 0.5, (v) => void setSeqSpan(this.data, id, q.s, v));
+    // The other end as the sequence has it now (#572): a collaborator may have changed it since this was drawn.
+    const span = (f: (now: { s: number; l: number }) => void) => {
+      const now = this.seqRange(id)?.entry;
+      if (now) f(now);
+    };
+    const start = this.numInput(q.s, 0, (v) => span((now) => setSeqSpan(this.data, id, v, now.l)));
+    const len = this.numInput(q.l, 0.5, (v) => span((now) => setSeqSpan(this.data, id, now.s, v)));
     start.disabled = len.disabled = off;
     parts.push(this.field('Začátek v aktu (min)', start), this.field('Délka (min)', len));
     const n = this.data.beats.filter((b) => seqOfBeat(this.data, b) === id).length;
