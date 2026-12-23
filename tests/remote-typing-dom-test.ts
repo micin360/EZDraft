@@ -178,6 +178,7 @@ const div = () => document.body.appendChild(document.createElement('div'));
   const row2 = names().findIndex((x) => x.value === 'Jméno od A');
   const del = tagDlg.querySelectorAll<HTMLElement>('.sn-tag-row')[row2].querySelector<HTMLButtonElement>('button')!;
   remote((q) => q.noteTags.push({ id: 'tB', name: 'Druhý od A', color: '#112233' }), () => v.refresh());
+  window.confirm = () => true; // the tag has a note: it asks first
   del.click();
   await settle();
   eq('… deleting a tag keeps the one a collaborator added meanwhile', [p.noteTags.some((x) => x.id === t2.id), p.noteTags.some((x) => x.id === 'tB')], [false, true]);
