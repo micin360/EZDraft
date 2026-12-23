@@ -1319,7 +1319,7 @@ const sprintView = new SprintView(
   {
     flush: () => refresh(),
     // A newer sprint message replaces an older one, shown or waiting (#491: never a stale one later).
-    say: (t, stay) => showNotice(t, 0, 0, undefined, undefined, !!stay, false, 'sprint'),
+    say: (t, stay) => sprintSay(t, !!stay),
     save: async (name, text) => {
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -1377,7 +1377,8 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   const format = pageRules(p).format;
   // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
-  return { key: sprintKey(p), title: projectName() || p.meta.title, words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
+  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(store.locKey ? { place: store.locKey } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -1834,6 +1835,21 @@ const noticeHost = new NoticeHost(noticeBar, {
     requestAnimationFrame(() => (np('#notice-text').textContent = notices.shown?.text ?? n.text));
   },
 });
+/**
+ * A sprint's message while the app starts or on the start page (a window after a restart begins there – #532)
+ * waits until the project is shown: the message bar is under the page, and a project opened would drop it unseen.
+ */
+let sprintPending: { text: string; stay: boolean } | null = null;
+let sprintStarting = true;
+function sprintSay(text: string, stay: boolean) {
+  if (sprintStarting || document.body.classList.contains('hub-open')) sprintPending = { text, stay };
+  else showNotice(text, 0, 0, undefined, undefined, stay, false, 'sprint');
+}
+function sprintSayPending() {
+  const p = sprintPending;
+  sprintPending = null;
+  if (p) sprintSay(p.text, p.stay);
+}
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
   // (one of the same kind, #491: the newer one replaces it).
@@ -2628,6 +2644,8 @@ const hub = new ProjectsHub({
     return { name: projectName(), where };
   },
   openSettings: () => openSettings(),
+  // The start page left: a sprint's message kept for then is shown (#532).
+  hidden: () => sprintSayPending(),
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
@@ -5668,7 +5686,11 @@ void (async () => {
   }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
   if (next.open) await openLaunched(next.open, next.newWindow);
-})();
+})().finally(() => {
+  // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
+  sprintStarting = false;
+  if (!hub.visible) sprintSayPending();
+});
 
 // Debug handle for development builds only (npm run dev).
 if (import.meta.env.DEV) (window as unknown as { __aidraft: unknown }).__aidraft = { state, editor, cloud, store, spell };

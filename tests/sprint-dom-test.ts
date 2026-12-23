@@ -37,6 +37,7 @@ const storedIds = () =>
     .map((k) => (JSON.parse(localStorage.getItem(k)!) as { id: string }).id);
 
 /** A window of the app: by default with the shared `project` / `words` / `eighths` (`numbers` = its own project). */
+const views: InstanceType<typeof SprintView>[] = [];
 function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), title: 'Film <b>', words, eighths })) {
   const mine: string[] = [];
   const bar = document.createElement('footer');
@@ -56,6 +57,7 @@ function makeView(numbers: () => Measure = () => ({ key: sprintKey(project), tit
     chip,
     bar,
   );
+  views.push(v);
   return { v, chip, bar, said: mine, report: () => v.report(numbers()) };
 }
 const typed = (v: InstanceType<typeof SprintView>, w: number, e = eighths) => {
@@ -146,8 +148,9 @@ v.init();
   v.togglePause(); // running again; the app is closed now
   now += 3 * 3600000;
   project = { id: 'p1' }; // the app started again: the project is opened anew (another key)
+  words = 5000; // the first numbers after a restart are only the base
   const again = makeView();
-  again.v.init();
+  again.v.init(); // its project shown in this window already: taken at once (#532)
   eq('after a restart: the same sprint, paused, nothing lost', [again.v.running?.id, again.v.running?.pausedAt !== null, again.v.running?.words], [id, true, 20]);
   eq('said how to go on', said[said.length - 1].startsWith('Psací sprint je pozastavený od zavření aplikace'), true);
   eq('the history survived too', again.v.records.length, 3);
@@ -268,6 +271,7 @@ v.init();
   eq('closed: stored as free, no other open window took it', [storedIds(), w2.v.running], [[first], null]);
   const w3 = makeView();
   w3.v.init();
+  w3.report(); // with its project
   eq('the next window started takes it', [w3.v.running?.id, storedIds()], [first, [first]]);
   w3.v.stop();
   w3.v.dlg.close();
@@ -278,6 +282,9 @@ v.init();
   localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'legacy', goal: { kind: 'time', minutes: 45 }, started: now - MIN, pausedMs: 0, pausedAt: null, seen: now - 1000, words: 3, eighths: 0, base: null, title: 'Film' }));
   const a = makeView();
   a.v.init();
+  a.report(); // another project („Film <b>“)
+  eq('#532: an older version\'s sprint, its project open in no window: not taken at once', a.v.running, null);
+  a.v['adoptAny'](); // after a while
   eq('an older version\'s running sprint: taken by the window started, under its own key', [a.v.running?.id, storedIds(), localStorage.getItem(ACTIVE_KEY)], ['legacy', ['legacy'], null]);
   // Paused in a window that still runs (its timer keeps „seen“): never taken by a window started minutes later.
   a.v.togglePause();
@@ -299,6 +306,7 @@ v.init();
   window.dispatchEvent(new StorageEvent('storage', { key: null }));
   const c2 = makeView();
   c2.v.init();
+  c2.v['adoptAny']();
   eq('closed by the app: the next window started takes it', [c2.v.running?.id, a.v.running], ['legacy', null]);
   c2.v.stop();
   c2.v.dlg.close();
@@ -346,6 +354,204 @@ v.init();
   v.dlg.close();
 }
 {
+  // #532: after a restart a sprint goes back to the window that restores its project (by its place – the key
+  // of a project is new after a restart), never to the first window started with another project; when no
+  // window opens it, the first one takes it after a while, without counting its own project into it.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const pa = { id: 'A' };
+  const pc = { id: 'C' };
+  let aw = 21;
+  let cw = 100;
+  const mA = (): Measure => ({ key: sprintKey(pa), title: 'TG-zaloha2', words: aw, eighths: 1 });
+  const mC = (): Measure => ({ key: sprintKey(pc), title: 'TC-dlouhy', words: cw, eighths: 8, place: 'local:C/TC-dlouhy.aidraft.json' });
+  const sample = (o: object): Measure => ({ key: sprintKey(o), title: 'Ukázkový scénář', words: 50, eighths: 8 });
+  const paused = (x: string[]) => x.some((t) => t.startsWith('Psací sprint je pozastavený od zavření aplikace'));
+  const c1 = makeView(mC);
+  c1.v.start({ kind: 'time', minutes: 15 });
+  cw = 107;
+  c1.report();
+  const id = c1.v.running!.id;
+  eq('started in window C: +7, its project\'s place kept', [c1.v.running?.words, c1.v.running?.place], [7, 'local:C/TC-dlouhy.aidraft.json']);
+  c1.v.closing(); // the app closed
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  now += MIN;
+  // Started again: every window shows the sample first, then restores its project – window A first.
+  let aShows = sample({});
+  let cShows = sample({});
+  const wA = makeView(() => aShows);
+  wA.v.init();
+  const wC = makeView(() => cShows);
+  wC.v.init();
+  wA.report();
+  wC.report();
+  eq('the sample shown first: no window takes it', [wA.v.running, wC.v.running, storedIds()], [null, null, [id]]);
+  aShows = mA();
+  wA.report();
+  eq('window A restored another project: not its sprint', [wA.v.running, text(wA.chip), paused(wA.said)], [null, 'Sprint', false]);
+  cShows = mC();
+  wC.report();
+  eq('window C restored the sprint\'s project: C has it, paused, nothing lost', [wC.v.running?.id, wC.v.running?.pausedAt !== null, wC.v.running?.words, wC.v.running?.title, storedIds()], [id, true, 7, 'TC-dlouhy', [id]]);
+  eq('…said in window C, not in A', [paused(wC.said), paused(wA.said)], [true, false]);
+  wA.v['adoptAny']();
+  eq('after a while window A takes nothing (window C runs it)', [wA.v.running, storedIds()], [null, [id]]);
+  wC.v.togglePause();
+  cw = 110;
+  cShows = mC();
+  wC.report();
+  wC.v.stop();
+  wC.v.dlg.close();
+  eq('recorded under its project with its words', [wC.v.records[0]?.id, wC.v.records[0]?.title, wC.v.records[0]?.words], [id, 'TC-dlouhy', 10]);
+
+  // No window opens its project: the first one takes it after a while – its project, name and base kept.
+  const c2 = makeView(mC);
+  c2.v.start({ kind: 'time', minutes: 15 });
+  cw = 120;
+  c2.report();
+  const id2 = c2.v.running!.id;
+  c2.v.closing();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  now += MIN;
+  aShows = mA();
+  const wA2 = makeView(() => aShows);
+  wA2.v.init();
+  wA2.report();
+  eq('its project in no window: not taken at once', wA2.v.running, null);
+  wA2.v['adoptAny']();
+  eq('after a while the first window takes it, paused, said', [wA2.v.running?.id, wA2.v.running?.pausedAt !== null, paused(wA2.said)], [id2, true, true]);
+  wA2.v.togglePause();
+  aw = 500;
+  aShows = mA();
+  wA2.report();
+  eq('this window\'s project is never counted, its name and base never taken', [wA2.v.running?.words, wA2.v.running?.title, wA2.v.running?.place, wA2.v.running?.base?.words], [10, 'TC-dlouhy', 'local:C/TC-dlouhy.aidraft.json', 120]);
+  aShows = mC();
+  wA2.report();
+  cw = 125;
+  aShows = mC();
+  wA2.report();
+  eq('…its own project opened there: counted again', wA2.v.running?.words, 15);
+  wA2.v.stop();
+  wA2.v.dlg.close();
+  eq('recorded under its own project', [wA2.v.records[0]?.id, wA2.v.records[0]?.title, wA2.v.records[0]?.words], [id2, 'TC-dlouhy', 15]);
+  eq('…nothing left stored (it moved to the window\'s own key when its project was opened)', storedIds(), []);
+
+  // The first window took it without its project before the window with it was opened (windows open one by
+  // one after a restart): the window that opens its project takes it from there.
+  const c3 = makeView(mC);
+  c3.v.start({ kind: 'time', minutes: 15 });
+  cw = 130;
+  c3.report();
+  const id3 = c3.v.running!.id;
+  c3.v.closing();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  now += MIN;
+  aShows = mA();
+  const wA3 = makeView(() => aShows);
+  wA3.v.init();
+  wA3.v['adoptAny']();
+  eq('held by the first window without its project', [wA3.v.running?.id, storedIds()], [id3, [id3]]);
+  now += 10000;
+  cShows = sample({});
+  const wC3 = makeView(() => cShows);
+  wC3.v.init();
+  cShows = mC();
+  wC3.report();
+  window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  eq('…the window that opens its project takes it from there, paused, said', [wC3.v.running?.id, wC3.v.running?.pausedAt !== null, wC3.v.running?.words, paused(wC3.said), wA3.v.running, storedIds()], [id3, true, 5, true, null, [id3]]);
+  wC3.v.stop();
+  wC3.v.dlg.close();
+  for (const x of [c1, c2, c3, wA, wC, wA2, wA3, wC3]) x.bar.remove();
+}
+{
+  // #532 (G4): a race – the window holding it without its project ticks before it hears it was taken.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const pc = { id: 'C4' };
+  const mC = (): Measure => ({ key: sprintKey(pc), title: 'TC', words: 10, eighths: 0, place: 'local:C4' });
+  const other = (): Measure => ({ key: sprintKey(pc), title: 'Jiný', words: 99, eighths: 0, place: 'local:X' });
+  localStorage.setItem(`${ACTIVE_KEY}:free:gone4`, JSON.stringify({ id: 'race', goal: { kind: 'time', minutes: 15 }, started: now - 10 * MIN, pausedMs: 0, pausedAt: null, seen: now - MIN, words: 4, eighths: 0, base: null, title: 'TC', place: 'local:C4' }));
+  const a = makeView(other);
+  a.v.init();
+  a.v['adoptAny']();
+  const c = makeView(mC);
+  c.v.init();
+  eq('taken by the window with its project', c.v.running?.id, 'race');
+  now += 6000;
+  a.v.tick(); // stores „seen“ – before the storage event
+  eq('…never written back by the other window, which lets it go', [storedIds(), a.v.running], [['race'], null]);
+  c.v.stop();
+  c.v.dlg.close();
+  a.bar.remove();
+  c.bar.remove();
+}
+{
+  // #532 (G4): sprints whose time ran out end at the start – every one, once, also when nothing can be stored.
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const old = (id: string) => JSON.stringify({ id, goal: { kind: 'time', minutes: 15 }, started: now - 60 * MIN, pausedMs: 0, pausedAt: null, seen: now - 40 * MIN, words: 5, eighths: 0, base: null, title: 'Film', place: '' });
+  localStorage.setItem(`${ACTIVE_KEY}:free:x1`, old('due1'));
+  localStorage.setItem(`${ACTIVE_KEY}:free:x2`, old('due2'));
+  const d = makeView();
+  d.v.init();
+  eq('two ended at the start, both recorded, none left', [d.v.running, d.v.records.slice(0, 2).map((r) => r.id).sort(), storedIds()], [null, ['due1', 'due2'], []]);
+  // Storage that can't be written (with its keys): the start still ends (each one tried once).
+  localStorage.setItem(`${ACTIVE_KEY}:free:x3`, old('due3'));
+  const real = globalThis.localStorage;
+  let reads = 0;
+  const full = {
+    get length() {
+      return real.length;
+    },
+    key: (i: number) => real.key(i),
+    getItem: (k: string) => (reads++, real.getItem(k)),
+    removeItem: (k: string) => real.removeItem(k),
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { value: full, configurable: true, writable: true });
+  let f: ReturnType<typeof makeView>;
+  try {
+    f = makeView();
+    f.v.init();
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true, writable: true });
+  }
+  eq('full storage: the start ends, the sprint left where it was', [reads < 1000, f.v.running, storedIds()], [true, null, ['due3']]);
+  localStorage.removeItem(`${ACTIVE_KEY}:free:x3`);
+  d.bar.remove();
+  f.bar.remove();
+}
+{
+  // #532 (G4): waiting a while (20 s) for the window with its project; a sprint of its own ends the wait;
+  // a window that had nothing to wait for never takes one freed later (it is the next window started's – #488).
+  for (const k of allKeys()) if (k.startsWith(ACTIVE_KEY)) localStorage.removeItem(k);
+  const realSet = window.setTimeout;
+  const delays: number[] = [];
+  const free = (id: string) => localStorage.setItem(`${ACTIVE_KEY}:free:${id}`, JSON.stringify({ id, goal: { kind: 'time', minutes: 15 }, started: now - 5 * MIN, pausedMs: 0, pausedAt: null, seen: now - MIN, words: 2, eighths: 0, base: null, title: 'Cizí', place: 'local:Z' }));
+  const quiet = makeView();
+  quiet.v.init();
+  free('w1');
+  (window as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, ms?: number) => (delays.push(ms ?? 0), realSet(fn, ms));
+  let w: ReturnType<typeof makeView>;
+  try {
+    w = makeView();
+    w.v.init();
+  } finally {
+    (window as unknown as { setTimeout: unknown }).setTimeout = realSet;
+  }
+  eq('a window started with a sprint left: waits 20 s for the window with its project', delays.includes(20000), true);
+  quiet.report();
+  quiet.v['adoptAny']();
+  eq('a window that had nothing to wait for takes nothing', quiet.v.running, null);
+  w.v.start({ kind: 'time', minutes: 25 });
+  const own = w.v.running!.id;
+  w.v.stop();
+  w.v.dlg.close();
+  w.v['adoptAny']();
+  eq('its own sprint ended the wait: the left one stays for another window', [w.v.running, own !== 'w1', storedIds()], [null, true, ['w1']]);
+  localStorage.removeItem(`${ACTIVE_KEY}:free:w1`);
+  quiet.bar.remove();
+  w.bar.remove();
+}
+{
   // The app: the command with its key in the File menu, the status bar's button, the key handler
   const html = readProjectFile('index.html');
   const main = readProjectFile('src/main.ts');
@@ -355,6 +561,14 @@ v.init();
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
   eq('#522: the history\'s „Projekt“ is the project\'s name (as in the status bar), not the title page\'s title', /function sprintNumbers\([\s\S]*?return \{ key: sprintKey\(p\), title: projectName\(\) \|\| p\.meta\.title,/.test(main), true);
+  eq('#532: the numbers say where the project is kept (the same after a restart)', /function sprintNumbers\([\s\S]*?title: projectName\(\) \|\| p\.meta\.title, \.\.\.\(store\.locKey \? \{ place: store\.locKey \} : \{\}\), \.\.\.\(writer\.showingSample \? \{ sample: true \} : \{\}\),/.test(main), true);
+  eq('#532: a sprint\'s message waits while the app starts and on the start page, shown when it is left', [
+    /say: \(t, stay\) => sprintSay\(t, !!stay\),/.test(main),
+    /function sprintSay\(text: string, stay: boolean\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay \};\n  else showNotice\(/.test(main),
+    /hidden: \(\) => sprintSayPending\(\),/.test(main),
+    /\}\)\(\)\.finally\(\(\) => \{\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
+    /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
+  ], [true, true, true, true, true]);
   eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);
   eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
   eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
@@ -383,5 +597,7 @@ v.init();
 }
 
 await settle();
+// Windows still waiting for a gone window's sprint (#532): their while ends with the test.
+for (const x of views) x['stopWaiting']();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 if (fails) process.exitCode = 1;

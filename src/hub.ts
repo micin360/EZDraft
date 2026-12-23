@@ -36,6 +36,8 @@ export interface HubHost {
   store: ProjectStore;
   current(): { name: string; where: string } | null;
   continueCurrent(): void;
+  /** The page was hidden (left for a project). */
+  hidden?(): void;
   /** The device's settings (D-067). */
   openSettings(): void;
   newProject(template: TemplateId, title: string, where: NewProjectTarget): Promise<void>;
@@ -226,6 +228,7 @@ export class ProjectsHub {
     this.visible = false;
     this.root.hidden = true;
     document.body.classList.remove('hub-open');
+    this.host.hidden?.();
   }
 
   private async reload() {
