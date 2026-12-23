@@ -487,6 +487,31 @@ const y = Y.encodeStateAsUpdate(other, sv2);
       await ended.t.stop();
       await off.t.stop();
     }
+    // A refused write of a link editor (the link switched off, no listener told yet) waits like a refused listener;
+    // and a listener refused before a refused write within a quiet period is still checked fully (not skipped as a
+    // mere refused write).
+    visit('p566e', 'edit');
+    visit('p566f', 'edit');
+    {
+      const w = await watch('p566e', true);
+      const q = await watch('p566f', true);
+      await (q.t as unknown as { recheck(): Promise<void> }).recheck(); // nothing changed: a quiet period starts
+      store.set('projects/p566e', { ...store.get('projects/p566e')!, link: 'off' }); // nobody told
+      await F.updateDoc(project('p566f'), { link: 'off' }); // its listeners refused
+      commitHook.fn = () => 'denied';
+      await w.t.sendBatch([{ id: 'e566-1', update: x }]).catch(() => undefined);
+      await q.t.sendBatch([{ id: 'f566-1', update: x }]).catch(() => undefined);
+      commitHook.fn = null;
+      commitHook.n = 0;
+      await wait(50);
+      store.delete('projects/p566e/state/v0_0');
+      store.delete('projects/p566e');
+      eq('#566 3: right after a refused write – nothing told yet', w.got, []);
+      eq('#566 3: a refused write, then the project deleted – told as gone', await until(() => w.got.length > 0, 8_000) && w.got, ['gone']);
+      eq('#566 3: a refused listener, then a refused write in a quiet period – checked fully, told', await until(() => q.got.length > 0, 3_000) && q.got, [`noAccess:${NO_ACCESS_LINK}`]);
+      await w.t.stop();
+      await q.t.stop();
+    }
     // The project deleted while the link still lets it be read: told at once.
     visit('p566d');
     {
