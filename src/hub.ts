@@ -17,6 +17,7 @@ import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
 import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
 import { errText, isForbidden } from './local/access';
+import { connectivity } from './local/connectivity';
 
 const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
 /** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
@@ -217,6 +218,12 @@ export class ProjectsHub {
     };
     window.addEventListener('focus', back);
     document.addEventListener('visibilitychange', back);
+    // The invitations' answers follow the connection (#566 2): never pressable offline, read again when back.
+    connectivity.onChange((on) => {
+      if (!this.visible) return;
+      this.syncInviteButtons();
+      if (on) void this.refreshInvites();
+    });
   }
 
   /** `focus` false: the caller places the focus once the lists are read (showUnsent). */
@@ -1572,20 +1579,30 @@ export class ProjectsHub {
     }
     body.append(t, meta, h('span', 'small', 'Projekt uvidíte, až pozvánku přijmete. Přijměte ji, jen když odesílatele znáte.'));
     const actions = h('div', 'hub-backup-actions');
-    const yes = btn('btn primary', 'Přijmout', `Přijmout pozvánku do projektu ${v.title}`);
-    const no = btn('btn', 'Odmítnout', `Odmítnout pozvánku do projektu ${v.title}`);
-    const offline = !this.host.cloud.online;
-    for (const b of [yes, no]) {
-      b.disabled = this.inviteBusy || offline;
-      if (offline) b.title = 'Pozvánku přijmete nebo odmítnete po připojení k internetu.';
-    }
+    const yes = btn('btn primary hub-answer', 'Přijmout', `Přijmout pozvánku do projektu ${v.title}`);
+    const no = btn('btn hub-answer', 'Odmítnout', `Odmítnout pozvánku do projektu ${v.title}`);
+    for (const b of [yes, no]) this.answerState(b);
     yes.addEventListener('click', () => void this.answerInvite(v, 'joined'));
-    no.addEventListener('click', () =>
-      this.confirmIn(actions, no, id, `Odmítnout pozvánku do „${v.title}“? Projekt neuvidíte, dokud vás nepozvou znovu.`, `Opravdu odmítnout pozvánku: ${v.title}`, () => void this.answerInvite(v, 'declined'), 'Odmítnout', 'btn'),
-    );
+    no.addEventListener('click', () => {
+      this.confirmIn(actions, no, id, `Odmítnout pozvánku do „${v.title}“? Projekt neuvidíte, dokud vás nepozvou znovu.`, `Opravdu odmítnout pozvánku: ${v.title}`, () => void this.answerInvite(v, 'declined'), 'Odmítnout', 'btn hub-answer');
+      card.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .hub-answer').forEach((b) => this.answerState(b));
+    });
     actions.append(yes, no);
     card.append(body, actions);
     return card;
+  }
+
+  /** An invitation's answer button: offline (or while another answer is sent) it can't be pressed and says why. */
+  private answerState(b: HTMLButtonElement) {
+    const offline = !this.host.cloud.online;
+    b.disabled = this.inviteBusy || offline;
+    if (offline) b.title = 'Pozvánku přijmete nebo odmítnete po připojení k internetu.';
+    else b.removeAttribute('title');
+  }
+
+  /** The connection changed while the invitations are shown (#566 2): their answer buttons follow it. */
+  private syncInviteButtons() {
+    for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-invite .hub-answer'))) this.answerState(b);
   }
 
   /** „Přijmout“ / „Odmítnout“ (D-191): one at a time; the lists are read again (the project moves over). */

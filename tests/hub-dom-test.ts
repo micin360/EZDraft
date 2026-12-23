@@ -367,6 +367,24 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: offline – nothing to press, the message of before gone', [btns().map((b) => b.disabled), document.querySelector('.hub-invite-msg')], [[true, true], null]);
   c.online = true;
   await hub.show();
+  // #566 2: the connection lost while the card is shown – its buttons can't be pressed (and say why) at once,
+  // the „Odmítnout“ of the question too; back online they can.
+  {
+    const answers = () => [...card()!.querySelectorAll<HTMLButtonElement>('.hub-answer')].map((b) => [b.textContent, b.disabled, !!b.title]);
+    eq('#566 2: online – both answers can be pressed', answers(), [['Přijmout', false, false], ['Odmítnout', false, false]]);
+    window.dispatchEvent(new Event('online')); // the app's connection state known as online first
+    c.online = false;
+    window.dispatchEvent(new Event('offline'));
+    eq('#566 2: offline now – nothing to press, the reason in the tooltip', answers(), [['Přijmout', true, true], ['Odmítnout', true, true]]);
+    btns()[1].click();
+    eq('#566 2: offline – the question’s „Odmítnout“ can’t be pressed either', answers(), [['Odmítnout', true, true]]);
+    [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Zpět')!.click();
+    c.online = true;
+    window.dispatchEvent(new Event('online'));
+    await settle(10);
+    eq('#566 2: back online – they can again', answers(), [['Přijmout', false, false], ['Odmítnout', false, false]]);
+    eq('#566 2: nothing was answered meanwhile', answered.at(-1), 'pInv1:joined');
+  }
   btns()[1].click();
   [...card()!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm button')].find((b) => b.textContent === 'Odmítnout')!.click();
   await settle(30);

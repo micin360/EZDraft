@@ -438,6 +438,54 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     eq('#559 j: three refused writes, the access unchanged – checked once, nothing reported', [fromServer, got, reads.get + reads.list - n0], [1, [], 0]);
     await t.stop();
   }
+
+  // k) #566 3: a guest through the link only (no team to listen to) learns from the project document that the
+  //    link changed, was switched off, or the sharing ended – the end told as the end, not as a switched-off link.
+  {
+    const visit = (pid: string, link = 'view') => {
+      store.set(`projects/${pid}`, { owner: 'uOwner', ownerName: 'A', link, visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
+      store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(base) });
+    };
+    const project = (pid: string) => F.doc(db, 'projects', pid);
+    visit('p566a');
+    {
+      const { t, got } = await watch('p566a', false);
+      eq('#566 3: a link guest listens to its project document (not to a team)', [docListened.includes('projects/p566a'), docListened.includes('teams/p566a')], [true, false]);
+      await F.updateDoc(project('p566a'), { updatedAt: 2 }); // a colleague's edit touches it: nothing to tell
+      await wait(20);
+      eq('#566 3: a change of the project that keeps the role – nothing reported', got, []);
+      await F.updateDoc(project('p566a'), { link: 'edit' });
+      eq('#566 3: the link changed to „Upravovat“ – the new role reported at once', await until(() => got.length > 0) && got, ['role:editor']);
+      await t.stop();
+      eq('#566 3: stopped – no listener left', docListening(), listening);
+    }
+    // The sharing ended (the link switched off first, the project deleted right after) and only the link switched
+    // off: both checked a moment later – the first told as gone, the second as the switched-off link.
+    visit('p566b');
+    visit('p566c');
+    {
+      const ended = await watch('p566b', false);
+      const off = await watch('p566c', false);
+      await F.updateDoc(project('p566b'), { link: 'off' });
+      await F.updateDoc(project('p566c'), { link: 'off' });
+      await wait(50);
+      store.delete('projects/p566b/state/v0_0');
+      store.delete('projects/p566b');
+      eq('#566 3: right after the link went off – nothing told yet (the end may follow)', [ended.got, off.got], [[], []]);
+      eq('#566 3: the sharing ended – told as gone', await until(() => ended.got.length > 0, 8_000) && ended.got, ['gone']);
+      eq('#566 3: only the link switched off – told as the link', await until(() => off.got.length > 0, 3_000) && off.got, [`noAccess:${NO_ACCESS_LINK}`]);
+      await ended.t.stop();
+      await off.t.stop();
+    }
+    // The project deleted while the link still lets it be read: told at once.
+    visit('p566d');
+    {
+      const { t, got } = await watch('p566d', false);
+      await F.deleteDoc(project('p566d'));
+      eq('#566 3: the project deleted – told as gone at once', await until(() => got.length > 0, 1_000) && got, ['gone']);
+      await t.stop();
+    }
+  }
   auth.email = '';
   rules.getMissing = false;
 }

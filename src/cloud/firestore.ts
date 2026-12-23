@@ -68,6 +68,9 @@ const CHUNK = 900_000;
 const RECHECK_QUIET_MS = 10 * 60_000;
 /** A check that could not be made (offline) is made again after this, when nothing else would tell (#559). */
 const RECHECK_RETRY_MS = 60_000;
+/** The link switched off under a link guest: checked this long after (ending sharing deletes the project
+ *  right after it – then the end is told, not a switched-off link; #566 3). */
+const LINK_OFF_SETTLE_MS = 5_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 
@@ -601,6 +604,9 @@ export class FirestoreTransport implements Transport {
       // A failed attempt leaves nothing running (the session retries later).
       this.h = null;
       this.teamLive = false;
+      this.projLive = false;
+      clearTimeout(this.settleTimer);
+      this.settleTimer = 0;
       for (const u of this.unsubs) u();
       this.unsubs = [];
       throw e;
@@ -812,6 +818,41 @@ export class FirestoreTransport implements Transport {
         ),
       );
     }
+    // 5. a guest through the link only (#566 3): no team tells it the link was switched off, changed or the
+    // sharing ended – the project document does (one read when it starts, then one per change of it).
+    if (roleNow !== 'owner' && !this.member) {
+      this.projLive = true;
+      const later = () => {
+        if (this.settleTimer) return;
+        this.settleTimer = window.setTimeout(() => {
+          this.settleTimer = 0;
+          if (this.h === h) void this.recheck();
+        }, LINK_OFF_SETTLE_MS);
+      };
+      const now = () => {
+        clearTimeout(this.settleTimer);
+        this.settleTimer = 0;
+        void this.recheck();
+      };
+      this.unsubs.push(
+        F.onSnapshot(
+          F.doc(db, 'projects', this.pid),
+          (snap) => {
+            if (snap.metadata.fromCache) return;
+            if (!snap.exists()) return now();
+            const d = (snap.data() ?? {}) as Record<string, unknown>;
+            if (roleOf({ owner: d.owner, link: d.link, visitors: d.visitors }, this.user) === this.role) return;
+            if (d.link === 'off') later();
+            else now();
+          },
+          // Denied (the link switched off – or the sharing is ending): the listener has ended – checked a bit later.
+          () => {
+            this.projLive = false;
+            later();
+          },
+        ),
+      );
+    }
     this.heartbeat = window.setInterval(() => this.me && void this.writePresence(), 15_000);
     window.addEventListener('beforeunload', this.onUnload);
   }
@@ -824,6 +865,9 @@ export class FirestoreTransport implements Transport {
   private member: PersonRole | null = null;
   /** The listener of the team is running (an accepted person's connection, until it is refused). */
   private teamLive = false;
+  /** The listener of the project document is running (a guest through the link only, #566 3). */
+  private projLive = false;
+  private settleTimer = 0;
   private checking = false;
   /** A reason to check came while one was running: checked once more after it. */
   private again = false;
@@ -858,7 +902,7 @@ export class FirestoreTransport implements Transport {
     if (this.h !== h) return;
     if (e === null) this.quietAt = Date.now();
     else if (e === undefined) {
-      if (!this.teamLive && !this.retryTimer)
+      if (!this.teamLive && !this.projLive && !this.retryTimer)
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = 0;
           if (this.h === h) void this.recheck();
@@ -1087,8 +1131,11 @@ export class FirestoreTransport implements Transport {
   async stop() {
     this.h = null;
     this.teamLive = false;
+    this.projLive = false;
     clearTimeout(this.retryTimer);
     this.retryTimer = 0;
+    clearTimeout(this.settleTimer);
+    this.settleTimer = 0;
     for (const u of this.unsubs) u();
     this.unsubs = [];
     clearInterval(this.heartbeat);
