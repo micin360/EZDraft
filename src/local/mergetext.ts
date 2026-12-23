@@ -6,6 +6,8 @@
  * value only in the conflict list (the caller makes the record).
  */
 import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
+import { citeTokenRe } from '../citemark';
+import { textLinks } from '../notelinks';
 
 // ------------------------------------------------------------------ text
 
@@ -126,18 +128,48 @@ function slideRight(a: string[], hs: Hunk[]): Hunk[] {
  * sides – characters can be matched in many equally short ways.
  */
 export function tokens(t: string): string[] {
-  // A conflict marker is one token: never split, never merged into.
+  // A conflict marker is one token: never split, never merged into. So are, in fields where they mean
+  // something (`MarkedOptions.marks`, #286, D-194), a citation `[@…|id]` and a research note's link `[[Název]]`
+  // (D-176) – a merge keeps or drops them whole, never half of one.
   const out: string[] = [];
   let last = 0;
-  for (const m of t.matchAll(markerTokenRe())) {
-    if (m.index! > last) out.push(...(t.slice(last, m.index!).match(WORDS) ?? []));
-    out.push(m[0]);
-    last = m.index! + m[0].length;
+  for (const [s, e] of wholePieces(t)) {
+    if (s > last) out.push(...(t.slice(last, s).match(WORDS) ?? []));
+    out.push(t.slice(s, e));
+    last = e;
   }
   if (last < t.length) out.push(...(t.slice(last).match(WORDS) ?? []));
   return out;
 }
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
+/** Marks are whole pieces in this merge (set by mergeMarked for its call only – synchronous). */
+let wholeMarks = false;
+/** Runs `f` with citations and links as whole pieces (as a merge of such a field does). */
+export function withWholeMarks<T>(f: () => T): T {
+  const was = wholeMarks;
+  wholeMarks = true;
+  try {
+    return f();
+  } finally {
+    wholeMarks = was;
+  }
+}
+
+/**
+ * [start, end) of the pieces never split, in order: conflict markers; in a field with marks also citations
+ * and links outside them. A piece over the separator of joined elements (U+0000, mergesplit.ts) never.
+ */
+function wholePieces(t: string): [number, number][] {
+  const out: [number, number][] = [];
+  for (const m of t.matchAll(markerTokenRe())) out.push([m.index!, m.index! + m[0].length]);
+  if (!wholeMarks || (!t.includes('[@') && !t.includes('[['))) return out;
+  const free = (s: number, e: number) => !out.some(([a, b]) => s < b && e > a) && !t.slice(s, e).includes('\u0000');
+  const more: [number, number][] = [];
+  if (t.includes('[@')) for (const m of t.matchAll(citeTokenRe())) if (free(m.index!, m.index! + m[0].length)) more.push([m.index!, m.index! + m[0].length]);
+  out.push(...more);
+  if (t.includes('[[')) for (const l of textLinks(t)) if (free(l.start, l.end)) out.push([l.start, l.end]);
+  return out.sort((a, b) => a[0] - b[0]);
+}
 
 /** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
 function isSubsequence(a: string[], b: string[]): boolean {
@@ -337,6 +369,12 @@ export interface MarkedOptions {
   narrow?: boolean;
   /** Whether a conflict of these versions has a record already, in any state (the wide scope's guard). */
   seen?: (kept: string, other: string) => boolean;
+  /**
+   * The text is a field where citations `[@…|id]` and links `[[…]]` mean something (a card's or Bible entry's
+   * description, a research note – #286, D-194, D-176): they merge as whole pieces. Elsewhere (the script,
+   * where `[[…]]` is a Fountain note) they stay words, as before.
+   */
+  marks?: boolean;
 }
 
 /**
@@ -767,6 +805,16 @@ export function alignVersions(base: string, local: string, remote: string): [str
  * `check` decides about a conflict found again after it was resolved.
  */
 export function mergeMarked(base: string, local: string, remote: string, check?: ConflictCheck, opts: MarkedOptions = {}): { text: string; found: TextConflict[] } {
+  const was = wholeMarks;
+  wholeMarks = !!opts.marks;
+  try {
+    return mergeMarkedIn(base, local, remote, check, opts);
+  } finally {
+    wholeMarks = was;
+  }
+}
+
+function mergeMarkedIn(base: string, local: string, remote: string, check: ConflictCheck | undefined, opts: MarkedOptions): { text: string; found: TextConflict[] } {
   [local, remote] = alignVersions(base, local, remote);
   // A side that already has every edit of the other (merging a merge again with the old base, #134):
   // that side as it is – never a sentence or a marker twice.

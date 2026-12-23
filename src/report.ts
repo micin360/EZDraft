@@ -8,6 +8,7 @@ import { beatsByAct, fmtMin } from './story';
 import type { SceneInfo } from './scenes';
 import { formatDate, getAuthor } from './identity';
 import { placeLabel } from './conflicts';
+import { plainCiteText } from './textrefs';
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ').trim();
 
@@ -32,7 +33,7 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
     for (const b of beats) {
       const scene = scenes.find((s) => s.id === b.sceneId);
       const sceneTxt = scene ? ` _(scéna ${scene.label}: ${scene.heading})_` : '';
-      out.push(`- **${b.title || 'bez názvu'}** [${lanes.get(b.laneId) ?? ''}, ${fmtMin(b.start)} min]${sceneTxt}${b.text ? ` – ${oneLine(b.text)}` : ''}${b.image ? ' 🖼' : ''}`);
+      out.push(`- **${b.title || 'bez názvu'}** [${lanes.get(b.laneId) ?? ''}, ${fmtMin(b.start)} min]${sceneTxt}${b.text ? ` – ${oneLine(plainCiteText(p, b.text))}` : ''}${b.image ? ' 🖼' : ''}`);
       out.push(...thread(b.comments));
     }
     out.push('');

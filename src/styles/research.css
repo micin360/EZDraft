@@ -598,3 +598,73 @@
     max-height: 40vh;
   }
 }
+/* Citations in the text of cards and Bible entries (#286, D-194): labels in read views, a row under the field. */
+.tcite {
+  display: inline;
+  padding: 0 4px;
+  border-radius: var(--r-2);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  white-space: nowrap;
+  font-size: 0.95em;
+}
+.tcite.gone {
+  background: transparent;
+  color: var(--text-2);
+  text-decoration: line-through;
+  border: 1px dashed var(--border);
+}
+.tcite-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+.tcite-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+}
+.tcite-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tcite-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tcite-chip {
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.5;
+}
+.tcite-chip:hover,
+.tcite-chip:focus-visible {
+  border-color: var(--accent);
+}
+.tcite-suggest {
+  display: flex;
+  flex-direction: column;
+  max-height: 14em;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-panel);
+}
+.tcite-opt {
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.tcite-opt[aria-selected='true'],
+.tcite-opt:hover {
+  background: var(--bg-hover);
+}
+.tcite-suggest[hidden],
+.tcite-chips[hidden] {
+  display: none;
+}

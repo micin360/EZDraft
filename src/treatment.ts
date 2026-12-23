@@ -7,7 +7,8 @@
  * synopsis (the card's text, an empty card the synopsis of its first scene) and without cards of the type
  * Poznámka. Nothing in the project is ever changed here.
  */
-import type { Beat, BeatBoardData, BibleEntity, Block } from './types';
+import type { Beat, BeatBoardData, BibleEntity, Block, Project } from './types';
+import { appendCited, CiteCollector, citedSources, type CitedSources } from './textrefs';
 import { laneOf } from './types';
 import { beatsByAct, cardTypeOf, sortBeats } from './story';
 import { cardEntities, hasLine } from './beattags';
@@ -58,7 +59,10 @@ export const hasContent = (o: TreatmentOptions) => o.beats || o.characters || o.
 export interface TreatmentBeat {
   id: string;
   title: string;
+  /** As it reads (citations written out from their sources – D-194). */
   synopsis: string;
+  /** The synopsis with its citation marks (shown as labels on screen); absent = none. */
+  marked?: string;
   /** The colour of the beat's main line (#rrggbb or whatever the line has); '' = none. */
   color: string;
 }
@@ -96,7 +100,13 @@ export interface Treatment {
   characters: TreatmentEntity[];
   places: TreatmentEntity[];
   lines: TreatmentLine[];
+  /** Sources cited by part (D-194): ids and how many citations lead to a missing source. */
+  cites?: Record<CitePart, { refs: string[]; missing: number }>;
+  /** The research the citations come from (formats the list of sources). */
+  research?: Pick<Project, 'research'>;
 }
+
+type CitePart = 'beats' | 'characters' | 'places';
 
 export interface TreatmentInput {
   title: string;
@@ -107,6 +117,8 @@ export interface TreatmentInput {
   entities: readonly BibleEntity[];
   /** Only the beats whose main line this is (the board's lane filter); none = all. */
   laneId?: string;
+  /** Citations of research sources in the texts (#286, D-194); none = the texts as they are. */
+  research?: Pick<Project, 'research'>;
 }
 
 /** Characters of a piece of a beat's title in the PDF (a piece is never split across pages). */
@@ -125,11 +137,19 @@ export function buildTreatment(inp: TreatmentInput): Treatment {
   const shown = (b: Beat) => story(b) && (!inp.laneId || b.laneId === inp.laneId);
   const ranges = seqRanges(board);
   let beatCount = 0;
+  // Citations (D-194): written out from their sources now, counted per part (the export's options choose parts).
+  const research = inp.research;
+  const cols = research ? { beats: new CiteCollector(research), characters: new CiteCollector(research), places: new CiteCollector(research) } : null;
+  const read = (part: CitePart, text: string) => (cols ? cols[part].text(text) : text);
   const acts = beatsByAct(board, shown).map(({ act, index, beats }) => {
     beatCount += beats.length;
     const sequences = groupBySequence(board, index, beats, ranges).map((g) => ({
       name: g.name,
-      beats: g.beats.map((b) => ({ id: b.id, title: oneLine(b.title), synopsis: beatSynopsis(board, b, inp.blocks, sceneById), color: laneOf(board.lanes, b.laneId)?.color ?? '' })),
+      beats: g.beats.map((b) => {
+        const raw = beatSynopsis(board, b, inp.blocks, sceneById);
+        const synopsis = read('beats', raw);
+        return { id: b.id, title: oneLine(b.title), synopsis, ...(synopsis !== raw ? { marked: raw } : {}), color: laneOf(board.lanes, b.laneId)?.color ?? '' };
+      }),
     }));
     return { name: clean(act.name) || 'Akt', sequences };
   });
@@ -137,7 +157,7 @@ export function buildTreatment(inp: TreatmentInput): Treatment {
   const entity = (e: BibleEntity): TreatmentEntity => ({
     name: oneLine(e.name) || 'Bez názvu',
     category: oneLine(e.category),
-    description: clean(e.description),
+    description: clean(read(e.kind === 'character' ? 'characters' : 'places', e.description)),
     beats: storyBeats.filter((b) => cardEntities(board, b, inp.entities).some((x) => x.id === e.id)).map(titleOf),
   });
   return {
@@ -147,8 +167,29 @@ export function buildTreatment(inp: TreatmentInput): Treatment {
     characters: inp.entities.filter((e) => e.kind === 'character').map(entity),
     places: inp.entities.filter((e) => e.kind === 'location').map(entity),
     lines: board.lanes.map((l) => ({ name: oneLine(l.name) || 'Linka', color: l.color, beats: storyBeats.filter((b) => hasLine(board, b, l.id)).map(titleOf) })),
+    ...(cols && research
+      ? {
+          research,
+          cites: {
+            beats: { refs: cols.beats.refs, missing: cols.beats.missing },
+            characters: { refs: cols.characters.refs, missing: cols.characters.missing },
+            places: { refs: cols.places.refs, missing: cols.places.missing },
+          },
+        }
+      : {}),
   };
 }
+
+const partsOf = (o: TreatmentOptions): CitePart[] => [...(o.beats ? (['beats'] as const) : []), ...(o.characters ? (['characters'] as const) : []), ...(o.places ? (['places'] as const) : [])];
+
+/** The sources cited in the parts the export has (D-194); null = none. */
+export function treatmentSources(t: Treatment, o: TreatmentOptions): CitedSources | null {
+  if (!t.cites || !t.research) return null;
+  return citedSources(t.research, partsOf(o).flatMap((k) => t.cites![k].refs));
+}
+
+/** How many citations of the exported parts lead to a missing source (left out – the export says so). */
+export const treatmentMissing = (t: Treatment, o: TreatmentOptions): number => (t.cites ? partsOf(o).reduce((n, k) => n + t.cites![k].missing, 0) : 0);
 
 /**
  * A beat as a sentence of prose: „Title. Synopsis“ – no full stop added after a title that already ends with
@@ -207,6 +248,11 @@ export function treatmentText(t: Treatment, o: TreatmentOptions): string {
       out.push('');
     }
   }
+  const src = treatmentSources(t, o);
+  if (src) {
+    out.push(...underline(src.title.toUpperCase(), '-'), '');
+    for (const e of src.entries) out.push(e.map((r) => r.t).join(''), '');
+  }
   return out.join('\n').replace(/\n+$/, '\n');
 }
 
@@ -225,12 +271,16 @@ export function safeColor(c: string): string {
 }
 
 /** A beat's paragraph: the title bold at the start, then the synopsis. `strip` = the line's colour at its side. */
-export function beatParagraph(b: TreatmentBeat, strip: boolean, text = b.synopsis): HTMLElement {
+export function beatParagraph(b: TreatmentBeat, strip: boolean, text = b.synopsis, research?: Pick<Project, 'research'>): HTMLElement {
   const p = h('p', 'tr-beat');
   p.dataset.id = b.id;
   const lead = proseLead(b.title);
   if (lead) p.append(h('strong', 'tr-lead', lead));
-  if (text) p.append(document.createTextNode(lead ? ` ${text}` : text));
+  // On screen the citations are labels (D-194): the synopsis with its marks.
+  if (research && b.marked && text === b.synopsis) {
+    if (lead) p.append(' ');
+    appendCited(p, research, b.marked);
+  } else if (text) p.append(document.createTextNode(lead ? ` ${text}` : text));
   if (!lead && !text) p.append(h('strong', 'tr-lead', 'Bez názvu.'));
   const c = strip ? safeColor(b.color) : '';
   if (c) {
@@ -355,6 +405,15 @@ export function treatmentDocs(t: Treatment, o: TreatmentOptions): PageDoc[] {
       name.append(document.createTextNode(l.name), h('span', 'tr-ent-cat', ` · ${plural(l.beats.length, 'beat', 'beaty', 'beatů')}`));
       el.append(name);
       pieces(el, l.beats.map((b, i) => `${i + 1}. ${b}`).join('\n'), 'tr-desc');
+    }
+  }
+  const src = treatmentSources(t, o);
+  if (src) {
+    head(h('h3', 'tr-act', src.title));
+    for (const e of src.entries) {
+      const el = h('div', 'tr-desc tr-src');
+      for (const r of e) el.append(r.i ? h('i', '', r.t) : document.createTextNode(r.t));
+      put(el);
     }
   }
   if (pending) blocks.push(pending);
