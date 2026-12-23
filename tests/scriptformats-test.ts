@@ -209,6 +209,7 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   eq('FDX import: no element settings = a film', back(filmFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, '')), [null, false]);
   const shifted = playFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?LeftIndent=")1\.50"/, '$11.60"');
   eq('FDX import: almost a play (dialogue 0.1" off) = no template, only the notice', back(shifted), [null, true]);
+  eq('FDX import: a play with narrower dialogue = no template, only the notice', back(playFdx.replace(/(<ElementSettings Type="Dialogue">[^]*?RightIndent=")7\.50"/, '$17.40"')), [null, true]);
   eq('FDX import: a centred cue alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?Alignment=")Left"/, '$1Center"')), [null, true]);
   eq('FDX import: a cue at the margin alone = not a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?LeftIndent=")3\.70"/, '$11.50"')), [null, true]);
   eq('FDX import: Final Draft\'s film settings = a film', back(filmFdx.replace(/(<ElementSettings Type="Character">[^]*?LeftIndent=")3\.70"/, '$13.50"')), [null, false]);
