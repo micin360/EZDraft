@@ -54,7 +54,7 @@ export function captureFocus(doc: Document = document): FocusReturn | null {
   return { el, range, text };
 }
 
-/** Back to the element and its selection; false = it is gone (nothing focused). */
+/** Back to the element and its selection; false = it is gone or could not take the focus (hidden meanwhile). */
 export function restoreFocus(f: FocusReturn | null, doc: Document = document): boolean {
   held = null;
   if (!f || !f.el.isConnected) return false;
@@ -78,5 +78,5 @@ export function restoreFocus(f: FocusReturn | null, doc: Document = document): b
       sel?.addRange(r);
     }
   }
-  return true;
+  return doc.activeElement === f.el;
 }

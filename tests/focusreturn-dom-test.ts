@@ -141,7 +141,7 @@ palette.blur();
 eq('nothing focused (the page): nothing captured', captureFocus(), null);
 
 const main = readProjectFile('src/main.ts');
-eq('main.ts: the palette keeps the focused element with its caret (the script as before)', [/paletteReturn = \{ range: inScript \? sel!\.getRangeAt\(0\)\.cloneRange\(\) : null, el: captureFocus\(\) \};/.test(main), /if \(range && scriptOnScreen\(layoutOf\(state\.view, state\.split\)\)\) editor\.restoreSelection\(range\);\s*else restoreFocus\(el\);/.test(main)], [true, true]);
+eq('main.ts: the palette keeps the focused element with its caret (the script as before)', [/paletteReturn = \{ range: inScript \? sel!\.getRangeAt\(0\)\.cloneRange\(\) : null, el: captureFocus\(\) \};/.test(main), /if \(range && scriptOnScreen\(layoutOf\(state\.view, state\.split\)\)\) \{\s*releaseFocus\(\);\s*editor\.restoreSelection\(range\);\s*\} else restoreFocus\(el\);/.test(main)], [true, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
