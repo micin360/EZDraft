@@ -811,18 +811,21 @@ for (const switches of [1, 2, 5]) {
 }
 
 // Any order of edits, deliveries (update by update) and reads on two devices: the same document in the end, each
-// device's own field with its last value and no record, and of the field both write no last value lost.
-{
+// device's own field with its last value and no record, and of the field both write no last value lost. In the second
+// round devices also restart (a new document from the local copy, the kept versions from the device's database).
+for (const restarts of [false, true]) {
   const bad: string[] = [];
-  for (let seed = 1; seed <= 3000 && bad.length < 5; seed++) {
+  for (let seed = 1; seed <= 1500 && bad.length < 5; seed++) {
     let x = seed * 2654435761;
     const rnd = (n: number) => {
       x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
       return (x >>> 8) % n;
     };
     const { a, b } = pairDev(seed % 2 ? 1 : 2, seed % 2 ? 2 : 1);
-    const side = [a, b].map((d) => ({ e: d.e, p: clone(d.e.read(base())), out: [] as { u: Uint8Array; n: number }[], sent: 0, wrote: 0, got: 0, seen: 0, seenAtWrite: 0, own: '', shared: '' }));
-    side.forEach((d) => d.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && d.out.push({ u, n: d.wrote }))));
+    const side = [a, b].map((d) => ({ d, e: d.e, p: clone(d.e.read(base())), out: [] as { u: Uint8Array; n: number }[], sent: 0, wrote: 0, got: 0, seen: 0, seenAtWrite: 0, own: '', shared: '' }));
+    const watch = (d: (typeof side)[number]) => d.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && d.out.push({ u, n: d.wrote })));
+    side.forEach(watch);
+    let client = 10;
     const log: string[] = [];
     let time = 0;
     const read = (i: number) => {
@@ -833,6 +836,16 @@ for (const switches of [1, 2, 5]) {
     for (let n = 0; n < 14; n++) {
       const i = rnd(2);
       const d = side[i];
+      if (restarts && !rnd(7)) {
+        const next = dev(rnd(2) ? client++ : 1_000 - client++, d.d.rows);
+        next.anc.load([...d.d.rows.values()]);
+        Y.applyUpdate(next.e.doc, Y.encodeStateAsUpdate(d.e.doc), REMOTE_ORIGIN);
+        [d.d, d.e] = [next, next.e];
+        watch(d);
+        read(i);
+        log.push(`!${i ? 'b' : 'a'}`);
+        continue;
+      }
       const o = side[1 - i];
       const op = rnd(6);
       if (op < 3) {
@@ -860,8 +873,8 @@ for (const switches of [1, 2, 5]) {
         log.push(`r${i ? 'b' : 'a'}`);
       }
     }
-    const rounds = converge(a.e, b.e);
-    const p = a.e.read(base());
+    const rounds = converge(side[0].e, side[1].e);
+    const p = side[0].e.read(base());
     const day = day1(p)!;
     const told = open(p).filter((c) => c.place?.field === 'callTime').flatMap((c) => [c.kept, c.other]);
     const lost = side.filter((d, i) => {
@@ -870,7 +883,7 @@ for (const switches of [1, 2, 5]) {
     });
     const why = [
       rounds >= 8 && 'never ends',
-      JSON.stringify(content(a.e)) !== JSON.stringify(content(b.e)) && 'documents differ',
+      JSON.stringify(content(side[0].e)) !== JSON.stringify(content(side[1].e)) && 'documents differ',
       side[0].own && day.title !== side[0].own && `title ${day.title} ≠ ${side[0].own}`,
       side[1].own && day.notes !== side[1].own && `notes ${day.notes} ≠ ${side[1].own}`,
       open(p).some((c) => c.place?.field !== 'callTime') && `a record of a field only one device writes: ${JSON.stringify(open(p).filter((c) => c.place?.field !== 'callTime').map((c) => [c.place?.field, c.kept, c.other]))}`,
@@ -878,7 +891,7 @@ for (const switches of [1, 2, 5]) {
     ].filter(Boolean);
     if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
   }
-  eq('any order of edits, deliveries and reads: nothing lost, the same on both', bad, []);
+  eq(`any order of edits, deliveries${restarts ? ', restarts' : ''} and reads: nothing lost, the same on both`, bad, []);
 }
 
 // The kept versions: the device's own intermediate ones go first, the one its edits started from stays.
