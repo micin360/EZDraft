@@ -72,6 +72,7 @@ import { openZoteroImport, zoteroUpdate, type ZoteroHost } from './zoteroview';
 import { openSettings } from './settingsview';
 import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberName, renameLinks, suggest, textLinks, VisitHistory, type Suggestion } from './notelinks';
 import { NOTE_TEMPLATES } from './notetemplates';
+import { scriptLang } from './scriptlang';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -1434,6 +1435,7 @@ export class ResearchView {
         say: (t) => this.host.say(t),
         readOnly: () => ro,
         max: RNOTE_TEXT_MAX,
+        lang: () => scriptLang(this.host.project()),
       },
     );
     text.el.dataset.field = 'text';

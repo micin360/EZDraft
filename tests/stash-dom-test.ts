@@ -115,9 +115,15 @@ const before = texts();
   view.take();
   const item = stashItems(p)[0];
   const edit = [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Upravit')!;
+  // #535 (as #506): the device checks spelling in its own language only – an English device, a Czech script.
+  const lang = Object.getOwnPropertyDescriptor(navigator, 'language');
+  Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true });
   edit.click();
   await settle();
   const doc = panel.querySelector<HTMLElement>('.stash-doc');
+  eq('#535 a Czech item on an English device: no device spelling check', doc?.spellcheck, false);
+  if (lang) Object.defineProperty(navigator, 'language', lang);
+  else delete (navigator as unknown as { language?: string }).language;
   eq('the document opens with the item’s paragraphs', [!!doc, doc ? [...doc.querySelectorAll('.el')].map((e) => e.textContent) : []], [true, ['Prší.']]);
   const el = doc!.querySelector<HTMLElement>('.el')!;
   el.textContent = 'Leje jako z konve.';
