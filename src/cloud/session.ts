@@ -12,6 +12,7 @@ import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
+import { watchOverwrites } from './overwrites';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
@@ -205,6 +206,8 @@ export class CollabSession {
   private readonly tagBase = `${clientId}:${randomHex(4)}`;
   /** The account: the local copy and the queued edits are its own (issue #63). */
   private readonly uid: string;
+  /** The transport's last status (a reconnection flushes the outbox, #562). */
+  private lastStatus: 'online' | 'offline' | 'error' | null = null;
   /** Why the account has no access now (lost while connected, #559); '' = it has. */
   noAccess = '';
   /** A change of the access reported while connecting: handled once connected. */
@@ -220,6 +223,8 @@ export class CollabSession {
   ) {
     this.me = me;
     this.uid = me.uid;
+    // A version replaced by a concurrent edit (another device's, one offline) becomes a conflict record (#562).
+    if (this.canWrite) watchOverwrites(this.engine, [REMOTE_ORIGIN, PERSIST_ORIGIN]);
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
@@ -427,6 +432,10 @@ export class CollabSession {
         status: (s, m) => {
           if (this.stopped) return;
           connectivity.report(s !== 'offline');
+          // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
+          // connection was coming back) go now – not after their backoff, while the status already says synchronised.
+          if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon();
+          this.lastStatus = s;
           this.ev.status(s, m);
         },
       },
