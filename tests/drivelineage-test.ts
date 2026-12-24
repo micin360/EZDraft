@@ -431,7 +431,7 @@ for (const after of ['upload', 'answer', 'revision']) {
     const { drive, devices, words, id } = await scenario(2, o);
     if (missing(words, drive.content).length || (await db.sync_queue.where('key').equals(id).count())) bad.push(o.join(''));
     if (await getDoc(H.historyKey('u0', id))) bad.push('history kept');
-    void devices;
+    for (const d of devices) if (missing([words[Number(d.uid.slice(1))]], (await getDoc(`base:drive:${d.uid}:${id}`))?.content).length) bad.push(`${o.join('')}: ${d.uid} base not stored`);
   }
   db.docs.hook('creating').unsubscribe(creating);
   eq('earlier versions can’t be kept on the device: still nothing lost', bad.slice(0, 5), []);
@@ -655,7 +655,10 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   await a.settle(drive.io());
   await writeOver(drive, start, 'b3', 'CIZI');
   drive.write(edit(drive.content, 'b4', 'RUCNE'));
-  await a.type('DAL');
+  // Another paragraph: the one with the lost text is as it was saved.
+  const next = new Device('u0', drive, id, 'b1');
+  next.cur = a.cur;
+  await next.type('DAL');
   await a.settle(drive.io());
   eq('a file uploaded by hand over the one that overwrote this device’s save: all texts stay', [missing(['MOJE', 'CIZI', 'RUCNE', 'DAL'], drive.content), twice(['MOJE', 'CIZI', 'RUCNE', 'DAL'], drive.content)], [[], []]);
 }
