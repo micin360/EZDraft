@@ -303,6 +303,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     splits.set(m, out);
     return out;
   };
+  /** Where a character of the paragraph was taken to, the place it stays in first. */
+  const placesOf = (list: Split[], id: string): [number, number][] => list.filter((x) => x.went.has(id)).map((x) => x.went.get(id)!);
   /** The entries (written since `s` was as it is) about its paragraph: what it knew of an earlier one is in its text. */
   const newTo = (s: Shot): Entry[] => {
     readAll();
@@ -507,7 +509,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (it && m && !it.deleted && !m._item!.deleted) return { yt: it.parent as Y.Text, c: client, k: clock };
       const went = m ? entriesOf(keyOf(m._item!.id)).filter((e) => placeIn(e.r, client, clock) >= 0) : goneWith(client, clock);
       // (A split leaves a part where it was. Taken to several places at once: to one where it still is.)
-      const ranked = m ? splitsOf(keyOf(m._item!.id)).flatMap((x) => x.went.get(`${client}:${clock}`) ?? []) : [];
+      const ranked = m ? placesOf(splitsOf(keyOf(m._item!.id)), `${client}:${clock}`) : [];
       const on = ranked.length ? ranked : went.flatMap((e) => (e.n ? [idAt(e.n, placeIn(e.r, client, clock))!] : [])).filter(([c, k]) => c !== client || k !== clock);
       if (!on.length) return !it || !m || went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
       const stays = (x: Y.Item | null) => !!x && !x.deleted && !paraOf(x.parent)?._item?.deleted;
@@ -723,7 +725,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Where the character at `p` of `e` (an entry of the paragraph `m`) is now: of several places the one it stays in. */
   const nowAt = (m: string, e: Entry, p: number): [number, number] => {
     const at = idAt(e.r, p)!;
-    const list = e.a ? splitsOf(m).flatMap((x) => x.went.get(at.join(':')) ?? []) : [];
+    const list = e.a ? placesOf(splitsOf(m), at.join(':')) : [];
     return list.find((x) => alive(...x)) ?? list[0] ?? idAt(e.n!, p)!;
   };
 
@@ -1134,7 +1136,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const list = splitsOf(m);
       if (list.length < 2) continue;
       for (const id of new Set(list.slice(1).flatMap((x) => [...x.went.keys()]))) {
-        const to = list.flatMap((x) => x.went.get(id) ?? []);
+        const to = placesOf(list, id);
         if (to.length < 2) continue;
         const at = new Map<string, [number, number]>();
         for (const c of to) {
