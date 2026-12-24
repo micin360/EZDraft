@@ -816,8 +816,8 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   marksFrom(p, fromBranch, plan.branch);
   // „Z větve“: the alternate an earlier merge of this branch made of the same text („Obojí“) says nothing any more (#618).
   // Only an exact copy of what is in the script now; an edited one, another branch's or one in doubt stays.
-  const sameName = (plan.main.branches ?? []).filter((x) => x.name === plan.name).length;
-  if (sameName < 2) {
+  // (An alternate knows only the branch's name: with another branch of that name it may be that one's.)
+  if (!plan.main.branches?.some((x) => x.name === plan.name && x.id !== plan.branch.branch?.id)) {
     const inScript = new Map(out.map((x) => [x.id, x]));
     const spans = groupMarks(p.textMarks);
     for (const it of plan.items) {

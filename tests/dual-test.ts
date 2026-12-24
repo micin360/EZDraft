@@ -9,7 +9,7 @@ import { DUAL_COL, DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualSides, dualToggle, 
 import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
 import { layoutToScript, type LayoutLine } from '../src/layoutimport';
-import { bulkTargets, lineLabel, placeLabel, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { bulkTargets, lineLabel, placeLabel, resolveConflict, valueConflictId, valueHash, viewConflict } from '../src/conflicts';
 import { shownVersion } from '../src/conflictwords';
 import { merge3, mergeNotice } from '../src/local/merge';
 import { restructurePlan } from '../src/local/mergesplit';
@@ -193,7 +193,16 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
     eq('#618: found again beside the record it has – also one of an earlier app: no second one', [withRec(r1.report.found[0])?.length, withRec(old)?.length], [1, 1]);
     eq('#618: a record of an earlier app says the plot line too', [shownVersion(r1.project, old, 'a').startsWith('Dějová linka: '), shownVersion(r1.project, old, '')], [true, '']);
     eq('#618: resolved – not reported again', merge3(heads, { ...joinedHead, mergeConflicts: [{ ...r1.report.found[0], state: 'resolved', res: { how: 'edited', chosen: valueHash('') } }] }, lined).report.found.length, 0);
+    eq('#618: the id is the one an earlier app gives', r1.report.found[0].id, valueConflictId('value', { col: 'blocks', item: 's1', field: 'color' }, '', 'a'));
     const bob = merge3(cues, cuesJoined, marked);
+    const bc = bob.report.found[0];
+    const withBob = (dual?: 1) => viewConflict(P([...cuesJoined.blocks, { id: 'c2', type: 'character', text: 'BOB', ...(dual ? { dual } : {}) }]), bc).why ?? '';
+    eq('#618: a dual mark – what happened, marked with the others; the character back with it, without it', [viewConflict(bob.project, bc).why?.includes('spojen s jiným'), bulkTargets(bob.project, [bc], 'stale').length, withBob(1).includes('i s touto'), withBob().includes('bez téhle')], [true, 1, true, true]);
+    const two = P([{ id: 's1', type: 'scene', text: 'EXT. ULICE – NOC', color: 'x-alias' }]);
+    two.beatBoard.lanes[0] = { ...two.beatBoard.lanes[0], id: 'lx', aka: ['a', 'x-alias'] };
+    eq('#618: back with the same plot line under its other id', viewConflict(two, r1.report.found[0]).why?.includes('i s touto'), true);
+    const rows: Block[] = [{ id: 'h1', type: 'scene', text: 'INT. A' }, { id: 'h2', type: 'scene', text: 'INT. B' }, { id: 'e', type: 'shot', text: ' ' }];
+    eq('#618: the scene right before the line; an empty line; a line not known', [lineLabel(rows, 'e', 'color'), lineLabel(rows, 'zz', 'color')], ['Záběr ve scéně „INT. B“ · dějová linka', 'Řádek scénáře · dějová linka']);
     eq('#618: a dual mark in words, the character named', [placeLabel(bob.project, bob.report.found[0]), shownVersion(bob.project, bob.report.found[0], 'ano')], ['Postava „BOB“ · dvojitý dialog', 'Dvojitý dialog: ano']);
     const long = lineLabel([{ id: 's', type: 'scene', text: 'INT. BYT – DEN' }, { id: 'x', type: 'action', text: 'a'.repeat(80) }, { id: 'e', type: 'action', text: ' ' }], 'x', 'color');
     eq('#618: a long line cut, its scene said', long, `Akce „${'a'.repeat(59)}…“ ve scéně „INT. BYT – DEN“ · dějová linka`);

@@ -92,7 +92,7 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
       out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
       if (c.kind === 'copy' || c.kind === 'summary') continue;
       if (isLineChange(c)) {
-        out.push(`  - Řádek byl mezitím smazán nebo spojen s jiným. Nepřenesená změna: ${version(c, c.other)}`);
+        out.push(`  - Řádek byl mezitím smazán nebo spojen s jiným${c.place && itemThere(p, c.place) ? ', ve scénáři zase je' : ''}. Nepřenesená změna: ${version(c, c.other)}`);
         continue;
       }
       // An edit of an item a collaborator deleted (#571, D-199).

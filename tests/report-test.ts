@@ -99,6 +99,8 @@ eq('created stamp', formatCreated(new Date(2026, 10, 16, 9, 5)), '16. 11. 2026 0
   ];
   const md = teamReport(p, getScenes(p.blocks), new Map([['s1', 0]]));
   eq('#618 report: the line that is gone and its plot line by name', [md.includes('Hlavička scény „INT. B“ · dějová linka'), md.includes('Nepřenesená změna: „Dějová linka: Pomsta“')], [true, true]);
+  p.blocks.push({ id: 'x', type: 'scene', text: 'INT. B', color: 'a' });
+  eq('#618 report: the line back in the script – said', [md.includes('ve scénáři zase je'), teamReport(p, getScenes(p.blocks), new Map([['s1', 0]])).includes('spojen s jiným, ve scénáři zase je')], [false, true]);
   eq('#618 report: a type and a lock in words', [md.includes('Ponecháno: „Scéna“'), md.includes('Druhá verze: „Akce“'), md.includes('Ponecháno: „odemčeno“'), md.includes('Druhá verze: „zamčeno“')], [true, true, true, true]);
 }
 

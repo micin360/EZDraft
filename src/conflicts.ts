@@ -460,6 +460,13 @@ const LINE_FIELDS = new Set(['color', 'dual']);
 /** A change of a script line's plot line / dual mark that the line took along (joined with another one or deleted). */
 export const isLineChange = (c: MergeConflict): boolean => c.kind === 'deleted' && c.place?.col === 'blocks' && LINE_FIELDS.has(c.place.field);
 
+/** The same plot line (by its id or an alias, D-132) / a dual mark (recorded as „ano“, kept as 1). */
+function sameSetting(p: Project, field: string, now: string, was: string): boolean {
+  if (field === 'dual') return now === '1' && was === 'ano';
+  const line = laneOf(p.beatBoard.lanes, now);
+  return !!line && line === laneOf(p.beatBoard.lanes, was);
+}
+
 /** A line that is no longer in the script in words (#618), e.g. „Postava „BOB“ ve scéně „INT. BYT – DEN“ · dvojitý dialog“. */
 export function lineLabel(blocks: readonly Block[], id: string, field: string): string {
   const at = blocks.findIndex((b) => b.id === id);
@@ -859,7 +866,7 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
     // the text of the edit, and says when the item has another one now.
     const back = !!c.place && itemThere(p, c.place);
     const now = back ? current(p, c) : null;
-    const same = c.cut || (now !== null && (now.repr === other0 || (c.place!.field === 'dual' && now.raw === 1))) || other0 === '(obrázek)';
+    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)';
     // A line of the script whose plot line / dual mark was set while the other side joined or deleted it (#618).
     if (isLineChange(c)) {
       return {

@@ -390,6 +390,9 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   p.research = { notes: [{ id: 'r1', title: 'R', text: '', links: [], created: '', updated: '' }], refs: [{ id: 'f1', type: 'book', title: 'Kniha snů', authors: [] }], cites: [] };
   p.revisions.list = [{ id: 'v1', colorIndex: 1, name: 'Modrá', date: '', locked: false }];
   p.work = { statuses: [{ id: 'st1', name: 'K revizi', color: '#3e8ef7' }], marks: { p: { s: 'st1' } }, tasks: [{ id: 'k1', text: 'U', created: '' }] };
+  p.beatBoard.beats = [{ id: 'k1', title: 'K', text: '', color: '', laneId: 'a', start: 0, length: 1, comments: [] }];
+  p.alts = [{ id: 'l1', b: 'a1', type: 'action', text: 'X', at: 1, o: 0 }];
+  p.schedule.days = [{ id: 'y1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'q1', isBanner: true, bannerKind: 'move' }] }];
   const w = (col: string, item: string, field: string, v: string) => shownVersion(p, { id: 'mcw', state: 'open', kind: 'value', place: { col, item, field }, kept: '', other: v }, v);
   const all: [string, string, string, string, string][] = [
     ['blocks', 's1', 'color', 'a', 'Dějová linka: Pomsta'],
@@ -408,7 +411,13 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
     ['f', 'pageSize', 'pageSize', 'letter', 'US Letter'],
     ['f', 'rstyle', 'rstyle', 'apa', 'APA 7'],
     ['f', 'rev', 'current', 'v1', 'Modrá'],
+    ['f', 'rev', 'current', '"v1"', 'Modrá'],
     ['f', 'rev', 'current', 'null', 'žádná'],
+    ['f', 'pageLayout', 'width', '61', '61 znaků (Modern)'],
+    ['f', 'pageLayout', 'width', '', '60 znaků (Standard)'],
+    ['beats', 'k1', 'color', '', 'barva linky'],
+    ['alt', 'l1', 'type', 'shot', 'Záběr'],
+    ['strips', 'q1', 'bannerKind', 'lunch', 'Oběd'],
     ['f', 'rev', 'active', 'true', 'ano'],
     ['f', 'shotOpts', 'orphans', 'delete', 'záběry smazat se scénou'],
     ['f', 'pageLayout', 'format', 'playcz', 'Divadelní hra (český rukopis)'],
@@ -441,12 +450,20 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
     ['wtask', 'k1', 'done', '', 'ne'],
     ['wtask', 'k1', 'a', '{"n":"Jana","u":"u1"}', 'Jana'],
     ['wst', 'st1', 'color', '#2FBF71', 'zelená (#2fbf71)'],
+    ['f', 'rev', 'palette', '[{"mark":"#111111","name":"Bílá","paper":"#ffffff"},{"mark":"#222222","name":"Modrá","paper":"#aaccff"}]', 'Bílá, Modrá'],
     ['rref', 'f1', 'x', '{"n":"Jana","jiné":1}', '{"n":"Jana","jiné":1}'],
   ];
   for (const [col, item, field, v, want] of all) eq(`#618 words: ${col}.${field} „${v}“`, w(col, item, field, v), want);
   eq('#618 words: the bookmark item, its deleted one', [w('bmark', 'xx', 'entityId', 'e1'), w('bmark', 'xx', 'entityId', 'e9')], ['Lucerna', 'smazaná položka']);
   eq('#618 words: card types', [w('btype', 'k', '', '{"t":"note"}'), w('btype', 'k', 't', 'turn')], ['Poznámka', 'Dějový zlom']);
-  eq('#618 words: colours', ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#46a758', '#e66fb3', '#9a9ca8', '#ffffff', '#000000', 'x'].map((c) => colorWords(c)?.replace(/ .*/, '') ?? null), ['modrá', 'červená', 'fialová', 'tyrkysová', 'oranžová', 'zelená', 'růžová', 'šedá', 'bílá', 'černá', null]);
+  eq('#618 words: colours', ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#f5c451', '#46a758', '#e66fb3', '#9a9ca8', '#ffffff', '#000000', 'x'].map((c) => colorWords(c)?.replace(/ .*/, '') ?? null), ['modrá', 'červená', 'fialová', 'tyrkysová', 'oranžová', 'žlutá', 'zelená', 'růžová', 'šedá', 'bílá', 'černá', null]);
+  {
+    // A revision started on one side, the revisions left on the other: the record has it by name.
+    const at = (current: string | null): Project => ({ ...clone(p), revisions: { ...clone(p).revisions, current, list: ['v1', 'v2'].map((id, i) => ({ id, colorIndex: i + 1, name: i ? 'Růžová' : 'Modrá', date: '', locked: false })) } });
+    const m = merge3(at('v1'), at('v2'), at(null));
+    const c = m.report.found.find((x) => x.place?.field === 'current');
+    eq('#618 words: a revision against none, from a merge', c ? [shownVersion(m.project, c, c.kept!), shownVersion(m.project, c, c.other!)] : m.report.found, ['Růžová', 'žádná']);
+  }
   const text = { id: 'mct', state: 'open' as const, kind: 'text' as const, place: { col: 'blocks', item: 'a1', field: 'text' }, kept: '', other: 'true' };
   eq('#618 words: a text stays as it is', shownVersion(p, text, 'true'), 'true');
 }

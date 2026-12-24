@@ -45,7 +45,7 @@ export function colorWords(v: string): string | null {
     if (d < 24) return max > 235 ? 'bílá' : max < 32 ? 'černá' : 'šedá';
     const h = ((max === r ? (g - b) / d : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 + 360) % 360;
     if (h < 12 || h >= 345) return 'červená';
-    if (h < 45) return max < 170 ? 'hnědá' : 'oranžová';
+    if (h < 40) return max < 170 ? 'hnědá' : 'oranžová';
     if (h < 70) return 'žlutá';
     if (h < 160) return 'zelená';
     if (h < 195) return 'tyrkysová';
@@ -55,7 +55,7 @@ export function colorWords(v: string): string | null {
   return `${name()} (${v.toLowerCase()})`;
 }
 
-/** A person of an assignment or an author by name, a list of them (or of texts) with commas; null = something else. */
+/** A person of an assignment, an author or a revision colour by name, a list of them (or of texts) with commas; null = something else. */
 function namesOf(x: unknown): string | null {
   if (typeof x === 'string') return x;
   if (Array.isArray(x)) {
@@ -65,9 +65,9 @@ function namesOf(x: unknown): string | null {
   if (!x || typeof x !== 'object') return null;
   const o = x as Record<string, unknown>;
   const s = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : '');
-  // (Only of a person: an object with anything else is not told by a part of it.)
-  if (Object.keys(o).some((k) => !['n', 'u', 'family', 'given', 'literal'].includes(k))) return null;
-  return s('n') || s('literal') || [s('given'), s('family')].filter(Boolean).join(' ') || null;
+  // (Only of these: an object with anything else is not told by a part of it.)
+  if (Object.keys(o).some((k) => !['n', 'u', 'family', 'given', 'literal', 'name', 'paper', 'mark'].includes(k))) return null;
+  return s('n') || s('name') || s('literal') || [s('given'), s('family')].filter(Boolean).join(' ') || null;
 }
 
 /** A value of a known field in words; undefined = the field has none (the general rules decide). */
@@ -98,6 +98,8 @@ function fieldWords(p: Project, col: string, field: string, v: string): string |
       return v && v !== 'null' ? nameOr(p.revisions.list.find((x) => x.id === v), 'smazaná revize') : 'žádná';
     case 'f.format':
       return v ? (STORED_FORMATS.includes(v as StoredFormat) ? formatSpec(v as StoredFormat).name : undefined) : 'Film';
+    case 'f.width':
+      return v === '61' ? '61 znaků (Modern)' : v ? undefined : '60 znaků (Standard)';
     case 'beats.color':
       return v ? undefined : 'barva linky';
     case 'notes.tag':
@@ -145,6 +147,14 @@ export function shownVersion(p: Project, c: MergeConflict, v: string): string {
   // (The place of a whole value is its item: „lock“, „pageSize“ …)
   const field = pl.field.replace(/^.*\./, '').replace(/\[.*$/, '') || pl.item;
   if (TEXTS.has(field)) return v;
+  // (A text against no value – one side cleared it – is recorded as JSON, with its quotes.)
+  if (/^".*"$/s.test(v)) {
+    try {
+      v = JSON.parse(v) as string;
+    } catch {
+      // kept as it is
+    }
+  }
   const known = fieldWords(p, pl.col, field, v);
   if (known !== undefined) return known;
   if (SWITCHES.has(field)) return v === '' || v === 'false' || v === '0' ? 'ne' : v === 'true' || v === '1' ? 'ano' : v;

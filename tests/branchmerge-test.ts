@@ -112,8 +112,25 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     eq('#618: an edited alternate, another type, another formatting stay', [keep((a) => (a.text += ' ')), keep((a) => (a.type = 'action')), keep((a) => (a.fm = [{ s: 0, e: 2, k: 'bold' }]))], [['alt-new'], ['alt-new'], ['alt-new']]);
     eq('#618: another branch\'s, the user\'s own, another paragraph\'s stay', [keep((a) => (a.src = { k: 'merge', l: 'Jiná' })), keep((a) => delete a.src), keep((a) => (a.src = { k: 'x', l: 'Varianta' })), keep((a) => (a.b = 'a1'))], [['alt-new'], ['alt-new'], ['alt-new'], ['alt-new']]);
     const rec = (id: string) => ({ id, name: 'Varianta', at: 1, state: 'active' as const, st: 1 });
-    eq('#618: two branches of one name – not known which: it stays; one – gone', [left(again((p) => (p.branches = [rec('b1'), rec('b2')]))), left(again((p) => (p.branches = [rec('b1')])))], [['alt-new'], []]);
+    const linked = { ...clone(br), branch: { id: 'b1', name: 'Varianta', of: 'Film', at: 1, base: '' } };
+    eq('#618: two branches of one name – not known which: it stays; one – gone', [left(again((p) => (p.branches = [rec('b1'), rec('b2')]), 'branch', linked)), left(again((p) => (p.branches = [rec('b1')]), 'branch', linked))], [['alt-new'], []]);
+    eq('#618: a branch the project does not know, its own one has the same name: it stays', left(again((p) => (p.branches = [rec('b2')]), 'branch', linked)), ['alt-new']);
     eq('#618: only the one of this branch goes', left(again((p) => p.alts!.push({ ...p.alts![0], id: 'x2', text: 'Moje.', o: 1 }))), ['x2']);
+    // The alternate has the very text of the script, the branch has another one by now: only „Z větve“ takes anything.
+    const next = clone(br);
+    set(next, 'd1', 'Je tu ještě někdo? Haló, ozvěte se.');
+    const used = (c: Choice) => left(again((p) => set(p, 'd1', text(br, 'd1')!), c, next)).includes('alt-new');
+    eq('#618: „Hlavní verze“ and „Obojí“ never take an alternate away', [used('main'), used('both')], [true, true]);
+    // A footnote: the same – gone, its text edited in the alternate – stays.
+    const nb = clone(br);
+    nb.textMarks = [{ blockId: 'd1', start: 3, end: 4, kind: 'footnote', note: { id: 'fn1', text: 'Viz archiv' } }];
+    const nboth = pick(plan(b0, main, nb), {});
+    const noted = (t: string) => {
+      const m = clone(nboth);
+      m.alts![0].fm![0].n!.text = t;
+      return left(pick(plan(b0, m, nb), { 'conflict:d1': 'branch' }));
+    };
+    eq('#618: a footnote – the same, edited in the alternate', [noted('Viz archiv'), noted('Viz knihovna')], [[], ['alt-new']]);
     // Formatting the same in the script and the alternate.
     const fb = clone(br);
     fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }];
@@ -492,6 +509,11 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const pp = plan(long0, m3, b3);
     const refuse = new Map(pp.items.map((x) => [x.key, (x.kind === 'conflict' ? 'main' : 'reject') as Choice]));
     eq('#580: split in the branch with a conflict, all refused – the main version\'s script', applyMerge(pp, refuse).blocks, m3.blocks);
+    // #618: the same after „Obojí“ – the alternates of the parts go with „Z větve“.
+    const bothParts = applyMerge(pp, new Map());
+    const p2 = plan(long0, bothParts, b3);
+    const taken = applyMerge(p2, new Map(p2.items.map((x) => [x.key, (x.kind === 'conflict' ? 'branch' : 'accept') as Choice])));
+    eq('#618: a paragraph split in the branch – its parts in the script, none left as an alternate', [!!bothParts.alts?.length, text(taken, 'a1'), text(taken, 'a9'), (taken.alts ?? []).map((a) => [a.b, a.text])], [true, 'Petr vejde do pokoje.', 'Petr jde spát.', []]);
     // A table of its own: what each version did with „Anna přijde.“ „Karel odejde.“ (one paragraph or two) × the choice.
     // Whole paragraphs of one version in the script, never a word twice or lost; the branch's changes as alternates.
     const one = (t: string) => [B('v1', 'action', t)];
