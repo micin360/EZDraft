@@ -789,7 +789,6 @@ const nextId = () => `x${((++made * 7919) % 46_656).toString(36).padStart(3, '0'
 const lost: { kind: string; steps: number; trace: string[] }[] = [];
 /** How many runs ended with something in „Konflikty sloučení“. */
 const told: Record<string, number> = {};
-const needless: string[] = [];
 const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
   made = s;
@@ -865,7 +864,6 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p), ...recs(p).map((r) => r[4] ?? '')].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
-  if (recs(p).length) needless.push(`${recs(p).every((r) => (String(r[4]).match(/slovo\d+/g) ?? []).every((w) => new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts]))))} ${devices} ${moves} ${JSON.stringify([log, recs(p), blk(p).text, alts(p)])}`);
   if (recs(p).length) told[`${devices} ${words} ${moves}`] = (told[`${devices} ${words} ${moves}`] ?? 0) + 1;
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
   if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
@@ -881,10 +879,8 @@ for (const devices of [2, 3]) {
 for (const kind of new Set(lost.map((x) => x.kind))) {
   for (const x of lost.filter((x) => x.kind === kind).sort((a, b) => a.steps - b.steps).slice(0, 4)) console.log(`FAIL how it went: ${x.trace.join('\n     ')}`);
 }
-// (Words that could not be put where they belong are told – seldom.)
-console.log(`FAIL needless ${needless.filter((x) => x.startsWith('true')).length} of ${needless.length}`);
-for (const v of ['true', 'false']) for (const x of needless.filter((y) => y.startsWith(v)).sort((a, b) => a.length - b.length).slice(0, 6)) console.log(`FAIL ${x}`);
-for (const [kind, n] of Object.entries(told)) eq(`random runs with a record, ${kind}: few`, n <= 30 ? 'few' : n, 'few');
+// (Words that could not be put where they belong are told – seldom; moved by two at once the other copy's text always is, D-200.)
+for (const [kind, n] of Object.entries(told)) eq(`random runs with a record, ${kind}: few`, n <= (kind.endsWith('true true') ? 60 : 30) ? 'few' : n, 'few');
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
