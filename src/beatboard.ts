@@ -571,13 +571,18 @@ export class BeatBoard {
     if (this.visible) this.render();
   }
 
+  /** Why and what to do is in the bar of the canvas: only there above, elsewhere the way to it (#598). */
+  private lockedText(what = 'Plátno') {
+    return `${what} je zatím zamčené – ${this.mode === 'canvas' ? 'podrobnosti v pruhu nahoře' : 'proč a co s tím, najdete v zobrazení Plátno'}.`;
+  }
+
   private lockedAt = 0;
   private lockedAttempt() {
     // Once per 4 s – a held arrow key or a drag must not repeat it over and over.
     const now = Date.now();
     if (now - this.lockedAt < 4000) return;
     this.lockedAt = now;
-    this.showNotice('Plátno je zatím zamčené – podrobnosti v pruhu nahoře.');
+    this.showNotice(this.lockedText());
   }
 
   /** Entries of the canvas (positions, types, links): frozen while it is locked. */
@@ -3132,7 +3137,7 @@ export class BeatBoard {
       b.setAttribute('aria-label', CARD_TYPE_LABELS[t]); // the visible word (#130); the key in the tooltip
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
-      if (this.canvasLock) b.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (this.canvasLock) b.title = this.lockedText();
       b.addEventListener('click', () => this.setTypes(ids, t));
       group.append(b);
     });
@@ -3499,7 +3504,7 @@ export class BeatBoard {
       const ok = btn('btn small-btn', '+ Další scéna');
       const full = more.length >= SCENE_LIST_MAX;
       add.disabled = ok.disabled = locked || full || add.options.length <= 1;
-      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (locked) ok.title = this.lockedText();
       else if (full) ok.title = `Kartička může mít nejvýš ${SCENE_LIST_MAX} dalších scén.`;
       ok.addEventListener('click', () => {
         const id = add.value;
@@ -3565,7 +3570,7 @@ export class BeatBoard {
     });
     followProject(inp, () => (this.beat(beatId) ? chronoLabel(this.data, beatId) : undefined));
     sec.append(this.field('Štítek v ději', inp));
-    if (locked && !ro) sec.append(h('p', 'muted small', 'Pořadí v ději je zatím zamčené – podrobnosti v pruhu nahoře.'));
+    if (locked && !ro) sec.append(h('p', 'muted small', this.lockedText('Pořadí v ději')));
     return sec;
   }
 
@@ -4255,7 +4260,7 @@ export class BeatBoard {
       b.dataset.tagKey = tagKey;
       b.setAttribute('aria-label', `${field}: ${label.replace(' ▾', '')}`); // „Bez stavu“ alone doesn't say of what (#598)
       b.disabled = this.readOnly;
-      if (locked) b.title = `${title}\nPlátno je zatím zamčené – podrobnosti v pruhu nahoře.`;
+      if (locked) b.title = `${title}\n${this.lockedText()}`;
       b.addEventListener('click', () => {
         if (locked) return this.lockedAttempt();
         const r = b.getBoundingClientRect();
@@ -4358,7 +4363,7 @@ export class BeatBoard {
     if (!b) return sec;
     const ro = this.readOnly;
     const locked = !!this.canvasLock;
-    const lockNote = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+    const lockNote = this.lockedText();
     const t = tagsOf(this.data, beatId) ?? {};
     const chipOf = (label: string, color: string | null, remove: (() => void) | null, removeName: string, key: string) => {
       const chip = h('span', 'bb-tag-chip');
@@ -4591,7 +4596,7 @@ export class BeatBoard {
       to.addEventListener('focus', fill); // kept while all around it was drawn again: the cards there are now
       const ok = btn('btn small-btn', 'Přidat vazbu');
       kind.disabled = to.disabled = ok.disabled = locked;
-      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (locked) ok.title = this.lockedText();
       ok.addEventListener('click', () => {
         if (!to.value) return to.focus();
         const k = kind.value as LinkKind;

@@ -159,8 +159,8 @@ export class CommandPalette {
     this.topic = null;
     this.input.value = query;
     this.host.opened?.();
-    // Drawn before it is shown, and the first row is not the active descendant yet: a screen reader then reads
-    // the focused field, not only the row (#598).
+    // Drawn before it is shown, and the first row is neither the active descendant nor selected yet: a screen
+    // reader then reads the focused field – NVDA read a row selected in the field's list even before it (#598).
     this.els.clear();
     this.render(false);
     this.dlg.showModal();
@@ -172,6 +172,7 @@ export class CommandPalette {
   close(ran = false): void {
     if (!this.dlg.open) return;
     this.dlg.close();
+    this.input.removeAttribute('aria-activedescendant'); // nothing of it changes as it opens the next time
     this.host.closed?.(ran);
   }
 
@@ -265,7 +266,8 @@ export class CommandPalette {
 
   /** `tell` = the active row to screen readers now; else only in the field's description (just focused). */
   private setActive(i: number, scroll: boolean, tell = true): void {
-    const prev = this.list.querySelector('[aria-selected="true"]');
+    const prev = this.list.querySelector('.pal-on');
+    prev?.classList.remove('pal-on');
     prev?.setAttribute('aria-selected', 'false');
     this.active = i;
     // Rows no longer found may still be in the list (render): never one of them.
@@ -275,7 +277,8 @@ export class CommandPalette {
       this.input.removeAttribute('aria-description');
       return;
     }
-    li.setAttribute('aria-selected', 'true');
+    li.classList.add('pal-on');
+    li.setAttribute('aria-selected', String(tell));
     if (tell) {
       this.input.setAttribute('aria-activedescendant', li.id);
       this.input.removeAttribute('aria-description');
@@ -309,7 +312,8 @@ export class CommandPalette {
       const found = searchCommands(this.cmds, q, this.host.recent());
       rows = found.slice(0, MAX_ROWS).map((cmd) => ({ kind: 'cmd', cmd }) as Row);
       if (q.trim()) {
-        status = found.length ? `Nalezeno příkazů: ${found.length}` : `Žádný příkaz neodpovídá „${q.trim()}“.`;
+        // The last row, the search in the help, is no command but a row like the others („2 z 34“).
+        status = found.length ? `Nalezeno příkazů: ${found.length} a hledání v nápovědě` : `Žádný příkaz neodpovídá „${q.trim()}“.`;
         rows.push({ kind: 'help', query: q });
       } else if (!found.length) status = 'Tady nejsou k dispozici žádné příkazy.';
     }
@@ -318,7 +322,6 @@ export class CommandPalette {
     const recent = new Set(this.host.recent());
     // The rows in their order first, then the active one, and only then the rows no longer found go: the active
     // descendant is never missing, not even for a moment – screen readers would read the dialog instead (#598).
-    const cmds = rows.filter((r) => r.kind === 'cmd').length;
     const els = new Map<string, HTMLLIElement>();
     const now = rows.map((r, i) => {
       const rec = !q.trim() && r.kind === 'cmd' && recent.has(r.cmd.id);
@@ -326,10 +329,9 @@ export class CommandPalette {
       const li = (els.has(key) ? undefined : this.els.get(key)) ?? this.rowEl(r, rec);
       els.set(els.has(key) ? `${key}:${i}` : key, li);
       li.dataset.row = String(i);
-      // „1 z 3“ counts the commands found, as the status does; the help is a row of its own.
-      const own = r.kind === 'help';
-      li.setAttribute('aria-setsize', String(own ? 1 : r.kind === 'cmd' ? cmds : rows.length));
-      li.setAttribute('aria-posinset', String(own ? 1 : i + 1));
+      // All the rows, as Chromium counts them anyway; rows no longer found are still in the list for a moment.
+      li.setAttribute('aria-setsize', String(rows.length));
+      li.setAttribute('aria-posinset', String(i + 1));
       return li;
     });
     const stale = [...this.list.children].filter((x) => !now.includes(x as HTMLLIElement));

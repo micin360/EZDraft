@@ -89,6 +89,23 @@ host.querySelector<HTMLButtonElement>('.bb-work-sec [data-tag-key="wk-status"]')
 await settle();
 eq('… the inspector\'s „Stav ▾“ the same: no menu, nothing added', [document.querySelector('.ctx-menu'), names(), side.length], [null, [], 0]);
 const lockNotice = () => (board['notice'] as HTMLElement).textContent ?? '';
+// #598: the bar with the reason is only on the canvas.
+{
+  const said = () => {
+    board['lockedAt'] = 0;
+    board['lockedAttempt']();
+    return lockNotice();
+  };
+  const title = () => host.querySelector<HTMLElement>('.bb-work-sec [data-tag-key="wk-status"]')?.title.split('\n')[1];
+  const away = 'Plátno je zatím zamčené – proč a co s tím, najdete v zobrazení Plátno.';
+  const there = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+  eq('… on the timeline: where to go (no bar there)', [board['mode'], said(), title()], ['timeline', away, away]);
+  board['setMode']('canvas');
+  await settle();
+  eq('… on the canvas: the bar above, shown', [said(), title(), host.querySelector<HTMLElement>('.cv-lock')!.hidden], [there, there, false]);
+  board['setMode']('timeline');
+  await settle();
+}
 board['lockedAt'] = 0; // said at most once per 4 s
 (board['notice'] as HTMLElement).textContent = '';
 lockedItems[0].action!();
