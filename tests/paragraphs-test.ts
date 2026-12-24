@@ -1599,7 +1599,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     eq(n('taken back into the stash, merged by a third one first'), [p.stash?.paras?.map((x) => x.text), recs(p), same(a, b)], [['Jde pomalu k oknu.'], [], true]);
   }
-  // Written on into the moved one while the other device puts its new text there.
+  // Written on into the moved one while the other device puts its new text there: both are there, the line in the list.
   {
     const { a, b } = pair(ca, cb);
     change(b.e, slowly);
@@ -1610,7 +1610,72 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu a zpět.'));
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('written on while the new text was put there'), [blk(p, 'a2').text, recs(p).some((r) => r[3] === 'Jde pomalu k oknu a zpět.'), same(a, b)], ['Usne.', true, true]);
+    eq(n('written on while the new text was put there'), [blk(p, 'a2').text.includes('Usne.'), blk(p, 'a2').text.includes('a zpět'), recs(p).map((r) => r[3]), same(a, b)], [true, true, ['Jde pomalu k oknu.'], true]);
+  }
+  // Written over with other values × only moved: the values go with the text.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => Object.assign(blk(p, 's2'), { text: 'Jinde', type: 'note', color: 'red', synopsis: 'Večer' }));
+    change(b.e, (p) => p.blocks.unshift(...p.blocks.splice(4, 1)));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const x = blk(p, 's2');
+    eq(n('written over with its type, colour and synopsis × moved'), [p.blocks[0].id, x.text, x.type, x.color, x.synopsis, recs(p), same(a, b)], ['s2', 'Jinde', 'note', 'red', 'Večer', [], true]);
+  }
+  // The new text put into the moved one by two devices at once: once, nothing told.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(7);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    send(b.e, a.e);
+    send(b.e, c.e);
+    a.e.read(base());
+    c.e.read(base());
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('the new text put there by two at once'), [blk(p, 'a2').text, recs(p), same(a, b), same(a, c)], ['Usne.', [], true, true]);
+  }
+  // A footnote on a word written there × written over (or taken back) and put into the stash, read after it all.
+  for (const [how, then] of [['written over', 'Usne.'], ['taken back', 'Jde k oknu.']] as const) {
+    for (const third of [false, true]) {
+      for (const mode of ['at once', 'queued'] as Mode[]) {
+        const { a, b } = pair(ca, cb);
+        const c = dev(7);
+        send(a.e, c.e);
+        c.e.read(base());
+        if (third) {
+          change(b.e, slowly);
+          send(b.e, c.e);
+          c.e.read(base());
+          write(b.e, { a2: [note(5)] });
+        } else write(b.e, { a2: [note(5)] }, slowly);
+        a.out.length = 0;
+        for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = then), (p: Project) => stash(p, 'a2')]) change(a.e, f);
+        if (third) {
+          for (const u of a.out) Y.applyUpdate(c.e.doc, u, REMOTE_ORIGIN);
+          converge(a.e, c.e);
+        }
+        deliver(a, b, mode);
+        converge(a.e, b.e, c.e);
+        const p = a.e.read(base());
+        eq(n(`a word with a footnote × ${how}, put into the stash, ${mode}${third ? ', a third one first' : ''}`), [JSON.stringify([p.stash, p.mergeConflicts]).split('dvora').length - 1, places(p, 'pomalu').length, same(a, b)], [1, 1, true]);
+      }
+    }
+  }
+  // Only a footnote, the line cleared (told), then deleted: its text alone is told.
+  {
+    const { a, b } = pair(ca, cb);
+    write(b.e, { a2: [note(2)] });
+    change(a.e, (p) => (blk(p, 'a2').text = ''));
+    converge(a.e, b.e);
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('only a footnote × cleared, then deleted'), [recs(a.e.read(base())).map((r) => r.slice(0, 2)), same(a, b)], [[['deleted', 'n1']], true]);
   }
   // Tab to a parenthetical while a collaborator's edit is not read yet; back, with a space after the bracket.
   for (const [was, now, theirs, exp] of [['Jde k oknu.', '(Jde k oknu.)', 'Jde pomalu k oknu.', '(Jde pomalu k oknu.)'], ['(tiše) ', 'tiše', '(velmi tiše) ', 'velmi tiše ']] as const) {
