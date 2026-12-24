@@ -193,12 +193,19 @@ function lis(seq: readonly number[]): Set<number> {
 /** Inserts `b` after the nearest paragraph before it in `order` (ids) that `out` has in that order; none = at the start. */
 function insertAfterPrev(out: Block[], order: readonly string[], b: Block): void {
   const at = new Map(out.map((x, i) => [x.id, i]));
-  // Never after one that moved away: the text would go with it.
+  // Never after one that moved away: the text would go with it – unless its whole scene moved.
   const common = order.flatMap((id) => (id !== b.id && at.has(id) ? [at.get(id)!] : []));
   const kept = lis(common);
   const before = order.slice(0, order.indexOf(b.id)).filter((id) => at.has(id)).length;
+  let head = before - 1;
+  while (head >= 0 && out[common[head]].type !== 'scene') head--;
+  const sceneOf = (i: number) => {
+    while (i >= 0 && out[i].type !== 'scene') i--;
+    return i;
+  };
+  const along = head >= 0 && !kept.has(head);
   for (let k = before - 1; k >= 0; k--)
-    if (kept.has(k)) {
+    if (along ? sceneOf(common[k]) === common[head] : kept.has(k)) {
       out.splice(common[k] + 1, 0, b);
       return;
     }
@@ -313,7 +320,13 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const baseText = b0.blocks.map((x) => flat0(x.text));
   [Br, M].forEach((own, side) => {
     const text = new Map([...own].map(([id, x]) => [id, flat0(x.text)]));
-    const added = [...own.values()].filter((x) => !inBase.has(x.id) && text.get(x.id));
+    // Names and scene headings repeat: another one of the same text is not a part of this.
+    const repeats = (x: Block) => x.type === 'character' || x.type === 'parenthetical' || x.type === 'scene';
+    const added = [...own.values()].filter((x) => !inBase.has(x.id) && text.get(x.id) && !repeats(x));
+    const beside = new Map(added.map((n) => [n.id, prevIn(own, n.id, inBase)]));
+    // Anywhere in the script only a text long enough to be the same one, a shorter one only right beside its place.
+    const isPart = (n: Block, hay: string, part: string, prev: string | undefined) =>
+      /\p{L}/u.test(part) && hasText(hay, part) && ((part.length >= 8 && part.includes(' ')) || beside.get(n.id) === prev);
     const pair = (n: Block, id: string) => {
       joins.push([n.id, id]);
       news[side].add(n.id);
@@ -324,9 +337,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       const cur = text.get(x.id);
       if (cur !== undefined) {
         // Cut out: a new paragraph with what this one lost.
-        if (cur === was) return;
+        if (cur === was || repeats(x)) return;
         const rest = was.startsWith(cur) ? was.slice(cur.length).trim() : was.endsWith(cur) ? was.slice(0, was.length - cur.length).trim() : '';
-        for (const n of added) if ((hasText(was, text.get(n.id)!) && !hasText(cur, text.get(n.id)!)) || (rest && hasText(text.get(n.id)!, rest))) pair(n, x.id);
+        for (const n of added) {
+          const t = text.get(n.id)!;
+          if ((isPart(n, was, t, x.id) && !hasText(cur, t)) || isPart(n, t, rest, x.id)) pair(n, x.id);
+        }
         return;
       }
       // A name deleted with its line is not joined into a paragraph that mentions it.
@@ -336,9 +352,9 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       while (k >= 0 && !own.has(b0.blocks[k].id)) k--;
       const into = k >= 0 ? text.get(b0.blocks[k].id)! : '';
       if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) joins.push([b0.blocks[k].id, x.id]);
-      else if (!cue) {
-        // Cut and pasted as a new one: a short text only beside its place.
-        const n = added.find((y) => hasText(text.get(y.id)!, was) && (was.split(' ').length > 2 || prevIn(own, y.id, inBase) === b0.blocks[k]?.id));
+      else if (!repeats(x)) {
+        // Cut and pasted as a new one.
+        const n = added.find((y) => isPart(y, text.get(y.id)!, was, b0.blocks[k]?.id));
         if (n) pair(n, x.id);
       }
     });
@@ -357,7 +373,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const spansV = groupMarks(branch.textMarks);
   for (const ids of sets) {
     // Also a text each version put into a new paragraph of its own: it would be there twice.
-    const twice = news.every((s) => merged.blocks.some((x) => s.has(x.id) && ids.has(x.id)));
+    const twice = news.every((s, i) => merged.blocks.some((x) => s.has(x.id) && ids.has(x.id) && !(i ? Br : M).has(x.id)));
     if (!twice && ![...ids].some((id) => conflicts.has(id))) continue;
     const mains = main.blocks.filter((x) => ids.has(x.id)).map(clone);
     const merged0 = new Map(merged.blocks.map((x) => [x.id, x]));
