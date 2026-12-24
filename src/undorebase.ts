@@ -248,6 +248,17 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
   const T = texts(theirs);
   const of = (s: MarkedScript, id: string, text: string) => tidy((s.marks.get(id) ?? []) as Span[], text.length);
   const out = new Map<string, Span[]>();
+  // Footnotes wherever in the script they are (#596): one the step didn't add that a collaborator deleted meanwhile
+  // never comes back with it, one whose text only they changed keeps their text.
+  const notes = (s: MarkedScript) => new Map(s.blocks.flatMap((b) => (s.marks.get(b.id) ?? []).filter((m) => m.k === 'footnote' && m.n).map((m): [string, string] => [m.n!.id, m.n!.text])));
+  const [bn, mn, tn] = [notes(base), notes(mine), notes(theirs)];
+  const settled = (spans: readonly Span[]): Span[] =>
+    spans.flatMap((m) => {
+      if (m.k !== 'footnote' || !m.n || !bn.has(m.n.id)) return [m];
+      const there = tn.get(m.n.id);
+      if (there === undefined) return [];
+      return [mn.get(m.n.id) === bn.get(m.n.id) ? { ...m, n: { id: m.n.id, text: there } } : m];
+    });
   // Footnotes the step added or changed (#359), by element: never lost to a collaborator's edit around them.
   const stepNotes = new Map<string, { spans: Span[]; text: string }>();
   for (const r of result) {
@@ -277,6 +288,7 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
       const added = of(mine, id, mt).filter((x) => x.k === 'footnote');
       if (added.length) stepNotes.set(id, { spans: added, text: mt });
     }
+    spans = settled(spans);
     if (spans.length) out.set(id, spans);
   }
   // Lost (the collaborator's edit took the words before it): on its character where they are, else on the last
@@ -286,7 +298,7 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
     for (const r of result) {
       const s = stepNotes.get(r.id);
       if (!s || !r.text.trim()) continue;
-      const spans = keepNotes(out.get(r.id) ?? [], s.spans, s.text, r.text, skip, { last: true });
+      const spans = keepNotes(out.get(r.id) ?? [], settled(s.spans), s.text, r.text, skip, { last: true });
       if (spans.length) out.set(r.id, spans);
     }
   }

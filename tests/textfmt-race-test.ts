@@ -4,6 +4,7 @@
 // pushed at once; before a read what is shown is pushed first – controller.ts).
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
+import { merge3 } from '../src/local/merge';
 import { groupMarks, joinSpans, shift, sliceSpans, type Span } from '../src/textmarks';
 import { rebaseMarks, rebaseStep } from '../src/undorebase';
 import { newProject, type Block, type Project } from '../src/types';
@@ -223,6 +224,17 @@ for (const ids of [[1, 2], [2, 1]]) {
   b.edit(4, 4, 'B');
   a.edit(5, 5, '!', 'c');
   b.edit(5, 5, '?', 'b');
+  for (const [how, act] of [
+    ['split', (c: Copy) => c.split('b', 2, 's')],
+    ['moved', (c: Copy) => (c.blocks.push(c.blocks.splice(1, 1)[0]), c.push())],
+    ['joined', (c: Copy) => c.join('b')],
+    ['deleted and back', (c: Copy) => { const d = c.snap(); c.blocks.splice(1, 1); c.marks.delete('b'); c.push(); c.read(); c.load(d); }],
+  ] as const) {
+    const [x, y] = old();
+    act(x);
+    sync(x, y);
+    eq(`O7 the first edit is structural (${how}): both footnotes with one id stay`, [x.show().split(':Dvakrát]').length - 1, x.show() === y.show()], [2, true]);
+  }
   const recs = (x: Copy) => JSON.stringify([...x.e.doc.getMap('fna').entries(), ...x.e.doc.getMap('fnt').entries()].sort());
   const same = [recs(a), recs(b)];
   sync(a, b);
@@ -241,49 +253,125 @@ for (const ids of [[1, 2], [2, 1]]) {
   eq('O6 deleted here, edited there: gone', [a.show().split(' ')[0], b.show() === a.show()], ['PetrB', true]);
 }
 
-// ---- Zpět / Znovu (the steps as the editor rebases them) with a collaborator typing next to it
-for (const ids of [[1, 2], [2, 1]]) for (const del of [false, true]) {
-  const [a, b] = team(2, [B('a', 'Petr sedí.')], ids);
-  if (del) {
-    a.note(3, 'n', 'Pozn');
-    sync(a, b);
-  }
-  const s0 = a.snap();
-  if (del) a.unnote('n');
-  else a.note(3, 'n', 'Pozn');
-  const s1 = a.snap();
-  // As the editor's history: a step is the script right after it and before it; the step back the same of its own.
-  let back: [Doc, Doc] = [s1, s0];
-  const step = () => {
+// ---- Zpět / Znovu (the steps as the editor rebases them) with a collaborator working next to it
+/** As the editor's history: a step is the script right after it and before it; the step back the same of its own. */
+const history = (c: Copy, act: () => void) => {
+  const before = c.snap();
+  act();
+  let back: [Doc, Doc] = [c.snap(), before];
+  return () => {
     const [from, to] = back;
-    const now = a.snap();
+    const now = c.snap();
     const r = rebaseStep(from.blocks, to.blocks, now.blocks);
     const m = r && rebaseMarks(from, to, now, r);
-    if (r && m) {
-      a.load({ blocks: r, marks: m });
-      back = [a.snap(), now];
+    if (!r || !m) return false;
+    c.load({ blocks: r, marks: m });
+    back = [c.snap(), now];
+    return true;
+  };
+};
+const same = (a: Copy, b: Copy) => (sync(a, b), a.show() === b.show() ? a.show() : `${a.show()} <> ${b.show()}`);
+for (const ids of [[1, 2], [2, 1]]) {
+  for (const del of [false, true]) {
+    const [a, b] = team(2, [B('a', 'Petr sedí.')], ids);
+    if (del) {
+      a.note(3, 'n', 'Pozn');
+      sync(a, b);
     }
-    return !!(r && m);
-  };
-  const type = (ch: string) => {
-    const at = 4;
-    b.edit(at, at, ch);
+    const step = history(a, () => (del ? a.unnote('n') : a.note(3, 'n', 'Pozn')));
     sync(a, b);
+    const type = (x: string, y: string) => {
+      b.edit(4, 4, x);
+      b.edit(3, 3, y);
+      sync(a, b);
+    };
+    type('X', 'Y');
+    const u = step();
+    const s1 = same(a, b);
+    type('Z', 'W');
+    const r = step();
+    const s2 = same(a, b);
+    const n = '[n:Pozn]';
+    const plain = [s1, s2].map((s) => s.replace(n, ''));
+    const at = (t: string) => t.replace('r', `r${n}`);
+    eq(`U1 ${ids} ${del ? 'deletion' : 'insertion'}: Zpět, then Znovu, a collaborator typing around it`, [u, r, s1, s2], [true, true, del ? at(plain[0]) : plain[0], del ? plain[1] : at(plain[1])]);
+  }
+  const two = () => {
+    const t = team(2, [B('a', 'Petr.'), B('b', 'Jana čte.')], ids);
+    t[0].note(3, 'n', 'Pozn', 'b');
+    sync(...t);
+    return t;
   };
-  type('X');
-  b.edit(3, 3, 'Y');
+  let [a, b] = two();
+  let step = history(a, () => a.join('b'));
   sync(a, b);
-  const seen: string[] = [];
-  const look = () => (sync(a, b), seen.push(a.show() === b.show() ? a.show() : 'různé'));
-  const u = step();
-  look();
-  type('Z');
-  b.edit(3, 3, 'W');
+  b.unnote('n');
   sync(a, b);
-  const r = step();
-  look();
-  const [on, off] = [(t: string) => t.replace('r', 'r[n:Pozn]'), (t: string) => t];
-  eq(`U ${ids} ${del ? 'deletion' : 'insertion'}: Zpět, then Znovu, a collaborator typing around it`, [u, r, ...seen], [true, true, (del ? on : off)('PetYrX sedí.'), (del ? off : on)(seen[1].replace('[n:Pozn]', ''))]);
+  let did = step();
+  eq(`U2 ${ids}: a join taken back, the footnote deleted by the collaborator meanwhile – stays deleted`, [did, same(a, b)], [true, 'Petr. / Jana čte.']);
+  [a, b] = two();
+  step = history(a, () => a.join('b'));
+  sync(a, b);
+  b.retext('n', 'Jiná');
+  sync(a, b);
+  did = step();
+  eq(`U3 ${ids}: … its text edited meanwhile – the edit stays`, [did, same(a, b)], [true, 'Petr. / Jana[n:Jiná] čte.']);
+  for (const [how, act, want] of [['deleted', (c: Copy) => c.unnote('n'), 'Jana čte.'], ['edited', (c: Copy) => c.retext('n', 'Jiná'), 'Jana[n:Jiná] čte.']] as const) {
+    [a, b] = two();
+    act(b);
+    step = history(a, () => {
+      a.blocks.pop();
+      a.marks.delete('b');
+      a.push();
+    });
+    sync(a, b);
+    did = step();
+    eq(`U4 ${ids}: a paragraph deleted and put back, its footnote ${how} there at the same time`, [did, same(a, b)], [true, `Petr. / ${want}`]);
+  }
+  [a, b] = two();
+  step = history(a, () => a.retext('n', 'Druhý'));
+  sync(a, b);
+  b.edit(0, 5, '', 'b');
+  sync(a, b);
+  did = step();
+  eq(`U5 ${ids}: the edit of its text taken back, its words deleted by the collaborator – stays deleted`, same(a, b), 'Petr. / čte.');
+}
+
+// ---- a footnote whose paragraph was moved (a new copy of it) by somebody who didn't know the footnote yet
+for (const ids of [[1, 2], [2, 1]]) {
+  const start = () => team(2, [B('a', 'Petr sedí.'), B('z', 'Konec.')], ids);
+  let [a, b] = start();
+  a.blocks.reverse();
+  a.push();
+  b.note(3, 'm', 'Pozn');
+  sync(a, b);
+  a.edit(0, 0, 'Dnes ');
+  sync(a, b);
+  b.edit(0, 0, 'A ');
+  eq(`V1 ${ids}: typed before it later – at its character`, same(a, b), 'Konec. / A Dnes Petr[m:Pozn] sedí.');
+  [a, b] = start();
+  a.note(3, 'm', 'Pozn');
+  sync(a, b);
+  for (const c of [a, b]) {
+    c.blocks.reverse();
+    c.push();
+  }
+  sync(a, b);
+  a.edit(0, 0, 'Dnes ');
+  sync(a, b);
+  b.edit(0, 0, 'A ');
+  eq(`V2 ${ids}: moved by both at once, then typed before it`, same(a, b).replace('Konec. / ', '').replace(' / Konec.', ''), 'A Dnes Petr[m:Pozn] sedí.');
+}
+{
+  // Files: a paragraph new on both sides with another text (two copies of it in the merge's document).
+  const file = (text: string, at: number): Project => ({ ...newProject(), blocks: [B('q', 'Úvod.'), B('x', text)], textMarks: [{ blockId: 'x', start: at, end: at + 1, kind: 'footnote', note: { id: 'n', text: 'Pozn' } }] });
+  const base: Project = { ...newProject(), blocks: [B('q', 'Úvod.')] };
+  const [l, r] = [file('Ráno Petr sedí. Jana čte.', 13), file('Petr sedí. Jana čte.', 8)];
+  for (const [x, y] of [[l, r], [r, l]]) {
+    const m = merge3(base, x, y).project;
+    const n = m.textMarks?.filter((k) => k.kind === 'footnote') ?? [];
+    eq('V3 merged files: at its character', n.map((k) => m.blocks.find((b) => b.id === k.blockId)!.text.slice(k.start - 3, k.end)), ['sedí']);
+  }
 }
 
 // ---- formatting: what was cancelled or recoloured doesn't come back
@@ -385,6 +473,14 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       log.push(`${w} ${away.has(w) ? 'offline' : 'online'}`);
     } else if (op < 0.85 && structure) {
       const j = c.blocks.indexOf(b);
+      if (R() < 0.3) {
+        log.push(`${w} přesune ${b.id}`);
+        for (const x of c.blocks) for (const ch of x.text) taken.add(ch);
+        c.blocks.splice(j, 1);
+        c.blocks.splice(int(c.blocks.length + 1), 0, b);
+        c.push();
+        continue;
+      }
       if (j > 0 && R() < 0.5) {
         log.push(`${w} spojí ${b.id}`);
         for (const ch of b.text) taken.add(ch);
@@ -444,7 +540,7 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
     const e = run(s * 7919 + people * 31 + Number(structure), people, structure);
     if (e) errs.push(e);
   }
-  eq(`R ${people} people${structure ? ', splits and joins too' : ''}: ${runs} random orders`, [errs.length, errs.sort((x, y) => x.length - y.length)[0] ?? ''], [0, '']);
+  eq(`R ${people} people${structure ? ', splits, joins and moves too' : ''}: ${runs} random orders`, [errs.length, errs.sort((x, y) => x.length - y.length)[0] ?? ''], [0, '']);
 }
 
 // ---- how often Yjs itself puts formatting wrong when people edit next to each other at once (no text is lost): the

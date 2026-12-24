@@ -119,6 +119,7 @@ function pushNotes(yt: Y.Text, base: readonly Span[], local: readonly Span[], at
  * copy can go without losing any. A footnote whose id the kept text has already never twice.
  */
 export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Span[]): boolean {
+  convertNotes(yt);
   const text = yt.toString();
   const k = perChar(text, kept);
   const c = perChar(text, copy);

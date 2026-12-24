@@ -28,7 +28,7 @@ import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, type CharId, type CharRun, charRuns, convertNotes, type NoteContext, noteIndex, removeNote } from './noterecords';
+import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, isLive, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -554,6 +554,10 @@ export class SyncEngine {
   private shadowFmt = new Map<string, { t: string; s: Span[]; r?: readonly CharRun[] }>();
   /** The footnotes the local project had when it last agreed with the document (#596): id -> text. */
   private shadowNotes = new Map<string, string>();
+  /** Footnotes that left the local project with their paragraph, not deleted themselves (Zpět may bring them back). */
+  private awayNotes = new Map<string, string>();
+  /** Whether the last read found footnotes known only by their place (`settleOrphans`). */
+  private orphans = false;
   /** Type, synopsis and colour of each element as last read or pushed (#140: `differsFromRead`). */
   private shadowMeta = new Map<string, string>();
   /**
@@ -882,6 +886,7 @@ export class SyncEngine {
     const kept = groupMarks(result.textMarks);
     this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [], r: chars.get(b.id) }]));
     this.shadowNotes = notesOf(kept);
+    this.orphans = hasOrphans(notes);
     this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');
@@ -1008,6 +1013,7 @@ export class SyncEngine {
     const first = new Map<string, Y.Map<unknown>>();
     const dup: number[] = [];
     const renew: Y.Map<unknown>[] = [];
+    let index: NoteIndex | undefined;
     const unite: { yt: Y.Text; copy: Span[] }[] = [];
     const records = new Map<string, string>();
     arr.toArray().forEach((m, i) => {
@@ -1026,8 +1032,9 @@ export class SyncEngine {
       else if (a === b) {
         dup.push(i);
         const kt = kept.get('text');
-        const cs = readSpans((m as Y.Map<unknown>).get('text'));
-        if (kt instanceof Y.Text && !sameSpans(readSpans(kt), cs)) unite.push({ yt: kt, copy: cs });
+        index ??= noteIndex(this.doc);
+        const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
+        if (kt instanceof Y.Text && !sameSpans(readSpans(kt, index), cs)) unite.push({ yt: kt, copy: cs });
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
@@ -1038,6 +1045,7 @@ export class SyncEngine {
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
+      for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
       for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
@@ -1074,11 +1082,15 @@ export class SyncEngine {
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
-    const ctx: NoteContext = { known: this.shadowNotes, now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
+    const ctx: NoteContext = { known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
       const order = dom.map((b) => b.id).join('\n');
+      if (this.orphans && (order !== this.shadowOrder || dom.some((b) => this.shadowText.get(b.id) !== b.text))) {
+        settleOrphans(this.doc);
+        this.orphans = false;
+      }
       if (order !== this.shadowOrder) this.pushStructure(dom, marks, ctx);
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
@@ -1143,7 +1155,11 @@ export class SyncEngine {
       }
       if (clashes.size) this.addRecords(clashes);
     }, LOCAL_ORIGIN);
-    if (marks) this.shadowNotes = notesOf(marks, dom);
+    if (!marks) return;
+    const now = notesOf(marks, dom);
+    for (const [id, text] of this.shadowNotes) if (!now.has(id) && isLive(this.doc, id)) this.awayNotes.set(id, text);
+    for (const id of now.keys()) this.awayNotes.delete(id);
+    this.shadowNotes = now;
   }
 
   /** The ids of an element's characters after its text was edited here (`p` = where the shared text got what was typed). */
@@ -1180,6 +1196,8 @@ export class SyncEngine {
   private pushStructure(dom: Block[], marks: ReadonlyMap<string, readonly Span[]> | undefined, ctx: NoteContext) {
     const arr = this.blocks;
     const domIds = new Set(dom.map((b) => b.id));
+    convertAll(this.doc);
+    let index: NoteIndex | undefined;
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
@@ -1208,7 +1226,7 @@ export class SyncEngine {
         const old = arr.get(idx);
         const cur = mapToBlock(old);
         // Its formatting as the document has it (#353) – moving never loses it.
-        const curSpans = readSpans(old.get('text'));
+        const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
         arr.delete(idx, 1);
         prev--;
         // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own

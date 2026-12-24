@@ -18,7 +18,7 @@
  * Records come from collaborators: anything malformed counts as none.
  */
 import * as Y from 'yjs';
-import { cleanFootNote, noteIdFor, type FootNote } from '../textmarks';
+import { cleanFootNote, diffText, MARK_LIMITS, noteIdFor, type FootNote } from '../textmarks';
 
 /** The attribute of a footnote's mark. */
 export const FN_ATTR = 'fn';
@@ -93,7 +93,12 @@ function liveKey(doc: Y.Doc, id: string): string {
   return key;
 }
 
-const hasRecords = (doc: Y.Doc, key: string): boolean => anchors(doc).has(key) || anchors(doc).has(key + BASE);
+const hasRecords = (doc: Y.Doc, key: string): boolean => anchorOf(doc, key) !== null;
+/** Whether the footnote is in the document and nobody deleted it (it may be in a paragraph that is gone). */
+export const isLive = (doc: Y.Doc, id: string): boolean => {
+  const key = liveKey(doc, id);
+  return key === id || hasRecords(doc, key);
+};
 
 interface Anchor {
   c: CharId;
@@ -138,6 +143,8 @@ interface Placed {
   n: FootNote;
   pos: number;
   exact: boolean;
+  /** Its character went with its element (moved by a collaborator who didn't know the footnote): only the place is known. */
+  orphan?: boolean;
 }
 /** The footnotes with a record, by the text they are in. */
 export type NoteIndex = ReadonlyMap<Y.Text, Placed[]>;
@@ -160,6 +167,7 @@ export function noteIndex(doc: Y.Doc): NoteIndex {
     if (yt && m && (m._item?.deleted || (m.parent === doc.getArray('blocks') && shown.get(blockOf(yt)) !== yt))) yt = null;
     let pos = a.at;
     let exact = false;
+    let orphan = false;
     if (yt && it) {
       pos = 0;
       for (const x of itemsOf(yt)) {
@@ -169,10 +177,14 @@ export function noteIndex(doc: Y.Doc): NoteIndex {
       exact = isText(it);
       // Gone: the place it was at – right after the text before it.
       pos = exact ? pos + a.c[1] - it.id.clock : Math.max(0, pos - 1);
-    } else yt = shown.get(a.block) ?? null;
+    } else {
+      yt = shown.get(a.block) ?? null;
+      orphan = true;
+    }
     if (!yt) continue;
     const l = out.get(yt) ?? [];
-    l.push({ key, n, pos, exact });
+    if (l.length >= MARK_LIMITS.perText) continue;
+    l.push({ key, n, pos, exact, ...(orphan ? { orphan } : {}) });
     out.set(yt, l);
   }
   return out;
@@ -234,33 +246,75 @@ function setAnchor(doc: Y.Doc, key: string, c: CharId, block: string, at: number
   if (anchors(doc).get(key) !== v) anchors(doc).set(key, v);
 }
 
-/**
- * Before an edit of a text from before the records (in its transaction): its footnotes get theirs. One mark in more
- * elements (two copies of a paragraph kept): the first keeps the id, each other one the id validation shows it with.
- */
-export function convertNotes(yt: Y.Text) {
-  const doc = yt.doc;
-  if (!doc) return;
-  const old = marksIn(yt).filter((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key));
-  if (!old.length) return;
-  const all = [...shownTexts(doc)].map(([block, t]) => ({ block, t, marks: marksIn(t), ids: charIds(charRuns(t)) }));
-  if (!all.some((x) => x.t === yt)) all.push({ block: blockOf(yt), t: yt, marks: marksIn(yt), ids: charIds(charRuns(yt)) });
-  for (const { key } of old) {
-    let first = true;
-    for (const x of all) {
-      const m = x.marks.find((k) => k.key === key);
-      if (!m || !x.ids[m.pos]) continue;
-      const k = first ? key : noteIdFor(key, `${x.block}:${m.pos}`, new Set([key]));
-      first = false;
-      if (gone(doc).has(k)) continue;
-      setAnchor(doc, k + BASE, x.ids[m.pos], x.block, m.pos);
-      if (textOf(doc, k) === undefined) texts(doc).set(k + BASE, m.text ?? '');
+/** Whether the document has a footnote known only by its place in an element (`settleOrphans`). */
+export const hasOrphans = (index: NoteIndex): boolean => [...index.values()].some((l) => l.some((x) => x.orphan));
+
+/** Before an edit (in its transaction): footnotes known only by their place get the character standing there now. */
+export function settleOrphans(doc: Y.Doc) {
+  const index = noteIndex(doc);
+  for (const [yt, l] of index) {
+    if (!l.some((x) => x.orphan)) continue;
+    const ids = charIds(charRuns(yt));
+    const at = new Map(notesIn(yt, index).map((x) => [x.key, x.pos]));
+    for (const x of l) {
+      const pos = at.get(x.key);
+      if (x.orphan && pos !== undefined) setAnchor(doc, x.key, ids[pos], blockOf(yt), pos);
     }
   }
 }
 
+/** A copy of an element goes, `kept` stays: the footnotes standing in the copy move to the same place of the kept text. */
+export function rehomeNotes(copy: unknown, kept: unknown) {
+  if (!(copy instanceof Y.Text) || !(kept instanceof Y.Text) || !copy.doc) return;
+  const doc = copy.doc;
+  const from = new Map(charIds(charRuns(copy)).map((c, i) => [charKey(c), i]));
+  const to = charIds(charRuns(kept));
+  if (!to.length) return;
+  const { p, oldEnd, newEnd } = diffText(copy.toString(), kept.toString());
+  for (const k of [...anchors(doc).keys()]) {
+    const key = k.endsWith(BASE) ? k.slice(0, -BASE.length) : k;
+    const a = gone(doc).has(key) ? null : anchorOf(doc, key);
+    const i = a ? from.get(charKey(a.c)) : undefined;
+    if (i === undefined) continue;
+    const j = Math.max(0, Math.min(to.length - 1, i < p ? i : i >= oldEnd ? i + newEnd - oldEnd : newEnd - 1));
+    setAnchor(doc, key, to[j], blockOf(kept), j);
+  }
+}
+
+/**
+ * Before an edit of a document from before the records (in its transaction): the footnotes of the script get theirs. One
+ * mark in more elements (two copies of a paragraph kept): the first keeps the id, each other one the id validation
+ * shows it with.
+ */
+export function convertAll(doc: Y.Doc, also?: Y.Text) {
+  const first = new Set<string>();
+  const todo: { key: string; as: string; c: CharId; block: string; pos: number; text: string }[] = [];
+  const shown = [...shownTexts(doc)];
+  if (also && !shown.some(([, t]) => t === also)) shown.push([blockOf(also), also]);
+  for (const [block, yt] of shown) {
+    const old = marksIn(yt).filter((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key));
+    if (!old.length) continue;
+    const ids = charIds(charRuns(yt));
+    for (const m of old) {
+      const as = first.has(m.key) ? noteIdFor(m.key, `${block}:${m.pos}`, new Set([m.key])) : m.key;
+      first.add(m.key);
+      if (ids[m.pos] && !gone(doc).has(as)) todo.push({ key: m.key, as, c: ids[m.pos], block, pos: m.pos, text: m.text ?? textOf(doc, m.key) ?? '' });
+    }
+  }
+  for (const x of todo) {
+    setAnchor(doc, x.as + BASE, x.c, x.block, x.pos);
+    if (textOf(doc, x.as) === undefined) texts(doc).set(x.as + BASE, x.text);
+  }
+}
+
+/** As `convertAll`, when this text has such a footnote. */
+export function convertNotes(yt: Y.Text) {
+  const doc = yt.doc;
+  if (doc && marksIn(yt).some((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key))) convertAll(doc, yt);
+}
+
 export interface NoteContext {
-  /** The footnotes the local user's project had when it last agreed with the document (id -> text). */
+  /** The footnotes the local user's project had when it last agreed with the document, or that left it with their paragraph (id -> text). */
   known?: ReadonlyMap<string, string>;
   /** The footnotes the local user's project has now, anywhere (a footnote taken to another element isn't deleted). */
   now?: () => ReadonlySet<string>;
