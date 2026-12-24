@@ -1,6 +1,7 @@
 // Reading collaborators' changes in the cloud controller: a SyncReadError is caught, the last valid
 // state is kept, the session keeps running and the next change is read successfully again.
 import './offline-setup';
+import { fakeEl, fakePage, type FakeEl } from './fakepage';
 import { addConflicts, applySharedConflicts, sharedCopyConflict } from '../src/conflicts';
 let recordCopies = false;
 import * as Y from 'yjs';
@@ -125,25 +126,12 @@ await session.stop();
 
 // ==================================================================== the real CloudController
 // A minimal stand-in for the page (only what the controller touches) – test-only, no production API.
-type FakeEl = Record<string, unknown>;
-function fakeEl(): FakeEl {
-  const t: FakeEl = { dataset: {}, style: {}, hidden: false, textContent: '', title: '', classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
-  return new Proxy(t, {
-    get: (o, k) => (k in o ? o[k as string] : typeof k === 'symbol' || k === 'then' ? undefined : () => fakeEl()),
-    set: (o, k, v) => ((o[k as string] = v), true),
-  });
-}
 const els = new Map<string, FakeEl>();
 const elById = (id: string) => {
   if (!els.has(id)) els.set(id, fakeEl());
   return els.get(id)!;
 };
-(globalThis as unknown as { document: unknown }).document = {
-  getElementById: elById,
-  createElement: () => fakeEl(),
-  createTextNode: (t: string) => ({ textContent: t }),
-  body: fakeEl(),
-};
+fakePage(elById);
 // Errors thrown on purpose inside the session's timer end up here (they must not be swallowed).
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));

@@ -2,6 +2,7 @@
 // "Ukončit sdílení" deletes the live copy first, then drops the share of THAT project only – another
 // project opened during the deletion keeps its own share (D-033, G4 C1) – and forgets the local data.
 import './offline-setup';
+import { fakeEl, fakePage } from './fakepage';
 import * as Y from 'yjs';
 import { commitHook, gates, store } from './fakes/firebase';
 import { SyncEngine } from '../src/cloud/engine';
@@ -19,20 +20,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-type FakeEl = Record<string, unknown>;
-function fakeEl(): FakeEl {
-  const t: FakeEl = { dataset: {}, style: {}, hidden: false, textContent: '', title: '', classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
-  return new Proxy(t, {
-    get: (o, k) => (k in o ? o[k as string] : typeof k === 'symbol' || k === 'then' ? undefined : () => fakeEl()),
-    set: (o, k, v) => ((o[k as string] = v), true),
-  });
-}
-(globalThis as unknown as { document: unknown }).document = {
-  getElementById: () => fakeEl(),
-  createElement: () => fakeEl(),
-  createTextNode: (t: string) => ({ textContent: t }),
-  body: fakeEl(),
-};
+const said = fakePage();
 const alerts: string[] = [];
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => alerts.push(String(m));
 (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
@@ -123,6 +111,9 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   priv.info = { pid: pid3, title: 'Můj film', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
   await ctrl.renamed('Film po přejmenování', 'Můj film');
   eq('#566: renamed by the owner – the shared title follows', [store.get(key)?.title, (priv.info as { title: string }).title], ['Film po přejmenování', 'Film po přejmenování']);
+  // Said once the server has it, a moment later (the owner renamed only the file).
+  for (let i = 0; i < 100 && !said.length; i++) await wait(20);
+  eq('#660: … and it is said', said, ['Sdílený projekt se teď jmenuje „\u2068Film po přejmenování\u2069“.']);
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
   await ctrl.renamed('Cizí název', 'Film po přejmenování');
   eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po přejmenování');

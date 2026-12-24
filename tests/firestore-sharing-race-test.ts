@@ -9,6 +9,7 @@
 // Every window = the real ProjectStore, ProjectOpener and CloudController, wired as in src/main.ts, over the
 // in-memory Firestore (tests/fakes/firebase.ts), Web Locks (tests/fakes/locks.ts) and a small fake Tauri.
 import './offline-setup';
+import { fakeEl, fakePage } from './fakepage';
 import * as Y from 'yjs';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { auth, commitHook, gates, held, store as cloudDocs, unavailable } from './fakes/firebase';
@@ -109,24 +110,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[] };
 globalThis.fetch = (() => Promise.reject(new Error('síť je v testu zakázaná'))) as typeof fetch;
 
 // ------------------------------------------------------------------ fake page
-type FakeEl = Record<string, unknown>;
-function fakeEl(): FakeEl {
-  const t: FakeEl = { dataset: {}, style: {}, hidden: false, textContent: '', title: '', classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
-  return new Proxy(t, {
-    get: (o, k) => (k in o ? o[k as string] : typeof k === 'symbol' || k === 'then' ? undefined : () => fakeEl()),
-    set: (o, k, v) => ((o[k as string] = v), true),
-  });
-}
-/** The page with the regions of `announce()` in it. */
-const fakeBody = (): FakeEl => {
-  const say = fakeEl();
-  say.classList = { contains: (c: string) => c === 'sr-say' };
-  say.children = [fakeEl(), fakeEl()];
-  const body = fakeEl();
-  body.children = [say];
-  return body;
-};
-(globalThis as unknown as { document: unknown }).document = { getElementById: () => fakeEl(), createElement: () => fakeEl(), createTextNode: (t: string) => ({ textContent: t }), querySelectorAll: () => [], body: fakeBody() };
+fakePage();
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => void told.push(String(m));
 (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
 
