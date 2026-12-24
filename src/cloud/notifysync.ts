@@ -236,11 +236,15 @@ export class NotifyStore {
     this.take(marks, opened, pending);
   }
 
-  /** A marked file of this device nobody is written at (kept by an older version, a refused write): the last account's. */
+  /**
+   * A marked file of this device nobody is written at: kept by the version before = the last account's; since then
+   * (the storage refused it) nobody knows whose – so nobody's document.
+   */
   private ownFiles() {
     const by = readMadeBy();
+    const who = readKey(MADE_BY_KEY) === null ? this.who : SEVERAL;
     const files = Object.entries(this.device).filter(([k, v]) => k.startsWith('l:') && v.t > 0 && !by[k]);
-    if (files.length) writeMadeBy({ ...Object.fromEntries(files.map(([k]) => [k, this.who])), ...by }, this.device);
+    if (files.length) writeMadeBy({ ...Object.fromEntries(files.map(([k]) => [k, who])), ...by }, this.device);
   }
 
   /** The first time this device sees a project: a baseline (never uploaded) – the device's, for every account on it. */
@@ -350,17 +354,19 @@ export class NotifyStore {
     this.own = new Set([...new Set([...readIds(keyOf(OPENED_KEY, this.who)), ...this.own])].slice(-OPENED_MAX));
   }
 
+  /** Whose the files' marks are, refused by the storage before: written with what another window stored (its files known already). */
+  private joinMadeBy() {
+    if (!unsaved.has(MADE_BY_KEY)) return;
+    const here = readMadeBy();
+    unsaved.delete(MADE_BY_KEY);
+    const there = readMadeBy();
+    const both = Object.entries(here).map(([k, who]) => [k, there[k] && there[k] !== who ? SEVERAL : who]);
+    writeMadeBy({ ...there, ...Object.fromEntries(both) }, this.device);
+  }
+
   /** Another window of the app changed `key` (the `storage` event): taken over – never another account's marks. */
   reloadLocal(key: string = STATE_KEY) {
     this.settle();
-    if ((key === STATE_KEY || key === MADE_BY_KEY) && unsaved.has(MADE_BY_KEY)) {
-      // Whose the files' marks are, refused here before: together with what the other window stored.
-      const here = readMadeBy();
-      unsaved.delete(MADE_BY_KEY);
-      const there = readMadeBy();
-      const both = Object.entries(here).map(([k, who]) => [k, there[k] && there[k] !== who ? SEVERAL : who]);
-      writeMadeBy({ ...there, ...Object.fromEntries(both) }, mergeStates(this.device, readDevice()));
-    }
     // Signed out here: an account signed in in another window is the last one now.
     const holder = key === ACCOUNT_KEY && !this.backend.user() ? readKey(ACCOUNT_KEY) : null;
     if (holder && holder !== this.who) this.enter(holder);
@@ -369,6 +375,7 @@ export class NotifyStore {
       const again = unsaved.delete(key);
       this.reread();
       if (again) key === STATE_KEY ? this.storeDevice() : key === keyOf(STATE_KEY, this.who) ? this.storeMine() : this.storeOpened([]);
+      if (key === STATE_KEY) this.joinMadeBy();
     } else return;
     this.onChange();
   }

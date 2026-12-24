@@ -444,6 +444,18 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   eq('… nothing of A for B’s document', ['p:x', 'p:y', 'p:both'].map((k) => s.get(k)), [undefined, undefined, undefined]);
 }
 
+// The author of one file's mark was never stored (refused, the app closed): nobody's document.
+{
+  const d = new Device();
+  mem.set(ACCOUNT_KEY, 'B');
+  mem.set(STATE_KEY, JSON.stringify({ 'l:x': real(400, 'none', 50), 'l:y': real(1, 'none', 60) }));
+  mem.set(MADE_BY_KEY, JSON.stringify({ 'l:y': 'B' }));
+  const s = d.stores[d.open('B')];
+  s.carry('l:x', 'p:x', false);
+  s.carry('l:y', 'p:y', false);
+  eq('an unknown author: the state stays at the file, never in a document', [s.get('l:x')?.m, s.get('p:x'), s.get('p:y')?.m], ['none', undefined, 'none']);
+}
+
 // ---- the marks kept by the version before: the last account's
 {
   const old = (uid: string | null, room = Infinity) => {
