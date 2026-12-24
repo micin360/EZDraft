@@ -231,6 +231,9 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     else if (m && !b && !inMerged) conflicts.set(pl.item, 'branchDeleted');
     else if (!m && b && !inMerged) conflicts.set(pl.item, 'mainDeleted');
   }
+  // Deleted in the branch, moved in the main version: merge3 keeps it without a word – decided in the preview (#580).
+  const inBase = new Set(b0.blocks.map((x) => x.id));
+  for (const r of merged.blocks) if (!conflicts.has(r.id) && inBase.has(r.id) && M.has(r.id) && !Br.has(r.id)) conflicts.set(r.id, 'branchDeleted');
   // A safety net: a paragraph merge3 left with a marker of the other version (e.g. a part of a split
   // paragraph) is a conflict too – the marked text never stays in the script.
   const synth = new Map<string, { main: Block; branch: Block }>();
@@ -263,7 +266,8 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     const at = merged.blocks.findIndex((x) => x.id === id);
     // The text and type of the main version, the rest (synopsis, colour, dual) as merged.
     if (kind === 'both') merged.blocks[at] = { ...merged.blocks[at], text: m.text, type: m.type };
-    else insertAfterPrev(merged.blocks, mainOrder, clone(m));
+    else if (at < 0) insertAfterPrev(merged.blocks, mainOrder, clone(m));
+    else merged.blocks[at] = clone(m);
     if (main.revisions.marks[id]) marks[id] = clone(main.revisions.marks[id]);
     else delete marks[id];
   }

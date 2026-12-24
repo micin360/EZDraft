@@ -51,7 +51,7 @@ function editOther(p: Project, who: 'H' | 'V') {
 function ends(h: Did, v: Did, c: Pick3): 'script' | 'alt' | 'main' | null {
   if (v === 'nic') return null;
   if (v === 'nový') return c === 'Hlavní' ? 'main' : 'script';
-  if (v === 'smazal') return h === 'smazal' ? null : h === 'změnil' ? (c === 'Větev' ? 'script' : 'main') : c === 'Hlavní' ? 'main' : 'script';
+  if (v === 'smazal') return h === 'smazal' ? null : h === 'změnil' || h === 'přesunul' ? (c === 'Větev' ? 'script' : 'main') : c === 'Hlavní' ? 'main' : 'script';
   if (v === 'přesunul') return h === 'smazal' ? null : c === 'Hlavní' ? 'main' : 'script';
   // changed in the branch: a conflict when the main version changed or deleted it too
   if (h === 'změnil' || h === 'smazal') return c === 'Hlavní' ? 'main' : c === 'Větev' ? 'script' : 'alt';

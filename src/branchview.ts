@@ -122,7 +122,7 @@ const date = (t: number) => (t ? new Date(t).toLocaleDateString('cs-CZ') : '');
 const KIND_LABEL: Record<MergeItem['kind'], string> = { add: 'Přidáno ve větvi', del: 'Smazáno ve větvi', chg: 'Změněno ve větvi', move: 'Přesunuto ve větvi', conflict: 'Konflikt' };
 const CONFLICT_LABEL = {
   both: 'Změněno v hlavní verzi i ve větvi',
-  branchDeleted: 'Změněno v hlavní verzi, ve větvi smazáno',
+  branchDeleted: 'Změněno nebo přesunuto v hlavní verzi, ve větvi smazáno',
   mainDeleted: 'Smazáno v hlavní verzi, ve větvi změněno',
 } as const;
 const CHOICE_LABEL: Record<Choice, string> = { accept: 'Přijmout', reject: 'Odmítnout', main: 'Hlavní verze', branch: 'Z větve', both: 'Obojí' };
