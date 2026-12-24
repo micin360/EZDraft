@@ -746,7 +746,8 @@ const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
  * invitation deleted in one write, confirmed by the server (needs a connection). InviteGoneError = it no
  * longer waits (revoked, sharing ended) – the invitation left over is removed then (best effort).
  */
-export async function answerInvite(user: CloudUser, pid: string, answer: 'joined' | 'declined'): Promise<void> {
+/** `trusted`: false once another account was signed in meanwhile – a refusal may be about that one, nothing is concluded (D-215). */
+export async function answerInvite(user: CloudUser, pid: string, answer: 'joined' | 'declined', trusted: () => boolean = () => true): Promise<void> {
   const email = verifiedEmail(user);
   if (!email) throw new Error('Pozvánku přijme jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
@@ -759,6 +760,7 @@ export async function answerInvite(user: CloudUser, pid: string, answer: 'joined
     }, SERVER_WAIT_MS, same);
   } catch (e) {
     same();
+    if (!trusted()) throw new AccountChangedError();
     const code = errCode(e);
     if (code !== 'permission-denied' && code !== 'not-found') throw e;
     // Not waiting any more: the rules let the invited account remove what is left of it.

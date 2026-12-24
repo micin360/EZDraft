@@ -34,13 +34,13 @@ const until = async (f: () => unknown, s = 60) => {
 };
 
 const { SyncEngine } = await import('../src/cloud/engine');
-const { db, putDoc, shareKey } = await import('../src/local/db');
+const { claimLegacy, db, putDoc, shareKey } = await import('../src/local/db');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 const { ProjectsHub } = await import('../src/hub');
 const { abandon, abandoned } = await import('../src/cloud/abandoned');
 const { sweepAbandoned } = await import('../src/cloud/firestore');
-const { NO_ACCESS_LINK, NO_ACCESS_NEVER } = await import('../src/cloud/transport');
+const { NO_ACCESS_LINK, NO_ACCESS_NEVER, NO_ACCESS_PEOPLE } = await import('../src/cloud/transport');
 
 const ME = { uid: 'uM', name: 'Marie', email: 'm@example.com', photo: null, verified: true };
 auth.uid = ME.uid;
@@ -825,7 +825,8 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     await secs(3);
     sign(JINY);
     sign(ME);
-    commitHook.fn = () => 'denied';
+    let sent = 0;
+    commitHook.fn = () => (++sent === 1 ? 'denied' : 'ok');
     answer();
     await secs(3);
     commitHook.fn = null;
@@ -978,7 +979,11 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     await secs(3);
     // The rest of the copy not deleted: „Zopakovat úklid?“ agreed to under another account.
     let n = 0;
-    commitHook.fn = (_n, paths) => (paths.includes(`projects/${pid}`) && ++n >= 2 ? 'denied' : 'ok');
+    commitHook.fn = (_n, paths) => {
+      if (!paths.includes(`projects/${pid}`) || ++n < 2) return 'ok';
+      store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'view' }); // the other account could read it
+      return 'denied';
+    };
     const questions = await agreedLate(() => go(ctrl.stopSharing()), 2);
     commitHook.fn = null;
     eq('sharing off, the tidying agreed to after the account changed: nothing more sent', [questions, n, open.share?.pid === pid, store.has(`projects/${pid}`), alerts.splice(0)], [2, 2, true, true, []]);
@@ -1050,6 +1055,56 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     eq('… removed once its account is back', [abandoned(ME.uid).has(LEFT), store.has(`projects/${LEFT}`)], [false, false]);
   }
   {
+    // The server already takes the requests as another account's, the app is told a moment later: nothing said.
+    for (const what of ['off', 'on'] as const) {
+      await begin(what === 'off');
+      net.how = 'silent';
+      const p = what === 'off' ? ctrl.stopSharing() : ctrl.startSharing();
+      await secs(3);
+      auth.uid = JINY.uid;
+      auth.email = JINY.email;
+      answer();
+      await go(p);
+      await secs(1);
+      eq(`sharing ${what}, the change of the account found out by a request: nothing said`, [alerts.splice(0), says(), !!open.share], [[], '', what === 'off']);
+      sign(JINY);
+      sign(ME);
+      await secs(3);
+      if (what === 'off') await go(ctrl.stopSharing());
+    }
+    // Told of the account twice (the sign-in and Firebase): its project connects once.
+    await begin(true);
+    sign(null);
+    await secs(3);
+    const real = ctrl.openCloud.bind(ctrl);
+    let times = 0;
+    ctrl.openCloud = (...a) => (times++, real(...a));
+    const h = ctrl as unknown as { watching: boolean; accountHost(): { signedIn(u: unknown): Promise<void> } };
+    h.watching = true;
+    auth.uid = ME.uid;
+    auth.email = ME.email;
+    await go(h.accountHost().signedIn(ME));
+    await secs(3);
+    sign(ME);
+    await secs(3);
+    ctrl.openCloud = real;
+    eq('signed in again: the own shared project connects by itself, once', [times, ctrl.active], [1, true]);
+    // Back while its live copy is still being deleted: not connected to it meanwhile.
+    net.how = 'silent';
+    const p = ctrl.stopSharing();
+    await secs(3);
+    sign(JINY);
+    ctrl.openCloud = (...a) => (times++, real(...a));
+    sign(ME);
+    await secs(3);
+    const meanwhile = times;
+    answer();
+    await go(p);
+    await secs(3);
+    ctrl.openCloud = real;
+    eq('sharing off, back while it is being deleted: connected only after it ended', [meanwhile, open.share ?? null, ctrl.active], [1, null, false]);
+  }
+  {
     // Questions agreed to only after another account signed in.
     await begin();
     store.set(`teams/${BY_MAIL}`, { people: [ME.email, JINY.email], roles: { [ME.email]: 'editor', [JINY.email]: 'editor' }, joined: [ME.email, JINY.email], declined: [] });
@@ -1092,6 +1147,16 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     off([ME.uid]);
     await go(ctrl.openCloud(LINKED));
     eq('link switched off, a copy in this device: said that it stays', alerts.splice(0), [FAILED + NO_ACCESS_LINK]);
+    // The same with the copy an earlier version kept (its keys without the account).
+    for (const k of ['y', 'share']) {
+      const row = (await go(db.docs.toArray())).find((r) => r.key.startsWith(`${k}:`) && r.key.endsWith(LINKED))!;
+      await go(db.docs.delete(row.key));
+      await go(db.docs.put({ ...row, key: `${k}:${LINKED}` }));
+    }
+    claimLegacy(ME.uid);
+    off([]);
+    await go(ctrl.openCloud(LINKED));
+    eq('… also a copy kept by an earlier version', alerts.splice(0), [FAILED + NO_ACCESS_PEOPLE]);
     await go(ctrl.leave());
   }
   {
