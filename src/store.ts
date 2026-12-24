@@ -192,12 +192,21 @@ export async function readScriptText(path: string): Promise<string> {
 }
 
 /** Where the open project is bound and the state of its saving – taken before opening another one. */
+/** Another window forced editing of a shared local file away (#53, D-203): nothing is written. */
+class LockGone extends Error {
+  constructor(readonly key: string) {
+    super('úpravy převzalo jiné okno');
+  }
+}
+
 export interface StoreSnapshot {
   loc: Location;
   /** The account a Drive project was opened under (D-080). */
   driveAccount?: string | null;
   /** The project was edited here (its lock held, its content loaded under it – D-071). */
   ownLock?: boolean;
+  /** The edit lock of a shared project's local file (D-203). */
+  sharedKey?: string | null;
   name: string;
   pending: boolean;
   savedAt: number;
@@ -1564,12 +1573,96 @@ export class ProjectStore {
 
   // ------------------------------------------------------------------ project lock (D-071)
 
-  private get driveKey(): string | null {
-    return this.loc.kind === 'drive' ? `drive:${this.loc.fileId}` : null;
+  /** The edit lock of the open project: a Drive project's, or a shared local file's (D-203); null = every window edits (D-074). */
+  get editKey(): string | null {
+    return this.loc.kind === 'drive' ? `drive:${this.loc.fileId}` : this.loc.kind === 'local' ? this.localEdit : null;
+  }
+
+  /**
+   * The lock key of the open local file when its project is shared (#581, D-203); null = not shared. Two live
+   * windows with one file would bring each other's text into the shared document twice – by the file and live.
+   */
+  private localEdit: string | null = null;
+
+  /** Another window edits the project at `loc` now (its edit lock). Unknown = false (opening decides again). */
+  async editedElsewhere(loc: Location): Promise<boolean> {
+    const k = loc.kind === 'drive' ? `drive:${loc.fileId}` : loc.kind === 'local' ? localLockKey(loc.dir, loc.file) : null;
+    return !!k && !!this.locks && (await this.locks.editedElsewhere()).has(k);
+  }
+
+  /**
+   * Sharing of the open project is being turned on here (D-203): a local file is edited by this window only from
+   * now on (the others turn read-only, `sharedElsewhere`). False = another window shares it, or the project changed.
+   */
+  async claimShared(): Promise<boolean> {
+    const loc = this.loc;
+    if (!this.locks || loc.kind !== 'local' || this.localEdit) return !this.readOnly;
+    const k = localLockKey(loc.dir, loc.file);
+    const ok = await this.locks.acquire(k, 300);
+    if (this.loc !== loc || this.localEdit) {
+      if (ok && this.editKey !== k) this.locks.release(k);
+      return false;
+    }
+    if (!ok) return false;
+    this.localEdit = k;
+    this.loadedOwn = true; // what is shown is this window's own work, as saved until now
+    this.lockFree = false;
+    this.lockNote = 'opened';
+    this.lockChanged();
+    return true;
+  }
+
+  /** Sharing ended here (D-203): once the file says so too, a local file may be edited in every window again (D-074). */
+  async unshared(): Promise<void> {
+    const k = this.localEdit;
+    const still = () => this.localEdit === k && this.lockState === 'own' && !this.host.project().share;
+    if (!k || !still() || !(await this.saveCurrent(still)) || !still()) return;
+    this.localEdit = null;
+    this.loadedOwn = false;
+    this.locks?.release(k);
+    this.lockChanged();
+  }
+
+  /**
+   * Another window shares the local file open here, not shared until now (D-203): what was typed is saved into the
+   * file first (that window merges it), then read-only. Not saved = kept as a copy, as after a forced take-over.
+   */
+  private async sharedElsewhere(key: string) {
+    const loc = this.loc;
+    const here = () => this.loc === loc && !this.localEdit;
+    this.host.prepareHandOver?.();
+    const ok = await this.flush(here).catch(() => false);
+    if (!here()) return;
+    this.localEdit = key;
+    if (!ok || this.pending) {
+      this.loadedOwn = true;
+      return this.lockLost(key);
+    }
+    this.loadedOwn = false;
+    this.lockFree = false;
+    this.lockNote = 'opened';
+    this.watchLock();
+    this.lockChanged();
+  }
+
+  /** The open local file was renamed to `l` in this window: its lock follows (never without one in between). */
+  private async moveEditLock(l: Location & { kind: 'local' }) {
+    const old = this.localEdit;
+    const next = localLockKey(l.dir, l.file);
+    if (!this.locks || !old || this.loc !== l || next === old) return;
+    const ok = await this.locks.acquire(next, 300);
+    if (this.loc !== l || this.localEdit !== old) {
+      if (ok && this.editKey !== next) this.locks.release(next);
+      return;
+    }
+    this.localEdit = next;
+    this.locks.release(old);
+    if (!ok) this.watchLock();
+    this.lockChanged();
   }
 
   get lockState(): LockState {
-    const k = this.driveKey;
+    const k = this.editKey;
     if (!this.locks || !k) return 'none';
     if (!this.locks.holds(k)) return this.lockFree ? 'free' : 'elsewhere';
     if (!this.loadedOwn) return 'taking';
@@ -1669,10 +1762,10 @@ export class ProjectStore {
 
   /** Read-only: learn when nobody edits the project any more (offered „Pokračovat v úpravách“). */
   private watchLock() {
-    const k = this.driveKey;
+    const k = this.editKey;
     if (!this.locks || !k || this.locks.holds(k)) return;
     this.locks.watchFree(k, () => {
-      if (this.driveKey !== k || this.locks?.holds(k)) return;
+      if (this.editKey !== k || this.locks?.holds(k)) return;
       this.lockFree = true;
       this.lockChanged();
     });
@@ -1680,18 +1773,21 @@ export class ProjectStore {
 
   /** Another window took the project's lock: nobody's offer to continue holds any more (D-071). */
   private lockTaken(key: string) {
-    if (this.driveKey !== key || !this.lockFree || this.locks?.holds(key)) return;
+    // The local file open here is shared by another window from now on (D-203).
+    if (this.loc.kind === 'local' && !this.localEdit && localLockKey(this.loc.dir, this.loc.file) === key) return void this.sharedElsewhere(key);
+    if (this.editKey !== key || !this.lockFree || this.locks?.holds(key)) return;
     this.lockFree = false;
     this.watchLock();
     this.lockChanged();
   }
 
-  /** Takes the lock of the open Drive project when free (a backup bound to it at start-up). True = may write. */
+  /** Takes the lock of the open project when free (a backup bound to it at start-up). True = may write. */
   async claimLock(): Promise<boolean> {
-    const k = this.driveKey;
+    if (this.locks && this.loc.kind === 'local' && !this.localEdit && this.host.project().share) this.localEdit = localLockKey(this.loc.dir, this.loc.file);
+    const k = this.editKey;
     if (!this.locks || !k) return true;
     const ok = await this.locks.acquire(k, 300);
-    if (this.driveKey !== k) {
+    if (this.editKey !== k) {
       if (ok) this.locks.release(k); // another project opened meanwhile
       return false;
     }
@@ -1709,13 +1805,13 @@ export class ProjectStore {
    * then it stays read-only ('taking').
    */
   async takeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
-    const k = this.driveKey;
+    const k = this.editKey;
     if (!this.locks || !k) return { ok: true };
     const keep = await this.keepLostWork();
     if (keep) return { ok: false, why: keep };
-    if (this.driveKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
+    if (this.editKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     const r = await this.locks.takeOver(k);
-    if (this.driveKey !== k) {
+    if (this.editKey !== k) {
       if (r.ok) this.locks.release(k);
       return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     }
@@ -1732,13 +1828,13 @@ export class ProjectStore {
    * app's: what it saves later is merged with the work here (D-096), not refused.
    */
   get forceAware(): boolean {
-    const k = this.driveKey;
+    const k = this.editKey;
     return !!k && !!this.locks?.holderAware(k);
   }
 
   /** Editing can be forced over from a window that doesn't answer (#53). */
   get canForce(): boolean {
-    return !!this.locks?.canForce && !!this.driveKey;
+    return !!this.locks?.canForce && !!this.editKey;
   }
 
   /**
@@ -1747,13 +1843,13 @@ export class ProjectStore {
    * after `takeOver`).
    */
   async forceTakeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
-    const k = this.driveKey;
+    const k = this.editKey;
     if (!this.locks || !k) return { ok: true };
     const keep = await this.keepLostWork();
     if (keep) return { ok: false, why: keep };
-    if (this.driveKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
+    if (this.editKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     const r = await this.locks.forceTakeOver(k);
-    if (this.driveKey !== k) {
+    if (this.editKey !== k) {
       if (r.ok) this.locks.release(k);
       return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     }
@@ -1787,8 +1883,11 @@ export class ProjectStore {
    * transaction of a write. False = another window forced editing away: nothing is written.
    */
   private async genOk(loc: Location): Promise<boolean> {
-    if (!this.locks || loc.kind !== 'drive') return true;
-    const k = `drive:${loc.fileId}`;
+    return loc.kind !== 'drive' || this.genKept(`drive:${loc.fileId}`);
+  }
+
+  private async genKept(k: string | null): Promise<boolean> {
+    if (!this.locks || !k) return true;
     const mine = this.locks.genOf(k);
     if (mine === undefined) return true; // never learned here: as before
     const now = (await db.docs.get(lockGenKey(k)))?.content;
@@ -1801,7 +1900,7 @@ export class ProjectStore {
    * as a conflict copy (the device's copies, D-097), else the window keeps it and asks for Save as.
    */
   private async lockLost(key: string) {
-    if (this.driveKey !== key || (this.lockNote === 'lost' && !this.loadedOwn)) return;
+    if (this.editKey !== key || (this.lockNote === 'lost' && !this.loadedOwn)) return;
     clearTimeout(this.timer);
     this.timer = 0;
     if (this.locks?.holds(key)) this.locks.release(key);
@@ -1813,10 +1912,10 @@ export class ProjectStore {
     this.lockChanged();
     // A save running now is refused (the generation): it leaves the work pending – kept by the copy.
     if (this.saving) await this.saving.catch(() => false);
-    if (this.driveKey !== key) return;
+    if (this.editKey !== key) return;
     if (this.pending) {
       const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(this.host.project(), LOST_COPY_WHY).catch(() => false) : false;
-      if (this.driveKey !== key) return;
+      if (this.editKey !== key) return;
       const ok = kept === true || (typeof kept === 'object' && 'name' in kept);
       this.lostCopy = ok ? 'copy' : 'failed';
       if (ok) {
@@ -1830,10 +1929,10 @@ export class ProjectStore {
     await this.host.afterHandOver?.().catch(() => undefined);
   }
 
-  /** Gives the lock of `fileId` up when it is held but its content not loaded (taking over ended without loading). */
-  releaseLock(fileId: string) {
-    const k = this.driveKey;
-    if (!this.locks || k !== `drive:${fileId}` || !this.locks.holds(k) || this.loadedOwn) return;
+  /** Gives the lock `key` (`editKey`) up when it is held but its content not loaded (taking over ended without loading). */
+  releaseLock(key: string) {
+    const k = this.editKey;
+    if (!this.locks || !k || k !== key || !this.locks.holds(k) || this.loadedOwn) return;
     clearTimeout(this.timer);
     this.timer = 0;
     this.pending = false;
@@ -1844,14 +1943,14 @@ export class ProjectStore {
 
   /** Another window asks for editing: what was typed is saved first; refused when it can't be. */
   private async handOver(key: string): Promise<{ ok: true } | { ok: false; why: string }> {
-    if (this.driveKey !== key) return { ok: true };
+    if (this.editKey !== key) return { ok: true };
     const why = this.host.prepareHandOver?.() ?? null;
     if (why) return { ok: false, why };
     this.handing = true;
     this.lockChanged();
     let ok = true;
     try {
-      ok = await this.flush(() => this.driveKey === key);
+      ok = await this.flush(() => this.editKey === key);
     } catch {
       ok = false;
     }
@@ -1866,7 +1965,7 @@ export class ProjectStore {
   /** Editing went to another window: read-only now (its live session ended before the other window starts). */
   private async handedOver(key: string) {
     this.handing = false;
-    if (this.driveKey !== key) return;
+    if (this.editKey !== key) return;
     this.loadedOwn = false;
     this.lockNote = 'handed';
     this.lockFree = false;
@@ -1886,10 +1985,11 @@ export class ProjectStore {
     return 'Neuloženo';
   }
 
-  set(loc: Location, name: string) {
+  /** `sharedKey`: the edit lock of a local file whose project is shared (D-203). */
+  set(loc: Location, name: string, sharedKey: string | null = null) {
     // The previous project's lock is given up (another window may edit it now, D-071).
-    const prevKey = this.driveKey;
-    const nextKey = loc.kind === 'drive' ? `drive:${loc.fileId}` : null;
+    const prevKey = this.editKey;
+    const nextKey = loc.kind === 'drive' ? `drive:${loc.fileId}` : loc.kind === 'local' ? sharedKey : null;
     if (this.locks && prevKey && prevKey !== nextKey) {
       this.locks.release(prevKey);
       this.locks.stopWatch(prevKey);
@@ -1902,6 +2002,7 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     this.loc = loc;
+    this.localEdit = loc.kind === 'local' ? sharedKey : null;
     this.name = name;
     this.pending = false;
     this.error = null;
@@ -1925,7 +2026,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase };
+    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', sharedKey: this.localEdit, name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error, restoredBase: this.restoredBase };
   }
 
   /**
@@ -1946,15 +2047,17 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     // The lock of a project bound meanwhile is given up (D-071).
-    const cur = this.driveKey;
-    const back = s.loc.kind === 'drive' ? `drive:${s.loc.fileId}` : null;
+    const cur = this.editKey;
+    // Renamed meanwhile (#52): back to where the file is now, never to the old path.
+    const moved = locKeyOf(s.loc) ? this.moves.get(locKeyOf(s.loc)!) : undefined;
+    const to = moved?.loc ?? s.loc;
+    const back = to.kind === 'drive' ? `drive:${to.fileId}` : to.kind === 'local' && s.sharedKey ? localLockKey(to.dir, to.file) : null;
     if (this.locks && cur && cur !== back) {
       this.locks.release(cur);
       this.locks.stopWatch(cur);
     }
-    // Renamed meanwhile (#52): back to where the file is now, never to the old path.
-    const moved = locKeyOf(s.loc) ? this.moves.get(locKeyOf(s.loc)!) : undefined;
-    this.loc = moved?.loc ?? s.loc;
+    this.loc = to;
+    this.localEdit = to.kind === 'local' ? back : null;
     this.name = moved?.name ?? s.name;
     this.driveAccount = s.driveAccount ?? null;
     this.savedAt = s.savedAt;
@@ -2103,6 +2206,11 @@ export class ProjectStore {
         return true;
       } catch (e) {
         if (this.loc !== loc) return false;
+        // Another window forced editing away (#53, D-203): nothing written – the work is kept as a copy.
+        if (e instanceof LockGone) {
+          void this.lockLost(e.key);
+          return false;
+        }
         // The file was written by a newer app meanwhile (#128): this save's content kept as a copy, the window read-only.
         if (e instanceof NewerVersion && loc.kind === 'local') return await this.newerFile(loc, `${loc.dir}/${loc.file}`);
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? (this.host.accessNeeded ? FORBIDDEN_MSG : FORBIDDEN_NO_GATE_MSG) : errMsg(e);
@@ -2725,7 +2833,11 @@ export class ProjectStore {
     const path = await join(dir, file);
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
+    /** A shared project's file (D-203): written only while its lock is this window's. */
+    const edit = !fresh && this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.localEdit : null;
     const content = await this.localIo(dir, file, async () => {
+      // Checked under the file's short lock: a window that took editing over reads the file under it, after this write.
+      if (edit && !(await this.genKept(edit))) throw new LockGone(edit);
       if (fresh) {
         // A new project file (createLocal): no base of an earlier file here counts; one already there
         // (another window / app instance created it meanwhile) is never overwritten.
@@ -2805,6 +2917,9 @@ export class ProjectStore {
             const disk = await readTextFile(path);
             // Written by a newer app meanwhile (#128): never merged or written over.
             if (tooNewJson(disk)) throw new NewerVersion();
+            // Shared by another window since (#581): this window's save never takes the sharing out of the file.
+            const theirs = tryParse(disk)?.share;
+            if (theirs && !toWrite.share && !tryParse(base.content)?.share) toWrite = { ...toWrite, share: theirs };
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
             // A file that isn't a project (damaged, #27) is never merged: the command reports it.
             // A branch's base moved meanwhile (#507) counts as a difference: merged in, never written over.
@@ -3030,7 +3145,7 @@ export class ProjectStore {
       if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       // … and only when it was opened under the account delivering now (G4 Z5).
-      const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own' && this.driveAccount === uid;
+      const mine = L.holds(key) && this.editKey === key && this.lockState === 'own' && this.driveAccount === uid;
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       // One line of saves per file for the signed-in account: its own snapshots and those without an
@@ -3190,7 +3305,7 @@ export class ProjectStore {
     const { uid, fileId } = t;
     if (currentAccount() !== uid) return 'account';
     const key = `drive:${fileId}`;
-    if (this.driveKey === key) return 'open';
+    if (this.editKey === key) return 'open';
     if (this.openingKeys.has(key)) return 'busy';
     const L = this.locks;
     const had = !!L?.holds(key);
@@ -3207,15 +3322,15 @@ export class ProjectStore {
       if (r === 'discarded') L.dropped(key);
       return r;
     } finally {
-      if (L && !had && this.driveKey !== key) L.release(key);
+      if (L && !had && this.editKey !== key) L.release(key);
     }
   }
 
   /** Another window discarded this project's unsent changes (#78): shown here read-only, kept as an unsaved project. */
   private async droppedElsewhere(key: string) {
-    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    if (this.editKey !== key || this.locks?.holds(key)) return;
     while (this.saving) await this.saving.catch(() => false);
-    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    if (this.editKey !== key || this.locks?.holds(key)) return;
     this.set({ kind: 'memory' }, this.name);
     this.host.droppedElsewhere?.();
     this.host.changed();
@@ -3446,8 +3561,15 @@ export class ProjectStore {
     p.rev = nextRev(p);
     // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
     await this.writeLocal(u.dir, file, p, true);
-    if (still && !still()) throw new StaleOpen();
-    this.set({ kind: 'local', dir: u.dir, file }, u.name);
+    // The sharing goes with the project: the new file is edited by this window only (D-203).
+    const key = this.locks && p.share ? localLockKey(u.dir, file) : null;
+    const own = !!key && (await this.locks!.acquire(key, 300));
+    if (still && !still()) {
+      if (key && this.editKey !== key) this.locks!.release(key);
+      throw new StaleOpen();
+    }
+    this.set({ kind: 'local', dir: u.dir, file }, u.name, key);
+    this.loadedOwn = own;
     this.newerAt.delete(`local:${u.dir}/${file}`);
     this.host.setRev(p.rev);
     this.lockChanged();
@@ -3571,18 +3693,47 @@ export class ProjectStore {
     };
     // Read under the file's short lock (#52: never in the middle of another window's write or rename);
     // another window not finishing it -> read without the lock, as before (the base never newer than the content).
-    const { content, version, older } = await this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
-    tellOlder(`local:${dir}/${file}`, older);
-    // Bound only after the lock (no wait between binding and loading the content, see above).
-    if (still && !still()) throw new StaleOpen();
-    // The caller decides on the content before anything is bound (#66: a backup opened unsaved instead).
-    if (accept && !accept(content)) throw new Declined();
-    this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
-    // Read again: a newer app's version found before is decided by what is shown now (#128).
-    this.newerAt.delete(`local:${dir}/${file}`);
-    if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
-    this.fileOpened(content);
-    return content;
+    const readIo = () => this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
+    const L = this.locks;
+    const key = localLockKey(dir, file);
+    this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
+    try {
+      let got = await readIo();
+      const { older } = got;
+      // A shared project (#581, D-203): edited by one window, as on Drive – edited elsewhere = opened read-only.
+      let sharedKey: string | null = null;
+      let own = false;
+      if (L && tryParse(got.content)?.share) {
+        own = L.holds(key);
+        if (!own && (own = await L.acquire(key, 250))) got = await readIo(); // what its last window saved before the lock came
+        sharedKey = own && !tryParse(got.content)?.share ? null : key;
+      } else if (L && !L.holds(key) && (await L.editedElsewhere()).has(key)) sharedKey = key; // shared there a moment ago, not saved yet
+      const { content, version } = got;
+      tellOlder(`local:${dir}/${file}`, older);
+      // Bound only after the lock (no wait between binding and loading the content, see above).
+      if (still && !still()) throw new StaleOpen();
+      // The caller decides on the content before anything is bound (#66: a backup opened unsaved instead).
+      if (accept && !accept(content)) throw new Declined();
+      this.set({ kind: 'local', dir, file }, projectNameFromFile(file), sharedKey);
+      // Read again: a newer app's version found before is decided by what is shown now (#128).
+      this.newerAt.delete(`local:${dir}/${file}`);
+      if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
+      this.fileOpened(content);
+      if (sharedKey) {
+        this.loadedOwn = own;
+        if (own) this.lockFree = false;
+        this.lockChanged();
+      }
+      return content;
+    } finally {
+      const n = (this.openingKeys.get(key) ?? 1) - 1;
+      if (n > 0) this.openingKeys.set(key, n);
+      else {
+        this.openingKeys.delete(key);
+        // Not bound to it (failed, declined, overtaken) or not shared any more: the lock is given up.
+        if (L && this.editKey !== key) L.release(key);
+      }
+    }
   }
 
   // ------------------------------------------------------------------ Google Drive
@@ -3640,7 +3791,7 @@ export class ProjectStore {
     // A new file: nobody else edits it (D-071).
     if (this.locks) await this.locks.acquire(`drive:${r.file.id}`, 300);
     if (still && !still()) {
-      if (this.driveKey !== `drive:${r.file.id}`) this.locks?.release(`drive:${r.file.id}`);
+      if (this.editKey !== `drive:${r.file.id}`) this.locks?.release(`drive:${r.file.id}`);
       throw new StaleOpen();
     }
     // Another account signed in meanwhile: the new file is the creating account's (D-080).
@@ -3715,7 +3866,7 @@ export class ProjectStore {
         return await bind(got);
       } catch (e) {
         // Not bound to it and no other opening of it running here: the lock is given up.
-        if (this.driveKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
+        if (this.editKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
         throw e;
       }
     } finally {
@@ -4020,6 +4171,7 @@ export class ProjectStore {
     // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
     await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
+    await this.moveEditLock(nl);
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
     if (half) {
@@ -4059,6 +4211,17 @@ export class ProjectStore {
     // Not set(): what is unsaved stays unsaved (and is saved below).
     this.loc = next;
     this.name = to.name;
+    // The lock watched here is the new path's too (D-203).
+    const was = this.localEdit;
+    if (was && was !== localLockKey(to.dir, to.file)) {
+      this.locks?.stopWatch(was);
+      this.locks?.release(was);
+      this.localEdit = localLockKey(to.dir, to.file);
+      this.loadedOwn = false;
+      this.lockFree = false;
+      this.watchLock();
+      this.lockChanged();
+    }
     if (this.error === FILE_MISSING_MSG) this.error = null;
     this.host.locationMoved?.(to.name);
     if (this.pending) this.changed();

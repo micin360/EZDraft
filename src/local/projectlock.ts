@@ -19,7 +19,9 @@
  * Without Web Locks (old web views, no secure context) or BroadcastChannel nothing changes:
  * `supported` is false and the store behaves as before (every window edits).
  *
- * A local file (issue #52) has no edit lock – every window edits and merges (D-070) – only the short
+ * A local file whose project is shared (#581, D-203) has the same edit lock under its `localLockKey`: two live
+ * windows would bring each other's text into the shared document twice, by the file and live.
+ * Any other local file (issue #52) has no edit lock – every window edits and merges (D-070) – only the short
  * `aidraft:io:local:<path>` around reading the base, merging and writing (`localLockKey`), and a
  * `moved` message when a window renames the project (the others follow it to the new path).
  */

@@ -104,6 +104,10 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
+  /** Before the open project becomes shared (D-203): only this window edits it from now on. False = another one shares it. */
+  claimShared?(): Promise<boolean>;
+  /** The sharing was not turned on after all. */
+  unclaimShared?(): void;
   /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
   shareBlocked?(): string | null;
   /** The Projects page is shown over the open project (its messages wait until it is shown again, #566). */
@@ -1537,8 +1541,12 @@ export class CloudController {
       eng.doc.destroy();
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
-      if (this.loads !== loads || this.requests !== req || this.host.project() !== p) {
+      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
+      const claimed = mine() && (await (this.host.claimShared?.() ?? true));
+      if (!claimed || !mine()) {
+        if (claimed) this.host.unclaimShared?.();
         await deleteCloudProject(pid).catch(() => undefined);
+        if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
         return;
       }
       this.host.setShare({ pid, owner: this.user.uid });

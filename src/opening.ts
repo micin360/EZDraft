@@ -707,6 +707,12 @@ export class ProjectOpener {
     }
     try {
       const p = normalizeProject(data.project);
+      // A shared local file edited in another window (D-203), its file not readable now: unsaved work of the backup
+      // is never bound to it read-only (taking editing over would replace it) – opened unsaved, as a copy.
+      if (loc.kind === 'local' && !detached && p.share && (data.pending || data.dirty) && (await store.editedElsewhere(loc))) {
+        if (!o.still()) return res('stale');
+        detached = 'differs';
+      }
       // #66: a copy of its own shared project, never its sharing (like „Pracovat s kopií“) – what it holds is
       // shown, never sent into the shared project or replaced by it.
       // A backup another window may still write (#66): the same – a copy.
@@ -733,7 +739,7 @@ export class ProjectOpener {
       store.set(loc, name);
       // Bound without reading the file: the version of it the backup was made from, if known (#490).
       store.adoptBackupBase(data.base);
-      // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
+      // Write the backup to the file when possible – a Drive or shared project only when no other window edits it (D-071, D-203).
       if (loc.kind !== 'memory') {
         const mine = await store.claimLock();
         // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
@@ -1145,21 +1151,29 @@ export class ProjectOpener {
    * Editing taken over from another window (D-071): what that window saved is loaded (never this
    * window's older content). Not loaded = the lock given up again. A message when it failed.
    */
-  async reloadTakenOver(fileId: string, name: string): Promise<string | null> {
+  async reloadTakenOver(from: string | { dir: string; file: string }, name: string): Promise<string | null> {
     const { store } = this.h;
+    const key = store.editKey;
     const o = this.h.attempts.begin();
     try {
-      await store.openDrive(fileId, name, o.still, (content) => {
+      const show = (content: string) => {
         this.h.load(normalizeProject(JSON.parse(content)));
         o.done = true;
-      });
+      };
+      if (typeof from === 'string') await store.openDrive(from, name, o.still, show);
+      else {
+        // A shared project's local file (D-203); its size was confirmed when it was opened here.
+        const { join } = await import('@tauri-apps/api/path');
+        const content = await store.openLocal(await join(from.dir, from.file), o.still, undefined, true);
+        if (o.still()) show(content);
+      }
       if (!o.still()) return null;
       this.h.afterOpen();
       return null;
     } catch (e) {
       const quiet = this.h.attempts.overtaken(o, e);
       if (!quiet) this.h.attempts.fail(o);
-      store.releaseLock(fileId); // only while held without the project loaded under it
+      if (key) store.releaseLock(key); // only while held without the project loaded under it
       return quiet ? null : `Úpravy se nepodařilo převzít – projekt nejde znovu načíst.\n${this.h.errMsg(e)}`;
     }
   }

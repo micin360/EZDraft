@@ -130,5 +130,27 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po přejmenování');
 }
 
+// #581 (D-203): sharing is turned on only when no other window of this device edits the project
+{
+  const h = host as unknown as { claimShared?: () => Promise<boolean>; unclaimShared?: () => void };
+  const projects = () => [...store.keys()].filter((k) => /^projects\/[^/]+$/.test(k)).length;
+  open = newProject();
+  priv.info = null;
+  const before = projects();
+  const set = shares.length;
+  let unclaimed = 0;
+  h.unclaimShared = () => void unclaimed++;
+  h.claimShared = async () => false;
+  await ctrl.startSharing();
+  eq('#581: another window has it – not shared, no live copy left', [projects() - before, shares.length - set, open.share ?? null, unclaimed], [0, 0, null, 0]);
+  h.claimShared = async () => {
+    open = newProject(); // another project opened meanwhile
+    return true;
+  };
+  await ctrl.startSharing();
+  eq('#581: another project opened meanwhile – the lock given up, no live copy left', [projects() - before, shares.length - set, unclaimed], [0, 0, 1]);
+  delete h.claimShared;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
