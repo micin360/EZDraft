@@ -290,7 +290,11 @@ const BLOCK_NAMES: Record<string, string> = {
   dialogue: 'Dialog',
   parenthetical: 'Poznámka v závorce',
   transition: 'Přechod',
+  shot: 'Záběr',
+  general: 'Obecný text',
+  act: 'Nový akt',
   note: 'Pracovní poznámka',
+  image: 'Obrázek',
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',

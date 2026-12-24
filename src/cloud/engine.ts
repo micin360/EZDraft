@@ -29,7 +29,7 @@ import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1280,7 +1280,8 @@ export class SyncEngine {
             // whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
             const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
             if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
-            const thrown = !paras || cut ? 0 : this.isAlternate(b.id, b.text, alts) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
+            const wrapped = bracketed(shadow, b.text);
+            const thrown = !paras || cut || wrapped ? 0 : this.isAlternate(b.id, b.text, alts) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
               const there = yt.toString();
               paras!.gone(m, b.id, thrown);
@@ -1293,8 +1294,24 @@ export class SyncEngine {
               yt.delete(0, yt.length);
               if (spans) insertRuns(yt, 0, b.text, spans);
               else if (b.text) yt.insert(0, b.text);
+              // (Its footnotes stand on the new letters.)
+              placeNotes(yt, spans, ctx);
               paras!.back(b.id, yt);
-            } else p = applyLocalEdit(yt, shadow, b.text, spans);
+            } else {
+              const there = yt.toString();
+              const unseen = this.concurrent && there !== shadow ? this.unseenChars(b.id, yt, shadow) : [];
+              if (wrapped) applyLocalEdit(yt, shadow, wrapped, spans);
+              p = applyLocalEdit(yt, wrapped ?? shadow, b.text, spans);
+              // (A line cleared and its text put back: the paragraph has it again.)
+              if (paras && !shadow.trim() && b.text) paras.back(b.id, yt);
+              // A collaborator's words not read here yet, taken away with the ones around them: told.
+              if (unseen.length) {
+                const now = new Set(charIds(charRuns(yt)).map(charKey));
+                if (unseen.some((c) => !now.has(c))) clashes.push(this.concurrent!.clash(m, b.id, 'text', yt.toString(), there));
+              }
+              const chars = this.shadowFmt.get(b.id);
+              if (wrapped && chars && yt.toString() !== b.text) chars.r = undefined;
+            }
             this.moveChars(b, yt, shadow, p);
             this.shadowText.set(b.id, yt.toString());
           } else {
@@ -1330,6 +1347,15 @@ export class SyncEngine {
     }
     for (const id of now.keys()) this.awayNotes.delete(id);
     this.shadowNotes = now;
+  }
+
+  /** The characters of the shared text the project here has not read yet (`shadow` = what it has). */
+  private unseenChars(id: string, yt: Y.Text, shadow: string): string[] {
+    const was = this.shadowFmt.get(id);
+    const there = yt.toString();
+    const R = textDiff(shadow, there);
+    const read = was?.r && was.t === shadow ? new Set(charIds(was.r).map(charKey)) : null;
+    return charIds(charRuns(yt)).map(charKey).filter((c, i) => there[i].trim() !== '' && (read ? !read.has(c) : i >= R.p && i < R.newEnd));
   }
 
   /** The ids of an element's characters after its text was edited here (`p` = where the shared text got what was typed). */
@@ -2128,6 +2154,17 @@ function splitOff(was: string, dom: readonly Block[], i: number, added: Readonly
   if (!end.trim() || now.endsWith(end)) return null;
   for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at: p };
   return null;
+}
+
+/**
+ * Only the brackets around the text put there or taken away (Tab to a parenthetical and back): the text with the first one
+ * done, null = another edit. Written as two edits, the words between them stay the same ones.
+ */
+function bracketed(was: string, now: string): string | null {
+  const bare = (s: string) => s.replace(/^\(/, '').replace(/\)$/, '');
+  if (!bare(was).trim() || bare(was) !== bare(now)) return null;
+  const mid = (now.startsWith('(') ? '(' : '') + was.replace(/^\(/, '');
+  return mid === was || mid === now ? null : mid;
 }
 
 /** Whether nearly nothing of `was` stays in `now`: a new text, not an edit of the old one. */
