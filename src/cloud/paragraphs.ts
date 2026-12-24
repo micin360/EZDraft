@@ -466,11 +466,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (A character deleted alone keeps its place; one thrown away with the whole text went with it.)
       if (it && m && !it.deleted && !m._item!.deleted) return { yt: it.parent as Y.Text, c: client, k: clock };
       const went = m ? entriesOf(keyOf(m._item!.id)).filter((e) => placeIn(e.r, client, clock) >= 0) : goneWith(client, clock);
-      const on = went.find((e) => e.n);
-      if (!on) return !it || !m || went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
-      const next = idAt(on.n!, placeIn(on.r, client, clock))!;
-      if (next[0] === client && next[1] === clock) return null;
-      [client, clock] = next;
+      // (A split leaves a part where it was. Taken to several places at once: to one where it still is.)
+      const on = went.flatMap((e) => (e.n ? [idAt(e.n, placeIn(e.r, client, clock))!] : [])).filter(([c, k]) => c !== client || k !== clock);
+      if (!on.length) return !it || !m || went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
+      const stays = (x: Y.Item | null) => !!x && !x.deleted && !paraOf(x.parent)?._item?.deleted;
+      [client, clock] = on.find(([c, k]) => stays(itemAt(c, k))) ?? on[0];
     }
     return null;
   };
@@ -584,8 +584,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * The paragraph `m` split by several people at once: each of them took the end of it away, into a paragraph of their
-   * own. It stays in the one that has the most of it – never cut out of all of them. (Whether a character stays where
-   * `e` put it.)
+   * own. It stays in the one that has the most of it – never cut out of all of them. (Whether a character is not to be
+   * taken from where `e` has it. One the split left in the paragraph is gone from there already: where it is now is the
+   * place it was taken to here.)
    */
   const splitFirst = (m: string, e: Entry): ((c: number, k: number) => boolean) => {
     const mine = wentOn(e);
@@ -596,7 +597,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const others = keyed.filter((x) => x.e !== e).map((x) => ({ key: x.key, went: wentOn(x.e) })).filter((x) => x.went.size);
     return (c, k) => {
       const id = `${c}:${k}`;
-      const rivals = mine.has(id) ? others.filter((x) => x.went.has(id)) : [];
+      if (!mine.has(id)) return true;
+      const rivals = others.filter((x) => x.went.has(id));
       return rivals.length > 0 && rivals.every((x) => x.went.size < mine.size || (x.went.size === mine.size && own < x.key));
     };
   };
@@ -1384,7 +1386,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       } else if (!asIs) {
         const rest = notes.filter(([id]) => col !== 'sblk' || !inStash(x, noteOf.get(id)));
         if (rest.length) set(rest);
-        if (was !== text && own && !isPut()) {
+        // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
+        const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
+        if (was !== text && (own || again) && !isPut()) {
           const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
           set([[conflictId([id, s.m]), rec]]);
         }

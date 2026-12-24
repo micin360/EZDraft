@@ -44,8 +44,8 @@ const everywhere = (p: Project) =>
   [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
 const LETTER = /[\u4e00-\u9fff]/g;
 
-type Bad = { why: string; log: string };
-const run = (seed: number, people: number, emoji: boolean): Bad | null => {
+type Bad = { why: string; log: string; s: number };
+const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void): Bad | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   let next = 0x4e00;
@@ -124,9 +124,12 @@ const run = (seed: number, people: number, emoji: boolean): Bad | null => {
   }
   for (let i = 0; i < 6; i++) {
     for (const x of all) for (const y of all) if (x !== y) give(x, y);
-    for (const x of all) x.read();
+    for (const x of all) {
+      x.read();
+      trace?.(`${i}/${x.client}: ${shown(x.p)} gone ${Object.keys(x.e.doc.getMap('cgone').toJSON()).join()} pd ${JSON.stringify(x.e.doc.getMap('pd').toJSON())}`);
+    }
   }
-  const bad = (why: string): Bad => ({ why, log: `seed ${seed}: ${log.join(' ; ')} ⇒ ${all.map((x) => shown(x.p)).join(' | ')}` });
+  const bad = (why: string): Bad => ({ why, s: seed, log: `seed ${seed}: ${log.join(' ; ')} ⇒ ${all.map((x) => shown(x.p)).join(' | ')}` });
   for (const x of all) {
     if (BAD.test(everywhere(x.p))) return bad('neplatný znak');
     if (shown(x.p) !== shown(all[0].p)) return bad('kopie se liší');
@@ -144,7 +147,10 @@ for (const emoji of [false, true]) {
     }
     const kinds: Record<string, number> = {};
     for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
-    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.sort((x, y) => x.log.length - y.log.length).slice(0, 12).map((e) => `${e.why} | ${e.log}`)], [{}]);
+    errs.sort((x, y) => x.log.length - y.log.length);
+    // (How the shortest ones went, to be looked into.)
+    for (const e of errs.slice(0, 2)) run(e.s, people, emoji, (t) => console.log(`     ${e.s} ${t}`));
+    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.slice(0, 12).map((e) => `${e.why} | ${e.log}`)], [{}]);
   }
 }
 
