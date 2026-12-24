@@ -430,17 +430,68 @@ function outsideText(pages: readonly (readonly { text: string; y?: number }[])[]
   back.forEach((ks, i) => ks.forEach((k) => found[i].delete(k)));
 }
 
-/** The action margin: the smallest indentation used by more than one line (a stray line further left never moves it). */
-function marginOf(lines: LayoutLine[]): number {
+/**
+ * The action margin (#635): where most lines around the scene headings start. Without headings the smallest
+ * indentation used by more than a few lines. Numbered shots, notes or a page further left never move it.
+ */
+export function marginOf(lines: readonly { indent: number; text: string }[]): number {
   const counts = new Map<number, number>();
-  for (const l of lines) counts.set(Math.round(l.indent), (counts.get(Math.round(l.indent)) ?? 0) + 1);
+  const heads = new Map<number, number>();
+  let headings = 0;
+  for (const l of lines) {
+    const i = Math.round(l.indent);
+    counts.set(i, (counts.get(i) ?? 0) + 1);
+    if (!SCENE_RE.test(l.text.trim())) continue;
+    headings++;
+    heads.set(i, (heads.get(i) ?? 0) + 1);
+  }
+  const most = (of: Map<number, number>, from = -Infinity, to = Infinity) => {
+    let at = Infinity;
+    for (const [i, n] of of) if (i >= from && i <= to && (at === Infinity || n > of.get(at)! || (n === of.get(at)! && i < at))) at = i;
+    return at;
+  };
+  const head = most(heads);
+  if (headings && heads.get(head)! * 2 >= headings) {
+    let left = 0;
+    for (const [i, n] of counts) if (i < head - 3) left += n;
+    // Headings in the middle of the page are no margin.
+    if (left <= lines.length * 0.2) return most(counts, head - 2, head + 3);
+  }
   let used = Infinity;
   let all = Infinity;
   for (const [i, n] of counts) {
     all = Math.min(all, i);
-    if (n > 1) used = Math.min(used, i);
+    if (n > Math.max(1, lines.length * 0.02)) used = Math.min(used, i);
   }
   return Number.isFinite(used) ? used : all;
+}
+
+/** Moves a page printed a few characters aside back to the columns of the others (#635): only when its lines then fit them. */
+function alignPages(lines: LayoutLine[]): void {
+  const pages = new Map<number, LayoutLine[]>();
+  const counts = new Map<number, number>();
+  let all = 0;
+  for (const l of lines) {
+    if (!l.page || l.para) continue;
+    const ls = pages.get(l.page);
+    if (ls) ls.push(l);
+    else pages.set(l.page, [l]);
+    if (l.dual) continue;
+    all++;
+    counts.set(Math.round(l.indent), (counts.get(Math.round(l.indent)) ?? 0) + 1);
+  }
+  if (pages.size < 3) return;
+  const columns = new Set([...counts].filter(([, n]) => n >= all * 0.05).map(([i]) => i));
+  for (const ls of pages.values()) {
+    const at = ls.filter((l) => !l.dual).map((l) => Math.round(l.indent));
+    if (at.length < 10) continue;
+    const fit = (by: number) => at.filter((i) => columns.has(i + by));
+    if (fit(0).length > at.length * 0.4) continue;
+    let best = 0;
+    for (let by = -8; by <= 8; by++) if (fit(by).length > fit(best).length) best = by;
+    // Action, dialogue and names: a letter or a song in one column is no moved page.
+    if (fit(best).length >= at.length * 0.8 && new Set(fit(best)).size >= 3) for (const l of ls) l.indent += best;
+  }
 }
 
 /**
@@ -582,6 +633,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     if (afterMore.has(l)) afterMore.add(next);
     lines[i] = next;
   });
+  alignPages(lines);
   const margin = lines.length ? marginOf(lines.filter((l) => !l.align && !l.dual)) : 0;
   const m = Number.isFinite(margin) ? margin : 0;
 
@@ -600,7 +652,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   if (titleEnd > 0 && (scriptStart < 0 || scriptStart >= titleEnd)) {
     const head = lines.slice(0, titleEnd);
     // A title page has no dialogue: a cue followed by an indented line means the script starts here.
-    const script = head.some((l, i) => !l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15);
+    const script = head.some((l, i) => !!l.dual || (!l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15));
     if (!script && head.length <= 40) {
       meta = titleMeta(head.map((l) => ({ align: l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left', text: l.text.trim() })));
       start = titleEnd;

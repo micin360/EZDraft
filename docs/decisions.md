@@ -355,11 +355,13 @@ Ctrl/⌘+K (písmeno podle rozložení, D-134) nebo tlačítko s lupou v horním
 **Kompatibilita:** formát projektu ani `APP_LEVEL` / `rw` se nemění (revize a ScriptNotes jsou existující části projektu); otevřený projekt se importem nemění, proto import nemá krok Zpět – vzniká nový projekt. Nová závislost pdfjs-dist (souhlas D-010).
 **Mimo rozsah:** dvojitý dialog vedle sebe a nové typy prvků (#10, #22, #297), formátování písma, OCR, import do otevřeného projektu, import verze projektu z PDF / Wordu / Markdownu (verze dál z .json, .fountain, .fdx – D-121).
 
-**D-222 – Import podle rozložení: názvy aktů jako typ Akt, nápis na střed bez repliky jako akce** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #623; **upřesňuje D-150 a D-153**) · `src/layoutimport.ts` · issue #623
+**D-222 – Import podle rozložení: názvy aktů jako typ Akt, nápis na střed bez repliky jako akce** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #623 a #635; **upřesňuje D-150 a D-153**) · `src/layoutimport.ts`, `src/pdfimport.ts` · issues #623, #635
 
 **Akt:** řádek velkými písmeny, který pojmenovává akt nebo jeho konec („ACT ONE“, „END OF ACT ONE“, „PRVNÍ AKT“, „KONEC PRVNÍHO AKTU“, „1. DĚJSTVÍ“), se z PDF, z textu a z Wordu bez stylů načte jako Akt. „TEASER“, „COLD OPEN“, „TAG“, „PROLOG“ a „EPILOG“ jen tehdy, když pod nimi není replika.
 
 **Postava:** řádek v místě jména je postava, jen když pod ním následuje replika nebo poznámka v závorce, i na další straně nebo za druhým jménem hned pod prvním. Jinak („THE END“, nápis) je to akce, samostatně a na svém místě.
+
+**Okraj a mezery (#635):** okraj děje je tam, kde začíná nejvíc řádků kolem hlaviček scén (bez hlaviček nejmenší odsazení s více než 2 % řádků), takže ho pár očíslovaných záběrů nebo poznámek vlevo neposune. Výška řádku PDF platí pro celý dokument (vzdálenost repliky od jména, jinak nejmenší běžná). Strana vytištěná o pár znaků vedle se srovná s ostatními, jen když pak sedí na nejméně tři jejich sloupce.
 
 **D-217 – Import PDF: dvojitý dialog jen ze dvou jmen s replikami, jinak řádek zůstává v pořadí; BibTeX: přípona jména za křestním jménem** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #617 a #615; **upřesňuje D-150 a D-170**) · `src/pdfimport.ts`, `src/layoutimport.ts`, `src/refimport.ts` · issues #615, #617
 

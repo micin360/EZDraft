@@ -250,6 +250,29 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
 }
 
 {
+  // #635: the distance of lines and the margin come from the whole document, not from a few lines or one page.
+  const HEAD = line(700, [15, 'INT. MLÝN - DEN']);
+  const rows = (top: number, ...ls: [number, number, string][]) => { let y = top; return ls.flatMap(([d, x, t]) => line((y -= d), [x, t])); };
+  const speech = (top: number, name: string, text: string, action: string) => rows(top, [24, 37, name], [12, 25, text], [24, 15, action]);
+  // Only short elements: two of three spaces are double ones.
+  const short = (dx = 0): PdfItem[] => Array.from({ length: 9 }, (_, i) => speech(700 - i * 60, i % 2 ? 'OLGA' : 'PETR', `Tak jdeme ${'abcdefghi'[i]}.`, `Tma ${'abcdefghi'[i]}.`)).flat().map((it) => ({ ...it, x: it.x + dx * CW }));
+  const run = (...pages: PdfItem[][]) => shape(layoutToScript(pdfLines(pages.map(page))).blocks);
+  const want = Array.from({ length: 9 }, (_, i) => [['character', i % 2 ? 'OLGA' : 'PETR'], ['dialogue', `Tak jdeme ${'abcdefghi'[i]}.`], ['action', `Tma ${'abcdefghi'[i]}.`]]).flat();
+  eq('a page of short elements: every action on its own', run([...HEAD, ...short()]), [['scene', 'INT. MLÝN - DEN'], ...want]);
+  eq('… with a few names only, two actions one after another', run([...HEAD, ...rows(700, [24, 15, 'Tma.'], [24, 15, 'Ticho.'], [24, 37, 'OLGA'], [12, 25, 'Ano.'], [24, 15, 'Voda.'])]).slice(1), [['action', 'Tma.'], ['action', 'Ticho.'], ['character', 'OLGA'], ['dialogue', 'Ano.'], ['action', 'Voda.']]);
+  eq('speeches printed with double spaces stay speeches', run([...HEAD, ...Array.from({ length: 6 }, (_, i) => rows(700 - i * 96, [48, 37, 'OLGA'], [24, 25, 'Tak už'], [24, 25, 'pojď.'])).flat()]).slice(1), Array.from({ length: 6 }, () => [['character', 'OLGA'], ['dialogue', 'Tak už pojď.']]).flat());
+  // Numbered shots and notes further left; an action right under a speech; capitals said.
+  const shots = rows(124, [24, 10, '100 RUKA'], [24, 10, '101 NOHA'], [24, 10, '102 OKO']);
+  eq('a few lines left of the margin: an action right under a speech', run([...HEAD, ...rows(700, [24, 37, 'OLGA'], [12, 25, 'Ano.'], [12, 15, 'Olga odejde.'], [24, 15, 'Tma.'], [12, 15, 'Ticho.']), ...shots], short()).slice(1, 5), [['character', 'OLGA'], ['dialogue', 'Ano.'], ['action', 'Olga odejde.'], ['action', 'Tma. Ticho.']]);
+  eq('… capitals under a name and within a speech, a caption', run([...HEAD, ...rows(700, [24, 37, 'OLGA'], [12, 26, 'STŮJ!'], [24, 37, 'PETR'], [12, 26, 'Na zdi stojí'], [12, 26, 'NÁŠ MLÝN JE'], [12, 26, 'NEJLEPŠÍ, a dost.'], [24, 35, 'VELKÁ RYBA'], [24, 15, 'Tma.'], [12, 15, 'Ticho.']), ...shots], short()).slice(1, 7), [['character', 'OLGA'], ['dialogue', 'STŮJ!'], ['character', 'PETR'], ['dialogue', 'Na zdi stojí NÁŠ MLÝN JE NEJLEPŠÍ, a dost.'], ['action', 'VELKÁ RYBA'], ['action', 'Tma. Ticho.']]);
+  eq('no heading: a few lines of many left of the margin', run(short(), short(), short(), [...short(), ...rows(150, [24, 10, 'Pozn. a'], [24, 10, 'Pozn. b'])]).slice(0, 27), want);
+  eq('headings in the middle are no margin', run([...rows(724, [24, 37, 'INT. MLÝN - DEN']), ...short()]).slice(1), want);
+  eq('a page moved aside, to the left and to the right', [-5, 5].map((dx) => run([...HEAD, ...short()], short(dx), short(), short())), [1, 2].map(() => [['scene', 'INT. MLÝN - DEN'], ...want, ...want, ...want, ...want]));
+  const song = Array.from({ length: 10 }, (_, i) => line(700 - i * 12, [20, 'Voda teče dál.'])).flat();
+  eq('a page of one other column is no moved page', run([...HEAD, ...short(), ...rows(160, [24, 37, 'OLGA'], [12, 25, 'Čtu:'])], song, ...Array.from({ length: 7 }, () => short())).find((b) => b[1].startsWith('Čtu:'))?.[1].includes('Voda'), true);
+}
+
+{
   // #623: capitals in the middle that nobody speaks under – an act or a caption, never a character.
   const full = Array.from({ length: 12 }, (_, i) => line(300 - i * 12, [15, 'Voda teče dál.'])).flat();
   const read = (rows: PdfItem[], ...next: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows, ...full]), ...next.map(page)])).blocks).slice(1);

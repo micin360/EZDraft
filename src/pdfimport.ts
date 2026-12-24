@@ -8,7 +8,7 @@
  */
 import { CONTD_RE } from './paginate';
 import { SCENE_RE } from './scenes';
-import { cueName, isContd, isPageNoise, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
+import { cueName, isContd, isPageNoise, marginOf, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
 
 /** A piece of text on a page: PDF user space (points, y up), `x`/`y` its baseline start. */
 export interface PdfItem {
@@ -251,6 +251,35 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   return both || goesOn ? { rows, start: i, end, split, names, started, cueAt, starts, spacing } : null;
 }
 
+/**
+ * The distance of two lines of one paragraph in the whole document (#635) – a page of short elements has more empty
+ * lines than others. The distance under names (what they say follows right away), else the smallest usual one.
+ */
+function lineHeightOf(pages: readonly TextLine[][], cw: number): number {
+  const all: number[] = [];
+  const heights: number[] = [];
+  const under: number[] = [];
+  const start = (l: TextLine) => l.items.reduce((x, it) => Math.min(x, it.x), Infinity);
+  const textOf = (l: TextLine) => (l.items.length > 20 ? '' : [...l.items].sort((a, b) => a.x - b.x).map((it) => it.str.trim()).join(' '));
+  for (const ls of pages) {
+    ls.forEach((l, i) => {
+      heights.push(l.h);
+      const next = ls[i + 1];
+      if (!next || next.y >= l.y) return;
+      all.push(l.y - next.y);
+      if (isName(textOf(l)) && start(l) > start(next) + cw * 4 && !isName(textOf(next))) under.push(l.y - next.y);
+    });
+  }
+  if (under.length >= 5) return median(under, 12);
+  const h = median(heights, 12);
+  const usual = all.filter((d) => d >= h * 0.7).sort((a, b) => a - b);
+  for (let i = 0, k = 0; i < usual.length; i++) {
+    while (k < usual.length && usual[k] <= usual[i] * 1.1) k++;
+    if (k - i >= all.length * 0.15) return usual[(i + k - 1) >> 1];
+  }
+  return median(all, 12);
+}
+
 /** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
 export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   // Character width: Courier 12 pt is 7.2 pt; measured from the pieces (other fonts, scaled pages).
@@ -259,8 +288,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const cw = Math.min(15, Math.max(3, median(widths, 7.2)));
 
   const raw: RawLine[] = [];
-  const spacing: number[] = [];
-  pages.forEach((p, pi) => {
+  const read = pages.map((p) => {
     const items = p.items.filter((it) => it.str.trim() && Number.isFinite(it.x) && Number.isFinite(it.y)).sort((a, b) => b.y - a.y || a.x - b.x);
     const found: TextLine[] = [];
     for (const it of items) {
@@ -268,10 +296,15 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
       if (l && Math.abs(l.y - it.y) <= Math.max(2, Math.min(l.h, it.h || l.h) * 0.4)) l.items.push(it);
       else found.push({ y: it.y, h: it.h || 12, items: [it] });
     }
-    const lines = joinRaised(found, cw);
+    return joinRaised(found, cw);
+  });
+  const lineHeight = lineHeightOf(read, cw) || 12;
+  pages.forEach((p, pi) => {
+    const lines = read[pi];
     const deltas = lines.slice(1).map((l, i) => lines[i].y - l.y).filter((d) => d > 0);
-    const lh = median(deltas, 12);
-    spacing.push(lh);
+    // A page in a smaller type has its own.
+    const own = median(deltas, lineHeight);
+    const lh = own < lineHeight * 0.85 && own > lineHeight * 0.5 ? own : lineHeight;
     lines.forEach((l, li) => {
       const its = l.items.sort((a, b) => a.x - b.x);
       // Pieces collected in arrays (never a growing string tested again and again – a hostile page has many, G4).
@@ -306,24 +339,12 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   }
   const paged = [...byPage.values()];
   // Heights in lines: headers stand outside of the area where the pages have their text.
-  const lineHeight = median(spacing, 12) || 12;
   pageFurniture(paged.map((ls) => ls.map((l) => ({ text: l.text, gap: l.gap, y: l.y / lineHeight })))).forEach((out, i) => out.forEach((k) => (paged[i][k].drop = true)));
   for (const l of raw) if (!l.drop) takeNumber(l, cw);
 
-  // The action margin (in points) – the smallest left edge used by several lines.
-  const lefts = new Map<number, number>();
-  for (const l of raw) {
-    if (l.drop) continue;
-    const x = Math.round(l.segs[0].x0 / cw);
-    lefts.set(x, (lefts.get(x) ?? 0) + 1);
-  }
-  let many = Infinity;
-  let least = Infinity;
-  for (const [x, n] of lefts) {
-    least = Math.min(least, x);
-    if (n > 2) many = Math.min(many, x);
-  }
-  const margin = (Number.isFinite(many) ? many : Number.isFinite(least) ? least : 0) * cw;
+  // The action margin (in points).
+  const left = marginOf(raw.filter((l) => !l.drop).map((l) => ({ indent: l.segs[0].x0 / cw, text: l.segs[0].text })));
+  const margin = (Number.isFinite(left) ? left : 0) * cw;
 
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
