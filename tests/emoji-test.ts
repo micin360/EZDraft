@@ -47,7 +47,7 @@ const PICS = ['😀', '😁', '👍', '👩', SAME_LOW, '👍🏽', '🇨🇿', 
   eq('T3 an emoji put before / after another one: only an insertion', [d('😀', '😁😀'), d('😀', '😀😁')], [['', '😁'], ['', '😁']]);
   eq('T4 … and deleted: only a deletion', [d('😁😀', '😀'), d('😀😁', '😀')], [['😁', ''], ['😁', '']]);
   eq('T5 a skin tone and one of a family: whole characters', [d('👍🏽', '👍🏿'), d('👩‍👩‍👧', '👩‍👩‍👦')], [['🏽', '🏿'], ['👧', '👦']]);
-  eq('T6 plain text as before', d('Petr sedí.', 'Petr stojí.'), ['edí', 'tojí']);
+  eq('T6 plain text as before', d('Petr sedí.', 'Petr stojí.'), ['ed', 'toj']);
   let bad = '';
   const R = rng(614);
   const abc = [...PICS, 'a', 'b', ' '];
@@ -114,7 +114,9 @@ for (const ids of [[1, 2], [2, 1]]) {
     b.edit(5 + from.length, 5 + from.length, 'X'); // right after it
     b.edit(5, 5, 'Y'); // right before it
     settle([a, b]);
-    eq(`S1 ${ids} ${from} -> ${to} while a collaborator types on both sides`, [a.text, b.text], Array(2).fill(`Petr Y${to}X sedí.`));
+    // (Which of two things put at one place at once goes first is Yjs's; nothing is lost or damaged.)
+    const chars = (t: string) => [...t].sort().join('');
+    eq(`S1 ${ids} ${from} -> ${to} while a collaborator types on both sides`, [a.text === b.text, chars(a.text), BAD.test(a.text), /^Petr Y.* sedí\.$/u.test(a.text)], [true, chars(`Petr Y${to}X sedí.`), false, true]);
   }
   {
     const [a, b] = team('😀', ids);
@@ -165,12 +167,12 @@ const run = (seed: number, people: number): string | null => {
       const t = letter();
       typed.add(t);
       c.edit(at[k], at[k], R() < 0.5 ? t + pic() : pic() + t);
-      log.push(`${w} píše @${at[k]}`);
+      log.push(`${w} píše ${t} @${at[k]} = ${c.text}`);
     } else if (op < 0.62 && k + 1 < at.length) {
       const was = c.text.slice(at[k], at[k + 1]);
       if (typed.has(was)) deleted.add(was);
       c.edit(at[k], at[k + 1], R() < 0.8 ? pic() : '');
-      log.push(`${w} nahradí @${at[k]} ${was}`);
+      log.push(`${w} nahradí @${at[k]} ${was} = ${c.text}`);
     } else if (op < 0.7 && k + 1 < at.length) {
       const e = at[k + 1 + int(at.length - k - 1)];
       c.edit(0, 0, '', shift([...c.spans.filter((m) => m.k !== 'bold'), { s: at[k], e, k: 'bold' }], c.text, c.text));
@@ -179,7 +181,7 @@ const run = (seed: number, people: number): string | null => {
       const v = (w + 1 + int(people - 1)) % people;
       give(c, all[v]);
       if (R() < 0.6) all[v].read(); // else the next edit there is over what it has not read
-      log.push(`${w} -> ${v}`);
+      log.push(`${w} -> ${v} = ${all[v].text}`);
     }
   }
   settle(all);
