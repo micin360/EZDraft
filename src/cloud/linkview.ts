@@ -57,8 +57,8 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   let save: (expected: LinkAccess[]) => Promise<void> = async () => {};
   /** The last state seen on the server (kept while it isn't known). */
   let last: LinkAccess = 'off';
-  /** The last choice written here: the server may have it before it is seen. */
-  let mine: LinkAccess = 'off';
+  /** The last choice written here, until the server's state is seen after it; null = none. */
+  let mine: LinkAccess | null = null;
   let busy = false;
   /** The server's state came since the running write started. */
   let seen = false;
@@ -109,8 +109,8 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       failed = null;
       say.hidden = true;
       try {
-        await run([last, mine]);
-        mine = wrote;
+        await run(mine === null ? [last] : [last, mine]);
+        mine = last === wrote ? null : wrote;
       } catch (e) {
         failed = e ?? new Error('');
       }
@@ -165,6 +165,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       server = last = now;
       seen = true;
       state.textContent = '';
+      if (!busy) mine = null;
       if (!busy && now === failedFor) say.hidden = true;
       if (busy) paint();
       else settled();
