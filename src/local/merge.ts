@@ -147,7 +147,14 @@ interface JsonCtx {
   unsure?: boolean;
   /** Silent values taken from the remote version over a different local one (counted for the message, #554). */
   taken?: { n: number };
+  /**
+   * Two versions of the shared document (#571, D-199): a field changed on both sides is kept whole and recorded as
+   * a value (never a marker in the text).
+   */
+  whole?: boolean;
 }
+/** A field's value as a record holds it ('' = none). */
+export const fieldText = (v: unknown): string => (v === undefined || v === NONE ? '' : typeof v === 'string' ? v : stableStringify(v));
 /** A conflict found by a merge, before it becomes a record. */
 export interface Candidate {
   kind: 'text' | 'value' | 'image';
@@ -221,6 +228,18 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return silent();
   const fk = fieldKind(ctx, key, local);
   if (fk === 'silent') return silent();
+  if (ctx?.whole && !(isObj(local) && isObj(remote)) && !(isPrimList(local) && isPrimList(remote)) && !(hasIds(local) && hasIds(remote))) {
+    if (typeof local === 'string' && typeof remote === 'string' && (fk === 'long' || fk === 'short')) {
+      const b = typeof base === 'string' ? base : '';
+      const marks = MARK_FIELDS.has(`${ctx.col}.${ctx.path || key}`);
+      const m = fk === 'long' ? mergeMarked(b, local, remote, undefined, { narrow: true, marks }) : null;
+      const s = fk === 'short' ? mergeShort(b, local, remote) : null;
+      if (m && !m.found.length) return m.text;
+      if (s && !s.conflict) return s.text;
+    }
+    report('value', fieldText(local), fieldText(remote));
+    return local;
+  }
   if (typeof local === 'string' && typeof remote === 'string') {
     const b = typeof base === 'string' ? base : '';
     if (fk === 'long') {
@@ -285,12 +304,16 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 /**
  * A 3-way merge of one item of the shared document (#562): a local edit pushed over a collaborator's edit not read
  * yet, against the version this session saw – as a file merge merges an entry (`key`: the setting's name in `f`, else
- * ''). The conflicts found (the local value kept) as candidates of records.
+ * ''). The conflicts found (the local value kept) as candidates of records. `base` undefined = the item is new on
+ * both sides; `whole`: two versions of the shared document (JsonCtx.whole).
  */
-export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown): { value: unknown; found: Candidate[] } {
+export function mergeItem(col: string, item: string, key: string, base: unknown, local: unknown, remote: unknown, whole = false): { value: unknown; found: Candidate[] } {
   const found: Candidate[] = [];
-  const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report' };
-  return { value: mergeJson(base, local, remote, key, ctx), found };
+  const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: found, check: () => 'report', whole };
+  const value = mergeJson(base === undefined ? NONE : base, local, remote, key, ctx);
+  // A research note's formatting follows its merged text, as in a file merge.
+  if (col === 'rnote' && isObj(value)) noteMarks(value, base ?? null, local, remote);
+  return { value, found };
 }
 
 /**

@@ -383,7 +383,7 @@ export class ConflictPanel {
     li.dataset.id = c.id;
     const go = h('button', 'cf-go');
     go.type = 'button';
-    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : 'Hodnota';
+    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
     go.append(h('span', 'cf-kind', kind), h('span', 'cf-place', placeLabel(p, c)));
     const meta = [whenText(c.at), c.by].filter(Boolean).join(' · ');
     if (meta) go.append(h('span', 'cf-meta', meta));
@@ -414,6 +414,12 @@ export class ConflictPanel {
         /* unreadable */
       }
       li.append(h('p', 'cf-note', summaryNote(n)));
+    } else if (c.kind === 'deleted') {
+      // An edit of an item a collaborator deleted (#571, D-199): its text, and what happened to the item.
+      const dl = h('dl', 'cf-versions');
+      dl.append(h('dt', 'cf-other-k', 'Text úpravy'), h('dd', 'cf-other', c.cut && !v.other ? '(příliš dlouhé pro seznam)' : v.other === '' ? '(prázdné)' : v.other));
+      li.append(dl);
+      if (v.why) li.append(h('p', 'cf-note', v.why));
     } else {
       const dl = h('dl', 'cf-versions');
       // A version that is missing here (on the device only / too long) is never shown as deleted.
