@@ -146,7 +146,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     { locks: new ProjectLocks(lockApi, bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue },
   );
   const refused: LockApi = { request: () => Promise.reject(new Error('refused')), query: () => lockApi.query() };
-  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: bigBackups(), account: opts.account ?? (() => currentAccount()), track: opts.track });
+  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60, big: bigBackups(), ...(opts.track ? { track: true } : {}), ...(opts.account ? { account: opts.account } : {}) });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   /** Timers by hand: `fire()` runs a scheduled backup now. */
   const timers = new Map<number, () => void>();
@@ -1762,6 +1762,10 @@ const bigProj = (title: string, text: string): Project => {
   p.blocks.push(...Array.from({ length: 60 }, (_, i) => ({ id: `v${i}`, type: 'action', text: `${i} `.padEnd(95_000, 'x') }) as Project['blocks'][number]));
   return p;
 };
+/** A window that knows the signed-in account (as the app's). */
+const awin = (id: string, session?: FakeStorage, o: { track?: boolean } = {}) => win(id, session, { ...o, account: () => currentAccount() });
+// The windows of the tests above are gone (a start of the app reads the last run only when none runs).
+for (const l of (await hub.client('all').query()).held ?? []) hub.crash((l as { clientId: string }).clientId);
 const bigRows = () => db.docs.where('key').startsWith('wbak:').primaryKeys();
 const clearBig = async () => db.docs.bulkDelete(await bigRows());
 const raw = (id: string) => ls.getItem(slotKey(id)) ?? '';
@@ -1788,7 +1792,7 @@ const savedNow = async (x: Win) => {
   onDrive('dB1', bigProj('Velký', 'velký text'));
   eq('#652 the test project is over 5 MB', drive.get('dB1')!.content.length > 5 * 1024 * 1024 && JSON.stringify(normalizeProject(JSON.parse(drive.get('dB1')!.content))).length > 5 * 1024 * 1024, true);
   const session = new FakeStorage();
-  const A = win('BG1', session);
+  const A = awin('BG1', session);
   await A.backups.start();
   await A.opener.openDrive({ id: 'dS1', name: 'dS1.aidraft.json' });
   await stored(A);
@@ -1797,11 +1801,11 @@ const savedNow = async (x: Win) => {
   const id = A.backups.id!;
   eq('#652 saved: its place only, nothing in the database, nothing said', [slot(A)?.big, locOf(slot(A)), raw(id).length < 1000, (await bigRows()).length, A.w.unkept], [null, 'drive:dB1', true, 0, []]);
   hub.crash('BG1');
-  const R = win('BG1r', session.copy());
+  const R = awin('BG1r', session.copy());
   const re = await R.opener.restoreLast();
   eq('#652 a reload opens it from its place', [re.r, re.note, R.store.locKey, words(R.w.shown)], [true, null, 'drive:dB1', ['velký text']]);
   hub.crash('BG1r');
-  const S = win('BG1s');
+  const S = awin('BG1s');
   const rs = await S.opener.restoreLast();
   eq('#652 the next start too – not the project open before', [rs.r, rs.note, S.store.locKey, S.backups.id], [true, null, 'drive:dB1', id]);
   // Unsaved changes: their content in the database; restored after a crash as a small project's are
@@ -1813,16 +1817,17 @@ const savedNow = async (x: Win) => {
   await db.sync_queue.clear();
   S.store.set({ kind: 'memory' }, 'konec');
   await putDoc({ key: 'cache:drive:uT:dB1', content: drive.get('dB1')!.content });
-  const C = win('BG1c');
+  const C = awin('BG1c');
   const rc = await C.opener.restoreLast();
   eq('#652 after a crash: the file opened, the changes kept and offered', [rc.r, rc.kept?.id, words(C.w.shown), (await C.backups.list()).map((b) => [b.id, b.title, b.unsaved])], [true, id, ['velký text'], [[id, 'Velký', true]]]);
   const o = await C.opener.restoreBackup(id, { unsaved: true });
+  C.w.dirty = true; // as main.ts marks it
   eq('#652 … and opened with them, unsaved', [o.msg, o.opened?.detached, words(C.w.shown), C.store.loc.kind], [null, 'differs', ['velký text', 'neuložená věta'], 'memory']);
   await stored(C);
   eq('#652 a big project without a file: its content in the database, one row', [slot(C)?.big === (await bigRows())[0], (await bigRows()).length, C.w.unkept], [true, 1, []]);
   hub.crash('BG1c');
   // Without a file and unsaved: whole again after a start
-  const D = win('BG1d');
+  const D = awin('BG1d');
   const rd = await D.opener.restoreLast();
   eq('#652 a big project without a file after a crash: whole', [rd.r, words(D.w.shown), D.w.dirty], [true, ['velký text', 'neuložená věta'], true]);
   await db.sync_queue.clear();
@@ -1833,7 +1838,7 @@ const savedNow = async (x: Win) => {
   clearSlots();
   await clearBig();
   onDrive('dB2', bigProj('Uložený', 'text'));
-  const A = win('BG2');
+  const A = awin('BG2');
   await A.backups.start();
   await A.opener.openDrive({ id: 'dB2', name: 'dB2.aidraft.json' });
   A.type('další');
@@ -1846,8 +1851,8 @@ const savedNow = async (x: Win) => {
   clearSlots();
   hub.crash('BG2');
   onDrive('dB3', bigProj('Druhý', 'druhý text'));
-  const P = win('BG3p', undefined, { track: true });
-  const Q = win('BG3q', undefined, { track: true });
+  const P = awin('BG3p', undefined, { track: true });
+  const Q = awin('BG3q', undefined, { track: true });
   await P.backups.start();
   await Q.backups.start({ abandoned: false });
   await P.opener.openDrive({ id: 'dB2', name: 'dB2.aidraft.json' });
@@ -1862,10 +1867,10 @@ const savedNow = async (x: Win) => {
   const [pid, qid] = [P.backups.id!, Q.backups.id!];
   hub.crash('BG3p');
   hub.crash('BG3q');
-  const N = win('BG3n', undefined, { track: true });
+  const N = awin('BG3n', undefined, { track: true });
   const rn = await N.opener.restoreLast();
   const others = await N.backups.lastRunOthers();
-  const M = win('BG3m', undefined, { track: true });
+  const M = awin('BG3m', undefined, { track: true });
   const rm = await M.opener.restoreLast(undefined, { abandoned: false, only: others[0] });
   eq('#652 both windows restored from where their projects are', [rn.r, N.backups.id, words(N.w.shown), others, rm.r, words(M.w.shown)], [true, qid, ['druhý text', 'z okna Q'], [pid], true, ['text', 'další', 'z okna P']]);
   await db.sync_queue.clear();
@@ -1878,7 +1883,7 @@ const savedNow = async (x: Win) => {
   await clearBig();
   onDrive('dS4', proj('Malý', 'malý'));
   onDrive('dB4', bigProj('Nezálohovaný', 'text'));
-  const A = win('BG4');
+  const A = awin('BG4');
   await A.backups.start();
   await A.opener.openDrive({ id: 'dS4', name: 'dS4.aidraft.json' });
   await stored(A);
@@ -1896,7 +1901,7 @@ const savedNow = async (x: Win) => {
   hub.crash('BG4');
   await db.sync_queue.clear();
   A.store.set({ kind: 'memory' }, 'konec');
-  const B = win('BG4b');
+  const B = awin('BG4b');
   const rb = await B.opener.restoreLast();
   eq('#652 after a crash: opened as saved, said that the last changes are missing', [rb.r, words(B.w.shown), rb.stay, /zkontrolujte poslední úpravy/.test(rb.note ?? ''), rb.kept], [true, ['text'], true, true, undefined]);
   // Without a file: said, and the saved project before is not kept as this window's
@@ -1917,7 +1922,7 @@ const savedNow = async (x: Win) => {
   clearSlots();
   await clearBig();
   const p = bigProj('Čtení', 'čtu');
-  const A = win('BG5');
+  const A = awin('BG5');
   await A.backups.start();
   A.w.shown = p;
   A.w.dirty = true;
@@ -1928,7 +1933,7 @@ const savedNow = async (x: Win) => {
   hub.crash('BG5');
   const get = db.docs.get.bind(db.docs);
   (db.docs as unknown as { get: unknown }).get = () => Promise.reject(new Error('blocked'));
-  const B = win('BG5b');
+  const B = awin('BG5b');
   const r = await B.opener.restoreLast();
   (db.docs as unknown as { get: unknown }).get = get;
   eq('#652 unreadable now: not opened, said, the backup and its row stay', [r.r, /nejde.*přečíst/.test(r.note ?? ''), raw(id) === kept, (await bigRows()).length], [false, true, true, 1]);
@@ -1937,7 +1942,7 @@ const savedNow = async (x: Win) => {
   await stored(B);
   hub.crash('BG5b');
   await clearBig();
-  const C = win('BG5c');
+  const C = awin('BG5c');
   const rc = await C.opener.restoreLast();
   eq('#652 its row gone: not opened, said', [rc.r, /už není/.test(rc.note ?? '')], [false, true]);
   hub.crash('BG5c');
@@ -1947,21 +1952,21 @@ const savedNow = async (x: Win) => {
   clearSlots();
   await clearBig();
   onDrive('dB6', bigProj('Účet T', 'text T'));
-  const A = win('BG6');
+  const A = awin('BG6');
   await A.backups.start();
   await A.opener.openDrive({ id: 'dB6', name: 'dB6.aidraft.json' });
   await stored(A);
   const id = A.backups.id!;
   hub.crash('BG6');
   setCurrentAccount('uX');
-  const X = win('BG6x');
+  const X = awin('BG6x');
   const rx = await X.opener.restoreLast();
   eq('#652 another account: its place is not opened nor listed', [rx.r, X.store.locKey, await X.backups.list(), raw(id) !== ''], [false, null, [], true]);
   setCurrentAccount('uT');
   eq('#656 its own account again: offered', (await X.backups.list()).map((b) => [b.id, b.unopened, b.place]), [[id, true, true]]);
   hub.crash('BG6x');
   clearSlots();
-  const G = win('BG6g');
+  const G = awin('BG6g');
   await G.backups.start();
   G.w.shown = bigProj('Kolegův', 'kolega');
   G.w.copyOwner = 'uT';
@@ -1971,7 +1976,7 @@ const savedNow = async (x: Win) => {
   const gid = G.backups.id!;
   hub.crash('BG6g');
   setCurrentAccount('uX');
-  const Y = win('BG6y');
+  const Y = awin('BG6y');
   eq('#652 a colleague’s big project (D-204): not offered, read, taken nor cleared for another account', [(await Y.opener.restoreLast()).r, await Y.backups.list(), await Y.backups.readFull(gid), await Y.backups.take(gid), await Y.backups.discard(gid), (await bigRows()).length], [false, [], null, null, 'changed', 1]);
   setCurrentAccount('uT');
   eq('#652 … its own account: read whole', words((await Y.backups.readFull(gid))?.project), ['kolega']);
@@ -1985,11 +1990,11 @@ const savedNow = async (x: Win) => {
     const file = pending ? 'dU1' : 'dU2';
     onDrive(file, proj('Odesílaný', 'původní'));
     onDrive('dU0', proj('Jiný', 'jiný'));
-    const Z = win(`UN${file}z`, undefined, { track: true });
+    const Z = awin(`UN${file}z`, undefined, { track: true });
     await Z.backups.start();
     await Z.opener.openDrive({ id: 'dU0', name: 'dU0.aidraft.json' });
     await stored(Z);
-    const A = win(`UN${file}a`, undefined, { track: true });
+    const A = awin(`UN${file}a`, undefined, { track: true });
     await A.backups.start({ abandoned: false });
     await A.opener.openDrive({ id: file, name: `${file}.aidraft.json` });
     A.type('připsáno');
@@ -2004,7 +2009,7 @@ const savedNow = async (x: Win) => {
       await putDoc({ key: `cache:drive:uT:${file}`, content: JSON.stringify(proj('Odesílaný', 'původní')) });
     }
     const session = new FakeStorage();
-    const B = win(`UN${file}b`, session, { track: true });
+    const B = awin(`UN${file}b`, session, { track: true });
     const open = B.store.openDrive.bind(B.store);
     B.store.openDrive = async () => {
       throw new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
@@ -2018,12 +2023,12 @@ const savedNow = async (x: Win) => {
     setCurrentAccount('uT');
     // A reload and the next start try it again, not the other project
     hub.crash(`UN${file}b`);
-    const L = win(`UN${file}l`, session, { track: true });
+    const L = awin(`UN${file}l`, session, { track: true });
     L.store.openDrive = B.store.openDrive;
     const rl = await L.opener.restoreLast();
     eq(`#656 ${label}: after a reload tried again, still the one offered`, [rl.r, (await L.backups.list()).filter((b) => b.unopened).map((b) => b.id)], [false, [id]]);
     hub.crash(`UN${file}l`);
-    const N = win(`UN${file}n`, undefined, { track: true });
+    const N = awin(`UN${file}n`, undefined, { track: true });
     N.store.openDrive = B.store.openDrive;
     await N.opener.restoreLast();
     await wait(0);
@@ -2042,14 +2047,14 @@ const savedNow = async (x: Win) => {
   clearSlots();
   onDrive('dU3', proj('Nejde', 'nejde'));
   onDrive('dU4', proj('Místo něj', 'místo'));
-  const A = win('UN3a', undefined, { track: true });
+  const A = awin('UN3a', undefined, { track: true });
   await A.backups.start();
   await A.opener.openDrive({ id: 'dU3', name: 'dU3.aidraft.json' });
   await stored(A);
   const id = A.backups.id!;
   hub.crash('UN3a');
   const session = new FakeStorage();
-  const B = win('UN3b', session, { track: true });
+  const B = awin('UN3b', session, { track: true });
   const own = B.store.openDrive;
   B.store.openDrive = () => Promise.reject(new Error('teď ne'));
   await B.opener.restoreLast();
@@ -2058,7 +2063,7 @@ const savedNow = async (x: Win) => {
   await stored(B);
   eq('#656 another project open: the one not opened stays on the start page', (await B.backups.list()).map((b) => [b.id, b.unopened]), [[id, true]]);
   hub.crash('UN3b');
-  const N = win('UN3n', undefined, { track: true });
+  const N = awin('UN3n', undefined, { track: true });
   await N.opener.restoreLast();
   eq('#656 … and the next start opens the one worked on last', N.store.locKey, 'drive:dU4');
   hub.crash('UN3n');
@@ -2073,7 +2078,7 @@ const savedNow = async (x: Win) => {
   const named = `wbak:${(Date.now() - 3_600_000).toString(36)}-cccccccc`;
   for (const key of [old, fresh, named]) await putDoc({ key, content: '{}' });
   ls.setItem(slotKey('jineokno'), JSON.stringify({ big: named, title: 'J', loc: { kind: 'memory' }, dirty: true, at: 5 }));
-  const A = win('SW1');
+  const A = awin('SW1');
   await A.backups.start({ abandoned: false });
   await A.backups.cleanup();
   await wait(20);
