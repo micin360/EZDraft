@@ -26,7 +26,8 @@ type Attempt = { address: string; account?: import('firebase/auth').User };
 const attempts: Attempt[] = [];
 /**
  * `run` as an attempt with `address`; `newest()`: no newer one with it goes on. Only the newest judges the account – one
- * given up while the server didn't answer never refuses the next one (D-232).
+ * given up while the server didn't answer never refuses the next one (D-232). Only an account not verified yet is
+ * refused by `apart` always, and told to all the attempts.
  */
 async function attempt<T>(address: string, run: (newest: () => boolean, me: Attempt) => Promise<T>): Promise<T> {
   const me: Attempt = { address };
