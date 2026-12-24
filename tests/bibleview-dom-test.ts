@@ -349,6 +349,22 @@ function setup() {
     t.root.remove();
   }
   {
+    // The same in a field drawn again with the edit in it.
+    const t = await writing();
+    t.other().focus();
+    t.bv.refresh();
+    const name = t.input('Jméno') as HTMLInputElement;
+    name.focus();
+    t.q.bible.entities[0].name = 'OD KOLEGY';
+    t.bv.refresh();
+    name.value = 'HANA';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    t.input('Popis').focus();
+    name.focus();
+    eq('#655 an edit put back in a field drawn again: the collaborator’s text is shown on entry', [name !== t.name, name.isConnected, name.value, t.bv.isDirty()], [true, true, 'OD KOLEGY', false]);
+    t.root.remove();
+  }
+  {
     // A rate that is no number: the focus in it, not in the field written in last.
     const t = await writing();
     const rate = t.detail().querySelector<HTMLInputElement>('input[name="dayRate"]')!;
