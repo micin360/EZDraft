@@ -270,21 +270,26 @@ const WORD = { wst: 's', wtask: 't' } as const;
  */
 export type PrevOrder = ReadonlyMap<string, number>;
 
-/** Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n). */
+/**
+ * Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n).
+ * Of runs of the same length the one that comes first in the new order: of two neighbours that changed places the one
+ * now below has moved (#580 – merging a branch counts on it).
+ */
 function inOrder(at: readonly number[]): Set<number> {
   const tails: number[] = [];
   const link = new Array<number>(at.length).fill(-1);
-  at.forEach((x, i) => {
-    if (x < 0) return;
+  for (let i = at.length - 1; i >= 0; i--) {
+    const x = at[i];
+    if (x < 0) continue;
     let [lo, hi] = [0, tails.length];
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (at[tails[mid]] < x) lo = mid + 1;
+      if (at[tails[mid]] > x) lo = mid + 1;
       else hi = mid;
     }
     if (lo > 0) link[i] = tails[lo - 1];
     tails[lo] = i;
-  });
+  }
   const out = new Set<number>();
   for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = link[i]) out.add(i);
   return out;

@@ -129,7 +129,7 @@ jobs:
           pattern: result-*
           path: results
           merge-multiple: true
-      # Fails when a mutation has no result (its job did not finish); the table is written either way.
+      # Fails when a mutation has no result (its job did not finish) or never ran (BAD PATTERN); the table is written either way.
       - env:
           TOTAL: ${{ needs.plan.outputs.total }}
         run: node scripts/ci-mutation.mjs summary results >> "$GITHUB_STEP_SUMMARY"

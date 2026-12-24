@@ -79,6 +79,7 @@ import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { followProject, movedCaret, syncActive } from './livefield';
+import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -283,12 +284,25 @@ export class ResearchView {
     private bar?: HTMLElement,
   ) {
     root.classList.add('research');
+    this.left = new LeftBehind({
+      root,
+      items: () => root.querySelectorAll<HTMLElement>('[data-note], [data-ref]'),
+      list: () => root.querySelectorAll<HTMLElement>('.rs-item[data-id]'),
+      key: (x) => (x.dataset.note ? `note:${x.dataset.note}` : x.dataset.ref ? `ref:${x.dataset.ref}` : `${this.tab === 'refs' ? 'ref' : 'note'}:${x.dataset.id}`),
+      there: (kind, id) => !!(kind === 'ref' ? refById(this.host.project(), id) : noteById(this.host.project(), id)),
+      project: () => this.host.project(),
+      draw: () => {
+        this.history.seal();
+        this.render();
+      },
+      home: () => focusView(root, 'Rešerše'),
+    });
     root.addEventListener('keydown', (e) => this.onKey(e));
     bar?.addEventListener('keydown', (e) => this.onKey(e));
     // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
     // while it is shown (#304); never in another field, a dialog, a menu or the hub.
     document.addEventListener('keydown', (e) => this.onPageKey(e));
-    root.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
+    for (const x of [root, bar]) x?.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
     // A press of the mouse (a finger) in progress: its click comes only after the release (#486).
     document.addEventListener('pointerdown', () => (this.pressed = true), true);
     const released = () => {
@@ -302,6 +316,8 @@ export class ResearchView {
     document.addEventListener('pointercancel', released, true);
   }
 
+  /** A note / source deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
   private pressed = false;
   private afterPress: (() => void) | null = null;
 
@@ -314,14 +330,24 @@ export class ResearchView {
     // The focus in the command palette counts as in the field it comes back to (src/focusreturn.ts, #535): the
     // field is never drawn again meanwhile – drawn once it is left.
     const a = typingTarget();
-    if (a && this.root.contains(a) && a.matches(FIELD)) return;
+    if (a && this.root.contains(a) && a.matches(FIELD)) {
+      // Into another field: the texts beside it have the renamed link at once (#636).
+      if (this.pending) this.syncTexts(a);
+      return;
+    }
     this.history.seal();
-    if (!this.pending) return;
+    // (A list of the bar just opened by the click would be closed: drawn once it is left.)
+    const list = (x: Element | null) => !!x?.matches('select') && !!this.bar?.contains(x);
+    if (!this.pending || list(a)) return;
     if (this.pressed) {
       this.afterPress = () => this.fieldLeft();
       return;
     }
-    this.render();
+    // Not under a menu the click opened (#636).
+    afterClick(() => {
+      const b = typingTarget();
+      if (this.pending && !list(b) && !(b && this.root.contains(b) && b.matches(FIELD))) this.render();
+    });
   }
 
   /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */
@@ -665,8 +691,14 @@ export class ResearchView {
 
   /** Data changed elsewhere (sync, Zpět in the editor). Typing in a field is never interrupted. */
   refresh() {
+    // The focus between two fields (a title's `change` finishes its rename): decided once it arrives (#636).
+    if (this.visible && leavingField(this.root)) {
+      this.pending = true;
+      return;
+    }
     this.checkReadme();
     if (!this.visible) return;
+    if (this.left.mark()) return;
     // Typing (or the palette open over the field, #535): drawn once the field is left.
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
@@ -727,10 +759,14 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     this.step(this.history.redo(this.host.project()));
   }
+  /** Saved after an edit made here (it draws the view again too, #620). */
+  private changed() {
+    this.left.quietly(() => this.host.change());
+  }
   private step(r: 'ok' | 'skipped' | 'none') {
     if (r === 'none') return;
     if (r === 'skipped') this.host.skipped();
-    else this.host.change();
+    else this.changed();
     this.render();
   }
 
@@ -750,7 +786,7 @@ export class ResearchView {
       const r = readmeNote(p);
       const key = this.memoKey();
       if (r && key && s.after.has(`note:${r.id}`)) setNoteMemo(key, { readme: r.updated });
-      this.host.change();
+      this.changed();
     }
     return !!s;
   }

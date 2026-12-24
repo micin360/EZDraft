@@ -210,7 +210,7 @@ const KEPT: Record<string, number[]> = {
   no3: [
     15841, 134626, 467224, 1235367, 1908482, 2003510, 3199279, 5281976, 6097633, 18537036, 71739368, 71948826,
     76452173, 92370981, 92789897, 123894410, 145154397, 180343341, 181390631, 191758802, 195633775, 198670916,
-    204116824, 2065953331,
+    204116824, 2065953331, 19682030080,
   ],
   yes3: [
     197978, 1172015, 2304432, 2732058, 3238874, 3658581, 4529671, 4751403, 5765035, 13359356, 27124814, 27525543,
@@ -219,10 +219,10 @@ const KEPT: Record<string, number[]> = {
   ],
 };
 for (const emoji of [false, true]) {
-  for (const [people, runs] of [[2, 1500], [3, 800]] as const) {
+  for (const [people, runs] of [[2, 7000], [3, 4000]] as const) {
     const errs: Bad[] = [];
     const kept = KEPT[`${emoji ? 'yes' : 'no'}${people}`];
-    for (const seed of [...kept, ...Array.from({ length: runs }, (_, i) => (i + 1) * 48_611 + people)]) {
+    for (const seed of [...kept, ...Array.from({ length: runs }, (_, i) => (i + 1) * 7_368_787 + people)]) {
       const e = run(seed, people, emoji);
       if (e) errs.push(e);
     }

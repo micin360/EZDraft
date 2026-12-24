@@ -130,8 +130,8 @@ interface Shot {
   fn?: NoteAt[];
   /** Characters taken away from it here (seen as deleted): client, clock, how many. */
   x?: Ids;
-  /** Its other values: now ('' and `del` = cleared), its versions from the newest one. */
-  v: Partial<Record<Key, { now: string; del?: true; ch: Version[] }>>;
+  /** Its other values: now ('' and `del` = cleared), its versions from the newest one; `apart` = the ones it was written without. */
+  v: Partial<Record<Key, { now: string; del?: true; ch: Version[]; apart?: number[] }>>;
   at: number;
   /** Told already: the record's ids. */
   told?: string[];
@@ -273,6 +273,8 @@ interface Merge {
   cut: number[];
   /** Characters written here again for ones of `e.r` (split and joined back): which. */
   same: Map<string, number>;
+  /** The ones `apply` wrote where the others are now. */
+  done: Set<string>;
   fmt: Map<number, Record<string, unknown>>;
 }
 
@@ -1073,7 +1075,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const value = lastOf(y) ?? anc.get(verOf(y));
         ch.push([y.id.client, y.id.clock, y.id.clock + y.length - 1, value === undefined ? null : str(value)]);
       }
-      if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch } : { now: '', del: true, ch };
+      // (Each one says which it was written over: a collaborator's one written at the same time is none of those.)
+      const over = new Set<string>();
+      for (let y = it; y && over.size < 200; y = y.origin ? itemAt(y.origin.client, y.origin.clock) : null) over.add(`${y.id.client}:${y.id.clock}`);
+      const apart = it ? ch.flatMap(([c, k], i) => (over.has(`${c}:${k}`) ? [] : [i])) : [];
+      if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch, ...(apart.length ? { apart } : {}) } : { now: '', del: true, ch };
     }
     let scene = '';
     for (let it: Y.Item | null = m._item.left; it && !scene; it = it.left) {
@@ -1100,9 +1106,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
   /**
    * A value written (cleared) here the deletion had not seen: `base` = the last version both had (null = its value is
-   * not known), `free` = the other one has not changed it since.
+   * not known), `free` = the other one has not changed it since; `apart` = this one was written without knowing it.
    */
-  const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean } | null => {
+  const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean; apart?: boolean } | null => {
     const v = s.v[key];
     if (!v?.ch.length) return null;
     const [at, k] = (e.v[key] ?? ':').split(':').map((x) => (x ? Number(x) : -1));
@@ -1115,7 +1121,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!unread(e, v.ch[0][0], v.ch[0][2])) return null;
     const seen = v.ch.find(([c, from]) => !unread(e, c, from));
     const base = seen ? seen[3] : '';
-    return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0) };
+    return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0), apart: !!seen && !!v.apart?.includes(v.ch.indexOf(seen)) };
   };
 
   /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries (but one) say: the ends. */
@@ -1132,7 +1138,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
   const mergeOf = (s: Shot, e: Entry): Merge => {
-    const out: Merge = { put: new Map(), cut: [], same: new Map(), fmt: new Map() };
+    const out: Merge = { put: new Map(), cut: [], same: new Map(), done: new Set(), fmt: new Map() };
     // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
     // Taken to a place that is gone without a word: not known to be deleted, never cut out. (Taken away from here
     // after they were back: deleted.)
@@ -1169,7 +1175,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
-    const { root, list } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>() };
+    // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
+    // for the second copy in the other one, it would be nowhere.)
+    const { root, list, again } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>(), again: new Set<string>() };
     const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
     const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
@@ -1186,7 +1194,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again.has(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
@@ -1385,6 +1393,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!it) break;
         if (it.content instanceof Y.ContentString) {
           w.set(o.yt, [...(w.get(o.yt) ?? []), [o.put.c, o.put.k, o.put.s.length, k]]);
+          for (let i = 0; i < o.put.s.length; i++) m.done.add(`${o.put.c}:${o.put.k + i}`);
           break;
         }
         k = it.id.clock + it.length;
@@ -1970,7 +1979,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (One written here again for a character the other one had was put nowhere: it stays, or `settle` takes it.)
       // (Of a text written over there the other one has none: they go too.)
       const stands = (c: number, k: number) => !e?.n || !m?.same.has(`${c}:${k}`);
-      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j)) ids.push([p.c, p.k + j]);
+      // (Put in here before, by another device now also where the others are: which of the two stays is for `settle` to
+      // say – this one may have been moved on, and there the other one is the second copy.)
+      const { root, list } = copies();
+      const chosen = (c: number, k: number) => {
+        const key = `${c}:${k}`;
+        if (root(key) === key || m?.done.has(key)) return true;
+        const at = alive(c, k);
+        if (!at || !(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return true;
+        marked = true;
+        return false;
+      };
+      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j) && chosen(p.c, p.k + j)) ids.push([p.c, p.k + j]);
       if (erase(ids)) wrote = true;
     };
     const taken = e && (!thrown || asItWas || e.a === 1) ? newNotes(s, e) : [];
@@ -2005,8 +2025,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           const mark = obj(pd().get(`w:${s.m}|${k}|${c}:${to}`));
           return !!mark && (last && mark.at ? mark.at === verOf(last) : value === now);
         });
+        // (Both written at once, both heard of only now: the two to choose from – unless they are in the list already.)
+        const chosen = !v.apart || [...conflicts.values()].some((raw) => {
+          const x = obj(raw);
+          const at = x?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
+          return x?.kind === 'value' && at?.col === 'blocks' && at.item === s.id && at.field === k && [x.kept, x.other].includes(now) && [x.kept, x.other].includes(v.now);
+        });
         // Not changed by the other one – neither before the move nor since; or nothing is there.
-        if (!now || (v.free && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
+        if (!now || (v.free && chosen && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
           write(k, v.now);
           const put = y?._map.get(k);
           pd().set(done, put && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(put) }) : '{}');

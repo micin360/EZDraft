@@ -9,6 +9,7 @@ import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
+import { LeftBehind, onceLeft } from './leftbehind';
 import { keepWith, redrawAround } from './livefield';
 import type { Project } from './types';
 import {
@@ -104,6 +105,9 @@ export class WorkView {
   /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
   private newText = '';
 
+  /** A task / status deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
+
   constructor(private host: WorkViewHost) {
     const d = (this.dlg = h('dialog', 'work-dialog'));
     d.id = 'dlg-work';
@@ -121,6 +125,23 @@ export class WorkView {
     actions.append(close);
     form.append(t, this.lock, this.body, actions);
     d.append(form);
+    this.left = new LeftBehind({
+      root: this.body,
+      items: () => this.body.querySelectorAll<HTMLElement>('[data-item]'),
+      key: (x) => x.dataset.item!,
+      there: (kind, id) => {
+        const w = workOf(this.host.project());
+        return (kind === 'task' ? w.tasks : w.statuses).some((x) => x.id === id);
+      },
+      project: () => this.host.project(),
+      draw: () => {
+        this.shown = '';
+        this.render();
+      },
+      drawsAround: true,
+      home: () => this.focus(this.tab === 'tasks' ? 'new-task' : 'add-status'),
+      writing: (el) => el instanceof HTMLInputElement && this.writing(el),
+    });
     d.addEventListener('keydown', (e) => this.onKey(e));
     d.addEventListener('close', () => {
       this.done = 0;
@@ -168,12 +189,12 @@ export class WorkView {
       if (!this.undone) return;
       this.undone--;
       this.done++;
-      this.host.redo();
+      this.left.quietly(() => this.host.redo());
     } else {
       if (!this.done) return;
       this.done--;
       this.undone++;
-      this.host.undo();
+      this.left.quietly(() => this.host.undo());
     }
     this.refresh(true);
   }
@@ -181,7 +202,7 @@ export class WorkView {
   /** One recorded change of the section; the dialog redraws. */
   private edit(fn: (w: ProjectWork) => unknown, say?: string): boolean {
     if (this.ro()) return false;
-    if (!this.host.edit(fn, say)) return false;
+    if (!this.left.quietly(() => this.host.edit(fn, say))) return false;
     this.done++;
     this.undone = 0;
     this.render(true);
@@ -203,7 +224,14 @@ export class WorkView {
     return f.type === 'text' && f.dataset.saved !== undefined && f.value !== f.dataset.saved;
   }
 
-  private render(force = false) {
+  private render(force = false, arrived = false) {
+    // A text just left (its `change` saves it): drawn once the focus is where it goes (#636).
+    const later = () => {
+      this.shown = '';
+      if (this.dlg.open) this.render(false, true);
+    };
+    if (onceLeft(this.body, later)) return;
+    if (!force && this.left.mark()) return;
     const p = this.host.project();
     const w = workOf(p);
     const me = this.host.ui.me();
@@ -214,7 +242,9 @@ export class WorkView {
     // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
     const active = typingTarget() as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
-    const stays = !force && field && (this.writing(field) || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
+    // A day or a colour just being picked: drawn again, its picker would close (#636).
+    const picks = arrived && (field?.type === 'date' || field?.type === 'color');
+    const stays = !force && field && (this.writing(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
     const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();
@@ -283,13 +313,13 @@ export class WorkView {
       fresh.append(head, tabs, panel);
       if (redrawAround(this.body, fresh, stays)) {
         // Left as it was drawn first (typed and put back): nothing is saved, the project's text shows.
-        if (this.writing(stays)) stays.addEventListener('blur', () => stays.isConnected && !this.writing(stays) && this.refresh(true), { once: true });
+        if (this.writing(stays) || picks) stays.addEventListener('blur', () => stays.isConnected && !this.writing(stays) && this.refresh(true), { once: true });
         return;
       }
       // Its task is gone or filtered out: drawn once the field is left.
-      if (this.writing(stays)) {
+      if (this.writing(stays) || picks) {
         this.shown = '';
-        stays.addEventListener('blur', () => this.refresh(), { once: true });
+        if (!this.left.holds(stays)) stays.addEventListener('blur', () => this.refresh(), { once: true });
         return;
       }
     }
@@ -363,6 +393,7 @@ export class WorkView {
     const today = todayIso();
     for (const t of shown) {
       const li = h('li', 'wk-task' + (t.done ? ' done' : '') + (overdue(t, today) ? ' overdue' : ''));
+      li.dataset.item = `task:${t.id}`;
       const cb = h('input');
       cb.type = 'checkbox';
       cb.checked = !!t.done;
@@ -454,6 +485,7 @@ export class WorkView {
     list.setAttribute('aria-label', 'Stavy projektu');
     w.statuses.forEach((s, i) => {
       const li = h('li', 'wk-status-row');
+      li.dataset.item = `status:${s.id}`;
       li.style.setProperty('--c', s.color);
       const color = h('input', 'wk-color');
       color.type = 'color';
@@ -470,7 +502,11 @@ export class WorkView {
       name.disabled = ro;
       name.dataset.key = `name-${s.id}`;
       name.setAttribute('aria-label', 'Název stavu');
-      name.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { name: name.value })));
+      name.addEventListener('change', () => {
+        // Deleted meanwhile: the name is not lost (#620, as a task's text).
+        if (!workOf(this.host.project()).statuses.some((x) => x.id === s.id)) return this.host.lost?.('wst', s, 'name', name.value);
+        this.edit((x) => editStatus(x, s.id, { name: name.value }));
+      });
       const uses = statusUses(p, s.id);
       const up = btn('btn small-btn', '↑', 'Posunout výš');
       up.dataset.key = `sup-${s.id}`;

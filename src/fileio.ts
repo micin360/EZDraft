@@ -6,7 +6,7 @@
 import { errText } from './local/access';
 import { decodeText } from './textdecode';
 import { dialogText, stripHidden } from './shorttext';
-import { showWindow } from './startcover';
+import { inTurn, showWindow } from './startcover';
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -296,9 +296,11 @@ export async function ask(message: string, labels?: { ok: string; cancel: string
   // Names in it may come from other devices: no bidi controls outside the isolates of iso() (D-120).
   message = dialogText(message);
   if (isTauri()) {
-    await showWindow(); // a question during the start: never over a hidden window (D-214)
-    const { ask: tauriAsk } = await import('@tauri-apps/plugin-dialog');
-    return tauriAsk(message, { title: 'AIDraft', kind: 'warning', okLabel: labels?.ok, cancelLabel: labels?.cancel });
+    return inTurn(async () => {
+      await showWindow(); // a question during the start: never over a hidden window (D-214)
+      const { ask: tauriAsk } = await import('@tauri-apps/plugin-dialog');
+      return tauriAsk(message, { title: 'AIDraft', kind: 'warning', okLabel: labels?.ok, cancelLabel: labels?.cancel });
+    });
   }
   return window.confirm(message);
 }
@@ -306,10 +308,11 @@ export async function ask(message: string, labels?: { ok: string; cancel: string
 export async function notify(message: string): Promise<void> {
   message = dialogText(message);
   if (isTauri()) {
-    await showWindow();
-    const { message: tauriMessage } = await import('@tauri-apps/plugin-dialog');
-    await tauriMessage(message, { title: 'AIDraft' });
-    return;
+    return inTurn(async () => {
+      await showWindow();
+      const { message: tauriMessage } = await import('@tauri-apps/plugin-dialog');
+      await tauriMessage(message, { title: 'AIDraft' });
+    });
   }
   window.alert(message);
 }

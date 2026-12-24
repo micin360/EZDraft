@@ -394,7 +394,11 @@ export const bytes = (u: Uint8Array) => F.Bytes.fromUint8Array(u);
 /** Firebase Auth's calls (`firebase/auth`), set by the suite that needs them (tests/firestore-account-test.ts). */
 export const authApi: Record<string, unknown> = {};
 /** The Auth instance the calls get (its languageCode and currentUser). */
-export const authInstance: Record<string, unknown> = {};
+export const authInstance: Record<string, unknown> = {
+  get currentUser() {
+    return auth.uid ? { uid: auth.uid } : null;
+  },
+};
 export const firebase = async () => ({ db: {}, auth: authInstance, A: authApi, F });
 /** auth.ts asks for the cache to be cleared on sign-out: nothing to clear here. */
 export const cacheClears = { n: 0 };

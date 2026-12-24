@@ -288,6 +288,25 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('…both rejected: in their order', ids(pick(pl2, { 'del:d1': 'reject', 'del:a2': 'reject' })), ids(b0));
 }
 
+// ---- moved up over more than one, the other version deleted it or one of those passed by (#577)
+{
+  const b0 = base();
+  const up = (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(6, 1)[0]); // a3 right under the first scene
+  const del = (id: string) => (p: Project) => void p.blocks.splice(p.blocks.findIndex((x) => x.id === id), 1);
+  const both = (m: (p: Project) => void, b: (p: Project) => void) => {
+    const [main, br] = [clone(b0), clone(b0)];
+    m(main);
+    b(br);
+    const pl = plan(b0, main, br);
+    return [kinds(pl), ids(pick(pl, {}))];
+  };
+  const without = ['s1', 'a3', 'a1', 'c1', 'd1', 's2'];
+  eq('moved up in the branch, deleted in the main version: stays deleted', both(del('a3'), up)[1], ['s1', 'a1', 'c1', 'd1', 'a2', 's2']);
+  eq('moved up in the main version, deleted in the branch: decided in the preview', both(up, del('a3'))[0], ['conflict/branchDeleted:a3']);
+  eq('moved up in the branch, one passed by deleted in the main version', both(del('a2'), up), [['move:a3'], without]);
+  eq('moved up in the main version, one passed by deleted in the branch', both(up, del('a2')), [['del:a2'], without]);
+}
+
 // ---- a paragraph changed and moved: both rejected = the main version's
 {
   const b0 = base();

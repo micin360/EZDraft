@@ -186,7 +186,8 @@ const shown = () => lines().map((l) => l.textContent);
   // a colleague's shared project from the Hub too, the opener (Hub, recent, Explorer, a drop) through `importing`.
   const cmdOpen = main.slice(main.indexOf('async function cmdOpen()'), main.indexOf('/** Ctrl+S'));
   eq('C10 Otevřít… says the import runs before any dialog', /^async function cmdOpen\(\) \{\s*(\/\/[^\n]*\n\s*)?if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);\s*try \{/.test(cmdOpen), true);
-  eq('C11 the Hub\'s shared project too, before leaving the open one', /openShared: async \(pid\) => \{\s*if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);[^\n]*\n\s*if \(!\(await beforeSwitch\(\)\)\) return;/.test(main), true);
+  // (Between them only who is signed in is noted, nothing waits – #616.)
+  eq('C11 the Hub\'s shared project too, before leaving the open one', /openShared: async \(pid\) => \{\s*if \(scriptImport\.busy\) return void notify\(IMPORT_BUSY\);[^\n]*\n\s*(const uid = cloud\.user\?\.uid;\s*)?if \(!\(await beforeSwitch\(\)\)( \|\| cloud\.user\?\.uid !== uid)?\) return;/.test(main), true);
   eq('C12 the opener knows when an import runs', main.includes('importing: () => scriptImport.busy,'), true);
   // The start page's other cards and Verze → open a version: said on the card / in the dialog, before anything.
   eq('C14 rescued, unsent, dropped changes, conflict copies and versions refuse during an import', [

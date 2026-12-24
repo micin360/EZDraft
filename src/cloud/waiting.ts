@@ -2,6 +2,8 @@
 export const SAY_WAIT_MS = 2_000;
 
 let box: HTMLElement | null = null;
+/** The lines being said or about to be. */
+const lines = new Set<() => void>();
 
 /** The place for it, empty: only what comes into one already there is announced. */
 export function prepareWaiting(): HTMLElement {
@@ -22,10 +24,18 @@ export function waiting(text: string, afterMs = SAY_WAIT_MS): () => void {
   const show = () => void place.append(line);
   const timer = afterMs ? window.setTimeout(show, afterMs) : 0;
   if (!afterMs) show();
-  return () => {
+  const done = () => {
+    lines.delete(done);
     clearTimeout(timer);
     line.remove();
   };
+  lines.add(done);
+  return done;
+}
+
+/** Another account now (#616): what the previous one's actions wait for is nothing to it. */
+export function dropWaiting() {
+  for (const done of [...lines]) done();
 }
 
 /** The same inside a dialog (which covers the window): into `el`, unless it says something else already. */

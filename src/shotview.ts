@@ -37,6 +37,7 @@ import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
+import { afterClick, focusView, LeftBehind } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -140,6 +141,8 @@ export class ShotView {
   private datalistId = 'shot-moves';
   /** The shot last focused (menu commands act on it when the focus left for the menu). */
   private lastShot: string | null = null;
+  /** A shot deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
 
   constructor(
     private root: HTMLElement,
@@ -147,6 +150,18 @@ export class ShotView {
     private bar?: HTMLElement,
   ) {
     root.classList.add('shots');
+    this.left = new LeftBehind({
+      root,
+      items: () => root.querySelectorAll<HTMLElement>('[data-shot]'),
+      key: (x) => `shot:${x.dataset.shot}`,
+      there: (_kind, id) => shotsOf(this.host.project()).some((s) => s.id === id),
+      project: () => this.host.project(),
+      draw: () => {
+        this.history.seal();
+        this.render();
+      },
+      home: () => focusView(root, 'Záběry'),
+    });
     root.addEventListener('keydown', (e) => this.onKey(e));
     // The focus outside the workspace's fields (the page after Alt+8 or a click on a heading, the bar's
     // buttons): its keys still work while it is shown (#304); never in another field, a dialog, a menu or the hub.
@@ -157,11 +172,15 @@ export class ShotView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        const a = typingTarget(); // the palette open over a field: still in it (#535)
-        if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
-          this.history.seal();
-          if (this.pending) this.render();
-        }
+        // The palette open over a field: still in it (#535).
+        const left = () => {
+          const a = typingTarget();
+          return !a || !this.root.contains(a) || !a.matches('input, textarea, select');
+        };
+        if (!left()) return;
+        this.history.seal();
+        // (Never under the button being pressed: its click would be lost, #636.)
+        if (this.pending) afterClick(() => this.pending && left() && this.render());
       }, 0),
     );
   }
@@ -185,6 +204,7 @@ export class ShotView {
   /** Data changed elsewhere (the script, sync). Typing in a field is never interrupted. */
   refresh() {
     if (!this.visible) return;
+    if (this.left.mark()) return;
     const a = typingTarget();
     // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
     if (a && this.root.contains(a) && a.matches('input, textarea, select')) {

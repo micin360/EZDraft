@@ -5,8 +5,8 @@
  * ≈ 15, character cues ≈ 22, transitions ≈ 40+ characters. Capitals tell cues, headings and transitions
  * from the rest. Pure functions – no DOM, no file access.
  *
- * By layout mapped to the six classic element types; shot, general text and act break (#297, D-153) only
- * from a paragraph style that names them (Word).
+ * By layout mapped to the six classic element types and the act break (by its name, #623); shot and general text
+ * (#297, D-153) only from a paragraph style that names them (Word).
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { CONTD_RE } from './paginate';
@@ -36,6 +36,8 @@ export interface LayoutLine {
   page?: number;
   /** Second column of dual dialogue (PDF): kept after the first column. */
   dual?: 'left' | 'right';
+  /** The names of a new pair of a dual dialogue (PDF): the one before it ends. */
+  pairStart?: boolean;
   /** A page header, footer or number (PDF, `pageFurniture`): left out. */
   drop?: boolean;
   /** `sceneNo` stood at both edges of a line that is no INT. / EXT. (PDF): a heading in a numbered script. */
@@ -62,7 +64,15 @@ export const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 /** Longer lines are never matched by the patterns below (a hostile file must not make them slow, G4). */
 const SHORT = 200;
 /** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
-const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+export const cueName = (t: string) => (t.length > SHORT ? t : t.replace(/\s*\^$/, '').replace(/(?:\s*\([^()]*\))+\s*$/, '')).trim();
+/** „(CONT'D)“ alone: the name before it did not fit into its line. */
+export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
+const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
+const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘETÍ)(?:HO)?|(?:DRUH|ČTVRT|PÁT|ŠEST|SEDM|OSM)(?:Ý|É|ÉHO))';
+/** The name of an act or its end, alone on a line in capitals (#623): "ACT ONE", "END OF ACT 2", "PRVNÍ AKT", "1. DĚJSTVÍ: NÁVRAT". */
+const ACT_LINE = new RegExp(`^(?:(?:END|START|BEGINNING) OF )?ACT ${ACT_NUMBER}(?:\\s?[:–—-]\\s?.{1,40})?$|^(?:END OF|KONEC|ZAČÁTEK) (?:THE )?(?:ACT|AKTU|DĚJSTVÍ|JEDNÁNÍ|TEASERU?|COLD OPEN|TAG|PROLOGUE?|PROLOGU|EPILOGUE?|EPILOGU)$|^(?:(?:KONEC|ZAČÁTEK|END OF) )?(?:${ACT_ORDER} (?:ACT|AKTU?|DĚJSTVÍ|JEDNÁNÍ)|(?:AKTU?|DĚJSTVÍ|JEDNÁNÍ) (?:${ACT_NUMBER}\\.?|${ACT_ORDER}))(?:\\s?[:–—-]\\s?.{1,40})?$`, 'u');
+/** Parts of an episode named by one word; with a line under them they may be somebody's name. */
+const ACT_WORD = /^(?:TEASER|COLD OPEN(?:ING)?|TAG|PROLOG(?:UE)?|EPILOG(?:UE)?)$/u;
 const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
@@ -132,10 +142,17 @@ export function splitSceneNumber(t: string): { text: string; no?: string } {
 /** A line's text without the scene numbers around it ("12  CONTINUED: (2)  12"). */
 const NO_BEFORE = new RegExp(`^${NO}\\.?\\s+`, 'u');
 const NO_AFTER = new RegExp(`\\s${NO}\\.?$`, 'u');
+/** (MORE), CONTINUED … – a line a page adds. */
+export const isPageNoise = (t: string): boolean => PAGE_NOISE.test(pageCore(t.trim()));
 const pageCore = (t: string) => (t.length <= SHORT ? withoutMarks(t).replace(NO_BEFORE, '').replace(NO_AFTER, '').trim() : t);
 
 // ------------------------------------------------------------------ page headers and footers (#604)
 
+/** Capitals but for a few letters, extensions aside: "OLGA (mimo obraz)", "MacDONALD", "VOJÁK č. 1", "OLGA a PETR". */
+export const mostlyCaps = (t: string): boolean => {
+  const letters = t.replace(/\([^()]*\)/g, '').match(/\p{L}/gu) ?? [];
+  return letters.filter((c) => c === c.toUpperCase()).length > letters.length * 0.6;
+};
 /** Lines at the top and at the bottom of a page looked at. */
 const EDGE = 4;
 /** „5  CONTINUED: (2)  5“ in front of a header on the same line. */
@@ -193,7 +210,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   for (const p of pages) {
     p.forEach((l, i) => {
       const t = l.text.length > SHORT ? '' : withoutMarks(l.text.trim());
-      if (!t || !isAllCaps(cueName(t).replace(/\bMc(?=\p{Lu})/gu, 'MC')) || !exact.has(plainOf(t))) return;
+      if (!t || !mostlyCaps(t) || !exact.has(plainOf(t))) return;
       const c = cues.get(plainOf(t)) ?? { all: 0, said: 0 };
       c.all++;
       // Right under it a line of its own – not another header, a number of the page or a heading; a parenthetical always is.
@@ -413,17 +430,72 @@ function outsideText(pages: readonly (readonly { text: string; y?: number }[])[]
   back.forEach((ks, i) => ks.forEach((k) => found[i].delete(k)));
 }
 
-/** The action margin: the smallest indentation used by more than one line (a stray line further left never moves it). */
-function marginOf(lines: LayoutLine[]): number {
+/**
+ * The action margin (#635): where most lines around the scene headings start. Without headings the smallest
+ * indentation used by more than a few lines. Numbered shots, notes or a page further left never move it.
+ */
+export function marginOf(lines: readonly { indent: number; text: string }[]): number {
   const counts = new Map<number, number>();
-  for (const l of lines) counts.set(Math.round(l.indent), (counts.get(Math.round(l.indent)) ?? 0) + 1);
+  const heads = new Map<number, number>();
+  let headings = 0;
+  for (const l of lines) {
+    const i = Math.round(l.indent);
+    counts.set(i, (counts.get(i) ?? 0) + 1);
+    if (!SCENE_RE.test(l.text.trim())) continue;
+    headings++;
+    heads.set(i, (heads.get(i) ?? 0) + 1);
+  }
+  const most = (of: Map<number, number>, from = -Infinity, to = Infinity) => {
+    let at = Infinity;
+    for (const [i, n] of of) if (i >= from && i <= to && (at === Infinity || n > of.get(at)! || (n === of.get(at)! && i < at))) at = i;
+    return at;
+  };
+  const head = most(heads);
+  if (headings && heads.get(head)! * 2 >= headings) {
+    let left = 0;
+    for (const [i, n] of counts) if (i < head - 3) left += n;
+    // Headings in the middle of the page are no margin.
+    if (left <= lines.length * 0.2) return most(counts, head - 2, head + 3);
+  }
   let used = Infinity;
   let all = Infinity;
   for (const [i, n] of counts) {
     all = Math.min(all, i);
-    if (n > 1) used = Math.min(used, i);
+    if (n > Math.max(1, Math.min(5, lines.length * 0.02))) used = Math.min(used, i);
   }
   return Number.isFinite(used) ? used : all;
+}
+
+/** Moves a page printed a few characters aside back to the columns of the others (#635): only when its lines then fit them. */
+function alignPages(lines: LayoutLine[]): void {
+  const pages = new Map<number, LayoutLine[]>();
+  const counts = new Map<number, number>();
+  let all = 0;
+  for (const l of lines) {
+    if (!l.page || l.para) continue;
+    const ls = pages.get(l.page);
+    if (ls) ls.push(l);
+    else pages.set(l.page, [l]);
+    if (l.dual) continue;
+    all++;
+    counts.set(Math.round(l.indent), (counts.get(Math.round(l.indent)) ?? 0) + 1);
+  }
+  if (pages.size < 3) return;
+  for (const [page, ls] of pages) {
+    if (page === 1 && !ls.some((l) => SCENE_RE.test(l.text))) continue; // a title page has columns of its own
+    const at = ls.filter((l) => !l.dual).map((l) => Math.round(l.indent));
+    if (at.length < 10) continue;
+    // The columns of the other pages.
+    const own = new Map<number, number>();
+    for (const i of at) own.set(i, (own.get(i) ?? 0) + 1);
+    const usual = (i: number) => (counts.get(i) ?? 0) - (own.get(i) ?? 0) >= Math.max(1, (all - at.length) * 0.05);
+    const fit = (by: number) => at.filter((i) => usual(i + by));
+    if (fit(0).length > at.length * 0.4) continue;
+    let best = 0;
+    for (let by = -8; by <= 8; by++) if (fit(by).length > fit(best).length) best = by;
+    // Action, dialogue and names: a letter or a song in one column is no moved page.
+    if (fit(best).length >= at.length * 0.8 && new Set(fit(best)).size >= 3) for (const l of ls) l.indent += best;
+  }
 }
 
 /**
@@ -565,6 +637,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     if (afterMore.has(l)) afterMore.add(next);
     lines[i] = next;
   });
+  alignPages(lines);
   const margin = lines.length ? marginOf(lines.filter((l) => !l.align && !l.dual)) : 0;
   const m = Number.isFinite(margin) ? margin : 0;
 
@@ -583,7 +656,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   if (titleEnd > 0 && (scriptStart < 0 || scriptStart >= titleEnd)) {
     const head = lines.slice(0, titleEnd);
     // A title page has no dialogue: a cue followed by an indented line means the script starts here.
-    const script = head.some((l, i) => !l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15);
+    const script = head.some((l, i) => !!l.dual || (!l.align && l.indent - m >= 15 && l.text.length <= 50 && isAllCaps(cueName(l.text.trim())) && head[i + 1] && !head[i + 1].blank && head[i + 1].indent - m >= 4 && head[i + 1].indent - m < 15));
     if (!script && head.length <= 40) {
       meta = titleMeta(head.map((l) => ({ align: l.align === 'right' ? 'Right' : l.align === 'center' || (!l.align && l.indent - m >= 10) ? 'Center' : 'Left', text: l.text.trim() })));
       start = titleEnd;
@@ -613,12 +686,17 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       let p: ElementType | null = null;
       let open = false;
       let name = '';
-      for (const c of flushDual.filter((d) => d.line.dual === side)) {
+      const column = flushDual.filter((d) => d.line.dual === side);
+      for (let k = 0; k < column.length; k++) {
+        const c = column[k];
         // "PETR (CONT'D)" on top of the next page: the column split there goes on – no new line (#350, D-170).
-        if (p !== null && c.text.length <= SHORT && CONTD_RE.test(c.text) && cueName(c.text).toUpperCase() === name) {
+        const wrapped = !!column[k + 1] && isContd(column[k + 1].text);
+        if (p !== null && c.text.length <= SHORT && (wrapped || CONTD_RE.test(c.text)) && cueName(c.text).toUpperCase() === name) {
           open = false;
+          if (wrapped) k++;
           continue;
         }
+        if (p === null && wrapped) c.text += ` ${column[++k].text}`;
         const type: ElementType = p === null ? 'character' : open || c.text.startsWith('(') ? 'parenthetical' : 'dialogue';
         emit(type, type === 'character' ? c.text.replace(/\s+/g, ' ') : c.text, c.line, type === p && !c.line.blank && (type === 'dialogue' || open));
         // The right column's cue: side by side again (#350, D-170).
@@ -632,9 +710,27 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     flushDual.length = 0;
     prev = 'dialogue';
   };
+  /** Whether line `i` in the place of a name has something said under it (also on the next page, also after another name). */
+  const speaks = (i: number): boolean => {
+    for (let k = i; k < i + 6; k++) {
+      const next = lines[k + 1];
+      if (!next || next.dual) return false;
+      const r = next.indent - m;
+      const t = next.text.trim();
+      if (next.hint) return next.hint === 'dialogue' || next.hint === 'parenthetical';
+      if (r < 4 || r >= 45 || next.scene || SCENE_RE.test(t)) return false;
+      if (t.startsWith('(')) return r < 30;
+      if (classify(next, r, null, false, false) !== 'character') return r < 25;
+      // Two names right under each other share what is said.
+      if (CONTD_RE.test(t) && cueName(t).toUpperCase() === cueName(lines[k].text.trim()).toUpperCase()) return true;
+      if (next.blank || next.page !== lines[k].page) return false;
+    }
+    return false; // a column of names is a list
+  };
   for (let i = start; i < lines.length; i++) {
     const l = lines[i];
     if (l.dual) {
+      if (l.pairStart && flushDual.length && !flushDual[flushDual.length - 1].line.pairStart) dualOut();
       flushDual.push({ line: l, text: l.text.trim() });
       continue;
     }
@@ -643,6 +739,16 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     let text = l.text.trim();
     const r = l.indent - m;
     let type = classify(l, r, prev, joined, openParen);
+    // Capitals in the place of a name (#623): an act, or a caption („THE END“) when nobody speaks under them.
+    let alone = false;
+    if (!l.hint && text.length <= 60 && (l.caps || isAllCaps(text)) && (type === 'character' || (type === 'action' && !!l.blank && (!lines[i + 1] || !!lines[i + 1].blank || lines[i + 1].page !== l.page)))) {
+      const name = text.toUpperCase();
+      if (ACT_LINE.test(name) || (ACT_WORD.test(name) && !speaks(i))) type = 'act';
+    }
+    if (type === 'character' && !l.hint && !afterMore.has(l) && !CONTD_RE.test(text) && !speaks(i)) {
+      type = 'action';
+      alone = true;
+    }
     // "PETR (CONT'D)" after a page's (MORE): the same dialogue goes on – no new cue.
     if (type === 'character' && afterMore.has(l) && lastCue && cueName(text).toUpperCase() === lastCue) {
       prev = 'dialogue';
@@ -658,11 +764,11 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       }
     }
     // A wrapped line of the same element: joined (Word paragraphs never).
-    const join = !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
+    const join = !alone && !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
     if (type === 'character') text = text.replace(/\s+/g, ' ');
     emit(type, text, l, join);
     openParen = type === 'parenthetical' && !/\)\s*$/.test(text);
-    prev = type;
+    prev = alone ? null : type;
   }
   if (flushDual.length) dualOut();
   const { sceneLock, note } = lockFromNumbers(blocks, numbers);

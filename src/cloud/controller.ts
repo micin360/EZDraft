@@ -23,16 +23,16 @@ import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost
 import { passwordStrength } from './password';
 import { peopleSection, type PeopleSink } from './peopleview';
 import { linkSection, type LiveView } from './linkview';
-import { firestoreErrText, unconfirmed } from './firestoreerrors';
+import { accountChanged, AccountChangedError, firestoreErrText, unconfirmed } from './firestoreerrors';
 import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
-import { prepareWaiting, waiting } from './waiting';
+import { dropWaiting, prepareWaiting, waiting } from './waiting';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, clipText, iso } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import type { PutAway } from './paragraphs';
-import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
+import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, noAccessHere, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -59,7 +59,7 @@ import {
   type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
 import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -241,6 +241,9 @@ const notConfirmed = (what: string) => (e: unknown): never => {
   if (unconfirmed(e)) throw Object.assign(new Error(what), { name: 'UnconfirmedError' });
   return inCzech(e);
 };
+
+/** Said to the account that comes back to a sharing it was turning on (D-215). */
+const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapněte ho znovu.';
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
@@ -482,12 +485,7 @@ export class CloudController {
           claimLegacy(u?.uid ?? null);
           if (u) adoptTokens(u.uid);
         }
-        this.setUser(u);
-        this.firstAuth?.();
-        this.firstAuth = null;
-        this.renderAccount();
-        this.renderStatus();
-        if (u && first) void this.reconnect();
+        this.accountTold(u);
         first = false;
       });
     } catch (e) {
@@ -497,6 +495,32 @@ export class CloudController {
       this.firstAuth = null;
     }
   }
+
+  /** Firebase says who is signed in – also changed in another window. */
+  private accountTold(u: CloudUser | null) {
+    this.setUser(u);
+    this.firstAuth?.();
+    this.firstAuth = null;
+    this.renderAccount();
+    this.renderStatus();
+    this.accountBack();
+  }
+
+  /** The account signed in now: its own shared project shown here connects again – once, whoever tells of the account first. */
+  private accountBack() {
+    if (!this.user || this.backTurn === this.accountTurn) return;
+    if (this.sharingEnds === this.loads) return; // its live copy is being deleted: `endSharing` connects it again if it stays
+    this.backTurn = this.accountTurn;
+    void this.reconnect();
+  }
+  private backTurn = -1;
+
+  /**
+   * Counts the changes of the account (D-215). An action that waits for the server belongs to the account that started
+   * it: its result is shown only to that one (`user.uid`), and an answer that came after any change isn't trusted –
+   * the server may have refused it because of the account signed in now.
+   */
+  private accountTurn = 0;
 
   /**
    * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
@@ -511,6 +535,10 @@ export class CloudController {
     // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
     if (changed && this.user) this.pendingShared = null;
     this.user = u;
+    if (changed) {
+      this.accountTurn++;
+      dropWaiting();
+    }
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
@@ -755,7 +783,7 @@ export class CloudController {
         // As after an e-mail sign-in: the lane's shared project connects under the new account.
         const was = this.user?.uid;
         await this.doSignIn();
-        if (this.user && this.user.uid !== was) void this.reconnect();
+        if (this.user && this.user.uid !== was) this.accountBack();
       },
       signedIn: async (u) => {
         const was = this.user?.uid;
@@ -763,7 +791,7 @@ export class CloudController {
         this.renderAccount();
         this.host.stateChanged();
         await this.watch();
-        if (was !== u.uid) void this.reconnect();
+        if (was !== u.uid) this.accountBack();
       },
     };
   }
@@ -827,13 +855,21 @@ export class CloudController {
   async answerInvite(pid: string, answer: 'joined' | 'declined'): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.browser) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
+    const user = this.user;
+    const { accountTurn } = this;
     const done = waiting(answer === 'joined' ? 'Přijímám pozvánku – čekám na server…' : 'Odmítám pozvánku – čekám na server…');
-    await answerInvite(this.user, pid, answer)
+    await answerInvite(user, pid, answer, () => accountTurn === this.accountTurn)
+      .catch(this.ifSameAccount(accountTurn))
       .catch(notConfirmed(`Server ${answer === 'joined' ? 'přijetí' : 'odmítnutí'} pozvánky včas nepotvrdil. Než to zkusíte znovu, podívejte se, jestli už není ${answer === 'joined' ? 'projekt mezi sdílenými' : 'pryč'}.`))
       .finally(done);
     // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
-    if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
+    if (answer === 'joined' && this.user?.uid === user.uid && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
+
+  /** An error that came after the account changed says nothing about the action (the server may have refused the other account). */
+  private ifSameAccount = (turn: number) => (e: unknown): never => {
+    throw turn === this.accountTurn ? e : new AccountChangedError();
+  };
 
   /** Changes of a colleague's project not sent yet from this device (asked before leaving it, D-191). */
   async unsentFor(pid: string): Promise<number> {
@@ -856,11 +892,13 @@ export class CloudController {
     const wasOpen = this.isGuest && this.info?.pid === pid;
     // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
     // what was typed since.
-    const { loads } = this;
-    const apart = () => (wasOpen && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Co v něm teď napíšete, si uložte přes Soubor → Uložit jako. Kolegův projekt znovu otevřete ze seznamu „Sdíleno se mnou“, pokud v něm ještě je.' : '');
+    const { loads, accountTurn } = this;
+    const apart = () => (wasOpen && this.user?.uid === uid && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Co v něm teď napíšete, si uložte přes Soubor → Uložit jako. Kolegův projekt znovu otevřete ze seznamu „Sdíleno se mnou“, pokud v něm ještě je.' : '');
     try {
       if (wasOpen) await this.leave();
+      if (accountTurn !== this.accountTurn) throw new AccountChangedError(); // nothing sent under another account
       await leaveProject(user, pid)
+        .catch(this.ifSameAccount(accountTurn))
         .catch(notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.'))
         .catch((e: unknown) => {
           throw apart() ? Object.assign(new Error(errMsg(e) + apart()), { name: e instanceof Error ? e.name : 'Error' }) : e;
@@ -1134,6 +1172,7 @@ export class CloudController {
     } catch {
       /* the reopening asks the server anyway when online */
     }
+    if (this.user?.uid !== uid) return; // another account now: neither told nor opened
     void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
     this.holdReadOnly = true;
     this.host.setReadOnly(true);
@@ -1153,8 +1192,9 @@ export class CloudController {
    */
   async leaveForSwitch() {
     const pid = this.isGuest ? (this.info?.pid ?? null) : null;
+    const { accountTurn } = this;
     await this.leave();
-    if (pid) this.pendingShared = pid;
+    if (pid && accountTurn === this.accountTurn) this.pendingShared = pid;
   }
 
   /** Takes back what an opening says it waits for (left meanwhile: nobody waits for it). */
@@ -1280,6 +1320,7 @@ export class CloudController {
       return false;
     }
     const user = this.user;
+    const { accountTurn } = this;
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
     // A colleague's project open now: joined again if the link's question is declined (D-191).
@@ -1291,18 +1332,20 @@ export class CloudController {
       done();
       return false;
     };
-    await this.leave().catch((e: unknown) => {
+    const left = this.leave(); // takes back what an older opening waits for
+    this.openWait = () => done(); // a newer one takes back this, also while leaving
+    await left.catch((e: unknown) => {
       done();
       throw e;
     });
-    if (this.requests !== req) return stale(); // a later click is being opened – never take its turn
+    // A later click is being opened – never take its turn; or another account signed in meanwhile.
+    if (this.requests !== req || this.accountTurn !== accountTurn) return stale();
     const op = ++this.openSeq;
     // Still the opening the user wants: no newer opening / leave, no other project loaded (D-033).
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     this.pendingShared = null;
     if (!live() || (own && this.host.project().share?.pid !== pid)) return stale();
     let s: CollabSession | null = null;
-    this.openWait = () => done();
     let dropCopy = false;
     let copied = false;
     try {
@@ -1313,8 +1356,10 @@ export class CloudController {
       try {
         if (cached ? !connectivity.online : !connectivity.browser) throw new Error('offline');
         const confirm = async (q: LinkQuestion) => {
+          if (!live()) return false; // never asked (whose project, its title) under another account
           done(); // now it waits for the user
           const yes = await this.confirmLink(q);
+          if (!live()) return false;
           done = waiting(WAITS);
           return yes;
         };
@@ -1491,8 +1536,16 @@ export class CloudController {
           void this.reconnect();
         }
       } else {
+        let why = errMsg(e);
+        if (e instanceof NoAccessError) {
+          const keys = [copyKey(user.uid, pid), ...(ownsLegacy(user.uid) ? [legacyCopyKey(pid)] : [])]; // also from an earlier version
+          const known = await this.cachedShare(user.uid, pid).catch(() => null);
+          const copies = await Promise.all(keys.map((k) => getDoc(k).catch(() => undefined)));
+          why = noAccessHere(why, !!known, copies.some(Boolean));
+        }
+        if (this.accountTurn !== accountTurn) return false;
         done(); // not under the message
-        void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+        void notify(`Sdílený projekt se nepodařilo otevřít.\n${why}`);
       }
       return false;
     } finally {
@@ -1749,6 +1802,7 @@ export class CloudController {
     try {
       state = await CollabSession.rescue(pid, uid, name);
     } catch {
+      if (this.user?.uid !== uid) return;
       void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
       return;
     }
@@ -1853,7 +1907,8 @@ export class CloudController {
     // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
     // (Only a missing network counts: a server's failure reported before may be over.)
     if (!connectivity.browser) return void notify('Zapnout sdílení jde jen s připojením k internetu.');
-    const loads = this.loads;
+    const { loads, accountTurn } = this;
+    const user = this.user;
     this.sharingStarts = loads;
     let claimed = false;
     let shared = false;
@@ -1861,15 +1916,14 @@ export class CloudController {
     try {
       const p = this.host.project();
       const req = this.requests;
-      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
-      const user = this.user;
+      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p && this.accountTurn === accountTurn;
       // Only this window edits it from now on, with what the others saved last (D-203) – before the copy is made of it.
       if (!((await this.host.claimShared?.()) ?? true)) {
         if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
         return;
       }
       claimed = true;
-      if (!mine() || this.user?.uid !== user.uid) return;
+      if (!mine()) return;
       this.host.refresh?.(); // the last keys typed
       const eng = new SyncEngine();
       eng.seed(p);
@@ -1895,6 +1949,8 @@ export class CloudController {
       const taken = this.host.mayOpenOwn?.() === false || this.host.holdsShared?.() === false;
       if (!mine() || taken) {
         if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
+        // Back again as the same account, the same project: it is not shared.
+        else if (this.accountTurn !== accountTurn && this.user?.uid === user.uid && this.loads === loads) void notify(NOT_SHARED);
         await deleteDocs(copyKey(user.uid, pid), shareKey(user.uid, pid), `synced:${pid}`).catch(() => undefined);
         dropCloudProject(user.uid, pid);
         return;
@@ -1907,7 +1963,7 @@ export class CloudController {
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       done(); // not under the message
-      void notify(shared ? `Sdílení je zapnuté, ale jeho dialog se nepodařilo otevřít.\n${errMsg(e)}` : `Sdílení se nepodařilo zapnout – projekt zůstává nesdílený.\n${errMsg(e)}`);
+      if (this.user?.uid === user.uid && (this.accountTurn !== accountTurn || !accountChanged(e))) void notify(shared ? `Sdílení je zapnuté, ale jeho dialog se nepodařilo otevřít.\n${errMsg(e)}` : this.accountTurn === accountTurn ? `Sdílení se nepodařilo zapnout – projekt zůstává nesdílený.\n${errMsg(e)}` : NOT_SHARED);
     } finally {
       done();
       if (this.sharingStarts === loads) this.sharingStarts = -1;
@@ -1919,10 +1975,11 @@ export class CloudController {
   async stopSharing() {
     const info = this.info;
     if (!info?.pid || info.role !== 'owner') return;
+    const { accountTurn } = this;
     const ok = await ask(
       'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
     );
-    if (!ok) return;
+    if (!ok || accountTurn !== this.accountTurn) return;
     // Being handed over to another window right now (D-203): that one shares it from now on.
     if (this.host.mayOpenOwn?.() === false) return void notify('Úpravy projektu mezitím převzalo jiné okno – ukončete sdílení tam.');
     const loads = this.loads;
@@ -1937,6 +1994,16 @@ export class CloudController {
   private async endSharing(pid: string) {
     const uid = this.user?.uid;
     if (!uid) return;
+    const { accountTurn } = this;
+    // Another account meanwhile: the server's answers may be about that one, so nothing is concluded from them. The project
+    // keeps its share; joined again under its own account, it finds out whether the live copy is gone.
+    const changed = (e?: unknown) => {
+      const told = this.accountTurn !== accountTurn;
+      if (!told && !accountChanged(e)) return false;
+      done();
+      if (told && this.user?.uid === uid) void this.reconnect();
+      return true;
+    };
     // The live copy is deleted first: only then are the project's share and the local copy dropped –
     // a failure leaves everything as it was (#60).
     if (!connectivity.browser) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
@@ -1946,16 +2013,19 @@ export class CloudController {
       done();
       throw e;
     });
+    if (changed()) return;
     // Run again on request after a part failed (D-191): it finishes what is left. Once the access ended, it
     // stays ended whatever a later attempt reports.
     let ended = false;
     for (;;) {
       try {
-        await deleteCloudProject(pid);
+        await deleteCloudProject(pid, uid);
         done();
+        if (changed()) return;
         break;
       } catch (e) {
         done(); // before what is said or asked now
+        if (changed(e)) return;
         ended ||= e instanceof StopSharingError && e.accessEnded;
         if (!ended) {
           void notify(`Sdílení se nepodařilo ukončit – kolegové můžou mít k projektu přístup dál. Zkuste to znovu.\n${errMsg(e)}`);
@@ -1966,6 +2036,7 @@ export class CloudController {
           'Přístup kolegů k projektu skončil, ale sdílenou kopii se nepodařilo úplně smazat z Firebase (třeba kvůli připojení).\n\nZopakovat úklid teď? Jinak ho dokončíte později znovu volbou „Ukončit sdílení“.',
           { ok: 'Zopakovat', cancel: 'Později' },
         ).catch(() => false);
+        if (changed()) return;
         if (again && !connectivity.browser) void notify('Jste offline – úklid dokončíte po připojení k internetu znovu volbou „Ukončit sdílení“.');
         if (!again || !connectivity.browser) {
           void this.reconnect();
@@ -2311,7 +2382,13 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
-      const linkView = manage ? linkSection((v) => chooseLink(info.pid!, v), (m) => void notify(m)) : null;
+      // Failed after the dialog closed: said only to the account that did it.
+      const { accountTurn } = this;
+      const uid = this.user?.uid;
+      const unseen = (m: string) => {
+        if (this.user?.uid === uid) void notify(this.accountTurn === accountTurn ? m : new AccountChangedError().message);
+      };
+      const linkView = manage ? linkSection((v) => chooseLink(info.pid!, v), unseen) : null;
       if (linkView) {
         f.append(linkView.el);
         if (info.role === 'owner') f.append(
@@ -2334,7 +2411,11 @@ export class CloudController {
             manage,
             ownEmails: user?.email ? [user.email] : [],
             calls: {
-              update: (change, resend) => updatePeople(pid, change, verifiedEmail(user), resend),
+              // (Asked for later than the click: the people of another project are read first.)
+              update: async (change, resend) => {
+                if (this.accountTurn !== accountTurn) throw new AccountChangedError();
+                return updatePeople(pid, change, verifiedEmail(user), resend);
+              },
               mail: (email) => openMail(inviteMail(email, info.title)),
               otherProjects: async () => {
                 if (!user) return [];
@@ -2344,7 +2425,7 @@ export class CloudController {
               },
               peopleOf: (id) => readTeam(id, true, true).then(readPeople),
             },
-            unseen: (m) => void notify(m),
+            unseen,
             live: (sink) => {
               const focus = follow;
               follow = () => {
