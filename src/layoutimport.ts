@@ -61,7 +61,7 @@ export const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 /** Longer lines are never matched by the patterns below (a hostile file must not make them slow, G4). */
 const SHORT = 200;
 /** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
-const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+export const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
 const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
@@ -131,6 +131,8 @@ export function splitSceneNumber(t: string): { text: string; no?: string } {
 /** A line's text without the scene numbers around it ("12  CONTINUED: (2)  12"). */
 const NO_BEFORE = new RegExp(`^${NO}\\.?\\s+`, 'u');
 const NO_AFTER = new RegExp(`\\s${NO}\\.?$`, 'u');
+/** (MORE), CONTINUED … – a line a page adds. */
+export const isPageNoise = (t: string): boolean => PAGE_NOISE.test(pageCore(t.trim()));
 const pageCore = (t: string) => (t.length <= SHORT ? withoutMarks(t).replace(NO_BEFORE, '').replace(NO_AFTER, '').trim() : t);
 
 // ------------------------------------------------------------------ page headers and footers (#604)

@@ -154,6 +154,30 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('PDF: a scaled page reads the same', shape(layoutToScript(pdfLines([scaled])).blocks).slice(0, 5), shape(pdf.blocks).slice(0, 5));
 }
 
+{
+  // #617: a wide space within a line is no dual dialogue – one element, its words in their order.
+  const read = (...rows: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows.flat()])])).blocks).slice(1);
+  eq('wide space: an action', read(line(676, [15, 'Olga vrazí ve dveřích do Petra.'], [50, 'Karel se blíží.']), line(652, [18, 'Karel couvá od dveří a jančí.'], [51, 'Petr zkouší']), line(640, [18, 'okna.'])), [['action', 'Olga vrazí ve dveřích do Petra. Karel se blíží.'], ['action', 'Karel couvá od dveří a jančí. Petr zkouší okna.']]);
+  eq('wide space: a dialogue', read(line(676, [37, 'OLGA']), line(664, [25, 'odjinud.'], [47, 'Byl to jen']), line(652, [25, 'omyl, říkala jsem si.'])), [['character', 'OLGA'], ['dialogue', 'odjinud. Byl to jen omyl, říkala jsem si.']]);
+  eq('wide space: the first line of a dialogue, an extension far from the name', read(line(676, [33, 'KUPEC'], [50, "(CONT'D)"]), line(664, [25, 'To není žena.'], [47, 'Nikdo ji']), line(652, [25, 'nechytil.'])), [['character', "KUPEC (CONT'D)"], ['dialogue', 'To není žena. Nikdo ji nechytil.']]);
+  eq('buttons of a window, a table of capitals, two names without a line', [read(line(676, [20, '[ Zrušit ]'], [48, '[ Konec ]'])), read(line(676, [20, 'OLGA'], [48, 'PETR']), line(664, [20, 'JANA'], [48, 'KAREL'])).length, read(line(676, [20, 'OLGA'], [48, 'PETR'])).length], [[['action', '[ Zrušit ] [ Konec ]']], 1, 1]);
+  // Real ones: extensions of the names, a wide space within a column, a parenthetical, one column longer.
+  const both = [...line(676, [25, 'JANA'], [31, '(V.O.)'], [55, 'PETR'], [63, "(CONT'D)"]), ...line(664, [18, 'Tady.'], [27, 'Pojď.'], [50, '(tiše)']), ...line(652, [18, 'Honem.'], [48, 'Konečně!']), ...line(640, [48, 'Už jdu.'])];
+  const two: [string, string][] = [['character', 'JANA (V.O.)'], ['dialogue', 'Tady. Pojď. Honem.'], ['character', "PETR (CONT'D)"], ['parenthetical', '(tiše)'], ['dialogue', 'Konečně! Už jdu.']];
+  eq('dual dialogue: names with extensions, a wide space in a column, a longer column', read(both), two);
+  eq('… the second name is marked, an action after it is one line', (() => { const b = layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...both, ...line(616, [15, 'Olga stojí ve dveřích mlýna.'], [50, 'Čeká.'])])])).blocks; return [b.filter((x) => x.dual).map((x) => x.text), b[b.length - 1].text]; })(), [["PETR (CONT'D)"], 'Olga stojí ve dveřích mlýna. Čeká.']);
+  eq('dual dialogue over a page: both columns go on, then only one', [
+    [...line(740, [72, '2.']), ...line(700, [18, 'Vidíš?'], [48, 'Vidím.']), ...line(676, [15, 'Ticho.'])],
+    [...line(740, [72, '2.']), ...line(700, [55, "PETR (CONT'D)"]), ...line(688, [48, 'Vidím.']), ...line(664, [15, 'Ticho.'])],
+  ].map((next) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...both]), page(next)])).blocks).slice(1)), [
+    [two[0], ['dialogue', 'Tady. Pojď. Honem. Vidíš?'], two[2], two[3], ['dialogue', 'Konečně! Už jdu. Vidím.'], ['action', 'Ticho.']],
+    [...two.slice(0, 4), ['dialogue', 'Konečně! Už jdu. Vidím.'], ['action', 'Ticho.']],
+  ]);
+  // „Spielberg™“: a small TM a little higher is no line of its own.
+  const raised = (y: number) => [{ str: 'TM', x: 24 * CW, y, w: 6, h: 6 }];
+  eq('a superscript stays in its line', [read(line(676, [15, 'Spielberg']), raised(681), line(676, [26, 'přichází.'])), read(line(676, [15, 'Spielberg']), raised(673))], [[['action', 'SpielbergTM přichází.']], [['action', 'SpielbergTM']]]);
+}
+
 // ------------------------------------------------------------------ production PDF (#604): our own samples
 
 {
