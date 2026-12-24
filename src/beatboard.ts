@@ -18,7 +18,7 @@ import { swapKeeping } from './keepel';
 import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
 import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, type MergeConflict, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
@@ -96,6 +96,8 @@ export interface BeatBoardEvents {
   entities?(): readonly BibleEntity[];
   /** Citations of research sources in a card's text (#286, D-194); none = the text as it is. */
   cites?(): CiteFieldHost | undefined;
+  /** The project's conflicts: a text kept from a deleted item (#620). */
+  conflicts?(): MergeConflict[] | undefined;
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
   workUi?(): WorkUi | undefined;
   /** A text written into an item deleted meanwhile (goneedit.ts). */
@@ -230,6 +232,8 @@ export class BeatBoard {
   /** The treatment (#268): the board as prose, read only. */
   private treatHost: HTMLElement;
   private inspector: HTMLElement;
+  /** The chosen item deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
   /** The inspector's content (rebuilt on every change); the sheet's handle stays outside it. */
   private insBody!: HTMLElement;
   private grip!: HTMLElement;
@@ -432,7 +436,7 @@ export class BeatBoard {
       items: () => (this.insBody.childElementCount ? [this.inspector] : []),
       key: () => `${this.sel?.kind ?? ''}:${this.sel?.id ?? ''}`,
       there: () => !!this.selected(),
-      project: () => this.ev.cites?.()?.project() ?? {},
+      project: () => ({ mergeConflicts: this.ev.conflicts?.() }),
       draw: () => this.renderInspector(),
       drawsAround: true,
       home: () => this.host.focus({ preventScroll: true }),

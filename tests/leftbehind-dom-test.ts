@@ -67,7 +67,12 @@ const tab = async (from: HTMLElement, to: HTMLElement) => {
 };
 const div = () => document.body.appendChild(document.createElement('div'));
 const kept = () => (p.mergeConflicts ?? []).filter((c) => c.kind === 'deleted').map((c) => [c.place?.col, c.place?.field, c.other]);
-const saidCount = () => [...document.querySelectorAll('.sr-say [aria-live] > *')].filter((x) => x.textContent === GONE_UNDER_CARET).length;
+/** The lines read, counted as they come (each leaves its region after a while). */
+let saidLines = 0;
+new MutationObserver((ms) => {
+  for (const m of ms) for (const n of m.addedNodes) if ((m.target as Element).hasAttribute?.('aria-live') && n.textContent === GONE_UNDER_CARET) saidLines++;
+}).observe(document.body, { subtree: true, childList: true });
+const saidCount = () => saidLines;
 /** How many times it was said since `n`. */
 const saidSince = async (n: number) => {
   await wait(SAY_DELAY * 2 + 60);
@@ -398,7 +403,7 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
 {
   const { BeatBoard } = await import('../src/beatboard');
   const host = div();
-  const board = new BeatBoard(host, { change, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, lost, cites: () => ({ project: () => p }) } as unknown as ConstructorParameters<typeof BeatBoard>[1], div());
+  const board = new BeatBoard(host, { change, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, lost, conflicts: () => p.mergeConflicts }, div());
   const ids = [newBeat(p.beatBoard, 'lane1', 40, { title: 'K1' }).id, newBeat(p.beatBoard, 'lane1', 60, { title: 'K2' }).id];
   board.load(p.beatBoard);
   board.setVisible(true);
