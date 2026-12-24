@@ -9,6 +9,7 @@
  * Typing into an alternate is one step until a pause or leaving the field – recorded when the typing starts
  * (its end is kept up to date), so nothing is ever put into the history later (Znovu stays).
  */
+import { announce } from './announce';
 import type { Project } from './types';
 import { ELEMENT_LABELS } from './types';
 import type { ScriptEditor } from './editor';
@@ -430,7 +431,6 @@ export class AltsView {
     bar.append(save, h('span', 'spacer'), prev, next);
     body.append(bar);
     const status = h('p', 'alt-count', own.length ? `Alternativ: ${own.length}` : 'Odstavec zatím nemá žádnou alternativu.');
-    status.setAttribute('role', 'status');
     body.append(status);
     const list = h('ol', 'alt-list');
     own.forEach((a, i) => {
@@ -465,6 +465,8 @@ export class AltsView {
     body.append(list);
   }
 
+  private countTimer = 0;
+
   private renderAll(body: HTMLElement, p: Project, ro: boolean) {
     const search = h('input', 'alt-search bible-input');
     search.type = 'search';
@@ -475,6 +477,9 @@ export class AltsView {
     search.addEventListener('input', () => {
       this.query = search.value;
       this.render();
+      // Said after a pause in typing, not every count on the way.
+      clearTimeout(this.countTimer);
+      this.countTimer = window.setTimeout(() => announce(this.panel.querySelector('.alt-count')?.textContent ?? ''), 500);
       const s = this.panel.querySelector<HTMLInputElement>('.alt-search');
       s?.setSelectionRange(s.value.length, s.value.length);
     });
@@ -487,7 +492,6 @@ export class AltsView {
     const orphans = orphanAlts(p, ids).filter((a) => orphanIds.has(a.id));
     const total = altsOf(p).length;
     const sum = h('p', 'alt-count', !total ? 'Ve scénáři nejsou žádné alternativy.' : this.query.trim() ? `Nalezeno: ${found.length} z ${total}` : `Alternativ: ${total}`);
-    sum.setAttribute('role', 'status');
     body.append(sum);
     const scenes = this.host.scenes();
     const sceneOf = (i: number) => {

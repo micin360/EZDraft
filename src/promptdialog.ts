@@ -1,9 +1,14 @@
+import { showWindow } from './startcover';
+
+let texts = 0;
+
 /** Small text prompt (window.prompt is not available in every web view). `ok` names the action
  *  of the confirm button (Uložit, Přejmenovat, …) – never a fixed word for every use. */
 export function promptText(title: string, label: string, value: string, ok: string): Promise<string | null> {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
     d.className = 'prompt-dialog';
+    d.setAttribute('aria-label', title);
     const form = document.createElement('form');
     form.method = 'dialog';
     const h2 = document.createElement('h2');
@@ -39,6 +44,7 @@ export function promptText(title: string, label: string, value: string, ok: stri
       d.remove();
       resolve(result);
     });
+    void showWindow(); // asked during the start: its window may still be hidden (D-214)
     d.showModal();
     input.select();
   });
@@ -60,6 +66,10 @@ export function chooseAction(title: string, message: string, choices: { value: s
     const p = document.createElement('p');
     p.className = 'choose-text';
     p.textContent = message;
+    // Read as it opens: the focus goes to a button, past the question (#598).
+    p.id = `choose-text-${++texts}`;
+    d.setAttribute('aria-label', title);
+    d.setAttribute('aria-describedby', p.id);
     const actions = document.createElement('div');
     actions.className = 'dlg-actions';
     const cancel = document.createElement('button');
@@ -89,6 +99,7 @@ export function chooseAction(title: string, message: string, choices: { value: s
       d.remove();
       resolve(result);
     });
+    void showWindow(); // asked during the start: its window may still be hidden (D-214)
     d.showModal();
     btns[0]?.focus();
   });

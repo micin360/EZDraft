@@ -199,7 +199,8 @@ pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, 
         cascade(&win, near);
     }
     crate::fit_to_work_area(&win);
-    let _ = win.set_focus();
+    // Placed: shown (with the focus) once its page has something to show (D-214).
+    crate::reveal::prepare(&win);
     Ok(())
 }
 
@@ -233,6 +234,7 @@ pub fn current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::We
 /// window there would wait for the very thread it blocks.
 #[cfg(desktop)]
 pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<String>, cwd: String) {
+    use tauri::Manager;
     let link = by_link(&args);
     let file = launch_file(&args, Path::new(&cwd));
     let app = app.clone();
@@ -241,6 +243,8 @@ pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<Stri
         let shown_only = link && near.is_some();
         if shown_only || open(&app, file, None, near.as_ref()).is_err() {
             if let Some(w) = near {
+                // Shown here, even one still starting: its page or the timer never takes the focus again (D-214).
+                app.state::<crate::reveal::Reveals>().force(w.label());
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();

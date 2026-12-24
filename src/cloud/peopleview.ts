@@ -9,6 +9,7 @@
  * and „Napsat e-mail“ opens the inviter's mail program (nothing is sent by the app).
  * #588: the list follows the server while the dialog is open (`live`); until it is known nothing is claimed.
  */
+import { announce, LiveLine } from '../announce';
 import { stripInvisible } from '../shorttext';
 import { firestoreErrText, unconfirmed } from './firestoreerrors';
 import { AFTER_WRITE_MS, type NotKnown } from './linkview';
@@ -105,11 +106,9 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   const head = h('h3');
   const rows = h('div', 'people-list');
   rows.setAttribute('role', 'list');
-  const say = h('p', 'acc-error');
-  say.setAttribute('role', 'alert');
+  const say = new LiveLine('acc-error', true);
   const undo = h('div', 'people-undo');
   undo.hidden = true;
-  undo.setAttribute('role', 'status');
   const state = h('p', 'muted small share-state');
   state.setAttribute('role', 'status');
   let busy = false;
@@ -165,6 +164,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       // Put back = invited again: only the person accepts (D-191).
       else if (statusOf(p) !== 'pending') say.textContent = `${p.email} dostal(a) novou pozvánku – projekt uvidí, až ji přijme.`;
     });
+    announce(undo.textContent ?? '');
     undo.append(back);
     undo.hidden = false;
     back.focus();
@@ -330,7 +330,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     add.append(input, role, go);
     box.append(add);
   }
-  box.append(say, state, rows, undo);
+  box.append(say.el, state, rows, undo);
 
   if (opts.manage) {
     const from = btn('btn-link', 'Přidat lidi z jiného projektu…');

@@ -3,8 +3,9 @@
  * „Vybrat“ when the canvas is left – applied at once. And the bar asking about „Vybrat“ on leaving the
  * canvas (non-modal, no time limit).
  */
+import { announce } from './announce';
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
-import { getAuthor, setAuthor } from './identity';
+import { authorSlot, getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
 import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 import { FORMATS, type FormatId } from './scriptformats';
@@ -197,7 +198,7 @@ function build(): HTMLDialogElement {
           </fieldset>
           <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
         </section>
-        <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
+        <p class="set-error" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
       </div>
       <footer class="set-foot">
         <span class="muted small">Platí jen na tomto zařízení – kromě částí Záběry a Stránky, které patří k projektu.</span>
@@ -206,10 +207,14 @@ function build(): HTMLDialogElement {
     </form>`;
   const err = d.querySelector<HTMLElement>('.set-error')!;
   const stored = (ok: boolean) => {
-    if (!ok) err.hidden = false;
+    if (ok) return;
+    err.hidden = false;
+    announce(err.textContent ?? '', { urgent: true });
   };
   const author = d.querySelector<HTMLInputElement>('input[name="author"]')!;
   const saveAuthor = () => {
+    // Another account signed in meanwhile: what is in the field is not its name.
+    if (authorSlot() !== authorOf) return fillAuthor(d);
     if (author.value.trim() !== getAuthor()) stored(setAuthor(author.value));
   };
   author.addEventListener('change', saveAuthor);
@@ -285,13 +290,25 @@ function build(): HTMLDialogElement {
   return d;
 }
 
+/** Whose name the field shows (`authorSlot`). */
+let authorOf = '';
+function fillAuthor(d: HTMLDialogElement) {
+  authorOf = authorSlot();
+  d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
+}
+
+/** Another account (or none) is signed in: the open settings show its name (#606). */
+export function settingsAccountChanged() {
+  if (dlg?.open && authorSlot() !== authorOf) fillAuthor(dlg);
+}
+
 /** Opens the settings (Soubor ▾ → Nastavení…, Ctrl+, , ⚙ in the Hub); always filled with what is stored now. */
 export function openSettings(focus?: 'selectLeave' | 'pages') {
   dlg ??= build();
   const d = dlg;
   if (d.open) return;
   d.querySelector<HTMLElement>('.set-error')!.hidden = true;
-  d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
+  fillAuthor(d);
   const cur = getSetting('canvasSelectLeave');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
   const theme = getSetting('theme');
@@ -339,7 +356,7 @@ function buildBar(): HTMLElement {
   b.setAttribute('aria-label', 'Režim Vybrat');
   b.hidden = true;
   b.innerHTML = `
-    <span class="notice-text" role="status"></span>
+    <span class="notice-text"></span>
     <label class="notice-check"><input type="checkbox"> Zapamatovat si volbu</label>
     <button type="button" class="btn primary" data-choice="off">Vypnout</button>
     <button type="button" class="btn" data-choice="keep">Nechat zapnuté</button>
@@ -391,11 +408,9 @@ export function askSelectLeave(onAnswer: (choice: 'off' | 'keep' | null) => void
   bar.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = false;
   answer = onAnswer;
   before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const text = bar.querySelector<HTMLElement>('.notice-text')!;
-  text.textContent = '';
+  bar.querySelector<HTMLElement>('.notice-text')!.textContent = BAR_TEXT;
   bar.hidden = false;
-  // Set after it is shown, so screen readers announce it (like the merge notice).
-  requestAnimationFrame(() => (text.textContent = BAR_TEXT));
+  announce(BAR_TEXT);
 }
 
 /** Back on the canvas (or the mode turned off there): the question is gone, nothing changes. */

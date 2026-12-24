@@ -7,6 +7,7 @@
  * Alt+R replies to the message chosen, Alt+Delete deletes it, Ctrl/⌘+Z / Ctrl/⌘+Y outside the text box =
  * Zpět / Znovu of the chat, Esc closes the panel (or the suggestions, or the reply).
  */
+import { showNote } from './announce';
 import type { ChatMessage, ChatQuote } from './chatdata';
 import { insertMention, mentionAt, mentionChoices, mentionParts, quoteOf } from './chat';
 import { formatDate } from './identity';
@@ -71,7 +72,6 @@ export class ChatView {
     close.addEventListener('click', () => this.close());
     head.append(title, close);
     this.lock = h('p', 'chat-lock');
-    this.lock.setAttribute('role', 'status');
     this.lock.hidden = true;
     this.list = h('ol', 'chat-list');
     this.list.setAttribute('role', 'log');
@@ -224,8 +224,7 @@ export class ChatView {
 
   private render() {
     const blocked = this.host.writeBlocked();
-    this.lock.hidden = !blocked;
-    this.lock.textContent = blocked ?? '';
+    showNote(this.lock, blocked);
     this.input.disabled = this.sendBtn.disabled = !!blocked;
     if (blocked && this.quote) {
       this.quote = null;

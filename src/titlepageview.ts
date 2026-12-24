@@ -3,6 +3,7 @@
  * and footer – with a live preview of the page. Saving is one step of Zpět / Znovu (the host records it,
  * titlepage.ts metaStep); Zrušit changes nothing. The logic and the page builders are in titlepage.ts.
  */
+import { showNote } from './announce';
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
@@ -272,8 +273,7 @@ export class TitlePageView {
     this.langSel.value = scriptLang(p);
     this.renderIntro(introPages(metaField(p.meta, 'intro')), 0);
     const locked = this.host.locked();
-    this.lockNote.textContent = locked ?? '';
-    this.lockNote.hidden = !locked;
+    showNote(this.lockNote, locked);
     this.saveBtn.disabled = !!locked;
     this.hfTarget = null;
     this.initial = { values: this.values(), size: this.size(), lang: this.lang() };

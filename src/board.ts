@@ -1,6 +1,7 @@
 import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
+import { announce } from './announce';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
@@ -59,7 +60,7 @@ export class Board {
   constructor(private host: HTMLElement, private ev: BoardEvents) {
     host.innerHTML = `
       <div class="board-legend" aria-label="Dějové linky"></div>
-      <div class="board-notice" role="status" hidden><span></span><button type="button" class="btn small-btn">Zpět</button></div>
+      <div class="board-notice" role="group" aria-label="Hlášení" hidden><span></span><button type="button" class="btn small-btn">Zpět</button></div>
       <div class="board-grid"></div>`;
     this.legend = host.querySelector('.board-legend')!;
     this.notice = host.querySelector('.board-notice')!;
@@ -204,6 +205,7 @@ export class Board {
   lineNotice(text: string, undo?: () => void) {
     clearTimeout(this.noticeTimer);
     this.notice.querySelector('span')!.textContent = text;
+    announce(text);
     const b = this.notice.querySelector('button')!;
     b.hidden = !undo;
     b.onclick = () => {
