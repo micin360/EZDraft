@@ -1401,20 +1401,22 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     /** What was put elsewhere (told) goes from the text it was written into, if that one is there. */
-    const clear = (all: boolean) => {
+    const clear = (all: boolean, applied = false) => {
       if (!home) return;
       const ids: [number, number][] = [];
       // (One written here again for a character the other one had was put nowhere: it stays, or `settle` takes it.)
       // (Of a text written over there the other one has none: they go too.)
       const stands = (c: number, k: number) => !e?.n || !m?.same.has(`${c}:${k}`);
       // (Put in here before, by another device now also where the others are: which of the two stays is for `settle` to
-      // say – this one may have been moved on, and there the other one is the second copy.)
+      // say – this one may have been moved on, and there the other one is the second copy. The other one gone already
+      // and nothing written by `apply` (`applied`): it was that choice that took it, this one is the last.)
       const { root, list } = copies();
       const chosen = (c: number, k: number) => {
         const key = `${c}:${k}`;
         if (root(key) === key || m?.done.has(key)) return true;
         const at = alive(c, k);
-        if (!at || !(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return true;
+        if (!at) return true;
+        if (!(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return !applied;
         marked = true;
         return false;
       };
@@ -1486,7 +1488,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (was && dest) tellOver('blocks', str(dest.get('id')), was, String(dest.get('text') ?? ''));
       const left = carry(s, e, m);
       if (!live.has(s.id)) set(left.flatMap(noteRecord)); // (else they stand in the paragraph)
-      clear(true);
+      clear(true, true);
       const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
       if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to), to);
       else set(synopsis());
