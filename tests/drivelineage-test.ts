@@ -30,6 +30,10 @@ syncQueue.register('drive-save', async () => {
   throw new NotReady('test');
 });
 
+/** What the user was told (a dialog without the app around the store). */
+const told: string[] = [];
+(globalThis as unknown as { window: { alert: (m: string) => void } }).window.alert = (m) => void told.push(m);
+
 // ------------------------------------------------------------------ the simulated Drive
 
 interface Rev {
@@ -412,6 +416,7 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   eq('revision missing: looked for three times, then told – a record in the list, uploaded, the outbox empty', [
     drive.calls.filter((c) => c === 'revisions').length, rec.length, rec[0]?.state, placeLabel(p, rec[0]).startsWith('Přepsané uložení projektu „'), await db.sync_queue.where('key').equals(id).and((i) => i.uid === 'u1').count(),
   ], [3, 1, 'open', true, 0]);
+  eq('… and said at once, once', told.filter((t) => t.includes(OVERWRITTEN_WHERE)).length, 1);
   eq('… it says where the text is; never as a conflict copy that doesn’t exist', [copySentence(rec).includes(OVERWRITTEN_WHERE), copySentence(rec).includes('samostatný projekt')], [true, false]);
   const n = drive.calls.filter((c) => c === 'revisions').length;
   setCurrentAccount('u1');
