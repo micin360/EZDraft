@@ -372,7 +372,12 @@ export function placeNote(yt: Y.Text, n: FootNote, c: CharId | null, pos: number
   const key = liveKey(doc, n.id);
   const seen = had?.text ?? ctx.known?.get(n.id);
   // Deleted by a collaborator, not read here yet: the deletion wins. (One the user hadn't, put back: a new issue.)
-  if (seen !== undefined && key !== n.id && !known(doc, key)) return false;
+  // (The new text written for it is told, `unseenText`.)
+  if (seen !== undefined && key !== n.id && !known(doc, key)) {
+    if (seen === n.text || !n.text) return false;
+    texts(doc).set(n.id, n.text);
+    return true;
+  }
   let wrote = false;
   if (seen === undefined ? textOf(doc, key) !== n.text : seen !== n.text) {
     texts(doc).set(key, n.text);
@@ -408,12 +413,16 @@ export interface NoteAt {
   by: CharId;
   /** (none: the text has no record of its own) */
   textBy?: CharId;
+  /** Its place in the element when it was put there. */
+  at?: number;
+  /** Its character is gone: the one it is shown at (#631). */
+  p?: CharId;
 }
 /**
  * The footnotes whose character is among `of` (#577); `seen` = which versions of the records count (a deletion just
  * read: the state before it), else the living ones.
  */
-export function notesAt(doc: Y.Doc, of: (c: CharId) => boolean, seen: (it: Y.Item) => boolean = (it) => !it.deleted): NoteAt[] {
+export function notesAt(doc: Y.Doc, of: (c: CharId, block: string) => boolean, seen: (it: Y.Item) => boolean = (it) => !it.deleted): NoteAt[] {
   const out: NoteAt[] = [];
   if (!anchors(doc)._map.size) return out;
   const last = (m: Y.Map<unknown>, key: string): [string, CharId] | null => {
@@ -429,13 +438,39 @@ export function notesAt(doc: Y.Doc, of: (c: CharId) => boolean, seen: (it: Y.Ite
   };
   for (const key of new Set([...anchors(doc)._map.keys()].map((k) => (k.endsWith(BASE) ? k.slice(0, -BASE.length) : k)))) {
     const a = last(anchors(doc), key);
-    const c = a && anchorFrom(a[0])?.c;
-    if (!a || !c || !of(c)) continue;
+    const at = a && anchorFrom(a[0]);
+    if (!a || !at || !of(at.c, at.block)) continue;
+    const c = at.c;
     const t = last(texts(doc), key);
-    out.push({ key, c, text: t?.[0] ?? '', by: a[1], ...(t ? { textBy: t[1] } : {}) });
+    out.push({ key, c, text: t?.[0] ?? '', by: a[1], ...(t ? { textBy: t[1] } : {}), at: at.at });
   }
   return out;
 }
+/**
+ * Whether a footnote is shown in the text `yt` of the element `id` though its character is not there any more: deleted by
+ * someone who did not know the footnote, or gone with the text the element had before (as `noteIndex` has it; `seen` as above).
+ */
+export const strayIn = (doc: Y.Doc, yt: Y.Text, id: string, seen: (it: Y.Item) => boolean = (it) => !it.deleted) => (c: CharId, block: string): boolean => {
+  const it = itemOf(doc, c);
+  if (it?.parent === yt) return !(seen(it) && it.content instanceof Y.ContentString);
+  const own = it?.parent instanceof Y.Text ? it.parent._item : null;
+  return block === id && !(own && seen(own));
+};
+/**
+ * The text of a footnote deleted by someone who did not know this version of it (#631): the deletion took only the ones
+ * it knew. Null = none such (a converted footnote's own record says nothing: written by any device again).
+ */
+export function unseenText(doc: Y.Doc, key: string): { id: string; text: string; client: number } | null {
+  const it = gone(doc).has(key) ? texts(doc)._map.get(key) : undefined;
+  const text = it && !it.deleted ? texts(doc).get(key) : undefined;
+  return it && typeof text === 'string' ? { id: idOf(key), text: cleanFootNote({ id: idOf(key), text })?.text ?? '', client: it.id.client } : null;
+}
+/** … it has been seen to. */
+export const forgetText = (doc: Y.Doc, key: string) => texts(doc).delete(key);
+/** The two maps that say so, and all the keys deleted. */
+export const goneNotes = (doc: Y.Doc) => ({ maps: [gone(doc), texts(doc)], keys: () => [...gone(doc).keys()] });
+/** The ids of the footnotes that have a place. */
+export const placedNotes = (doc: Y.Doc): Set<string> => new Set([...anchors(doc).keys()].map((k) => (k.endsWith(BASE) ? k.slice(0, -BASE.length) : k)).filter((k) => !gone(doc).has(k)).map(idOf));
 /** Everyone who wrote a version of the footnote's records. */
 export function noteWriters(doc: Y.Doc, key: string): Set<number> {
   const out = new Set<number>();

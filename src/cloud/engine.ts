@@ -29,7 +29,7 @@ import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
-import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
+import { flatMarks, groupMarks, noteIds, sameSpans, shift as shiftMarks, sliceSpans, Span, spansRecord } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
 import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
@@ -1479,7 +1479,8 @@ export class SyncEngine {
             if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
           }
         }
-        if (spans) this.pushFmt(b, m.get('text'), spans, ctx);
+        // (Footnotes that went with the text into an alternate are not deleted: a collaborator's edit of one belongs there, #631.)
+        if (spans) this.pushFmt(b, m.get('text'), spans, ctx, sw ? noteIds((alts?.() ?? []).filter((a) => a.b === b.id).map((a) => a.fm ?? [])) : undefined);
         if (sw) {
           const fm = spans ? spansRecord(spans, b.text.length) : sw.taken.fm;
           const { fm: _fm, ...taken } = sw.taken;
@@ -1612,14 +1613,19 @@ export class SyncEngine {
   }
 
   /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
-  private pushFmt(b: Block, yt: unknown, spans: readonly Span[], ctx: NoteContext) {
+  private pushFmt(b: Block, yt: unknown, spans: readonly Span[], ctx: NoteContext, put?: ReadonlySet<string>) {
     const was = this.shadowFmt.get(b.id);
     this.shadowFmt.set(b.id, { t: b.text, s: [...spans], r: was?.r });
     if (!was || !(yt instanceof Y.Text)) return;
     const base = shiftMarks(was.s, was.t, b.text);
     // A footnote whose character the user deleted goes with it (D-177): deleted for good, never on the next character (#596).
     const left = new Set([...base, ...spans].map((m) => m.n?.id));
-    for (const m of was.s) if (m.k === 'footnote' && m.n && !left.has(m.n.id) && removeNote(yt, m.n, ctx)) this.edited = true;
+    for (const m of was.s) {
+      if (m.k !== 'footnote' || !m.n || left.has(m.n.id)) continue;
+      if (put?.has(m.n.id)) {
+        if (!ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
+      } else if (removeNote(yt, m.n, ctx)) this.edited = true;
+    }
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text, this.idsOf(was.r, b.text), ctx)) this.edited = true;
   }
 
@@ -1973,7 +1979,9 @@ export class SyncEngine {
           this.addRecords(this.concurrent.cleared(col, key, seen, there));
           // (An alternate a collaborator edited stays without a record – D-172: it is there to be read. So does a part
           // moved to another whole.)
-          if (told.size || col === 'alt' || this.concurrent.moved(col, seen, there)) {
+          // (A stash paragraph returned to the script: the edit is in the list only, never the paragraph twice, #631.)
+          if (told.size && col === 'sblk' && p.blocks.some((b) => b.id === key)) this.addRecords(told);
+          else if (told.size || col === 'alt' || this.concurrent.moved(col, seen, there)) {
             this.addRecords(told);
             this.shadowKV.delete(k);
             stay.add(k);

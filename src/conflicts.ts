@@ -323,6 +323,7 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  fm: 'formátování',
   resolved: 'vyřešená',
   tag: 'štítek',
   aliases: 'přezdívky',
@@ -671,6 +672,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
   };
   const sub = /^replies\[/.test(pl.field) ? 'odpověď' : /^comments\[/.test(pl.field) ? 'komentář' : field(pl.field);
   switch (pl.col) {
+    case 'footnote':
+      return 'Poznámka pod čarou';
     case 'beats':
       return `Kartička „${name(p.beatBoard.beats)}“ · ${sub}`;
     case 'acts':
@@ -903,7 +906,7 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
     // the text of the edit, and says when the item has another one now.
     const back = !!c.place && itemThere(p, c.place);
     const now = back ? current(p, c) : null;
-    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)';
+    const same = c.cut || (now !== null && (now.repr === other0 || (isLineChange(c) && sameSetting(p, c.place!.field, now.repr, other0)))) || other0 === '(obrázek)' || other0 === '(formátování)';
     // A line of the script whose plot line / dual mark was set while the other side joined or deleted it (#618).
     if (isLineChange(c)) {
       return {

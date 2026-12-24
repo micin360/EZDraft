@@ -6,7 +6,7 @@ import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import { cycleAlt, type Version } from '../src/alts';
-import { flatMarks, groupMarks } from '../src/textmarks';
+import { flatMarks, groupMarks, shiftMany, spansRecord } from '../src/textmarks';
 import { type Alt, newProject, type Project } from '../src/types';
 
 let clock = Date.parse('2026-01-05T08:00:00Z');
@@ -86,7 +86,14 @@ const where = (p: Project, word: string): string[] => [
 ];
 
 type Step = (p: Project) => void;
-const type = (text: string): Step => (p) => void (blk(p).text = text);
+/** (As the editor: a footnote stays at its character, or goes with it.) */
+const type = (text: string): Step => (p) => {
+  const by = groupMarks(p.textMarks);
+  const spans = by.get('a2');
+  if (spans) by.set('a2', shiftMany(spans, blk(p).text, text));
+  blk(p).text = text;
+  p.textMarks = flatMarks(by, p.blocks);
+};
 const drop: Step = (p) => void ((p.blocks = p.blocks.filter((b) => b.id !== 'a2')), (p.textMarks = p.textMarks?.filter((m) => m.blockId !== 'a2')));
 const stash: Step = (p) => {
   const x = blk(p);
@@ -94,11 +101,19 @@ const stash: Step = (p) => {
   drop(p);
   p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0, ...(fm?.length ? { fm } : {}) }] } as never;
 };
-const inStash = (text: string): Step => (p) => void (p.stash!.paras[0].text = text);
+const inStash = (text: string): Step => (p) => {
+  const x = p.stash!.paras[0];
+  const fm = spansRecord(shiftMany(x.fm ?? [], x.text, text), text.length);
+  delete x.fm;
+  Object.assign(x, { text }, fm ? { fm } : {});
+};
 const unstash: Step = (p) => {
   const x = p.stash!.paras[0];
   p.stash = { items: [], paras: [] } as never;
   p.blocks.splice(2, 0, { id: x.id, type: x.type, text: x.text });
+  const by = groupMarks(p.textMarks);
+  by.set('a2', x.fm ?? []);
+  p.textMarks = flatMarks(by, p.blocks);
 };
 const down: Step = (p) => void p.blocks.splice(4, 0, p.blocks.splice(2, 1)[0]);
 const join: Step = (p) => void ((blk(p, 'a1').text += ` ${blk(p).text}`), drop(p));

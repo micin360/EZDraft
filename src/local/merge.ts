@@ -15,7 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
+import { cleanSpans, clearMarks, diffText, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, sameSpans, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, lineLabel, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
@@ -85,11 +85,12 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   word: { o: 'silent' },
   // Paragraph alternates (D-172): the text merges as a longer text, the type is a value; anchor, place,
   // time and origin silently.
-  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent' },
+  // (The formatting and footnotes of these copies follow their merged text: copyMarks, #631.)
+  alt: { text: 'long', type: 'value', b: 'silent', o: 'silent', at: 'silent', src: 'silent', fm: 'silent' },
   // Stash (D-173): a title merges as a short text, a paragraph's text as a longer one, its type as a value;
   // places, its item, times and an omitted scene's heading id silently (the heading's old text as a longer text).
-  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent' },
-  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value' },
+  stash: { title: 'short', heading: 'long', omit: 'silent', at: 'silent', o: 'silent', hfm: 'silent' },
+  sblk: { text: 'long', type: 'value', s: 'silent', o: 'silent', synopsis: 'long', color: 'value', dual: 'value', fm: 'silent' },
   // Branches (D-179): a name as a short text; state and times silently (no conflict record for a state).
   brn: { name: 'short', state: 'silent', st: 'silent', at: 'silent', m: 'silent' },
   // A TV season (D-180): when an episode was made, a card's episode and the bases of the exchange silently –
@@ -315,6 +316,7 @@ export function mergeItem(col: string, item: string, key: string, base: unknown,
   const value = mergeJson(base === undefined ? NONE : base, local, remote, key, ctx);
   // A research note's formatting follows its merged text, as in a file merge.
   if (col === 'rnote' && isObj(value)) noteMarks(value, base ?? null, local, remote);
+  if (COPY_MARKS[col] && isObj(value)) found.push(...copyMarks(col, value, base ?? null, local, remote));
   return { value, found };
 }
 
@@ -350,7 +352,83 @@ export function overwrittenFields(col: string, item: string, kept: unknown, othe
     ctx.out.push({ kind: 'value', place: { col, item, field: ctx.path || key }, kept: enc(k), other: enc(o) });
   };
   walk(kept, other, col === 'f' ? item : '', top);
+  out.push(...otherNotes(col, kept, other));
   return out;
+}
+
+/** The copies of the script's text (an alternate, the stash): their fields with the text and with its formatting and footnotes. */
+const COPY_MARKS: Record<string, readonly [text: string, marks: string] | undefined> = { alt: ['text', 'fm'], sblk: ['text', 'fm'], stash: ['heading', 'hfm'] };
+const copyOf = (col: string, side: unknown): { text: string; marks: Span[] } => {
+  const at = COPY_MARKS[col];
+  const x = at && isObj(side) ? side : {};
+  const text = at && typeof x[at[0]] === 'string' ? (x[at[0]] as string) : '';
+  return { text, marks: at ? cleanSpans(x[at[1]], text.length) : [] };
+};
+const noteRecord = (id: string, kept: string, other: string): Candidate => ({ kind: 'value', place: { col: 'footnote', item: id, field: 'text' }, kept, other });
+/** The footnotes of a copy of the script's text `other` that `kept` has not, or with another text (#631): each as a record of its own. */
+export function otherNotes(col: string, kept: unknown, other: unknown): Candidate[] {
+  if (!COPY_MARKS[col]) return [];
+  const had = new Map(copyOf(col, kept).marks.flatMap((m) => (m.n ? [[m.n.id, m.n.text] as const] : [])));
+  return copyOf(col, other).marks.flatMap((m) => (m.n?.text && had.get(m.n.id) !== m.n.text ? [noteRecord(m.n.id, had.get(m.n.id) ?? '', m.n.text)] : []));
+}
+/** Whether two versions of such a copy differ in the formatting (its footnotes aside). */
+export function otherFormat(col: string, a: unknown, b: unknown): boolean {
+  const of = (x: unknown) => copyOf(col, x).marks.filter((m) => m.k !== 'footnote');
+  return !!COPY_MARKS[col] && !sameSpans(of(a), of(b));
+}
+
+/**
+ * The formatting and footnotes of a copy of the script's text (`COPY_MARKS`) both sides changed (#631): the styles as in
+ * the script (per character against the base), a footnote by its id – one added or edited on one side always stays, at
+ * its character or the nearest one of the merged text; one deleted there and not edited here goes. Edited on both sides
+ * differently (or no character left for it): the other text is returned as a record.
+ */
+function copyMarks(col: string, merged: Record<string, unknown>, base: unknown, local: unknown, remote: unknown): Candidate[] {
+  if (!isObj(local) || !isObj(remote)) return [];
+  const [T, F] = COPY_MARKS[col]!;
+  const text = typeof merged[T] === 'string' ? (merged[T] as string) : '';
+  const [B, L, R] = [copyOf(col, base), copyOf(col, local), copyOf(col, remote)];
+  if (!B.marks.length && !L.marks.length && !R.marks.length) return [];
+  const markers = /⟦|\{\{/.test(text) ? findMarkers(text) : [];
+  const styles = (x: typeof L) => shiftMarks(x.marks.filter((m) => m.k !== 'footnote'), x.text, text);
+  let spans = mergeSpans(styles(B), styles(L), styles(R), text);
+  for (const k of markers) spans = clearMarks(spans, text.length, k.start, k.end);
+  const notes = (x: typeof L) => new Map(x.marks.flatMap((m) => (m.k === 'footnote' && m.n ? [[m.n.id, { side: x, m, text: m.n.text }] as const] : [])));
+  const [b, l, r] = [notes(B), notes(L), notes(R)];
+  const found: Candidate[] = [];
+  const taken = new Set<number>();
+  const inMarker = (i: number) => markers.some((k) => i >= k.start && i < k.end);
+  const free = (i: number) => i >= 0 && i < text.length && !taken.has(i) && !inMarker(i) && !/[\s\ud800-\udbff]/.test(text[i]);
+  for (const id of new Set([...l.keys(), ...r.keys()])) {
+    const [was, mine, theirs] = [b.get(id), l.get(id), r.get(id)];
+    const at = mine ?? theirs!;
+    // Deleted on the other side, not edited on this one.
+    if (was && !(mine && theirs) && at.text === was.text) continue;
+    let now = at.text;
+    if (mine && theirs && mine.text !== theirs.text) {
+      if (was?.text === mine.text) now = theirs.text;
+      else if (was?.text !== theirs.text) found.push(noteRecord(id, mine.text, theirs.text));
+    }
+    // Its character in the merged text; gone there: the place it was at.
+    const [there] = shiftMarks([at.m], at.side.text, text);
+    const { p, oldEnd, newEnd } = diffText(at.side.text, text);
+    const from = there ? there.s : at.m.s < p ? at.m.s : at.m.s >= oldEnd ? at.m.s + newEnd - oldEnd : Math.max(0, p - 1);
+    let i = Math.min(from, text.length - 1);
+    let j = i;
+    while (i >= 0 && !free(i)) i--;
+    while (i < 0 && j < text.length && !free(j)) j++;
+    const pos = i >= 0 ? i : j;
+    if (pos < 0 || pos >= text.length) {
+      if (now) found.push(noteRecord(id, '', now));
+      continue;
+    }
+    taken.add(pos);
+    spans = [...spans, { s: pos, e: pos + 1, k: 'footnote', n: { id, text: now } }];
+  }
+  const out = spansRecord(spans, text.length);
+  if (out) merged[F] = out;
+  else delete merged[F];
+  return found;
 }
 
 /**
@@ -735,6 +813,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
         continue;
       }
       if (col === 'rnote' && isObj(merged) && rv !== undefined) noteMarks(merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
+      if (COPY_MARKS[col] && isObj(merged) && rv !== undefined) {
+        for (const c of copyMarks(col, merged, bv === undefined ? null : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv))) if (check(c.kind, c.place, c.kept, c.other) === 'report') cands.push(c);
+      }
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
