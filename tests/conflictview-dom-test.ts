@@ -200,5 +200,27 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   el.remove();
 }
 
+// ---- a plot line set on a heading the other version joined (#618): in words, with the line it was on
+{
+  const p4 = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p4.beatBoard.lanes[0] = { ...p4.beatBoard.lanes[0], id: 'a', name: 'Pomsta' };
+  p4.mergeConflicts = [
+    { id: 'mcLine', state: 'open', kind: 'deleted', place: { col: 'blocks', item: 'x', field: 'color' }, kept: 'Hlavička scény „EXT. ULICE“ · dějová linka', other: 'a', at: AT },
+    { id: 'mcOld', state: 'open', kind: 'value', place: { col: 'blocks', item: 'y', field: 'color' }, kept: '', other: 'a', at: AT },
+    { id: 'mcHere', state: 'open', kind: 'value', place: { col: 'blocks', item: 's1', field: 'color' }, kept: '', other: 'a', at: AT },
+  ];
+  const el = document.createElement('aside');
+  document.body.append(el);
+  new ConflictPanel({ ...host, panel: el, project: () => p4 }).open(true, 'all');
+  await settle();
+  const at = (id: string) => el.querySelector<HTMLElement>(`li[data-id="${id}"]`)!;
+  const said = (id: string) => [at(id).querySelector('.cf-kind')?.textContent, at(id).querySelector('.cf-place')?.textContent, ...[...at(id).querySelectorAll('dt, dd')].map((x) => x.textContent)];
+  eq('#618: the line and the plot line by name', said('mcLine'), ['Hodnota', 'Hlavička scény „EXT. ULICE“ · dějová linka', 'Nepřenesená změna', 'Dějová linka: Pomsta']);
+  eq('#618: what happened, only „mark resolved“', [at('mcLine').querySelector('.cf-note')?.textContent?.includes('spojen s jiným'), buttons(at('mcLine')).slice(1)], [true, ['Označit jako vyřešené']]);
+  eq('#618: a record of an earlier version – the plot line by name', said('mcOld').slice(2), ['Moje verze', '(smazáno)', 'Druhá verze', 'Dějová linka: Pomsta']);
+  eq('#618: a scene in the script – none and the other one', said('mcHere'), ['Hodnota', 'Scéna 1 · Hlavička scény · dějová linka', 'Moje verze', 'Dějová linka: žádná', 'Druhá verze', 'Dějová linka: Pomsta']);
+  el.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

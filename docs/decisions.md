@@ -883,6 +883,14 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 **Stránka (i web):** dokud není rozhodnuto, co se otevře, leží přes ni neutrální plocha v barvě motivu (po 1,5 s s textem „Otevírám…“). Fokus, čtečky a rozvržení pod ní fungují jako dřív, dialogy jsou nad ní. Projekt ze souboru se ukáže rovnou, bez probliknutí Projektů. Otázka během startu okno ukáže, plocha zůstane. Trvá-li start déle než 12 s (přihlášení neodpovídá), nebo selže, ukážou se Projekty a start doběhne za nimi (i za otázkou, která zůstala otevřená); když se do 10 s nenačte ani skript, plocha zůstane a řekne, že to trvá déle – prázdný editor se neukáže ani tehdy. Hlášení pro čtečku (D-211) řečené dřív, než je okno na obrazovce, počká na jeho ukázání.
 **Oprávnění:** přibyly jen `allow-window-ready` a `allow-theme-set`; stránka dál nemůže okna obecně skrývat, ukazovat ani zaostřovat (`core:window:allow-show` není potřeba). Žádná nová závislost. **Formát:** ne.
 
+**D-218 – Seznam konfliktů píše hodnoty slovy a pozná zmizelý řádek; „Z větve“ odebere shodnou alternativu** · 2026-12-24 · platí (issue #618, samostatný režim; **upřesňuje D-064, D-199 a D-202**) · `src/conflictwords.ts`, `src/conflicts.ts`, `src/local/merge.ts`, `src/conflictview.ts`, `src/report.ts`, `src/branchmerge.ts` · issue #618
+
+**Slovy:** co se ukládá jako značka nebo číslo (dějová linka, stav, typ, barva, štítek, zámek, přiřazení …), ukazuje panel Konflikty sloučení i podklady pro tým názvem („Dějová linka: A-linka“). Záznam sám hodnotu nemění.
+
+**Zmizelý řádek:** dějová linka nebo dvojitý dialog nastavené na řádku, který druhá verze spojila s jiným nebo smazala, mají záznam druhu „deleted“ (D-199) s popisem řádku v `kept`; id zůstává jako u dřívějšího záznamu hodnoty, takže stejný konflikt nemá dva záznamy. Formát se nemění. Starší záznamy ukážou hodnotu slovy, řádek už ne.
+
+**Alternativa z „Obojí“:** když se u téhož konfliktu později zvolí „Z větve“, odebere se jen alternativa z větve stejného názvu se stejným typem, textem i formátováním, jaké má odstavec ve scénáři. Upravená, z jiné větve nebo při dvou větvích stejného názvu zůstane. Zpět vrátí obojí.
+
 **D-221 – Titulní strana ve FDX: polohu drží prázdné odstavce podle tištěné strany, výška podle Letteru** · 2026-12-24 · platí (issue #622, samostatný režim; **upřesňuje D-162**) · `src/fdxtitle.ts`, `src/fdx.ts` · issue #622
 
 **Rozložení:** Final Draft nemá pro titulní stranu polohu ani pole. Export proto píše prázdné odstavce tak, aby údaje stály jako na tištěné straně (`titlepage.css`): 14 řádků nad názvem (chybějící název nechá svůj řádek prázdný), mezi údaji 1 řádek, před titulkem 4, kontakty dole. Pravý kontakt a datum jsou nad levým kontaktem; vedle sebe by šly jen tabulátorem v jednom odstavci a zpětný import by je spojil.
