@@ -105,11 +105,18 @@ export function setBranchState(p: Project, id: string, state: BranchState, now =
   return { id, before: json(before), after: json(after) };
 }
 
-/** A merge recorded for a branch the main version did not know (a file chosen by hand, another project's list): its record. */
-export function recordMergedBranch(p: Project, link: { id: string; name: string; at: number }, archive: boolean, now = Date.now()): BranchStep | null {
-  if (findBranch(p, link.id)) return setBranchState(p, link.id, archive ? 'merged' : findBranch(p, link.id)!.state, now, true);
+/**
+ * A merge recorded for a branch – also one the main version did not know (a file chosen by hand, another project's
+ * list): its record. `whole` false (#580: some of the branch's text is only an alternate, or nothing of it was taken):
+ * archived by hand it is „archived“, never „merged“. `timed` false: no merge time – the next merge starts from the
+ * same base.
+ */
+export function recordMergedBranch(p: Project, link: { id: string; name: string; at: number }, archive: boolean, now = Date.now(), whole = true, timed = whole): BranchStep | null {
+  const state: BranchState | null = archive ? (whole ? 'merged' : 'archived') : null;
+  const known = findBranch(p, link.id);
+  if (known) return setBranchState(p, link.id, state ?? known.state, now, timed);
   if (branchesOf(p).length >= BRANCHES_MAX) return null;
-  const record: BranchRecord = { id: link.id, name: cleanBranchName(link.name) || 'Větev', at: link.at || now, state: archive ? 'merged' : 'active', st: now, m: now };
+  const record: BranchRecord = { id: link.id, name: cleanBranchName(link.name) || 'Větev', at: link.at || now, state: state ?? 'active', st: now, ...(timed ? { m: now } : {}) };
   ensureBranches(p).push(record);
   return { id: link.id, after: json(record) };
 }
@@ -216,6 +223,26 @@ export async function keepMergedBase(id: string, mt: number, base: string): Prom
     /* storage unavailable: more rows stay, harmless */
   }
 }
+
+/** Device row: the time of a branch's last merge into the main version that took its other parts (#580). */
+export const MERGED_PARTS = 'brparts:';
+
+/** Records on this device that a merge took the branch's other parts: Zpět gives back the record, never them. */
+export async function rememberMergedParts(id: string, at: number): Promise<void> {
+  await putDoc({ key: MERGED_PARTS + id, content: String(at) }).catch(() => false);
+}
+
+/**
+ * Whether the branch's base is older than its last merge into the main version (#580): that merge brought the other
+ * parts already. `unwritten` = the branch's file could not be written; `undone` = Zpět took the merge back (the script,
+ * its formatting and alternates with it, the other parts not). null = the base is the last merge's (or no merge yet).
+ */
+export async function staleBase(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<StaleBase | null> {
+  const parts = Number((await getDoc(MERGED_PARTS + link.id))?.content) || 0;
+  if (link.mt === rec?.m && parts <= (link.mt ?? 0)) return null;
+  return rec?.m !== undefined && rec.m > (link.mt ?? 0) ? 'unwritten' : 'undone';
+}
+export type StaleBase = 'unwritten' | 'undone';
 
 /** The branch as merged, as the next base (images as references); null = too large to keep. */
 export async function nextBase(branch: Project): Promise<string | null> {

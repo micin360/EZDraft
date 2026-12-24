@@ -1020,7 +1020,7 @@ const branchView: BranchView = new BranchView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
-  keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
+  keepVersion: async (name) => ['added', 'same'].includes((await keepVersion('named', 'merge', name)).kind),
   // This window's own change (as a version chosen in the conflict panel): the script one step of Zpět.
   applyMerged: (merged, side) =>
     applyFromPanel(
@@ -2071,6 +2071,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.branches = p.branches; // a branch's name (D-179)
     pr.season = p.season; // a season / an episode (D-180)
     pr.episode = p.episode;
+    if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages }; // a branch's pictures (#580)
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
