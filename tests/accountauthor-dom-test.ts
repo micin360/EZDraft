@@ -443,7 +443,9 @@ signIn(B);
   const ownKey = (v as unknown as { ownKey: string }).ownKey;
   localStorage.setItem(`${HISTORY_KEY}:uB`, JSON.stringify([{ id: active()!.id, goal: { kind: 'time', minutes: 15 }, started: 1, ended: 2, activeMs: 1, words: 77, eighths: 0, end: 'stopped', title: 'Film' }]));
   localStorage.removeItem(ownKey);
+  Object.assign(v, { store: () => undefined }); // (its storage event not here yet: nothing stored meanwhile)
   v.stop();
+  delete (v as unknown as { store?: unknown }).store;
   eq('ended in another window: its record there stays', v.records.map((r) => r.words), [77]);
   localStorage.removeItem(`${HISTORY_KEY}:uB`);
   window.dispatchEvent(Object.assign(new Event('storage'), { key: `${HISTORY_KEY}:uB` }));
