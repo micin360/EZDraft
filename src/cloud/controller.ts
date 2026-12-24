@@ -230,6 +230,8 @@ const notConfirmed = (what: string) => (e: unknown): never => {
 
 /** Firebase looks for an account changed in another window every 0.8 s: within this time it knows of it (D-225). */
 const ACCOUNT_SEEN_MS = 1_200;
+/** Closing the project took longer than this: a question may have been open. */
+const ASKED_MS = 300;
 
 /** The question of signing out was answered after another account signed in (D-225). */
 const NOT_SIGNED_OUT = 'Účet se mezitím změnil, proto nebyl nikdo odhlášen. Chcete-li odhlásit současný účet, zvolte Odhlásit znovu.';
@@ -804,6 +806,7 @@ export class CloudController {
   }
 
   private async doConnectGoogle() {
+    const uid = this.user?.uid ?? null;
     try {
       this.setUser(await connectGoogle());
       this.renderAccount();
@@ -2202,15 +2205,21 @@ export class CloudController {
       const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
       if (!yes) return void other();
     }
-    const done = waiting('Odhlašuji…', 0);
-    await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
-    done();
+    const seen = async () => {
+      const done = waiting('Odhlašuji…', 0);
+      await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
+      done();
+    };
+    await seen();
     if (other()) return;
     // A colleague's project open: closed, its work kept for this account (D-204).
     const owner = this.copyOwner;
     let told: (() => void) | null = null;
     if (owner) {
+      const from = Date.now();
       if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
+      if (Date.now() - from > ASKED_MS) await seen(); // it asked something (the Bible with window.confirm)
+      if (other()) return;
       told = await this.closeShared();
     } else await this.leave();
     // Firebase may know of another account a moment before the app is told.

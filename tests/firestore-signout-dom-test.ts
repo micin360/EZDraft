@@ -195,7 +195,7 @@ during = () => {
   sign(A);
 };
 await signOut();
-eq('the same account back: signed out', state(), [['out uA'], null, null, []]);
+eq('the account changed and came back: the question closed with the change, nobody is signed out', [document.querySelectorAll('.choose-dialog').length, ...state()], [0, [], 'uA', 'uA', []]);
 await begin();
 const early = signOut();
 sign(B);
@@ -222,9 +222,20 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
     return true;
   };
   await signOut();
+  eq('closing a colleague’s project agreed to after the change: the other account stays', state(), [[], 'uB', 'uB', SAID]);
+  // The Bible's question is the browser's own: it stops the window, the other account is found out after it.
+  await begin(false);
+  c.guestOwner = A.uid;
+  host.mayCloseShared = async () => {
+    const till = Date.now() + 350;
+    while (Date.now() < till);
+    setTimeout(() => sign(B), 800);
+    return true;
+  };
+  await signOut();
   delete host.mayCloseShared;
   c.guestOwner = null;
-  eq('closing a colleague’s project agreed to after the change: the other account stays', state(), [[], 'uB', 'uB', SAID]);
+  eq('… also when the question stopped the window', state(), [[], 'uB', 'uB', SAID]);
 }
 
 // ---- the account menu opened before the change
