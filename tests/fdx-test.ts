@@ -325,6 +325,8 @@ const xmlOf = (nums: string[]) =>
   // The last one that keeps the empty lines inside, and the first one that does not.
   const edge = [35, 36].map((n) => page({ ...full, contact: names(n, 'Řádek') }));
   eq('#622: just fits, one line more', edge.map((r) => [used(r), at(r, 'Drama') - at(r, 'Dům')]), [[52, 2], [52, 1]]);
+  const left = page({ ...full, contactR: '', draftDate: '', contact: names(39, 'Řádek') });
+  eq('#622: a left contact alone has no line of its own above it', [used(left), at(left, 'Drama') - at(left, 'Dům')], [52, 2]);
   const alone = page({ title: 'Dům', author: names(36, 'Autor') });
   eq('#622: no contacts – nothing kept free for them', [at(alone, 'Dům'), used(alone)], [9, 52]);
   const wrapped = page({ ...full, source: 'slovo '.repeat(40).trim() });
