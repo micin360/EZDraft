@@ -162,6 +162,7 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   };
   await ctrl.startSharing();
   commitHook.fn = null;
+  await wait(30); // removed in the background (#597)
   eq('#581: editing taken over meanwhile – not shared, no live copy left', [may, projects() - before, shares.length - set, open.share ?? null, unclaimed], [false, 0, 0, null, 1]);
   // The live copy could not be made: the lock is given up
   may = true;
@@ -188,6 +189,7 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   h.claimShared = async () => true;
   hs.holdsShared = () => false;
   await ctrl.startSharing();
+  await wait(30);
   eq('#581: the lock not held any more – not shared, no live copy left', [projects() - before, shares.length - set, open.share ?? null], [0, 0, null]);
   delete hs.holdsShared;
   // „Ukončit sdílení“ confirmed after another window took the editing over: refused, that window shares it on

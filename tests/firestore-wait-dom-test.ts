@@ -1,0 +1,410 @@
+// #597 (D-208): the server refuses (the daily limit), is silent, answers after 15 s, or the device is offline – the
+// real Projects page and CloudController over the in-memory Firestore. Every action ends or says what it waits
+// for; what „failed“ never goes through later. The app's times run 100× faster here (20 s = 200 ms).
+import './dom-setup';
+import 'fake-indexeddb/auto';
+import * as Y from 'yjs';
+import { answer, asking, auth, bytes, commitHook, held, memory, net, reads, rules, store, unavailable } from './fakes/firebase';
+import type { Project } from '../src/types';
+import type { HubHost } from '../src/hub';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const real = globalThis.setTimeout;
+const fast = ((f: () => void, ms = 0, ...a: unknown[]) => real(f, ms >= 1_000 ? ms / 100 : ms, ...a)) as typeof setTimeout;
+const alerts: string[] = [];
+for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
+  t.setTimeout = fast;
+  t.clearTimeout = globalThis.clearTimeout;
+  t.alert = (m: unknown) => void alerts.push(String(m));
+  t.confirm = () => true;
+}
+for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
+/** `s` seconds of the app. */
+const secs = (s: number) => new Promise<void>((r) => real(r, s * 10));
+const until = async (f: () => unknown, s = 60) => {
+  for (let i = 0; i < s * 2 && !f(); i++) await secs(0.5);
+  return !!f();
+};
+
+const { SyncEngine } = await import('../src/cloud/engine');
+const { db, putDoc, shareKey } = await import('../src/local/db');
+const { newProject } = await import('../src/types');
+const { CloudController } = await import('../src/cloud/controller');
+const { ProjectsHub } = await import('../src/hub');
+const { abandoned } = await import('../src/cloud/abandoned');
+
+const ME = { uid: 'uM', name: 'Marie', email: 'm@example.com', photo: null, verified: true };
+auth.uid = ME.uid;
+auth.email = ME.email;
+rules.getMissing = true;
+Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+const network = (on: boolean) => window.dispatchEvent(new Event(on ? 'online' : 'offline'));
+network(true);
+
+const seed = new SyncEngine();
+const base = newProject([{ id: 'b1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]);
+seed.seed(base);
+const state = Y.encodeStateAsUpdate(seed.doc);
+const theirs = (pid: string, title: string) => {
+  store.set(`projects/${pid}`, { owner: 'uX', ownerName: 'Ota', ownerEmail: 'ota@example.com', link: 'edit', visitors: [ME.uid], title, stateVersion: 'v0', updatedAt: 5 });
+  store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(state) });
+};
+const LINKED = 'pLinked59700';
+const BY_MAIL = 'pByMail59700';
+const INVITED = 'pInvited5970';
+const reset = () => {
+  store.clear();
+  memory.clear();
+  net.how = 'ok';
+  commitHook.fn = null;
+  localStorage.clear();
+  alerts.length = 0;
+  theirs(LINKED, 'Přes odkaz');
+  theirs(BY_MAIL, 'Podle e-mailu');
+  store.set(`projects/${BY_MAIL}`, { ...store.get(`projects/${BY_MAIL}`), visitors: [], link: 'off' });
+  store.set(`teams/${BY_MAIL}`, { people: [ME.email], roles: { [ME.email]: 'editor' }, joined: [ME.email], declined: [] });
+  theirs(INVITED, 'Pozvání');
+  store.set(`projects/${INVITED}`, { ...store.get(`projects/${INVITED}`), visitors: [], link: 'off' });
+  store.set(`teams/${INVITED}`, { people: [ME.email], roles: { [ME.email]: 'editor' }, joined: [], declined: [] });
+  store.set(`invites/${INVITED}~${ME.email}`, { pid: INVITED, to: ME.email, from: 'ota@example.com', title: 'Pozvání', createdAt: 5 });
+};
+/** The device remembers what the server has now. */
+const remember = () => {
+  for (const [k, d] of store) if (/^(projects|teams|invites)\/[^/]+$/.test(k)) memory.set(k, d);
+};
+
+// ------------------------------------------------------------------ the app
+for (const id of ['account', 'presence', 'cloud-status']) {
+  const e = document.createElement('div');
+  e.id = id;
+  document.body.append(e);
+}
+let open: Project = newProject();
+const host = {
+  editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
+  paperWrap: document.createElement('div'),
+  project: () => open,
+  loadShared: (p: Project) => void (open = p),
+  applyRemote() {},
+  setReadOnly() {},
+  stateChanged() {},
+  setShare: (s: Project['share'] | null) => {
+    if (s) open.share = s;
+    else delete open.share;
+  },
+  openHub() {},
+  keepUnsaved() {},
+  saveConflictCopy: async () => true,
+  locKey: () => null,
+  currentFile: () => null,
+  fileChanged() {},
+  saveCurrent: async () => true,
+};
+const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+(ctrl as unknown as { user: unknown }).user = ME;
+const dlg = document.querySelector<HTMLDialogElement>('dialog.cloud-dialog')!;
+const none = async () => null;
+const empty = async () => [];
+const hub = new ProjectsHub({
+  cloud: ctrl, store: { listLocal: empty, loc: { kind: 'none' } }, current: () => null, continueCurrent() {}, openSettings() {}, newProject: none, openFile: none, openLocal: none, openDrive: none,
+  openShared: none, trashDrive: async () => false, openRecent: none, recent: () => [], forgetRecent() {}, isDesktop: () => false, backups: empty, restoreBackup: none, downloadBackup: none, discardBackup: none,
+  openRescued: none, unsentDamaged: empty, openUnsent: none, downloadUnsent: none, discardUnsent: none, droppedVersions: empty, openDropped: none, downloadDropped: none, deleteDropped: none, deviceCopies: empty,
+  readDeviceCopy: none, openDeviceCopy: none, deleteDeviceCopy: none,
+} as unknown as HubHost);
+const cards = () => [...document.querySelectorAll('.hub-card.shared .hub-title, .hub-invite .hub-title')].map((e) => e.textContent).sort();
+const note = () => document.querySelector('.hub-cloud-note p')?.textContent ?? '';
+const again = () => document.querySelector<HTMLButtonElement>('.hub-cloud-note button');
+const says = () => document.querySelector('.cloud-wait')?.textContent ?? '';
+const LIMIT = /denní limit/;
+const ALL = ['Podle e-mailu', 'Pozvání', 'Přes odkaz'];
+
+// ------------------------------------------------------------------ the Projects page
+{
+  reset();
+  await hub.show();
+  eq('page: the server answers – everything, nothing said', [cards(), note(), asking.size], [ALL, '', 0]);
+  hub.hide();
+  const n = reads.list;
+  await hub.show();
+  eq('page: four questions per look (three for the projects, one for the invitations)', reads.list - n, 4);
+  hub.hide();
+}
+for (const full of [false, true]) {
+  const mem = full ? 'plná paměť' : 'prázdná paměť';
+  const known = full ? ALL : [];
+  const said = (why: RegExp) => [why.test(note()), /uložené v tomto zařízení/.test(note()), /žádné uložené nejsou/.test(note())];
+  // Refused: said at once; asked again only on „Zkusit znovu“.
+  reset();
+  if (full) remember();
+  net.how = 'refuse';
+  let n = reads.list;
+  void hub.show();
+  await secs(3);
+  eq(`page, refused, ${mem}: said within 3 s, what the device remembers shown`, [cards(), ...said(/denní limit/)], [known, true, full, !full]);
+  await secs(120);
+  eq(`page, refused, ${mem}: never asked again by itself`, [reads.list - n, asking.size, cards()], [0, 0, known]);
+  again()!.focus();
+  again()!.click();
+  await secs(1);
+  eq(`page, refused, ${mem}: „Zkusit znovu“ refused again – said again, the focus stays`, [...said(/denní limit/), document.activeElement === again()], [true, full, !full, true]);
+  net.how = 'ok';
+  again()!.click();
+  await secs(1);
+  eq(`page, refused, ${mem}: „Zkusit znovu“ once it answers – everything, the note gone`, [cards(), note(), reads.list - n], [ALL, '', 4]);
+  hub.hide();
+  // Silent: said after 4 s, filled by itself when the answer comes (after 15 s), read only once.
+  reset();
+  if (full) remember();
+  net.how = 'silent';
+  n = reads.list;
+  void hub.show();
+  await secs(6);
+  eq(`page, silent, ${mem}: said within 6 s, what the device remembers shown`, [cards(), ...said(/neodpovídá/)], [known, true, full, !full]);
+  await secs(9);
+  answer();
+  await secs(1);
+  eq(`page, answers after 15 s, ${mem}: filled by itself, the note gone, read once`, [cards(), note(), reads.list - n, asking.size], [ALL, '', 4, 0]);
+  hub.hide();
+  // Left while it waits: nothing goes on.
+  net.how = 'silent';
+  void hub.show();
+  await secs(6);
+  hub.hide();
+  n = reads.list;
+  answer();
+  await secs(1);
+  eq(`page left while waiting, ${mem}: nothing asked any more`, [asking.size, reads.list - n], [0, 0]);
+  // Offline: nothing asked; back online asked by itself.
+  reset();
+  if (full) await putDoc({ key: shareKey(ME.uid, LINKED), info: { info: { id: LINKED, title: 'Přes odkaz', owner: 'uX', ownerName: 'Ota', ownerEmail: '', link: 'edit', updatedAt: 1, people: [], member: null }, role: 'editor' } });
+  network(false);
+  n = reads.list;
+  void hub.show();
+  await secs(1);
+  eq(`page, offline, ${mem}: said at once, nothing asked`, [cards(), ...said(/offline/), reads.list - n], [full ? ['Přes odkaz'] : [], true, full, !full, 0]);
+  network(true);
+  await secs(2);
+  eq(`page, back online, ${mem}: filled by itself`, [cards(), note()], [ALL, '']);
+  hub.hide();
+  await db.docs.clear();
+}
+// The project of an accepted invitation can't be read after the lists were: never silently missing.
+{
+  reset();
+  unavailable.add(`projects/${BY_MAIL}`);
+  void hub.show();
+  await secs(3);
+  eq('page: a part of the answer not read – said', LIMIT.test(note()), true);
+  unavailable.clear();
+  again()!.click();
+  await secs(1);
+  eq('page: … all of it after „Zkusit znovu“', [cards(), note()], [ALL, '']);
+  hub.hide();
+}
+
+// ------------------------------------------------------------------ actions
+type How = 'refuse' | 'silent' | 'late' | 'offline';
+/** Runs `act` with the server so; how long until something was said, what was said at the end. */
+async function run(how: How, act: () => Promise<unknown>) {
+  alerts.length = 0;
+  net.how = how === 'refuse' ? 'refuse' : how === 'offline' ? 'ok' : 'silent';
+  if (how === 'offline') network(false);
+  const t0 = Date.now();
+  let first = 0;
+  let ended = false;
+  let error = '';
+  let shown = '';
+  const p = act().then(() => undefined, (e: unknown) => void (error = e instanceof Error ? e.message : String(e))).then(() => (ended = true));
+  if (how === 'late') real(answer, 150);
+  while (!ended && Date.now() - t0 < 3_000) {
+    if (!first && (says() || alerts.length)) first = Date.now() - t0;
+    shown ||= says();
+    await new Promise<void>((r) => real(r, 2));
+  }
+  await p;
+  const took = (Date.now() - t0) / 10;
+  if (how === 'offline') network(true);
+  return { ended, took, shown, said: error || alerts.join('\n'), left: says(), soon: !first ? took < 5 : first / 10 < 5 };
+}
+
+const mine = () => [...store].filter(([k, d]) => /^projects\/[^/]+$/.test(k) && d.owner === ME.uid);
+for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
+  reset();
+  open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+  const r = await run(how, () => ctrl.startSharing());
+  if (how === 'late') {
+    eq('sharing on, answers after 15 s: turned on, said meanwhile', [r.shown, r.said, !!open.share, mine().length, mine()[0]?.[1].creating, r.left], ['Zapínám sdílení – čekám na server…', '', true, 1, false, '']);
+  } else {
+    eq(`sharing on, ${how}: ended with why, not shared`, [r.ended, /zůstává nesdílený|jen s připojením/.test(r.said), how === 'offline' || LIMIT.test(r.said), open.share ?? null, r.soon, r.took < 25, r.left], [true, true, true, null, true, true, '']);
+    answer();
+    await secs(25);
+    eq(`sharing on, ${how}: nothing of it on the server or in the device, also once it answers`, [[...store.keys()].filter((k) => mine().some(([m]) => k.startsWith(m))), await db.docs.count()], [[], 0]);
+    await ctrl.startSharing();
+    eq(`sharing on, ${how}: the next try makes one copy`, [mine().length, mine()[0]?.[0] === `projects/${open.share?.pid}`], [1, true]);
+  }
+  await ctrl.stopSharing();
+  eq(`sharing on, ${how}: ended again`, [mine().length, open.share ?? null], [0, null]);
+}
+// Silent from each of the three writes on, answering only after the clean-up gave up too: the late write goes through.
+for (const at of [1, 2, 3]) {
+  for (const next of ['page', 'share'] as const) {
+    reset();
+    open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+    // The write n is on its way when the server goes silent.
+    let n = 0;
+    commitHook.fn = () => {
+      if (++n !== at) return 'ok';
+      net.how = 'silent';
+      return 'hang';
+    };
+    const r = await run('silent', () => {
+      net.how = 'ok';
+      return ctrl.startSharing();
+    });
+    eq(`late write ${at}: said it failed, remembered`, [/zůstává nesdílený/.test(r.said), open.share ?? null, abandoned(ME.uid).size], [true, null, 1]);
+    await secs(45); // the clean-up gave up as well
+    commitHook.fn = null;
+    held.release(); // written now
+    await secs(1);
+    const there = mine().length;
+    answer();
+    if (next === 'page') {
+      void hub.show();
+      await until(() => !mine().length);
+      eq(`late write ${at}: written after all (${there}) – the Projects page removes it`, [there, mine().length, [...store.keys()].some((k) => /\/state\//.test(k) && !k.includes('597'))], [1, 0, false]);
+      hub.hide();
+    } else {
+      await ctrl.startSharing();
+      eq(`late write ${at}: written after all (${there}) – the next try leaves just its own copy`, [there, mine().length, mine()[0]?.[0] === `projects/${open.share?.pid}`], [1, 1, true]);
+      await ctrl.stopSharing();
+    }
+  }
+}
+
+// Opening a shared project
+for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
+  for (const copy of [false, true]) {
+    reset();
+    await db.docs.clear();
+    open = newProject();
+    if (copy) {
+      await ctrl.openCloud(LINKED);
+      await ctrl.leave();
+      open = newProject();
+    }
+    const r = await run(how, () => ctrl.openCloud(LINKED));
+    const opened = open.blocks.some((b) => b.text === 'INT. KAVÁRNA - DEN');
+    if (copy) eq(`open, ${how}, a copy in the device: opened from it`, [opened, r.said, r.took < 9, r.left], [true, '', true, '']);
+    else if (how === 'late') eq('open, answers after 15 s: opened, said meanwhile', [opened, r.said, r.shown], [true, '', 'Otevírám sdílený projekt – čekám na server…']);
+    else eq(`open, ${how}: ended with why`, [r.ended, opened, how === 'offline' ? /Jste offline/.test(r.said) : LIMIT.test(r.said) && /V tomto zařízení/.test(r.said), r.soon, r.took < 25, r.left], [true, false, true, true, true, '']);
+    answer();
+    await ctrl.leave();
+  }
+}
+// Leaving an open one never waits for the server.
+{
+  reset();
+  await db.docs.clear();
+  await ctrl.openCloud(LINKED);
+  const r = await run('silent', () => ctrl.leave());
+  eq('leaving the open project, silent: ends', [r.ended, r.took < 5], [true, true]);
+  answer();
+}
+
+// Invitations, leaving a project, ending sharing, people
+const answers: [string, () => Promise<unknown>, () => boolean][] = [
+  ['invitation accepted', () => ctrl.answerInvite(INVITED, 'joined'), () => (store.get(`teams/${INVITED}`)!.joined as string[]).length === 1],
+  ['invitation declined', () => ctrl.answerInvite(INVITED, 'declined'), () => (store.get(`teams/${INVITED}`)!.declined as string[]).length === 1],
+  ['project left', () => ctrl.leaveShared(BY_MAIL), () => (store.get(`teams/${BY_MAIL}`)!.joined as string[]).length === 0],
+];
+for (const [name, act, done] of answers) {
+  for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
+    reset();
+    const r = await run(how, act);
+    if (how === 'late') eq(`${name}, answers after 15 s: done, said meanwhile`, [done(), r.said, /čekám na server/.test(r.shown)], [true, '', true]);
+    else eq(`${name}, ${how}: ended with why`, [r.ended, how === 'offline' ? /Jste offline/.test(r.said) : LIMIT.test(r.said), done(), r.soon, r.took < 25, r.left], [true, true, false, true, true, '']);
+    answer();
+    await secs(1);
+  }
+}
+for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
+  reset();
+  await db.docs.clear();
+  open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+  await ctrl.startSharing();
+  const r = await run(how, () => ctrl.stopSharing());
+  if (how === 'late') eq('sharing off, answers after 15 s: ended, said meanwhile', [mine().length, open.share ?? null, /Ukončuji/.test(r.shown)], [0, null, true]);
+  else {
+    eq(`sharing off, ${how}: ended with why, still shared`, [r.ended, how === 'offline' ? /jen s připojením/.test(r.said) : LIMIT.test(r.said), !!open.share, r.soon, r.took < 25], [true, true, true, true, true]);
+    answer();
+    await secs(5);
+    await ctrl.stopSharing();
+    eq(`sharing off, ${how}: ended once it answers`, [mine().length, open.share ?? null], [0, null]);
+  }
+}
+for (const how of ['refuse', 'silent', 'late'] as How[]) {
+  reset();
+  await db.docs.clear();
+  open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+  await ctrl.startSharing();
+  await until(() => !/Zjišťuji/.test(dlg.textContent ?? ''));
+  const add = async (label: string, email?: string) => {
+    if (email) dlg.querySelector<HTMLInputElement>('.people-input')!.value = email;
+    [...dlg.querySelectorAll('button')].find((b) => b.textContent === label)!.click();
+  };
+  const err = () => [...dlg.querySelectorAll('.people .acc-error')].map((e) => e.textContent).join('');
+  const waits = () => dlg.querySelector('.people .share-state')!.textContent;
+  net.how = how === 'refuse' ? 'refuse' : 'silent';
+  await add('Přidat', 'nova@example.com');
+  await secs(4);
+  const said = [how === 'refuse' ? LIMIT.test(err()) : waits() === 'Ukládám – čekám na server…'];
+  if (how === 'late') {
+    await secs(11);
+    answer();
+    await secs(3);
+    eq('person added, answers after 15 s: added, said meanwhile', [said, dlg.querySelector('.people-email')?.textContent, err(), waits()], [[true], 'nova@example.com', '', '']);
+  } else {
+    await secs(20);
+    eq(`person added, ${how}: said why, not added`, [said, LIMIT.test(err()), waits(), dlg.querySelectorAll('.people-email').length], [[true], true, '', 0]);
+    answer();
+    await secs(2);
+    eq(`person added, ${how}: not added later either`, store.has(`teams/${open.share?.pid}`), false);
+    net.how = how;
+    await add('Přidat lidi z jiného projektu…');
+    await secs(25);
+    eq(`people of another project, ${how}: said why`, [/Seznam projektů se nepodařilo načíst\./.test(err()), LIMIT.test(err())], [true, true]);
+    // The link (#588)
+    const view = dlg.querySelector<HTMLInputElement>('input[value="view"]')!;
+    view.click();
+    await secs(3);
+    const fs = dlg.querySelector('fieldset')!;
+    const now = fs.textContent ?? '';
+    await secs(25);
+    eq(`link, ${how}: said what it waits for or why`, [how === 'refuse' ? LIMIT.test(now) : /Ukládám – čekám na server/.test(now), LIMIT.test(fs.querySelector('.acc-error')!.textContent ?? '')], [true, true]);
+    answer();
+    await secs(2);
+    eq(`link, ${how}: not switched on later`, mine()[0]?.[1].link, 'off');
+  }
+  await ctrl.stopSharing();
+}
+
+// Parts of the app loaded at their first use, offline (4)
+{
+  const { errText } = await import('../src/local/access');
+  const { firestoreErrText } = await import('../src/cloud/firestoreerrors');
+  const { authErrorText } = await import('../src/cloud/autherrors');
+  for (const m of ['Failed to fetch dynamically imported module: https://x.example/assets/palette-1.js', 'error loading dynamically imported module: https://x.example/a.js', 'Importing a module script failed.', 'Unable to preload CSS for /assets/a.css']) {
+    const e = new TypeError(m);
+    const all = [errText(e), firestoreErrText(e), authErrorText(e)];
+    eq(`part not downloaded: in Czech, no address (${m.slice(0, 20)}…)`, all.map((t) => /^Tuhle část aplikace se nepodařilo stáhnout\. Připojte se/.test(t ?? '') && !/example|assets/.test(t ?? '')), [true, true, true]);
+  }
+  eq('another error stays as it is', errText(new Error('Failed to fetch')), 'Failed to fetch');
+}
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

@@ -146,6 +146,25 @@ export const txFail: { code: string | null } = { code: null };
 export const txGate: { p: Promise<void> | null } = { p: null };
 /** Runs once between a transaction's reads and its commit (another writer). */
 export const txBetween: { fn: (() => void) | null } = { fn: null };
+/**
+ * How the server behaves (#597): 'refuse' = the daily limit (429), 'silent' = no answer until `answer()` – a
+ * commit already sent is then written, whether or not anybody still waits for it. As in the SDK, a read that gets no
+ * answer gives `memory` (what the device remembers) or `unavailable`; it never says `resource-exhausted`.
+ */
+export const net: { how: 'ok' | 'refuse' | 'silent' } = { how: 'ok' };
+export const memory = new Map<string, Data>();
+let unanswered: (() => void)[] = [];
+export const answer = () => {
+  net.how = 'ok';
+  for (const go of unanswered.splice(0)) go();
+};
+const server = async (code = 'unavailable') => {
+  if (net.how === 'refuse') throw fail(code, 'Quota exceeded.');
+  while (net.how === 'silent') await new Promise<void>((r) => unanswered.push(r));
+};
+const remembered = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => memory.get(path) ?? {}, exists: () => memory.has(path), metadata: { fromCache: true } });
+/** Queries followed until the server answers them (the account's lists). */
+export const asking = new Set<object>();
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -224,7 +243,13 @@ const F = {
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
   query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),
   limit: (n: number) => ({ limit: n }),
+  getDocFromCache: async (r: Ref) => {
+    if (!memory.has(r.path)) throw fail('unavailable', 'Failed to get document from cache.');
+    return remembered(r.path);
+  },
   getDoc: async (r: Ref) => {
+    if (net.how === 'refuse' && memory.has(r.path)) return remembered(r.path);
+    await server();
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
@@ -234,11 +259,13 @@ const F = {
     const hook = afterGetFromServer.fn;
     afterGetFromServer.fn = null;
     hook?.();
+    await server();
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },
   getDocsFromServer: async (q: Col) => F.getDocs(q),
   getDocs: async (q: Col) => {
+    await server();
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
     if (oldRules.on && (q.where?.f === 'joined' || q.col === 'invites')) throw fail('permission-denied', 'Missing or insufficient permissions.');
@@ -254,6 +281,22 @@ const F = {
       docListened.push(c.path);
       setTimeout(() => docListeners.has(d) && tellDoc(d), 0);
       return () => void docListeners.delete(d);
+    }
+    if (c.where && !c.col.includes('/')) {
+      // A list of the account: the device's memory at once, then the server's answer.
+      const me = {};
+      asking.add(me);
+      const on = b as (s: unknown) => void;
+      const ask = async () => {
+        const mine = [...memory.keys()].filter((k) => parent(k) === c.col && matches(memory.get(k)!, c.where)).map(remembered);
+        if (mine.length && asking.has(me)) on({ docs: mine, metadata: { fromCache: true } });
+        await server('resource-exhausted');
+        if (!asking.has(me)) return;
+        const s = await F.getDocs(c);
+        if (asking.has(me)) on({ ...s, metadata: { fromCache: false } });
+      };
+      setTimeout(() => void ask().catch((x) => asking.delete(me) && (e as (e: unknown) => void)?.(x)), 0);
+      return () => void asking.delete(me);
     }
     const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void, err: (typeof a === 'function' ? b : e) as ((e: unknown) => void) | undefined };
     listeners.add(l);
@@ -286,7 +329,7 @@ const F = {
     // A document read here and changed before the commit: refused, the function runs again (at most 5 times).
     const seen = new Map<string, Data | undefined>();
     const r = await fn({
-      get: async (x: Ref) => (seen.set(x.path, store.get(x.path)), snap(x.path)),
+      get: async (x: Ref) => (await server('resource-exhausted'), seen.set(x.path, store.get(x.path)), snap(x.path)),
       update: (x: Ref, d: Data) => void ops.push({ op: 'update', ref: x, d }),
       set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
       delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
@@ -298,12 +341,23 @@ const F = {
       if (attempt >= 5) throw fail('aborted', 'The transaction was aborted.');
       return F.runTransaction(_db, fn, attempt + 1);
     }
+    await server('resource-exhausted');
+    // Written without reading (#597): decided by `commitHook` like a batch.
+    if (!seen.size && ops.length) {
+      if (ops.some((o) => o.op === 'delete' && /^(projects|teams)\/[^/]+$/.test(o.ref.path))) await gates.deleteDoc;
+      const how = check(ops);
+      if (how === 'hang') await new Promise<void>((r) => (held.release = r));
+      apply(ops);
+      if (how === 'after') throw new Error('network timeout – server did not confirm the write');
+      return r;
+    }
     apply(ops);
     return r;
   },
-  setDoc: async (r: Ref, d: Data) => apply([{ op: 'set', ref: r, d }]),
-  updateDoc: async (r: Ref, d: Data) => apply([{ op: 'update', ref: r, d }]),
+  setDoc: async (r: Ref, d: Data) => (await server('resource-exhausted'), apply([{ op: 'set', ref: r, d }])),
+  updateDoc: async (r: Ref, d: Data) => (await server('resource-exhausted'), apply([{ op: 'update', ref: r, d }])),
   deleteDoc: async (r: Ref) => {
+    await server('resource-exhausted');
     await gates.deleteDoc;
     apply([{ op: 'delete', ref: r }]);
   },

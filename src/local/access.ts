@@ -5,6 +5,7 @@
  * only in this process (never stored). No DOM here: the dialogs are the host's.
  */
 
+import { partErrText } from '../lazypart';
 import { dialogText, stripHidden } from '../shorttext';
 
 /** Rust's `OUTSIDE_SCOPE` (src-tauri/src/localfile.rs – a Rust test keeps them equal). */
@@ -76,7 +77,7 @@ export function errText(e: unknown): string {
     console.warn('file system error:', e);
     return fs;
   }
-  return e instanceof Error ? e.message : String(e);
+  return partErrText(e) ?? (e instanceof Error ? e.message : String(e));
 }
 
 /**

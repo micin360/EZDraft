@@ -478,6 +478,16 @@ body.hub-open #app {
 .hub-invite .hub-backup-actions .btn {
   min-height: 44px;
 }
+.hub-cloud-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.hub-cloud-note p {
+  flex: 1 1 240px;
+  margin: 0;
+}
 .hub-invite-msg {
   margin: 0 0 8px;
 }

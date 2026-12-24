@@ -6,6 +6,7 @@
 import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo, Invitation } from './cloud/firestore';
+import type { ListEar, ListWhy } from './cloud/serverwait';
 import { DriveAuthError } from './cloud/auth';
 import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
@@ -168,6 +169,11 @@ export class ProjectsHub {
   /** When the invitations were last read because the window came back (#560: at most every 30 s). */
   private invitesReadAt = 0;
   private invitesGen = 0;
+  /** Why „Sdíleno se mnou“ / the invitations are not the server's now (#597); null = they are (or nobody is signed in). */
+  private cloudWhy: Record<'shared' | 'invites', ListWhy | null> = { shared: null, invites: null };
+  /** Ends what still waits for the server's answer. */
+  private asking: AbortController | null = null;
+  private retrying = false;
   private backups: BackupInfo[] = [];
   /** Versions of colleagues' projects kept when their sharing ended (#60). */
   private rescued: Rescued[] = [];
@@ -224,7 +230,9 @@ export class ProjectsHub {
     connectivity.onChange((on) => {
       if (!this.visible) return;
       this.syncInviteButtons();
-      if (on) void this.refreshInvites();
+      if (!on) return;
+      if (this.cloudUnread()) void this.retryCloud();
+      else void this.refreshInvites();
     });
   }
 
@@ -244,6 +252,7 @@ export class ProjectsHub {
 
   hide() {
     this.visible = false;
+    this.asking?.abort(); // nothing waits for the server unseen
     this.root.hidden = true;
     this.newTitle = '';
     document.body.classList.remove('hub-open');
@@ -257,7 +266,7 @@ export class ProjectsHub {
     this.render();
     [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
-    const [local, drive, shared, backups, rescued, network, libs, invites] = await Promise.all([
+    const [local, drive, , backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -265,19 +274,12 @@ export class ProjectsHub {
             return null;
           })
         : Promise.resolve(null),
-      c.listShared().catch(() => [] as CloudProjectInfo[]),
+      this.askCloud(),
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
       this.listLibraries(),
-      // Never holds up or fails the lists (D-191): no invitations then.
-      Promise.resolve()
-        .then(() => c.listInvites())
-        .catch(() => [] as Invitation[]),
     ]);
-    this.invites = invites.filter((v) => !this.answered.has(v.pid));
-    this.invitesGen++;
-    this.invitesReadAt = Date.now();
     this.libProjects = libs;
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -285,7 +287,6 @@ export class ProjectsHub {
     this.local = local;
     this.network = network;
     this.drive = drive;
-    this.shared = shared;
     // A backup action ended meanwhile: its list is newer than this one (#67).
     if (gen === this.backupsGen) this.backups = backups;
     this.rescued = rescued;
@@ -295,6 +296,92 @@ export class ProjectsHub {
     if (eg === this.elsewhereGen) this.elsewhere = elsewhere;
     this.loading = false;
     if (this.visible) this.render();
+  }
+
+  /**
+   * „Sdíleno se mnou“ and the invitations (#597): done as soon as something is known – the server's answer, or after
+   * a few seconds what this device remembers (and why). The server's later answer is shown when it comes.
+   */
+  private async askCloud(): Promise<void> {
+    this.asking?.abort();
+    const asking = (this.asking = new AbortController());
+    const c = this.host.cloud;
+    const { signal } = asking;
+    const ask = async <T>(part: 'shared' | 'invites', list: (ear: ListEar<T>) => Promise<T[]>, take: (l: T[]) => void) => {
+      let heard = false;
+      const told = (l: T[], why: ListWhy | null) => {
+        if (signal.aborted) return;
+        const later = heard;
+        heard = true;
+        take(l);
+        this.cloudWhy[part] = why;
+        if (later && !this.loading && !this.retrying) this.redrawLists();
+      };
+      // Never holds up or fails the lists (D-191).
+      const l = await Promise.resolve().then(() => list({ signal, told })).catch(() => [] as T[]);
+      if (!heard) told(l, null);
+    };
+    await Promise.all([
+      ask<CloudProjectInfo>('shared', (ear) => c.listShared(ear), (l) => (this.shared = l)),
+      ask<Invitation>('invites', (ear) => c.listInvites(ear), (l) => {
+        this.invites = l.filter((v) => !this.answered.has(v.pid));
+        this.invitesGen++;
+        this.invitesReadAt = Date.now();
+      }),
+    ]);
+  }
+
+  private cloudUnread(): ListWhy | null {
+    const { shared, invites } = this.cloudWhy;
+    return shared === 'offline' || invites === 'offline' ? 'offline' : shared === 'refused' || invites === 'refused' ? 'refused' : (shared ?? invites);
+  }
+
+  /** „Zkusit znovu“, or the network is back: only the lists from the cloud are asked for again. */
+  private async retryCloud() {
+    if (this.retrying || this.loading || !this.visible) return;
+    this.retrying = true;
+    this.redrawLists();
+    await this.askCloud();
+    this.retrying = false;
+    if (this.visible) this.redrawLists();
+  }
+
+  /** The lists drawn again while the page is used: the focus stays on the same control. False = left for the next drawing. */
+  private redrawLists(): boolean {
+    const lists = this.body.querySelector<HTMLElement>('.hub-lists');
+    const f = document.activeElement;
+    const inLists = !!lists && !!f && lists.contains(f);
+    const label = inLists ? f!.getAttribute('aria-label') : null;
+    // A control without a name (or a question open in a card) would lose the focus: drawn next time.
+    if (inLists && !label) return false;
+    this.renderLists();
+    if (!label) return true;
+    const same = Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).find((e) => e.getAttribute('aria-label') === label);
+    (same ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
+    return true;
+  }
+
+  /** Said above the lists from the cloud while they are not the server's (#597). */
+  private cloudNote(): HTMLElement {
+    const why = this.cloudUnread()!;
+    const box = h('div', 'hub-note hub-cloud-note');
+    const text = h('p', 'small');
+    text.setAttribute('role', 'status');
+    const reason = {
+      offline: 'Zařízení je offline.',
+      silent: 'Server sdílených projektů teď neodpovídá (nejspíš je vyčerpaný denní limit cloudu, nebo vypadlo připojení).',
+      refused: 'Server teď požadavky nepřijímá (nejspíš je vyčerpaný denní limit cloudu).',
+    }[why];
+    const some = this.shared.length || this.invites.length;
+    text.textContent = this.retrying
+      ? 'Načítám sdílené projekty a pozvánky ze serveru…'
+      : `${reason} Sdílené projekty a pozvánky ze serveru teď nejde načíst – ${some ? 'vidíte jen to, co je uložené v tomto zařízení, a nemusí to být aktuální' : 'v tomto zařízení žádné uložené nejsou'}.${why === 'refused' ? '' : ' Doplní se, jakmile server odpoví.'}`;
+    // Not `disabled` while it runs: the focus would be lost.
+    const again = btn('btn small', 'Zkusit znovu', 'Zkusit znovu načíst sdílené projekty a pozvánky');
+    if (this.retrying) again.setAttribute('aria-disabled', 'true');
+    again.addEventListener('click', () => void this.retryCloud());
+    box.append(text, again);
+    return box;
   }
 
   /** The network folders' projects; a folder that only lacks access is remembered for its card (#115). */
@@ -762,6 +849,8 @@ export class ProjectsHub {
         ),
       );
     }
+
+    if (showCloud && this.cloudUnread()) out.push(this.cloudNote());
 
     // Invitations (D-191): only the title and the inviter's verified e-mail – nothing opens before „Přijmout“.
     // Never hidden by the search (#566): a waiting invitation never disappears because of a forgotten text.
@@ -1548,7 +1637,8 @@ export class ProjectsHub {
    */
   private async refreshInvites() {
     // Offline nothing is read (the list would be empty – the invitations shown stay until the next drawing).
-    if (!this.visible || this.loading || this.inviteBusy || !this.host.cloud.online || Date.now() - this.invitesReadAt < 30_000) return;
+    // The server doesn't answer: asked again only as `retryCloud` does.
+    if (!this.visible || this.loading || this.inviteBusy || this.cloudUnread() || !this.host.cloud.online || Date.now() - this.invitesReadAt < 30_000) return;
     this.invitesReadAt = Date.now();
     const gen = ++this.invitesGen;
     const next = await Promise.resolve()
@@ -1557,15 +1647,9 @@ export class ProjectsHub {
     if (!next || !this.visible || this.loading || this.inviteBusy || gen !== this.invitesGen) return;
     const list = next.filter((v) => !this.answered.has(v.pid));
     if (JSON.stringify(list) === JSON.stringify(this.invites)) return;
-    const lists = this.body.querySelector<HTMLElement>('.hub-lists');
-    const f = document.activeElement;
-    const inLists = !!lists && !!f && lists.contains(f);
-    const label = inLists ? f!.getAttribute('aria-label') : null;
-    // A control without a name (or a question open in a card) would lose the focus: drawn next time.
-    if (inLists && !label) return;
+    const before = this.invites;
     this.invites = list;
-    this.renderLists();
-    if (label) Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).find((e) => e.getAttribute('aria-label') === label)?.focus();
+    if (!this.redrawLists()) this.invites = before;
   }
 
   /** An invitation (D-191): the title (text), who invites (verified e-mail), „Přijmout“ / „Odmítnout“. */
