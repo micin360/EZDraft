@@ -18,7 +18,7 @@
  * step's version is added next to it (`kept`).
  */
 import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, isNote, uid, type Alt, type Block, type ElementType, type MarkedBlock, type Project } from './types';
-import { conflictId, valueHash } from './conflicts';
+import { valueHash } from './conflicts';
 import { stableStringify } from './cloud/engine';
 import { groupMarks, sameSpans, shiftMany, spansRecord, type Span } from './textmarks';
 import type { SceneInfo } from './scenes';
@@ -35,19 +35,6 @@ export interface Version {
 
 /** One version of a paragraph as a hash: its type, text, formatting and footnotes. */
 export const versionHash = (type: string, text: string, fm: unknown): string => valueHash(stableStringify([type, text, Array.isArray(fm) ? fm : []]));
-
-/**
- * The id of an alternate made from this version of a paragraph: the same one on every device, so the same version put
- * away by two people at once is one alternate (#619). `n` = the next one, when an alternate edited since has it.
- */
-export const versionId = (blockId: string, hash: string, n = 0): string => conflictId(['alternate', blockId, hash, n]).replace(/^mc/, 'av');
-function freeId(p: Pick<Project, 'alts'>, a: Pick<Alt, 'b' | 'type' | 'text' | 'fm'>): string {
-  const hash = versionHash(a.type, a.text, a.fm);
-  const ids = new Set(altsOf(p).map((x) => x.id));
-  let n = 0;
-  while (ids.has(versionId(a.b, hash, n))) n++;
-  return versionId(a.b, hash, n);
-}
 
 /** An alternate's formatting set from spans over its text (none: removed). */
 function setFm(a: Alt | Version | MarkedBlock, fm: readonly Span[] | undefined) {
@@ -94,7 +81,7 @@ export const TOO_LONG_MSG = `Odstavec je delší než ${ALT_TEXT_MAX.toLocaleStr
 export type SaveResult = { alt: Alt } | { error: string };
 
 /** The script's version of a paragraph saved as a new alternate (the script stays as it is). */
-export function saveAsAlt(p: Project, block: MarkedBlock, now = Date.now(), id?: string): SaveResult {
+export function saveAsAlt(p: Project, block: MarkedBlock, now = Date.now(), id = uid()): SaveResult {
   if (!block.text.trim()) return { error: 'Prázdný odstavec nejde uložit jako alternativu.' };
   // A working note (D-165) is no text of the script: it has no versions.
   if (isNote(block)) return { error: 'Pracovní poznámka alternativy nemá – uložte jako alternativu odstavec scénáře.' };
@@ -104,9 +91,8 @@ export function saveAsAlt(p: Project, block: MarkedBlock, now = Date.now(), id?:
   if (own.length >= ALTS_PER_BLOCK) return { error: `Odstavec má už ${ALTS_PER_BLOCK} alternativ – nějakou nejdřív zahoďte.` };
   if (altsOf(p).length >= ALTS_MAX) return { error: `Projekt má už ${ALTS_MAX.toLocaleString('cs')} alternativ – nějaké nejdřív zahoďte.` };
   if (altsOf(p).reduce((n, a) => n + a.text.length, block.text.length) > ALTS_TEXT_TOTAL) return { error: 'Alternativy projektu mají dohromady příliš mnoho textu – nějaké nejdřív zahoďte.' };
-  const alt: Alt = { id: id ?? '', b: block.id, type: block.type, text: block.text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
+  const alt: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o: own.length ? own[own.length - 1].o + 1 : 0 };
   setFm(alt, block.fm);
-  alt.id ||= freeId(p, alt);
   ensureAlts(p).push(alt);
   return { alt };
 }
@@ -116,11 +102,11 @@ export function saveAsAlt(p: Project, block: MarkedBlock, now = Date.now(), id?:
  * place `o` (never rewriting `rec` – a collaborator editing it at the same time keeps their edit). The version
  * for the script.
  */
-function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number, id?: string): Version {
+function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number, id: string): Version {
   const next: Version = { type: rec.type, text: rec.text };
   setFm(next, rec.fm);
   discardAlt(p, rec.id);
-  const out: Alt = { id: id ?? '', b: block.id, type: block.type, text: block.text, at: now, o };
+  const out: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o };
   setFm(out, block.fm);
   // (Among the alternates already – saved before: it is there once.)
   const same = altsFor(p, block.id).find((a) => isVersion(a, out));
@@ -128,7 +114,6 @@ function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number
     same.o = o;
     return next;
   }
-  out.id ||= freeId(p, out);
   ensureAlts(p).push(out);
   return next;
 }
@@ -138,7 +123,7 @@ function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number
  * paragraph and the paragraph's version goes last; previous = the last one, the paragraph's version goes
  * first. The new version for the script, or null (no alternate, or the paragraph is too long – tooLong).
  */
-export function cycleAlt(p: Project, block: MarkedBlock, dir: 1 | -1, now = Date.now(), id?: string): Version | null {
+export function cycleAlt(p: Project, block: MarkedBlock, dir: 1 | -1, now = Date.now(), id = uid()): Version | null {
   const own = altsFor(p, block.id);
   if (!own.length || tooLong(block)) return null;
   const rec = dir === 1 ? own[0] : own[own.length - 1];
@@ -147,7 +132,7 @@ export function cycleAlt(p: Project, block: MarkedBlock, dir: 1 | -1, now = Date
 }
 
 /** An alternate made the main version: it and the paragraph's version swap places. Null = no such alternate (or too long). */
-export function promoteAlt(p: Project, block: MarkedBlock, altId: string, now = Date.now(), id?: string): Version | null {
+export function promoteAlt(p: Project, block: MarkedBlock, altId: string, now = Date.now(), id = uid()): Version | null {
   const rec = p.alts?.find((a) => a.id === altId && a.b === block.id);
   if (!rec || tooLong(block)) return null;
   return swapIn(p, rec, block, rec.o, now, id);
@@ -309,10 +294,13 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   const add: Alt[] = [];
   for (const [k, want] of to) {
     const now = cur.get(k);
+    // The version put away by the switch undone here: a collaborator switched the same way at once, so it is there once,
+    // under the id of theirs (#619) – that one is taken back.
+    const gone = want === undefined && now === undefined ? parse(from.get(k) ?? '') : null;
+    const twin = gone && list.find((x) => x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
+    if (twin) remove.add(`alt:${twin.id}`);
     if (now === want) continue;
-    // (Put away by a collaborator at once too, #619: the same version at another time.)
-    const [was, is] = want === undefined && now !== undefined && now !== from.get(k) ? [parse(from.get(k) ?? ''), parse(now)] : [null, null];
-    if (now !== from.get(k) && !(was && is && isVersion(is, was))) {
+    if (now !== from.get(k)) {
       kept = true;
       // Changed meanwhile: what is there stays; the step's version is added beside it (unless it is a removal).
       if (want === undefined) continue;

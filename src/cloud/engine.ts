@@ -777,6 +777,7 @@ export class SyncEngine {
     for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
 
     let result: Project;
+    let twins = new Map<string, [string, string][]>();
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
@@ -785,6 +786,7 @@ export class SyncEngine {
     let level = 1;
     try {
       values = this.parseEntries(kv);
+      twins = this.hideTwins(kv, values);
       images = this.joinImages(kv, values, base);
       const get = (k: string, d: unknown): unknown => (values.has(k) ? values.get(k) : d);
       /** Items of a collection; the id is always the key the item is stored under. */
@@ -963,6 +965,7 @@ export class SyncEngine {
 
     if (!commit) return result;
     // Commit the synchronised state only after everything above succeeded.
+    this.altTwins = twins;
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
@@ -1018,6 +1021,50 @@ export class SyncEngine {
     for (const k of kv.keys()) if (isRecordOrder(k.slice(0, k.indexOf('/')))) this.seenRec.add(k);
     this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
     return result;
+  }
+
+  /** Alternates of the same version as the one shown (its id -> theirs, as read): they go with it. */
+  private altTwins = new Map<string, [id: string, raw: string][]>();
+  /**
+   * Two people switching a paragraph at once put its version away twice (#619): shown once – the one with the lowest
+   * id, the same everywhere –, and none of the version that is in the script by such a switch. Nothing is removed from
+   * the document for that: whoever takes one of them away at that moment never takes the only one.
+   */
+  private hideTwins(kv: Map<string, string>, values: Map<string, unknown>): Map<string, [string, string][]> {
+    const out = new Map<string, [string, string][]>();
+    const by = new Map<string, { id: string; a: Record<string, unknown> }[]>();
+    for (const [k, a] of values) {
+      if (!k.startsWith('alt/') || !isObj(a) || typeof a.b !== 'string') continue;
+      const list = by.get(a.b);
+      if (list) list.push({ id: k.slice(4), a });
+      else by.set(a.b, [{ id: k.slice(4), a }]);
+    }
+    const hide = (id: string) => {
+      kv.delete(`alt/${id}`);
+      values.delete(`alt/${id}`);
+    };
+    const inScript = by.size ? this.concurrent?.paras.shownAs() : undefined;
+    for (const [b, list] of by) {
+      const isShown = inScript?.get(b);
+      const shown: { id: string; a: Record<string, unknown> }[] = [];
+      for (const x of list.sort((x, y) => (x.id < y.id ? -1 : 1))) {
+        if (isShown?.(x.id, x.a)) {
+          hide(x.id);
+          continue;
+        }
+        const first = shown.find(({ a }) => a.type === x.a.type && a.text === x.a.text && stableStringify(a.fm ?? []) === stableStringify(x.a.fm ?? []));
+        if (first) {
+          out.set(first.id, [...(out.get(first.id) ?? []), [x.id, kv.get(`alt/${x.id}`)!]]);
+          hide(x.id);
+        } else shown.push(x);
+      }
+    }
+    return out;
+  }
+  /** The version of an alternate went or was edited here: so did the others of the same (unless a collaborator edited one). */
+  private dropTwins(id: string) {
+    for (const [x, raw] of this.altTwins.get(id) ?? []) if (this.map('alt').get(x) === raw) this.map('alt').delete(x);
+    this.altTwins.delete(id);
   }
 
   /** The shared content now, without any effect (the next push still sees the last read state). */
@@ -1454,8 +1501,7 @@ export class SyncEngine {
     if (!sw.p) return; // (only the text says so)
     const map = this.map('alt');
     const put = `alt/${sw.p.id}`;
-    // (Written also when it is there already: a collaborator who takes that one away now knows nothing of this.)
-    if (!map.has(sw.p.id) || map.get(sw.p.id) === this.docSeen.get(put)) {
+    if (!map.has(sw.p.id)) {
       const v = stableStringify(sw.p);
       if (!this.docSeen.has(put) && this.goneSeen.has(put)) returned.add(put);
       map.set(sw.p.id, v);
@@ -1465,6 +1511,7 @@ export class SyncEngine {
     }
     const k = `alt/${sw.taken.id}`;
     const seen = this.docSeen.get(k);
+    this.dropTwins(sw.taken.id);
     if (seen === undefined || map.get(sw.taken.id) !== seen) return;
     map.delete(sw.taken.id);
     this.shadowKV.delete(k);
@@ -1725,6 +1772,7 @@ export class SyncEngine {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
+        if (col === 'alt' && this.altTwins.has(key) && altVersion(v) !== altVersion(this.shadowKV.get(k))) this.dropTwins(key);
         if (col === 'rnote') notesWritten.add(key);
         // A record already deleted in the document (an older list sent again) isn't written back.
         if (col === 'conflicts' && this.map('cgone').has(key)) continue;
@@ -1820,6 +1868,7 @@ export class SyncEngine {
         // file merge – the next read brings the item back, and the conflict list says why.
         const there = this.map(col).get(key);
         const seen = this.docSeen.get(k) ?? join?.get(k);
+        if (col === 'alt') this.dropTwins(key);
         // (A split item's pictures are apart: a picture changed there is an edit too.)
         const [refsWas, refsNow] = this.concurrent && isImageCollection(col) ? this.refsChanged(col, key) : ['', ''];
         if (this.concurrent && typeof there === 'string' && seen !== undefined && (there !== seen || refsWas !== refsNow)) {
@@ -2227,6 +2276,16 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/** An alternate's version (its type, text, formatting and footnotes) in its record. */
+function altVersion(raw: string | undefined): string {
+  try {
+    const a = JSON.parse(raw ?? '') as Record<string, unknown>;
+    return stableStringify([a.type, a.text, a.fm ?? []]);
+  } catch {
+    return '';
+  }
+}
 
 /**
  * The paragraph `dom[i]` (`was` in the document) split: the end of its text is the end of one of the new paragraphs right
