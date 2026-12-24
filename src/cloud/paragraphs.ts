@@ -708,7 +708,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const same = valueHash(now.toString()) === w.q;
     took(g, to, { type: w.ty as Alt['type'], text: now.toString(), at: w.at, o: w.o, ...(w.src ? { src: w.src } : {}), fm: spansRecord(readSpans(now), now.length) }, w.p, since);
     const mine = g && known.get(g.key)?.e;
-    if (same && mine?.s) put(g.key, { ...mine, s: { ...mine.s, g: w.g } });
+    if (g && same && mine?.s) put(g.key, { ...mine, s: { ...mine.s, g: w.g } });
     // (Written into it after the move: that belongs to the version put away.)
     const p = w.p ? obj(doc.getMap<string>('alt').get(w.p)) : null;
     if (w.p && valueHash(text) !== x.h && (!p || valueHash(str(p.text)) === x.h)) {
@@ -1244,6 +1244,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const m = paraOf(yt);
         if (!m || !(yt instanceof Y.Text) || m._item!.deleted || anc.keptAt(`sP${keyOf(m._item!.id)}`)) continue;
         if (itemsOf(yt).some((x) => x.deleted && Y.isDeleted(tr.deleteSet, x.id))) keep(`sP${keyOf(m._item!.id)}`, shoot(m, tr));
+      }
+      // (The text as a whole, the one taken in instead still on its way.)
+      for (const [type, keys] of tr.changed) {
+        const m: unknown = type;
+        if (!keys.has('text') || !(m instanceof Y.Map) || m.parent !== engine.blocks || !m._item || m._item.deleted) continue;
+        const it = m._map.get('text');
+        if (it?.deleted && Y.isDeleted(tr.deleteSet, it.id)) keep(`sP${keyOf(m._item.id)}`, shoot(m as Y.Map<unknown>, tr));
       }
     }
     // Texts thrown away, their paragraph there.

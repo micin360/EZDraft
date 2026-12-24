@@ -468,7 +468,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n(`the record ${how}: nothing told again`), [recs(a.e.read(base())), recs(b.e.read(base()))], [[], []]);
   }
-  // The alternate comes right after the text: waited for, no record meanwhile.
+  // The alternate comes with the text, in one update (#619): no record meanwhile.
   {
     const { a, b } = pair(ca, cb);
     change(a.e, (p) => (saveAsAlt(p, blk(p, 'a2')), (blk(p, 'a2').text = 'Usne.')));
@@ -479,7 +479,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const parts = a.out.length;
     deliver(a, b, 'one by one');
     converge(a.e, b.e);
-    eq(n('swapped for an alternate, read in between'), [parts > 1, places(a.e.read(base()), 'znovu'), a.e.doc.getMap('cgone').size], [true, ['alternate a2'], 0]);
+    eq(n('swapped for an alternate, read in between'), [parts, places(a.e.read(base()), 'znovu'), a.e.doc.getMap('cgone').size], [1, ['alternate a2'], 0]);
   }
   // Put in by one device already when it comes to another one that has the edit too: that one writes nothing.
   {
