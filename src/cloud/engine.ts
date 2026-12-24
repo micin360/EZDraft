@@ -73,6 +73,8 @@ export interface ConcurrentHooks {
   silentEdit(col: string, was: string, now: string): boolean;
   /** The record of a metadata field cleared here over a collaborator's edit not read yet. */
   cleared(key: string, there: string): Map<string, string>;
+  /** Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction). */
+  marks(tr: Y.Transaction): void;
 }
 export const REMOTE_ORIGIN = { remote: true };
 
@@ -1497,6 +1499,7 @@ export class SyncEngine {
       // having the document open writes nothing and raises nothing. A project of a higher level (a newer
       // app's state – in tests, a newer client) carries its level as before.
       if (tr.changed.size || writeLevelOf(p) > APP_LEVEL) this.raiseWriteLevel(p);
+      this.concurrent?.marks(tr);
       // The owner's first real write says its version reads the split layout (never a write of its own:
       // opening a project writes nothing). Conversion starts with the next push.
       if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);

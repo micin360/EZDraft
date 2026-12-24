@@ -251,13 +251,15 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
       if (did.filter((x) => where(x.end, id) && where(x.end, id) !== home).length === 1 && home && !cut && day(end, 'd2') && where(end, id) === home && did.some((x) => where(x.end, id) === 'd2')) bad.push(`${id} is not in the day it was moved to`);
       continue;
     }
-    // Gone: deleted itself, or with a day that stayed deleted; else at least its text is told.
-    if (did.some((x) => x.cut.has(id)) && !t.sides.some((x) => x.there && x.ch.length)) {
-      if (did.some((x) => where(x.end, id) && where(x.end, id) !== home && day(end, where(x.end, id)!))) bad.push(`${id} moved to a day, gone`);
-      continue;
+    // Gone: fine when only those who left it as it was have it still; one changed or put elsewhere is there or told.
+    const movers = did.filter((x) => where(x.end, id) && (where(x.end, id) !== home || (get(x.end) as Strip).label !== (get(was) as Strip | undefined)?.label));
+    if (!movers.length && t.sides.every((x) => x.there)) bad.push(`${id} is gone, nobody deleted it`);
+    for (const x of movers) {
+      if (day(end, where(x.end, id)!)) bad.push(`${id} changed or moved to a day that is there, gone`);
+      else if (!t.said((get(x.end) as Strip).label)) bad.push(`${id} is gone, not told`);
     }
-    const orphan = home && !day(end, home) && did.every((x) => !where(x.end, id) || where(x.end, id) === home);
-    if (!orphan && !t.sides.some((x) => x.v && t.said(x.v.label))) bad.push(`${id} is gone, not told`);
+    if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id) || x.before.has(id))) bad.push(`${id} is gone from its day`);
+    if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id)) && did.some((x) => where(x.end, id) === home)) bad.push(`${id} did not come back with its day`);
   }
   for (const r of recs) if (!about.has(r.id)) bad.push(`a record of nothing done: ${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field} (${r.kept} | ${r.other})`);
   return bad;
@@ -302,6 +304,7 @@ const exchange = (list: Dev[], how: How, high: readonly boolean[]) => {
 };
 
 const failed = new Map<string, string[]>();
+const traces = new Map<string, string>();
 let count = 0;
 const run = (name: string, clients: readonly number[], how: How, rounds: readonly (readonly (readonly string[])[])[]) => {
   count++;
@@ -326,6 +329,7 @@ const run = (name: string, clients: readonly number[], how: How, rounds: readonl
     if (converge(list) !== 0) why.push('merging the same again writes');
     for (const w of why) {
       const kind = w.replace(/„[^“]*“/g, '…').replace(/\(.*\)/, '');
+      if (!failed.has(kind)) traces.set(kind, JSON.stringify([...['mv', 'conflicts', 'cgone', 'beats', 'sdays', 'strips'].map((m) => [m, list[0].e.doc.getMap(m).toJSON()])]).replace(/\\"/g, "'").slice(0, 2_500));
       failed.set(kind, [...(failed.get(kind) ?? []), `${name} [${clients}] ${how}: ${say} → ${w}`]);
     }
   });
@@ -362,6 +366,7 @@ export function table(name: 'card' | 'day', devices: 2 | 3, half: 0 | 1) {
   for (const [kind, list] of [...failed].sort((x, y) => y[1].length - x[1].length)) {
     fails += list.length;
     console.log(`FAIL ${kind}: ${list.length}×`);
+    console.log(`     got ${list[0]} ${traces.get(kind)}`);
     list.sort((x, y) => x.length - y.length).slice(0, 4).forEach((l) => console.log(`     got ${l}`));
   }
   console.log(`${fails ? 'FAIL' : 'OK  '} ${count} combinations, ${Date.now() - t0} ms`);

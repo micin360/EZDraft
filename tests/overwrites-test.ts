@@ -1367,5 +1367,105 @@ for (const [restarts, few] of [[false, false], [true, false], [false, true], [tr
   eq('… and the other device\'s edit is merged with it', [p.beatBoard.beats[0].title, p.beatBoard.beats[0].text, values(p)], ['T4299', 'B', []]);
 }
 
+// The marks of the map `mv` (deleted knowingly, taken back, written by a merge): one key per item and session, written
+// over – no growth with the number of steps.
+{
+  const { a, b } = pairDev(1, 2);
+  const card = clone(a.e.read(base()).beatBoard.beats[0]);
+  const keys = () => a.e.doc.getMap('mv').size;
+  let first = 0;
+  for (let n = 0; n < 1_000; n++) {
+    // (Every hundredth step the other device does it.)
+    const e = n % 100 === 99 ? b.e : a.e;
+    change(e, (p) => (p.beatBoard.beats = []));
+    change(e, (p) => p.beatBoard.beats.push({ ...card, title: `T${n}` }));
+    if (n % 100 >= 98) converge(a.e, b.e);
+    if (n === 199) first = keys();
+  }
+  converge(a.e, b.e);
+  eq('1000× deleted, taken back, edited: the map does not grow', [keys() <= first, keys() <= 4], [true, true]);
+  eq('… and nothing told, the card there', [open(a.e.read(base())).length, a.e.read(base()).beatBoard.beats[0]?.title], [0, 'T999']);
+}
+{
+  // What 10 000 deleted items add to the document: with the marks and without them.
+  const size = (withMarks: boolean) => {
+    const d = dev(1);
+    const p = base();
+    for (let i = 0; i < 10_000; i++) p.notes.push({ id: `n${String(i).padStart(12, '0')}`, blockId: 'a1', start: 0, end: 0, quote: '', tag: '', text: 'x', author: '', created: '', draft: '', resolved: false } as never);
+    d.e.seed(p);
+    d.e.pushData(p);
+    if (!withMarks) d.e.concurrent = null;
+    const before = Y.encodeStateAsUpdate(d.e.doc).length;
+    d.e.pushData({ ...clone(p), notes: [] });
+    return [Y.encodeStateAsUpdate(d.e.doc).length - before, d.e.doc.getMap('mv').size, d.e.doc.getMap('notes').size];
+  };
+  const [w, n] = [size(true), size(false)];
+  eq(`10 000 items deleted: one mark each, ${w[0] - n[0]} bytes of marks (document ${w[0]} / ${n[0]})`, [w[1], w[2], w[0] - n[0] < 1_000_000], [10_000, 0, true]);
+}
+// A mark is another device's word: one not valid changes nothing, throws nothing, withdraws no record.
+for (const [ca, cb] of [[1, 2], [2, 1]]) {
+  const { a, b } = pairDev(ca, cb);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Úprava'));
+  change(b.e, (p) => (p.beatBoard.beats = []));
+  converge(a.e, b.e);
+  const told = () => values(a.e.read(base()));
+  const was = told();
+  eq('a record of the deleted card', was.length, 1);
+  const cur = (() => {
+    const it = a.e.doc.getMap('beats')._map.get('k1')!;
+    return `${it.id.client}:${it.id.clock}`;
+  })();
+  const evil = dev(666);
+  send(a.e, evil.e);
+  const bad = ['', ' ', 'x', '-1:-5', '1:-1', '1:99999999999999999999', '9007199254740993:1', '1:9007199254740991', 'NaN:NaN', '1e9:2', cur + ' ' + cur + ' x', '1:0', '2:0', 'a'.repeat(5_000), '1:0 '.repeat(500), '__proto__'];
+  const map = evil.e.doc.getMap<unknown>('mv');
+  const rec = [...a.e.doc.getMap('conflicts').keys()][0];
+  evil.e.doc.transact(() => {
+    bad.forEach((v, i) => {
+      for (const kind of ['g', 'b', 'a']) {
+        map.set(`${kind}:beats/k1|${i % 2 ? 666 : ca}`, v);
+        map.set(`${kind}:${v}|666`, v);
+        map.set(`${kind}:beats/k1|${v}`, `${cur} ${cur}`);
+        map.set(`${kind}:${v}`, v);
+      }
+      map.set(`${v}>${cur}`, '1');
+      map.set(`${cur}>${v}`, '1');
+      map.set(`${v}>${v}`, '1');
+    });
+    // Someone else's version, another item's version, another session's name, not a text.
+    map.set(`g:beats/k1|${ca}`, cur);
+    map.set(`g:beats/k1|${cb}`, cur);
+    map.set('g:beats/k1|666', 7);
+    map.set('b:beats/k1|666', { a: 1 });
+    map.set('a:beats/nic|666', `${cur} ${cur}`);
+    map.set('g:__proto__/x|666', cur);
+    map.set('g:meta/title|666', cur);
+  });
+  for (const v of ['', 'x', '1:1', '-1:0 -1:0 beats/k1', `${cur} ${cur} nic`, `${cur} ${cur} beats/`, '1:99999999999999999999 1:1 beats/k1']) {
+    evil.e.doc.getMap('mv').set(`t:${rec}`, v);
+    send(evil.e, a.e);
+    send(evil.e, b.e);
+    ends(`invalid marks „${v}“, clients ${ca}/${cb}`, converge(a.e, b.e));
+    eq(`invalid marks „${v}“, clients ${ca}/${cb}: the card and its record stay`, [a.e.read(base()).beatBoard.beats.length, told()], [1, was]);
+  }
+  change(b.e, (p) => (p.beatBoard.beats[0].text = 'Dál'));
+  ends('an edit after invalid marks', converge(a.e, b.e));
+  eq('an edit after invalid marks: there', a.e.read(base()).beatBoard.beats[0].text, 'Dál');
+}
+// Someone who may only read writes nothing: a look (`peek`) leaves the document as it is.
+{
+  const { a, b } = pairDev(1, 2);
+  change(a.e, (p) => (p.beatBoard.beats[0].title = 'Úprava'));
+  change(b.e, (p) => (p.beatBoard.beats = []));
+  const reader = dev(3);
+  send(b.e, reader.e);
+  reader.e.read(base(), false);
+  send(a.e, reader.e);
+  let wrote = 0;
+  reader.e.doc.on('update', () => wrote++);
+  reader.e.read(base(), false);
+  eq('a reader writes nothing', wrote, 0);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
