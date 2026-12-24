@@ -8,6 +8,8 @@ import { formatDate } from './identity';
 import { isPersonal, kindText, MUTE_LABELS, type MuteLevel, type Notif } from './notify';
 
 export interface NotifyViewHost {
+  /** This build has no cloud (#668). */
+  noCloud?: boolean;
   list(): readonly Notif[];
   unread(n: Notif): boolean;
   mute(): MuteLevel;
@@ -201,7 +203,7 @@ export class NotifyView {
     const unread = all.filter((n) => this.host.unread(n)).length;
     this.readBtn.textContent = this.undoRead ? 'Vrátit' : 'Označit vše jako přečtené';
     const why = this.host.blocked?.() ?? null;
-    this.readBtn.title = why && !this.undoRead ? why : this.undoRead ? 'Vrátit oznámení mezi nepřečtená, jak byla' : 'Označit všechna oznámení tohoto projektu jako přečtená (ve všech vašich zařízeních po přihlášení)';
+    this.readBtn.title = why && !this.undoRead ? why : this.undoRead ? 'Vrátit oznámení mezi nepřečtená, jak byla' : `Označit všechna oznámení tohoto projektu jako přečtená${this.host.noCloud ? '' : ' (ve všech vašich zařízeních po přihlášení)'}`;
     this.readBtn.disabled = !this.undoRead && (!!why || !unread);
     const items = list.map((n) => {
       const li = h('li');

@@ -28,7 +28,7 @@ const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { bigBackups } = await import('../src/local/bigbackup');
-const { asideUid, LEGACY_KEY, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
+const { asideUid, LEGACY_KEY, LEGACY_ID, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
 connectivity.report(false); // nothing is delivered on its own
@@ -2418,6 +2418,31 @@ eq('no network request was made', network, 0);
   const told = detachedMessage('account', 'Změněný', true, true);
   eq('#668 … its message has the sentence, no sign-in', [told.includes(NO_CLOUD), /přihlaste/i.test(told)], [true, false]);
   hub.crash('NE2');
+
+  // The tab reloaded into the build without the cloud: its own project, whatever else is newer
+  clearSlots();
+  const tab = new FakeStorage();
+  const T = withCloud('NT1', {}, tab);
+  await T.backups.start({ abandoned: false });
+  await T.opener.openDrive({ id: 'dN1', name: 'dN1.aidraft.json' });
+  await stored(T);
+  const tid = T.backups.id!;
+  const own = raw(tid);
+  hub.crash('NT1');
+  ls.setItem(slotKey('novejsi'), JSON.stringify({ project: proj('Novější', 'novější'), loc: { kind: 'memory' }, dirty: true, at: Date.now() + 1000 }));
+  const T2 = without('NT2', {}, tab.copy());
+  const rt = await T2.opener.restoreLast();
+  eq('#668 the tab’s own Drive project after a reload: said, left as it was', [rt.r, T2.backups.cloudLast, T2.backups.id !== tid, raw(tid) === own], [false, true, true, true]);
+  eq('#668 … asked for anyway: the same sentence', (await T2.opener.restoreBackup(tid)).msg, NO_CLOUD);
+  hub.crash('NT2');
+  const old = new FakeStorage();
+  old.setItem(WINDOW_HINT, LEGACY_ID);
+  ls.removeItem(slotKey('novejsi'));
+  ls.removeItem(slotKey(tid));
+  ls.setItem(LEGACY_KEY, own.replace(/"at":\d+/, `"at":${Date.now()}`));
+  const T3 = without('NT3', {}, old);
+  eq('#668 … also in the old single key', [(await T3.opener.restoreLast()).r, T3.backups.cloudLast, ls.getItem(LEGACY_KEY) !== null], [false, true, true]);
+  hub.crash('NT3');
 
   // A colleague's project
   clearSlots();

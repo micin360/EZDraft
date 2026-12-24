@@ -14,6 +14,8 @@ const { getSetting } = await import('../src/settings');
 const { openSettings, settingsWithoutCloud } = await import('../src/settingsview');
 const { VersionsDialog } = await import('../src/versionsview');
 const { newProject } = await import('../src/types');
+const { WorkApp } = await import('../src/workapp');
+const { NotifyView } = await import('../src/notifyview');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -77,6 +79,19 @@ const note = async (noCloud: boolean) => {
   return /Disk/.test(all[all.length - 1].textContent ?? '');
 };
 eq('versions: Google Drive only where there is one', [await note(true), await note(false)], [false, true]);
+
+// Tasks of a shared project whose shared state can't be shown here; the notifications' button
+{
+  const locked = (noCloud: boolean) => WorkApp.prototype.locked.call({ host: { noCloud, readOnly: () => null, project: () => ({ share: { pid: 'x' } }) } } as unknown as InstanceType<typeof WorkApp>) ?? '';
+  eq('tasks of a shared project: the sentence instead of signing in', [locked(true).endsWith(NO_CLOUD), locked(true).includes('a přihlášení)'), locked(false).endsWith('(připojení k internetu a přihlášení).')], [true, false, true]);
+  const title = (noCloud: boolean) => {
+    const v = new NotifyView({ noCloud, list: () => [], unread: () => false, mute: () => 'all', setMute() {}, readAll: () => null, open() {}, progress() {} });
+    document.body.append(v.el);
+    (v as unknown as { render(): void }).render();
+    return [...v.el.querySelectorAll('button')].map((b) => b.title).join();
+  };
+  eq('notifications: no word of signing in', [/přihlášení/.test(title(true)), /přihlášení/.test(title(false))], [false, true]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

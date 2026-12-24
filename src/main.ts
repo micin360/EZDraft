@@ -1188,6 +1188,7 @@ function setStyleFromScript(style: CiteStyle) {
 }
 
 workApp = new WorkApp({
+  noCloud: !cloudConfig,
   project: () => state.project,
   scenes: () => state.scenes,
   readOnly: () => (isReadOnly() ? 'Projekt je jen pro čtení – úkoly a stavy nejde měnit.' : null),
@@ -1231,6 +1232,7 @@ function updateWorkStatus() {
 document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
 
 chatApp = new ChatApp({
+  noCloud: !cloudConfig,
   project: () => state.project,
   readOnly: () => (!isReadOnly() ? null : cloud.session?.role === 'viewer' ? 'Máte k projektu jen čtení – chat vidíte, psát mohou vlastník a lidé s právem úprav.' : 'Projekt je jen pro čtení – chat můžete číst, ale ne psát.'),
   user: () => cloud.user,
@@ -1278,7 +1280,7 @@ const colorsView = new ScriptColorsView({
  */
 function colorsLocked(): string | null {
   if (isReadOnly()) return 'Projekt je jen pro čtení – barvy nejde měnit.';
-  if (state.project.share && !state.project.scriptColors) return 'Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav (připojení k internetu a přihlášení).';
+  if (state.project.share && !state.project.scriptColors) return `Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav${cloudConfig ? ' (připojení k internetu a přihlášení).' : `. ${NO_CLOUD}`}`;
   return null;
 }
 

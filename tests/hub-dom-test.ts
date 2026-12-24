@@ -632,6 +632,18 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const sample = () => document.querySelector<HTMLElement>('.hub-current')!.hidden;
   eq('#668 the last project needs the cloud: „Pokračovat“ says so instead of the sample', [texts(card(), '.hub-kicker'), texts(card(), '.hub-title'), texts(card(), '.hub-nocloud'), sample()], [['Pokračovat'], [NO_CLOUD_LAST], [NO_CLOUD], true]);
   eq('#668 … the sentence is read first', (document.activeElement as HTMLElement).classList.contains('hub-nocloud'), true);
+  // Slow lists: drawn again under the focus
+  hub.hide();
+  const listLocal = store.listLocal;
+  let go!: () => void;
+  store.listLocal = () => new Promise((r) => (go = () => r([])));
+  const slow = hub.show();
+  await settle();
+  const early = (document.activeElement as HTMLElement).className;
+  go();
+  await slow;
+  store.listLocal = listLocal;
+  eq('#668 … the lists read: the focus stays on it', [early, (document.activeElement as HTMLElement).className], ['small hub-nocloud', 'small hub-nocloud']);
   const seg = [...document.querySelectorAll<HTMLButtonElement>('.hub-new .hub-seg-btn')].find((b) => b.textContent === 'Cloud')!;
   calls.length = 0;
   seg.click();

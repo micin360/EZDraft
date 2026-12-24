@@ -814,7 +814,7 @@ export class ProjectsHub {
     if (this.cardInUse(was)) {
       now.replaceWith(was);
       at?.focus();
-    } else if (at) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary'))?.focus();
+    } else if (at) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary, .hub-nocloud'))?.focus();
   }
 
   /** Something goes on in the card that a new one would end: a question open, a file being prepared or ready to be saved. */
