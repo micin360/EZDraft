@@ -1064,7 +1064,7 @@ for (const [ca, cb] of [
     const p0 = full();
     p0.schedule.days[0].items.push({ id: 'b2', isBanner: true, bannerKind: 'note', label: 'Přesun' } as never);
     const { a, b } = pairDev(ca, cb, p0);
-    change(a.e, (p) => day1(p)!.items.reverse());
+    change(a.e, (p) => day1(p)!.items.forEach((x, i) => ((x as { rank?: number }).rank = 9 - i)));
     change(b.e, (p) => (day1(p)!.items = []));
     ends(n('reordered × removed'), converge(a.e, b.e));
     eq(n('reordered × removed: stays removed'), day1(a.e.read(base()))!.items.length, 0);
