@@ -2018,6 +2018,27 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
     eq(n(`split by two, the first part ${name}`), [now.split('postele').length - 1, now.split('vstane').length - 1, all(a.e) === all(b.e)], [1, 1, true]);
   }
+  // Written over here; joined twice and split there: what came with the joins stays.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => {
+      blk(p, 'a2').text += ' Venku prší.';
+      drop(p, 'a3');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a1').text += ' Jde k oknu. Venku prší.';
+      drop(p, 'a2');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a1').text = 'Petr vstane z postele. Jde k';
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: ' oknu. Venku prší.' });
+    });
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
+    eq(n('written over × joined with the next one, joined and split'), [now.includes('prší'), now.includes('Usne.'), all(a.e) === all(b.e)], [true, true, true]);
+  }
   // Cleared by both, both know it, taken back by both at once.
   {
     const { a, b } = pair(ca, cb);

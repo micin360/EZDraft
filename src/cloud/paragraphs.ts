@@ -1303,6 +1303,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (over.length) {
       let n = 0;
       for (const [c, from, len] of e!.r) for (let k = from; k < from + len; k++, n++) if (over.every((x) => unread(x, c, k)) && !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)) theirs.push(n);
+      // (What a split took on from there stays: only the text the new one takes the place of is told.)
+      if (dest) theirs.splice(0, theirs.length, ...theirs.filter((p) => stands(p)?.yt === dest.get('text')));
       m!.cut = [...new Set([...m!.cut, ...theirs])].sort((a, b) => a - b);
       if (dest) {
         const yt = dest.get('text') as Y.Text;
