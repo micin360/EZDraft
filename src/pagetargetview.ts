@@ -146,6 +146,7 @@ export class PageTargetView {
 
   open() {
     this.err.hidden = true;
+    this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
     this.input.value = String(this.host.project().pageLayout?.target ?? '');
     if (!this.dlg.open) this.dlg.showModal();

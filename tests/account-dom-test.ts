@@ -468,7 +468,7 @@ host.close();
   eq('#588 people offline: said, the last list stays', [!state().textContent, box.querySelectorAll('.people-row').length], [false, 1]);
   const before = writes;
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
-  await settle();
+  await settle(40); // the same words as before: emptied, then set again (LiveLine, #598)
   eq('#588 people offline: nothing is changed, said', [writes - before, box.querySelector('.acc-error')!.textContent!.includes('není načtený')], [0, true]);
   // A list held during a write, then the connection lost: it doesn't unlock the list again.
   sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);

@@ -179,7 +179,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
   eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
-  await settle(400);
+  await settle(80);
   eq('… said once to screen readers, politely (#598)', saidLines('Kopie je otevřená jako neuložený projekt.'), ['polite']);
   eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('.hub-error')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
 }
@@ -388,9 +388,10 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('D-191 Hub: no longer valid – said, its card gone (#560 3)', [answered, card(), document.querySelector('.hub-invite-msg')?.textContent], [['pInv1:joined'], null, 'Pozvánka už neplatí – vlastník ji mezitím odvolal nebo sdílení ukončil.']);
   answerFails = null;
   await hub.show(); // a new visit (the invitation sent again)
+  await settle(10); // its own focus (the next frame) first
   btns()[0].click();
   await settle(30);
-  await settle(400);
+  await settle(80);
   eq('#598 the answer said once, the focus at the heading above it', [saidLines('Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).'), document.activeElement === document.querySelector('.hub-invites h2')], [['polite'], true]);
   eq('D-191 Hub: accepted – the card gone, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv1:joined', null, 'Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).']);
   waiting = [{ pid: 'pInv2', title: 'Druhý', from: 'ota@example.com', at: AT }];

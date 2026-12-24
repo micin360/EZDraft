@@ -224,7 +224,7 @@ eq('acts: Alt+→ to the next act – the same element', [await kept('ArrowRight
   await settle();
   const mains = [...sh.querySelectorAll<HTMLElement>('.scene-main')];
   eq('a scene\'s name: its parts apart (never „DENANNA“)', mains.map((m) => m.getAttribute('aria-label')), ['INT. BYT - DEN, ANNA, Anna čeká.', 'EXT. LES - NOC']);
-  const omitted = getScenes(blocks).map((s) => ({ ...s, omitted: true }));
+  const omitted = getScenes(blocks).map((s) => ({ ...s, omitted: true as const }));
   sb.update(omitted, DEFAULT_PLOTLINES.map((x) => ({ ...x })), 0);
   await settle();
   eq('an omitted scene says so', sh.querySelector('.scene-main')!.getAttribute('aria-label'), 'INT. BYT - DEN, vypuštěno, v odkladišti, ANNA, Anna čeká.');
