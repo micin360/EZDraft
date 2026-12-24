@@ -1189,7 +1189,7 @@ export class WindowBackups {
     if (!this.supported) {
       // Work of another account in the single key that is nowhere else (D-204; also of this one, signed in only after
       // the start, when it could not be offered): moved among its copies, never replaced – with no room there this backup isn't written.
-      const old = this.o.account ? parseBackup(this.get(LEGACY_KEY)) : null;
+      const old = this.o.account || this.unread ? parseBackup(this.get(LEGACY_KEY)) : null;
       const unread = !!old && !!this.unread && old.big === this.unread;
       if (old && (unread || (old.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old)))))) {
         const whole = await this.full(LEGACY_ID, old);
