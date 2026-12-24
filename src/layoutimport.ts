@@ -159,7 +159,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const heading = (t: string) => SCENE_RE.test(splitSceneNumber(t).text) || !!numberPair(t);
   const noise = (t: string) => PAGE_NOISE.test(pageCore(t));
   /** What repeats: the text without its numbers and colours; '' = never a header. */
-  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || t.search(FULL_DATE) >= 0) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim());
+  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || t.search(FULL_DATE) >= 0) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || 'DATE');
   const count = new Map<string, number>();
   const zone = pages.map((p) => p.map((l, i) => (i < EDGE || i >= p.length - EDGE ? own(l.text) : '')));
   for (const z of zone) for (const k of new Set(z.map((t) => t && keyOf(t)))) if (k) count.set(k, (count.get(k) ?? 0) + 1);
@@ -192,13 +192,13 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     if (at.length >= 3 && on >= (at.length - 1) * 0.8 && z.no - a.no >= (z.page - a.page) * 0.7) running.add(key);
   }
   const common = (key: string) => !!key && count.get(key)! >= 4 && count.get(key)! >= used * 0.5;
-  /** Whether a line stands apart from the script: a gap between them, at most one other repeated line before it. */
+  /** Whether a line stands apart from the script: a gap between them, at most one other repeated line or page number before it. */
   const apart = (p: number, i: number, step: 1 | -1): boolean => {
     const ls = pages[p];
     for (let j = i; ; j += step) {
       const next = j + step;
       if (next < 0 || next >= ls.length || (step === 1 ? ls[next] : ls[j]).gap) return true;
-      if (Math.abs(next - i) > 1 || !common(keyOf(zone[p][next]))) return false;
+      if (Math.abs(next - i) > 1 || !(common(keyOf(zone[p][next])) || isNumber(zone[p][next]))) return false;
     }
   };
   // Pages numbered at both edges (the printed number and the file's own).
