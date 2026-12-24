@@ -3250,7 +3250,7 @@ const writer: BackupWriter = new BackupWriter({
   shown: () => state.project,
   dirty: () => state.dirty,
   isGuest: () => cloud.isGuest,
-  guestPid: () => cloud.guestPidShown,
+  guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
@@ -3438,7 +3438,7 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   // A colleague's project (D-204): the copy stays that account's – on the device, never a file for everybody.
   const guest = cloud.copyOwner;
   if (guest) uid = guest;
-  const pid = p.share?.pid ?? cloud.guestPidShown;
+  const pid = p.share?.pid ?? cloud.shownGuestPid;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;

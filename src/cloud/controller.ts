@@ -447,7 +447,7 @@ export class CloudController {
   /** The colleague's project whose content is shown now – `info` names the next one while it is still being opened. */
   private shownGuest: string | null = null;
   /** The colleague's project the shown content belongs to (its backup joins it again); null = the content is another project's. */
-  get guestPidShown(): string | null {
+  get shownGuestPid(): string | null {
     return this.isGuest && this.shownGuest && this.info?.pid === this.shownGuest ? this.shownGuest : null;
   }
   get copyOwner(): string | null {
@@ -468,7 +468,7 @@ export class CloudController {
    */
   private storeShown(): Promise<boolean> {
     const s = this.session;
-    if (!s || !this.guestPidShown || !this.canSend) return Promise.resolve(false);
+    if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
     s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
     s.pushData(this.host.project());
     return s.persistNow().catch(() => false);
@@ -493,7 +493,7 @@ export class CloudController {
     this.host.finishEditing?.();
     // Only what is sent into the shared copy counts as joined: anything else is kept as a copy of its own –
     // joining the project again would replace it.
-    const joined = this.canSend ? this.guestPidShown : null;
+    const joined = this.canSend ? this.shownGuestPid : null;
     const stored = this.storeShown();
     const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
     const left = this.leave();

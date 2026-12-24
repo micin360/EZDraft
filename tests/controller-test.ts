@@ -3396,7 +3396,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   const loadWas = onLoad;
   const during: unknown[] = [];
   onLoad = (p) => {
-    during.push([ctrl.isGuest, ctrl.guestPidShown]); // the previous project still shown
+    during.push([ctrl.isGuest, ctrl.shownGuestPid]); // the previous project still shown
     ctrl.noteLoaded(p);
   };
   const openGuest = async (pid: string) => {
@@ -3408,7 +3408,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   };
   cu.setUser(A);
   eq('#584: opened as a guest – the copy is the account’s', [await openGuest('pG584a'), ctrl.isGuest, ctrl.copyOwner], [true, true, 'u1']);
-  eq('#584: while it was being opened, the project still shown was not taken for it', [during, ctrl.guestPidShown], [[[true, null]], 'pG584a']);
+  eq('#584: while it was being opened, the project still shown was not taken for it', [during, ctrl.shownGuestPid], [[[true, null]], 'pG584a']);
   editorBlocks = [...editorBlocks, { id: 'g584', type: 'action', text: 'Rozepsáno hostem.' }];
   cu.setUser(C); // another account, without waiting for anything
   eq('#584: another account – closed at once, its content kept for the first one', [closed, local.meta.title, ctrl.copyOwner, kept.map((k) => [k.uid, k.pid])], [1, 'Můj jiný projekt', null, [['u1', 'pG584a']]]);
@@ -3442,6 +3442,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   await ctrl.leave();
   cu.setUser(null);
   eq('#584: disconnected, signed out – closed, kept without the project to join', [closed, kept[kept.length - 1].pid], [3, null]);
+  await wait(20);
   eq('#584: … told as a copy', told[told.length - 1], false);
   // Nothing may be sent from what is shown (a newer app's document, the safe mode): a copy of its own, never joined
   cu.setUser(A);
