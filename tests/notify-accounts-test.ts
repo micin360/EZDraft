@@ -14,7 +14,16 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 const mem = new Map<string, string>();
-(globalThis as unknown as Record<string, unknown>).localStorage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, String(v)), removeItem: (k: string) => void mem.delete(k) };
+/** The room in the storage (characters). */
+let quota = Infinity;
+(globalThis as unknown as Record<string, unknown>).localStorage = {
+  getItem: (k: string) => mem.get(k) ?? null,
+  setItem: (k: string, v: string) => {
+    const size = [...mem].reduce((n, [a, b]) => n + (a === k ? 0 : a.length + b.length), k.length + v.length);
+    if (size > quota) throw new Error('QuotaExceededError');
+    mem.set(k, String(v));
+  },
+  removeItem: (k: string) => void mem.delete(k) };
 const turn0 = () => new Promise((r) => setTimeout(r, 0));
 
 /** A device: its windows (each its own store and account), the clock, the server, the `storage` events. */
@@ -283,26 +292,123 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   eq('… also after it was renamed', [s.get('l:there')?.m, s.get('p:id')], ['none', undefined]);
   await d.pass(3 * PUSH_DELAY_MS);
   eq('… nothing in B’s document', d.docs.B, undefined);
-  s.set('l:here', real(500, 'mine', 60));
+  s.set('l:here', { ...s.get('l:here')!, m: 'mine', t: 60 });
   s.carry('l:here', 'p:id', false);
-  eq('… what B chose at the file goes along', s.get('p:id')?.m, 'mine');
+  eq('… B only muted it: A’s reading still never goes to B’s document', [s.get('l:here')?.m, s.get('p:id')], ['mine', undefined]);
+  s.set('l:ofB', real(500, 'mine', 60));
+  s.carry('l:ofB', 'p:ofB', false);
+  eq('… a file only B marked goes along', s.get('p:ofB')?.m, 'mine');
   s.drop('l:there');
   s.ensure('l:there', baseline(70));
   s.carry('l:there', 'p:new', false);
   eq('a new project at the place of the old one: its baseline goes along', s.get('p:new'), baseline(70));
   d.users[w] = 'A';
   s.carry('l:here', 'p:id', false);
+  s.carry('l:ofB', 'p:id', false);
   eq('… and B’s choice never to A', s.get('p:id'), undefined);
+}
+// Marked before any account: the first account's, as the other marks.
+{
+  const d = new Device();
+  const w = d.open(null);
+  const s = d.stores[w];
+  s.set('l:x', real(400, 'none', 50));
+  d.users[w] = 'A';
+  s.settle();
+  d.users[w] = 'B';
+  s.carry('l:x', 'p:id', false);
+  eq('a file marked by nobody, then A, then B: not B’s', s.get('p:id'), undefined);
+  d.users[w] = 'A';
+  s.carry('l:x', 'p:id', false);
+  eq('… A’s', s.get('p:id')?.m, 'none');
+}
+
+// ---- what is the device's never holds an account's marks (the next start would give them to the last account)
+{
+  const d = new Device();
+  const s = d.stores[d.open('A')];
+  s.set(K, real(400, 'none', d.now));
+  s.ensure('p:next', baseline(5));
+  s.set('l:x', real(1, 'all', 5));
+  d.users[0] = 'B';
+  s.settle();
+  const again = d.stores[d.open('B')];
+  await d.pass(3 * PUSH_DELAY_MS);
+  eq('A marked, opened another project; B after a restart', [Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), again.get(K), d.docs.B], [['l:x', 'p:next'], undefined, undefined]);
+}
+
+// ---- the same project marked by both, B's document from another device, the network back later
+{
+  const d = new Device();
+  d.docs.B = { [K]: real(50, 'mine', 9) };
+  const w = d.open('A');
+  const s = d.stores[w];
+  s.set(K, real(400, 'none', d.now));
+  d.online = false;
+  d.users[w] = 'B';
+  s.ensure(K, baseline(100));
+  await d.pass(PUSH_DELAY_MS);
+  eq('B offline, marks only on the server: the baseline', s.get(K), baseline(100));
+  d.online = true;
+  await d.pass(RETRY_MS);
+  eq('… B’s own once there', [s.get(K), d.docs.B[K]], [real(50, 'mine', 9), real(50, 'mine', 9)]);
+  s.set(K, real(200, 'all', d.now));
+  await d.pass(3 * PUSH_DELAY_MS);
+  d.users[w] = 'A';
+  await d.pass(3 * PUSH_DELAY_MS);
+  eq('… each its own of the same project', [s.get(K)?.r, d.docs.A[K].r, d.docs.A[K].m, d.docs.B[K].r, d.docs.B[K].m], [400, 400, 'none', 200, 'all']);
+}
+
+// ---- a window asleep since before any account; meanwhile A, then B signed in elsewhere
+{
+  const d = new Device();
+  d.open(null);
+  d.open(null);
+  await d.in(1, (x) => x.set(K, real(400, 'none', d.now)));
+  d.users[0] = 'A';
+  d.stores[0].settle();
+  d.users[0] = 'B';
+  d.stores[0].settle();
+  d.stores[1].reloadLocal(ACCOUNT_KEY);
+  d.users[1] = 'B';
+  await d.pass(3 * PUSH_DELAY_MS);
+  eq('a window asleep over A and B: the marks went to A, never to B', [d.stores[1].get(K), d.docs.B, JSON.parse(localStorage.getItem(keyOf(STATE_KEY, 'A')) ?? '{}')[K]?.m], [undefined, undefined, 'none']);
+}
+
+// ---- the storage full: until the app closes nothing is lost, also over a change of accounts
+{
+  const d = new Device();
+  const w = d.open('A');
+  const s = d.stores[w];
+  s.ensure(K, baseline(100));
+  quota = 0;
+  s.set(K, real(400, 'none', d.now));
+  s.markOpened('c:1');
+  d.users[w] = 'B';
+  eq('full storage: B has nothing of A', [sees(s), s.opened.size], [NEW, 0]);
+  d.users[w] = 'A';
+  eq('… A’s still there after B', [s.get(K)?.m, s.opened.has('c:1')], ['none', true]);
+  await d.pass(3 * PUSH_DELAY_MS);
+  eq('… and uploaded', d.docs.A?.[K]?.m, 'none');
+  quota = Infinity;
+  s.set(K, real(500, 'none', d.now));
+  s.markOpened('c:2');
+  s.set('l:x', real(1, 'all', 5));
+  d.users[w] = 'B';
+  s.settle();
+  d.users[w] = null;
+  s.settle();
 }
 
 // ---- the marks kept by the version before: the last account's
 {
-  const old = (uid: string | null) => {
+  const old = (uid: string | null, room = Infinity) => {
     const d = new Device();
     localStorage.setItem(STATE_KEY, JSON.stringify({ [K]: real(400, 'none', 5), 'l:x': real(1, 'mine', 5), 'p:seen': baseline(7) }));
     localStorage.setItem(OPENED_KEY, '["c:1"]');
     localStorage.setItem(PENDING_KEY, '1');
     if (uid) localStorage.setItem(ACCOUNT_KEY, uid);
+    quota = [...mem].reduce((n, [a, b]) => n + a.length + b.length, 0) + room;
     return d;
   };
   let d = old('A');
@@ -318,7 +424,13 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   eq('… the old keys are gone', [localStorage.getItem(OPENED_KEY), localStorage.getItem(PENDING_KEY), Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort()], [null, null, ['l:x', 'p:seen']]);
   d = old(null);
   s = d.stores[d.open(null)];
-  eq('… by no account: still there, then the first account’s', [s.get(K)?.m, ((d.users[0] = 'A'), s.get(K)?.m), localStorage.getItem(MADE_BY_KEY)], ['none', 'none', null]);
+  eq('… by no account: still there, then the first account’s', [s.get(K)?.m, ((d.users[0] = 'A'), s.get(K)?.m), localStorage.getItem(MADE_BY_KEY)], ['none', 'none', '{"l:x":"A"}']);
+  // Hardly any room left: the marks take the place of the old ones (written twice, they would not fit).
+  d = old('A', 90);
+  d.open('A');
+  s = d.stores[d.open('A')];
+  eq('… in an almost full storage: nothing lost', [s.get(K)?.m, s.opened.has('c:1'), !!mem.get(keyOf(STATE_KEY, 'A')), mem.get(keyOf(PENDING_KEY, 'A'))], ['none', true, true, '1']);
+  quota = Infinity;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

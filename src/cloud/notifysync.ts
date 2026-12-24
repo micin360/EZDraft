@@ -32,8 +32,12 @@ export const OPENED_MAX = 1000;
 export const ACCOUNT_KEY = 'aidraft.notify.uid';
 /** In place of the account: marks made before any was signed in here. */
 export const NOBODY = '~';
-/** Which account marked a file of this device (`l:` key → uid): its mark never goes into another account's document. */
+/**
+ * Which account marked a file of this device (`l:` key → uid; SEVERAL = more than one did – the reading of one, the
+ * mute of another): only a mark wholly the account's own ever goes into its document.
+ */
 export const MADE_BY_KEY = 'aidraft.notify.madeBy';
+const SEVERAL = '*';
 /** After a failed read or upload (offline, the session renewing) the next try waits this long. */
 export const RETRY_MS = 5 * 60_000;
 export const PUSH_DELAY_MS = 60_000;
@@ -57,7 +61,10 @@ const browserClock: Clock = { now: () => Date.now(), later: (fn, ms) => setTimeo
 /** Whether the window is shown (a hidden one reads nothing – Spark reads are shared by the whole Firebase project). */
 const browserShown = (): boolean => typeof document === 'undefined' || document.visibilityState !== 'hidden';
 
+/** What the storage refused (full, unavailable): applies until the app closes, also over a change of accounts. */
+const unsaved = new Map<string, string | null>();
 function readKey(k: string): string | null {
+  if (unsaved.has(k)) return unsaved.get(k)!;
   try {
     return localStorage.getItem(k);
   } catch {
@@ -68,8 +75,9 @@ function writeKey(k: string, v: string | null): void {
   try {
     if (v === null) localStorage.removeItem(k);
     else localStorage.setItem(k, v);
+    unsaved.delete(k);
   } catch {
-    /* storage unavailable: applies until the app closes */
+    unsaved.set(k, v);
   }
 }
 function parse(raw: string | null): unknown {
@@ -97,10 +105,9 @@ function readMadeBy(): Record<string, string> {
   const o = parse(readKey(MADE_BY_KEY));
   return o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.entries(o).filter((x): x is [string, string] => typeof x[1] === 'string')) : {};
 }
-/** `who` marked this device's file `key` last (kept only for files the device still knows). */
-function writeMadeBy(key: string, who: string, device: NotifyState) {
-  const all = Object.entries({ ...readMadeBy(), [key]: who }).filter(([k]) => device[k]);
-  writeKey(MADE_BY_KEY, JSON.stringify(Object.fromEntries(all)));
+/** Kept only for files the device still knows. */
+function writeMadeBy(by: Record<string, string>, device: NotifyState) {
+  writeKey(MADE_BY_KEY, JSON.stringify(Object.fromEntries(Object.entries(by).filter(([k]) => device[k]))));
 }
 
 export class NotifyStore {
@@ -134,9 +141,9 @@ export class NotifyStore {
     private shown: () => boolean = browserShown,
   ) {
     this.who = readKey(ACCOUNT_KEY) || NOBODY;
-    this.splitOlder();
     this.device = readDevice();
     this.load();
+    this.splitOlder();
   }
 
   /** Another number = somebody else's marks apply since (the first account taking over NOBODY's is the same reader). */
@@ -172,11 +179,12 @@ export class NotifyStore {
   }
 
   private enter(uid: string) {
-    const holder = readKey(ACCOUNT_KEY);
-    // Marks made before any account was signed in here go to the first one.
-    const first = this.who === NOBODY && (!holder || holder === uid);
+    // Marks made before any account was signed in here go to the first one. (A window that had none while another
+    // window signed one in: they have gone there already.)
+    const first = this.who === NOBODY && !readKey(ACCOUNT_KEY);
     if (first) this.reread();
-    const { mine, own, pending } = this;
+    const { mine, own } = this;
+    const pending = this.pending || readKey(keyOf(PENDING_KEY, this.who)) === '1';
     this.who = uid;
     if (this.timer !== null) this.clock.cancel(this.timer);
     this.timer = null;
@@ -191,11 +199,10 @@ export class NotifyStore {
     }
     this.load();
     if (first) {
-      this.mine = mergeStates(this.mine, mine);
-      this.storeMine();
-      this.storeOpened(own);
-      if (pending) this.setPending(true);
       for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY]) writeKey(keyOf(k, NOBODY), null);
+      this.take(mine, own, pending);
+      const by = Object.entries(readMadeBy()).map(([k, who]) => [k, who === NOBODY ? uid : who]);
+      if (by.length) writeMadeBy(Object.fromEntries(by), this.device);
     }
     writeKey(ACCOUNT_KEY, uid);
     if (this.pending) this.schedule();
@@ -208,6 +215,14 @@ export class NotifyStore {
     this.pending = readKey(keyOf(PENDING_KEY, this.who)) === '1';
   }
 
+  /** Marks that are `who`'s from now on (what they were kept under is gone already – a full storage has room for them). */
+  private take(marks: NotifyState, opened: Iterable<string>, pending: boolean) {
+    this.mine = mergeStates(this.mine, marks);
+    this.storeMine();
+    this.storeOpened(opened);
+    if (pending) this.setPending(true);
+  }
+
   /** Until #594 the marks of the account (ACCOUNT_KEY) were kept with the device's: moved under it, once. */
   private splitOlder() {
     const all = cleanState(parse(readKey(STATE_KEY)));
@@ -215,15 +230,12 @@ export class NotifyStore {
     const opened = readIds(OPENED_KEY);
     const pending = readKey(PENDING_KEY) === '1';
     if (!Object.keys(marks).length && !opened.length && !pending) return;
-    this.load();
-    this.mine = mergeStates(this.mine, marks);
-    this.storeMine();
-    this.storeOpened(opened);
-    if (pending) this.setPending(true);
-    for (const [k, v] of Object.entries(all)) if (this.who !== NOBODY && k.startsWith('l:') && v.t > 0) writeMadeBy(k, this.who, all);
-    writeKey(STATE_KEY, JSON.stringify(deviceOf(all)));
     writeKey(OPENED_KEY, null);
     writeKey(PENDING_KEY, null);
+    this.storeDevice();
+    this.take(marks, opened, pending);
+    const files = Object.entries(this.device).filter(([k, v]) => k.startsWith('l:') && v.t > 0);
+    if (files.length) writeMadeBy({ ...Object.fromEntries(files.map(([k]) => [k, this.who])), ...readMadeBy() }, this.device);
   }
 
   /** The first time this device sees a project: a baseline (never uploaded) – the device's, for every account on it. */
@@ -247,15 +259,15 @@ export class NotifyStore {
     if (by && !to.startsWith('l:')) return;
     const next = same ? mergeProj(b, a)! : a;
     if (b && next.r === b.r && next.m === b.m && next.t === b.t) return;
-    if (next.t > 0) return this.put(to, next, by ?? this.othersMark(to) ?? this.who);
+    if (next.t > 0) return this.put(to, next, by ?? this.who);
     this.device = { ...this.device, [to]: next };
     this.storeDevice();
   }
 
-  /** The other account that marked this device's file last, null = this one, nobody, or no mark. */
+  /** Whose the mark at this device's file is when not (only) this account's; null = this one's, or no mark. */
   private othersMark(key: string): string | null {
     const by = key.startsWith('l:') && this.device[key]?.t ? readMadeBy()[key] : undefined;
-    return by && by !== this.who && by !== NOBODY ? by : null;
+    return by && by !== this.who ? by : null;
   }
 
   /** Forgets a key of this device's file (nothing is there any more). */
@@ -274,9 +286,10 @@ export class NotifyStore {
 
   private put(key: string, s: ProjState, by: string) {
     if (!syncable(key, s)) {
+      const was = this.othersMark(key);
       this.device = cleanState({ ...this.device, [key]: s });
       this.storeDevice();
-      if (key.startsWith('l:')) writeMadeBy(key, by, this.device);
+      if (key.startsWith('l:')) writeMadeBy({ ...readMadeBy(), [key]: was && was !== by ? SEVERAL : by }, this.device);
       return;
     }
     this.mine = cleanState({ ...this.mine, [key]: s });

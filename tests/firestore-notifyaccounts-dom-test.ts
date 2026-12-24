@@ -13,7 +13,7 @@ for (const k of ['indexedDB', 'IDBKeyRange']) (globalThis as unknown as Record<s
 Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true }); // Node's has none
 const { CloudController } = await import('../src/cloud/controller');
 const { ChatApp } = await import('../src/chatapp');
-const { RETRY_MS } = await import('../src/cloud/notifysync');
+const { ACCOUNT_KEY, keyOf, OPENED_KEY, RETRY_MS, STATE_KEY } = await import('../src/cloud/notifysync');
 const { newMessage, sendMessage } = await import('../src/chat');
 const { setAuthor } = await import('../src/identity');
 const { projectIds } = await import('../src/projectkey');
@@ -54,6 +54,7 @@ const host = {
 };
 const cloud = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
 let app: InstanceType<typeof ChatApp> | undefined;
+let ids = () => projectIds(p, 'local:C:/film', cloud.guestPidShown);
 app = new ChatApp({
   project: () => p,
   readOnly: () => null,
@@ -64,7 +65,7 @@ app = new ChatApp({
   recordSide() {},
   notice: (t) => void notices.push(t),
   prompt: async () => null,
-  ids: () => projectIds(p, 'local:C:/film', cloud.guestPidShown),
+  ids: () => ids(),
   openNote() {},
   openCard() {},
   openTasks() {},
@@ -172,6 +173,65 @@ signIn('uB');
 const ofB = st.get(K);
 undo();
 eq('„Vrátit“ of A’s reading never touches B’s', st.get(K), ofB);
+
+// ---- the own messages: B's list, not A's, from the first moment; nothing pops up as new
+signIn('uA');
+await wait(330);
+await wait(5);
+sendMessage(p, newMessage({ n: 'Karel', u: 'uA' }, 'Od A @všichni', Date.now(), 'ofA')!);
+app.refresh();
+await wait(330);
+const countA = counts()[0];
+notices.length = 0;
+signIn('uB');
+const atOnce = counts();
+await wait(330);
+eq('a message A wrote is new for B at once, without a pop-up', [atOnce, counts(), notices], [[1, 1], [1, 1], []]);
+eq('… and was never counted for A', countA, 0);
+
+// ---- „Vrátit“ with the panel closed
+signIn('uA');
+await wait(5);
+await says('m5');
+app.center.open(document.getElementById('btn-notify')!);
+readBtn.click();
+app.center.close();
+signIn('uB');
+app.center.open(document.getElementById('btn-notify')!);
+eq('„Vrátit“ of A’s is gone also when the panel was closed', readBtn.textContent, 'Označit vše jako přečtené');
+
+// ---- another window of B's: the real `storage` events
+const other = (key: string, v: string) => {
+  localStorage.setItem(key, v);
+  window.dispatchEvent(Object.assign(new Event('storage'), { key }));
+};
+other(keyOf(STATE_KEY, 'uA'), JSON.stringify({ [K]: { r: Date.now(), m: 'none', t: Date.now() } }));
+eq('another window of A: nothing changes for B', [counts()[0] > 0, sel.value], [true, 'mine']);
+other(keyOf(STATE_KEY, 'uB'), JSON.stringify({ [K]: { ...st.get(K)!, m: 'none', t: Date.now() + 5 } }));
+eq('B muted in another window: here too', [counts(), sel.value], [[0, 0], 'none']);
+other(keyOf(OPENED_KEY, 'uB'), JSON.stringify(['c:m5']));
+await wait(150);
+eq('… opened there', st.opened.has('c:m5'), true);
+signIn(null);
+other(ACCOUNT_KEY, 'uA');
+eq('signed out here, A signed in in another window: A’s', st.opened.has('c:m5'), false);
+
+// ---- the project got another key while the other account was signed in: the first one's marks come along on its return
+ids = () => ({ pid: null, share: null, loc: 'drive:F1' });
+signIn('uA');
+app.keyChanged();
+await wait(330);
+setMute('mine');
+const before = st.get('d:F1');
+signIn('uB');
+await wait(330);
+ids = () => ({ pid: 'laterid1', share: null, loc: 'drive:F1' });
+app.keyChanged();
+await wait(330);
+eq('B: the new key starts anew', st.get('p:laterid1')?.t, 0);
+signIn('uA');
+await wait(330);
+eq('A again: the own mute under the new key', [before?.m, st.get('p:laterid1')], ['mine', before]);
 signIn(null);
 await settle();
 

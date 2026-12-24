@@ -17,7 +17,7 @@ import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, new
 import { ChatView, CHAT_KEYS } from './chatview';
 import { badgeCount, baseline, isUnread, kindText, notificationsOf, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
-import { firestoreBackend, NOTIFY_PREFIX, NotifyStore } from './cloud/notifysync';
+import { firestoreBackend, NOTIFY_PREFIX, NotifyStore, OPENED_KEY } from './cloud/notifysync';
 import { onAccountChange } from './local/db';
 import {
   DAILY_KEY,
@@ -112,9 +112,10 @@ export class ChatApp {
   private list: Notif[] = [];
   private known = new Set<string>();
   private listFor: Project | null = null;
-  /** The key the open project had until now (`guest` = as a colleague's project). */
-  private keyed: { p: Project; k: string; guest: boolean } | null = null;
+  /** The key the open project had until now (`guest` = as a colleague's project), for whose marks (`store.turn`). */
+  private keyed: { p: Project; k: string; guest: boolean; turn: number } | null = null;
   private timer = 0;
+  private openedTimer = 0;
   private daily: DailyLog;
   private dailyTimer = 0;
   /** The shared project's state has been shown since it was opened (the weekly report waits for it). */
@@ -172,7 +173,12 @@ export class ChatApp {
     const bell = document.getElementById('btn-notify');
     if (bell) bell.addEventListener('click', () => this.center.toggle(bell));
     window.addEventListener('storage', (e) => {
-      if (e.key?.startsWith(NOTIFY_PREFIX)) this.store.reloadLocal(e.key);
+      const key = e.key;
+      if (!key?.startsWith(NOTIFY_PREFIX)) return;
+      if (!key.startsWith(OPENED_KEY)) return this.store.reloadLocal(key);
+      // Opened one by one, maybe hundreds in a row (the chat shown there): taken over at once.
+      window.clearTimeout(this.openedTimer);
+      this.openedTimer = window.setTimeout(() => this.store.reloadLocal(key), 100);
     });
     onAccountChange(() => void this.accountChanged());
     document.addEventListener('visibilitychange', () => {
@@ -323,8 +329,10 @@ export class ChatApp {
     const was = this.keyed?.p === p ? this.keyed : null;
     // (While it is only being opened, the project shown is still the one before.)
     const guest = !!this.host.guest?.() && !!ids.share;
-    if (was?.k === k && was.guest === guest) return k;
-    this.keyed = { p, k, guest };
+    // (Another account's marks now: what it has under the older keys comes along too – #594.)
+    const turn = this.store.turn;
+    if (was?.k === k && was.guest === guest && was.turn === turn) return k;
+    this.keyed = { p, k, guest, turn };
     if (guest) return k;
     const from = was && !was.guest && was.k !== k ? was.k : null;
     if (from) this.store.carry(from, k, true);
@@ -359,6 +367,7 @@ export class ChatApp {
     this.shownFor = now;
     this.center.forgetUndo();
     this.listFor = null;
+    this.list = notificationsOf(this.host.project(), this.me()); // (the own messages are another person's now)
     this.paintBadges();
     this.center.refresh();
     this.refresh();
