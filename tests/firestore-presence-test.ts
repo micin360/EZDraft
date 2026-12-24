@@ -3,7 +3,7 @@
 // transport, delivery and queue against an in-memory Firestore that confirms the writes one after another, slowly.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, auth, commitHook, held, livePresence, pipe, put, rules, store, unavailable } from './fakes/firebase';
+import { afterGetFromServer, auth, commitHook, denyRead, held, livePresence, pipe, put, rules, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, renameCloudProject } from '../src/cloud/firestore';
 import { clientId, type Peer, type PresenceInfo, type TransportHandlers } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
@@ -105,6 +105,7 @@ async function fast(run: () => Promise<void>, by = 100, clock = 1) {
     await run();
   } finally {
     performance.now = real;
+    writes.resumed(); // by this clock again
     (window as { setTimeout: unknown }).setTimeout = timeout;
     (window as { setInterval: unknown }).setInterval = interval;
     pipe.ms = 0;
@@ -312,22 +313,38 @@ await fast(async () => {
   await A.close();
 }, 10);
 
-// P5l. The device slept while a text was on its way: one more wait before the limit is told.
+// P5l. The device slept, or the connection came back, while a text was on its way: one more wait before the limit.
+for (const how of ['slept', 'back'])
+  await fast(async () => {
+    const A = await open(`p5l${how}`);
+    let free!: () => void;
+    pipe.gate = new Promise((r) => (free = r));
+    A.type();
+    const real = performance.now.bind(performance);
+    setTimeout(() => (how === 'back' ? writes.resumed() : (performance.now = () => real() + 3_600_000)), 1_000);
+    const from = Date.now();
+    await A.q.flush();
+    within(`P5l ${how}: told after two waits, ms`, A.st.at(-1)!.refused ? Date.now() - from : -1, 3_900, 9_000);
+    performance.now = real;
+    pipe.gate = null;
+    free();
+    await A.close();
+  }, 10);
+
+// P5o. The access taken away meanwhile: the read is refused – an answer, never „offline“.
 await fast(async () => {
-  const A = await open('p5l');
+  const A = await open('p5o');
   let free!: () => void;
   pipe.gate = new Promise((r) => (free = r));
+  denyRead.add('projects/p5o');
   A.type();
-  const real = performance.now.bind(performance);
-  setTimeout(() => (performance.now = () => real() + 3_600_000), 1_000);
-  const from = Date.now();
   await A.q.flush();
-  within('P5l told after two waits, ms', A.st.at(-1)!.refused ? Date.now() - from : -1, 3_900, 9_000);
-  performance.now = real;
+  eq('P5o the read refused: online, the text kept', [A.st.some((s) => !s.online), await queued('p5o')], [false, 1]);
+  denyRead.clear();
   pipe.gate = null;
   free();
   await A.close();
-}, 10);
+});
 
 // P5d. No answer to a read either: the connection, not the limit.
 await fast(async () => {
@@ -382,6 +399,7 @@ await fast(async () => {
   });
   eq('P5n past its time, then the server does not answer: its time from then on', [was, writes.large], [false, true]);
   performance.now = real;
+  writes.resumed(); // by this clock again
   unavailable.clear();
   free();
   open2();
@@ -397,9 +415,11 @@ await fast(async () => {
   const big = new Y.Doc();
   big.getMap('m').set('i', new Uint8Array(150_000));
   await A.q.enqueue('yjs', 'p5m', Y.encodeStateAsUpdate(big), false, 'u1');
+  const from = performance.now();
   const flushed = A.q.flush();
   eq('P5m counted as a large one', await until(() => writes.large, 1_000), true);
   await flushed;
+  within('P5m after two waits of its own size, ms', performance.now() - from, 50_000, 200_000); // (27 s each)
   eq('P5m the limit, online, kept', [A.st.at(-1)!.refused?.code, A.st.some((s) => !s.online), await queued('p5m')], ['resource-exhausted', false, 1]);
   pipe.gate = null;
   free();

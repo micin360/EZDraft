@@ -62,6 +62,9 @@ export const writes = {
   resumed() {
     resumedAt = now();
   },
+  get resumedAt() {
+    return resumedAt;
+  },
   /** The account whose writes these are: another one's are never settled any more. True = it changed. */
   of(uid: string): boolean {
     if (uid === account) return false;

@@ -1413,9 +1413,9 @@ export class FirestoreTransport implements Transport {
       // The device slept: the connection is only coming back. (Once – never because a hidden window's timers are late.)
       if (!slept && ticks() - from > ms + 5_000) {
         slept = true;
-        now = 'unsure';
         writes.resumed();
       }
+      if (writes.resumedAt >= from) now = 'unsure'; // the connection came back during this wait
       if (writes.settled === was) {
         if (!(await this.serverAnswers())) {
           writes.resumed(); // nothing goes now: a large write needs its time again
@@ -1439,7 +1439,7 @@ export class FirestoreTransport implements Transport {
       const { db, F } = await firebase();
       return (await raceTimeout(F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(() => true), 20_000)) === true;
     } catch (e) {
-      return errCode(e) === 'resource-exhausted';
+      return ['resource-exhausted', 'permission-denied'].includes(String(errCode(e))); // (refused is an answer too)
     }
   }
 
