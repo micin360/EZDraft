@@ -3775,6 +3775,22 @@ for (const role of ['owner', 'editor'] as const) {
     for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
     eq('#559 f: nothing waits any more – „synchronizováno“ again', statusEl().textContent.includes('synchronizováno'), true);
     await ctrl.leave();
+    // #649: waiting because of the daily limit – the reason is said, and only as long as it lasts.
+    const pidL = 'pT649limit';
+    await open('editor', project());
+    priv.info = { pid: pidL, title: 'Film', role: 'editor', link: 'off', local: false, ownerName: 'A', people: [], member: 'editor' };
+    priv.renderStatus();
+    const as = syncQueue.refusedAs;
+    syncQueue.refusedAs = (kind, key) => (kind === 'yjs' && key === pidL ? 'resource-exhausted' : undefined);
+    await syncQueue.enqueue('yjs', pidL, new Uint8Array([0, 0]), false, 'u1');
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('limit'); i++) await wait(10);
+    eq('#649: the daily limit – the count and the reason', statusEl().textContent.includes('1 změna čeká na odeslání – nejspíš je vyčerpaný denní limit cloudu'), true);
+    syncQueue.refusedAs = as;
+    syncQueue.flushSoon(); // the queue changed: the same count, no reason any more
+    for (let i = 0; i < 100 && statusEl().textContent.includes('limit'); i++) await wait(10);
+    eq('#649: … over: the reason gone', [statusEl().textContent.includes('limit'), statusEl().textContent.includes('1 změna čeká na odeslání')], [false, true]);
+    await syncQueue.discard('yjs', pidL, () => true);
+    await ctrl.leave();
   }
 
   // #581: what was loaded counts only until something else is shown (a session that may not send, a colleague's change)
