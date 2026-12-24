@@ -10,6 +10,7 @@ import type { MergeConflict } from '../src/types';
 const { ConflictPanel, UNDO_DELETE_MS } = await import('../src/conflictview');
 const { ANCHOR_MS } = await import('../src/fileio');
 const { newProject } = await import('../src/types');
+const { overwrittenConflict, OVERWRITTEN_WHERE } = await import('../src/conflicts');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -220,6 +221,18 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   eq('#618: a record of an earlier version – the plot line by name', said('mcOld').slice(2), ['Moje verze', '(smazáno)', 'Druhá verze', 'Dějová linka: Pomsta']);
   eq('#618: a scene in the script – none and the other one', said('mcHere'), ['Hodnota', 'Scéna 1 · Hlavička scény · dějová linka', 'Moje verze', 'Dějová linka: žádná', 'Druhá verze', 'Dějová linka: Pomsta']);
   el.remove();
+}
+
+// ---- a save overwritten on Google Drive (#641, D-230): no copy exists, the card says where the text is
+{
+  const over = overwrittenConflict('soubor', 'AAAAAAAA', 'Film');
+  p.mergeConflicts = [over];
+  panel.open(true, 'all');
+  await settle();
+  const li = item(over.id);
+  const notes = [...li.querySelectorAll('.cf-note')].map((n) => n.textContent);
+  eq('overwritten save: its kind and where the text is, never said to be a copy', [li.querySelector('.cf-kind')?.textContent, notes], ['Uložení', [OVERWRITTEN_WHERE]]);
+  eq('… can be marked resolved', buttons(li).slice(1), ['Označit jako vyřešené']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

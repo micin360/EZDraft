@@ -422,8 +422,9 @@ signIn(B);
   document.body.append(bar);
   let w = 100;
   let confirming: () => void = () => undefined;
+  const said: string[] = [];
   const view = () => {
-    const x: InstanceType<typeof SprintView> = new SprintView({ flush: () => x.report({ key: sprintKey(project), title: 'Film', words: w, eighths: 8 }), say() {}, save: async () => undefined, confirm: async () => (confirming(), true) }, chip, bar);
+    const x: InstanceType<typeof SprintView> = new SprintView({ flush: () => x.report({ key: sprintKey(project), title: 'Film', words: w, eighths: 8 }), say: (t) => void said.push(t), save: async () => undefined, confirm: async () => (confirming(), true) }, chip, bar);
     return x;
   };
   let v = view();
@@ -439,12 +440,15 @@ signIn(B);
   signIn(B);
   eq('B does not see A’s sprints', v.records.length, 0);
   sprint(20);
+  eq('#645 one’s own: in the history', said.at(-1)!.endsWith(' Historie: Ctrl+Shift+G.'), true);
   eq('each has its own', [v.records.map((r) => r.words), (JSON.parse(localStorage.getItem(HISTORY_KEY)!) as { words: number }[]).map((r) => r.words)], [[20], [10]]);
   signIn(A);
   v.start({ kind: 'time', minutes: 15 });
   w += 5;
   signIn(B);
   v.stop();
+  const words5 = 'Sprint skončil (ukončeno): +5 slov, 0 stran za 0:00.';
+  eq('#645 begun by A, ended under B: said whose it is, no history where it is not', said.at(-1), `${words5} Spustil ho jiný účet, zapsal se do jeho historie.`);
   eq('begun by A, ended under B: A’s', v.records.map((r) => r.words), [20]);
   signIn(A);
   eq('… A has it', v.records.map((r) => r.words), [5, 10]);
@@ -471,6 +475,30 @@ signIn(B);
   localStorage.removeItem(`${HISTORY_KEY}:uB`);
   window.dispatchEvent(Object.assign(new Event('storage'), { key: `${HISTORY_KEY}:uB` }));
   eq('B’s history changed in another window', v.records.length, 0);
+  // The device is full: said, for one's own and for another account's.
+  {
+    const real = localStorage.getItem(HISTORY_KEY);
+    const set = localStorage.setItem;
+    const full = (on: boolean) => {
+      localStorage.setItem = on
+        ? (k: string, x: string) => {
+            if (k.startsWith(HISTORY_KEY)) throw new Error('full');
+            set(k, x);
+          }
+        : set;
+    };
+    signIn(A);
+    v.start({ kind: 'time', minutes: 15 });
+    signIn(B);
+    full(true);
+    v.stop();
+    const other = said.at(-1)!;
+    sprint(1);
+    full(false);
+    eq('#645 the history not stored', [other.replace(/^.*?0:00\./, ''), said.at(-1)!.replace(/^.*?0:00\./, ''), localStorage.getItem(HISTORY_KEY) === real], [' Spustil ho jiný účet, do jeho historie ho ale nešlo v zařízení uložit (plné úložiště?).', ' Historii nešlo v zařízení uložit (plné úložiště?). Historie: Ctrl+Shift+G.', true]);
+    localStorage.removeItem(`${HISTORY_KEY}:uB`);
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: `${HISTORY_KEY}:uB` }));
+  }
   // The last sprint is said to the person who saw it end.
   sprint(4);
   const result = () => (v as unknown as { result: unknown }).result;
