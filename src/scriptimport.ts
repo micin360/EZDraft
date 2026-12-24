@@ -8,7 +8,7 @@
  * is never changed. Elements map to the six types EZDraft has (#10 / #297 add more: `layoutimport.ts`,
  * `docx.ts` and `fdx.ts` have one place each to extend).
  */
-import { wellFormed } from './shorttext';
+import { clipText, wellFormed } from './shorttext';
 import { readDocx } from './docx';
 import { FdxError, importNote, looksLikeFdx, parseFdx } from './fdx';
 import { parseFountain } from './fountain';
@@ -335,9 +335,8 @@ export function applyImported(p: Project, extra: { revisions: RevisionState | nu
     p.notes = extra.scriptNotes
       .filter((n) => text.has(n.blockId))
       .map((n): ScriptNote => {
-        const t = text.get(n.blockId)!;
-        const end = Math.min(t.length, 500);
-        return { id: uid(), blockId: n.blockId, start: 0, end, quote: t.slice(0, end), tag: '', text: n.text, author: author || 'Import', created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
+        const quote = clipText(text.get(n.blockId)!, 500);
+        return { id: uid(), blockId: n.blockId, start: 0, end: quote.length, quote, tag: '', text: n.text, author: author || 'Import', created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
       });
   }
 }

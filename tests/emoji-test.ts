@@ -16,6 +16,7 @@ import { parseEmphasis, writeEmphasis } from '../src/markcodec';
 import { findSplit } from '../src/paginate';
 import { applyEdit } from '../src/revisions';
 import { cleanShortText, clipText, dialogText, initialsOf, wellFormed } from '../src/shorttext';
+import { applyImported } from '../src/scriptimport';
 import { chunks } from '../src/tableread';
 import { inPair, textDiff } from '../src/textdiff';
 import { cleanFootNote, diffText, fromRuns, groupMarks, shift, sliceSpans, wholeRuns, type Span } from '../src/textmarks';
@@ -302,7 +303,7 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     const text = 'x'.repeat(max - 1) + '😀'.repeat(max);
     const q = newProject();
     keepDeletedEdit(q, { col: 'sdays', item: 'gone', field: 'notes' }, { id: 'gone', notes: '' }, text);
-    const parts = [...(q.mergeConflicts ?? [])].sort((x, y) => (x.kept < y.kept ? -1 : 1)).map((c) => String(c.other));
+    const parts = [...(q.mergeConflicts ?? [])].sort((x, y) => (String(x.kept) < String(y.kept) ? -1 : 1)).map((c) => String(c.other));
     eq('L7 a long text of a deleted item in parts: all of it, whole characters', [parts.join('') === text, parts.length, parts.some((x) => BAD.test(x) || x.length > max)], [true, 3, false]);
   }
   const quote = readQuote(readItem({ key: 'NOTE2345', version: 7, data: { itemType: 'note', note: long(50_000) } })!);
@@ -310,6 +311,11 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
   eq('L9 read aloud in pieces', [chunks('x' + '😀'.repeat(20), 10).join(''), chunks('x' + '😀'.repeat(20), 10).some((c) => BAD.test(c) || c.length > 10)], ['x' + '😀'.repeat(20), false]);
   eq('L10 initials', ['😀 Petr', 'Jan Novák', ' jan ', 'a b c', ''].map(initialsOf), ['😀P', 'JN', 'J', 'AB', '']);
   eq('L11 a crash message cut', BAD.test(describe('x'.repeat(3) + '😀'.repeat(5000)).message + describe('x'.repeat(4) + '😀'.repeat(5000)).message), false);
+  {
+    const q = { ...newProject(), blocks: [B('a', long(500))] };
+    applyImported(q, { revisions: null, scriptNotes: [{ blockId: 'a', text: 'n' }] }, { revisions: false, notes: true }, 'A');
+    eq('L13 an imported note on a long paragraph', [q.notes[0].end, BAD.test(q.notes[0].quote)], [499, false]);
+  }
   // The caret of a field after a collaborator's edit.
   eq('L12 the caret never inside an emoji', [movedCaret('abc', '😀', 1), movedCaret('😀 ahoj', '😁 ahoj', 2), movedCaret('ab', 'aXb', 2), movedCaret('abcd', 'aXYd', 2)], [0, 2, 3, 2]);
 }
