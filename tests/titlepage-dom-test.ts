@@ -276,8 +276,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   sent = [];
   locked = 'Jen pro čtení';
   view.open('title');
-  key('author', { key: 'Enter' });
-  eq('#637: read-only – Enter saves nothing', [sent, dlg.open], [[], true]);
+  eq('#637: read-only – Enter saves nothing and adds no line', [key('author', { key: 'Enter' }), sent, dlg.open], [true, [], true]);
   dlg.close();
 }
 

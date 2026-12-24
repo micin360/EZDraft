@@ -921,4 +921,4 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 
 **D-228 – Titulní strana: autor a předloha na víc řádků, Enter dál ukládá** · 2026-12-24 · platí (issue #637, samostatný režim; **upřesňuje D-168**) · `src/titlepageview.ts`, `src/styles/titlepage.css` · issue #637
 
-Autor a předloha mají v okně víceřádkové pole vysoké podle počtu řádků (nejvýš 8, pak se posouvá). Enter v něm ukládá jako v ostatních jednořádkových polích, nový řádek přidá Shift+Enter; v kontaktech Enter dál přidává řádek. Název, podtitul, označení a datum zůstávají jednořádkové, víceřádkové jsou jen tehdy, když v nich víc řádků už je (import z Fountainu). Ukládá se dál jen to, co uživatel změnil. **Formát:** ne.
+Autor a předloha mají v okně víceřádkové pole vysoké podle počtu řádků (nejvýš 8, pak se posouvá). Enter v něm ukládá jako v ostatních jednořádkových polích, nový řádek přidá Shift+Enter; v kontaktech Enter dál přidává řádek. Název, podtitul, označení a datum zůstávají jednořádkové, víceřádkové jsou jen tehdy, když v nich víc řádků už je (z importu). Ukládá se dál jen to, co uživatel změnil. **Formát:** ne.
