@@ -12,6 +12,7 @@ import { driveToken } from './auth';
 import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
+import { fromDrive } from '../neterror';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -221,7 +222,7 @@ async function gfetch<T>(url: string, init: RequestInit, read: Read<T>, ms = MET
     return await Promise.race([req, late]);
   } catch (e) {
     // The HTTP plugin rejects an aborted request with Error('Request cancelled'), not AbortError.
-    throw timedOut ? new DriveTimeout(timedOut) : withoutAddress(e);
+    throw timedOut ? new DriveTimeout(timedOut) : fromDrive(withoutAddress(e));
   } finally {
     clearTimeout(timer);
   }

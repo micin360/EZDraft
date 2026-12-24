@@ -243,6 +243,19 @@ eq('ownUrl: another host, scheme or port is refused', [refused('https://evil.exa
   await f.check(['něco']);
   await new Promise((r) => setTimeout(r, 0));
   eq('client: a failed worker = state failed with the reason, no verdicts', [f.state, f.error, f.verdict('něco')], ['failed', 'Nelze', undefined]);
+  const off = new SpellClient({ wasm: 'w', aff: 'a', dic: 'd' }, () => {
+    let l: ((e: MessageEvent<SpellResponse>) => void) | null = null;
+    return {
+      postMessage: () => queueMicrotask(() => l?.({ data: { type: 'failed', message: 'Failed to fetch' } } as MessageEvent<SpellResponse>)),
+      addEventListener: ((type: string, g: (e: MessageEvent<SpellResponse>) => void) => {
+        if (type === 'message') l = g;
+      }) as WorkerLike['addEventListener'],
+      terminate: () => undefined,
+    };
+  });
+  await off.check(['něco']);
+  await new Promise((r) => setTimeout(r, 0));
+  eq('client: #645 no connection – the reason in Czech', off.error, 'Nepodařilo se spojit se serverem. Zkontrolujte připojení k internetu a zkuste to znovu.');
   eq('client: after failing, requests answer at once', await f.suggest('něco'), []);
   eq('client: after failing, a check asks nothing and says so', [await f.check(['jiné']), f.busy], [false, false]);
   const w = new SpellClient({ wasm: 'w', aff: 'a', dic: 'd' }, () => (spawned++, fake));

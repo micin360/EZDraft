@@ -54,9 +54,11 @@ export function promptText(title: string, label: string, value: string, ok: stri
  * A question with more answers than OK / Cancel (#245: „Převést na první scénu“ / „Zahodit“ / „Zrušit“) –
  * the native dialogs have two buttons only. Resolves to the chosen value; „Zrušit“, Esc or a tap on the
  * backdrop = null. The first choice is the default (focused). `cancel` null = no „Zrušit“ (a choice does nothing).
+ * `signal` aborted = the question no longer applies: it closes (null).
  */
-export function chooseAction(title: string, message: string, choices: { value: string; label: string }[], cancelLabel: string | null = 'Zrušit'): Promise<string | null> {
+export function chooseAction(title: string, message: string, choices: { value: string; label: string }[], cancelLabel: string | null = 'Zrušit', signal?: AbortSignal): Promise<string | null> {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(null);
     const d = document.createElement('dialog');
     d.className = 'prompt-dialog choose-dialog';
     const form = document.createElement('form');
@@ -95,7 +97,10 @@ export function chooseAction(title: string, message: string, choices: { value: s
     d.addEventListener('click', (e) => {
       if (e.target === d) d.close(); // tap on the backdrop
     });
+    const end = () => d.close();
+    signal?.addEventListener('abort', end);
     d.addEventListener('close', () => {
+      signal?.removeEventListener('abort', end);
       d.remove();
       resolve(result);
     });

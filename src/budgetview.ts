@@ -14,7 +14,7 @@ import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
-import { focusView, LeftBehind } from './leftbehind';
+import { afterClick, focusView, LeftBehind } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
@@ -76,7 +76,8 @@ export class BudgetView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(typingTarget())) this.render();
+        const draw = () => this.pending && !this.root.contains(typingTarget()) && this.render();
+        if (this.pending) afterClick(draw);
       }, 0),
     );
   }

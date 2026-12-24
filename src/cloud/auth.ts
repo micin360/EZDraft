@@ -13,6 +13,7 @@
  */
 import { cloudConfig } from './config';
 import { firebase, requestCacheClear } from './firebase';
+import { codeOf, OtherAccountError } from './autherrors';
 import { isTauri } from '../fileio';
 import { currentAccount } from '../local/db';
 import { stripInvisible } from '../shorttext';
@@ -256,14 +257,97 @@ export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() =
   });
 }
 
-export async function signIn(): Promise<CloudUser> {
+/** Firebase looks for an account changed in another window every 0.8 s: within this time it knows of it (D-225). */
+export const ACCOUNT_SEEN_MS = 1_200;
+
+type Fb = Awaited<ReturnType<typeof firebase>>;
+type FbUser = import('firebase/auth').User;
+
+/**
+ * Runs a sign-in of Firebase; `may` decides about its account right before it becomes the signed-in one – in every
+ * window. Refused (it throws): nobody is signed in or out, and that error is thrown (D-232). Accounts changed in
+ * another window don't go through it – other sign-ins of this window do (Google's window may stay open long): `may` lets
+ * those that aren't its own pass.
+ */
+export async function signingIn<T>(fb: Fb, may: (u: FbUser) => void | Promise<void>, run: () => Promise<T>): Promise<T> {
+  let refused: { why: unknown } | null = null;
+  const off = fb.A.beforeAuthStateChanged(fb.auth, async (u) => {
+    if (!u) return; // signing out
+    try {
+      await may(u);
+    } catch (why) {
+      refused = { why };
+      throw why;
+    }
+  });
+  try {
+    return await run();
+  } catch (e) {
+    // Firebase's own says only that it was refused. (Another failure: it was another sign-in what `may` refused.)
+    throw refused && codeOf(e) === 'auth/login-blocked' ? (refused as { why: unknown }).why : e;
+  } finally {
+    off();
+  }
+}
+
+/** How this account is being signed in: `password`, `google.com` … (read from its token, the server isn't asked). */
+export const signedInBy = async (u: FbUser): Promise<string | null> => (await u.getIdTokenResult()).signInProvider;
+
+/**
+ * For `signingIn`: the account signed in now is replaced only when it is `was`, the one the user knew of when choosing
+ * to sign in (null = nobody) – another one stays. The same account signed in meanwhile (another window) is no conflict.
+ */
+export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<void> {
+  return async (u) => {
+    for (let i = 0; i < 3; i++) {
+      const from = Date.now();
+      await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
+      if (Date.now() - from < 1.5 * ACCOUNT_SEEN_MS) break; // longer = the window stood still (a message), Firebase too
+    }
+    await fb.auth.authStateReady(); // the account kept in the browser is known
+    const now = fb.auth.currentUser;
+    // (One whose e-mail isn't verified is signed in for nobody – see watchUser.)
+    if (now?.emailVerified && now.uid !== was && now.uid !== u.uid) throw new OtherAccountError({ uid: now.uid, email: now.email ?? '' });
+  };
+}
+
+/** Google sign-ins going on. */
+let googleRuns = 0;
+let lateRefused = false;
+/** Google's answer that came after its window was given up (Firebase told of a failure already) signs nobody in (D-232). */
+function refuseLate(fb: Fb) {
+  if (lateRefused) return;
+  lateRefused = true;
+  fb.A.beforeAuthStateChanged(fb.auth, async (u) => {
+    if (u && !googleRuns && (await signedInBy(u)) === 'google.com') throw new Error('late');
+  });
+}
+
+/**
+ * Signs in with Google. `was`: the account signed in when the user chose it (null = nobody) – only that one is replaced (D-232).
+ * `same`: Drive access given again to it – not finished once it isn't signed in (the wait for the system browser is long, D-225).
+ */
+export async function signIn(was: string | null, same = false): Promise<CloudUser> {
   const fb = await firebase();
+  const other = replacing(fb, was);
+  let over = false;
+  const may = async (u: FbUser) => {
+    if ((await signedInBy(u)) !== 'google.com') return; // another sign-in of this window
+    await other(u);
+    if (over) throw new Error('late'); // told as failed while it was being judged
+  };
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();
+    if (same && fb.auth.currentUser?.uid !== was) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
     // Stored only once signed in, with the account: a failed sign-in never leaves another account's
     // tokens behind; an earlier refresh token only when it is the same account's (G4 Z2).
-    cred = await fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken));
+    googleRuns++;
+    try {
+      cred = await signingIn(fb, may, () => fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken)));
+    } finally {
+      googleRuns--;
+    }
     const prev = loadTokens();
     const uid = cred.user.uid;
     saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === uid ? prev.refresh : undefined), uid });
@@ -271,7 +355,14 @@ export async function signIn(): Promise<CloudUser> {
     const provider = new fb.A.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
     provider.setCustomParameters({ prompt: 'select_account' });
-    cred = await fb.A.signInWithPopup(fb.auth, provider);
+    refuseLate(fb);
+    googleRuns++;
+    try {
+      cred = await signingIn(fb, may, () => fb.A.signInWithPopup(fb.auth, provider));
+    } finally {
+      over = true;
+      googleRuns--;
+    }
     const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
     if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: cred.user.uid });
   }
@@ -323,16 +414,24 @@ export async function connectGoogle(): Promise<CloudUser> {
     throw e;
   }
   await cred.user.reload().catch(() => undefined);
+  stillMe();
   return toUser(fb.auth.currentUser ?? cred.user);
 }
 
-export async function signOutUser() {
+/**
+ * Signs out the account `uid` only (D-225): false = another one is signed in by now (from another window) – it stays, with
+ * its Drive tokens. What the device remembers goes first: afterwards it could be another account's already.
+ */
+export async function signOutUser(uid: string | null): Promise<boolean> {
   const fb = await firebase();
-  await fb.A.signOut(fb.auth);
+  const now = fb.auth.currentUser?.uid;
+  if (now && now !== uid) return false;
   saveTokens(null);
   remember(false);
+  await fb.A.signOut(fb.auth);
   // The account's documents cached by Firestore on this device go at the next start (#63 follow-up).
   requestCacheClear();
+  return true;
 }
 
 // ------------------------------------------------------------------ desktop OAuth (PKCE + loopback)

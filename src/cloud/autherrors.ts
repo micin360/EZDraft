@@ -2,12 +2,21 @@
  * Czech texts for Firebase Auth errors (D-183) – by the error code only, never the server's English
  * message; never telling whether an e-mail has an account. No Firebase here (tested in Node).
  */
-import { partErrText } from '../lazypart';
+import { webErrText } from '../neterror';
 
 export const codeOf = (e: unknown): string => {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : '';
 };
+
+/** Another account signed in while this sign-in was going on (in another window): that one stays (D-232). */
+export class OtherAccountError extends Error {
+  readonly code = 'app/other-account';
+  constructor(readonly account: { uid: string; email: string }) {
+    super(`Mezitím se přihlásil účet ${account.email} a zůstal přihlášený. Chcete-li použít jiný účet, nejdřív se odhlaste a pak se přihlaste znovu.`);
+    this.name = 'OtherAccountError';
+  }
+}
 
 /** A Czech text for a Firebase Auth error (the code only – never the server's English message). */
 export function authErrorText(e: unknown): string {
@@ -22,6 +31,8 @@ export function authErrorText(e: unknown): string {
       return 'Tohle nevypadá jako e-mailová adresa.';
     case 'app/unverified':
       return 'E-mail ještě není ověřený. Otevřete odkaz, který jsme vám poslali (i ve složce se spamem), nebo si ho nechte poslat znovu.';
+    case 'app/other-account':
+      return 'Přihlášení se zastavilo, aby účet přihlášený mezitím nenahradilo bez vašeho souhlasu.';
     case 'auth/email-already-in-use':
       // Creating an account tells this even with the enumeration protection on (a limit of signing up itself);
       // signing in and resetting a password tell nothing (G4 #347).
@@ -45,6 +56,6 @@ export function authErrorText(e: unknown): string {
     case 'auth/account-exists-with-different-credential':
       return 'K tomuto e-mailu už patří účet s jiným způsobem přihlášení – přihlaste se tak, jak jste účet založili.';
     default:
-      return partErrText(e) ?? (e instanceof Error && !codeOf(e) ? e.message : 'Akce se nezdařila. Zkuste to prosím znovu.');
+      return webErrText(e) ?? (e instanceof Error && !codeOf(e) ? e.message : 'Akce se nezdařila. Zkuste to prosím znovu.');
   }
 }

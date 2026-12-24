@@ -17,7 +17,8 @@ import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
-import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
 import { passwordStrength } from './password';
@@ -25,7 +26,8 @@ import { peopleSection, type PeopleSink } from './peopleview';
 import { linkSection, type LiveView } from './linkview';
 import { accountChanged, AccountChangedError, firestoreErrText, unconfirmed } from './firestoreerrors';
 import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
-import { dropWaiting, prepareWaiting, waiting } from './waiting';
+import { dropWaiting, prepareWaiting, waiting, waitingModal } from './waiting';
+import { chooseAction } from '../promptdialog';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, iso } from '../shorttext';
@@ -100,8 +102,8 @@ export interface CloudHost {
   sharedClosed?(joined: boolean): void;
   /** … then nothing of it is shown any more: the Projects page, as after a start without a project. */
   closeShared?(): void;
-  /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). */
-  mayCloseShared?(uid: string, stored: () => Promise<boolean>): Promise<boolean>;
+  /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). `seen` after a question that may have stopped the window: false = another account (D-225). */
+  mayCloseShared?(uid: string, stored: () => Promise<boolean>, seen: () => Promise<boolean>): Promise<boolean>;
   /**
    * Keeps a version that can't be merged automatically as a separate project; true = really kept.
    * Not kept: false, or why (not told by the host – the controller says it once, #33).
@@ -226,6 +228,12 @@ const notConfirmed = (what: string) => (e: unknown): never => {
   if (unconfirmed(e)) throw Object.assign(new Error(what), { name: 'UnconfirmedError' });
   return inCzech(e);
 };
+
+/** Closing the project took longer than this: a question may have been open. */
+const ASKED_MS = 300;
+
+/** The question of signing out was answered after another account signed in (D-225). */
+const NOT_SIGNED_OUT = 'Účet se mezitím změnil, proto nebyl nikdo odhlášen. Chcete-li odhlásit současný účet, zvolte Odhlásit znovu.';
 
 /** Said to the account that comes back to a sharing it was turning on (D-215). */
 const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapněte ho znovu.';
@@ -457,8 +465,8 @@ export class CloudController {
   /** Resolved by Firebase's first answer about the account (startAccount). */
   private firstAuth: (() => void) | null = null;
 
-  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
-  private async watch(restoring = false) {
+  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). `quiet`: a failure isn't shown (tried again later). */
+  private async watch(restoring = false, quiet = false) {
     if (this.watching) return;
     this.watching = true;
     let first = true;
@@ -470,11 +478,14 @@ export class CloudController {
           claimLegacy(u?.uid ?? null);
           if (u) adoptTokens(u.uid);
         }
-        this.accountTold(u);
+        // Asked because of the dialog, and nobody is signed in: nothing changes (what is under the dialog keeps the focus).
+        const same = first && quiet && !u && !this.user;
+        if (!same) this.accountTold(u);
         first = false;
       });
     } catch (e) {
-      this.setStatus('error', errMsg(e));
+      this.watching = false;
+      if (!quiet) this.setStatus('error', errMsg(e));
       // No answer will come: start-up doesn't wait for one.
       this.firstAuth?.();
       this.firstAuth = null;
@@ -506,6 +517,14 @@ export class CloudController {
    * the server may have refused it because of the account signed in now.
    */
   private accountTurn = 0;
+  /** Aborted when the account changes. */
+  private accountEnd = new AbortController();
+  /** „Odhlašuji…“ is waiting: closed now, the window would leave the account signed in (D-225). */
+  signingOut = false;
+  /** The account whose own dialog (a new password) is open; null = any other dialog (D-225). */
+  private dlgOf: string | null = null;
+  /** The sign-in dialog shown: told when the account changes (D-232). */
+  private dlgWatch: (() => void) | null = null;
 
   /**
    * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
@@ -521,12 +540,16 @@ export class CloudController {
     if (changed && this.user) this.pendingShared = null;
     this.user = u;
     if (changed) {
+      if (this.dlgOf && this.dlg.open) this.dlg.close(); // the previous account's password
       this.accountTurn++;
+      this.accountEnd.abort(); // questions about the previous account close
+      this.accountEnd = new AbortController();
       dropWaiting();
     }
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
+    if (changed && this.dlg.open) this.dlgWatch?.();
     this.canvasLockChanged();
   }
 
@@ -752,7 +775,7 @@ export class CloudController {
 
   /** „Povolit / Připojit Google Disk“: a password account links Google (same account), any other signs in again. */
   connectDrive(): Promise<void> {
-    return this.user?.password ? this.doConnectGoogle() : this.doSignIn();
+    return this.user?.password ? this.doConnectGoogle() : this.doSignIn(this.user?.uid);
   }
 
   /** The account dialogs draw into the cloud dialog; a sign-in there is taken like a Google one. */
@@ -760,10 +783,16 @@ export class CloudController {
     return {
       open: (build) => this.open(build),
       close: () => this.dlg.close(),
-      google: async () => {
+      say: (text) => void notify(text),
+      account: () => this.user && { uid: this.user.uid, email: this.user.email },
+      watch: (f) => {
+        this.dlgWatch = f;
+        void this.watch(false, true); // nobody was signed in at the start: Firebase isn't asked yet
+      },
+      google: async (known) => {
         // As after an e-mail sign-in: the lane's shared project connects under the new account.
         const was = this.user?.uid;
-        await this.doSignIn();
+        await this.doSignIn(undefined, known);
         if (this.user && this.user.uid !== was) this.accountBack();
       },
       signedIn: async (u) => {
@@ -777,13 +806,26 @@ export class CloudController {
     };
   }
 
+  /** The same for a dialog of one account: another one never sees it (D-225). */
+  private hostOf(uid: string): AccountHost {
+    return {
+      ...this.accountHost(),
+      open: (build) => {
+        if (this.user?.uid !== uid) return;
+        this.open(build);
+        this.dlgOf = uid;
+      },
+    };
+  }
+
   private async doConnectGoogle() {
+    const uid = this.user?.uid ?? null;
     try {
       this.setUser(await connectGoogle());
       this.renderAccount();
       this.host.stateChanged();
     } catch (e) {
-      void notify(`Google Disk se nepodařilo připojit.\n${errMsg(e)}`);
+      if ((this.user?.uid ?? null) === uid) void notify(`Google Disk se nepodařilo připojit.\n${errMsg(e)}`); // never told to another account (D-215)
     }
   }
 
@@ -793,14 +835,21 @@ export class CloudController {
     if (!cloudConfig) return [];
     if (!u) return [{ label: 'Přihlásit se…', action: () => void this.signInInteractive() }];
     const items: MenuItem[] = [];
-    if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void this.connectDrive() });
-    if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.accountHost(), accountCalls, u) });
+    /** Still this account's? (A menu opened before another one signed in.) */
+    const mine = () => {
+      if (this.user?.uid === u.uid) return true;
+      void notify('Účet se mezitím změnil. Otevřete nabídku účtu znovu.');
+      return false;
+    };
+    if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void (mine() && this.connectDrive()) });
+    if (u.password) items.push({ label: 'Změnit heslo…', action: () => void (mine() && changePasswordDialog(this.hostOf(u.uid), accountCalls, u)) });
     return items;
   }
 
   /** „Odhlásit“ for the command palette (the account menu adds it with the e-mail). */
   signOutItems(): MenuItem[] {
-    return this.user ? [{ label: 'Odhlásit se', action: () => void this.doSignOut() }] : [];
+    const uid = this.user?.uid;
+    return uid ? [{ label: 'Odhlásit se', action: () => void this.doSignOut(uid) }] : [];
   }
 
   /**
@@ -2074,7 +2123,7 @@ export class CloudController {
       this.status === 'online'
         ? n
           ? this.info.role === 'viewer' || this.session?.noAccess
-            ? `neodesláno – ${waits} (vidíte je jen vy, odešlou se, až budete mít právo úprav)`
+            ? `neodesláno – ${waits} (vidíte ${n === 1 ? 'ji jen vy, odešle' : 'je jen vy, odešlou'} se, až budete mít právo úprav)`
             : waits
           : 'synchronizováno'
         : this.status === 'offline'
@@ -2134,43 +2183,95 @@ export class CloudController {
       items.push(...this.accountMenuItems());
       items.push({ label: 'Projekty…', action: () => this.host.openHub() });
       items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
-      items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
+      const { uid, email } = this.user!;
+      items.push({ label: `Odhlásit (${email})`, action: () => void this.doSignOut(uid) });
       showContextMenu(r.left, r.bottom + 4, items, { opener: b, label: 'Účet' });
     });
     el.append(b);
   }
 
-  private async doSignIn() {
+  /** `same`: the account Drive access is given again to. `was`: the signed-in account the user knows of (null = nobody, D-232). */
+  private async doSignIn(same?: string, was = this.user?.uid ?? null) {
     try {
-      this.setUser(await signIn());
+      this.setUser(await signIn(was, !!same));
       this.renderAccount();
       await this.watch();
     } catch (e) {
-      void notify(`Přihlášení se nezdařilo.\n${errMsg(e)}`);
+      if (same && this.user?.uid !== same) return; // never told to another account (D-215)
+      if (e instanceof OtherAccountError) await this.watch(); // shown here too, so that it can be signed out
+      void notify(e instanceof OtherAccountError ? e.message : `Přihlášení se nezdařilo.\n${errMsg(e)}`);
     }
   }
 
-  private async doSignOut() {
+  /** Signs out the account it was chosen for – never one signed in from another window before it was agreed to (D-225). */
+  private async doSignOut(uid = this.user?.uid ?? null) {
+    let said = false;
+    const other = () => {
+      if ((this.user?.uid ?? null) === uid) return false;
+      if (this.user && !said) void notify(NOT_SIGNED_OUT); // (none = signed out already)
+      return (said = true);
+    };
     // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
-    const uid = this.user?.uid ?? null;
     const mine = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)) : [];
     // Versions waiting for Drive (#184) counted apart from the projects' changes.
+    if (other()) return;
     const versions = mine.filter((i) => i.kind === 'drive-version').length;
     const unsent = mine.length - versions;
     const parts = [
       unsent ? `${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}` : '',
       versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
     ].filter(Boolean);
-    if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
+    // Never `ask`: in the browser window.confirm stops the whole window, which then doesn't know of another account (D-225).
+    if (parts.length) {
+      const text = `Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte.`;
+      const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
+      if (!yes) return void other();
+    }
+    // Nothing is written meanwhile into what will be closed, and the window stays open until it is done.
+    let uncover: (() => void) | null = null;
+    const cover = (on: boolean) => {
+      uncover?.();
+      uncover = on ? waitingModal('Odhlašuji…') : null;
+      this.signingOut = on;
+    };
+    const seen = async () => {
+      cover(true);
+      for (let i = 0; i < 3; i++) {
+        const from = Date.now();
+        await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
+        if (Date.now() - from < 1.5 * ACCOUNT_SEEN_MS) break; // longer = the window stood still (a message), Firebase too
+      }
+      cover(false); // a question may follow
+    };
+    await seen();
+    if (other()) return;
     // A colleague's project open: closed, its work kept for this account (D-204).
     const owner = this.copyOwner;
     let told: (() => void) | null = null;
     if (owner) {
-      if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
-      told = await this.closeShared();
-    } else await this.leave();
-    await signOutUser().catch(() => undefined);
-    this.setUser(null);
+      const from = Date.now();
+      const still = async () => {
+        if (Date.now() - from > ASKED_MS) await seen(); // the Bible asked (window.confirm)
+        return !other();
+      };
+      if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown(), still)) ?? true)) return void other();
+      if (other()) return;
+    }
+    let out: boolean;
+    cover(true);
+    try {
+      if (owner) told = await this.closeShared();
+      else await this.leave(); // (offline it waits for the server a moment)
+      // Firebase may know of another account a moment before the app is told.
+      out = await signOutUser(uid).catch(() => true);
+    } finally {
+      cover(false);
+    }
+    if (!out) {
+      told?.();
+      return void notify(NOT_SIGNED_OUT);
+    }
+    if (!this.user || this.user.uid === uid) this.setUser(null); // (another one signed in right after: it stays)
     this.host.stateChanged();
     this.renderAccount();
     told?.();
@@ -2178,6 +2279,7 @@ export class CloudController {
 
   private open(build: (form: HTMLFormElement) => void) {
     this.stopShareWatch(); // whatever the dialog showed is replaced
+    this.dlgOf = this.dlgWatch = null;
     const form = h('form');
     form.method = 'dialog';
     build(form);

@@ -25,7 +25,7 @@ import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sh
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
-import { LeftBehind } from './leftbehind';
+import { LeftBehind, onceLeft } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -760,6 +760,12 @@ export class BeatBoard {
   /** The inspector is rendered first: it changes the width the timeline fits into. */
   private changed(inspector = true) {
     this.emit();
+    // From a number's or a link's `change`: the focus is still on its way to the next field (#636).
+    const later = () => {
+      this.refreshInspector();
+      this.renderMain();
+    };
+    if (onceLeft(this.inspector, later)) return;
     if (inspector) this.renderInspector();
     this.renderMain();
   }

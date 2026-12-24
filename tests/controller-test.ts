@@ -3420,12 +3420,20 @@ async function colleagueChange(edit: (cp: Project) => void) {
   // The same account again: the project with the edit is back
   cu.setUser(A);
   eq('#584: the same account again – opened with the unsent edit', [await ctrl.openCloud('pG584a'), JSON.stringify(local).includes('Rozepsáno hostem.')], [true, true]);
-  // Signing out: refused (nothing lost), then done
+  // Signing out: refused (nothing lost), then done. Nothing unsent as far as it knows (the open project's session adds
+  // to the queue at any time), so no question: this page has no dialogs, nobody would answer it.
+  const queued = db.sync_queue.toArray;
+  const signOut = async () => {
+    db.sync_queue.toArray = (async () => []) as unknown as typeof queued;
+    const how = await Promise.race([cu.doSignOut().then(() => 'done'), wait(10_000).then(() => 'hangs')]);
+    db.sync_queue.toArray = queued;
+    eq('#584: signing out ends', how, 'done');
+  };
   mayClose = false;
-  await cu.doSignOut();
+  await signOut();
   eq('#584: signing out refused – still open and signed in', [closed, ctrl.isGuest, ctrl.user?.uid], [1, true, 'u1']);
   mayClose = true;
-  await cu.doSignOut();
+  await signOut();
   eq('#584: signed out – closed', [closed, ctrl.user, ctrl.copyOwner, local.meta.title], [2, null, null, 'Můj jiný projekt']);
   // Disconnected (the session ended, the content stays): still the account's
   cu.setUser(A);
@@ -3770,7 +3778,10 @@ for (const role of ['owner', 'editor'] as const) {
     priv.renderStatus();
     await syncQueue.enqueue('yjs', pid, new Uint8Array([0, 0]), false, 'u1');
     for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
-    eq('#559 f: a reader with an unsent edit – not „synchronizováno“, said it waits and is seen only here', [statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('neodesláno – 1 změna čeká na odeslání'), statusEl().textContent.includes('vidíte je jen vy')], [false, true, true]);
+    eq('#559 f: a reader with an unsent edit – not „synchronizováno“, said it waits and is seen only here', [statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('neodesláno – 1 změna čeká na odeslání'), statusEl().textContent.includes('(vidíte ji jen vy, odešle se, až budete mít právo úprav)')], [false, true, true]);
+    await syncQueue.enqueue('yjs', pid, new Uint8Array([0, 0]), false, 'u1');
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('2 změny'); i++) await wait(10);
+    eq('#645: two of them – the verbs by the count', statusEl().textContent.includes('neodesláno – 2 změny čekají na odeslání (vidíte je jen vy, odešlou se, až budete mít právo úprav)'), true);
     await syncQueue.discard('yjs', pid, () => true);
     for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
     eq('#559 f: nothing waits any more – „synchronizováno“ again', statusEl().textContent.includes('synchronizováno'), true);

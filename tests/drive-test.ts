@@ -7,6 +7,7 @@ import './offline-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { setCurrentAccount } = await import('../src/local/db');
 const { isNetworkError } = await import('../src/local/connectivity');
+const { errText } = await import('../src/local/access');
 const { refreshFor } = await import('../src/cloud/auth');
 const {
   createDriveProject,
@@ -99,6 +100,14 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   // T54-4: opening a project that times out is a timeout, never "gone" (the file is not deleted)
   const o = await outcome(readDriveProject('x'));
   eq('T54-4: opening that times out -> DriveTimeout, not DriveGone', o.kind, 'timeout');
+
+  // #645: no connection – the browser's error itself (the retries read it), its text for the user names Drive
+  const netErr = new TypeError('Failed to fetch');
+  handler = async () => {
+    throw netErr;
+  };
+  const n = await outcome(updateDriveProject('x', '{"a":1}'));
+  eq('#645 no connection: the same error, still a network one, said in Czech about Google Drive', [n.err === netErr, isNetworkError(n.err), netErr.message, errText(n.err)], [true, true, 'Failed to fetch', 'Nepodařilo se spojit s Google Diskem. Zkontrolujte připojení k internetu a zkuste to znovu.']);
 
   // T54-5: answers in time are unchanged; errors keep their HTTP status
   handler = async () => json({ version: '7' });

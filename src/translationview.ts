@@ -40,6 +40,7 @@ import {
 import { ask, isTauri } from './fileio';
 import { deviceSpellLang, setSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
+import { afterClick } from './leftbehind';
 import { secretStore, SecretError, validSecret } from './secrets';
 import {
   applyMt,
@@ -164,11 +165,14 @@ export class TranslationView {
     root.addEventListener('focusout', () =>
       setTimeout(() => {
         // The palette open over a field counts as typing there (src/focusreturn.ts, #535).
-        const a = typingTarget();
-        if (!a || !this.root.contains(a) || !a.matches('textarea')) {
-          this.history.seal();
-          if (this.pending) this.render();
-        }
+        const left = () => {
+          const a = typingTarget();
+          return !a || !this.root.contains(a) || !a.matches('textarea');
+        };
+        if (!left()) return;
+        this.history.seal();
+        // (Never under the button being pressed: its click would be lost, #636.)
+        if (this.pending) afterClick(() => this.pending && left() && this.render());
       }, 0),
     );
     root.addEventListener('scroll', () => this.more(), { passive: true });
