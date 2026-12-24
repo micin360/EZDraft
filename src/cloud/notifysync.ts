@@ -127,6 +127,14 @@ export class NotifyStore {
     this.storeLocal();
   }
 
+  /** Forgets a key of this device's file (nothing is there any more). */
+  drop(key: string) {
+    if (!this.state[key]) return;
+    const { [key]: _gone, ...rest } = this.state;
+    this.state = rest;
+    this.storeLocal();
+  }
+
   /** A change by the user: kept, and uploaded later. */
   set(key: string, s: ProjState) {
     this.state = cleanState({ ...this.state, [key]: s });

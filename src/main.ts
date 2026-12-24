@@ -68,6 +68,7 @@ import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
 import { translatedProject, TR_KEYS } from './translation';
 import { CiteMarks, CITE_KEY } from './citeview';
@@ -275,6 +276,8 @@ let workApp: WorkApp | undefined;
 let chatApp: ChatApp | undefined;
 /** What the open project is known by (#591, projectkey.ts): every key of what is kept per project is made from it. */
 const openIds = () => projectIds(state.project, store.locKey, cloud.guestPidShown);
+/** The colleague's shared project the last refresh knew of. */
+let guestSeen: string | null = null;
 
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
@@ -781,7 +784,7 @@ const researchView = new ResearchView($('#research-view'), {
   scenes: () => state.scenes,
   change: () => researchChanged(),
   readOnly: isReadOnly,
-  skipped: () => showNotice(researchSkippedMsg(!!state.project.share, 'research'), 0),
+  skipped: () => showNotice(researchSkippedMsg(!!openIds().share, 'research'), 0),
   say: (t) => showNotice(t, 0),
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   openEntity: (id) => {
@@ -796,6 +799,7 @@ const researchView = new ResearchView($('#research-view'), {
   },
   // Visited notes and the README read are kept per project on the device (D-176).
   projectKey: () => memoKey(openIds()),
+  shared: () => !!openIds().share,
   showWorkspace: () => switchWorkspace('research'),
   // Pictures in notes (#352 part B): the project's pictures, one map with the script's (D-177).
   images: () => state.project.scriptImages,
@@ -853,7 +857,7 @@ function citeStep(f: (p: Project) => boolean): boolean {
   if (!step) return false;
   const run = (dir: 'undo' | 'redo') => {
     // Changed meanwhile: by a colleague only in a shared project – else by Rešerše (#486).
-    if (!applyResearchStep(state.project, step, dir)) showNotice(researchSkippedMsg(!!state.project.share, 'script'), 0);
+    if (!applyResearchStep(state.project, step, dir)) showNotice(researchSkippedMsg(!!openIds().share, 'script'), 0);
     else researchChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
@@ -2517,8 +2521,14 @@ const cloud = new CloudController({
   stateChanged: () => {
     updateTitle();
     chatApp?.keyChanged();
+    // A colleague's project known only now: the sprint gets its place (#591).
+    if (guestSeen !== cloud.guestPidShown) {
+      guestSeen = cloud.guestPidShown;
+      scheduleRefresh();
+    }
   },
   setShare: (share) => {
+    chatApp?.keyChanged(); // the key until now, also right after opening (its state goes along)
     if (share) state.project.share = share;
     else delete state.project.share;
     chatApp?.keyChanged();
@@ -4012,6 +4022,8 @@ async function cmdRename() {
     if (state.project === renamed && toKey) {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
+      moveConsent(fromKey, toKey); // … the consent to machine translation and the notifications' state (#591)
+      chatApp?.moved(fromKey);
     }
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;

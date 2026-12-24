@@ -308,7 +308,10 @@ export class ChatApp {
    */
   private settledKey(): string | null {
     const p = this.host.project();
-    const [k, ...older] = notifyKeys(this.host.ids());
+    const ids = this.host.ids();
+    // Shared: never the state kept by `meta.pid` (a copy without the sharing has the same one) – what the project
+    // had before it was shared here comes along as `from`, another device's through the account.
+    const [k, ...older] = notifyKeys(ids.share ? { ...ids, pid: null } : ids);
     if (!k) return null;
     const was = this.keyed?.p === p ? this.keyed : null;
     const guest = !!this.host.guest?.();
@@ -325,10 +328,17 @@ export class ChatApp {
     return k;
   }
 
-  /** The project may be known by another key now (shared, sharing ended, a colleague's project shown): redrawn. */
+  /** The project may be known by another key now (shared, sharing ended, a colleague's project shown): the state goes along, redrawn. */
   keyChanged() {
     const was = this.keyed?.p === this.host.project() ? this.keyed.k : null;
-    if (this.key() !== was) this.refresh();
+    if (this.settledKey() !== was) this.refresh();
+  }
+
+  /** The open project's file moved from `loc` (renamed): the state went along – a new project there starts anew. */
+  moved(loc: string) {
+    this.settledKey();
+    const old = notifyKeys({ pid: null, share: null, loc })[0];
+    if (old.startsWith('l:') && !notifyKeys(this.host.ids()).includes(old)) this.store.drop(old);
   }
 
   private state(): ProjState | undefined {
@@ -352,6 +362,7 @@ export class ChatApp {
     const k = this.settledKey();
     if (!k) return null;
     const before = this.store.get(k);
+    const guest = !!this.host.guest?.();
     if (!this.list.some((n) => isUnread(n, before, this.store.opened))) return null;
     const now = Date.now();
     // Notifications from a clock ahead: opened one by one (the read mark never goes past now).
@@ -361,8 +372,10 @@ export class ChatApp {
     this.store.hold(UNDO_READ_MS);
     this.update(false);
     return () => {
-      // The project may have got another key meanwhile (it was just shared): the marks went there.
-      const to = (this.host.project() === p ? this.settledKey() : null) ?? k;
+      // The own project may have got another key meanwhile (it was just shared): the marks went there. Never from
+      // or into a colleague's project (left meanwhile: its marks stay under its own key).
+      const own = this.host.project() === p && !guest && !this.host.guest?.();
+      const to = (own ? this.settledKey() : null) ?? k;
       if (before) this.store.undoTo(to, { ...before, t: Date.now() });
       this.update(false);
     };
@@ -532,7 +545,7 @@ export class ChatApp {
     if (!id || this.blocked() || !this.me()) return;
     // A shared project: once its shared state is shown (someone may have sent – or deleted – it already); when no
     // colleague's change comes, after SHARED_WAIT_MS (the fixed id keeps it one message anyway).
-    if (p.share && !this.sharedShown && Date.now() - this.openedAt < SHARED_WAIT_MS) return;
+    if (this.host.ids().share && !this.sharedShown && Date.now() - this.openedAt < SHARED_WAIT_MS) return;
     if (Date.now() - this.openedAt < 10_000) return;
     const start = weekStart(Date.now());
     const text = `Týdenní přehled (${isoWeek(start - 86400000).replace('-W', ', týden ')})\n${this.reportFor(start - 7 * 86400000, start - 1, false)}`;

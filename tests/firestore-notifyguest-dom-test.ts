@@ -206,6 +206,17 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
     await a.upload();
     const saved = (server.get(`notifyState/${uid}`) as { p?: NotifyState } | undefined)?.p ?? {};
     eq(`${name}: the account has it under the shared id`, saved[`s:${pid}`], was);
+    if (role !== 'owner') {
+      // „Označit vše“, disconnected, „Vrátit“: the shared project's mark goes back – nothing under the id of the copy.
+      a.setMute('all');
+      if (a.readBtn.textContent === 'Vrátit') a.readBtn.click();
+      a.readBtn.click();
+      const read = a.state()!.r;
+      await a.cloud.leave();
+      eq(`${name}: disconnected – no count, the shared key kept`, [await until(() => a.counts()[0] === 0), a.state()!.r], [true, read]);
+      a.readBtn.click();
+      eq(`${name}: „Vrátit“ after it – under the shared id only`, [a.state()!.r < read, a.all()[`p:later${seq}abc`]?.t ?? 0], [true, 0]);
+    }
     await a.close();
 
     // ---- the account's second device
@@ -290,6 +301,24 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   draw();
   eq('… and after leaving it the own copy’s state is untouched', JSON.stringify(st().get('p:ownid123')), muted);
 
+  // An own shared project opened with a muted copy of the same id on the device: not muted (two projects).
+  p = newProject();
+  ids = { pid: 'ownid123', share: 'O1', loc: 'local:C:/o' };
+  draw();
+  eq('own shared project: a copy’s mute never applies', [st().get('s:O1')?.m, st().get('s:O1')?.t], ['all', 0]);
+  await wait(5);
+  setMute('mine');
+  // Sharing found ended right after opening, before any redraw: the state is not lost.
+  p = newProject();
+  app.keyChanged();
+  ids = { pid: null, share: null, loc: 'local:C:/o' };
+  app.keyChanged();
+  eq('sharing ended right after opening: the state goes along', st().get('l:local:C:/o')?.m, 'mine');
+  // Renamed: the state goes along, a new project at the old place starts anew.
+  ids = { ...ids, loc: 'local:C:/o2' };
+  app.moved('local:C:/o');
+  eq('renamed: along, nothing left at the old place', [st().get('l:local:C:/o2')?.m, st().get('l:local:C:/o')], ['mine', undefined]);
+
   // No key: not saved, not shared.
   p = newProject();
   sendMessage(p, newMessage(petr, 'Zpráva', Date.now(), 'y1')!);
@@ -301,7 +330,7 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   eq('no key: the mute says why and goes back', [notices.at(-1), sel.value], [NO_KEY, 'all']);
   (app.menu().find((m) => m.label.startsWith('Označit všechna')) as { action(): void }).action();
   eq('no key: the command says why too', [notices.length, notices.at(-1), JSON.stringify(st().state) === states], [2, NO_KEY, true]);
-  eq('the device keeps the states', Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), ['d:F', 'p:ownid123', 's:G1', 's:S1', 's:S2']);
+  eq('the device keeps the states', Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), ['d:F', 'l:local:C:/o2', 'p:ownid123', 's:G1', 's:O1', 's:S1', 's:S2']);
 }
 
 // ---- main.ts: every key from the one place, nothing written into a colleague's project
