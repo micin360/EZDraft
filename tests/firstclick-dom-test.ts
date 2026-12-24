@@ -3,6 +3,14 @@
 // next went nowhere. Rešerše, Úkoly a stavy, Odkladiště, Revize, Beat Board, Natáčení; in one browser tab and with a collaborator's edit.
 import { settle } from './dom-setup';
 import type { Project } from '../src/types';
+// happy-dom has no `Option` constructor.
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _d = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
 const { ResearchView } = await import('../src/researchview');
 const { WorkView } = await import('../src/workview');
 const { StashView } = await import('../src/stashview');
