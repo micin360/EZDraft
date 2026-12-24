@@ -179,10 +179,11 @@ let auto = 0;
  */
 export const pipe: { ms: number; gate: Promise<void> | null; log: { paths: string[]; at: number; done: number }[] } = { ms: 0, gate: null, log: [] };
 let lineEnd: Promise<void> = Promise.resolve();
+const slow = () => !!(pipe.ms || pipe.gate); // (otherwise written at once, without a turn of the loop)
 const line = async (paths: string[]) => {
   const entry = { paths, at: performance.now(), done: 0 };
   pipe.log.push(entry);
-  if (pipe.ms || pipe.gate) {
+  if (slow()) {
     lineEnd = lineEnd.then(async () => {
       if (pipe.ms) await new Promise((r) => setTimeout(r, pipe.ms));
       await pipe.gate;
@@ -349,7 +350,8 @@ const F = {
       commit: async () => {
         const how = check(ops);
         if (how === 'hang') await new Promise<void>((r) => (held.release = r));
-        await line(ops.map((o) => o.ref.path));
+        if (slow()) await line(ops.map((o) => o.ref.path));
+        else line(ops.map((o) => o.ref.path));
         apply(ops);
         if (how === 'after') throw new Error('network timeout – server did not confirm the write');
       },
@@ -397,18 +399,21 @@ const F = {
   },
   setDoc: async (r: Ref, d: Data) => {
     if (net.how !== 'ok') await server('resource-exhausted');
-    await line([r.path]);
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'set', ref: r, d }]);
   },
   updateDoc: async (r: Ref, d: Data) => {
     if (net.how !== 'ok') await server('resource-exhausted');
-    await line([r.path]);
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'update', ref: r, d }]);
   },
   deleteDoc: async (r: Ref) => {
     await server('resource-exhausted');
     await gates.deleteDoc;
-    await line([r.path]);
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'delete', ref: r }]);
   },
   serverTimestamp: () => Date.now(),

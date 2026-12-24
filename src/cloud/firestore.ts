@@ -1478,7 +1478,7 @@ export class FirestoreTransport implements Transport {
   }
 
   private async writePresence() {
-    if (this.presenceBusy) return;
+    if (this.presenceIn() > 0) return this.planPresence(); // (the colleague left meanwhile, a timer a bit early)
     this.presenceBusy = true;
     try {
       const { db, F } = await firebase();

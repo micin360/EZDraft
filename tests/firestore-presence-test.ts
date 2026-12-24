@@ -8,7 +8,7 @@ import { FirestoreTransport, renameCloudProject } from '../src/cloud/firestore';
 import { clientId, type Peer, type PresenceInfo, type TransportHandlers } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { writes } from '../src/cloud/writes';
-import { SyncQueue, type QueueStatus } from '../src/local/syncqueue';
+import { SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
 import { db, setCurrentAccount } from '../src/local/db';
 
@@ -338,6 +338,18 @@ await fast(async () => {
   eq('P10 the position goes by itself', await until(() => at('p10') === 2, 1_500), true);
   commitHook.fn = null;
   await A.close();
+}
+
+// P11. The app's own queue hears of every confirmed write (session.ts).
+{
+  let tries = 0;
+  syncQueue.register('yjs', () => (++tries === 1 ? Promise.reject(Object.assign(new Error('x'), { code: 'resource-exhausted' })) : Promise.resolve()));
+  await syncQueue.enqueue('yjs', 'p11', new Uint8Array([1]), false, 'u1');
+  await until(() => syncQueue.refusedAs('yjs', 'p11') === 'resource-exhausted');
+  await wait(300);
+  eq('P11 refused for the limit: waits', tries, 1);
+  await writes.follow(Promise.resolve());
+  eq('P11 any write confirmed: goes at once', [await until(async () => (await queued('p11')) === 0, 1_000), tries], [true, 2]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
