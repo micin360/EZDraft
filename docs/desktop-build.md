@@ -77,8 +77,10 @@ Artefakt `ezdraft-windows-<commit>-release` (7 dní) obsahuje:
 - `AIDraft_<verze>_x64_en-US.msi` – instalátor MSI pro celý počítač,
 - `BUILD.txt` – commit, verze, datum a SHA-256 všech tří souborů.
 
+Použij jen jeden z instalátorů. MSI spuštěné po instalaci z NSIS převezme její složku, místo aby aplikaci nainstalovalo pro celý počítač.
+
 Otisky po stažení ověříš příkazem `Get-FileHash <soubor>`.
 
-Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na úvodní stránku a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
+Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na okno s úvodní stránkou a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
 
 Pozor: běžná verze pracuje se stejnými daty (`org.aidraft.app`) jako nainstalovaná aplikace. Na ruční testy používej zkušební build.

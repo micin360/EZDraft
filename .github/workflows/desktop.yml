@@ -291,25 +291,28 @@ jobs:
               }
               return null;
             };
-            const run = (cmd, args) => {
+            const run = (cmd, args, ok = [0]) => {
               const r = spawnSync(cmd, args, { stdio: 'inherit', timeout: 300_000 });
-              if (r.status !== 0) throw new Error(`${path.basename(cmd)} ${args.join(' ')}: ${r.error ?? r.signal ?? `kód ${r.status}`}`);
+              if (!ok.includes(r.status)) throw new Error(`${path.basename(cmd)} ${args.join(' ')}: ${r.error ?? r.signal ?? `kód ${r.status}`}`);
             };
             const appIn = (dir) => {
               const found = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^aidraft\.exe$/i.test(f)) : [];
               if (found.length !== 1) throw new Error(`v ${dir} není aplikace`);
               return path.join(dir, found[0]);
             };
+            const answers = (port) => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+            /** Whether the process has a window on the screen (the app shows it itself, once the page is ready). */
+            const windowShown = (pid) => /^[1-9]/.test(spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).MainWindowHandle`], { encoding: 'utf8' }).stdout?.trim() ?? '');
             async function start(exe, name, port) {
               const app = spawn(exe, [], { stdio: 'ignore', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
               let failed = null;
               app.on('error', (e) => (failed = e));
               let browser = null;
               try {
-                for (let i = 0; i < 90 && !browser; i++) {
+                for (const until = Date.now() + 90_000; Date.now() < until && !browser; ) {
                   if (failed) throw failed;
                   if (exited(app)) throw new Error(`${name}: aplikace skončila hned po spuštění (kód ${app.exitCode})`);
-                  browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5000 }).catch(() => null);
+                  if (await answers(port)) browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5000 }).catch(() => null);
                   if (!browser) await sleep(1000);
                 }
                 if (!browser) throw new Error(`${name}: okno aplikace se do 90 s neozvalo`);
@@ -327,7 +330,10 @@ jobs:
                   await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
                 }
                 if (!fs.existsSync(path.join(out, `${name}.png`))) throw new Error(`${name}: snímek se nepovedl`);
-                say(`${name}: úvodní stránka se ukázala (${await page.title()}, ${page.url()})`);
+                let shown = false;
+                for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
+                if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
+                say(`${name}: okno a úvodní stránka se ukázaly (${await page.title()}, ${page.url()})`);
               } finally {
                 await browser?.close().catch(() => {});
                 // As the window's close button; by force only when it does not help.
@@ -336,8 +342,10 @@ jobs:
                 if (app.pid && !exited(app)) {
                   console.log(`::warning::${name}: aplikace se nezavřela sama, ukončena`);
                   spawnSync('taskkill', ['/PID', String(app.pid), '/T', '/F']);
-                  await sleep(3000);
                 }
+                // WebView2's own processes end a little later; the next start shares their data folder.
+                for (let i = 0; i < 30 && (await answers(port)); i++) await sleep(1000);
+                await sleep(2000);
               }
             }
             (async () => {
@@ -353,7 +361,10 @@ jobs:
               await start(path.join(portable, 'AIDraft.exe'), 'prenosna', 9333);
               if (before) install();
               await start(appIn(path.join(process.env.LOCALAPPDATA, 'AIDraft')), 'instalator', 9334);
-              run('msiexec', ['/i', file('.msi'), '/qn', '/norestart']);
+              // The MSI takes the folder over from the NSIS installer's note in the registry (the app is there already
+              // and the check would say nothing): as on a computer without it. 3010 = done, restart wanted.
+              spawnSync('reg', ['delete', 'HKCU\\Software\\aidraft\\AIDraft', '/ve', '/f']);
+              run('msiexec', ['/i', file('.msi'), '/qn', '/norestart'], [0, 3010]);
               appIn(path.join(process.env.ProgramFiles, 'AIDraft'));
               say('MSI: tichá instalace proběhla, aplikace je na místě');
             })().then(() => process.exit(0), (e) => {
