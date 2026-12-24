@@ -843,8 +843,7 @@ const budgetView = new BudgetView($('#budget-view'), {
   },
   readOnly: isReadOnly,
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   openSchedule: () => showView('schedule'),
   lost: lostEdit,
@@ -882,8 +881,7 @@ const researchView = new ResearchView($('#research-view'), {
   say: (t) => showNotice(t, 0),
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   openEntity: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   openBeat: (id) => reveal({ kind: 'beat', id }, 'beats'),
   openCite: (c) => {
@@ -1623,8 +1621,7 @@ const breakdown: SceneBreakdown = new SceneBreakdown($('#breakdown-panel'), {
   exportSheet: (kind, id) => void exportBreakdownSheet(kind, id),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   showPanel: (open) => {
     $('#breakdown-panel').hidden = !open;
@@ -1650,8 +1647,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
   },
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   showPanel: (open) => {
     $('#check-panel').hidden = !open;
@@ -2073,10 +2069,9 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);
     if (n) editor.focusBlock(n.blockId);
-  } else if (pl.col === 'bible' || pl.col === 'blinks') {
-    showView('bible');
-    if (pl.col === 'bible') void bibleView.focus(pl.item);
-  } else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
+  } else if (pl.col === 'bible') void openBibleEntry(pl.item);
+  else if (pl.col === 'blinks') showView('bible');
+  else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
   else if (pl.col === 'budget') showView('budget');
   else if (pl.col === 'shots') {
     showView('shots');
@@ -5097,9 +5092,16 @@ async function revealIn(t: RevealTarget, place: View) {
     else if (t.kind === 'line') beatBoard.showLine(t.id);
     else beatBoard.revealBeat(t.id);
   } else if (place === 'bible') {
-    if (state.view !== 'bible') showView('bible');
-    void bibleView.focus(t.id);
+    void openBibleEntry(t.id);
   }
+}
+
+/** An entry of the Bible shown; unsaved edits of another one are asked about before the workspace changes (#655). */
+async function openBibleEntry(id: string) {
+  // (Deleted meanwhile: only the Bible is shown, nothing is left for it.)
+  if (state.project.bible.entities.some((e) => e.id === id) && !(await bibleView.mayShow(id))) return;
+  if (state.view !== 'bible') showView('bible');
+  void bibleView.focus(id);
 }
 setRevealer((t, place) => void revealIn(t, place));
 // A scene's menus also lead to its cards and Bible entries (#193).
@@ -5627,6 +5629,11 @@ window.addEventListener('keydown', (e) => {
       const dir = e.shiftKey ? -1 : 1;
       void checkFromAnywhere(() => spell.start(dir));
     }
+    return;
+  }
+  // A question with choices is open (chooseAction): no command starts under it, nor the browser's own (#655).
+  if (document.querySelector('.choose-dialog[open]')) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && ['s', 'o', 'n', 'p', 'e', 'k'].includes(shortcutLetter(e) ?? '')) e.preventDefault();
     return;
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
