@@ -92,14 +92,19 @@ const landed = (pid: string) => {
   for (const [k, x] of store) if (k.startsWith(`projects/${pid}/updates/`)) Y.applyUpdate(d, (x.u as { toUint8Array(): Uint8Array }).toUint8Array());
   return d.getText('t').length;
 };
-/** Waits of 20 s and more (the limits of a commit) take `by` times less, intervals of 15 s a fiftieth. */
-async function fast(run: () => Promise<void>, by = 100) {
+/** Waits of 20 s and more (the limits of a commit) take `by` times less, intervals of 15 s a fiftieth;
+ * `clock`: how many times faster the clock runs. */
+async function fast(run: () => Promise<void>, by = 100, clock = 1) {
+  const real = performance.now.bind(performance);
+  const start = real();
+  if (clock > 1) performance.now = () => start + (real() - start) * clock;
   const { setTimeout: timeout, setInterval: interval } = window;
   (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => timeout(f, ms >= 20_000 ? ms / by : ms);
   (window as { setInterval: unknown }).setInterval = (f: () => void, ms = 0) => interval(f, ms >= 15_000 ? ms / 50 : ms);
   try {
     await run();
   } finally {
+    performance.now = real;
     (window as { setTimeout: unknown }).setTimeout = timeout;
     (window as { setInterval: unknown }).setInterval = interval;
     pipe.ms = 0;
@@ -341,29 +346,43 @@ await fast(async () => {
   await A.close();
 });
 
-// P5e. The line may move without a confirmation of this window: a large write in it (of another project), another
-// window's writes; a text refused by the rules while the server is asked.
+// P5e. The line may move without a confirmation of this window: a large write in it, of another project.
 await fast(async () => {
   const A = await open('p5e');
   let free!: () => void;
   const big = new Promise<void>((r) => (free = r));
   pipe.gate = big;
-  void writes.follow(big, 4_000_000);
+  void writes.follow(big, 200_000);
   A.type();
-  await A.q.flush();
-  eq('P5e behind a large write of another project: no limit', [A.st.some((s) => s.refused), await queued('p5e')], [false, 1]);
-  // Its own time (3 minutes) has passed and still nothing is confirmed: the limit after all.
-  connectivity.report(true);
-  const real = performance.now.bind(performance);
-  performance.now = () => real() + 600_000;
-  await A.q.flush();
-  eq('P5e … nothing confirmed for longer than the large one may take: the limit, told', A.st.at(-1)!.refused?.code, 'resource-exhausted');
-  performance.now = real;
+    void A.q.flush();
+  await wait(5_000);
+  eq('P5e behind a large write of another project: no limit, online', [A.st.some((s) => s.refused || !s.online), await queued('p5e')], [false, 1]);
+  // Its own time (28 s for 200 kB, here 7) and two waits passed and nothing is confirmed: the limit after all.
+  eq('P5e … for longer than the large one may take: the limit, told', await until(() => A.st.at(-1)!.refused?.code === 'resource-exhausted', 25_000), true);
   pipe.gate = null;
   free();
-  eq('P5e … then it goes', await until(async () => (A.q.flushSoon(), (await queued('p5e')) === 0), 3_000), true);
+  eq('P5e … then it goes', await until(async () => (await queued('p5e')) === 0, 3_000), true);
   await A.close();
+}, 4, 4);
 
+// P5m. A large text of its own that is never confirmed: the limit too, not „offline“.
+await fast(async () => {
+  const A = await open('p5m');
+  let free!: () => void;
+  pipe.gate = new Promise((r) => (free = r));
+  const big = new Y.Doc();
+  big.getMap('m').set('i', new Uint8Array(150_000));
+  await A.q.enqueue('yjs', 'p5m', Y.encodeStateAsUpdate(big), false, 'u1');
+  await A.q.flush();
+  eq('P5m the limit, online, kept', [A.st.at(-1)!.refused?.code, A.st.some((s) => !s.online), await queued('p5m')], ['resource-exhausted', false, 1]);
+  pipe.gate = null;
+  free();
+  eq('P5m confirmed at last: gone from the queue', await until(async () => (await queued('p5m')) === 0, 3_000), true);
+  await A.close();
+}, 20, 20);
+
+// P5f. Another window's writes; a text refused by the rules while the server is asked.
+await fast(async () => {
   const B = await open('p5f');
   let free2!: () => void;
   pipe.gate = new Promise((r) => (free2 = r));
@@ -468,6 +487,14 @@ await fast(async () => {
   shut = true;
   await q.flush();
   eq('P5j closed: the limit no more the reason', [was, q.refusedAs('yjs', 'p5j')], ['resource-exhausted', undefined]);
+  shut = false;
+  q.register('yjs', () => Promise.reject(shut ? new NotReady() : Object.assign(new Error('x'), { code: 'invalid-argument' })));
+  await q.flush();
+  const large = q.refusedAs('yjs', 'p5j');
+  shut = true;
+  await q.flush();
+  eq('P5j … nor too large a change', [large, q.refusedAs('yjs', 'p5j')], ['', undefined]);
+  q.register('yjs', () => Promise.reject(Object.assign(new Error('x'), { code: 'resource-exhausted' })));
   // Drive's refusal, which the user can do something about, is told before the limit.
   shut = false;
   q.register('drive-save', () => Promise.reject(new Refused('Disk je plný.', 60_000, 'plný', 'drive-full')));

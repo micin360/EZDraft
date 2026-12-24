@@ -10,14 +10,16 @@ const line = new Map<object, { bytes: number; at: number }>(); // the writes on 
 let account: string | null = null;
 let settled = 0;
 let settledAt = -Infinity;
+let resumedAt = -Infinity;
 const listeners = new Set<() => void>();
 const now = () => performance.now();
 
 /** Not an answer to the write: the limit itself, no connection, the account changed. */
 const NO_ANSWER = new Set(['resource-exhausted', 'unavailable', 'deadline-exceeded', 'cancelled', 'unauthenticated']);
 
-/** A large write may be going for as long as its size takes, since it was sent or the one before it settled. */
-const large = () => [...line.values()].some((w) => w.bytes > STALL_PROBE_BYTES && now() - Math.max(w.at, settledAt) < commitTimeoutMs(w.bytes));
+/** A large write may be going for as long as its size takes, since it was sent, the one before it
+ *  settled or the connection came back. */
+const large = () => [...line.values()].some((w) => w.bytes > STALL_PROBE_BYTES && now() - Math.max(w.at, settledAt, resumedAt) < commitTimeoutMs(w.bytes));
 
 // ---- the other windows: asked only when the limit is about to be told
 
@@ -55,6 +57,10 @@ export const writes = {
   /** How many the server has settled so far (confirmed or refused by the rules): the line moves. */
   get settled() {
     return settled;
+  },
+  /** Nothing could go until now (no connection, the device slept). */
+  resumed() {
+    resumedAt = now();
   },
   /** The account whose writes these are: another one's are never settled any more. True = it changed. */
   of(uid: string): boolean {

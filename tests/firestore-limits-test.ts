@@ -3,7 +3,7 @@
 // limits (tests/fakes/firebase.ts `limits`): a document ≤ 1 MiB, a commit ≤ 10 MiB.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, auth as fakeAuth, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
+import { afterGetFromServer, auth as fakeAuth, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store, unavailable } from './fakes/firebase';
 import { answerInvite, createCloudProject, deleteCloudProject, FirestoreTransport, InviteGoneError, joinCloudProject, leaveProject, listCloudProjects, listInvites, sweepAbandoned, OpenCancelledError, readTeam, roleOf, StopSharingError, updatePeople } from '../src/cloud/firestore';
 import { reinvited, restorePerson, withoutPerson, withPerson, withRole } from '../src/cloud/people';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
@@ -383,6 +383,7 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     };
     commitHook.n = 0;
     commitHook.fn = (n) => (n === 1 ? 'hang' : 'ok');
+    unavailable.add('projects/pL10'); // a lost connection
     const acked: string[] = [];
     const e1 = await S.t.sendBatch([{ id: 'big', update: one('big', image(3_000_000)) }], (ids) => void acked.push(...ids)).then(() => null, (e: Error) => e.message);
     eq('L10 unconfirmed: an error, nothing acknowledged', [/timeout/.test(e1 ?? ''), acked], [true, []]);
@@ -391,6 +392,7 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     eq('L10 while in flight: refused, no second commit', [/earlier write/.test(e2 ?? ''), commitHook.n], [true, 1]);
     // Confirmed later than a small write's own limit (21 ms) but within the large one's: its items are
     // acknowledged then, and the waiting delivery stops (it may hold the same items) – no copy sent.
+    unavailable.clear();
     realTimeout(() => held.release(), 60);
     const e3 = await S.t.sendBatch([{ id: 's2', update: one('s', 2) }]).then(() => null, (e: Error) => e.name);
     eq('L10 waits by the large write size; late confirmation acknowledges it', [e3, acked, store.has('projects/pL10/updates/s2')], ['EarlierWriteArrived', ['big'], false]);
@@ -578,11 +580,13 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     eq('L16 the write arrives later: the queue is acknowledged then', (await queued('pL16')).length, 0);
     const big = sender('pL16', 'X');
     await big.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+    unavailable.add('projects/pL16');
     const e = await big.t.sendBatch([{ id: 'velky', update: new Uint8Array(500_000).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
-    eq('L16 a large unconfirmed write: a network timeout (slow link), not the quota', /timeout/.test(String(e)), true);
+    eq('L16 a large unconfirmed write, the server does not answer: a network timeout, not the quota', /timeout/.test(String(e)), true);
     // The small one after it waits for it – a timeout, not the quota (it queued behind the large one).
     const e2 = await big.t.sendBatch([{ id: 'maly', update: new Uint8Array(10).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
     eq('L16 behind a large write: still not the quota', /timeout/.test(String(e2)), true);
+    unavailable.clear();
     held.release();
     await big.t.stop();
   } finally {
@@ -877,8 +881,8 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   await R.t.stop();
 }
 
-// L21. A small write left unconfirmed while this session compacts (its own large writes hold the link)
-// is a slow link, never the daily quota (G4b).
+// L21. A small write behind this session's compaction (small too), nothing confirmed for two waits while the server
+// answers: the daily quota, never "offline" (#649; behind a large one: firestore-presence P5e).
 {
   project('pL21');
   const author = new Y.Doc();
@@ -894,7 +898,7 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     const R = await reader('pL21');
     await wait(100);
     const e = await R.t.sendBatch([{ id: 'maly', update: new Uint8Array(10).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
-    eq('L21 while compacting: a timeout, not the quota', [commitHook.n >= 2, /timeout/.test(String(e))], [true, true]);
+    eq('L21 behind the compaction: the quota', [commitHook.n >= 2, e], [true, 'resource-exhausted']);
     commitHook.fn = null;
     held.release();
     await wait(50);

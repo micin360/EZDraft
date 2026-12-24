@@ -859,9 +859,7 @@ export class FirestoreTransport implements Transport {
    * next one waits for it first rather than queueing another copy of megabytes (#61) – as long as its
    * own size allows (a small write after a large one waits for the large one's time, not its own).
    */
-  private inflight: { done: Promise<boolean>; ms: number; small: boolean; quotaAt: number } | null = null;
-  /** This transport is writing a compaction's snapshot (writes queue behind it – not a refusal). */
-  private compacting = false;
+  private inflight: { done: Promise<boolean>; ms: number; quotaAt: number } | null = null;
 
   constructor(
     private pid: string,
@@ -1298,7 +1296,7 @@ export class FirestoreTransport implements Transport {
       // adding another copy (its outcome does not matter here – a retry has its own ids).
       if (this.inflight) {
         const f = this.inflight;
-        const end = await this.confirmation(f.done, f.ms, f.small, f.quotaAt === writes.settled ? 'sure' : 'unsure');
+        const end = await this.confirmation(f.done, f.ms, f.quotaAt === writes.settled ? 'sure' : 'unsure');
         if (end === 'account') throw new AccountChangedError();
         if (end !== 'ok') {
           // Still the write the server would not take: still the quota, never "offline" (G4b C8).
@@ -1344,7 +1342,6 @@ export class FirestoreTransport implements Transport {
       };
       // Something of this app still on its way goes before this commit: its waiting says nothing about the limit yet.
       const behind = writes.pending > 0;
-      const small = c.bytes <= STALL_PROBE_BYTES && !plan.slice(0, k).some((x) => x.bytes > STALL_PROBE_BYTES);
       const me = !this.noCarry && this.presenceIn() <= 0 ? this.takePresence() : null;
       const commit = !me
         ? send(null)
@@ -1370,7 +1367,7 @@ export class FirestoreTransport implements Transport {
         () => ended(true),
         () => ended(false),
       );
-      const end = await this.confirmation(commit, commitTimeoutMs(c.bytes), small, behind ? 'unsure' : 'sure').catch((e: unknown) => {
+      const end = await this.confirmation(commit, commitTimeoutMs(c.bytes), behind || c.bytes > STALL_PROBE_BYTES ? 'unsure' : 'sure').catch((e: unknown) => {
         // Refused: the account's access may have changed since it connected (#559) – checked, reported once.
         if (errCode(e) === 'permission-denied') this.settle(true);
         throw e;
@@ -1387,7 +1384,7 @@ export class FirestoreTransport implements Transport {
           },
           () => false,
         );
-        this.inflight = { done, ms: commitTimeoutMs(c.bytes), small, quotaAt: end === 'quota' ? writes.settled : -1 };
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes), quotaAt: end === 'quota' ? writes.settled : -1 };
         if (end === 'account') throw new AccountChangedError();
         if (end === 'quota') throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         throw new Error('network timeout – server did not confirm the write');
@@ -1400,23 +1397,31 @@ export class FirestoreTransport implements Transport {
    * Waits until the server confirms `write` (a refused one rejects). As long as it confirms any write of this app the
    * line moves: it is waited for further, however slow. Nothing confirmed for the whole `ms`:
    *  - 'quota' = it is refusing writes (the daily limit, repeated by the SDK in silence – D-083, G4), as it answers a
-   *    read meanwhile. Only a small write, never while this transport writes a snapshot or after a large commit (they
-   *    go first: G4b C8), and `unsure` (other writes stood before it, or the connection may have just come back) only
-   *    after one more such wait (#649);
-   *  - 'timeout' = a slow or lost connection, or a large write in the line;
+   *    read meanwhile. Not while a large write (a snapshot, an image) may still be going, and `unsure` (a large one
+   *    itself, other writes before it, the connection may have just come back) only after one more such wait (#649);
+   *  - 'timeout' = no connection;
    *  - 'account' = another account is signed in: the SDK never tells how this one's write ended.
    */
-  private async confirmation(write: Promise<unknown>, ms: number, small: boolean, now: 'sure' | 'unsure'): Promise<'ok' | 'quota' | 'timeout' | 'account'> {
+  private async confirmation(write: Promise<unknown>, ms: number, now: 'sure' | 'unsure'): Promise<'ok' | 'quota' | 'timeout' | 'account'> {
     const { auth } = await firebase();
+    let slept = false;
     for (;;) {
       const was = writes.settled;
       const from = ticks();
       if (await raceTimeout(write.then(() => true), ms)) return 'ok';
       if (auth.currentUser?.uid !== this.user.uid) return 'account';
-      if (ticks() - from > ms + 5_000) now = 'unsure'; // the device slept: the connection is only coming back
+      // The device slept: the connection is only coming back. (Once – never because a hidden window's timers are late.)
+      if (!slept && ticks() - from > ms + 5_000) {
+        slept = true;
+        now = 'unsure';
+        writes.resumed();
+      }
       if (writes.settled === was) {
-        if (!small || this.compacting || writes.large || !(await this.serverAnswers())) return 'timeout';
-        const moving = now !== 'unsure' && (await writes.movingElsewhere(ms));
+        if (!(await this.serverAnswers())) {
+          writes.resumed(); // nothing goes now: a large write needs its time again
+          return 'timeout';
+        }
+        const moving = writes.large || (now !== 'unsure' && (await writes.movingElsewhere(ms)));
         // (Settled while asking – also this write, refused: found out at once in the next turn.)
         if (writes.settled === was && !moving) {
           if (now !== 'unsure') return 'quota';
@@ -1517,7 +1522,6 @@ export class FirestoreTransport implements Transport {
    * are deleted and nothing else is touched.
    */
   private async compact(state: Uint8Array, ids: string[], groups: string[][], base: string) {
-    this.compacting = true;
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
@@ -1564,8 +1568,6 @@ export class FirestoreTransport implements Transport {
       }
     } catch {
       /* another writer may be compacting at the same time – harmless */
-    } finally {
-      this.compacting = false;
     }
   }
 
