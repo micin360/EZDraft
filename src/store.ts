@@ -1659,6 +1659,9 @@ export class ProjectStore {
     this.lockChanged();
   }
 
+  /** Files another window said it is sharing – also before this window follows their rename (D-203). */
+  private saidShared = new Set<string>();
+
   /** The location `sharedElsewhere` runs for, and whether the other window said it is sharing the project. */
   private joining: { loc: Location; sure: boolean } | null = null;
 
@@ -1675,7 +1678,7 @@ export class ProjectStore {
       this.joining.sure ||= sure;
       return;
     }
-    const join = (this.joining = { loc, sure });
+    const join = (this.joining = { loc, sure: sure || this.saidShared.has(key) });
     const here = () => this.loc === loc && !this.localEdit;
     try {
       while (this.host.prepareHandOver?.()) {
@@ -1843,6 +1846,7 @@ export class ProjectStore {
 
   /** Another window took the project's lock: nobody's offer to continue holds any more (D-071). */
   private lockTaken(key: string, shared = false) {
+    if (shared) this.saidShared.add(key);
     // The local file open here is shared by another window from now on (D-203).
     if (this.loc.kind === 'local' && !this.localEdit && localLockKey(this.loc.dir, this.loc.file) === key) return void this.sharedElsewhere(key, shared);
     if (this.editKey !== key || !this.lockFree || this.locks?.holds(key)) return;
