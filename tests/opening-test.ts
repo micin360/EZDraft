@@ -24,7 +24,7 @@ const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
-const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
+const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
@@ -1363,6 +1363,45 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const may = await Q.writer.canKeep('uT');
   const then = await Q.writer.keepForAccount('uT', null);
   eq('#584: no room – kept once among the account’s copies', [may, then, (await listDeviceCopies('uT')).filter((c) => c.title === 'Plno').length], [true, true, 1]);
+  // In a browser Uložit jako only downloads a copy: the window stays the colleague's project (its account's), and with a
+  // full storage signing out asks – only while nothing changed since the download
+  {
+    const g = globalThis as unknown as { document?: unknown };
+    const docWas = g.document;
+    const saved: string[] = [];
+    const a = { href: '', download: '', click: () => void saved.push(a.download), remove() {} };
+    g.document = { createElement: () => a, body: { appendChild() {} } };
+    const W = win('G584web');
+    await W.opener.restoreLast();
+    W.w.shown = proj('Webový', 'Od kolegy');
+    W.store.set({ kind: 'memory' }, 'Webový');
+    W.w.copyOwner = 'uT';
+    const saveAs = (save = () => W.store.saveAsLocal(() => true)) =>
+      saveAsStep({ save, still: () => true, locKey: () => W.store.locKey, ownFile: () => void (W.w.copyOwner = null), downloaded: () => W.writer.downloaded() });
+    eq('#584 web: Uložit jako downloads a copy – still the colleague’s project of its account', [await saveAs(), saved.length, W.store.locKey, W.w.copyOwner], [true, 1, null, 'uT']);
+    (W.backups as unknown as { doWrite(): Promise<string> }).doWrite = async () => 'quota';
+    const add = db.docs.add.bind(db.docs);
+    db.docs.add = (() => Promise.reject(new Error('plno'))) as typeof db.docs.add;
+    let asked = 0;
+    let answer = false;
+    const ask = async () => (asked++, answer);
+    eq('#584 web, full: downloaded, unchanged – asked; kept open', [await W.writer.mayClose('uT', ask), asked, await W.writer.keepForAccount('uT', null)], ['no', 1, false]);
+    W.w.shown.blocks[0].text = 'Od kolegy, upraveno';
+    eq('#584 web, full: changed since – refused, not asked', [await W.writer.mayClose('uT', ask), asked], ['full', 1]);
+    await saveAs(async () => false);
+    await saveAs(async () => { throw new Error('chyba'); }).catch(() => undefined);
+    eq('#584 web, full: saving again cancelled or failed – still refused', [await W.writer.mayClose('uT', ask), asked, W.w.copyOwner], ['full', 1, 'uT']);
+    await saveAs();
+    answer = true;
+    eq('#584 web, full: changed while asked – refused', await W.writer.mayClose('uT', async () => { W.w.shown.blocks[0].text = 'Ještě něco'; return true; }), 'full');
+    await saveAs();
+    eq('#584 web, full: agreed – closed, only in the file', [await W.writer.mayClose('uT', ask), asked, await W.writer.keepForAccount('uT', null)], ['yes', 2, 'file']);
+    W.writer.projectLoaded();
+    eq('#584 web, full: another project – refused, the download was of the previous one', [await W.writer.mayClose('uT', ask), asked], ['full', 2]);
+    db.docs.add = add as typeof db.docs.add;
+    eq('#584 web, room again: closed without asking', [await W.writer.mayClose('uT', ask), asked], ['yes', 2]);
+    g.document = docWas;
+  }
   // A newer app's version shown: nothing written, the window leaves the backup as it was
   const V = win('G584v');
   await V.opener.restoreLast();

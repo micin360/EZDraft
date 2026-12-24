@@ -3458,6 +3458,18 @@ async function colleagueChange(edit: (cp: Project) => void) {
   cu.setUser(null);
   await wait(20);
   eq('#584: the shared copy not stored – the keeper knows', [closed, kept[kept.length - 1].pid, kept[kept.length - 1].stored], [5, 'pG584e', false]);
+  // Kept only in the file the user downloaded, as agreed: no message
+  cu.setUser(A);
+  await openGuest('pG584h');
+  await ctrl.leave();
+  const keepWas = h.keepForAccount;
+  h.keepForAccount = async () => 'file';
+  const toldWas = told.length;
+  alerts.length = 0;
+  cu.setUser(null);
+  await wait(20);
+  eq('#584: only in the downloaded file, as agreed – closed without a message', [closed, told.length - toldWas, alerts.length], [6, 0, 0]);
+  h.keepForAccount = keepWas;
   closed = 3;
   // The shared project could not be shown over what is here: its backup never joins it again (it would be replaced)
   cu.setUser(A);

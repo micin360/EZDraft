@@ -130,7 +130,7 @@ import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -2567,13 +2567,7 @@ const cloud = new CloudController({
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
-  finishEditing: () => {
-    footnotes.close(true);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
-    document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
-    bibleView.finish();
-    refresh();
-  },
+  finishEditing: () => finishEditing(),
   keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
   sharedClosed: (joined) =>
     hub.tell(
@@ -2589,7 +2583,22 @@ const cloud = new CloudController({
   mayCloseShared: async (uid, stored) => {
     if (!(await bibleView.confirmLeave())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
-    if ((await stored()) || (await writer.canKeep(uid))) return true;
+    if (await stored()) return true;
+    finishEditing(); // what is judged is what will be closed
+    const may = await writer.mayClose(
+      uid,
+      async () =>
+        (await chooseAction(
+          'Zavřít projekt bez uložení v tomto zařízení?',
+          'Projekt kolegy se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
+          [
+            { value: 'keep', label: 'Nechat otevřený' },
+            { value: 'close', label: 'Zavřít a odhlásit' },
+          ],
+          null,
+        )) === 'close',
+    );
+    if (may !== 'full') return may === 'yes';
     void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
     return false;
   },
@@ -2949,12 +2958,22 @@ function projectName(): string {
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
 }
 
+/** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
+function finishEditing() {
+  footnotes.close(true);
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
+  bibleView.finish();
+  refresh();
+}
+
 /** The sample: shown until a project is restored / opened, and after a colleague's project was closed (D-204). Not saved anywhere. */
 function showSample() {
   const p = newProject(sampleBlocks());
   p.meta.title = 'Ukázkový scénář';
-  loadProject(p);
+  // Its name first: what is drawn and kept (a running sprint) while it is loaded never has the closed project's (D-204).
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  loadProject(p);
   writer.showingSample = true;
 }
 
@@ -4049,9 +4068,14 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
     if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     const fromKey = versionProj();
-    const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
-    if (ok && still()) {
-      cloud.setCopyOwner(null); // the user's own file from now on (D-204)
+    const saved = await saveAsStep({
+      save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
+      still,
+      locKey: () => store.locKey,
+      ownFile: () => cloud.setCopyOwner(null),
+      downloaded: () => writer.downloaded(),
+    });
+    if (saved) {
       setDirty(false);
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.

@@ -4,7 +4,7 @@
 // version name was thrown away), Esc and „Zrušit“ cancel. The same in the import preview (#301).
 import { settle } from './dom-setup';
 import type { ImportResult } from '../src/scriptimport';
-const { promptText } = await import('../src/promptdialog');
+const { chooseAction, promptText } = await import('../src/promptdialog');
 const { showImportPreview } = await import('../src/importpreview');
 
 let fails = 0;
@@ -82,6 +82,20 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   dlg()?.close();
   await settle(10);
   eq('confirming only spaces gives null', [await p, dlg()], [null, null]);
+}
+
+{
+  // #584: a choice that does nothing first (focused, Enter, Esc) and no „Zrušit“
+  const make = () => chooseAction('Zavřít?', 'Text', [{ value: 'keep', label: 'Nechat otevřený' }, { value: 'close', label: 'Zavřít a odhlásit' }], null);
+  const p = make();
+  eq('choice without „Zrušit“: the safe one is the default', [buttons(), document.activeElement?.textContent], [[['Zavřít a odhlásit', 'btn'], ['Nechat otevřený', 'btn primary']], 'Nechat otevřený']);
+  dlg()!.close(); // Esc
+  await settle(10);
+  const q = make();
+  dlg()!.querySelector('form')!.requestSubmit(dlg()!.querySelector<HTMLButtonElement>('.btn:not(.primary)')!);
+  dlg()?.close();
+  await settle(10);
+  eq('Esc = nothing chosen, the other one only when pressed', [await p, await q], [null, 'close']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

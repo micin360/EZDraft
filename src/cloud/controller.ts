@@ -89,7 +89,7 @@ export interface CloudHost {
    * The colleague's project shown is being closed – its account signed out (D-204): what is shown is taken at
    * once and kept for that account on this device. False = it could not be kept.
    */
-  keepForAccount?(uid: string, guestPid: string | null, stored: Promise<boolean>): Promise<boolean>;
+  keepForAccount?(uid: string, guestPid: string | null, stored: Promise<boolean>): Promise<boolean | 'file'>;
   /** … before it is taken: what is being written (a footnote, a field, an entry) goes into the project, windows over it close. */
   finishEditing?(): void;
   /** … and once its account is out: told where the work waits (`joined`: also in the shared project itself). */
@@ -544,7 +544,9 @@ export class CloudController {
     if (this.dlg.open) this.dlg.close(); // the project's people
     this.host.closeShared?.();
     await left;
-    if (await kept.catch(() => false)) return () => this.host.sharedClosed?.(!!joined);
+    const where = await kept.catch(() => false as const);
+    if (where === 'file') return null; // the user agreed to it: nothing to tell
+    if (where) return () => this.host.sharedClosed?.(!!joined);
     return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 

@@ -210,6 +210,34 @@ export class BackupWriter {
     return this.keepCopy(data, owner, null);
   }
 
+  /** The project's content downloaded as a file last (web „Uložit jako“) – the window still shows it without a file of its own. */
+  private taken: string | null = null;
+  /** The user agreed to close it kept only in that file. */
+  private mayGo = false;
+  private contentNow(): string {
+    const { rev: _rev, share: _share, ...rest } = this.h.project();
+    return JSON.stringify(rest);
+  }
+  downloaded() {
+    this.taken = this.contentNow();
+  }
+
+  /**
+   * May the colleague's project shown be closed when its account signs out (D-204)? 'full' = it can't be kept on
+   * this device and isn't saved elsewhere as it is now. Downloaded and unchanged since: the user decides (`ask`).
+   */
+  async mayClose(owner: string, ask: () => Promise<boolean>): Promise<'yes' | 'no' | 'full'> {
+    this.mayGo = false;
+    if (await this.canKeep(owner)) return 'yes';
+    const id = this.id;
+    const same = () => this.id === id && this.taken !== null && this.taken === this.contentNow();
+    if (!same()) return 'full';
+    if (!(await ask())) return 'no';
+    if (!same()) return 'full'; // changed while asked
+    this.mayGo = true;
+    return 'yes';
+  }
+
   /** The copy stored by `keepCopy` last: the same content is not stored twice (canKeep, then keepForAccount). */
   private keptCopy: { owner: string; content: string } | null = null;
   private async keepCopy(data: BackupData & { project: Project }, owner: string, pid: string | null): Promise<boolean> {
@@ -227,10 +255,12 @@ export class BackupWriter {
    * The colleague's project shown is being closed – its account signed out (D-204). Its content is taken now
    * (synchronously) and kept for that account: in this window's backup, which the window then leaves; no room
    * there – a joined project (`guestPid`) is in the account's shared copy on this device (`stored`), any other
-   * goes among its copies in the device's storage. False = kept nowhere.
+   * goes among its copies in the device's storage. False = kept nowhere; 'file' = only in the downloaded file, as
+   * the user agreed (`mayClose`).
    */
-  keepForAccount(owner: string, guestPid: string | null, stored: Promise<boolean> = Promise.resolve(false)): Promise<boolean> {
+  keepForAccount(owner: string, guestPid: string | null, stored: Promise<boolean> = Promise.resolve(false)): Promise<boolean | 'file'> {
     this.cancel();
+    const agreed = this.mayGo && this.taken === this.contentNow();
     const data = this.guestData(owner, guestPid);
     return (async () => {
       // A newer app's version (nothing written here): the backup it came from stays as it is, the window leaves it.
@@ -238,13 +268,15 @@ export class BackupWriter {
       const joined = guestPid ? stored.catch(() => false) : Promise.resolve(false);
       const kept = await this.h.backups.keepAndLeave?.(data && joined.then((ok) => (ok ? data : { ...data, guestPid: null })));
       if (!data || kept === 'ok' || (await joined)) return true;
-      return this.keepCopy(data, owner, guestPid);
+      return (await this.keepCopy(data, owner, guestPid)) || (agreed && 'file');
     })();
   }
 
   /** Another project loaded: another backup (and never the sample's). */
   projectLoaded() {
     this.held = null;
+    this.taken = null;
+    this.mayGo = false;
     this.id = newBackupId();
     this.showingSample = false;
   }
@@ -430,6 +462,18 @@ export function guestSaveAsStep(h: { guestPid(): string | null; still(): boolean
     await h.leave();
     h.dropShare();
   };
+}
+
+/**
+ * Uložit jako (D-204): only a window that got a file of its own (desktop, Google Drive) shows the user's own
+ * project from then on. In a browser it is a downloaded copy – a colleague's project stays its account's. Cancelled
+ * or failed (thrown on), or another project opened meanwhile: nothing changes. True = saved.
+ */
+export async function saveAsStep(h: { save(): Promise<boolean>; still(): boolean; locKey(): string | null; ownFile(): void; downloaded(): void }): Promise<boolean> {
+  if (!(await h.save()) || !h.still()) return false;
+  if (h.locKey()) h.ownFile();
+  else h.downloaded();
+  return true;
 }
 
 /** What leaving the open project (before another one is opened) needs. */
