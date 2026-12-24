@@ -202,7 +202,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
         if (c.kind === 'deleted') {
           if (!t.gone && !(!t.s && !t.now)) bad.push(`${name}.${f}: told as deleted, nobody deleted it`);
           else if (!t.sides.some((x) => x.there && x.v![f] === c.other)) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
-        } else if (all.size + (wrote.length < t.sides.length ? 0 : 0) < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
+        } else if (all.size < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
         else if (![c.kept, c.other].every((v) => all.has(v))) bad.push(`${name}.${f}: a conflict of values nobody left (${c.kept} | ${c.other})`);
       }
     }
@@ -361,10 +361,10 @@ export function table(name: 'card' | 'day', devices: 2 | 3, half: 0 | 1) {
   }
   for (const [kind, list] of [...failed].sort((x, y) => y[1].length - x[1].length)) {
     fails += list.length;
-    console.log(`  FAIL ${kind}: ${list.length}×`);
-    list.sort((x, y) => x.length - y.length).slice(0, 4).forEach((l) => console.log(`  got ${l}`));
+    console.log(`FAIL ${kind}: ${list.length}×`);
+    list.sort((x, y) => x.length - y.length).slice(0, 4).forEach((l) => console.log(`     got ${l}`));
   }
-  console.log(`${count} combinations, ${Date.now() - t0} ms`);
+  console.log(`${fails ? 'FAIL' : 'OK  '} ${count} combinations, ${Date.now() - t0} ms`);
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 }

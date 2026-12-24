@@ -692,7 +692,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (now === undefined || !curId || !wholeOf(col, now)) continue;
       // An edit is what it adds to everything the version deleted held: a value the other device merged from there
       // is none. (The deleted version not known here, though the shown one holds it: the device that deleted it tells.)
-      const base = baseOf({ type: map, key: item, where: { col, item, json: true } }, [curId], over);
+      const base = baseOf({ type: map as unknown as Y.AbstractType<unknown>, key: item, where: { col, item, json: true } }, [curId], over);
       const b = parse(base?.value ?? (closure([curId]).set.has(over) ? undefined : was));
       if (b === undefined) continue;
       // (The deletion taken back, then edited: an ordinary edit.)
