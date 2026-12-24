@@ -2146,7 +2146,7 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   const account = currentAccount();
   const r = await readDeviceCopy(key, account);
   if (!r) return 'Kopie už v tomto prohlížeči není.';
-  const guest = await cloud.guestAccountOf(r.meta.pid ?? null);
+  const guest = r.meta.guest ? account : await cloud.guestAccountOf(r.meta.pid ?? null);
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
@@ -2540,12 +2540,18 @@ const cloud = new CloudController({
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
-  keepForAccount: (uid, pid) => {
+  finishEditing: () => {
+    footnotes.close(true);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
     document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
     bibleView.finish();
     refresh();
-    return writer.keepForAccount(uid, pid);
   },
+  keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
+  sharedClosed: (joined) =>
+    hub.tell(
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.`,
+    ),
   closeShared: () => {
     const o = attempts.begin(); // an opening still running ends without loading
     showSample();
@@ -2553,10 +2559,10 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
-  mayCloseShared: async (uid, joined) => {
+  mayCloseShared: async (uid, stored) => {
     if (!(await bibleView.confirmLeave())) return false;
-    // Joined: what was typed is in the account's shared copy on this device anyway.
-    if (joined || (await writer.canKeep(uid))) return true;
+    // Joined: what was typed is in the account's shared copy on this device.
+    if ((await stored()) || (await writer.canKeep(uid))) return true;
     void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
     return false;
   },
@@ -3226,6 +3232,12 @@ const backups = new WindowBackups({
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
   account: () => currentAccount(),
+  // Without Web Locks: another account's work in the single backup goes among its copies (D-204).
+  keepAside: async (d) => {
+    const p = JSON.parse(JSON.stringify(d.project)) as Project;
+    delete p.share;
+    return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: true })) !== null;
+  },
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3238,7 +3250,7 @@ const writer: BackupWriter = new BackupWriter({
   shown: () => state.project,
   dirty: () => state.dirty,
   isGuest: () => cloud.isGuest,
-  guestPid: () => cloud.info?.pid,
+  guestPid: () => cloud.guestPidShown,
   copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
@@ -3390,6 +3402,8 @@ function loadProject(p: Project) {
   stashView.endTyping();
   // A footnote's text being written belongs to the previous project (#359): written there first.
   footnotes.close(true);
+  // Pages prepared for printing hold the previous project's text (D-204).
+  document.getElementById('print-root')?.replaceChildren();
   state.project = p;
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
@@ -3421,13 +3435,16 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   // Taken before any wait (#115): the copy belongs to the account whose project it is, and to that project.
-  const pid = p.share?.pid ?? null;
+  // A colleague's project (D-204): the copy stays that account's – on the device, never a file for everybody.
+  const guest = cloud.copyOwner;
+  if (guest) uid = guest;
+  const pid = p.share?.pid ?? cloud.guestPidShown;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
-    if (isTauri()) {
+    if (isTauri() && !guest) {
       const { join } = await import('@tauri-apps/api/path');
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
@@ -3442,11 +3459,13 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       const content = JSON.stringify(copy);
       const title = sanitizeName(name);
       const rec = pid ? sharedCopyConflict(pid, title, content).id : undefined;
-      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}) }))) {
+      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}), ...(guest ? { guest: true } : {}) }))) {
         throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
       }
+      // Signed out meanwhile (D-204): its account finds it in the Projects, nobody else is told.
+      if (guest && currentAccount() !== guest) return { name: title, content };
       showNotice(
-        `${why} Uložil jsem ji v tomto prohlížeči jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
+        `${why} Uložil jsem ji v tomto ${isTauri() ? 'zařízení' : 'prohlížeči'} jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
         0,
         1,
         { name: title + '.aidraft.json', content: JSON.stringify(copy, null, 2) },

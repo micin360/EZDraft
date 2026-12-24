@@ -1328,7 +1328,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   G.w.copyOwner = null;
   const yes = await G.opener.openBackupData({ ...data, guestPid: 'pHost' });
   eq('#584: opened only under its account, still its own', [no.r, none.r, yes.r, texts(G.w.shown), G.w.copyOwner, G.w.pendingShared], [false, false, true, ['Text kolegy'], 'uT', 'pHost']);
-  const kept = G.writer.keepForAccount('uT', 'pHost');
+  const kept = G.writer.keepForAccount('uT', 'pHost', Promise.resolve(true));
   G.w.shown = proj('Ukázka', 'Ukázka'); // loaded right after, before anything is stored
   eq('#584: kept as it was shown, the window in another backup', [await kept, texts(G.backups.read(id)!.project as Project), G.backups.read(id)!.guestPid, G.backups.id !== id], [true, ['Text kolegy'], 'pHost', true]);
   // No Web Locks: among the account's copies on the device
@@ -1339,7 +1339,43 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const { listDeviceCopies } = await import('../src/local/devicecopies');
   const names = async (who: string | null) => (await listDeviceCopies(who)).filter((c) => c.title === 'Odpojený').length;
   eq('#584: no room in the backup – a copy only its account sees', [ok, await names('uT'), await names('uJiny'), await names(null)], [true, 1, 0, 0]);
+  // Opened again: its account's only (the mark is on the copy, whatever is known of the project)
+  const { readDeviceCopy } = await import('../src/local/devicecopies');
+  const cp = (await listDeviceCopies('uT')).find((c) => c.title === 'Odpojený')!;
+  eq('#584: the copy says it is a colleague’s', (await readDeviceCopy(cp.key, 'uT'))?.meta.guest, true);
   ls.removeItem(slotKey(id));
+  // Joined, but the shared copy could not be stored: a copy of its own, never joined (it would be replaced)
+  const J = win('G584j');
+  await J.opener.restoreLast();
+  J.w.shown = proj('Hostův', 'Neuložený ve sdílené kopii');
+  J.store.set({ kind: 'memory' }, 'Hostův');
+  const jid = J.backups.id!;
+  const jk = await J.writer.keepForAccount('uT', 'pHost', Promise.resolve(false));
+  eq('#584: not stored in the shared copy – not joined again', [jk, J.backups.read(jid)?.guestPid, texts(J.backups.read(jid)!.project as Project)], [true, null, ['Neuložený ve sdílené kopii']]);
+  ls.removeItem(slotKey(jid));
+  // No room for the backup before signing out: a copy once, not twice
+  const Q = win('G584q');
+  await Q.opener.restoreLast();
+  Q.w.shown = proj('Plno', 'Bez místa');
+  Q.store.set({ kind: 'memory' }, 'Plno');
+  const qb = Q.backups as unknown as { doWrite(): Promise<string> };
+  qb.doWrite = async () => 'quota';
+  const may = await Q.writer.canKeep('uT');
+  const then = await Q.writer.keepForAccount('uT', null);
+  eq('#584: no room – kept once among the account’s copies', [may, then, (await listDeviceCopies('uT')).filter((c) => c.title === 'Plno').length], [true, true, 1]);
+  // A newer app's version shown: nothing written, the window leaves the backup as it was
+  const V = win('G584v');
+  await V.opener.restoreLast();
+  V.w.shown = proj('Novější', 'Co je v záloze');
+  V.store.set({ kind: 'memory' }, 'Novější');
+  V.w.copyOwner = 'uT';
+  await V.writer.write();
+  const vid = V.backups.id!;
+  const was = ls.getItem(slotKey(vid));
+  Object.defineProperty(V.store, 'newer', { value: 'opened' });
+  const vk = await V.writer.keepForAccount('uT', null);
+  eq('#584: a newer app’s version – its backup stays, the window in another one', [vk, ls.getItem(slotKey(vid)) === was, V.backups.id !== vid], [true, true, true]);
+  ls.removeItem(slotKey(vid));
 }
 
 {

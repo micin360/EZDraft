@@ -269,6 +269,10 @@ export class ProjectsHub {
       this.invites = [];
       this.drive = null;
       this.recoveryNote = null;
+      this.inviteMsg = '';
+      this.answered.clear();
+      this.backupMsg.clear();
+      this.driveError = null;
     }
     const gen = ++this.backupsGen;
     this.render();
@@ -1044,6 +1048,18 @@ export class ProjectsHub {
     return card;
   }
 
+  /** A message above the lists (a colleague's project closed on signing out, D-204). */
+  tell(text: string) {
+    this.recoveryNote = text;
+    if (this.visible) this.renderLists();
+  }
+
+  /** The account an action started under is signed out meanwhile (D-204): its result is not shown to the next one. */
+  private accountIs(): () => boolean {
+    const uid = this.host.cloud.user?.uid ?? null;
+    return () => (this.host.cloud.user?.uid ?? null) === uid;
+  }
+
   /** Shows the Hub at the unsent changes of a damaged Drive file (the status bar's warning). */
   async showUnsent() {
     this.recoveryNote = null;
@@ -1334,6 +1350,7 @@ export class ProjectsHub {
     this.backupBusy = true;
     this.backupMsg.clear();
     this.recoveryNote = null;
+    const same = this.accountIs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1342,8 +1359,11 @@ export class ProjectsHub {
     } finally {
       this.backupBusy = false;
     }
-    if (!this.visible) return;
-    [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
+    if (!same()) this.backupMsg.delete(id);
+    if (!this.visible || !same()) return;
+    const lists = await this.recoveryLists();
+    if (!same()) return;
+    [this.unsent, this.dropped, this.devCopies] = lists;
     // The card is gone (discarded, repaired, deleted): its message shown above the lists instead.
     const gone =
       !this.unsent.some((u) => `un-${u.fileId}` === id) && !this.dropped.some((d) => `dr-${d.at}-${d.fileId}` === id) && !this.devCopies.some((d) => devId(d) === id);
@@ -1362,6 +1382,7 @@ export class ProjectsHub {
   /** One action at a time (shared with the backups); the list is read again afterwards. */
   private async rescuedAction(id: string, run: () => Promise<void>) {
     if (this.backupBusy) return;
+    const same = this.accountIs();
     this.backupBusy = true;
     this.backupMsg.clear();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
@@ -1372,8 +1393,11 @@ export class ProjectsHub {
     } finally {
       this.backupBusy = false;
     }
-    if (!this.visible) return;
-    this.rescued = await this.host.cloud.listRescued().catch(() => [] as Rescued[]);
+    if (!same()) this.backupMsg.delete(id);
+    if (!this.visible || !same()) return;
+    const rescued = await this.host.cloud.listRescued().catch(() => [] as Rescued[]);
+    if (!same()) return;
+    this.rescued = rescued;
     this.renderLists();
     const card = this.body.querySelector<HTMLElement>(`#${id}`)?.closest('.hub-backup');
     (card?.querySelector<HTMLButtonElement>('.btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();

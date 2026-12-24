@@ -177,6 +177,8 @@ export interface BackupOptions {
   now?: () => number;
   /** The account signed in now (null = none): a colleague's project is offered to its account only (D-204). Missing = not judged. */
   account?: () => string | null;
+  /** Without Web Locks: work of a colleague's project kept among its account's copies on this device (D-204); false = not stored. */
+  keepAside?: (d: BackupData & { owner: string }) => Promise<boolean>;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
 }
@@ -217,7 +219,8 @@ export function describe(id: string, d: BackupData): BackupInfo {
     fileName,
     unsaved: (!locKey && !!d.dirty) || !!d.pending,
     guest: typeof d.guestPid === 'string' && !!d.guestPid,
-    owner: typeof d.owner === 'string' && d.owner ? d.owner : typeof d.guestPid === 'string' && d.guestPid ? '' : null,
+    // A file's backup is never a colleague's project.
+    owner: locKey ? null : typeof d.owner === 'string' && d.owner ? d.owner : typeof d.guestPid === 'string' && d.guestPid ? '' : null,
     elsewhere: false,
     here: false,
     recent: false,
@@ -251,7 +254,8 @@ export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
  * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.)
  */
 export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
-  return !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
+  // The old single key: a window without locks may still write it.
+  return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
 }
 
 export class WindowBackups {
@@ -821,14 +825,22 @@ export class WindowBackups {
    * The colleague's project shown is closed because its account signed out (D-204): its last state is written into
    * this window's backup, which stays for that account (abandoned – startup, the Hub), and the window continues in
    * a new one. Writes queued before are dropped (older). Not 'ok' = not stored there ('off' without Web Locks:
-   * the single key is the next project's).
+   * the single key is the next project's; a copy kept aside is 'ok'). `null`: nothing is written, the backup
+   * stays as it is.
    */
-  keepAndLeave(data: BackupData): Promise<WriteResult> {
+  keepAndLeave(content: BackupData | null | Promise<BackupData>): Promise<WriteResult> {
     const epoch = ++this.epoch;
     const run = this.chain.then(async (): Promise<WriteResult> => {
       // Another backup taken over meanwhile: this window writes into that one now.
+      const data = await content;
+      if (data?.owner && !this.supported && !data.guestPid && (await this.o.keepAside?.({ ...data, owner: data.owner }).catch(() => false))) {
+        // The single key's older state of the same work isn't needed any more.
+        const old = parseBackup(this.get(LEGACY_KEY));
+        if (old?.owner === data.owner && old.backupId === data.backupId) this.remove(LEGACY_KEY);
+        return 'ok';
+      }
       if (epoch !== this.epoch || !this.supported || !this.slot) return 'off';
-      const r = await this.doWrite(data, epoch);
+      const r = data ? await this.doWrite(data, epoch) : 'ok';
       if (epoch !== this.epoch) return r;
       const release = this.releaseSlot;
       const id = this.slot;
@@ -863,10 +875,13 @@ export class WindowBackups {
     if (!this.o.storage) return 'off';
     const json = JSON.stringify(data);
     if (!this.supported) {
-      // Work of another account in the single key that is nowhere else (D-204): moved aside, never replaced.
-      const was = this.o.account ? this.get(LEGACY_KEY) : null;
-      const old = parseBackup(was);
-      if (old?.owner && !old.guestPid && this.foreign(describe(LEGACY_ID, old))) this.put(slotKey(randomId()), was!);
+      // Work of another account in the single key that is nowhere else (D-204): moved among its copies, never
+      // replaced – with no room there this backup isn't written.
+      const old = this.o.account ? parseBackup(this.get(LEGACY_KEY)) : null;
+      if (old?.owner && !old.guestPid && this.foreign(describe(LEGACY_ID, old))) {
+        if (!(await this.o.keepAside?.({ ...old, owner: old.owner }).catch(() => false))) return 'quota';
+        if (epoch !== this.epoch) return 'off';
+      }
       if (!this.put(LEGACY_KEY, json)) return 'quota';
       // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
       if (this.failed) this.hint(LEGACY_ID);

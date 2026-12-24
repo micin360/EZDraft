@@ -7,7 +7,7 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, BackupInfo, describe, discardBlock, LEGACY_KEY, LEGACY_RECENT_MS, recentLegacy, sameBackups, slotKey, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, describe, discardBlock, LEGACY_ID, LEGACY_KEY, LEGACY_RECENT_MS, parseBackup, recentLegacy, sameBackups, slotKey, supersededGuest, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null; keepAside?: (d: BackupData & { owner: string }) => Promise<boolean> } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -52,6 +52,7 @@ function device(entries: Record<string, string> = {}) {
       reloadWaitMs: 60,
       now: () => time.now ?? Date.now(),
       ...(opts.account ? { account: opts.account } : {}),
+      ...(opts.keepAside ? { keepAside: opts.keepAside } : {}),
     });
     return { b, session, name };
   };
@@ -1453,8 +1454,31 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   ls.setItem(LEGACY_KEY, JSON.stringify(bk('Odpojená', memory, { owner: 'uA' })));
   const W = win('w', undefined, { noLocks: true, account: () => 'uC' });
   eq('#584 bez zámků: cizí záloha se neotevře', await W.b.start(), null);
-  await W.b.write(bk('Nový'));
-  eq('#584 bez zámků: ani se nepřepíše', Object.keys(ls.snapshot()).filter((k) => k.startsWith(LEGACY_KEY)).map((k) => titleOf(JSON.parse(ls.getItem(k)!))).sort(), ['Nový', 'Odpojená']);
+  eq('#584 bez zámků: není kam ji odložit – nepřepíše se', [await W.b.write(bk('Nový')), titleOf(parseBackup(ls.getItem(LEGACY_KEY)))], ['quota', 'Odpojená']);
+  const aside: string[] = [];
+  let room = false;
+  const keepAside = async (d: BackupData & { owner: string }) => (room ? (aside.push(`${d.owner}: ${titleOf(d)}`), true) : false);
+  const K = win('k', undefined, { noLocks: true, account: () => 'uC', keepAside });
+  await K.b.start();
+  eq('#584 bez zámků: odložení selhalo – nepřepíše se', [await K.b.write(bk('Nový')), titleOf(parseBackup(ls.getItem(LEGACY_KEY)))], ['quota', 'Odpojená']);
+  room = true;
+  eq('#584 bez zámků: odložená mezi kopie svého účtu, pak nová záloha', [await K.b.write(bk('Nový')), aside, titleOf(parseBackup(ls.getItem(LEGACY_KEY)))], ['ok', ['uA: Odpojená'], 'Nový']);
+  // Signing out: kept aside once – the single key's older state of the same work goes
+  const own = bk('Odpojená 2', memory, { owner: 'uC', backupId: 'b2' });
+  await K.b.write(own);
+  aside.length = 0;
+  eq('#584 bez zámků, odhlášení: jedna kopie, starší stav pryč', [await K.b.keepAndLeave(own), aside, ls.getItem(LEGACY_KEY)], ['ok', ['uC: Odpojená 2'], null]);
+}
+{
+  // Only a project without a file can be a colleague's; the old single key is never removed as superseded
+  eq('#584 záloha souboru patří všem', describe('x', bk('S', { kind: 'local', dir: 'C:/P', file: 'a.aidraft.json' }, { guestPid: 'pHost' })).owner, null);
+  const mk = (id: string, at: number) => {
+    const data = bk('G', memory, { guestPid: 'pHost', owner: 'uA', at });
+    return { info: describe(id, data), data };
+  };
+  const [old, one, fresh] = [mk(LEGACY_ID, 1), mk('one', 1), mk('two', 2)];
+  const all = [old, one, fresh];
+  eq('#584 starší kopie jen z vlastních klíčů oken', all.map((e) => supersededGuest(e.data, e.info.at, all)), [false, true, false]);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

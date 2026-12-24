@@ -278,6 +278,11 @@ export class BibleView {
 
   /** Ended without asking (the project is being closed, D-204): what is written goes into the entry when it can. */
   finish() {
+    const d = this.draft;
+    const o = this.orig;
+    // What can't be saved (an empty name, a rate that isn't a number) goes back; the rest is kept.
+    if (d && o && !stripInvisible(d.name).trim()) d.name = o.name;
+    if (d && o && parseAmount(d.dayRate) === null) d.dayRate = o.dayRate;
     this.save();
     this.draft = this.orig = null;
   }

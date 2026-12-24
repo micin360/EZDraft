@@ -86,11 +86,15 @@ export interface CloudHost {
    * The colleague's project shown is being closed – its account signed out (D-204): what is shown is taken at
    * once and kept for that account on this device. False = it could not be kept.
    */
-  keepForAccount?(uid: string, guestPid: string | null): Promise<boolean>;
+  keepForAccount?(uid: string, guestPid: string | null, stored: Promise<boolean>): Promise<boolean>;
+  /** … before it is taken: what is being written (a footnote, a field, an entry) goes into the project, windows over it close. */
+  finishEditing?(): void;
+  /** … and once its account is out: told where the work waits (`joined`: also in the shared project itself). */
+  sharedClosed?(joined: boolean): void;
   /** … then nothing of it is shown any more: the Projects page, as after a start without a project. */
   closeShared?(): void;
   /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). */
-  mayCloseShared?(uid: string, joined: boolean): Promise<boolean>;
+  mayCloseShared?(uid: string, stored: () => Promise<boolean>): Promise<boolean>;
   /**
    * Keeps a version that can't be merged automatically as a separate project; true = really kept.
    * Not kept: false, or why (not told by the host – the controller says it once, #33).
@@ -424,7 +428,7 @@ export class CloudController {
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
     // A colleague's project open under another account: closed before the new one is known (D-204).
-    if (this.copyOwner && this.copyOwner !== (u?.uid ?? null)) void this.closeShared();
+    if (this.copyOwner && this.copyOwner !== (u?.uid ?? null)) void this.closeShared().then((told) => told?.());
     // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
     // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
     if (changed && this.user) this.pendingShared = null;
@@ -440,6 +444,12 @@ export class CloudController {
    * or its sharing ended; null = not one (an own project, a file, another project loaded since).
    */
   private guestOwner: string | null = null;
+  /** The colleague's project whose content is shown now – `info` names the next one while it is still being opened. */
+  private shownGuest: string | null = null;
+  /** The colleague's project the shown content belongs to (its backup joins it again); null = the content is another project's. */
+  get guestPidShown(): string | null {
+    return this.isGuest && this.shownGuest && this.info?.pid === this.shownGuest ? this.shownGuest : null;
+  }
   get copyOwner(): string | null {
     if (!this.guestOwner) return null;
     // Saved as an own file since (Uložit jako): the user's own. (Without a file its backup is its place, F6b.)
@@ -450,6 +460,18 @@ export class CloudController {
   /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
   setCopyOwner(uid: string | null) {
     this.guestOwner = uid;
+  }
+
+  /**
+   * What is shown now goes into the account's shared copy on this device (as leave() does): true = stored there.
+   * False: not joined, not sent from here (opening, the safe read-only mode, a newer app's), or not stored.
+   */
+  private storeShown(): Promise<boolean> {
+    const s = this.session;
+    if (!s || !this.guestPidShown || !this.canSend) return Promise.resolve(false);
+    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    s.pushData(this.host.project());
+    return s.persistNow().catch(() => false);
   }
 
   /** The signed-in account when `pid` is a colleague's project for it (its copies are its own, D-204), else null. */
@@ -463,19 +485,24 @@ export class CloudController {
   /**
    * The colleague's project shown is closed (its account signed out, D-204). In one step, so the next account
    * never sees it: its content is taken, the session ends (what was typed goes into the account's shared copy
-   * and outbox), another project is shown. Resolves once everything is stored.
+   * and outbox), another project is shown. Resolves once everything is stored, with what tells the user where it is.
    */
-  private async closeShared(): Promise<void> {
+  private async closeShared(): Promise<(() => void) | null> {
     const owner = this.copyOwner;
-    if (!owner) return;
-    const joined = this.isGuest ? (this.info?.pid ?? null) : this.pendingShared;
-    const kept = this.host.keepForAccount?.(owner, joined) ?? Promise.resolve(true);
+    if (!owner) return null;
+    this.host.finishEditing?.();
+    // Only what is sent into the shared copy counts as joined: anything else is kept as a copy of its own –
+    // joining the project again would replace it.
+    const joined = this.canSend ? this.guestPidShown : null;
+    const stored = this.storeShown();
+    const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
     const left = this.leave();
-    this.guestOwner = null;
+    this.guestOwner = this.shownGuest = null;
     if (this.dlg.open) this.dlg.close(); // the project's people
     this.host.closeShared?.();
     await left;
-    if (!(await kept.catch(() => false))) void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
+    if (await kept.catch(() => false)) return () => this.host.sharedClosed?.(!!joined);
+    return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 
   /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
@@ -1277,7 +1304,9 @@ export class CloudController {
     this.loads++;
     this.pendingShared = null;
     // A colleague's project belongs to the account that opened it (D-204).
-    this.guestOwner = this.ownLoad && this.isGuest ? (this.user?.uid ?? null) : null;
+    const guest = this.ownLoad && this.isGuest;
+    this.guestOwner = guest ? (this.user?.uid ?? null) : null;
+    this.shownGuest = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
@@ -1538,6 +1567,8 @@ export class CloudController {
         /* stays stored in gone:<pid> */
       }
     }
+    // Another account now (D-204): the project of the previous one is not named to it.
+    if (this.user?.uid !== uid) return;
     // Never opened on this device (no cached info, nothing kept): maybe just a wrong link (G4 F5).
     const ended = cached || title || state ? `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).` : 'Sdílený projekt neexistuje – sdílení skončilo, nebo odkaz není platný.';
     void notify(
@@ -1599,6 +1630,7 @@ export class CloudController {
         return;
       }
       this.host.setShare({ pid, owner: this.user.uid });
+      this.guestOwner = null; // shared by this account now: its own project (D-204)
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
@@ -1790,14 +1822,16 @@ export class CloudController {
     if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
     // A colleague's project open: closed, its work kept for this account (D-204).
     const owner = this.copyOwner;
+    let told: (() => void) | null = null;
     if (owner) {
-      if (!((await this.host.mayCloseShared?.(owner, this.isGuest)) ?? true)) return;
-      await this.closeShared();
+      if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
+      told = await this.closeShared();
     } else await this.leave();
     await signOutUser().catch(() => undefined);
     this.setUser(null);
     this.host.stateChanged();
     this.renderAccount();
+    told?.();
   }
 
   private open(build: (form: HTMLFormElement) => void) {
