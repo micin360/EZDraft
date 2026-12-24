@@ -383,6 +383,17 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const next = partBase(b0, fb);
     eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);
   }
+  {
+    // The branch took an alternate into its script; refused, the main version keeps it as an alternate.
+    const b1 = clone(b0);
+    b1.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+    const sw = clone(b1);
+    set(sw, 'a1', 'Jinak.');
+    sw.alts = [{ id: 'x2', b: 'a1', type: 'action', text: text(b1, 'a1')!, at: 2, o: 0 }];
+    const pa = plan(b1, clone(b1), sw);
+    const altIds = (c: Choice) => (pick(pa, { 'chg:a1': c }).alts ?? []).map((x) => x.id).sort();
+    eq('#580: an alternate taken into the branch\'s script – accepted, refused', [altIds('accept'), altIds('reject')], [['x2'], ['x1', 'x2']]);
+  }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }
 

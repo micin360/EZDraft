@@ -179,7 +179,7 @@ const countsText = (n: Record<Outcome, number>, script = true): string =>
 function mergedText(name: string, plan: MergePlan, n: Record<Outcome, number>, archived: boolean, moved: string | null, orphans: boolean): string {
   const head = !plan.items.length
     ? plan.other.length
-      ? `Z větve „${name}“ jsou sloučené ostatní části projektu, scénář beze změny.`
+      ? `Z větve „${name}“ jsou sloučené ostatní části projektu, text scénáře beze změny.`
       : `Ve větvi „${name}“ není nic nového ke sloučení.`
     : n.script
       ? `Větev „${name}“ je sloučená – ${countsText(n)}.`

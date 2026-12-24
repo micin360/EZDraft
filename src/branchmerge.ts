@@ -464,6 +464,10 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   const insertBranch: Block[] = [];
   for (const it of plan.items) {
     const c = used.get(it.key)!;
+    // The main version's text stays: its alternates too – the one the branch took into its script would be nowhere (#580).
+    if (it.main && it.kind !== 'move' && outcomeOf(it, c) !== 'script') {
+      for (const a of plan.main.alts ?? []) if (a.b === it.id && !alts.some((x) => x.id === a.id)) alts.push(clone(a));
+    }
     if (it.kind === 'add' && c === 'reject') remove(it.id);
     else if (it.kind === 'chg' && c === 'reject' && it.main) {
       replace(it.main);
