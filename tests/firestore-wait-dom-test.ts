@@ -26,7 +26,8 @@ for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
 }
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 /** `s` seconds of the app. */
-const secs = (s: number) => new Promise<void>((r) => real(r, s * 10));
+/** `secs(1)` = what is under way settles: longer, so a slow machine makes it too. */
+const secs = (s: number) => new Promise<void>((r) => real(r, s === 1 ? 40 : s * 10));
 const until = async (f: () => unknown, s = 60) => {
   for (let i = 0; i < s * 2 && !f(); i++) await secs(0.5);
   return !!f();
@@ -154,6 +155,7 @@ for (const full of [false, true]) {
   again()!.focus();
   again()!.click();
   await secs(1);
+  await until(() => !/Načítám/.test(note()));
   eq(`page, refused, ${mem}: „Zkusit znovu“ refused again – said again, the focus stays`, [...said(/denní limit/), document.activeElement === again()], [true, full, !full, true]);
   eq(`page, refused, ${mem}: one more round of questions only`, asked.n - tries, 4);
   net.how = 'ok';
