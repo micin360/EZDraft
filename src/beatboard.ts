@@ -437,7 +437,7 @@ export class BeatBoard {
       root: this.inspector,
       items: () => (this.insBody.childElementCount ? [this.inspector] : []),
       key: () => `${this.shownSel?.kind ?? ''}:${this.shownSel?.id ?? ''}`,
-      there: () => !!this.selected(this.shownSel),
+      there: (kind, id) => !!id && !!this.selected({ kind, id } as Selection),
       project: () => ({ mergeConflicts: this.ev.conflicts?.() }),
       draw: () => this.renderInspector(),
       drawsAround: true,

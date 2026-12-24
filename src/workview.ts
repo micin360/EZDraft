@@ -125,15 +125,13 @@ export class WorkView {
     actions.append(close);
     form.append(t, this.lock, this.body, actions);
     d.append(form);
-    const parts = (x: HTMLElement) => x.dataset.item!.split(/:(.*)/s);
     this.left = new LeftBehind({
       root: this.body,
       items: () => this.body.querySelectorAll<HTMLElement>('[data-item]'),
       key: (x) => x.dataset.item!,
-      there: (x) => {
+      there: (kind, id) => {
         const w = workOf(this.host.project());
-        const [kind, id] = parts(x);
-        return (kind === 'task' ? w.tasks : w.statuses).some((y) => y.id === id);
+        return (kind === 'task' ? w.tasks : w.statuses).some((x) => x.id === id);
       },
       project: () => this.host.project(),
       draw: () => {

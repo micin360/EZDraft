@@ -284,16 +284,12 @@ export class ResearchView {
     private bar?: HTMLElement,
   ) {
     root.classList.add('research');
-    const keyOf = (x: HTMLElement) => (x.dataset.note ? `note:${x.dataset.note}` : x.dataset.ref ? `ref:${x.dataset.ref}` : `${this.tab === 'refs' ? 'ref' : 'note'}:${x.dataset.id}`);
     this.left = new LeftBehind({
       root,
       items: () => root.querySelectorAll<HTMLElement>('[data-note], [data-ref]'),
       list: () => root.querySelectorAll<HTMLElement>('.rs-item[data-id]'),
-      key: keyOf,
-      there: (x) => {
-        const [kind, id] = [keyOf(x).split(':')[0], x.dataset.note ?? x.dataset.ref ?? x.dataset.id!];
-        return !!(kind === 'ref' ? refById(this.host.project(), id) : noteById(this.host.project(), id));
-      },
+      key: (x) => (x.dataset.note ? `note:${x.dataset.note}` : x.dataset.ref ? `ref:${x.dataset.ref}` : `${this.tab === 'refs' ? 'ref' : 'note'}:${x.dataset.id}`),
+      there: (kind, id) => !!(kind === 'ref' ? refById(this.host.project(), id) : noteById(this.host.project(), id)),
       project: () => this.host.project(),
       draw: () => {
         this.history.seal();

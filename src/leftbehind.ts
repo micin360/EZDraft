@@ -17,8 +17,8 @@ export interface LeftBehindOptions {
   list?(): Iterable<HTMLElement>;
   /** `<kind>:<id>` of an item (of the list) – it is found by it again after the view is drawn. */
   key(item: HTMLElement): string;
-  /** Whether the item is in the project. */
-  there(item: HTMLElement): boolean;
+  /** Whether the item is in the project (`kind` and `id` of its key). */
+  there(kind: string, id: string): boolean;
   /** Its conflicts: a text kept there says so itself. */
   project(): Pick<Project, 'mergeConflicts'>;
   /** Draws the view (or the part with the item) again. */
@@ -75,6 +75,11 @@ export class LeftBehind {
   /** Drawing now, or a change made here is being saved: nothing is taken for a collaborator's deletion. */
   private quiet = 0;
 
+  private there(key: string): boolean {
+    const at = key.indexOf(':');
+    return this.o.there(key.slice(0, at), key.slice(at + 1));
+  }
+
   constructor(private o: LeftBehindOptions) {
     // (In the capture phase: before the field's own handlers, which may draw the view.)
     o.root.addEventListener(
@@ -122,9 +127,9 @@ export class LeftBehind {
    */
   mark(): boolean {
     if (this.quiet) return false;
-    for (const [el, g] of this.gone) if (!el.isConnected || this.o.key(el) !== g.key || this.o.there(el)) this.gone.delete(el);
+    for (const [el, g] of this.gone) if (!el.isConnected || this.o.key(el) !== g.key || this.there(g.key)) this.gone.delete(el);
     const all = [...this.o.items()];
-    for (const el of all) if (!this.gone.has(el) && !this.o.there(el)) this.gone.set(el, { key: this.o.key(el), near: this.around(el, all) });
+    for (const el of all) if (!this.gone.has(el) && !this.there(this.o.key(el))) this.gone.set(el, { key: this.o.key(el), near: this.around(el, all) });
     const a = typingTarget();
     const from = this.itemOf(a);
     if (!a || !from || a !== document.activeElement || (this.o.writing ? this.o.writing(a) : a.matches(FIELD))) return false;
@@ -136,9 +141,9 @@ export class LeftBehind {
     const kind = (k: string) => k.slice(0, k.indexOf(':'));
     const list = this.o.list ? [...this.o.list()] : all;
     const at = list.findIndex((x) => x === el || (!!this.o.list && this.o.key(x) === key));
-    const near = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0)).reverse()].filter((x) => this.o.there(x) && kind(this.o.key(x)) === kind(key));
+    const near = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0)).reverse()].filter((x) => this.there(this.o.key(x)) && kind(this.o.key(x)) === kind(key));
     const beside = near.filter((x) => x.parentElement === el.parentElement);
-    const over = all.filter((x) => x !== el && x.contains(el) && this.o.there(x)).reverse();
+    const over = all.filter((x) => x !== el && x.contains(el) && this.there(this.o.key(x))).reverse();
     return [...beside, ...over, ...near.filter((x) => !beside.includes(x))].map((x) => this.o.key(x));
   }
 
@@ -153,9 +158,16 @@ export class LeftBehind {
     const a = typingTarget();
     // Another window, the palette over the field: it is not left.
     if (field && a === field && from.contains(a)) return false;
+    // (With the deleted items in it: a text written into a strip of a deleted day is kept under the strip.)
+    const ids = new Set([...this.gone].filter(([el]) => from.contains(el)).map(([, x]) => x.key.slice(x.key.indexOf(':') + 1)));
     this.gone.delete(from);
-    // Another item is shown in the panel meanwhile, or it was brought back (a collaborator's Zpět).
-    if (from.isConnected && (this.o.key(from) !== g.key || this.o.there(from))) return false;
+    // Brought back meanwhile (a collaborator's Zpět).
+    if (this.there(g.key)) return false;
+    // Another item was chosen into the panel meanwhile: the deleted one is off the screen.
+    if (from.isConnected && this.o.key(from) !== g.key) {
+      this.say(ids);
+      return false;
+    }
     // Into another deleted item: not to be written in either.
     const inside = !!a && (from.contains(a) || this.holds(a));
     const nowhere = !a || a === document.body;
@@ -168,12 +180,15 @@ export class LeftBehind {
     }
     const now = document.activeElement;
     if (inside || (near && (!now || now === document.body))) this.focusNear(g.near);
-    const id = g.key.slice(g.key.indexOf(':') + 1);
-    // A text that was kept says so itself (`lost`, goneedit.ts – it may come a moment later).
-    setTimeout(() => {
-      if (!this.o.project().mergeConflicts?.some((c) => c.kind === 'deleted' && c.state === 'open' && c.place?.item === id)) announce(GONE_UNDER_CARET);
-    }, 0);
+    this.say(ids);
     return true;
+  }
+
+  /** Said once – a text that was kept says so itself (`lost`, goneedit.ts – it may come a moment later). */
+  private say(ids: ReadonlySet<string>) {
+    setTimeout(() => {
+      if (!this.o.project().mergeConflicts?.some((c) => c.kind === 'deleted' && c.state === 'open' && ids.has(c.place?.item ?? ''))) announce(GONE_UNDER_CARET);
+    }, 0);
   }
 
   private focusNear(keys: string[]) {

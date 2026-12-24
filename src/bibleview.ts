@@ -148,13 +148,12 @@ export class BibleView {
     bar?: HTMLElement,
   ) {
     root.classList.add('bible');
-    const there = (id: string | undefined) => this.bible.entities.some((e) => e.id === id);
     this.left = new LeftBehind({
       root,
       items: () => (this.detailEl.querySelector('.bible-detail-head') ? [this.detailEl] : []),
       list: () => this.listEl.querySelectorAll<HTMLElement>('.bible-item'),
       key: (x) => `entity:${(x === this.detailEl ? this.selected : x.dataset.id) ?? ''}`,
-      there: (x) => there((x === this.detailEl ? this.selected : x.dataset.id) ?? undefined),
+      there: (_kind, id) => this.bible.entities.some((e) => e.id === id),
       project: () => this.host.project(),
       draw: () => {
         if (!this.listEl.contains(document.activeElement)) this.renderList(); // (else the focus would be lost)

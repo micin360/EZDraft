@@ -209,6 +209,21 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
   q$<HTMLButtonElement>(root, '[data-day="d6"] button').focus();
   dropDay('d6');
   eq('a button in the deleted day: gone at once, the focus beside', [!!q$(root, '[data-day="d6"]'), within('[data-day="d7"]')], [false, true]);
+  // A banner's text written in a day deleted whole: kept under the banner, said once.
+  p.schedule.days.unshift({ ...day(5), id: 'dB', items: [{ id: 'ob', isBanner: true, bannerKind: 'note', label: 'Oběd' } as never] });
+  v.setVisible(true);
+  {
+    p.mergeConflicts = [];
+    told.length = 0;
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    const label = q$<HTMLInputElement>(root, '[data-id="ob"] input');
+    label.focus();
+    dropDay('dB');
+    type(label, 'Oběd od B');
+    await tab(label, f('dB')[0]);
+    eq('a banner of a deleted day: gone with the day, its text kept, said once', [!!q$(root, '[data-day="dB"]'), kept(), told, await saidSince(n)], [false, [['strips', 'label', 'Oběd od B']], [DELETED_EDIT_MSG], 0]);
+  }
   // From one deleted day into another deleted one.
   p.schedule.days.push(day(8), day(9));
   v.setVisible(true);
@@ -411,6 +426,23 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     list(ids[3]).click();
     await settle();
     eq('… another entry clicked: shown without a question, the text kept', [q$<HTMLInputElement>(root, '.bible-detail input[name="name"]')?.value, !!document.querySelector('dialog[open]'), kept()], ['Dana', false, [['bible', 'description', 'psáno do smazané']]]);
+  }
+  // Nothing written, another entry clicked: said too.
+  {
+    const e = newEntity('character', 'Eva');
+    p.bible.entities.push(e);
+    await v.focus(e.id);
+    await settle();
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    fields()[0].focus();
+    remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
+    document.dispatchEvent(new Event('pointerdown'));
+    list(ids[3]).focus();
+    document.dispatchEvent(new Event('pointerup'));
+    list(ids[3]).click();
+    await settle();
+    eq('… nothing written, another entry clicked: shown, said once', [q$<HTMLInputElement>(root, '.bible-detail input[name="name"]')?.value, await saidSince(n)], ['Dana', 1]);
   }
   root.remove();
 }

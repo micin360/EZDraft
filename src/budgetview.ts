@@ -69,7 +69,7 @@ export class BudgetView {
       items: () => root.querySelectorAll<HTMLElement>('[data-row]'),
       key: (x) => `row:${x.dataset.entity ?? x.dataset.row}`,
       // A line from the Bible without its rate only goes with the next drawing: its entry is there.
-      there: (x) => (x.dataset.entity ? this.host.project().bible.entities.some((e) => e.id === x.dataset.entity) : this.budget.items.some((i) => i.id === x.dataset.row)),
+      there: (_kind, id) => this.budget.items.some((x) => x.id === id) || this.host.project().bible.entities.some((x) => x.id === id),
       project: () => this.host.project(),
       draw: () => this.render(),
       home: () => focusView(root, 'Rozpočet'),

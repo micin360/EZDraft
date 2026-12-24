@@ -110,11 +110,8 @@ export class Stripboard {
     this.left = new LeftBehind({
       root,
       items: () => root.querySelectorAll<HTMLElement>('.sched-day, .strip'),
-      key: (x) => (x.dataset.day ? `day:${x.dataset.day}` : `strip:${x.dataset.id}`),
-      there: (x) =>
-        x.dataset.day
-          ? !!this.dayNow(x.dataset.day)
-          : !!this.stripNow(x.dataset.id!) || (x.dataset.id === x.dataset.scene && this.host.scenes().some((s) => s.id === x.dataset.scene)),
+      key: (x) => (x.dataset.day ? `day:${x.dataset.day}` : `${x.dataset.id === x.dataset.scene ? 'bank' : 'strip'}:${x.dataset.id}`),
+      there: (kind, id) => (kind === 'day' ? !!this.dayNow(id) : kind === 'strip' ? !!this.stripNow(id) : this.host.scenes().some((s) => s.id === id)),
       project: () => this.host.project(),
       draw: () => this.render(),
       home: () => focusView(root, 'Natáčení'),

@@ -154,7 +154,7 @@ export class ShotView {
       root,
       items: () => root.querySelectorAll<HTMLElement>('[data-shot]'),
       key: (x) => `shot:${x.dataset.shot}`,
-      there: (x) => shotsOf(this.host.project()).some((s) => s.id === x.dataset.shot),
+      there: (_kind, id) => shotsOf(this.host.project()).some((s) => s.id === id),
       project: () => this.host.project(),
       draw: () => {
         this.history.seal();
