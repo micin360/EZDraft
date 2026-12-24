@@ -13,13 +13,15 @@ const eq = (name: string, a: unknown, b: unknown) => {
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
+/** Without the marks that keep a name's direction. */
+const plain = (m: unknown) => String(m).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
 /** The dialogs (an answer the user must see). */
 const alerts: string[] = [];
-for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) t.alert = (m: unknown) => void alerts.push(String(m).replace(/[\u2066-\u2069]/g, ''));
+for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) t.alert = (m: unknown) => void alerts.push(plain(m));
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 const { SyncEngine } = await import('../src/cloud/engine');
 const { connectivity } = await import('../src/local/connectivity');
-const { getDoc, shareKey, titleKey } = await import('../src/local/db');
+const { getDoc, shareKey, titleKey, updateDoc } = await import('../src/local/db');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 const { renameCloudProject } = await import('../src/cloud/firestore');
@@ -63,7 +65,7 @@ const team = (over: object = {}) => {
 };
 const fire = await (await import('./fakes/firebase')).firebase();
 
-type Priv = { user: unknown; info: { title: string; member?: string | null } | null; accountTurn: number };
+type Priv = { setUser(u: unknown): void; user: unknown; info: { title: string; member?: string | null } | null; accountTurn: number };
 async function side(user: typeof OWNER) {
   as(user);
   for (const id of ['account', 'presence', 'cloud-status']) {
@@ -96,7 +98,7 @@ async function side(user: typeof OWNER) {
     projectName: () => (own ? me.file : 'nikdy'),
     asFileName: (s: string) => s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim(),
     renameFile: (n: string) => void me.files.push(n),
-    say: (t: string) => void me.said.push(t.replace(/[\u2066-\u2069]/g, '')),
+    say: (t: string) => void me.said.push(plain(t)),
   };
   const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
   const dialogs = document.querySelectorAll<HTMLDialogElement>('dialog.cloud-dialog');
@@ -218,6 +220,18 @@ await rename(admin, 'Později');
 eq('renamed in the very moment of sending: the same', [title(), admin.priv.info?.title, alerts.length], ['Dřív', 'Dřív', 1]);
 await rename(admin, 'Znovu');
 eq('… chosen again: renamed for everybody', [title(), seen()], ['Znovu', everywhere('Znovu')]);
+
+// The same name chosen by two: nothing to refuse
+eq('… the name it has already: no refusal', await renameCloudProject(pid, 'Znovu', ['Dávno'], ADMIN).then(() => 'ok', (e: Error) => e.name), 'ok');
+// Another window of the account chose again while this one was sending: its choice waits, and is sent next
+clear();
+txBetween.fn = () => void updateDoc(titleKey(ADMIN.uid, pid), () => ({ info: { title: 'Z druhého okna', from: ['Znovu', 'Z prvního'], id: 'jiné' } }));
+await rename(admin, 'Z prvního');
+eq('chosen again in another window while sending: that one still waits', [title(), await waits(admin)], ['Z prvního', true]);
+await net(false);
+await net(true);
+eq('… and is sent next', [title(), await waits(admin), alerts], ['Z druhého okna', false, []]);
+await rename(admin, 'Znovu');
 
 // ---- no connection
 clear();
@@ -382,6 +396,19 @@ await owner.ctrl.openCloud(pid, true);
 await settle(20);
 (F as { getDoc: unknown }).getDoc = getDocWas;
 eq('renamed between the two reads: the new name is shown', [gets >= 2, title(), owner.priv.info?.title], [true, 'Mezi čteními', 'Mezi čteními']);
+
+// ---- signed out before it was sent
+as(ADMIN);
+await net(false);
+await rename(admin, 'Po přihlášení');
+admin2.priv.user = null;
+admin.priv.setUser(null);
+await net(true);
+eq('signed out: not sent, kept', [title(), await waits(admin)], ['Mezi čteními', true]);
+admin.priv.setUser(ADMIN);
+await settle(20);
+eq('… sent when the account is signed in again', [title(), await waits(admin)], ['Po přihlášení', false]);
+admin2.priv.user = ADMIN;
 
 // ---- the sharing ended meanwhile
 as(ADMIN);

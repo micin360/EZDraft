@@ -117,7 +117,16 @@ function fakeEl(): FakeEl {
     set: (o, k, v) => ((o[k as string] = v), true),
   });
 }
-(globalThis as unknown as { document: unknown }).document = { getElementById: () => fakeEl(), createElement: () => fakeEl(), createTextNode: (t: string) => ({ textContent: t }), body: fakeEl() };
+/** The page with the regions of `announce()` in it. */
+const fakeBody = (): FakeEl => {
+  const say = fakeEl();
+  say.classList = { contains: (c: string) => c === 'sr-say' };
+  say.children = [fakeEl(), fakeEl()];
+  const body = fakeEl();
+  body.children = [say];
+  return body;
+};
+(globalThis as unknown as { document: unknown }).document = { getElementById: () => fakeEl(), createElement: () => fakeEl(), createTextNode: (t: string) => ({ textContent: t }), querySelectorAll: () => [], body: fakeBody() };
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => void told.push(String(m));
 (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
 

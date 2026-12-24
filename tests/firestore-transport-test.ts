@@ -281,10 +281,11 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
     const members: (string | null)[] = [];
+    const titles: string[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
-    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
+    await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m), title: (s) => void titles.push(s) }, () => new Uint8Array());
     await wait(10);
-    return { t, got, members };
+    return { t, got, members, titles };
   };
   const listening = docListening();
 
@@ -472,7 +473,11 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const project = (pid: string) => F.doc(db, 'projects', pid);
     visit('p566a');
     {
-      const { t, got } = await watch('p566a', false);
+      const { t, got, titles } = await watch('p566a', false);
+      eq('#660: the title the server has is told when connected', titles[0], 'Film');
+      await F.updateDoc(project('p566a'), { title: 'Jiný film' });
+      await wait(10);
+      eq('#660: renamed – a link guest is told from the project document', titles.at(-1), 'Jiný film');
       eq('#566 3: a link guest listens to its project document (not to a team)', [docListened.includes('projects/p566a'), docListened.includes('teams/p566a')], [true, false]);
       await F.updateDoc(project('p566a'), { updatedAt: 2 }); // a colleague's edit touches it: nothing to tell
       await wait(20);
