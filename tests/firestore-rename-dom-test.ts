@@ -23,7 +23,7 @@ const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 const { renameCloudProject } = await import('../src/cloud/firestore');
 
-const person = (uid: string, name: string) => ({ uid, name, email: `${uid}@example.com`, photo: null, verified: true });
+const person = (uid: string, name: string) => ({ uid, name, email: `${uid}@example.com`, photo: null, verified: true, password: true, google: false });
 const OWNER = person('own', 'Alena');
 const ADMIN = person('adm', 'Bohdan');
 const EDITOR = person('edi', 'Cyril');

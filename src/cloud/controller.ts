@@ -9,7 +9,7 @@
  *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
-import { OnceSaid } from '../announce';
+import { announce, OnceSaid } from '../announce';
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project, uid as newId } from '../types';
 import { groupMarks } from '../textmarks';
@@ -1981,6 +1981,7 @@ export class CloudController {
     done();
     const left = (await getDoc(titleKey(uid, pid)))?.info as PendingTitle | undefined;
     if (left?.id === id && this.user?.uid === uid) this.say(`Sdílený název ${quoted(title)} se zatím neodeslal. Odešle se sám, až bude spojení se serverem.`);
+    else if (this.info?.pid === pid && this.info.title === title) announce(`Sdílený projekt se teď jmenuje ${quoted(title)}.`);
     this.titleView?.();
   }
 
@@ -2080,7 +2081,6 @@ export class CloudController {
   private titleSection(info: SessionInfo, head: HTMLElement): HTMLElement {
     const box = h('div', 'share-name');
     const text = h('p', 'muted small');
-    text.setAttribute('role', 'status');
     const row = h('div', 'share-row');
     const owner = info.role === 'owner';
     const rename = btn('btn', 'Přejmenovat…');
@@ -2106,11 +2106,6 @@ export class CloudController {
     else row.append(rename);
     box.append(text, row);
     const draw = async () => {
-      const h2 = `Sdílet „${info.title}“`;
-      if (head.textContent !== h2) {
-        head.textContent = h2;
-        head.removeAttribute('aria-label');
-      }
       const wanted = await this.wantedTitle(info.pid!, info.title);
       const waits = wanted !== info.title ? `Nový název ${quoted(wanted)} čeká na odeslání.` : '';
       const name = this.host.projectName?.() ?? '';
@@ -2122,7 +2117,11 @@ export class CloudController {
       box.hidden = text.hidden && row.hidden;
     };
     box.hidden = owner;
-    this.titleView = () => void draw();
+    const heading = this.titleView;
+    this.titleView = () => {
+      heading?.();
+      void draw();
+    };
     void draw();
     return box;
   }
@@ -2694,6 +2693,12 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
+      this.titleView = () => {
+        const h2 = `Sdílet „${info.title}“`;
+        if (head.textContent === h2) return;
+        head.textContent = h2;
+        head.removeAttribute('aria-label');
+      };
       if (manage) head.after(this.titleSection(info, head));
       // Failed after the dialog closed: said only to the account that did it.
       const { accountTurn } = this;
