@@ -273,6 +273,28 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
 }
 
+// Typed into a paragraph whose switch came already and is not shown yet.
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const before of [false, true]) {
+    const [a, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ca, cb);
+    const p = read(a);
+    if (before) {
+      type(`${O} Jedna.`)(p);
+      push(a, p);
+    }
+    change(b, take('v1'));
+    send(b, a);
+    const n = blk(p).text;
+    type(`${n} Dvě.`)(p);
+    push(a, p);
+    type(`${n} Dvě. Tři.`)(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(`clients ${ca}/${cb}: typed over a switch not shown yet${before ? ', typed before it came too' : ''}`, [blk(r).text, alts(r).sort(), recs(r), a.said, b.said, all(a) === all(b)], [V[1], [V[0], `${n} Dvě. Tři.`].sort(), [], ['text a2'], [], true]);
+  }
+}
+
 // Two switched, a third one moved or wrote.
 for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
   for (const same of [true, false]) {

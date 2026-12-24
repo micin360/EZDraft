@@ -705,6 +705,32 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     return out;
   };
+  /**
+   * Written here (`was` -> `text`) into a paragraph where a collaborator took in an alternate meanwhile, not shown here
+   * yet: the words belong to the version it put away. false = that was not so (or it is nowhere).
+   */
+  const typedAway = (m: Y.Map<unknown>, id: string, was: string, text: string, spans: readonly Span[] | undefined): boolean => {
+    const yt = m.get('text');
+    if (!(yt instanceof Y.Text) || yt.toString() === was || !switchOn(m) || text.length > ALT_TEXT_MAX) return false;
+    const alts = doc.getMap<string>('alt');
+    const find = () => {
+      const put = new Set([...(byId.get(id) ?? [])].map((key) => known.get(key)?.e?.s?.p));
+      return [...alts.entries()].find(([x, raw]) => put.has(x) && wellFormed(str(obj(raw)?.text)) === was);
+    };
+    let at = find();
+    // (What was typed before it came belongs there too, that is seen to first.)
+    if (!at && shots().length) {
+      marked = true;
+      settle();
+      at = find();
+    }
+    if (!at) return false;
+    const { fm: _f, ...rest } = obj(at[1])!;
+    const fm = spans ? spansRecord(spans, text.length) : undefined;
+    alts.set(at[0], stableStringify({ ...rest, text, ...(fm ? { fm } : {}) }));
+    if (!said.has(id)) said.set(id, 'text');
+    return true;
+  };
   /** The footnotes are in an alternate now – unless they stand in the script too. */
   const leave = (list: readonly NoteAt[]) => {
     if (!list.length) return;
@@ -2045,5 +2071,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedNotes, gone, took, placed, split, joined, back, isSwitchType, shownAs, said };
+  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedNotes, gone, took, typedAway, placed, split, joined, back, isSwitchType, shownAs, said };
 }
