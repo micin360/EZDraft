@@ -888,7 +888,8 @@ async function deliverDriveRound(
       if (by) for (const k of known) if ((!k.raw || named(by, k.h)) && contains(by, k, own) && (from = await k.content()) !== null) break;
       if (by && from === null) from = (await readOrGiveUp(`${a.uid}:${fileId}:from`, a.uid, () => commonVersion(fileId, by.anc, known, io, pos.marks!))).content;
       // The base is from before the marks, the versions named begin later: made from the base, as before D-230.
-      // (A file uploaded by hand over marked ones isn't such: not named = overwritten, unless those named all came later.)
+      // (A file uploaded by hand over marked ones isn't such: not named = overwritten, unless none of those named was there before it – taken
+      // for later ones then: ten saves after an ordinary one look the same.)
       const over = Object.values(baseV?.seen ?? {});
       const later = by && by.anc.length >= MAX_ANC && !by.anc.some((h) => over.some((x) => h.startsWith(x.h)));
       if (by && from === null && baseV?.raw && (!over.length || later)) from = base!.content!;
@@ -960,6 +961,8 @@ async function deliverDriveRound(
       // The version both come from isn't on this device any more (or a newer app wrote it): kept whole.
       await keepOverflowCopy(fileId, got, `rev-${m.h}`, io, OVERWRITTEN_COPY_WHY);
       notes = await copyNotes(fileId);
+      // Done with, also when this delivery ends before the upload (another one can't be read just now).
+      if (!unrecorded) await putBase(fileId, a, at, push());
     }
   }
   // … joined into every upload until one has them – a failed upload or a newer snapshot never loses

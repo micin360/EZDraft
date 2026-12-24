@@ -715,6 +715,48 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   eq('no revision can be read for the common version: the other one kept as a copy in the end', [tries, io.copies.length, textOf(io.copies[0]).includes('CIZI'), missing(['MOJE', 'DAL'], drive.content)], [5, 1, true, []]);
 }
 {
+  // Two overwritten saves, what they were made from can't be read: each kept as a copy once, then delivered.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  const io = drive.io();
+  const upload = io.upload;
+  let once = true;
+  let forget = false;
+  io.upload = async (i, c, p) => {
+    if (once) {
+      once = false;
+      await writeOver(drive, start, 'b3', 'CIZI1', 'dcizi1z');
+      await writeOver(drive, start, 'b3', 'CIZI2', 'dcizi2z');
+    }
+    const done = await upload(i, c, p);
+    // The version all come from is not on the device by the time it is needed.
+    forget = true;
+    return done;
+  };
+  // The versions wanted are among the ones this device names, their revision fails every time.
+  const revision = io.revision!;
+  let fail = '';
+  io.revision = async (f, r) => {
+    const c = await revision(f, r);
+    if (c === fail) throw new DriveError('Chyba serveru.', 500);
+    return c;
+  };
+  fail = start;
+  let tries = 0;
+  const revisions = io.revisions!;
+  io.revisions = async (f) => {
+    if (forget) await db.transaction('rw', db.docs, () => H.dropHistory('u0', id));
+    return revisions(f);
+  };
+  while (tries < 40 && !(await a.deliver(io))) tries++;
+  eq('two overwritten saves without a common version: each a copy once, delivered in the end', [tries < 40, io.copies.length, ['CIZI1', 'CIZI2'].filter((w) => !io.copies.some((c) => textOf(c).includes(w))), missing(['MOJE'], drive.content)], [true, 2, [], []]);
+}
+{
   // Two own saves gone (a late write, then a file uploaded by hand); opened again: a version kept on the device
   // that the work doesn't contain is never what the other one is merged against.
   const id = file(++fileN);
