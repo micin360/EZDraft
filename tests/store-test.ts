@@ -10,6 +10,7 @@ import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
 import { APP_LEVEL, follows, nextRev } from '../src/caps';
 import { CAREFUL_SENTENCE, TAKEN_SENTENCE } from '../src/local/merge';
+import { readProjectFile } from './css-util';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { valueHash } from '../src/conflicts';
 
@@ -301,7 +302,7 @@ globalThis.fetch = (() => {
 const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
-const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
+const { localLockKey, lockName, NO_ANSWER, ProjectLocks } = await import('../src/local/projectlock');
 const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
 const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved, RESTORED_COPY_WHY, contentMark } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
@@ -5061,6 +5062,415 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   }
   writeGate = null;
   onStat = null;
+}
+
+// ==================================================================== #581 (D-203): a shared project's local file is edited by one window
+// Each window = the real store and the real opener (ProjectOpener) with their own lock client. `live` = what
+// main.ts afterOpen / afterHandOver do with the live copy: joined only when the window may edit.
+{
+  const { OpenAttempts, ProjectOpener } = await import('../src/opening');
+  const lh = new FakeLockHub();
+  const lb = new FakeBusHub();
+  const make = (id: string, ackMs = 10_000) => {
+    const w = { shown: newProject(), live: false, copies: [] as string[], states: [] as string[], back: 0, dirty: false, notes: [] as string[], bible: false };
+    const st: InstanceType<typeof ProjectStore> = new ProjectStore(
+      {
+        project: () => w.shown,
+        changed() {},
+        setRev: (rev) => void (w.shown.rev = rev),
+        applyMerged: (_s, m) => void (w.shown = { ...m, ...(w.shown.share ? { share: w.shown.share } : {}) }),
+        mergeNotice() {},
+        lockChanged: () => void w.states.push(st?.lockState ?? 'none'),
+        editingBack: () => void w.back++,
+        afterHandOver: async () => void (w.live = false),
+        prepareHandOver: () => (w.bible ? 'rozepsaná položka Bible' : null),
+        saveConflictCopy: async (p) => {
+          w.copies.push(p.blocks.map((b) => b.text).join('|'));
+          return { name: 'kopie', content: JSON.stringify(p) };
+        },
+      },
+      undefined,
+      { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs, readyMs: 10_000, acquireMs: 5000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 2000 },
+    );
+    const attempts = new OpenAttempts({ project: () => w.shown, store: st });
+    const opener = new ProjectOpener({
+      store: st,
+      backups: { start: async () => null, take: async () => null, list: async () => [] } as never,
+      attempts,
+      writer: { continueFrom() {}, hold: () => () => undefined } as never,
+      load: (p) => void (w.shown = p),
+      afterOpen: () => void (w.live = !st.readOnly && !!w.shown.share),
+      beforeSwitch: async () => {
+        if (st.pending && !(await st.saveCurrent())) return false;
+        w.live = false;
+        return true;
+      },
+      setDirty: (d) => void (w.dirty = d),
+      setPendingShared() {},
+      notify: (m) => void w.notes.push(m),
+      addRecent() {},
+      errMsg: (e) => (e instanceof Error ? e.message : String(e)),
+    });
+    const type = (text: string) => {
+      w.shown = { ...w.shown, blocks: [...w.shown.blocks, { id: `u${++clock}`, type: 'action', text }] };
+      st.changed();
+    };
+    /** main.ts cmdTakeOver, the store's part and the loading. */
+    const take = async (force = false) => {
+      const loc = st.loc as { dir: string; file: string };
+      const r = force ? await st.forceTakeOver() : await st.takeOver();
+      return r.ok ? opener.reloadTakenOver(loc, st.name) : r.why;
+    };
+    /** main.ts setShare. */
+    const share = (on: boolean) => {
+      if (on) w.shown.share = { pid: 'pLok', owner: 'uT' };
+      else delete w.shown.share;
+      st.changed();
+      if (!on) return st.unshared();
+    };
+    return { w, st, opener, type, take, share, id };
+  };
+  const n = (c: string | undefined, t: string) => (c ? (JSON.parse(c) as Project).blocks.filter((b) => b.text === t).length : 0);
+  const shows = (x: ReturnType<typeof make>, t: string) => x.w.shown.blocks.filter((b) => b.text === t).length;
+  const shareOf = (path: string) => (JSON.parse(files.get(path)!) as Project).share?.pid ?? null;
+  const editLock = (path: string) => lh.holder(lockName.edit(localLockKey(path, ''))) ?? null;
+  const file = (name: string, shared = true) => {
+    const p = projectNamed(name, 'Základ.');
+    if (shared) p.share = { pid: 'pLok', owner: 'uT' };
+    const path = pathOf(name);
+    writeFile(path, JSON.stringify(p));
+    return path;
+  };
+  const until = async (what: string, cond: () => boolean) => {
+    const end = Date.now() + 10_000;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error(`#581 never reached: ${what}`);
+      await wait(2);
+    }
+  };
+
+  // S1: from the Projects page in the second window – read-only, not live, nothing written; then taken over
+  {
+    const path = file('Sdileny');
+    const [A, B] = [make('SA1'), make('SB1')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    eq('#581 S1: the first window edits live, the second is read-only and not live', [A.st.lockState, A.w.live, B.st.lockState, B.st.readOnly, B.w.live, editLock(path)], ['own', true, 'elsewhere', true, false, 'SA1']);
+    const before = files.get(path);
+    B.type('B by psalo.');
+    eq('#581 S1: the read-only window saves nothing', [await B.st.save(), B.st.pending, files.get(path) === before], [false, false, true]);
+    eq('#581 S1: … and is not renamed', await B.st.rename('Jinak').then(() => 'renamed', (e: Error) => e.message.includes('jiném okně')), true);
+    A.type('Rozepsáno v A.');
+    eq('#581 S1: taken over', await B.take(), null);
+    eq('#581 S1: B edits live with what A saved last, A is read-only and left the live copy', [B.st.lockState, B.w.live, shows(B, 'Rozepsáno v A.'), shows(B, 'B by psalo.'), A.st.lockState, A.st.lockNote, A.w.live], ['own', true, 1, 0, 'elsewhere', 'handed', false]);
+    B.type('Píše B.');
+    A.type('A už nepíše.');
+    eq('#581 S1: only B writes the file', [await A.st.save(), await B.st.save(), n(files.get(path), 'Píše B.'), n(files.get(path), 'A už nepíše.'), n(files.get(path), 'Rozepsáno v A.'), shareOf(path)], [false, true, 1, 0, 1, 'pLok']);
+    // B opens another project: A may continue – only offered, never by itself
+    await B.opener.openPath(file('Jiny', false));
+    await until('free', () => A.st.lockState === 'free');
+    eq('#581 S1: the other window left – offered only', [A.st.readOnly, A.w.live, editLock(path)], [true, false, null]);
+    eq('#581 S1: „Pokračovat v úpravách“ loads the last version', [await A.take(), A.st.lockState, A.w.live, shows(A, 'Píše B.')], [null, 'own', true, 1]);
+  }
+
+  // S2: a local file that is not shared – every window edits, as before (D-074)
+  {
+    const path = file('Nesdileny', false);
+    const [A, B] = [make('SA2'), make('SB2')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    A.type('ALFA');
+    B.type('BETA');
+    eq('#581 S2: not shared – both edit and merge (D-074), no lock', [A.st.lockState, B.st.lockState, await A.st.save(), await B.st.save(), n(files.get(path), 'ALFA'), n(files.get(path), 'BETA'), editLock(path)], ['none', 'none', true, true, 1, 1, null]);
+  }
+
+  // S3: windows restored at the start (#369): each opens its own backup of the same project
+  {
+    const path = file('Obnova');
+    const [A, B, C] = [make('SA3'), make('SB3'), make('SC3')];
+    const loc = { kind: 'local' as const, dir: `${ROOT}/Obnova`, file: 'Obnova.aidraft.json' };
+    const data = () => ({ project: JSON.parse(files.get(path)!), loc, name: 'Obnova', dirty: false, pending: false, at: 1 }) as never;
+    const [ra, rb] = await Promise.all([A.opener.openBackupData(data()), B.opener.openBackupData(data())]);
+    eq('#581 S3: two windows restored at once – exactly one edits, the other read-only', [ra.r, rb.r, [A.st.lockState, B.st.lockState].sort()], [true, true, ['elsewhere', 'own']]);
+    // Its file can't be read (gone from here), the project edited elsewhere: unsaved work of the backup never waits read-only
+    const own = projectNamed('Obnova', 'Neuloženo v záloze.');
+    own.share = { pid: 'pLok', owner: 'uT' };
+    const text = files.get(path)!;
+    files.delete(path);
+    const rc = await C.opener.openBackupData({ project: own, loc, name: 'Obnova', dirty: false, pending: true, at: 1 } as never);
+    files.set(path, text);
+    eq('#581 S3: a backup with unsaved work opens unsaved, as a copy without the sharing', [rc.r, rc.detached, C.st.loc.kind, C.w.dirty, C.w.shown.share ?? null, shows(C, 'Neuloženo v záloze.')], [true, 'differs', 'memory', true, null, 1]);
+  }
+  // … and one bound without its file being read takes the lock when it is free
+  {
+    const D = make('SD3');
+    const p = projectNamed('Pryc', 'Ze zálohy.');
+    p.share = { pid: 'pLok', owner: 'uT' };
+    await D.opener.openBackupData({ project: p, loc: { kind: 'local', dir: `${ROOT}/Pryc`, file: 'Pryc.aidraft.json' }, name: 'Pryc', dirty: false, pending: true, at: 1 } as never);
+    eq('#581 S3: bound from the backup – the lock is taken', [D.st.lockState, editLock(pathOf('Pryc'))], ['own', 'SD3']);
+  }
+
+  // S4: sharing turned on while another window has the file open; its last words are not lost, the sharing stays in the file
+  {
+    const path = file('Zapnuti', false);
+    const [A, B, C] = [make('SA4'), make('SB4'), make('SC4')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.type('Poslední slova B.');
+    eq('#581 S4: this window may share it', [await A.st.claimShared(), A.st.lockState], [true, 'own']);
+    await C.opener.openPath(path);
+    eq('#581 S4: a window opening it before the sharing is in the file is read-only too', C.st.lockState, 'elsewhere');
+    await A.share(true);
+    await A.st.save();
+    await until('B read-only', () => B.st.lockState === 'elsewhere');
+    eq('#581 S4: B saved what was typed and is read-only', [n(files.get(path), 'Poslední slova B.'), B.st.pending, B.st.readOnly], [1, false, true]);
+    A.type('Dál A.');
+    await A.st.save();
+    eq('#581 S4: A has it too, the file is shared', [shows(A, 'Poslední slova B.'), n(files.get(path), 'Dál A.'), shareOf(path)], [1, 1, 'pLok']);
+    eq('#581 S4: the other window can’t share it a second time', await B.st.claimShared(), false);
+    // S5: sharing ended – once saved, every window may edit again
+    await A.share(false);
+    await until('B offered', () => B.st.lockState === 'free');
+    eq('#581 S5: sharing ended – the file says so, no lock', [shareOf(path), A.st.lockState, editLock(path)], [null, 'none', null]);
+    eq('#581 S5: the other window continues without a lock', [await B.take(), B.st.lockState, B.st.readOnly, shows(B, 'Dál A.')], [null, 'none', false, 1]);
+    await wait(80); // the lock B held for a moment is told to A and settles
+    eq('#581 S5: … and the first window stays editable (not shared any more)', [A.st.lockState, A.st.readOnly], ['none', false]);
+    A.type('Po sdílení A.');
+    B.type('Po sdílení B.');
+    eq('#581 S5: both edit and merge again', [await A.st.save(), await B.st.save(), n(files.get(path), 'Po sdílení A.'), n(files.get(path), 'Po sdílení B.')], [true, true, 1, 1]);
+  }
+  // Sharing ended, but the file can't be saved at that moment: the lock goes with the later save
+  {
+    const path = file('Konec');
+    const A = make('SAk');
+    await A.opener.openPath(path);
+    failWrites.add(path);
+    await A.share(false);
+    const held = editLock(path);
+    failWrites.delete(path);
+    eq('#581 S5: not saved – still locked; saved later – free', [held, await A.st.save(), shareOf(path), A.st.lockState, editLock(path) ?? null], ['SAk', true, null, 'none', null]);
+  }
+  // The lock of a file that isn't shared, held elsewhere for another reason: both windows go on editing (D-074)
+  {
+    const path = file('Nesdileny', false);
+    const A = make('SAn');
+    await A.opener.openPath(path);
+    const other = new ProjectLocks(lh.client('SOn'), lb.client('SOn'), { ackMs: 10_000, readyMs: 10_000, acquireMs: 5000, settleMs: 20 });
+    const held = await other.acquire(localLockKey(path, ''), 1000);
+    await wait(80); // told to A and settled
+    A.type('Nesdílené A.');
+    eq('#581 S5: not shared – the other window’s lock never makes this one read-only', [held, editLock(path), A.st.lockState, A.st.readOnly, await A.st.save(), n(files.get(path), 'Nesdílené A.')], [true, 'SOn', 'none', false, true, 1]);
+    other.release(localLockKey(path, ''));
+  }
+  // A Bible entry being edited in the other window: waited for, never dropped
+  {
+    const path = file('Bible', false);
+    const [A, B] = [make('SAb'), make('SBb')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.w.bible = true;
+    await A.st.claimShared();
+    await A.share(true);
+    await A.st.save();
+    eq('#581 S4: a Bible entry edited in B – B stays editable (not live)', [B.st.readOnly, B.w.live], [false, false]);
+    B.type('Položka Bible.');
+    B.w.bible = false;
+    await until('B read-only after the entry', () => B.st.lockState === 'elsewhere');
+    eq('#581 S4: … then read-only, the entry in the file, still shared', [n(files.get(path), 'Položka Bible.'), shareOf(path)], [1, 'pLok']);
+  }
+  // … also when the sharing window renames the project meanwhile
+  {
+    const path = file('Bible stara', false);
+    const [A, B] = [make('SAc'), make('SBc')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.w.bible = true;
+    await A.st.claimShared();
+    await A.share(true);
+    await A.st.save();
+    await A.st.rename('Bible nova');
+    await until('B followed the rename', () => B.st.name === 'Bible nova');
+    B.w.bible = false;
+    await until('B read-only at the new path', () => B.st.lockState === 'elsewhere');
+    eq('#581 S4: renamed while an entry was waited for – still one window edits', [A.st.lockState, B.st.readOnly, editLock(pathOf('Bible nova'))], ['own', true, 'SAc']);
+  }
+  // Sharing turned on again while the save that gives the lock up still runs: the lock stays
+  {
+    const path = file('Znovu sdilet', false);
+    const A = make('SAr');
+    await A.opener.openPath(path);
+    await A.st.claimShared();
+    A.type('Pomalé uložení.');
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (_p, t) => t.includes('Pomalé uložení.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const ending = A.st.unshared();
+    await atWrite;
+    const again = A.st.claimShared();
+    release();
+    await ending;
+    eq('#581 S5: shared again during the last save – the lock is kept', [await again, A.st.lockState, editLock(path)], [true, 'own', 'SAr']);
+  }
+  // Sharing turned on: what the other window typed is in this one before the shared copy is made
+  {
+    const path = file('Predtim', false);
+    const [A, B] = [make('SAp'), make('SBp')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.type('Před sdílením B.');
+    eq('#581 S4: claimed – A already shows what B typed', [await A.st.claimShared(), shows(A, 'Před sdílením B.')], [true, 1]);
+  }
+  // Renamed while the sharing is being turned on: not shared then, and the lock doesn't stay at the new path
+  {
+    const path = file('Prejmenovat hned', false);
+    const A = make('SAh');
+    await A.opener.openPath(path);
+    const claiming = A.st.claimShared();
+    await until('A holds the lock', () => A.st.lockState === 'own');
+    await A.st.rename('Prejmenovany hned');
+    eq('#581 S4: renamed while turning the sharing on – not claimed', [await claiming, A.st.name], [false, 'Prejmenovany hned']);
+    await until('the lock given up', () => A.st.lockState === 'none');
+    eq('#581 S4: … no lock left at either path', [A.st.readOnly, editLock(path), editLock(pathOf('Prejmenovany hned'))], [false, null, null]);
+  }
+  // Sharing ended while another window asks for the editing and the save fails: refused, given up after a later save
+  {
+    const path = file('Konec pri predani');
+    const [A, B] = [make('SAq'), make('SBq')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    A.type('Před předáním.');
+    failWrites.add(path);
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (_p, t) => t.includes('Před předáním.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const asking = B.st.takeOver();
+    await atWrite;
+    eq('#581 S5: A hands over', A.st.lockState, 'handing');
+    const ending = A.share(false);
+    release();
+    await ending;
+    const r = await asking;
+    failWrites.delete(path);
+    eq('#581 S5: hand-over refused – still held', [r.ok, A.st.lockState], [false, 'own']);
+    const saved = await A.st.save();
+    await until('B, waiting for the lock, let it go', () => editLock(path) === null); // told it is free: holds it for a moment only
+    eq('#581 S5: … given up with the save that succeeds', [saved, shareOf(path), A.st.lockState, editLock(path)], [true, null, 'none', null]);
+  }
+  // The file got a new version while this window waited for the lock: read again
+  {
+    const path = file('Znovu');
+    const B = make('SBz');
+    const key = localLockKey(path, '');
+    let free!: () => void;
+    void lh.client('SHz').request(lockName.edit(key), {}, () => new Promise<void>((r) => (free = r)));
+    await wait(0);
+    const opening = B.opener.openPath(path);
+    await until('B waits for the lock', () => lh.waiters(lockName.edit(key)) === 1);
+    const p = JSON.parse(files.get(path)!) as Project;
+    p.blocks.push({ id: 'zn1', type: 'action', text: 'Poslední uložení držitele.' });
+    writeFile(path, JSON.stringify(p));
+    free();
+    await opening;
+    eq('#581 S1: opened with what the last holder saved', [B.st.lockState, shows(B, 'Poslední uložení držitele.')], ['own', 1]);
+    // The device's storage stops working: the file is still saved
+    const get = db.docs.get;
+    (db.docs as unknown as { get: unknown }).get = () => Promise.reject(new Error('úložiště nejde číst'));
+    B.type('Bez úložiště.');
+    const ok = await B.st.save();
+    (db.docs as unknown as { get: unknown }).get = get;
+    eq('#581 S7: unreadable device storage never stops saving the file', [ok, n(files.get(path), 'Bez úložiště.')], [true, 1]);
+  }
+  // A save of a window that didn't hear of the sharing (merged or equal content) never takes it out of the file
+  {
+    const path = file('Neslysi', false);
+    const [A, B] = [make('SA5'), make('SB5')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    lb.mute('SB5');
+    await A.st.claimShared();
+    await A.share(true);
+    await A.st.save();
+    await B.st.save();
+    const same = shareOf(path);
+    B.type('Neslyšel.');
+    await B.st.save();
+    B.type('Ani podruhé.');
+    await B.st.save();
+    eq('#581 S4: a deaf window’s save keeps the sharing in the file', [same, shareOf(path), n(files.get(path), 'Neslyšel.')], ['pLok', 'pLok', 1]);
+  }
+  // … not saved when the sharing starts: kept as a copy
+  {
+    const path = file('Neulozi', false);
+    const [A, B] = [make('SA6'), make('SB6')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.type('Neuložitelné B.');
+    failContent.add('Neuložitelné B.');
+    await A.st.claimShared();
+    await until('B lost', () => B.st.lockNote === 'lost' && B.st.lostCopy === 'copy');
+    failContent.delete('Neuložitelné B.');
+    eq('#581 S4: what could not be saved is kept as a copy', [B.w.copies.length, B.w.copies[0]?.includes('Neuložitelné B.'), B.st.readOnly, B.st.pending], [1, true, true, false]);
+  }
+
+  // S6: renamed by the window that edits it – the lock goes with it, the other follows read-only
+  {
+    const path = file('Prejm');
+    const [A, B] = [make('SA7'), make('SB7')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    await A.st.rename('Prejm2');
+    await until('B followed', () => B.st.name === 'Prejm2');
+    await wait(60); // longer than the watch settles: B must not be offered the old path's lock
+    eq('#581 S6: renamed – A still edits, B still read-only, one lock at the new path', [A.st.lockState, B.st.lockState, editLock(path), editLock(pathOf('Prejm2'))], ['own', 'elsewhere', null, 'SA7']);
+    A.type('Po přejmenování.');
+    eq('#581 S6: … saved, then taken over there', [await A.st.save(), await B.take(), B.st.lockState, shows(B, 'Po přejmenování.')], [true, null, 'own', 1]);
+    await B.st.createLocal('Kopie sdileneho', ROOT);
+    await until('the old lock free', () => editLock(pathOf('Prejm2')) === null);
+    eq('#581 S6: Save as – the lock of the new file, the old one free', [B.st.lockState, editLock(pathOf('Prejm2')), editLock(pathOf('Kopie sdileneho'))], ['own', null, 'SB7']);
+  }
+
+  // S7: a window that doesn't answer: taken over by force – its later save never reaches the file
+  {
+    const path = file('Vynucene');
+    const [A, B] = [make('SA8'), make('SB8', 100)];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    lb.mute('SA8');
+    lh.holdLosses('SA8');
+    A.type('Zamrzlé A.');
+    eq('#581 S7: no answer', (await B.take()) === NO_ANSWER, true);
+    eq('#581 S7: forced', [await B.take(true), B.st.lockState], [null, 'own']);
+    const before = files.get(path);
+    // A wakes up: its save runs before it learns that it lost the lock
+    eq('#581 S7: the old window’s save is refused, the file untouched', [await A.st.save(), files.get(path) === before], [false, true]);
+    await until('A lost', () => A.st.lostCopy === 'copy');
+    eq('#581 S7: its work is in a copy, it is read-only and not live', [A.w.copies.length, A.w.copies[0]?.includes('Zamrzlé A.'), A.st.lockNote, A.st.readOnly, A.w.live], [1, true, 'lost', true, false]);
+  }
+
+  // S8: an opening that fails or is cancelled gives the lock up; the project open before keeps its own
+  {
+    const path = file('Puvodni');
+    const other = file('Druhy');
+    const [A, B] = [make('SA9'), make('SB9')];
+    await A.opener.openPath(path);
+    await B.st.openLocal(other, undefined, () => false).catch(() => undefined);
+    eq('#581 S8: declined – no lock left', editLock(other), null);
+    const snap = A.st.snapshot();
+    A.st.set({ kind: 'local', dir: `${ROOT}/Druhy`, file: 'Druhy.aidraft.json' }, 'Druhy');
+    A.st.restoreAfterFailedOpen(snap, false);
+    await until('A back', () => A.st.lockState === 'own');
+    eq('#581 S8: back in the previous project with its lock', [editLock(path), A.st.readOnly, A.w.back], ['SA9', false, 1]);
+  }
+
+  // main.ts can't run here: its wiring by its source
+  {
+    const main = readProjectFile('src/main.ts');
+    eq('#581 main.ts: the lock is asked for before sharing and given up after it', [main.includes('claimShared: () => store.claimShared(),'), /if \(!share\) void store\.unshared\(\);/.test(main), main.includes('mayOpenOwn: () => !store.readOnly,')], [true, true, true]);
+    const cmd = main.slice(main.indexOf('async function cmdTakeOver()'), main.indexOf("$('#lock-take').addEventListener"));
+    eq('#581 main.ts: „Převzít úpravy“ works for a local file too', [cmd.includes('store.editKey'), cmd.includes("loc.kind === 'drive' ? loc.fileId : loc"), cmd.includes("store.loc.kind !== 'drive'")], [true, true, false]);
+  }
 }
 
 // D-080: a Drive project's device copy, merge base and saves are an account's.

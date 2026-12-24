@@ -1,0 +1,143 @@
+{
+  "/users/4242/items": [
+    {
+      "key": "BOOK0001",
+      "version": 10,
+      "library": {
+        "type": "user",
+        "id": 4242,
+        "name": "ukazka"
+      },
+      "meta": {
+        "creatorSummary": "Příkladová",
+        "parsedDate": "2021-03",
+        "numChildren": 2
+      },
+      "data": {
+        "key": "BOOK0001",
+        "version": 10,
+        "itemType": "journalArticle",
+        "title": "Vymyšlený film",
+        "DOI": "10.1234/vymysleno"
+      },
+      "csljson": {
+        "id": "4242/BOOK0001",
+        "type": "article-journal",
+        "title": "Vymyšlený film",
+        "author": [
+          {
+            "family": "Příkladová",
+            "given": "Jana"
+          }
+        ],
+        "issued": {
+          "date-parts": [
+            [
+              2021,
+              3
+            ]
+          ]
+        },
+        "publisher": "Ukázkové nakladatelství",
+        "publisher-place": "Praha",
+        "container-title": "Ukázkový časopis",
+        "volume": "7",
+        "issue": "2",
+        "page": "11-25",
+        "DOI": "10.1234/vymysleno",
+        "ISBN": "978-80-00-00000-0",
+        "language": "cs"
+      }
+    }
+  ],
+  "/users/4242/items/BOOK0001/children": [
+    {
+      "key": "ATTA0001",
+      "version": 10,
+      "library": {
+        "type": "user",
+        "id": 4242,
+        "name": "ukazka"
+      },
+      "meta": {
+        "numChildren": 2
+      },
+      "data": {
+        "key": "ATTA0001",
+        "version": 10,
+        "parentItem": "BOOK0001",
+        "itemType": "attachment",
+        "linkMode": "imported_file",
+        "title": "PDF",
+        "contentType": "application/pdf"
+      }
+    },
+    {
+      "key": "NOTE0001",
+      "version": 10,
+      "library": {
+        "type": "user",
+        "id": 4242,
+        "name": "ukazka"
+      },
+      "meta": {
+        "numChildren": 0
+      },
+      "data": {
+        "key": "NOTE0001",
+        "version": 10,
+        "parentItem": "BOOK0001",
+        "itemType": "note",
+        "note": "<p>Vymyšlená <b>poznámka</b></p>"
+      }
+    }
+  ],
+  "/users/4242/items/ATTA0001/children": [
+    {
+      "key": "ANNO0001",
+      "version": 9,
+      "library": {
+        "type": "user",
+        "id": 4242,
+        "name": "ukazka"
+      },
+      "meta": {
+        "numChildren": 0
+      },
+      "data": {
+        "key": "ANNO0001",
+        "version": 9,
+        "parentItem": "ATTA0001",
+        "itemType": "annotation",
+        "annotationType": "highlight",
+        "annotationText": "První vymyšlený citát.",
+        "annotationComment": "Komentář",
+        "annotationColor": "#ffd400",
+        "annotationPageLabel": "12"
+      }
+    },
+    {
+      "key": "ANNO0002",
+      "version": 9,
+      "library": {
+        "type": "user",
+        "id": 4242,
+        "name": "ukazka"
+      },
+      "meta": {
+        "numChildren": 0
+      },
+      "data": {
+        "key": "ANNO0002",
+        "version": 9,
+        "parentItem": "ATTA0001",
+        "itemType": "annotation",
+        "annotationType": "highlight",
+        "annotationText": "Druhý vymyšlený citát.",
+        "annotationComment": "",
+        "annotationColor": "#ffd400",
+        "annotationPageLabel": "iv"
+      }
+    }
+  ]
+}

@@ -101,6 +101,7 @@ eq('… the key is nowhere in the page (no field\'s value, no text)', [document.
 }
 eq('… nor in the device storage', Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes(FAKE_KEY)) || [...Array(localStorage.length).keys()].some((i) => (localStorage.getItem(localStorage.key(i)!) ?? '').includes(FAKE_KEY)), false);
 const local = secEl.querySelector<HTMLInputElement>('.zt-local input')!;
+eq('the hint: the words of Zotero 11 (#589)', secEl.textContent?.includes('Úpravy → Nastavení → Pokročilé → Různé → Povolit ostatním aplikacím v tomto počítači komunikovat s Zotero'), true);
 local.click();
 eq('the local program: off by default, a device setting', [getSetting('zoteroLocal'), local.checked], ['on', true]);
 local.click();
@@ -192,6 +193,45 @@ await settle(80);
 current = FAKE_KEY;
 await save(FAKE_KEY);
 eq('requests went only to the fake Zotero\'s account source', [...new Set(sent.map((s) => s.source))], ['web']);
+
+// The local program (#589): the whole source and its highlight; what a limit left out is told by both actions.
+{
+  await secretStore().remove('zotero');
+  local.click();
+  let tooBig = true;
+  const BOOK = { ...item('BOOK0009', 9, 'Místní kniha'), meta: { numChildren: 1 }, csljson: JSON.stringify([{ type: 'book', title: 'Místní kniha', publisher: 'Vymyšlené' }]) };
+  const ATT = { key: 'ATTA0009', version: 9, meta: { numChildren: 0 }, data: { key: 'ATTA0009', itemType: 'attachment', parentItem: 'BOOK0009' } };
+  const ANN = { key: 'ANNO0009', version: 9, data: { key: 'ANNO0009', itemType: 'annotation', parentItem: 'ATTA0009', annotationText: 'Místní citát', annotationPageLabel: '3' } };
+  setZoteroTransport(async (_source, path, q) => {
+    const m = new Map(q);
+    if (path === '/users/0/items/top') return ok([BOOK], { total: 1 });
+    if (path === '/users/0/items/BOOK0009/children') return ok([ATT], { total: 1 });
+    if (path === '/users/0/items' && m.has('itemType')) {
+      if (tooBig && m.get('start') === '0') throw new ZoteroError('too-big');
+      return ok(m.get('start') === '10' || !tooBig ? [ANN] : [], { total: 11 });
+    }
+    if (path === '/users/0/items') return ok(m.get('itemKey')?.includes('BOOK0009') ? [BOOK] : [], { version: 9 });
+    return ok([]);
+  });
+  pick('Import ze Zotera');
+  await settle(80);
+  const d = document.querySelector<HTMLDialogElement>('.zt-dialog')!;
+  d.querySelector<HTMLInputElement>('.zt-item input')!.click();
+  d.querySelector<HTMLButtonElement>('.dlg-actions .primary')!.click();
+  await settle(80);
+  const got = researchOf(p).refs.find((x) => x.zotero?.key === 'BOOK0009');
+  eq('the local program: the whole source, its highlight', [got?.type, got?.publisher, researchOf(p).notes.filter((n) => n.ref === got?.id).map((n) => [n.quote, n.page])], ['book', 'Vymyšlené', [['Místní citát', '3']]]);
+  eq('… highlights left out are told', /některá se nenačetla/.test(said.at(-1) ?? ''), true);
+  pick('Aktualizovat ze Zotera');
+  await settle(80);
+  eq('… by an update too', /některá se nenačetla/.test(said.at(-1) ?? '') && said.at(-1)!.startsWith('Ze Zotera není nic nového.'), true);
+  tooBig = false;
+  pick('Aktualizovat ze Zotera');
+  await settle(80);
+  eq('… nothing left out: nothing told', said.at(-1)?.includes('nenačetla'), false);
+  local.click();
+}
+await secretStore().set('zotero', FAKE_KEY);
 
 ro = true;
 eq('read-only: import and update disabled', menu().slice(0, 2).map((b) => b.disabled), [true, true]);

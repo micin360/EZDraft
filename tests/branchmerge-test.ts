@@ -666,6 +666,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         ['jméno', mk([cue('k1', 'PETR'), hello]), mk([cue('k1', 'KAREL'), hello], scene2), mk([cue('k1', 'PETR (V.O.)'), hello]), ['n1', 'm1']],
         ['jméno smazané v hlavní', mk([cue('k1', 'PETR'), hello]), mk([]), mk([cue('k1', 'KAREL'), hello], scene2), ['n1', 'm1']],
         ['vykřičník', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?')], [act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
+        ['vykřičník vedle', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?'), act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
+        ['krátká replika', mk([act('k1', 'Anna přijde. Ne.')]), mk([act('k1', 'Anna přijde.')], [act('n1', 'Ne.')]), mk([act('k1', 'Anna přijde. Nikdy.')]), ['n1']],
         ['slovo', mk([act('k1', 'Ale Petr nejde.')]), mk([act('k1', 'Petr nejde.')], [act('n1', 'Ale co.')]), mk([act('k1', 'Jenže Petr nejde.')]), ['n1']],
         ['obrat', mk([act('k1', 'Po chvíli Petr odejde.')]), mk([]), mk([act('k1', 'Petr odejde.')], [act('n1', 'Po chvíli přijde Karel.')]), ['n1']],
         ['nadpis', mk([B('k1', 'scene', 'INT. KUCHYŇ – DEN'), hello]), mk([B('k1', 'scene', 'INT. KUCHYŇ – NOC'), hello]), mk([hello], [B('n1', 'scene', 'INT. KUCHYŇ – DEN'), act('m1', 'Jiná scéna.')]), ['n1', 'm1']],
