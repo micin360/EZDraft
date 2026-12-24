@@ -54,6 +54,15 @@ interface LostEdit {
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** A stored item (JSON); null = none or unreadable. */
+const record = (raw: unknown): Record<string, unknown> | null => {
+  try {
+    const x: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
+    return x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
 const lastOf = (it: Y.Item | undefined): unknown => {
   if (!it || it.content instanceof Y.ContentDeleted) return undefined;
   const c = it.content.getContent();
@@ -116,7 +125,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!(m instanceof Y.Map) || m.parent !== engine.blocks) continue;
       const id = str(m.get('id'));
       if (id) changed.add(id);
-      const yt = t as Y.Text;
+      const yt = t as unknown as Y.Text;
       const k = mapKey(m);
       if (!tr.local) {
         kept.delete(k);
@@ -188,18 +197,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const lookSwapped = (tr: Y.Transaction) => {
     const alts = doc.getMap<string>('alt');
     for (const key of tr.changed.get(alts as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
-      let a: { b?: unknown; text?: unknown } | null = null;
-      try {
-        a = JSON.parse(alts.get(key ?? '') ?? 'null') as typeof a;
-      } catch {
-        /* unreadable */
-      }
-      const m = a && engine.blocks.toArray().find((x) => x instanceof Y.Map && x.get('id') === a!.b);
+      const a = record(alts.get(key ?? ''));
+      const m = a && engine.blocks.toArray().find((x) => x instanceof Y.Map && x.get('id') === a.b);
       const yt = m?.get('text');
       if (!m || !(yt instanceof Y.Text) || !tr.changed.has(yt as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>)) continue;
       const text = textBefore(yt, tr);
       const base = baseRow(m, null);
-      if (!base || text === str(a!.text) || text === base.v) continue;
+      if (!base || text === str(a.text) || text === base.v) continue;
       swapped.set(key!, { alt: key!, base: base.v, text, from: base.at, map: m });
     }
   };
@@ -207,12 +211,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     let wrote = false;
     for (const e of swapped.values()) {
       const alts = doc.getMap<string>('alt');
-      let a: Record<string, unknown> | null = null;
-      try {
-        a = JSON.parse(alts.get(e.alt) ?? 'null') as typeof a;
-      } catch {
-        /* unreadable */
-      }
+      const a = record(alts.get(e.alt));
       const yt = e.map.get('text');
       if (!a || !(yt instanceof Y.Text)) continue;
       const was = str(a.text);
@@ -300,13 +299,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       // Put away into the stash: the same id there.
       const stash = doc.getMap<string>('sblk');
-      let x: Record<string, unknown> | null = null;
-      try {
-        x = JSON.parse(stash.get(e.id) ?? 'null') as Record<string, unknown> | null;
-      } catch {
-        /* unreadable */
-      }
-      if (x && typeof x === 'object') {
+      const x = record(stash.get(e.id));
+      if (x) {
         const was = str(x.text);
         const now = merged(was);
         const next: Record<string, unknown> = { ...x, text: now };
