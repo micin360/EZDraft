@@ -74,6 +74,8 @@ interface Entry {
   n?: Ids;
   /** The paragraph stays, its text went: 1 = into an alternate, 2 = cleared or written over. */
   a?: 1 | 2;
+  /** The shared text it was (`<client>:<clock>`); none = not the one shown to the user. */
+  o?: string;
   /** The alternate taken into the script instead (#619): a shared text of its own. */
   s?: Switch;
   /** (Never written: made up here for one let go of – only how far its writer had seen is known.) */
@@ -176,7 +178,7 @@ function entryOf(raw: unknown): Entry | null {
   if (x.v && typeof x.v === 'object') for (const key of KEYS) if (typeof (x.v as Record<string, unknown>)[key] === 'string') v[key] = (x.v as Record<string, string>)[key];
   const n = isIds(x.n) && x.n.length > 0 && total(x.n) === total(x.r) ? x.n : undefined;
   const s = x.a === 1 ? switchOf(x.s) : null;
-  return { i: x.i, d: x.d, h: x.h, r: x.r, k: Object.fromEntries(k) as Record<string, number>, v, ...(n ? { n } : {}), ...(x.a === 1 || x.a === 2 ? { a: x.a } : {}), ...(s ? { s } : {}) };
+  return { i: x.i, d: x.d, h: x.h, r: x.r, k: Object.fromEntries(k) as Record<string, number>, v, ...(n ? { n } : {}), ...(x.a === 1 || x.a === 2 ? { a: x.a } : {}), ...(/^\d{1,16}:\d{1,16}$/.test(str(x.o)) ? { o: str(x.o) } : {}), ...(s ? { s } : {}) };
 }
 function switchOf(v: unknown): Switch | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -436,7 +438,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const r = other ? [] : r0;
     // (A text in too many pieces: only what was known, not where they went.)
-    put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}) });
+    put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}), ...(other ? {} : { o: keyOf(m._map.get('text')!.id) }) });
     trim();
     return { key, text, ...(other ? { lost: true as const } : {}) };
   };
@@ -556,8 +558,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     readAll();
     return [...(byMap.get(map) ?? [])].filter((key) => known.get(key)!.e!.s);
   };
-  /** Another alternate was taken in after it by someone who had it: nothing was lost. */
-  const isOver = (key: string) => switches(mapOf(key)).some((x) => x !== key && knew(known.get(x)!.e!, key));
+  /** The shared text the switch `key` made. */
+  const textBy = (key: string) => `${writerOf(key)[0]}:${known.get(key)!.e!.s!.y}`;
+  /** Another alternate was taken in instead of it, its text put away: nothing was lost. (Only that says so – a device may know of a switch that lost, never having seen its text.) */
+  const isOver = (key: string) => switches(mapOf(key)).some((x) => known.get(x)!.e!.o === textBy(key));
   /** Kept until the next read: the switch `key` lost, `s` = its text. */
   const keepLost = (key: string, s: Shot | null) => {
     if (!s) return;
@@ -1245,8 +1249,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const s = m instanceof Y.Map && m.parent === engine.blocks ? ((anc.keptAt(`sP${mapOf(key)}`) as Shot | undefined) ?? shoot(m as Y.Map<unknown>, tr)) : null;
       if (!s) continue;
       // (That one threw away another text: this one is an alternate taken in at the same time, see above.)
-      const sw = s.y ? switchBy(s.m, s.y) : null;
-      if (sw && !knew(e, sw)) continue;
+      if (e.o ? s.y && s.y !== e.o : s.y && switchBy(s.m, s.y)) continue;
       if (!has(s, e)) continue;
       if (!isKept(s, e)) keep(`s${s.m}|${key}`, s);
     }
@@ -1445,11 +1448,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     // Moved by one who had not seen the alternate taken in here (#619): taken in there – or it lost there to another one.
     const mineIn = !thrown && s.y ? switchBy(s.m, s.y) : null;
-    const dst = mineIn && e && !knew(e, mineIn) ? live.get(s.id) : undefined;
+    const dst = mineIn && e && !e.u && e.o !== s.y ? live.get(s.id) : undefined;
     if (mineIn && e && dst) {
       const other = switchOn(dst);
       const holds = e.n && [...Array(total(e.n)).keys()].some((p) => paraOf(alive(...idAt(e.n!, p)!)?.yt) === dst);
-      if (other || !(holds || (!e.r.length && !String(dst.get('text') ?? '')))) {
+      if (other || knew(e, mineIn) || !(holds || (!e.r.length && !String(dst.get('text') ?? '')))) {
         keepLost(mineIn, { ...s, to: keyOf(dst._item!.id) });
         return end();
       }

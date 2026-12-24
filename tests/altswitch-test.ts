@@ -178,7 +178,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1, { fm, src })], [take('v0')], [take('v1')]);
         const won = blk(p).text === V[1];
         const v = altsFor(p, 'a2').find((a) => a.text === V[1]);
-        eq(n('a footnote, formatting and the branch it came from: once'), [count(p, 'po dědovi'), won || JSON.stringify([v?.src?.l, v?.fm?.map((x) => [x.s, x.e, x.k, x.n?.text])]) === JSON.stringify([src.l, fm.map((x) => [x.s, x.e, x.k, x.n?.text])]), recs(p)], [1, true, []]);
+        eq(n('a footnote, formatting and the branch it came from: once'), [count(p, 'po dědovi'), won ? [] : [v?.src?.l, ...(v?.fm ?? []).map((x) => `${x.k} ${x.s}-${x.e} ${x.n?.text ?? ''}`).sort()], recs(p)], [1, won ? [] : ['Zkouška', 'bold 0-4 ', 'footnote 4-5 Usíná v křesle po dědovi'], []]);
         const both = two([alt('v1', V[1], 1, { fm, src })], [next], [next]).p;
         eq(n('… taken in by both'), [count(both, 'po dědovi'), both.textMarks?.map((m) => [m.kind, m.start, m.end]).sort(), alts(both), recs(both)], [1, [['bold', 0, 4], ['footnote', 4, 5]], [O], []]);
       }
