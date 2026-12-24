@@ -2732,6 +2732,9 @@ export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Projec
   return out;
 }
 
+/** Readable JSON of something else (a damaged file is told by its SyntaxError: damagedFileText of neterror.ts, #659). */
+export const NOT_A_PROJECT = 'Soubor jde přečíst, ale není to projekt EZDraftu. Vyberte soubor projektu (obvykle končí na .aidraft.json).';
+
 /**
  * Validates and fills in a project loaded from JSON. The story lines are joined into one list (D-132) –
  * as a project of an older app (its plot lines are lines) unless `linesMigrated` (a shared document's
@@ -2740,7 +2743,7 @@ export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Projec
 export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean } = {}): Project {
   const p = raw as Partial<Project> | null;
   if (!p || typeof p !== 'object' || !Array.isArray(p.blocks)) {
-    throw new Error('Soubor není platný projekt AIDraft.');
+    throw new Error(NOT_A_PROJECT);
   }
   const blocks: Block[] = [];
   (p.blocks as unknown[]).forEach((b, i) => {

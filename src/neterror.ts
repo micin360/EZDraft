@@ -1,5 +1,5 @@
 /**
- * No connection, in Czech (#645): the browsers' (and the desktop app's HTTP plugin's) own texts are English and may
+ * No connection (#645) and a damaged file (#659), in Czech: the browsers' (and the desktop app's HTTP plugin's) own texts are English and may
  * carry an address. The one place that knows them – every place that shows an error comes here (errText,
  * firestoreErrText, authErrorText). The error itself is never changed: isNetworkError and the retries read it.
  */
@@ -25,13 +25,26 @@ export function fromDrive(e: unknown): unknown {
   return err;
 }
 
+/** Drive's answer (not a project's content) that is no JSON: a sign-in page of a public Wi-Fi, a proxy. */
+const DRIVE_UNREADABLE = 'Google Disk poslal odpověď, které aplikace nerozumí. Zkontrolujte připojení k internetu a zkuste to znovu.';
+
 /** The Czech text of a failed connection; null = another error (shown as it is). */
 export function netErrText(e: unknown): string | null {
   const m = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
   const marked = typeof e === 'object' && e !== null && ofDrive.has(e);
+  if (marked && (e as { name?: unknown }).name === 'SyntaxError') return DRIVE_UNREADABLE;
   if (!NO_CONNECTION.test(m) && !(marked && LOST_BODY.test(m))) return null;
   const drive = marked || DRIVE_ADDRESS.test(m);
   return `Nepodařilo se spojit ${drive ? 's Google Diskem' : 'se serverem'}. Zkontrolujte připojení k internetu a zkuste to znovu.`;
+}
+
+export const DAMAGED_FILE = 'Soubor je poškozený nebo neúplný, a tak ho nejde otevřít. Zkuste jeho starší verzi, zálohu z úvodní stránky nebo kopii na Google Disku.';
+/** The Czech text of a file whose JSON can't be read (cut short, damaged); null = another error. The browser's own goes to the console. */
+export function damagedFileText(e: unknown): string | null {
+  // Every engine names JSON (a SyntaxError of a regular expression doesn't).
+  if (!(e instanceof SyntaxError) || !/JSON/.test(e.message) || ofDrive.has(e)) return null;
+  console.warn('damaged JSON:', e);
+  return DAMAGED_FILE;
 }
 
 /** A reason put in brackets inside a sentence: without its own full stop. */

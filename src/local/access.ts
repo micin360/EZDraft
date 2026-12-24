@@ -5,7 +5,7 @@
  * only in this process (never stored). No DOM here: the dialogs are the host's.
  */
 
-import { webErrText } from '../neterror';
+import { damagedFileText, webErrText } from '../neterror';
 import { dialogText, stripHidden } from '../shorttext';
 
 /** Rust's `OUTSIDE_SCOPE` (src-tauri/src/localfile.rs – a Rust test keeps them equal). */
@@ -69,7 +69,7 @@ export function fsErrorText(e: unknown): string | null {
   }
 }
 
-/** The text of a failure for the user: a raw file system error (`fsErrorText`) or no connection (`webErrText`) in Czech, otherwise its message. */
+/** The text of a failure for the user: a raw file system error (`fsErrorText`) no connection (`webErrText`) or a damaged file (`damagedFileText`) in Czech, otherwise its message. */
 export function errText(e: unknown): string {
   const fs = fsErrorText(e);
   if (fs !== null) {
@@ -77,7 +77,7 @@ export function errText(e: unknown): string {
     console.warn('file system error:', e);
     return fs;
   }
-  return webErrText(e) ?? (e instanceof Error ? e.message : String(e));
+  return webErrText(e) ?? damagedFileText(e) ?? (e instanceof Error ? e.message : String(e));
 }
 
 /**

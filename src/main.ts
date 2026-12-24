@@ -46,6 +46,7 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -3816,7 +3817,7 @@ async function importVersionFile(): Promise<string | null> {
     }
   } catch (e) {
     if (e instanceof FdxError) return e.message;
-    return 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
+    return damagedFileText(e) ?? 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
   }
   delete p.share;
   const name = cleanShortText(projectNameFromFile(f.name.replace(/\.fdx$/i, '')), 80) || 'Ze souboru';

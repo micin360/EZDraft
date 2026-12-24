@@ -10,7 +10,7 @@
 import { announce } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { errText, FS_MISSING } from './local/access';
-import { inBrackets } from './neterror';
+import { damagedFileText, inBrackets } from './neterror';
 import { getDoc, putDoc } from './local/db';
 import type { SeasonHooks } from './beatboard';
 import { cardLink, columnsToMake, episodeColumns, exchange, makeEpisode, markMade, seasonShows, type ExchangeResult } from './season';
@@ -499,8 +499,8 @@ export class SeasonView {
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(f.content));
-    } catch {
-      return this.report('Vybraný soubor není projekt EZDraftu.');
+    } catch (err) {
+      return this.report(damagedFileText(err) ?? 'Vybraný soubor není projekt EZDraftu.');
     }
     if (p.episode?.sid !== s.id || p.episode.eid !== eid) return this.report('Vybraný soubor není scénář této epizody série – nic se nezměnilo.');
     if (!f.key) return this.report('Umístění vybraného souboru aplikace nezná (v prohlížeči) – otevřete ho z úvodní stránky.');
@@ -519,8 +519,8 @@ export class SeasonView {
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(f.content));
-    } catch {
-      return this.report('Vybraný soubor není projekt EZDraftu.');
+    } catch (err) {
+      return this.report(damagedFileText(err) ?? 'Vybraný soubor není projekt EZDraftu.');
     }
     if (p.season?.id !== e.sid) return this.report('Vybraný soubor není série této epizody – nic se nezměnilo.');
     if (!f.key) return this.report('Umístění vybraného souboru aplikace nezná (v prohlížeči) – otevřete ho z úvodní stránky.');
