@@ -9,6 +9,8 @@ import { DUAL_COL, DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualSides, dualToggle, 
 import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
 import { layoutToScript, type LayoutLine } from '../src/layoutimport';
+import { bulkTargets, lineLabel, placeLabel, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { shownVersion } from '../src/conflictwords';
 import { merge3, mergeNotice } from '../src/local/merge';
 import { restructurePlan } from '../src/local/mergesplit';
 import { applyLayoutStep, dualSplitStep } from '../src/pagelayout';
@@ -19,7 +21,7 @@ import { scriptStats } from '../src/scriptstats';
 import { diffVersions } from '../src/versiondiff';
 import { scriptText } from '../src/scripttext';
 import { rebaseStep, sameBlocks } from '../src/undorebase';
-import { cleanPageLayout, emptyMeta, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
+import { cleanPageLayout, emptyMeta, newProject, normalizeConflicts, normalizeProject, type Block, type ElementType, type MergeConflict } from '../src/types';
 import { declMap, readStyle, rules } from './css-util';
 
 let fails = 0;
@@ -163,6 +165,39 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   const joinedTexts = ['Začátek.', 'Petr sedí u okna. Jana stojí u dveří.', 'Konec.'];
   eq('join here, colour there: joined, the colour told as set there', sum(merge3(base, joined, coloured)), { texts: joinedTexts, recs: [['d2', 'color', '#e5484d']], lostEdits: 0, lostFields: { here: 0, there: 1, records: 1, color: true, dual: false }, total: 1 });
   eq('colour here, join there: joined, the colour told as set here', sum(merge3(base, coloured, joined)), { texts: joinedTexts, recs: [['d2', 'color', '#e5484d']], lostEdits: 0, lostFields: { here: 1, there: 0, records: 1, color: true, dual: false }, total: 1 });
+  // Which line it was on, and the change in words (#618).
+  {
+    const heads = P([{ id: 's0', type: 'scene', text: 'INT. BYT – DEN' }, { id: 'a0', type: 'action', text: 'Petr čeká.' }, { id: 's1', type: 'scene', text: 'EXT. ULICE – NOC' }, { id: 'z', type: 'action', text: 'Konec.' }]);
+    const joinedHead = P([heads.blocks[0], { ...heads.blocks[1], text: 'Petr čeká. EXT. ULICE – NOC' }, heads.blocks[3]]);
+    const lined = P(heads.blocks.map((b) => (b.id === 's1' ? { ...b, color: 'a' } : b)));
+    for (const [name, r] of [['set there', merge3(heads, joinedHead, lined)], ['set here', merge3(heads, lined, joinedHead)]] as const) {
+      const c = r.report.found[0];
+      const p = r.project;
+      const line = p.beatBoard.lanes.find((l) => l.id === 'a' || l.aka?.includes('a'))!;
+      line.name = 'Pomsta';
+      const kept = JSON.parse(JSON.stringify(p.mergeConflicts)) as unknown;
+      eq(`#618 ${name}: one record, which line and which plot line in words`, [r.report.found.length, placeLabel(p, c), shownVersion(p, c, c.other!)], [1, 'Hlavička scény „EXT. ULICE – NOC“ · dějová linka', 'Dějová linka: Pomsta']);
+      eq(`#618 ${name}: the value itself stays in the record, reading keeps it`, [c.other, normalizeConflicts(kept)], ['a', kept]);
+      const v = viewConflict(p, c);
+      eq(`#618 ${name}: told what happened, nothing to use, can be marked with the others`, [v.canUseOther, /smazán nebo spojen s jiným/.test(v.why ?? ''), bulkTargets(p, [c], 'stale').length, resolveConflict(p, c.id, 'done').ok], [false, true, 1, true]);
+      line.name = '';
+      const noLine = { ...c, other: 'x9' };
+      eq(`#618 ${name}: a line without a name, a line that is gone`, [shownVersion(p, c, 'a'), shownVersion(p, noLine, 'x9')], ['Dějová linka: Bez názvu', 'Dějová linka: smazaná linka']);
+      const again = P([...p.blocks, { ...heads.blocks[2], color: 'a' }]);
+      eq(`#618 ${name}: the line back in the script – with the change, without it`, [viewConflict(again, c).why?.includes('i s touto'), viewConflict(P([...p.blocks, heads.blocks[2]]), c).why?.includes('bez téhle'), placeLabel(again, c)], [true, true, 'Scéna 2 · Hlavička scény · dějová linka']);
+    }
+    // Found again: open – no second record; marked resolved – decided. Also a record made by an app before #618.
+    const r1 = merge3(heads, joinedHead, lined);
+    const old = { ...r1.report.found[0], kind: 'value', kept: '' };
+    const withRec = (c: MergeConflict) => merge3(heads, { ...joinedHead, mergeConflicts: [c] }, lined).project.mergeConflicts;
+    eq('#618: found again beside the record it has – also one of an earlier app: no second one', [withRec(r1.report.found[0])?.length, withRec(old)?.length], [1, 1]);
+    eq('#618: a record of an earlier app says the plot line too', [shownVersion(r1.project, old, 'a').startsWith('Dějová linka: '), shownVersion(r1.project, old, '')], [true, '']);
+    eq('#618: resolved – not reported again', merge3(heads, { ...joinedHead, mergeConflicts: [{ ...r1.report.found[0], state: 'resolved', res: { how: 'edited', chosen: valueHash('') } }] }, lined).report.found.length, 0);
+    const bob = merge3(cues, cuesJoined, marked);
+    eq('#618: a dual mark in words, the character named', [placeLabel(bob.project, bob.report.found[0]), shownVersion(bob.project, bob.report.found[0], 'ano')], ['Postava „BOB“ · dvojitý dialog', 'Dvojitý dialog: ano']);
+    const long = lineLabel([{ id: 's', type: 'scene', text: 'INT. BYT – DEN' }, { id: 'x', type: 'action', text: 'a'.repeat(80) }, { id: 'e', type: 'action', text: ' ' }], 'x', 'color');
+    eq('#618: a long line cut, its scene said', long, `Akce „${'a'.repeat(59)}…“ ve scéně „INT. BYT – DEN“ · dějová linka`);
+  }
   const cueTexts = ['Začátek.', 'ANNA BOB', 'Ahoj.'];
   eq('join here, dual mark there: joined, the mark told as set there', sum(merge3(cues, cuesJoined, marked)), { texts: cueTexts, recs: [['c2', 'dual', 'ano']], lostEdits: 0, lostFields: { here: 0, there: 1, records: 1, color: false, dual: true }, total: 1 });
   eq('dual mark here, join there: joined, the mark told as set here', sum(merge3(cues, marked, cuesJoined)), { texts: cueTexts, recs: [['c2', 'dual', 'ano']], lostEdits: 0, lostFields: { here: 1, there: 0, records: 1, color: false, dual: true }, total: 1 });

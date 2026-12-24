@@ -7,7 +7,8 @@ import { Comment, Project } from './types';
 import { beatsByAct, fmtMin } from './story';
 import type { SceneInfo } from './scenes';
 import { formatDate, getAuthor } from './identity';
-import { itemThere, placeLabel } from './conflicts';
+import { isLineChange, itemThere, placeLabel } from './conflicts';
+import { shownVersion } from './conflictwords';
 import { plainCiteText } from './textrefs';
 
 /** „1 otevřená“, „2 otevřené“, „5 otevřených“ (a note; #485). */
@@ -74,8 +75,8 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
       // An image never with its data (also a data: URL in a record of another kind).
       if (c.kind === 'image' || (v && /^data:/i.test(v.trim()))) return '_(obrázek)_';
       if (v === undefined) return '_(nezachováno)_';
-      let t = v;
-      if (c.kind === 'value') {
+      let t = shownVersion(p, c, v);
+      if (c.kind === 'value' && t === v) {
         try {
           const x: unknown = JSON.parse(v);
           t = typeof x === 'string' ? x : JSON.stringify(x);
@@ -90,6 +91,10 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
       const by = [c.by ? oneLine(c.by) : '', c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
       out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
       if (c.kind === 'copy' || c.kind === 'summary') continue;
+      if (isLineChange(c)) {
+        out.push(`  - Řádek byl mezitím smazán nebo spojen s jiným. Nepřenesená změna: ${version(c, c.other)}`);
+        continue;
+      }
       // An edit of an item a collaborator deleted (#571, D-199).
       if (c.kind === 'deleted') {
         out.push(`  - Položka byla mezitím smazána${c.place && itemThere(p, c.place) ? ', v projektu zase je' : ''}. Text úpravy: ${version(c, c.other)}`);

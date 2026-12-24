@@ -1,6 +1,7 @@
 import { buildReport, DEFAULT_REPORT_OPTIONS, formatCreated, formatLongDate } from '../src/schedulereport';
 import { addBanner, addDay, moveStrip } from '../src/schedule';
 import { getScenes } from '../src/scenes';
+import { teamReport } from '../src/report';
 import { newProject, Block } from '../src/types';
 
 let fails = 0;
@@ -85,6 +86,20 @@ eq('created stamp', formatCreated(new Date(2026, 10, 16, 9, 5)), '16. 11. 2026 0
   eq('day separator', o.sections[0].rows[0], { kind: 'daysep', text: 'Den 1 · pondělí 23. 11. 2026', sub: 'sraz 07:00 · Kavárna' });
   eq('unscheduled section', [o.sections[1].title, o.sections[1].rows.map((r) => r.kind === 'scene' && r.num)], ['Nenaplánované scény (1)', ['3']]);
   eq('no unscheduled section by default', buildReport(ctx, { ...DEFAULT_REPORT_OPTIONS, mode: 'overview' })[0].sections.length, 1);
+}
+
+// ---- a conflict's value in words (#618)
+{
+  const p = newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]);
+  p.beatBoard.lanes[0] = { ...p.beatBoard.lanes[0], id: 'a', name: 'Pomsta' };
+  p.mergeConflicts = [
+    { id: 'mcw1', state: 'open', kind: 'deleted', place: { col: 'blocks', item: 'x', field: 'color' }, kept: 'Hlavička scény „INT. B“ · dějová linka', other: 'a' },
+    { id: 'mcw2', state: 'open', kind: 'value', place: { col: 'blocks', item: 's1', field: 'type' }, kept: 'scene', other: 'action' },
+    { id: 'mcw3', state: 'open', kind: 'value', place: { col: 'f', item: 'lock', field: 'lock' }, kept: 'false', other: 'true' },
+  ];
+  const md = teamReport(p, getScenes(p.blocks), new Map([['s1', 0]]));
+  eq('#618 report: the line that is gone and its plot line by name', [md.includes('Hlavička scény „INT. B“ · dějová linka'), md.includes('Nepřenesená změna: „Dějová linka: Pomsta“')], [true, true]);
+  eq('#618 report: a type and a lock in words', [md.includes('Ponecháno: „Scéna“'), md.includes('Druhá verze: „Akce“'), md.includes('Ponecháno: „odemčeno“'), md.includes('Druhá verze: „zamčeno“')], [true, true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

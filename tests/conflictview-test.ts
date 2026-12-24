@@ -1,5 +1,6 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
 import { DELETED_EDIT_MSG, bulkResolve, bulkTargets, canDeleteConflict, keepDeletedEdit, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { colorWords, shownVersion } from '../src/conflictwords';
 import { plural, summaryNote, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, normalizeProject, Project } from '../src/types';
@@ -374,6 +375,80 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { id: 'fn1', text: 'Vrácená' } }];
   eq('footnote back with another text: the text of the edit', [placeLabel(f, fr), viewConflict(f, fr).other], ['Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
   eq('the message names the list', DELETED_EDIT_MSG.includes('Konflikty sloučení'), true);
+}
+
+// ---- every value kept as a mark or a number, in words (#618)
+{
+  const p = clone(base);
+  p.beatBoard.lanes[0] = { ...p.beatBoard.lanes[0], id: 'a', name: 'Pomsta' };
+  p.noteTags = [{ id: 't1', name: 'Opravit', color: '#e5484d' }];
+  p.bible.entities = [{ id: 'e1', kind: 'prop', name: 'Lucerna', description: '', category: '', aliases: [], images: [], updatedAt: 0 }];
+  p.bible.cats = [{ id: 'cx', name: 'Zvířata' }];
+  p.notes = [{ id: 'n1', blockId: 'a1', start: 0, end: 1, quote: 'P', tag: 't1', text: '', author: '', created: '', draft: '', resolved: false, replies: [] }];
+  p.budget.items = [{ id: 'b1', category: 'cast', description: 'X', unit: 'day', quantity: 1, rate: 1, note: '' }];
+  p.shots = [{ id: 'h1', sceneId: 's1', name: '', size: 'cu', angle: 'low', move: '', description: '' }];
+  p.research = { notes: [{ id: 'r1', title: 'R', text: '', links: [], created: '', updated: '' }], refs: [{ id: 'f1', type: 'book', title: 'Kniha snů', authors: [] }], cites: [] };
+  p.revisions.list = [{ id: 'v1', colorIndex: 1, name: 'Modrá', date: '', locked: false }];
+  p.work = { statuses: [{ id: 'st1', name: 'K revizi', color: '#3e8ef7' }], marks: { p: { s: 'st1' } }, tasks: [{ id: 'k1', text: 'U', created: '' }] };
+  const w = (col: string, item: string, field: string, v: string) => shownVersion(p, { id: 'mcw', state: 'open', kind: 'value', place: { col, item, field }, kept: '', other: v }, v);
+  const all: [string, string, string, string, string][] = [
+    ['blocks', 's1', 'color', 'a', 'Dějová linka: Pomsta'],
+    ['blocks', 's1', 'color', '', 'Dějová linka: žádná'],
+    ['blocks', 's1', 'color', 'nic', 'Dějová linka: smazaná linka'],
+    ['blocks', 'c1', 'dual', '1', 'Dvojitý dialog: ano'],
+    ['blocks', 'c1', 'dual', '', 'Dvojitý dialog: ne'],
+    ['blocks', 'c1', 'type', 'dialogue', 'Dialog'],
+    ['blocks', 'c1', 'type', 'constructor', 'constructor'],
+    ['blocks', 'zz', 'color', '', ''],
+    ['wmark', 'p', 's', 'st1', 'K revizi'],
+    ['wmark', 'p', 's', 'xx', 'smazaný stav'],
+    ['wmark', 'p', 's', '', ''],
+    ['f', 'lock', 'lock', 'true', 'zamčeno'],
+    ['f', 'lock', '', 'false', 'odemčeno'],
+    ['f', 'pageSize', 'pageSize', 'letter', 'US Letter'],
+    ['f', 'rstyle', 'rstyle', 'apa', 'APA 7'],
+    ['f', 'rev', 'current', 'v1', 'Modrá'],
+    ['f', 'rev', 'current', 'null', 'žádná'],
+    ['f', 'rev', 'active', 'true', 'ano'],
+    ['f', 'shotOpts', 'orphans', 'delete', 'záběry smazat se scénou'],
+    ['f', 'pageLayout', 'format', 'playcz', 'Divadelní hra (český rukopis)'],
+    ['f', 'pageLayout', 'format', '', 'Film'],
+    ['f', 'pageLayout', 'std', '', 'ne'],
+    ['f', 'pageLayout', 'top', '1.25', '1.25'],
+    ['f', 'meta', 'hfFirst', '1', 'ano'],
+    ['f', 'meta', 'title', 'true', 'true'],
+    ['f', 'noteTags', 'noteTags[t1].color', '#e5484d', 'červená (#e5484d)'],
+    ['f', 'noteTags', 'noteTags[t1].name', '#e5484d', '#e5484d'],
+    ['notes', 'n1', 'tag', 't1', 'Opravit'],
+    ['notes', 'n1', 'resolved', 'true', 'ano'],
+    ['budget', 'b1', 'category', 'crew', 'Štáb (Crew)'],
+    ['budget', 'b1', 'unit', 'week', 'týden'],
+    ['budget', 'b1', 'perShootDay', '', 'ne'],
+    ['budget', 'b1', 'rate', '1500', '1500'],
+    ['shots', 'h1', 'size', 'ms', 'MS – Polocelek (medium shot)'],
+    ['shots', 'h1', 'angle', 'eye', 'Úroveň očí (eye level)'],
+    ['shots', 'h1', 'sceneId', 's2', 'EXT. ULICE - NOC'],
+    ['shots', 'h1', 'sceneId', 'xx', 'smazaná scéna'],
+    ['bible', 'e1', 'kind', 'location', 'Lokace'],
+    ['bible', 'e1', 'bd', 'cx', 'Zvířata'],
+    ['bible', 'e1', 'bd', 'xx', 'smazaná kategorie'],
+    ['bible', 'e1', 'aliases', '["A","B"]', 'A, B'],
+    ['rnote', 'r1', 'kind', '', 'Rešerše'],
+    ['rnote', 'r1', 'ref', 'f1', 'Kniha snů'],
+    ['rref', 'f1', 'type', 'film', 'Film / video'],
+    ['rref', 'f1', 'authors', '[{"family":"Nová","given":"Jana"},{"literal":"ÚJČ"}]', 'Jana Nová, ÚJČ'],
+    ['wtask', 'k1', 'done', 'true', 'ano'],
+    ['wtask', 'k1', 'done', '', 'ne'],
+    ['wtask', 'k1', 'a', '{"n":"Jana","u":"u1"}', 'Jana'],
+    ['wst', 'st1', 'color', '#2FBF71', 'zelená (#2fbf71)'],
+    ['rref', 'f1', 'x', '{"n":"Jana","jiné":1}', '{"n":"Jana","jiné":1}'],
+  ];
+  for (const [col, item, field, v, want] of all) eq(`#618 words: ${col}.${field} „${v}“`, w(col, item, field, v), want);
+  eq('#618 words: the bookmark item, its deleted one', [w('bmark', 'xx', 'entityId', 'e1'), w('bmark', 'xx', 'entityId', 'e9')], ['Lucerna', 'smazaná položka']);
+  eq('#618 words: card types', [w('btype', 'k', '', '{"t":"note"}'), w('btype', 'k', 't', 'turn')], ['Poznámka', 'Dějový zlom']);
+  eq('#618 words: colours', ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#46a758', '#e66fb3', '#9a9ca8', '#ffffff', '#000000', 'x'].map((c) => colorWords(c)?.replace(/ .*/, '') ?? null), ['modrá', 'červená', 'fialová', 'tyrkysová', 'oranžová', 'zelená', 'růžová', 'šedá', 'bílá', 'černá', null]);
+  const text = { id: 'mct', state: 'open' as const, kind: 'text' as const, place: { col: 'blocks', item: 'a1', field: 'text' }, kept: '', other: 'true' };
+  eq('#618 words: a text stays as it is', shownVersion(p, text, 'true'), 'true');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

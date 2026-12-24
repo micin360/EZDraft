@@ -97,6 +97,35 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   ]);
   const fromBranch = pick(pl, { 'conflict:d1': 'branch' });
   eq('branch: the branch’s text, no alternate', [text(fromBranch, 'd1'), fromBranch.alts ?? []], [text(br, 'd1'), []]);
+  {
+    // #618: the same branch merged again after „Obojí“: „Z větve“ takes the alternate with the same text away.
+    const again = (change: (p: Project) => void, c: Choice = 'branch', b = br) => {
+      const m = clone(both);
+      change(m);
+      return pick(plan(b0, m, b), { 'conflict:d1': c });
+    };
+    const left = (p: Project) => (p.alts ?? []).map((a) => a.id);
+    const keep = (change: (a: NonNullable<Project['alts']>[number]) => void) => left(again((p) => change(p.alts![0])));
+    const gone = again(() => {});
+    eq('#618: „Z větve“ – the text in the script, its alternate gone', [text(gone, 'd1'), left(gone)], [text(br, 'd1'), []]);
+    eq('#618: „Obojí“ and „Hlavní verze“ keep it, once', [left(again(() => {}, 'both')), left(again(() => {}, 'main'))], [['alt-new'], ['alt-new']]);
+    eq('#618: an edited alternate, another type, another formatting stay', [keep((a) => (a.text += ' ')), keep((a) => (a.type = 'action')), keep((a) => (a.fm = [{ s: 0, e: 2, k: 'bold' }]))], [['alt-new'], ['alt-new'], ['alt-new']]);
+    eq('#618: another branch\'s, the user\'s own, another paragraph\'s stay', [keep((a) => (a.src = { k: 'merge', l: 'Jiná' })), keep((a) => delete a.src), keep((a) => (a.src = { k: 'x', l: 'Varianta' })), keep((a) => (a.b = 'a1'))], [['alt-new'], ['alt-new'], ['alt-new'], ['alt-new']]);
+    const rec = (id: string) => ({ id, name: 'Varianta', at: 1, state: 'active' as const, st: 1 });
+    eq('#618: two branches of one name – not known which: it stays; one – gone', [left(again((p) => (p.branches = [rec('b1'), rec('b2')]))), left(again((p) => (p.branches = [rec('b1')])))], [['alt-new'], []]);
+    eq('#618: only the one of this branch goes', left(again((p) => p.alts!.push({ ...p.alts![0], id: 'x2', text: 'Moje.', o: 1 }))), ['x2']);
+    // Formatting the same in the script and the alternate.
+    const fb = clone(br);
+    fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }];
+    const fboth = pick(plan(b0, main, fb), {});
+    eq('#618: formatted the same – gone too', [fboth.alts?.[0]?.fm?.length, left(pick(plan(b0, fboth, fb), { 'conflict:d1': 'branch' }))], [1, []]);
+    // A paragraph the main version deleted: its alternate has no paragraph until „Z větve“ returns it.
+    const cut = clone(b0);
+    cut.blocks = cut.blocks.filter((x) => x.id !== 'd1');
+    const cutBoth = pick(plan(b0, cut, br), {});
+    const cutBranch = pick(plan(b0, cutBoth, br), { 'conflict:d1': 'branch' });
+    eq('#618: deleted in the main version – the paragraph back, no alternate', [cutBoth.alts?.length, text(cutBranch, 'd1'), left(cutBranch)], [1, text(br, 'd1'), []]);
+  }
   const fromMain = pick(pl, { 'conflict:d1': 'main' });
   eq('main: the main version’s text, no alternate', [text(fromMain, 'd1'), fromMain.alts ?? []], [text(main, 'd1'), []]);
   // An alternate the paragraph had already: the new one goes after it.
