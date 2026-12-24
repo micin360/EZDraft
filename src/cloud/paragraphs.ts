@@ -651,7 +651,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const to = p < 0 ? [] : trails(s.m, e, c, k);
         const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length));
         for (const x of here) same.set(x.join(':'), p);
-        if (here.length || (to.length && to.every((x) => !alive(...x) && !goneWith(...x).length))) stay.add(p);
+        if (here.length || (to.length && to.every((x) => !spot(...x) && !goneWith(...x).length))) stay.add(p);
       }
     }
     let at = -1;
