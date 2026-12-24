@@ -136,6 +136,7 @@ function setup() {
   const writing = async (value = 'HANA B') => {
     const t = setup();
     await t.bv.focus('e1');
+    await settle(20); // (the list's entry takes the focus in the next frame)
     const name = t.input('Jméno') as HTMLInputElement;
     name.focus();
     name.value = value;

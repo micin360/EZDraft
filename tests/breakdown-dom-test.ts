@@ -237,6 +237,36 @@ eq('merged into the first: the other name an alias', [p.bible.entities.filter((e
 // The sheet
 [...panel.querySelectorAll<HTMLButtonElement>('.bd-export button')].forEach((b) => b.click());
 eq('the sheet: PDF and CSV of the scene and of the script', exported, [['pdf', 's1'], ['csv', 's1'], ['pdf', null], ['csv', null]]);
+// #653: a change with a button of the panel focused (Zpět of the script's text, a collaborator) is shown at once.
+{
+  const btnOf = (label: string) => [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === label)!;
+  const heading = () => panel.querySelector('.bd-title strong')?.textContent;
+  const was = heading();
+  const set = (text: string) => {
+    ed.applyExternal(ed.getBlocks().map((b) => (b.id === 's1' ? { ...b, text } : b)));
+    bd.refresh();
+  };
+  btnOf('Navrhnout značky ve scéně').focus();
+  set('EXT. DVŮR - NOC');
+  eq('#653 the breakdown: drawn under a focused button, the focus on the same one', [heading(), document.activeElement?.textContent], ['EXT. DVŮR - NOC', 'Navrhnout značky ve scéně']);
+  // Its item gone: the panel.
+  const auto = p.bible.entities.find((e) => e.name === 'Auto')!;
+  p.bible.links.push({ sceneId: 's1', entityId: auto.id } as never);
+  bd.refresh(true);
+  panel.querySelector<HTMLButtonElement>('[aria-label="Odebrat Auto ze scény"]')!.focus();
+  p.bible.links = p.bible.links.filter((l) => l.entityId !== auto.id);
+  bd.refresh();
+  eq('#653 … the button gone: the focus on the panel', [panel.querySelector('[aria-label="Odebrat Auto ze scény"]'), document.activeElement === panel], [null, true]);
+  // A name being written: never.
+  const input = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  input.focus();
+  input.value = 'Rozeps';
+  set('EXT. LES - NOC');
+  eq('#653 … a name being written: not drawn', [input.isConnected, input.value, document.activeElement === input, heading()], [true, 'Rozeps', true, 'EXT. DVŮR - NOC']);
+  input.blur();
+  set(was!);
+  eq('(as before)', heading(), was);
+}
 // Read-only: no mode, no buttons that change
 ro = true;
 mode.set(true);

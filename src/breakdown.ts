@@ -13,6 +13,7 @@ import { avatar } from './bibleview';
 import { stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 import { showContextMenu, type MenuItem } from './contextmenu';
+import { afterClick, focusView } from './leftbehind';
 import {
   acceptSuggestions,
   addCustomCat,
@@ -111,7 +112,18 @@ export class SceneBreakdown {
   /** Called on caret moves and data changes; re-renders only when something relevant changed. */
   refresh(force = false) {
     if (!this.isOpen) return;
-    if (this.panel.contains(document.activeElement) && !force) return; // don't disturb typing in the panel
+    if (this.panel.contains(document.activeElement) && !force) {
+      // Typing in the panel is never disturbed; a button with the focus is no reason to show what is no more (#653).
+      afterClick(() => this.isOpen && !this.writing() && this.draw(false));
+    } else this.draw(force);
+  }
+
+  private writing(): boolean {
+    const a = document.activeElement;
+    return !!a && this.panel.contains(a) && a.matches('input:not([type="checkbox"]), select');
+  }
+
+  private draw(force: boolean) {
     const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = p.bible;
@@ -141,7 +153,19 @@ export class SceneBreakdown {
     ]);
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
+    if (force) return this.render();
+    // The focus back on the same button, or on the panel when it is gone.
+    const a = document.activeElement;
+    const all = () => [...this.panel.querySelectorAll<HTMLElement>('button, input')];
+    const name = (x: Element) => `${x.className}|${x.getAttribute('aria-label') ?? x.textContent}`;
+    const inside = a instanceof HTMLElement && a !== this.panel && this.panel.contains(a);
+    const same = () => all().filter((x) => name(x) === name(a!));
+    const at = inside ? same().indexOf(a) : -1;
     this.render();
+    if (!inside) return;
+    const to = same()[at];
+    if (to) to.focus({ preventScroll: true });
+    else focusView(this.panel, 'Rozpis scény');
   }
 
   /** Suggested marks of the whole script (the palette's „Navrhnout značky rozpisu“). */
