@@ -485,6 +485,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const set = closure([id]).set;
     return marksOf('b', item).some((m) => set.has(m.v[0]) && closure([m.v[1]]).set.has(over));
   };
+  /** Whether `id` has a deletion taken back that `over`, deleted by a merge only (no user deleted it), did not have. */
+  const backSince = (item: string, id: string, over: string): boolean => {
+    if (discarded(item).has(over)) return false;
+    const [now, then] = [closure([id]).set, closure([over]).set];
+    return marksOf('b', item).some((m) => now.has(m.v[0]) && !then.has(m.v[0]));
+  };
   /** The user's edits a version is made of (itself, unless a merge wrote it). */
   const editsIn = (item: string, ids: readonly string[]): string[] => {
     const by = new Map(marksOf('a', item).map((m) => [m.v[0], m.v.slice(1).filter((x) => x !== 'p')]));
@@ -733,7 +739,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             const told = toldEdits(where.col, where.item, parse(was) ?? {}, parse(other), id, at);
             // A silent change only – unless it moved the part to a whole that is there.
             // (Taken back by the device that deleted it, after it was deleted here only for that.)
-            const back = !out0.has(curId) && marksOf('b', item).some((m) => closure([id]).set.has(m.v[0]) && !closure([curId]).set.has(m.v[0]));
+            const back = backSince(item, id, curId);
             if (!told.size && !back && !(movedPart(where.col, parse(was), parse(other)) && wholeOf(where.col, parse(other)))) continue;
             if (!back) for (const [rid, rec] of told) out.records.set(rid, { rec, about: `${originOf(where, id, placeField(rec), other)} ${curId} ${item}` });
             const m = inWhole(where, value === undefined ? (last !== undefined && base ? mergeVersions(where, base.value, other, last) : null) : base ? mergeVersions(where, base.value, value, other) : null, other, value);
@@ -832,7 +838,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const merges = new Set(marksOf('a', item).map((m) => m.v[0]));
         const [client, clock] = e.split(':');
         const all = closure([tip, ...(pending.get(placeKey(where))?.others.keys() ?? [])]).set;
-        const last = [...all].filter((x) => x.split(':')[0] === client && Number(x.split(':')[1]) > Number(clock) && !merges.has(x) && closure([x]).set.has(e)).sort((x, y) => Number(y.split(':')[1]) - Number(x.split(':')[1]))[0];
+        const last = [...all].filter((x) => x.split(':')[0] === client && Number(x.split(':')[1]) > Number(clock) && !merges.has(x) && !merged(x).length && closure([x]).set.has(e)).sort((x, y) => Number(y.split(':')[1]) - Number(x.split(':')[1]))[0];
         const value = last && (anc.get(last) ?? (last === tip ? map.get(p.item) : undefined));
         const now = value === undefined ? undefined : fieldOf(where, value, p.field);
         if (!last || now === undefined || now === rec.other) continue;
@@ -880,7 +886,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const b = parse(base?.value ?? (closure(tips).set.has(over) ? undefined : was));
       if (b === undefined) continue;
       // (The deletion taken back, then edited: an ordinary edit.)
-      const undone = knewDeletion(`${col}/${item}`, curId, over);
+      const undone = knewDeletion(`${col}/${item}`, curId, over) || backSince(`${col}/${item}`, curId, over);
       const edits = toldEdits(col, item, b, now, by, at);
       for (const [id, rec] of undone ? [] : edits) {
         const field = placeField(rec);
