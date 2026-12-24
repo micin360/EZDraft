@@ -46,6 +46,7 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -2507,16 +2508,8 @@ function renderLockBanner() {
           ? store.lockNote === 'lost' && store.lostCopy === 'failed' && store.pending
             ? 'Druhé okno se zavřelo. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
             : 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
-          : store.lockNote === 'handed'
-            ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
-            : store.lockNote === 'lost'
-              ? store.lostCopy === 'copy'
-                ? isTauri()
-                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou uložené jako samostatný projekt (Dokumenty › AIDraft).'
-                  : 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů.'
-                : store.lostCopy === 'failed'
-                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
-                  : 'Úpravy převzalo jiné okno. Tady projekt můžete jen číst.'
+          : store.lockNote === 'handed' || store.lockNote === 'lost'
+            ? takenText(store.lockNote, store.lostCopy, isTauri())
             : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
   btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' || store.lockNote === 'lost' ? 'Převzít zpět' : 'Převzít úpravy';
   btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
@@ -2740,7 +2733,7 @@ syncQueue.subscribe((s) => {
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
-          `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null])
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
@@ -3883,7 +3876,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst (${errMsg(e)}).` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),

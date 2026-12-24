@@ -3778,7 +3778,10 @@ for (const role of ['owner', 'editor'] as const) {
     priv.renderStatus();
     await syncQueue.enqueue('yjs', pid, new Uint8Array([0, 0]), false, 'u1');
     for (let i = 0; i < 100 && !statusEl().textContent.includes('čeká'); i++) await wait(10);
-    eq('#559 f: a reader with an unsent edit – not „synchronizováno“, said it waits and is seen only here', [statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('neodesláno – 1 změna čeká na odeslání'), statusEl().textContent.includes('vidíte je jen vy')], [false, true, true]);
+    eq('#559 f: a reader with an unsent edit – not „synchronizováno“, said it waits and is seen only here', [statusEl().textContent.includes('synchronizováno'), statusEl().textContent.includes('neodesláno – 1 změna čeká na odeslání'), statusEl().textContent.includes('(vidíte ji jen vy, odešle se, až budete mít právo úprav)')], [false, true, true]);
+    await syncQueue.enqueue('yjs', pid, new Uint8Array([0, 0]), false, 'u1');
+    for (let i = 0; i < 100 && !statusEl().textContent.includes('2 změny'); i++) await wait(10);
+    eq('#645: two of them – the verbs by the count', statusEl().textContent.includes('neodesláno – 2 změny čekají na odeslání (vidíte je jen vy, odešlou se, až budete mít právo úprav)'), true);
     await syncQueue.discard('yjs', pid, () => true);
     for (let i = 0; i < 100 && !statusEl().textContent.includes('synchronizováno'); i++) await wait(10);
     eq('#559 f: nothing waits any more – „synchronizováno“ again', statusEl().textContent.includes('synchronizováno'), true);
