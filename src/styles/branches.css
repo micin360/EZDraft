@@ -128,6 +128,12 @@ dialog.merge-dialog[open] {
   margin: 0;
   font-size: var(--fs-sm);
 }
+.mrg-again {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+}
 .mrg-foot {
   display: flex;
   flex-wrap: wrap;

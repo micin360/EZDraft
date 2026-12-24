@@ -274,6 +274,39 @@ for (const how of [null, 'throw'] as const) {
     pickRadio('branch');
     await mergeNow();
     eq('#580: …the item deleted meanwhile stays deleted, the text is in, archived', [has(), main.blocks[1].text, findBranch(main, 'c11')?.state], [false, 'Třetí ve větvi.', 'merged']);
+    // The branch's file could not be written (#580): the next merge asks about the other parts, nothing deleted returns unseen.
+    elsewhere = true;
+    const hana = (b: Project) => (edited(b), void b.bible.entities.push({ id: 'bb1', kind: 'character', name: 'HANA' } as unknown as Project['bible']['entities'][number]));
+    const kf = await run('c13', hana);
+    pickRadio('branch');
+    eq('#580: a first merge asks nothing', doc.querySelector('.merge-dialog .mrg-again'), null);
+    await mergeNow();
+    elsewhere = false;
+    eq('#580: merged, the file not written – said that the next merge asks', [has(), (JSON.parse(files.get(kf)!) as Project).branch?.mt, /na ostatní části se zeptá/.test(said.at(-1) ?? '')], [true, undefined, true]);
+    const next = async () => {
+      await settle(5);
+      await view.mergeRecord(findBranch(main, 'c13')!);
+      await settle();
+    };
+    const again = () => doc.querySelector<HTMLInputElement>('.merge-dialog .mrg-again input');
+    await next();
+    eq('#580: the main version still has it all – no question', [offered(), again()], [[], null]);
+    doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
+    main.bible.entities = main.bible.entities.filter((x) => x.id !== 'bb1');
+    const m13 = findBranch(main, 'c13')?.m;
+    await next();
+    eq('#580: deleted since – asked, left out by default, not archived by itself', [again()?.checked, /Bible/.test(again()?.parentElement?.textContent ?? ''), box().checked], [false, true, false]);
+    await mergeNow();
+    eq('#580: …it does not come back, the base and the merge time stay', [has(), findBranch(main, 'c13')?.m === m13, (JSON.parse(files.get(kf)!) as Project).branch?.mt, /neslučovaly: Bible/.test(said.at(-1) ?? '')], [false, true, undefined, true]);
+    await next();
+    again()!.click();
+    eq('#580: …ticked: named among the merged parts, the focus stays', [again()?.checked, /sloučí samy: Bible/.test(doc.querySelector('.merge-dialog .mrg-other')!.textContent ?? ''), doc.activeElement === again()], [true, true, true]);
+    during(main);
+    await mergeNow();
+    eq('#580: …ticked also after the preview is prepared again', again()?.checked, true);
+    pickRadio('branch');
+    await mergeNow();
+    eq('#580: …merged again, the base moved', [has(), (JSON.parse(files.get(kf)!) as Project).branch?.mt === findBranch(main, 'c13')?.m, main.blocks[1].text], [true, true, 'Třetí ve větvi.']);
     // Everything of the script refused: not archived either, though the other parts are merged.
     await run('c12', (b) => (edited(b), void (b.meta.title = 'Jiný název')));
     pickRadio('main');

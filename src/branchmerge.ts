@@ -349,6 +349,24 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   };
 }
 
+export interface AgainPlan {
+  plan: MergePlan;
+  /** The other parts an earlier merge may have brought already (empty = no question); in `plan` only with `again`. */
+  ask: string[];
+}
+
+/**
+ * The merge from a base older than the branch's last merge (`stale`: its file could not be written, that merge was
+ * undone, #580): the other parts merge without a preview of their own, so what the main version deleted since would
+ * come back unseen. When they would change it, they are left out unless the user says so (`again`).
+ */
+export function planAgain(base: Project, main: Project, branch: Project, name: string, stale: boolean, again: boolean, opts: PlanOptions = {}): AgainPlan {
+  const plan = planMerge(base, main, branch, name, opts);
+  const ask = stale && plan.other.length ? otherChanges(plan.main, plan.result) : [];
+  if (!ask.length || again) return { plan, ask };
+  return { plan: planMerge(partBase(base, branch), main, branch, name, opts), ask };
+}
+
 /** What an item does when the user chooses nothing: changes accepted, a conflict keeps both versions. */
 export const defaultChoice = (it: MergeItem): Choice => (it.kind === 'conflict' ? 'both' : 'accept');
 
