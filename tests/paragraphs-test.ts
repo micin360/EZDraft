@@ -897,6 +897,100 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     three((p) => (blk(p, 'a1').text = 'Petr zaspal.'), down, (p) => (blk(p, 'a1').text = 'Petr zaspal a spí.'), a1, 'Petr zaspal a spí.', 'an empty paragraph written into and on', (p) => (blk(p, 'a1').text = ''));
     three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (alt(p), (blk(p, 'a2').text = 'Usne.')), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']], 'an alternate with the edit');
   }
+  // Several devices, each hearing of the others in its own order.
+  const four = () => {
+    const { a, b } = pair(ca, cb);
+    const [c, d] = [dev(3), dev(4)];
+    for (const x of [c, d]) (send(a.e, x.e), x.e.read(base()));
+    return { a, b, c, d };
+  };
+  const get = (from: Dev, to: Dev) => (send(from.e, to.e), void to.e.read(base()));
+  const quickly = (p: Project) => void (blk(p, 'a1').text = 'Petr rychle vstane z postele.');
+  {
+    // Two moved it, the edit put into both; one of them moves it on without having heard of that.
+    const { a, b, c, d } = four();
+    change(b.e, quickly);
+    get(b, c);
+    change(a.e, down);
+    change(d.e, (p) => p.blocks.unshift(p.blocks.splice(1, 1)[0]));
+    const da = Y.encodeStateAsUpdate(d.e.doc);
+    get(a, b);
+    Y.applyUpdate(c.e.doc, da, REMOTE_ORIGIN);
+    c.e.read(base());
+    get(c, b);
+    get(b, c);
+    change(d.e, (p) => p.blocks.splice(2, 0, p.blocks.shift()!));
+    converge(b.e, c.e, d.e);
+    converge(a.e, b.e, c.e, d.e);
+    eq(n('put into both copies, one moved on unaware'), [places(a.e.read(base()), 'rychle').length > 0, all(a.e) === all(d.e)], [true, true]);
+  }
+  {
+    // Put in by two at once; the paragraph moved on with one of the two copies, the other one kept meanwhile.
+    const { a, b, c } = four();
+    change(b.e, quickly);
+    get(b, c);
+    change(a.e, down);
+    const move = Y.encodeStateAsUpdate(a.e.doc);
+    for (const x of [b, c]) (Y.applyUpdate(x.e.doc, move, REMOTE_ORIGIN), x.e.read(base()));
+    get(c, a);
+    get(c, b);
+    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(3, 1)));
+    get(a, b);
+    converge(a.e, b.e, c.e);
+    eq(n('put in by two, moved on with one of them'), [blk(a.e.read(base()), 'a1').text, recs(a.e.read(base())), all(a.e) === all(c.e)], ['Petr rychle vstane z postele.', [], true]);
+  }
+  {
+    // A synopsis put in, the scene moved on unaware, the device that put it in is gone.
+    const { a, b, c } = four();
+    change(b.e, syn('Ráno'));
+    get(b, c);
+    change(a.e, sceneDown);
+    get(a, b);
+    change(a.e, (p) => p.blocks.unshift(p.blocks.pop()!));
+    const put = Y.encodeStateAsUpdate(b.e.doc);
+    Y.applyUpdate(a.e.doc, put, REMOTE_ORIGIN);
+    a.e.read(base());
+    converge(a.e, c.e);
+    eq(n('a synopsis put in, the scene moved on unaware'), [blk(a.e.read(base()), 's1').synopsis, all(a.e) === all(c.e)], ['Ráno', true]);
+  }
+  {
+    // One's own text the same as before, a word of someone else's (gone) in the line written over.
+    const { a, b, d } = four();
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k zrcadlu.'));
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k oknu.'));
+    change(d.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    get(d, b);
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    later(61_000, () => converge(a.e, b.e));
+    eq(n('typed again, someone else\'s word in it × written over'), [places(a.e.read(base()), 'pomalu').length > 0, all2(a, b)], [true, true]);
+  }
+  {
+    // A word put in, taken away knowingly, the paragraph moved on: a device offline all the time brings nothing back.
+    const { a, b, c } = four();
+    change(b.e, quickly);
+    get(b, c);
+    change(a.e, down);
+    converge(a.e, b.e);
+    change(a.e, (p) => (blk(p, 'a1').text = 'Petr vstane z postele.'));
+    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(3, 1)));
+    converge(a.e, b.e);
+    later(61_000, () => converge(a.e, b.e, c.e));
+    eq(n('put in, taken away, moved on – not brought back'), [blk(c.e.read(base()), 'a1').text, recs(c.e.read(base())), all(a.e) === all(c.e)], ['Petr vstane z postele.', [], true]);
+  }
+  {
+    // A synopsis shortened (put in by another device), then cleared.
+    const { a, b, c } = four();
+    change(a.e, syn('Včera'));
+    converge(a.e, b.e, c.e);
+    change(b.e, syn('Vč'));
+    get(b, c);
+    change(b.e, (p) => delete blk(p, 's1').synopsis);
+    change(a.e, sceneDown);
+    converge(a.e, c.e);
+    converge(a.e, b.e, c.e);
+    eq(n('a synopsis shortened, then cleared'), [['', 'Vč'].includes(blk(a.e.read(base()), 's1').synopsis ?? ''), all(a.e) === all(c.e), blk(a.e.read(base()), 's1').synopsis ?? ''], [true, true, '']);
+  }
   // Written, taken back by hand, the line written over: its letters are no part of the new text.
   {
     const { a, b } = pair(ca, cb);

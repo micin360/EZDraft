@@ -215,7 +215,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in arrived, or anything a shot waits for. */
   let marked = true;
   /** Characters put in (`copies`), as read last; null = to be read again. */
-  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string> } | null = null;
+  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string> } | null = null;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
   /** Of every writer: where its characters are in the entries (null = to be read again). */
@@ -568,8 +568,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         }
       }
     }
+    // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
+    const { root, list } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>() };
+    const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`))) out.cut.push(n);
     return out;
   };
 
@@ -581,11 +584,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (marks) return marks;
     const from = new Map<string, string>();
     const put: [string, [number, number]][] = [];
+    const into = new Map<string, string>();
     for (const [key, raw] of pd().entries()) {
       if (!key.startsWith('w:') || put.length > COPIES) continue;
       // (Only what the mark's own writer put in, only characters there are.)
       const by = pd()._map.get(key)?.id.client;
-      const list = str(raw).length <= RAW ? obj(raw)?.w : null;
+      const mark = str(raw).length <= RAW ? obj(raw) : null;
+      const list = mark?.w;
       if (!Array.isArray(list) || by === undefined) continue;
       for (const x of list as unknown[]) {
         if (!Array.isArray(x) || x.length !== 4 || !x.every(count)) continue;
@@ -595,6 +600,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           const copy = `${by}:${to + i}`;
           if (from.has(copy)) continue;
           from.set(copy, `${c}:${k + i}`);
+          into.set(copy, str(mark!.m));
           put.push([copy, [by, to + i]]);
         }
       }
@@ -610,7 +616,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (had) had.push(at);
       else list.set(src, [at]);
     }
-    return (marks = { root, list, again: new Set(from.values()) });
+    return (marks = { root, list, again: new Set(from.values()), into });
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {
@@ -619,15 +625,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return it && !it.deleted ? x : null;
   };
 
+  /** Whether the paragraph `m` the character was put into was thrown away by someone who had seen it gone. */
+  const takenAway = (c: number, k: number, m: string) => entriesOf(m).some((e) => e.r.length > 0 && !unread(e, c, k) && placeIn(e.r, c, k) < 0);
   /** Put in by another device already: there, or taken away again by someone who saw it. */
   const had = (e: Entry, c: number, k: number): boolean => {
-    const { root, list, again } = copies();
+    const { root, list, again, into } = copies();
     // (One put in elsewhere again was taken away by that; of several at once only the first one stays – `twice`: that
     // the others are gone says nothing.)
     const last = (list.get(root(`${c}:${k}`)) ?? []).filter(([a, b]) => !again.has(`${a}:${b}`)).sort((x, y) => x[0] - y[0] || x[1] - y[1]);
     const other = ([a, b]: [number, number]) => !(a === c && b === k);
     const first = last[0];
-    return last.some((x) => other(x) && (!unread(e, ...x) || !!alive(...x))) || (!!first && other(first) && (!!spot(...first) || goneWith(...first).length > 0));
+    return last.some((x) => other(x) && (!unread(e, ...x) || !!alive(...x))) || (!!first && other(first) && (!!spot(...first) || goneWith(...first).some((x) => !x.n) || takenAway(...first, into.get(first.join(':')) ?? '')));
   };
 
   /** Where in the visible text of `yt` the characters are: the index of each (of a deleted one, where it was). */
@@ -733,7 +741,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!empty && !m.put.size && !ops.length && !now(0) && !now(len - 1)) return false;
     // The formatting first (it moves nothing), then from the end – the places before stay as they are.
     for (const o of ops) if (o.fmt) o.yt.format(o.at, o.len, o.fmt);
-    const w: [number, number, number, number][] = [];
+    const w = new Map<Y.Text, [number, number, number, number][]>();
     for (const o of ops.filter((x) => !x.fmt).sort((a, b) => b.at - a.at || b.p - a.p)) {
       if (!o.put) {
         o.yt.delete(o.at, o.len);
@@ -745,14 +753,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const it = itemAt(doc.clientID, k);
         if (!it) break;
         if (it.content instanceof Y.ContentString) {
-          w.push([o.put.c, o.put.k, o.put.s.length, k]);
+          w.set(o.yt, [...(w.get(o.yt) ?? []), [o.put.c, o.put.k, o.put.s.length, k]]);
           break;
         }
         k = it.id.clock + it.length;
       }
     }
-    if (w.length) {
-      pd().set(`w:${s.m}|${doc.clientID}|${w[0][3]}`, JSON.stringify({ w }));
+    for (const [yt, list] of w) {
+      pd().set(`w:${s.m}|${doc.clientID}|${list[0][3]}`, JSON.stringify({ w: list, m: keyOf(paraOf(yt)!._item!.id) }));
       marks = null;
     }
     return true;
@@ -983,7 +991,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
     });
     // (The text the other one had, typed again; or put in by another device already: nothing to tell.)
-    const same = !!e && !s.told && (valueHash(text) === e.h
+    const same = !!e && !s.told && ((valueHash(text) === e.h && valueHash(s.run.map((p) => p.s).join('')) === e.h)
       || (s.over === undefined && written.length > 0 && written.every((p) => Array.from(p.s).length > 0 && [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || had(e, p.c, p.k + j)))));
     const own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
     const wait = () => {
@@ -1015,20 +1023,32 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     const merges = !!m && (m.put.size > 0 || m.cut.length > 0 || m.fmt.size > 0);
 
+    /** The value was written (`done`), and the paragraph it went into is there – or whoever threw that one away knew it. */
+    const isDone = (done: string, k: Key, del: boolean): boolean => {
+      if (!pd().has(done)) return false;
+      const x = obj(pd().get(done));
+      const [m, at] = [str(x?.m), str(x?.at).split(':').map(Number)];
+      if (!/^\d{1,16}:\d{1,16}$/.test(m)) return true;
+      const [c, n] = m.split(':').map(Number);
+      const it = itemAt(c, n);
+      if (it && !it.deleted) return true;
+      return entriesOf(m).some((e) => !unread(e, at[0], at[1]) && (!del || e.v[k] !== str(x?.at)));
+    };
     /** The other values, into the copy `cur` / `write` show (none: a deleted paragraph – its synopsis is told). */
-    const values = (place: { col: string; item: string }, cur: (k: Key) => string, write: (k: Key, v: string) => void, fresh: (k: Key) => boolean) => {
+    const values = (place: { col: string; item: string }, cur: (k: Key) => string, write: (k: Key, v: string) => void, fresh: (k: Key) => boolean, y?: Y.Map<unknown>) => {
       if (!e || thrown) return;
       for (const k of KEYS) {
         const v = newValue(s, e, k);
         // (Written there by another device already: whatever it is now, someone saw it.)
-        const done = `w:${s.m}|${k}|${v?.id}`;
-        if (!v || pd().has(done)) continue;
+        const done = `w:${s.m}|${k}|${v?.id}${v?.now ? '' : '|del'}`;
+        if (!v || isDone(done, k, !v.now)) continue;
         const now = cur(k);
         if (now === v.now) continue;
         // Not changed by the other one – neither before the move nor since; or nothing is there.
         if (!now || (v.free && (v.base === null ? fresh(k) : now === v.base))) {
           write(k, v.now);
-          pd().set(done, '{}');
+          const last = y?._map.get(k);
+          pd().set(done, last && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(last) }) : '{}');
           wrote = true;
         } else if (k !== 'dual' && k !== 'img') {
           const [id, rec] = conflictRecord({ kind: 'value', place: { ...place, field: k }, kept: now, other: v.now }, new Date().toISOString());
@@ -1051,7 +1071,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       wrote = true;
       clear(true);
       const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
-      if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to));
+      if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to), to);
       else set(synopsis());
       drop(s.told);
       return end();
@@ -1072,7 +1092,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           set([[conflictId([id, s.m]), rec]]);
         }
       }
-      values({ col: 'blocks', item: s.id }, (k) => str(copy.get(k)), (k, v) => (v ? copy.set(k, k === 'dual' ? 1 : v) : copy.delete(k)), moved(copy));
+      values({ col: 'blocks', item: s.id }, (k) => str(copy.get(k)), (k, v) => (v ? copy.set(k, k === 'dual' ? 1 : v) : copy.delete(k)), moved(copy), copy);
       drop(s.told);
       return end();
     }
