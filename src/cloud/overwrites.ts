@@ -657,7 +657,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
       if (value !== shown || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1) });
-      else for (const id of got.slice(1)) if (r.others.get(id) !== shown) out.held.push([curId, id]);
+      else {
+        const rest = got.slice(1).filter((id) => r.others.get(id) !== shown);
+        // An item with a record: the shown version's writer has not seen the conflict – a version of its own says so.
+        if (rest.length && recorded().has(`${where.col}/${where.item}`)) out.writes.push({ map, key, value, holds: got.slice(1) });
+        else for (const id of rest) out.held.push([curId, id]);
+      }
     }
 
     for (const id of arrived) {

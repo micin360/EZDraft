@@ -1018,11 +1018,8 @@ for (const [ca, cb] of [
     change(b.e, (p) => tag(p, 1, 'Dvě B'));
     send(b.e, a.e);
     eq(n('labels of a list: the record stays'), open(a.e.read(base())).map((c) => [c.kept, c.other].sort().join(' | ')), ['Kostým | Postava']);
-    console.log('FAIL dbg0', n(''), JSON.stringify([a.e.doc.getMap('mv').toJSON(), a.e.doc.getMap('conflicts').toJSON(), a.e.doc.getMap('f').get('noteTags')]));
     change(b.e, (p) => tag(p, 0, 'Kostýmy'));
-    console.log('FAIL dbg1', b.e.doc.getMap('f').get('noteTags'));
     ends(n('labels of a list'), converge(a.e, b.e));
-    console.log('FAIL dbg2', JSON.stringify([a.e.doc.getMap('mv').toJSON(), a.e.doc.getMap('conflicts').toJSON(), a.e.doc.getMap('f').get('noteTags')]));
     eq(n('labels of a list: the record with the final name'), open(a.e.read(base())).map((c) => [c.kept, c.other].sort().join(' | ')), ['Kostýmy | Postava']);
   }
   {
