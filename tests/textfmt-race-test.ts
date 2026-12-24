@@ -404,24 +404,27 @@ for (const ids of [[1, 2], [2, 1]]) {
   const places = (x: Copy) => x.spans().map((m) => `${m.n!.id}@${m.s}`).sort();
   eq(`U7 ${ids}: never into an emoji`, [undone, redone, c.at().text, d.at().text, places(c), places(d)], [true, true, 'Nazdar 😀', 'Nazdar 😀', ['n@5', 'q@8'], ['n@5', 'q@8']]);
   // Put away with its paragraph and put back by the collaborator, who then deletes it while the paragraph is deleted here.
-  const [e, f] = team(2, [B('a', 'Petr.'), B('b', 'Jana.')], ids);
-  e.note(3, 'n', 'Pozn');
-  sync(e, f);
-  const there = f.snap();
-  const away = () => {
-    e.blocks.shift();
-    e.marks.delete('a');
-    e.push();
-  };
-  away();
-  sync(e, f);
-  f.load(there);
-  sync(e, f);
-  eq(`U8 ${ids}: put back by the collaborator`, e.show(), 'Petr[n:Pozn]. / Jana.');
-  f.unnote('n');
-  const back = history(e, away);
-  sync(e, f);
-  eq(`U8 ${ids}: deleted by the collaborator before that was read here: Zpět of the paragraph never brings it back`, [back(), same(e, f)], [true, 'Petr. / Jana.']);
+  for (const arrived of [false, true]) {
+    const [e, f] = team(2, [B('a', 'Petr.'), B('b', 'Jana.')], ids);
+    e.note(3, 'n', 'Pozn');
+    sync(e, f);
+    const there = f.snap();
+    const away = () => {
+      e.blocks.shift();
+      e.marks.delete('a');
+      e.push();
+    };
+    away();
+    sync(e, f);
+    f.load(there);
+    sync(e, f);
+    eq(`U8 ${ids}: put back by the collaborator`, e.show(), 'Petr[n:Pozn]. / Jana.');
+    f.unnote('n');
+    if (arrived) Y.applyUpdate(e.e.doc, Y.encodeStateAsUpdate(f.e.doc), NET); // in the document, not read yet
+    const back = history(e, away);
+    sync(e, f);
+    eq(`U8 ${ids}: deleted by the collaborator (${arrived ? 'arrived, not read' : 'not arrived'}): Zpět of the paragraph never brings it back`, [back(), same(e, f)], [true, 'Petr. / Jana.']);
+  }
   // A mark on the first half of an emoji (from a file): after the whole of it, on every copy.
   const [g, h] = team(2, [B('a', 'A 😀 B')], ids);
   g.note(2, 'n', 'N');
