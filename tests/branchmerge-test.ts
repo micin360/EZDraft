@@ -595,6 +595,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         'jiný typ': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
         'část na konec': (n) => put([B('v1', 'action', 'Anna přijde.'), src()[1]], [B(n, 'action', 'Karel odejde.')]),
         'do nového s dalším': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'do dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'celý do dalšího': () => put([B('v3', 'action', 'Anna přijde. Karel odejde. Petr tady mlčí.')]),
         'vyjmuto a vloženo': (n) => put([src()[0]], [B(n, 'action', 'Petr tady mlčí.')]),
       };
       const others: Record<string, Project> = {};
@@ -621,6 +623,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
               const w1 = ['Anna', 'Karel', 'Petr'].filter((x) => got.split(x).length !== 2);
               if (w1.length) say(w1.join(' '));
               if (Object.values(c).every((x) => x === 'main' || x === 'reject') && ids(r).join(' ') !== ids(pm).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
+              // Parts beside each other in the branch stay so.
+              const [ob, or] = [ids(pv), ids(r)];
+              if (side === 'větev' && p.items.some((x) => x.parts && c[x.key] === 'branch') && ob.includes('nX') && ob[ob.indexOf('nX') - 1] === 'v1' && or[or.indexOf('nX') - 1] !== 'v1') say(`roztrženo ${or.join(' ')}`);
               const one = p.items.length === 1 && p.items[0].parts && c[p.items[0].key] === 'branch';
               if (one && on.startsWith('přesun  ') && side === 'větev' && ids(r).join(' ') !== ids(pv).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
             }
@@ -662,6 +667,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         ['jméno smazané v hlavní', mk([cue('k1', 'PETR'), hello]), mk([]), mk([cue('k1', 'KAREL'), hello], scene2), ['n1', 'm1']],
         ['vykřičník', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?')], [act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
         ['slovo', mk([act('k1', 'Ale Petr nejde.')]), mk([act('k1', 'Petr nejde.')], [act('n1', 'Ale co.')]), mk([act('k1', 'Jenže Petr nejde.')]), ['n1']],
+        ['obrat', mk([act('k1', 'Po chvíli Petr odejde.')]), mk([]), mk([act('k1', 'Petr odejde.')], [act('n1', 'Po chvíli přijde Karel.')]), ['n1']],
         ['nadpis', mk([B('k1', 'scene', 'INT. KUCHYŇ – DEN'), hello]), mk([B('k1', 'scene', 'INT. KUCHYŇ – NOC'), hello]), mk([hello], [B('n1', 'scene', 'INT. KUCHYŇ – DEN'), act('m1', 'Jiná scéna.')]), ['n1', 'm1']],
       ];
       const lost = alone.flatMap(([name, pb, pm, pv, stay]) => {
@@ -671,7 +677,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
             const r = applyMerge(p, new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? c : 'accept'] as [string, Choice])));
             return !p.items.some((x) => x.kind === 'conflict') || p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
           })
-          .map((c) => `${name} ${c}: ${kinds(p).join(' ')}`);
+          .map((c) => `${name} ${c}: ${kinds(p).join(' ')} ${words(p.result.blocks)}`);
       });
       eq('#580: a repeated name, heading, mark or word is no part of the changed paragraph', lost, []);
       // The same split in both versions already (merged before): no conflict.
@@ -687,7 +693,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       eq('#580: kept in its scene, moved whole', ids(pick(plan(w0, wm, wv), {})), ['s2', 'b1', 'b2', 'b3', 's1', 'a1', 'a2']);
       // A short text cut out right beside its place is a part of the paragraph.
       const ps = plan(mk([act('v1', 'Anna přijde. Ne.')]), mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Ne.')]), mk([act('v1', 'Anna přijde. Nikdy.')]));
-      eq('#580: a short text cut out beside', [kinds(ps), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
+      eq('#580: a short text cut out beside', [kinds(ps), ps.result.blocks.slice(1, 3).map((x) => x.text), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
     }
     // The place: where the main version has the paragraph – after its own new one before it.
     {

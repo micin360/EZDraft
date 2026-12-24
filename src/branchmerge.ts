@@ -203,7 +203,8 @@ function insertAfterPrev(out: Block[], order: readonly string[], b: Block): void
     while (i >= 0 && out[i].type !== 'scene') i--;
     return i;
   };
-  const along = head >= 0 && !kept.has(head);
+  // (a heading itself starts its own scene.)
+  const along = b.type !== 'scene' && head >= 0 && !kept.has(head);
   for (let k = before - 1; k >= 0; k--)
     if (along ? sceneOf(common[k]) === common[head] : kept.has(k)) {
       out.splice(common[k] + 1, 0, b);
@@ -331,6 +332,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       joins.push([n.id, id]);
       news[side].add(n.id);
     };
+    /** The nearest paragraph of the base this version kept, from the i-th backwards / on (none = -1). */
+    const near = (i: number, step: number) => {
+      let k = i + step;
+      while (k >= 0 && k < b0.blocks.length && !own.has(b0.blocks[k].id)) k += step;
+      return k < b0.blocks.length ? k : -1;
+    };
     b0.blocks.forEach((x, i) => {
       const was = baseText[i];
       if (!was) return;
@@ -341,17 +348,25 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
         const rest = was.startsWith(cur) ? was.slice(cur.length).trim() : was.endsWith(cur) ? was.slice(0, was.length - cur.length).trim() : '';
         for (const n of added) {
           const t = text.get(n.id)!;
-          if ((isPart(n, was, t, x.id) && !hasText(cur, t)) || isPart(n, t, rest, x.id)) pair(n, x.id);
+          // A few words of it („Po chvíli“) elsewhere are not the same text: a sentence or more.
+          const same = beside.get(n.id) === x.id || /[.!?…]["“”]?$/.test(rest) || rest.split(' ').length > 3;
+          if ((isPart(n, was, t, x.id) && !hasText(cur, t)) || (same && isPart(n, t, rest, x.id))) pair(n, x.id);
+        }
+        // Moved over the edge into the paragraph beside.
+        for (const step of [-1, 1]) {
+          const z = near(i, step);
+          if (z >= 0 && /\p{L}/u.test(rest) && !repeats(b0.blocks[z]) && hasText(text.get(b0.blocks[z].id)!, rest) && !hasText(baseText[z], rest)) joins.push([b0.blocks[z].id, x.id]);
         }
         return;
       }
       // A name deleted with its line is not joined into a paragraph that mentions it.
       const next = b0.blocks[i + 1];
       const cue = x.type === 'character' || x.type === 'parenthetical';
-      let k = i - 1;
-      while (k >= 0 && !own.has(b0.blocks[k].id)) k--;
+      const k = near(i, -1);
+      const on = near(i, 1);
       const into = k >= 0 ? text.get(b0.blocks[k].id)! : '';
       if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) joins.push([b0.blocks[k].id, x.id]);
+      else if (!repeats(x) && on >= 0 && !repeats(b0.blocks[on]) && hasText(text.get(b0.blocks[on].id)!, was) && !hasText(baseText[on], was)) joins.push([b0.blocks[on].id, x.id]);
       else if (!repeats(x)) {
         // Cut and pasted as a new one.
         const n = added.find((y) => isPart(y, text.get(y.id)!, was, b0.blocks[k]?.id));
@@ -716,7 +731,12 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
           theirs.forEach((b, i) => {
             if (out.some((x) => x.id === b.id)) replace(b);
             else if (i === 0 && at >= 0 && !it.parts!.away) out.splice(at, 0, clone(b));
-            else insertAfterPrev(out, branchOrder, clone(b));
+            else {
+              // Right after the part before it in the branch: never torn apart where the main version moved that one.
+              const before = i > 0 && branchOrder[branchOrder.indexOf(b.id) - 1] === theirs[i - 1].id ? out.findIndex((x) => x.id === theirs[i - 1].id) : -1;
+              if (before >= 0) out.splice(before + 1, 0, clone(b));
+              else insertAfterPrev(out, branchOrder, clone(b));
+            }
             setMarks(b.id, plan.branch);
           });
           for (const m of mains) if (!theirs.some((b) => b.id === m.id)) remove(m.id);
