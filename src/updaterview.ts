@@ -32,7 +32,7 @@ async function openReleases(): Promise<void> {
     const { openUrl } = await import('@tauri-apps/plugin-opener');
     await openUrl(UPDATE_URL);
   } catch {
-    showBar(BAR, { text: `Stránku se nepodařilo otevřít: ${UPDATE_URL}` });
+    showBar(BAR, { text: `Stránku se nepodařilo otevřít: ${UPDATE_URL}`, again: true });
   }
 }
 
@@ -41,7 +41,7 @@ async function restart(): Promise<void> {
     // Every window closes as when the app is closed (unsaved work is saved, or the window asks).
     await invoke('update_install');
   } catch (e) {
-    showBar(BAR, { text: `Aktualizaci se nepodařilo spustit: ${String(e)}` });
+    showBar(BAR, { text: `Aktualizaci se nepodařilo spustit: ${String(e)}`, again: true });
   }
 }
 

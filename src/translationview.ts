@@ -10,6 +10,7 @@
  * a field the previous / next field, Alt+Enter the paragraph in the Editor, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z (Ctrl+Y)
  * Zpět / Znovu – in the fields too (the workspace's history, not the field's).
  */
+import { announce } from './announce';
 import { ELEMENT_LABELS, TRANSLATION_TEXT_MAX, trId, type Block, type Project } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -909,6 +910,7 @@ function mtKeyDialog(current: MtProvider, hasKey: boolean): Promise<{ action: 's
     }
     if (key && !validSecret('translate', key)) {
       state.textContent = 'Klíč nemá správný tvar (8–200 znaků bez mezer a diakritiky) – zkontrolujte, že je vložený celý.';
+      announce(state.textContent);
       input.focus();
       return null;
     }

@@ -63,6 +63,8 @@ export interface ActiveSprint {
    * left by a window that can't be running any more – the app crashed.
    */
   run?: string;
+  /** Who began it (`personSlot`, #606): its record goes to their history; missing = an older app's, whoever ends it. */
+  who?: string;
 }
 
 
@@ -258,7 +260,7 @@ export function parseActive(raw: string | null): ActiveSprint | null {
   if (!isInt(v.words) || !isInt(v.eighths)) return null;
   let base: ActiveSprint['base'] = null;
   if (isObj(v.base) && typeof v.base.key === 'string' && isInt(v.base.words, 0) && isInt(v.base.eighths, 0)) base = { key: v.base.key, words: v.base.words, eighths: v.base.eighths, layout: str(v.base.layout, 500) };
-  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title), place: str(v.place, 2000), ...(typeof v.run === 'string' && RUN_RE.test(v.run) ? { run: v.run } : {}) };
+  return { id: v.id.slice(0, 64), goal, started: v.started, pausedMs: v.pausedMs, pausedAt: v.pausedAt as number | null, seen: v.seen, words: v.words, eighths: v.eighths, base, title: str(v.title), place: str(v.place, 2000), ...(typeof v.run === 'string' && RUN_RE.test(v.run) ? { run: v.run } : {}), ...(typeof v.who === 'string' && v.who.length <= 200 ? { who: v.who } : {}) };
 }
 
 function parseRecord(v: unknown): SprintRecord | null {

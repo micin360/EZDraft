@@ -4,6 +4,7 @@
  * #241: the format findings have a one-click fix (applied by the host as one undoable step), F8 / Shift+F8
  * (and the bar's buttons) go to the next / previous finding in the script.
  */
+import { announce } from './announce';
 import type { Project } from './types';
 import { CHECKS, checkScript, fixable, loadIgnored, saveIgnored, scriptOrder, stepFinding, type Finding } from './scriptcheck';
 
@@ -221,11 +222,13 @@ export class ScriptCheckPanel {
 
     const bar = h('div', 'ck-bar');
     const sum = h('p', 'ck-summary');
-    sum.setAttribute('role', 'status');
     const visible = res.findings.length - hidden;
     sum.textContent = visible ? `Nálezů: ${visible}` : 'Bez nálezů';
     if (hidden) sum.textContent += ` · skrytých: ${hidden}`;
-    if (this.flash) sum.textContent += ` · ${this.flash}`;
+    if (this.flash) {
+      sum.textContent += ` · ${this.flash}`;
+      announce(this.flash);
+    }
     this.flash = '';
     bar.append(sum);
     // Next / previous finding in the script (F8 / Shift+F8, #241).

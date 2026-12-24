@@ -4,6 +4,7 @@
  * a drop or Otevřít… with a script to import says the same. While the file is read and recognised a status
  * line at the bottom of the window says so (a PDF page by page). No pdf.js here – loadable in tests.
  */
+import { announce } from './announce';
 
 export const IMPORT_BUSY = 'Import scénáře už probíhá – počkejte, až se dokončí.';
 
@@ -24,9 +25,6 @@ export class ReadingStatus {
   private el: HTMLElement | null = null;
   private text: HTMLElement | null = null;
   private count: HTMLElement | null = null;
-  private wanted = '';
-  /** The live region's text set (it is filled a frame after it is in the page). */
-  private ready = false;
   private closed = false;
   /** The file's name (another one when the access check picked another file). */
   constructor(public name: string) {}
@@ -34,23 +32,20 @@ export class ReadingStatus {
   set(s: ReadStep) {
     // Never again once done: a read given up (a PDF's time limit) may still tell a page afterwards.
     if (this.closed) return;
-    this.wanted = readingText(this.name, s);
+    const text = readingText(this.name, s);
     if (!this.el) {
       const el = (this.el = document.createElement('div'));
       el.className = 'import-reading';
-      el.setAttribute('role', 'status');
       this.text = document.createElement('span');
       this.count = document.createElement('span');
       this.count.setAttribute('aria-hidden', 'true');
       el.append(this.text, this.count);
       document.body.append(el);
-      // Filled after the live region is in the page, so screen readers announce it.
-      requestAnimationFrame(() => {
-        if (!this.text) return;
-        this.ready = true;
-        this.text.textContent = this.wanted;
-      });
-    } else if (this.ready && this.text!.textContent !== this.wanted) this.text!.textContent = this.wanted;
+    }
+    if (this.text!.textContent !== text) {
+      this.text!.textContent = text;
+      announce(text);
+    }
     this.count!.textContent = pageCount(s);
   }
 

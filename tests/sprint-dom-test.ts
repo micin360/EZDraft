@@ -334,7 +334,7 @@ v.init();
   // Stopped in the dialog: the focus goes to „Zavřít“; the screen reader hears the state, not the clock
   r.v.open();
   const live = r.v.dlg.querySelector<HTMLElement>('.sp-live')!;
-  eq('the clock is not a live region; the state is', [r.v.dlg.querySelector('.sp-now')!.hasAttribute('aria-live'), live.getAttribute('role'), text(live)], [false, 'status', 'Sprint je pozastavený.']);
+  eq('neither the clock nor the state is a live region: the state is said by host.say (once, #598)', [r.v.dlg.querySelector('.sp-now')!.hasAttribute('aria-live'), live.getAttribute('role'), text(live)], [false, null, 'Sprint je pozastavený.']);
   r.v.stop();
   eq('stopped: the focus on „Zavřít“, the summary said', [(document.activeElement as HTMLButtonElement).value, text(live).startsWith('Sprint skončil')], ['close', true]);
   r.v.dlg.close();
@@ -735,8 +735,8 @@ v.init();
   eq('#584: the sample\'s name is set before it is loaded', /function showSample\(\)[\s\S]*?store\.set\(\{ kind: 'memory' \}[\s\S]*?loadProject\(p\);/.test(main), true);
   eq('#532: the numbers say where the project is kept (the same after a restart)', /function sprintNumbers\([\s\S]*?title: cloud\.copyOwner \? 'Projekt kolegy' : projectName\(\) \|\| p\.meta\.title, \.\.\.\(place \? \{ place \} : \{\}\), \.\.\.\(writer\.showingSample \? \{ sample: true \} : \{\}\),/.test(main), true);
   eq('#532: a sprint\'s message waits while the app starts and on the start page, shown when it is left', [
-    /say: \(t, stay\) => sprintSay\(t, !!stay\),/.test(main),
-    /function sprintSay\(text: string, stay: boolean\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay \};\n  else showNotice\(/.test(main),
+    /say: \(t, stay, urgent\) => sprintSay\(t, !!stay, !!urgent\),/.test(main),
+    /function sprintSay\(text: string, stay: boolean, urgent = false\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay, urgent \};\n  else showNotice\(/.test(main),
     /hidden: \(\) => \{\n    sprintSayPending\(\);/.test(main),
     /\}\)\(\)\.finally\(\(\) => \{\n  endStart\(\);\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
     /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),

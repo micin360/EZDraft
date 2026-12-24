@@ -7,6 +7,7 @@
  * never shared; on another device a file is picked once („Najít…“) and checked by its ids. Every window writes
  * only its own file; the other file is only read.
  */
+import { announce } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { errText, FS_MISSING } from './local/access';
 import { getDoc, putDoc } from './local/db';
@@ -175,8 +176,6 @@ export class SeasonView {
     close.addEventListener('click', () => d.close());
     head.append(title, close);
     this.status = h('p', 'ssn-status');
-    this.status.setAttribute('role', 'status');
-    this.status.setAttribute('aria-live', 'polite');
     this.body = h('div', 'ssn-body');
     d.append(head, this.status, this.body);
     this.el = d;
@@ -184,6 +183,7 @@ export class SeasonView {
 
   private sayHere(text: string) {
     this.status.textContent = text;
+    announce(text);
   }
 
   /** The project shown changed (opened, saved elsewhere, edited): the status bar, the places, the dialog. */
