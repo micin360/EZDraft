@@ -210,6 +210,8 @@ function follow(a: string, b: string, i: number): number {
   const w = m + 1;
   const L = new Uint16Array((n + 1) * w);
   for (let x = n - 1; x >= 0; x--) for (let y = m - 1; y >= 0; y--) L[x * w + y] = a[p + x] === b[p + y] ? L[(x + 1) * w + y + 1] + 1 : Math.max(L[(x + 1) * w + y], L[x * w + y + 1]);
+  // Most of it must be there still: a few equal letters of another text are no trace of the character.
+  if (L[0] * 3 < n * 2) return -1;
   for (let x = 0, y = 0; x < n && y < m; ) {
     if (a[p + x] === b[p + y]) {
       if (p + x === i) return p + y;

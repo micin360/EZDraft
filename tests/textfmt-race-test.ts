@@ -449,7 +449,7 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
 
 // ---- how often Yjs itself puts formatting wrong when people edit next to each other at once (no text is lost): the
 // known limits of D-209, counted so that a change of them shows.
-{
+for (const each of [1, 2]) {
   const count = { runs: 0, spread: 0, returned: 0, lost: 0, differ: 0 };
   const first: Record<string, string> = {};
   for (let s = 1; s <= 600; s++) {
@@ -466,7 +466,7 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
       const next1 = new Map(want);
       const sets: [Set<string>, boolean][] = [];
       [a, b].forEach((c, w) => {
-        for (let k = 0; k < 2; k++) {
+        for (let k = 0; k < each; k++) {
           const t = c.at().text;
           const from = int(t.length - 2);
           const to = Math.min(t.length, from + 1 + int(4));
@@ -486,7 +486,6 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
           }
         }
       });
-      const before = [...a.at().text].join('');
       sync(a, b);
       count.runs++;
       const t = a.at().text;
@@ -507,10 +506,9 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
         if (!first[k] || m.length < first[k].length) first[k] = m;
       }
       for (const ch of t) want.set(ch, bold.has(ch));
-      void before;
     }
   }
-  eq('M formatting by Yjs', [count, first], []);
+  eq(`M formatting by Yjs, ${each}`, [count, first], []);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
