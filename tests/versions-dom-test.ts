@@ -201,7 +201,11 @@ eq('restore gets the version content and closes', [restored.length, restored[0]?
   const gone = 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
   eq('#659 its row gone: as before', [await all(), restored.length], [[gone, gone, gone], before]);
   await db.docs.put(row);
-  eq('#659 a storage error: read as gone, never a crash', await readVersionOrWhy({} as never, null), 'gone');
+  const table = db.docs as unknown as { get?: unknown };
+  table.get = () => Promise.reject(new Error('storage'));
+  const failed = await readVersionOrWhy(key, null).catch(() => 'thrown');
+  delete table.get;
+  eq('#659 a storage error: read as gone, never thrown', failed, 'gone');
   dlg.el.close();
 }
 
