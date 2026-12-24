@@ -3,7 +3,7 @@
 import './offline-setup';
 import { readProjectFile } from './css-util';
 import { takenText, waitingText } from '../src/statuswords';
-import { fromDrive, netErrText, webErrText } from '../src/neterror';
+import { fromDrive, inBrackets, netErrText, webErrText } from '../src/neterror';
 import { errText } from '../src/local/access';
 import { isNetworkError } from '../src/local/connectivity';
 import { firestoreErrText } from '../src/cloud/firestoreerrors';
@@ -58,7 +58,6 @@ for (const m of [
   'network error',
   'Error in input stream',
   'Error in body stream',
-  'error decoding response body',
   'Firebase: Error (auth/network-request-failed).',
   'Firebase: A network AuthError (such as timeout, interrupted connection or unreachable host) has occurred. (auth/network-request-failed).',
 ]) {
@@ -69,6 +68,10 @@ for (const m of [
   const e = new TypeError('Failed to fetch');
   eq('a request to Google Drive: the same error, its words name Drive', [fromDrive(e) === e, errText(e), firestoreErrText(e), e.message, isNetworkError(e)], [true, DRIVE, DRIVE, 'Failed to fetch', true]);
   eq('… told by the address too, a file’s and an upload’s', ['drive/v3/files/x', 'upload/drive/v3/files'].map((p) => netErrText(`error sending request for url (https://www.googleapis.com/${p})`)), [DRIVE, DRIVE]);
+  const lost = ['error decoding response body', 'error sending request'].map((m) => [m, fromDrive(m)] as const);
+  eq('the desktop app throws a bare text: an error with the same one, about Google Drive', lost.map(([m, x]) => [x instanceof Error && x.message === m, errText(x), isNetworkError(x) === isNetworkError(m)]), Array(2).fill([true, DRIVE, true]));
+  eq('… of the updates it may be an answer that is no JSON: shown as it is', errText('error decoding response body'), 'error decoding response body');
+  eq('a reason in brackets', [inBrackets(DRIVE).endsWith('zkuste to znovu'), inBrackets('bez tečky')], [true, 'bez tečky']);
   eq('not an object: given back', [fromDrive('x'), fromDrive(null), fromDrive(undefined)], ['x', null, undefined]);
 }
 eq('another error stays as it is', ['Google Disk: 403', 'Něco jiného', 'It Failed to fetch', 'Failed to fetch the list of files'].map((m) => [errText(new Error(m)), netErrText(new Error(m))]), [
@@ -99,6 +102,7 @@ eq('the window that handed editing over: every wording says the text may be old'
 
 // ---- the app (main.ts can't be loaded in Node)
 {
+  eq('the reasons in brackets inside a sentence', [readProjectFile('src/seasonview.ts').includes('teď nejde přečíst (${inBrackets(known.error)}).'), readProjectFile('src/branchview.ts').includes('nepodařilo uložit (${inBrackets(errText(e))})`')], [true, true]);
   const main = readProjectFile('src/main.ts');
   eq('main.ts: the banner and the status bar say these', [/store\.lockNote === 'handed' \|\| store\.lockNote === 'lost'\n\s*\? takenText\(store\.lockNote, store\.lostCopy, isTauri\(\)\)/.test(main), /: s\.waiting\n[^\n]*\n\s*waitingText\(s, \[cloud\.info\?\.pid, state\.project\.share\?\.pid, store\.loc\.kind === 'drive' \? store\.loc\.fileId : null\]\)/.test(main)], [true, true]);
 }

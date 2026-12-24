@@ -36,6 +36,7 @@ import {
 import { altBlocks, applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { findMarkers } from './conflicts';
 import { errText } from './local/access';
+import { inBrackets } from './neterror';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
 import { sameContent } from './local/merge';
@@ -749,7 +750,7 @@ export class BranchView {
     try {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
-      return stays(`soubor větve se nepodařilo uložit (${errText(e)})`);
+      return stays(`soubor větve se nepodařilo uložit (${inBrackets(errText(e))})`);
     }
     if (r === 'written' || r === 'raced') {
       // The base of the merge before (the file's until now) stays on this device: when this merge is undone in

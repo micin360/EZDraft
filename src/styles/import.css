@@ -5,8 +5,8 @@ dialog.import-preview {
 .import-preview form {
   display: flex;
   flex-direction: column;
-  /* --dlg-max: lower while a message is shown under it (conflicts.css) */
-  max-height: calc(var(--dlg-max, 100dvh - 48px) - 2 * var(--sp-5));
+  /* --dlg-max: lower while a message is shown under it (conflicts.css); 2px = the dialog's border */
+  max-height: calc(var(--dlg-max, 100dvh - 48px) - 2 * var(--sp-5) - 2px);
 }
 .import-preview p {
   margin: 0 0 8px;

@@ -8,23 +8,34 @@ import { partErrText } from './lazypart';
 // Chromium (newer ones add the host), Firefox, Safari (its texts by the cause), the desktop app; the connection lost
 // while an answer was being read; Firebase's sign-in.
 const NO_CONNECTION =
-  /^(?:(?:Failed to fetch|Load failed)(?: \([^)]*\))?\.?|NetworkError when attempting to fetch resource\.?|The (?:network connection was lost|Internet connection appears to be offline|request timed out)\.?|A server with the specified hostname could not be found\.?|Could not connect to the server\.?|error sending request\b.*|network error|Error in (?:input|body) stream|error decoding response body\b.*|Firebase: .*\(auth\/network-request-failed\)\.?)$/is;
+  /^(?:(?:Failed to fetch|Load failed)(?: \([^)]*\))?\.?|NetworkError when attempting to fetch resource\.?|The (?:network connection was lost|Internet connection appears to be offline|request timed out)\.?|A server with the specified hostname could not be found\.?|Could not connect to the server\.?|error sending request\b.*|network error|Error in (?:input|body) stream|Firebase: .*\(auth\/network-request-failed\)\.?)$/is;
+// The desktop app, the connection lost while an answer was read: also said of an answer that is no JSON (the updates'),
+// so it is one only for Drive, whose answers are read as bytes.
+const LOST_BODY = /^error decoding response body\b/i;
 const DRIVE_ADDRESS = /googleapis\.com\/(?:upload\/)?drive\//i;
 
 const ofDrive = new WeakSet<object>();
-/** Marks an error of a request to Google Drive (the same error back): its text names Drive. */
-export function fromDrive<T>(e: T): T {
-  if (typeof e === 'object' && e !== null) ofDrive.add(e);
-  return e;
+/**
+ * Marks an error of a request to Google Drive (the same error back): its text names Drive. The desktop app's HTTP
+ * plugin throws a bare text when the connection is lost: an error with the very same text.
+ */
+export function fromDrive(e: unknown): unknown {
+  const err = typeof e === 'string' && (NO_CONNECTION.test(e) || LOST_BODY.test(e)) ? new Error(e) : e;
+  if (typeof err === 'object' && err !== null) ofDrive.add(err);
+  return err;
 }
 
 /** The Czech text of a failed connection; null = another error (shown as it is). */
 export function netErrText(e: unknown): string | null {
   const m = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
-  if (!NO_CONNECTION.test(m)) return null;
-  const drive = DRIVE_ADDRESS.test(m) || (typeof e === 'object' && e !== null && ofDrive.has(e));
+  const marked = typeof e === 'object' && e !== null && ofDrive.has(e);
+  if (!NO_CONNECTION.test(m) && !(marked && LOST_BODY.test(m))) return null;
+  const drive = marked || DRIVE_ADDRESS.test(m);
   return `Nepodařilo se spojit ${drive ? 's Google Diskem' : 'se serverem'}. Zkontrolujte připojení k internetu a zkuste to znovu.`;
 }
+
+/** A reason put in brackets inside a sentence: without its own full stop. */
+export const inBrackets = (reason: string): string => reason.replace(/\.$/, '');
 
 /** The Czech text of a failure of the web itself – a part of the app not downloaded, no connection; null = another one. */
 export const webErrText = (e: unknown): string | null => partErrText(e) ?? netErrText(e);
