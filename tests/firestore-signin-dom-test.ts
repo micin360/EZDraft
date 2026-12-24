@@ -171,7 +171,7 @@ eq('the very account of the dialog signed in elsewhere: closed, nothing said', [
 await begin();
 during = () => elsewhere(user('a'));
 await submit();
-eq('… while the server answers: signed in, closed', [title(), current?.uid, ctrl.user?.uid], [null, 'u-a', 'u-a']);
+eq('… while the server answers: signed in, closed', [title(), ...who().slice(0, 2)], [null, 'u-a', 'u-a']);
 await begin('signin', '', '');
 elsewhere(B);
 eq('nothing typed yet: closed', [title(), ...who()], [null, 'u-b', 'u-b', []]);
