@@ -452,7 +452,9 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   eq('W7 … the one in front last again', titleOf(t2?.data), 'A');
   // Its question is still open as the app ends – and that of B in its window: none of them is lost.
   eq('W7 … and the others', await M2.lastRunOthers(3), ['c', 'b']);
-  await win('b2').start({ abandoned: false, only: 'b' });
+  const B2 = win('b2');
+  await B2.start({ abandoned: false, only: 'b' });
+  await B2.closing();
   await M2.closing();
   for (const n of ['m2', 'b2']) locks.crash(n);
   const M3 = win('m3');
@@ -500,7 +502,18 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   await E.closing();
   locks.crash('e');
   const F = win('f');
+  // Closed while it waited for its question, another one works on: it stays closed.
+  const G = win('g');
+  await G.start({ abandoned: false });
+  await G.write({ ...bk('G'), at: (at += 1000) });
   eq('W7 … another one restored in it since: that one', [titleOf(te?.data), titleOf((await F.start())?.data), await F.lastRunOthers(3)], ['Z', 'A', []]);
+  await F.closing();
+  locks.crash('f');
+  at += 60_000;
+  await G.closing();
+  locks.crash('g');
+  const H = win('h');
+  eq('W7 closed while waiting to ask, another window working on: it stays closed', [titleOf((await H.start())?.data), await H.lastRunOthers(3)], ['G', []]);
 }
 {
   // The window in front, noted: once it is on the screen, and only when it stayed there.

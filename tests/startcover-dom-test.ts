@@ -253,6 +253,8 @@ eq('a failed command never stops the start', covered(), false);
   await settle();
   eq('… then both, the cover says what it did', [seen, text()], [['asked', 'third'], 'Otevírám…']);
   // One that came beside it: the turn ends with the last of them, each has its answer at once.
+  const real = document.hasFocus;
+  document.hasFocus = () => false;
   let close!: () => void;
   let close2!: () => void;
   const first = inTurn(() => new Promise<string>((r) => (close = () => r('první'))));
@@ -266,7 +268,8 @@ eq('a failed command never stops the start', covered(), false);
   close2();
   eq('… until the second one is', await second, 'druhá');
   await settle();
-  eq('… then it is free', hub.holder(START_QUESTION), undefined);
+  eq('… then it is free, the focus given back once', [hub.holder(START_QUESTION), told.length - before], [undefined, 1]);
+  document.hasFocus = real;
   // The user is in this window already: the focus stays.
   await showWindow();
   const hasFocus = document.hasFocus;
