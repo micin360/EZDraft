@@ -37,6 +37,7 @@ rules.getMissing = true;
 
 const base = newProject();
 base.meta.title = 'Film';
+base.blocks = [{ id: 'b1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }];
 base.share = { pid, owner: OWNER.uid };
 const seed = new SyncEngine();
 seed.seed(base);
@@ -299,8 +300,25 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   pick(owner, 'edit');
   await settle(250);
   eq('switched off elsewhere meanwhile: not switched on again, said', [link(), shows(owner), say(owner).includes('Mezitím ho změnil někdo jiný')], ['off', 'off', true]);
+  // … nor by a choice made before it was shown here (it came while the previous one was being written).
   await setLinkAccess(pid, 'view');
   await settle();
+  release = gate();
+  pick(owner, 'edit');
+  await settle();
+  await F.updateDoc(F.doc(db, 'projects', pid), { link: 'off' });
+  pick(owner, 'view');
+  release();
+  await settle(250);
+  eq('switched off elsewhere, not shown yet: a waiting choice doesn’t switch it on', [link(), shows(owner), say(owner).includes('Mezitím ho změnil někdo jiný')], ['off', 'off', true]);
+  // Two choices one after the other are no change of somebody else.
+  release = gate();
+  pick(owner, 'edit');
+  await settle();
+  pick(owner, 'view');
+  release();
+  await settle(250);
+  eq('two quick choices: the last one is written, no refusal', [link(), shows(owner), say(owner).includes('Mezitím')], ['view', 'view', false]);
   txBetween.fn = () => void F.updateDoc(F.doc(db, 'projects', pid), { link: 'edit' });
   pick(owner, 'off');
   await settle(250);

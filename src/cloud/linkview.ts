@@ -55,8 +55,8 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   /** The user's choice being written (or just written); null = the server's state is shown. */
   let want: LinkAccess | null = null;
   let save: (expected: LinkAccess[]) => Promise<void> = async () => {};
-  /** The last state seen on the server (kept while it isn't known). */
-  let last: LinkAccess = 'off';
+  /** What the link may be now as the user saw it when choosing – never what came since and isn't shown yet. */
+  let saw: LinkAccess[] = [];
   /** The last choice written here, until the server's state is seen after it; null = none. */
   let mine: LinkAccess | null = null;
   let busy = false;
@@ -93,6 +93,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   const choose = async (v: LinkAccess) => {
     if (server === null) return paint();
     clearTimeout(timer);
+    saw = want === null ? (mine === null ? [server] : [server, mine]) : [...saw, want];
     want = v;
     save = choice(v);
     paint();
@@ -109,8 +110,8 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       failed = null;
       say.hidden = true;
       try {
-        await run(mine === null ? [last] : [last, mine]);
-        mine = last === wrote ? null : wrote;
+        await run(saw);
+        mine = server === wrote ? null : wrote;
       } catch (e) {
         failed = e ?? new Error('');
       }
@@ -162,7 +163,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   return {
     el,
     show(now) {
-      server = last = now;
+      server = now;
       seen = true;
       state.textContent = '';
       if (!busy) mine = null;

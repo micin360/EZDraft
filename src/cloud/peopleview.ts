@@ -177,6 +177,9 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   const unknown = (why: NotKnown) => {
     state.textContent = WHY[why];
     fresh = false;
+    // One held from before the loss proves nothing any more.
+    clearTimeout(heldTimer);
+    held = null;
     // Not the account's to see any more: the last list isn't left there.
     if (known && (why === 'denied' || why === 'gone')) {
       known = false;

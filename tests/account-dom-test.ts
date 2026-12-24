@@ -470,6 +470,13 @@ host.close();
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
   await settle();
   eq('#588 people offline: nothing is changed, said', [writes - before, box.querySelector('.acc-error')!.textContent!.includes('není načtený')], [0, true]);
+  // A list held during a write, then the connection lost: it doesn't unlock the list again.
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
+  sink.show([{ email: 'b@example.com', role: 'viewer', status: 'joined' }]);
+  sink.unknown('offline');
+  await settle(250);
+  eq('#588 people: a held list doesn’t hide a lost connection', state().textContent!.includes('nejde ověřit'), true);
   sink.unknown('denied');
   eq('#588 people refused: the last list isn’t left there', [box.querySelectorAll('.people-row').length, box.querySelector('h3')!.textContent], [0, 'Lidé']);
   sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
