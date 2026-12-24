@@ -203,6 +203,8 @@ const formats = (text: string, spans: readonly Span[]): Format[] => toRuns(text,
 interface Merge {
   put: Map<number, { c: number; k: number; s: string; a: Record<string, unknown> }[]>;
   cut: number[];
+  /** Characters written here again for ones of `e.r` (split and joined back): which. */
+  same: Map<string, number>;
   fmt: Map<number, Record<string, unknown>>;
 }
 
@@ -614,10 +616,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return null;
   };
   const mergeOf = (s: Shot, e: Entry): Merge => {
-    const out: Merge = { put: new Map(), cut: [], fmt: new Map() };
+    const out: Merge = { put: new Map(), cut: [], same: new Map(), fmt: new Map() };
     // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
     // Taken to a place that is gone without a word: not known to be deleted, never cut out.
-    const same = new Map<string, number>();
+    const { same } = out;
     const stay = new Set<number>();
     for (const [c, from, len] of s.x ?? []) {
       for (let k = from; k < from + len; k++) {
@@ -1291,7 +1293,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const clear = (all: boolean) => {
       if (!home) return;
       const ids: [number, number][] = [];
-      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c))) ids.push([p.c, p.k + j]);
+      // (One written here again for a character the other one had: only when that one stands elsewhere.)
+      const stands = (c: number, k: number) => {
+        const p = m?.same.get(`${c}:${k}`);
+        const x = p === undefined ? null : e?.n ? alive(...idAt(e.n, p)!) : null;
+        return p === undefined || (!!x && (x.c !== c || x.k !== k));
+      };
+      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j)) ids.push([p.c, p.k + j]);
       if (erase(ids)) wrote = true;
     };
     const taken = e && (!thrown || asItWas) ? newNotes(s, e) : [];
