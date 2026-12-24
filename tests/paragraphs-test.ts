@@ -791,6 +791,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   values('a synopsis there and back × moved', [syn('Dnes'), syn('Včera')], [sceneDown], s1, ['Včera', []], syn('Včera'));
   values('a synopsis × cleared there and moved', [syn('Ráno')], [(p) => delete blk(p, 's1').synopsis, sceneDown], s1, ['Ráno', []], syn('Včera'));
   values('a synopsis in steps × another one, then moved', [syn('R'), syn('Ráno')], [syn('Večer'), sceneDown], (p) => [blk(p, 's1').synopsis, recs(p)], ['Večer', [['value', 's1', 'synopsis', 'Ráno']]], syn('Včera'));
+  values('a synopsis × moved, then another one', [syn('Ráno')], [sceneDown, syn('Večer')], (p) => [blk(p, 's1').synopsis, recs(p)], ['Večer', [['value', 's1', 'synopsis', 'Ráno']]], syn('Včera'));
   const img = (size: 25 | 50 | 75) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { src: `1.${'a'.repeat(32)}`, w: 100, h: 40, size }));
   values('a picture made wider in steps × moved', [img(50), img(75)], [down], (p) => blk(p, 'a1').img?.size, 75, img(25));
   values('a picture × its size changed there and moved', [syn('Ráno')], [img(50), down], (p) => blk(p, 'a1').img?.size, 50, img(25));
@@ -811,6 +812,42 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n(`${how}, its writer gone: told after a while`), places(a.e.read(base()), 'pomalu'), where);
     later(70_000, () => converge(a.e, c.e, b.e));
     eq(n(`… once, the writer back`), [places(a.e.read(base()), 'pomalu'), all(a.e) === all(b.e)], [where, true]);
+  }
+  // Told by its writer, the paragraph written on since: another device that hears of it all at once tells nothing more.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne hned.'));
+    converge(a.e, b.e);
+    send(a.e, c.e);
+    later(61_000, () => converge(a.e, b.e, c.e));
+    eq(n('told already: not again by another device'), places(a.e.read(base()), 'pomalu'), ['value blocks a2 text']);
+  }
+  // Put in twice by one device (moved on meanwhile): another one that hears of it all at once puts nothing in.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, down);
+    send(a.e, b.e);
+    b.e.read(base());
+    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(3, 1)));
+    send(a.e, b.e);
+    b.e.read(base());
+    c.out.length = 0;
+    send(b.e, c.e);
+    eq(n('put in twice over: nothing written by another device'), [blk(c.e.read(base()), 'a1').text, c.out.length], ['Petr rychle vstane z postele.', 0]);
   }
   // Put in, moved on by one who had not seen it, two devices at it; taken away by one who had.
   {
@@ -851,7 +888,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(2, 1)[0]));
     const us = [...a.out];
     Y.applyUpdate(b.e.doc, us[us.length - 1], REMOTE_ORIGIN);
-    b.e.read(base());
+    eq(n('a deletion nothing is known of yet: nothing told'), [recs(b.e.read(base())), b.e.doc.store.pendingStructs !== null], [[], true]);
     const w = dev(cb + 10, b.rows);
     later(20 * 3_600_000, () => {
       w.load();
@@ -902,7 +939,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   evil.e.doc.transact(() => {
     for (let i = 0; i < 2000; i++) pd.set(`w:1:0|666|${i}`, JSON.stringify({ w: [[1, 0, 100_000, 0], [good.r[0][0], good.r[0][1], 5, 0]] }));
     // (An entry that speaks of the characters of the whole document.)
-    pd.set(`${key.split('|')[0]}|666|99`, JSON.stringify({ ...good, r: [[1, 0, 900_000]], n: undefined }));
+    const a2 = evil.e.blocks.toArray().find((x) => x.get('id') === 'a2')!._item!.id;
+    const ids = [[a.e.doc.clientID, 0, Y.getState(a.e.doc.store, a.e.doc.clientID)]];
+    for (const m of [key.split('|')[0], `${a2.client}:${a2.clock}`]) pd.set(`${m}|666|999999999`, JSON.stringify({ ...good, i: 'a2', k: {}, r: ids, n: ids }));
   });
   const was = texts(b.e.read(base()));
   change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
