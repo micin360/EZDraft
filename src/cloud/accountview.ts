@@ -6,18 +6,20 @@
  */
 import { LiveLine } from '../announce';
 import type { CloudUser } from './auth';
-import { authErrorText, codeOf } from './autherrors';
+import { authErrorText, codeOf, OtherAccountError } from './autherrors';
 import { lengthError, MIN_PASSWORD, type Strength } from './password';
 import { isEmail, normEmail } from './people';
 
 export interface AccountCalls {
-  signInEmail(email: string, password: string): Promise<CloudUser>;
+  /** `was`: the signed-in account the dialog told of (null = nobody); another one is not replaced (OtherAccountError, D-232). `still`: false = given up meanwhile. */
+  signInEmail(email: string, password: string, was: string | null, still: () => boolean): Promise<CloudUser>;
   /** Always the same answer (never tells whether the address has an account); the account works after the link. */
   signUpEmail(email: string, password: string, name: string): Promise<void>;
   resetPassword(email: string): Promise<void>;
-  /** The verification link again (signs in for it with the password and out again). */
-  resendVerification(email: string, password: string): Promise<void>;
-  changePassword(current: string, next: string): Promise<void>;
+  /** The verification link again (only with the account's password); false = verified already, nothing sent. */
+  resendVerification(email: string, password: string): Promise<boolean>;
+  /** `uid`: the account the dialog was opened for. */
+  changePassword(current: string, next: string, uid: string): Promise<void>;
   strength(password: string, inputs: string[]): Promise<Strength>;
 }
 
@@ -25,8 +27,13 @@ export interface AccountHost {
   /** Shows the dialog with the form `build` fills. */
   open(build: (form: HTMLFormElement) => void): void;
   close(): void;
-  /** „Pokračovat přes Google“ (the Google sign-in as before). */
-  google(): void;
+  /** Says what was done when another dialog is shown by then. */
+  say(text: string): void;
+  /** The account signed in now; `watch`: `f` runs when it changes while this form is shown (also in another window: from now on it is looked for). */
+  account(): { uid: string; email: string } | null;
+  watch(f: () => void): void;
+  /** „Pokračovat přes Google“ (the Google sign-in as before); `was`: the signed-in account the dialog told of (null = nobody). */
+  google(was: string | null): void;
   /** Signed in (or the account read again): the app takes the account. */
   signedIn(u: CloudUser): void | Promise<void>;
 }
@@ -120,11 +127,13 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
     f.classList.add('acc-form');
     const title = mode === 'signup' ? 'Vytvořit účet' : mode === 'reset' ? 'Zapomenuté heslo' : 'Přihlásit se';
     f.append(h('h2', '', title));
+    /** The account the user was told of: the only one a sign-in here replaces. */
+    let known: string | null = null;
+    const g = btn('btn acc-google', 'Pokračovat přes Google');
     if (mode !== 'reset') {
-      const g = btn('btn acc-google', 'Pokračovat přes Google');
       g.addEventListener('click', () => {
         host.close();
-        host.google();
+        host.google(known);
       });
       f.append(g, h('div', 'acc-or muted small', 'nebo e-mailem'));
     }
@@ -141,7 +150,28 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
     }
     if (mode === 'reset') f.append(h('p', 'muted small', 'Pošleme vám odkaz, přes který si nastavíte nové heslo.'));
     const err = new LiveLine('acc-error', true);
+    // Who is signed in although this dialog is open: signed in from another window meanwhile (D-232).
+    const who = new LiveLine('acc-who', true);
+    if (mode !== 'reset') f.append(who.el);
     f.append(err.el);
+    const tell = (now: { uid: string; email: string } | null, later = true) => {
+      known = now?.uid ?? null;
+      who.textContent = now ? `${later ? 'Mezitím se přihlásil' : 'Teď je přihlášený'} účet ${now.email}. ${mode === 'signup' ? 'Založením nového účtu se neodhlásí, přihlášením přes Google ho nahradíte.' : 'Přihlášením ho nahradíte.'}` : '';
+    };
+    const shown = () => f.isConnected && !!f.closest('dialog')?.open;
+    const changed = () => {
+      if (!shown() || (mode === 'signin' && go.disabled)) return; // signing in: told with its result
+      const now = host.account();
+      if ((now?.uid ?? null) === known) return;
+      const typed = normEmail(mail.input.value);
+      // Nothing begun here, or this very account (the same dialog in two windows): done.
+      if (now && mode === 'signin' && (!typed || typed === normEmail(now.email))) return host.close();
+      tell(now);
+    };
+    if (mode !== 'reset') {
+      tell(host.account(), false);
+      host.watch(changed);
+    }
 
     const links = h('div', 'acc-links');
     const to = (m: Mode, label: string) => {
@@ -177,38 +207,55 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
         const short = lengthError(pass.input.value);
         if (short) return fail(short, pass.input);
       }
-      go.disabled = true;
+      go.disabled = g.disabled = true;
       f.setAttribute('aria-busy', 'true');
+      let again = false;
       try {
         if (mode === 'reset') {
           await calls.resetPassword(address);
-          showSent(host, calls, address);
+          if (f.isConnected) showSent(host, calls, address);
+          else host.say(sentText(address));
         } else if (mode === 'signup') {
           await calls.signUpEmail(address, pass!.input.value, name?.input.value ?? '');
-          checkMail(host, calls, address);
+          if (f.isConnected) checkMail(host, calls, address);
+          else host.say(mailText(address));
         } else {
-          const u = await calls.signInEmail(address, pass!.input.value);
+          const u = await calls.signInEmail(address, pass!.input.value, known, shown);
           await host.signedIn(u);
-          host.close();
+          if (shown()) host.close();
         }
       } catch (x) {
-        fail(authErrorText(x));
+        // The answer may have been lost after the account was created: never told as a failure.
+        const unsure = mode === 'signup' && codeOf(x) === 'auth/network-request-failed';
+        const text = unsure ? 'Server neodpověděl, takže nevíme, jestli účet vznikl. Až budete online, zkuste se s tímto e-mailem a heslem přihlásit. Když to nepůjde, založte účet znovu.' : authErrorText(x);
+        fail(text);
+        if (unsure && !shown()) host.say(text);
+        if (x instanceof OtherAccountError) {
+          if (shown()) {
+            tell(x.account);
+            host.watch(changed);
+          }
+        } else again = true;
         // Signed in with the right password, e-mail not verified yet: the link may be sent again.
-        if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value);
+        if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value, (text) => (shown() ? (err.textContent = text) : host.say(text)));
       } finally {
-        go.disabled = false;
+        go.disabled = g.disabled = false;
         f.removeAttribute('aria-busy');
+        if (again) changed(); // an account signed in while this one was refused
       }
     });
     setTimeout(() => (name?.input ?? (mail.input.value && pass ? pass.input : mail.input)).focus());
   });
 }
 
+const sentText = (email: string) => `Pokud k adrese ${email} existuje účet, poslali jsme na ni odkaz na nové heslo. Zkontrolujte i složku se spamem. Po nastavení nového hesla se přihlaste.`;
+const mailText = (email: string) => `Na adresu ${email} jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.`;
+
 function showSent(host: AccountHost, calls: AccountCalls, email: string) {
   host.open((f) => {
     f.append(
       h('h2', '', 'Odkaz je na cestě'),
-      h('p', '', `Pokud k adrese ${email} existuje účet, poslali jsme na ni odkaz na nové heslo. Zkontrolujte i složku se spamem. Po nastavení nového hesla se přihlaste.`),
+      h('p', '', sentText(email)),
     );
     const actions = h('div', 'dlg-actions');
     const back = btn('btn primary', 'Přihlásit se');
@@ -220,15 +267,16 @@ function showSent(host: AccountHost, calls: AccountCalls, email: string) {
 }
 
 /** „Poslat odkaz znovu“ under the message of a sign-in refused for an unverified e-mail. */
-function offerResend(err: LiveLine, calls: AccountCalls, email: string, password: () => string) {
+function offerResend(err: LiveLine, calls: AccountCalls, email: string, password: () => string, done: (text: string) => void) {
   const again = btn('btn small', 'Poslat odkaz znovu');
   again.addEventListener('click', async () => {
     again.disabled = true;
     try {
-      await calls.resendVerification(email, password());
-      err.textContent = `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`;
+      const sent = await calls.resendVerification(email, password());
+      done(!sent ? 'E-mail už je ověřený. Přihlaste se.' : `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`);
     } catch (e) {
-      err.textContent = authErrorText(e);
+      // The answer may have been lost after the link was sent.
+      done(codeOf(e) === 'auth/network-request-failed' ? 'Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.' : authErrorText(e));
     }
   });
   err.el.append(' ', again);
@@ -242,8 +290,8 @@ function checkMail(host: AccountHost, calls: AccountCalls, email: string) {
   host.open((f) => {
     f.append(
       h('h2', '', 'Zkontrolujte e-mail'),
-      h('p', '', `Na adresu ${email} jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.`),
-      h('p', 'muted small', 'Účet začne fungovat po ověření e-mailu. Do té doby můžete pracovat lokálně jako bez přihlášení.'),
+      h('p', '', mailText(email)),
+      h('p', 'muted small', `Účet začne fungovat po ověření e-mailu.${host.account() ? '' : ' Do té doby můžete pracovat lokálně jako bez přihlášení.'}`),
     );
     const actions = h('div', 'dlg-actions');
     const later = btn('btn', 'Zavřít');
@@ -287,7 +335,7 @@ export function changePasswordDialog(host: AccountHost, calls: AccountCalls, use
       }
       go.disabled = true;
       try {
-        await calls.changePassword(cur.input.value, next.input.value);
+        await calls.changePassword(cur.input.value, next.input.value, user.uid);
         host.open((d) => {
           d.append(h('h2', '', 'Heslo je změněné'), h('p', '', 'Příště se přihlaste novým heslem.'));
           const a = h('div', 'dlg-actions');

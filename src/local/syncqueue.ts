@@ -10,7 +10,7 @@
  *  - an `exclusive` kind is delivered by one window of the device at a time (Web Lock per target,
  *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
-import { currentAccount, db, itemForAccount, QueueItem, QueueKind } from './db';
+import { currentAccount, db, getDoc, itemForAccount, QueueItem, QueueKind, shareKey } from './db';
 import { connectivity, isNetworkError } from './connectivity';
 import { firestoreErrText } from '../cloud/firestoreerrors';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
@@ -81,6 +81,8 @@ export interface QueueStatus {
    * not open in this window, or only for reading, #59). They wait; nothing is being sent for them.
    */
   waiting: number;
+  /** The targets of the `waiting` items; `title` = the shared project's name as this account knows it (#645), null = not known. */
+  waitingFor: { kind: QueueKind; key: string; title: string | null }[];
   online: boolean;
   flushing: boolean;
   lastError: string | null;
@@ -102,6 +104,9 @@ export class SyncQueue {
   private backoffs = new Map<string, number>();
   /** Items per target that could not be handed over (NotReady), for `status.waiting`. */
   private waitingBy = new Map<string, number>();
+  /** Their names for `status.waitingFor`, and the account they are of (never told to another one). */
+  private waitingNames: { uid: string | null; list: QueueStatus['waitingFor'] } = { uid: null, list: [] };
+  private namesTurn = 0;
   /** Targets whose last delivery was refused by the handler (Refused), for `status.refused`. */
   private refusedBy = new Map<string, NonNullable<QueueStatus['refused']>>();
   /** Passes (reading the queue, starting lanes) run one after another. */
@@ -126,7 +131,7 @@ export class SyncQueue {
    */
   private probeAt = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null, refused: null };
+  private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, flushing: false, lastError: null, refused: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -254,6 +259,7 @@ export class SyncQueue {
     }
     this.refusedBy.clear();
     this.status.refused = null;
+    this.emit(); // the name of the previous account's project off the screen at once (#645)
     void this.refreshCount();
     this.wakes++;
     this.dirty = true;
@@ -584,10 +590,27 @@ export class SyncQueue {
       this.status.versions = 0;
     }
     this.status.waiting = Math.min(this.status.waiting, this.status.pending);
+    await this.nameWaiting();
     this.emit();
   }
 
+  /** The names are read from the signed-in account's own rows only. */
+  private async nameWaiting() {
+    const turn = ++this.namesTurn;
+    const uid = currentAccount();
+    const list = await Promise.all(
+      [...this.waitingBy.keys()].map(async (t) => {
+        const [kind, key] = t.split('\u0000') as [QueueKind, string];
+        const row = kind === 'yjs' && uid ? await getDoc(shareKey(uid, key)) : undefined;
+        const title = (row?.info as { info?: { title?: unknown } } | undefined)?.info?.title;
+        return { kind, key, title: typeof title === 'string' ? title : null };
+      }),
+    );
+    if (turn === this.namesTurn) this.waitingNames = { uid, list }; // a later reading knows better
+  }
+
   private emit() {
+    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list.filter((w) => this.waitingBy.has(`${w.kind}\u0000${w.key}`)) : [];
     for (const fn of this.listeners) fn({ ...this.status });
   }
 }

@@ -2,7 +2,7 @@
  * Firestore's errors in Czech (#588): the SDK's own texts are English („Missing or insufficient permissions.“)
  * and never belong on the screen (the status bar, its tooltip, messages of the sharing).
  */
-import { partErrText } from '../lazypart';
+import { webErrText } from '../neterror';
 
 // The SDK reports a refusal (the daily limit) of a read as „unavailable“ too (#597).
 const NOT_ANSWERING = 'Server sdílených projektů teď neodpovídá – zkontrolujte připojení k internetu. Je-li v pořádku, může být vyčerpaný denní limit cloudu – zkuste to později.';
@@ -29,8 +29,8 @@ const TEXTS: Record<string, string> = {
 
 /** The Czech text of a Firestore error; null = not one (its own message is the app's). */
 export function firestoreErrText(e: unknown): string | null {
-  const part = partErrText(e); // Firebase itself could not be downloaded
-  if (part) return part;
+  const web = webErrText(e); // Firebase itself could not be downloaded, no connection
+  if (web) return web;
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code === 'string') return Object.prototype.hasOwnProperty.call(TEXTS, code) ? TEXTS[code] : null;
   // The app's own wait for the server's answer (firestore.ts; the English text also marks it as a network error).
