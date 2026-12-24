@@ -392,7 +392,25 @@ const F = {
 
 export const bytes = (u: Uint8Array) => F.Bytes.fromUint8Array(u);
 /** Firebase Auth's calls (`firebase/auth`), set by the suite that needs them (tests/firestore-account-test.ts). */
-export const authApi: Record<string, unknown> = {};
+export const authApi: Record<string, unknown> = {
+  beforeAuthStateChanged: (_a: unknown, cb: (u: unknown) => unknown) => {
+    before.push(cb);
+    return () => void before.splice(before.indexOf(cb), 1);
+  },
+};
+const before: ((u: unknown) => unknown)[] = [];
+/** As in Firebase, right before `u` becomes the signed-in account (the suite then sets it): it may be refused. */
+export async function becomes(u: unknown): Promise<void> {
+  for (const cb of [...before]) {
+    try {
+      await cb(u);
+    } catch {
+      throw Object.assign(new Error('Login blocked by user-provided method'), { code: 'auth/login-blocked' });
+    }
+  }
+}
+/** How many are asked now (none may stay behind). */
+export const askedBefore = () => before.length;
 /** The Auth instance the calls get (its languageCode and currentUser). */
 export const authInstance: Record<string, unknown> = {
   get currentUser() {

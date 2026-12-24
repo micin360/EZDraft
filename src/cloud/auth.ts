@@ -13,6 +13,7 @@
  */
 import { cloudConfig } from './config';
 import { firebase, requestCacheClear } from './firebase';
+import { OtherAccountError } from './autherrors';
 import { isTauri } from '../fileio';
 import { currentAccount } from '../local/db';
 import { stripInvisible } from '../shorttext';
@@ -256,16 +257,65 @@ export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() =
   });
 }
 
-/** `same`: Drive access given again to this account – not finished once another one is signed in (the wait for the system browser is long, D-225). */
-export async function signIn(same?: string): Promise<CloudUser> {
+/** Firebase looks for an account changed in another window every 0.8 s: within this time it knows of it (D-225). */
+export const ACCOUNT_SEEN_MS = 1_200;
+
+type Fb = Awaited<ReturnType<typeof firebase>>;
+type FbUser = import('firebase/auth').User;
+
+/**
+ * Runs a sign-in of Firebase; `may` decides about its account right before it becomes the signed-in one – in every
+ * window. Refused (it throws): nobody is signed in or out, and that error is thrown (D-232). Accounts changed in
+ * another window don't go through it.
+ */
+export async function signingIn<T>(fb: Fb, may: (u: FbUser) => void | Promise<void>, run: () => Promise<T>): Promise<T> {
+  let refused: { why: unknown } | null = null;
+  const off = fb.A.beforeAuthStateChanged(fb.auth, async (u) => {
+    if (!u) return; // signing out
+    try {
+      await may(u);
+    } catch (why) {
+      refused = { why };
+      throw why;
+    }
+  });
+  try {
+    return await run();
+  } catch (e) {
+    throw refused ? (refused as { why: unknown }).why : e; // (Firebase's own says only that it was refused)
+  } finally {
+    off();
+  }
+}
+
+/**
+ * For `signingIn`: the account signed in now is replaced only when it is `was`, the one the user knew of when choosing
+ * to sign in (null = nobody) – another one stays. The same account signed in meanwhile (another window) is no conflict.
+ */
+export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<void> {
+  const from = Date.now();
+  return async (u) => {
+    await new Promise((r) => setTimeout(r, Math.max(0, from + ACCOUNT_SEEN_MS - Date.now())));
+    const now = fb.auth.currentUser;
+    // (One whose e-mail isn't verified is signed in for nobody – see watchUser.)
+    if (now?.emailVerified && now.uid !== was && now.uid !== u.uid) throw new OtherAccountError({ uid: now.uid, email: now.email ?? '' });
+  };
+}
+
+/**
+ * Signs in with Google. `was`: the account signed in when the user chose it (null = nobody) – only that one is replaced (D-232).
+ * `same`: Drive access given again to it – not finished once it isn't signed in (the wait for the system browser is long, D-225).
+ */
+export async function signIn(was: string | null, same = false): Promise<CloudUser> {
   const fb = await firebase();
+  const may = replacing(fb, was);
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();
-    if (same && fb.auth.currentUser?.uid !== same) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
+    if (same && fb.auth.currentUser?.uid !== was) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
     // Stored only once signed in, with the account: a failed sign-in never leaves another account's
     // tokens behind; an earlier refresh token only when it is the same account's (G4 Z2).
-    cred = await fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken));
+    cred = await signingIn(fb, may, () => fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken)));
     const prev = loadTokens();
     const uid = cred.user.uid;
     saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === uid ? prev.refresh : undefined), uid });
@@ -273,7 +323,7 @@ export async function signIn(same?: string): Promise<CloudUser> {
     const provider = new fb.A.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
     provider.setCustomParameters({ prompt: 'select_account' });
-    cred = await fb.A.signInWithPopup(fb.auth, provider);
+    cred = await signingIn(fb, may, () => fb.A.signInWithPopup(fb.auth, provider));
     const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
     if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: cred.user.uid });
   }

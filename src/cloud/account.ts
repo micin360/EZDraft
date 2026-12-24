@@ -8,7 +8,7 @@
  * e-mail is verified (owner's decision 2026-12-22, changing the earlier „works at once“).
  */
 import { firebase } from './firebase';
-import { toUser, type CloudUser } from './auth';
+import { replacing, signingIn, toUser, type CloudUser } from './auth';
 import { normEmail } from './people';
 import { stripInvisible } from '../shorttext';
 import { codeOf } from './autherrors';
@@ -21,8 +21,33 @@ async function auth() {
 }
 
 /**
+ * The account of `address` for the calls that need it (the verification link), never signed in: whoever is signed in –
+ * also from another window meanwhile – stays (D-232).
+ */
+async function apart(fb: Awaited<ReturnType<typeof auth>>, address: string, run: () => Promise<import('firebase/auth').UserCredential>) {
+  let mine: import('firebase/auth').User | null = null;
+  const only = new Error('apart');
+  try {
+    return (
+      await signingIn(
+        fb,
+        (u) => {
+          if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
+          mine = u;
+          throw only;
+        },
+        run,
+      )
+    ).user;
+  } catch (e) {
+    if (e === only && mine) return mine as import('firebase/auth').User;
+    throw e;
+  }
+}
+
+/**
  * „Vytvořit účet“ (owner's decision 2026-12-22): the answer is always the same, so the form never tells
- * whether the address has an account. A new account gets the verification link and is signed out at once –
+ * whether the address has an account. A new account gets the verification link and is never signed in here –
  * it works only after the link (the rules let only verified accounts in). An address that already has an
  * account gets the link to a new password instead (its owner learns about the attempt; the form shows the
  * same page). Other errors (no connection, invalid address) are thrown as they are.
@@ -30,32 +55,35 @@ async function auth() {
 export async function signUpEmail(email: string, password: string, name: string): Promise<void> {
   const fb = await auth();
   const address = normEmail(email);
-  let cred: import('firebase/auth').UserCredential;
+  let user: import('firebase/auth').User;
   try {
-    cred = await fb.A.createUserWithEmailAndPassword(fb.auth, address, password);
+    user = await apart(fb, address, () => fb.A.createUserWithEmailAndPassword(fb.auth, address, password));
   } catch (e) {
     if (codeOf(e) !== 'auth/email-already-in-use') throw e;
     await fb.A.sendPasswordResetEmail(fb.auth, address).catch(() => undefined);
     return;
   }
-  try {
-    const display = stripInvisible(name).trim();
-    if (display) await fb.A.updateProfile(cred.user, { displayName: display }).catch(() => undefined);
-    // Not sent (e.g. the daily limit): signing in later offers to send it again.
-    await fb.A.sendEmailVerification(cred.user).catch(() => undefined);
-  } finally {
-    await fb.A.signOut(fb.auth).catch(() => undefined);
-  }
+  const display = stripInvisible(name).trim();
+  if (display) await fb.A.updateProfile(user, { displayName: display }).catch(() => undefined);
+  // Not sent (e.g. the daily limit): signing in later offers to send it again.
+  await fb.A.sendEmailVerification(user).catch(() => undefined);
 }
 
-/** The account (e-mail not verified yet: signed out again, `app/unverified` – it may not be used yet). */
-export async function signInEmail(email: string, password: string): Promise<CloudUser> {
+/**
+ * The account (e-mail not verified yet: not signed in, `app/unverified` – it may not be used yet). `was`: the account
+ * signed in that the user knows of (null = nobody) – another one signed in meanwhile stays, OtherAccountError (D-232).
+ */
+export async function signInEmail(email: string, password: string, was: string | null): Promise<CloudUser> {
   const fb = await auth();
-  const cred = await fb.A.signInWithEmailAndPassword(fb.auth, normEmail(email), password);
-  if (!cred.user.emailVerified) {
-    await fb.A.signOut(fb.auth).catch(() => undefined);
-    throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
-  }
+  const may = replacing(fb, was);
+  const cred = await signingIn(
+    fb,
+    (u) => {
+      if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
+      return may(u);
+    },
+    () => fb.A.signInWithEmailAndPassword(fb.auth, normEmail(email), password),
+  );
   return toUser(cred.user);
 }
 
@@ -71,17 +99,14 @@ export async function resetPassword(email: string): Promise<void> {
 }
 
 /**
- * The verification link again – only for whoever knows the password (signed in for it and out again; an
+ * The verification link again – only for whoever knows the password (the account is never signed in for it; an
  * account verified meanwhile gets nothing and simply signs in).
  */
 export async function resendVerification(email: string, password: string): Promise<void> {
   const fb = await auth();
-  const cred = await fb.A.signInWithEmailAndPassword(fb.auth, normEmail(email), password);
-  try {
-    if (!cred.user.emailVerified) await fb.A.sendEmailVerification(cred.user);
-  } finally {
-    await fb.A.signOut(fb.auth).catch(() => undefined);
-  }
+  const address = normEmail(email);
+  const user = await apart(fb, address, () => fb.A.signInWithEmailAndPassword(fb.auth, address, password));
+  if (!user.emailVerified) await fb.A.sendEmailVerification(user);
 }
 
 /**

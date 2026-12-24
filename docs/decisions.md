@@ -943,3 +943,8 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 **D-228 – Titulní strana: autor a předloha na víc řádků, Enter dál ukládá** · 2026-12-24 · platí (issue #637, samostatný režim; **upřesňuje D-168**) · `src/titlepageview.ts`, `src/styles/titlepage.css` · issue #637
 
 Autor a předloha mají v okně víceřádkové pole vysoké podle počtu řádků (nejvýš 8, pak se posouvá). Enter v něm ukládá jako v ostatních jednořádkových polích, nový řádek přidá Shift+Enter; v kontaktech Enter dál přidává řádek. Název, podtitul, označení a datum zůstávají jednořádkové, víceřádkové jsou jen tehdy, když v nich víc řádků už je (z importu). Ukládá se dál jen to, co uživatel změnil. **Formát:** ne.
+
+**D-232 – Přihlášení nahradí jen účet, o kterém uživatel ví; založení účtu a odeslání odkazu nikoho nepřihlásí ani neodhlásí** · 2026-12-24 · platí (issue #646, samostatný režim; **doplňuje D-225, D-183**) · `src/cloud/auth.ts`, `src/cloud/account.ts`, `src/cloud/accountview.ts`, `src/cloud/autherrors.ts`, `src/cloud/controller.ts`
+**„Přihlásit se“** (e-mailem i přes Google) nahradí jen účet, který byl přihlášený, když se uživatel rozhodl. Přihlásí-li se mezitím v jiném okně jiný účet, dialog to řekne a účet zůstane i se svým přístupem ke Google Disku; nové „Přihlásit se“ ho pak nahradí. Přihlásí-li se tentýž účet nebo není v dialogu nic napsané, dialog se zavře. Stejný účet ve dvou oknech není konflikt.
+**„Vytvořit účet“ a „Poslat odkaz znovu“** nemění, kdo je přihlášený. Hotové na serveru se vždy ohlásí jako hotové.
+**Jak:** aplikace účet posoudí těsně předtím, než se stane přihlášeným (`beforeAuthStateChanged` z Firebase Auth); odmítnutý se do prohlížeče vůbec neuloží. Přihlášení trvá nejméně 1,2 s, aby okno vědělo o účtu z jiného okna (D-225).

@@ -364,13 +364,6 @@ await submit(form);
 eq('new password, Firebase knows of it first: said in the dialog, nothing changed', [log, dlg.querySelector('.acc-error')?.textContent], [[], 'Účet se mezitím změnil – heslo se nezměnilo.']);
 dlg.close();
 eq('… the call itself refuses another account', await changePassword('a', 'b', A.uid).then(() => '', (e: Error) => e.message), 'Účet se mezitím změnil – heslo se nezměnilo.');
-// Another dialog (here the sign-in) is not closed by a change of the account.
-await begin(false);
-sign(null);
-await ctrl.signInInteractive();
-sign(B);
-eq('the sign-in dialog stays as it was before', dlg.open, true);
-dlg.close();
 
 // ---- Google Drive
 await begin(false);

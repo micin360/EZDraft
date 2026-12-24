@@ -165,8 +165,13 @@
   margin: 0;
   color: var(--danger);
 }
+.acc-who {
+  margin: 0;
+  color: var(--warning);
+}
 /* Empty: still in the accessibility tree, so that the first message is announced (#598) */
-.acc-error:empty {
+.acc-error:empty,
+.acc-who:empty {
   position: absolute;
   width: 1px;
   height: 1px;

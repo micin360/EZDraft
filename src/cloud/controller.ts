@@ -17,7 +17,8 @@ import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
-import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { ACCOUNT_SEEN_MS, adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { OtherAccountError } from './autherrors';
 import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
 import { passwordStrength } from './password';
@@ -228,8 +229,6 @@ const notConfirmed = (what: string) => (e: unknown): never => {
   return inCzech(e);
 };
 
-/** Firebase looks for an account changed in another window every 0.8 s: within this time it knows of it (D-225). */
-const ACCOUNT_SEEN_MS = 1_200;
 /** Closing the project took longer than this: a question may have been open. */
 const ASKED_MS = 300;
 
@@ -521,6 +520,8 @@ export class CloudController {
   signingOut = false;
   /** The account whose own dialog (a new password) is open; null = any other dialog (D-225). */
   private dlgOf: string | null = null;
+  /** The sign-in dialog shown: told when the account changes (D-232). */
+  private dlgWatch: (() => void) | null = null;
 
   /**
    * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
@@ -545,6 +546,7 @@ export class CloudController {
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
+    if (changed && this.dlg.open) this.dlgWatch?.();
     this.canvasLockChanged();
   }
 
@@ -778,6 +780,8 @@ export class CloudController {
     return {
       open: (build) => this.open(build),
       close: () => this.dlg.close(),
+      account: () => this.user && { uid: this.user.uid, email: this.user.email },
+      watch: (f) => void (this.dlgWatch = f),
       google: async () => {
         // As after an e-mail sign-in: the lane's shared project connects under the new account.
         const was = this.user?.uid;
@@ -2182,12 +2186,12 @@ export class CloudController {
   /** `same`: the account Drive access is given again to. */
   private async doSignIn(same?: string) {
     try {
-      this.setUser(await signIn(same));
+      this.setUser(await signIn(this.user?.uid ?? null, !!same));
       this.renderAccount();
       await this.watch();
     } catch (e) {
       if (same && this.user?.uid !== same) return; // never told to another account (D-215)
-      void notify(`Přihlášení se nezdařilo.\n${errMsg(e)}`);
+      void notify(e instanceof OtherAccountError ? e.message : `Přihlášení se nezdařilo.\n${errMsg(e)}`);
     }
   }
 
@@ -2267,7 +2271,7 @@ export class CloudController {
 
   private open(build: (form: HTMLFormElement) => void) {
     this.stopShareWatch(); // whatever the dialog showed is replaced
-    this.dlgOf = null;
+    this.dlgOf = this.dlgWatch = null;
     const form = h('form');
     form.method = 'dialog';
     build(form);

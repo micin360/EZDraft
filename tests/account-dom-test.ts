@@ -32,6 +32,8 @@ const host = {
     if (!dlg.open) dlg.showModal();
   },
   close: () => dlg.close(),
+  account: () => null,
+  watch: () => undefined,
   google: () => void log.push('google'),
   signedIn: (u: CloudUser) => {
     signed = u;

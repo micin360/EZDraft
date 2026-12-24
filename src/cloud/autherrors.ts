@@ -9,6 +9,15 @@ export const codeOf = (e: unknown): string => {
   return typeof c === 'string' ? c : '';
 };
 
+/** Another account signed in while this sign-in was going on (in another window): that one stays (D-232). */
+export class OtherAccountError extends Error {
+  readonly code = 'app/other-account';
+  constructor(readonly account: { uid: string; email: string }) {
+    super(`Mezitím se přihlásil účet ${account.email} a zůstal přihlášený. Chcete-li použít jiný účet, nejdřív se odhlaste a pak se přihlaste znovu.`);
+    this.name = 'OtherAccountError';
+  }
+}
+
 /** A Czech text for a Firebase Auth error (the code only – never the server's English message). */
 export function authErrorText(e: unknown): string {
   switch (codeOf(e)) {
@@ -22,6 +31,8 @@ export function authErrorText(e: unknown): string {
       return 'Tohle nevypadá jako e-mailová adresa.';
     case 'app/unverified':
       return 'E-mail ještě není ověřený. Otevřete odkaz, který jsme vám poslali (i ve složce se spamem), nebo si ho nechte poslat znovu.';
+    case 'app/other-account':
+      return 'Přihlášení se zastavilo, aby účet přihlášený mezitím nenahradilo bez vašeho souhlasu.';
     case 'auth/email-already-in-use':
       // Creating an account tells this even with the enumeration protection on (a limit of signing up itself);
       // signing in and resetting a password tell nothing (G4 #347).
