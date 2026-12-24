@@ -251,7 +251,8 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     return n >= 2 || (!/^\p{L}+:/u.test(t) && ((words <= 1 && HEADER_DATE.test(t)) || (!words && pageOf(t) !== null && t.replace(COLOURS, '') !== t)));
   };
   // A lone number is a page's where at least half of the pages have their number at that edge, alone or in a header
-  // (page 1 often has none); in a script of up to three pages also where it is the page's own order.
+  // (page 1 often has none); in a script of up to three pages also the page's own order or a number
+  // with a gap behind it (a line that is a number follows its cue without one).
   const hasNumber = (t: string): boolean => {
     if (isNumber(t)) return true;
     const w = t.split(' ');
@@ -264,7 +265,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     return n >= 2 && n >= (used - 1) * 0.5;
   };
   const edges = { 1: numberedEdge(1), [-1]: numberedEdge(-1) } as Record<1 | -1, boolean>;
-  const isPage = (no: string, p: number, step: 1 | -1) => edges[step] || (used <= 3 && no === `${p + 1}`);
+  const isPage = (no: string, p: number, i: number, step: 1 | -1) => edges[step] || (used <= 3 && (no === `${p + 1}` || !!pages[p][step === 1 ? i + 1 : i]?.gap));
   /** `numbered`: the edge had its page number already – a text with another number is no header. */
   const isHeader = (p: number, i: number, step: 1 | -1, numbered: boolean): boolean => {
     const t = zone[p][i];
@@ -291,7 +292,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
         if (isNumber(t)) {
           // One page number: another one is the script's, unless the page says the same at both edges.
           const no = t.replace(/\.$/, '');
-          if (!isPage(no, pi, step) || here || (number !== null && number !== no && !twoNumbers)) return;
+          if (!isPage(no, pi, i, step) || here || (number !== null && number !== no && !twoNumbers)) return;
           number = no;
           here = true;
           out.add(i);
