@@ -1031,6 +1031,65 @@ for (const [ca, cb] of [
   }
 }
 
+// Three devices, each writing its own field of one day, through a server that has the updates in the order they came (a
+// device offline sends its own later): any order of edits, sends, deliveries and reads – every last value, no record.
+{
+  const bad: string[] = [];
+  for (let seed = 1; seed <= 250 && bad.length < 5; seed++) {
+    let x = seed * 2654435761;
+    const rnd = (n: number) => {
+      x = (Math.imul(x ^ (x >>> 15), 2246822519) + 3266489917) >>> 0;
+      return (x >>> 8) % n;
+    };
+    const ids = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]][seed % 6];
+    const { a, b } = pairDev(ids[0], ids[1]);
+    const c = dev(ids[2]);
+    send(b.e, c.e);
+    const server: { from: number; u: Uint8Array }[] = [];
+    const fields = ['title', 'notes', 'callTime'] as const;
+    const side = [a, b, c].map((d) => ({ e: d.e, p: clone(d.e.read(base())), out: [] as Uint8Array[], at: 0, own: '' }));
+    side.forEach((d) => d.e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && d.out.push(u))));
+    const upload = (i: number) => side[i].out.splice(0).forEach((u) => server.push({ from: i, u }));
+    const download = (i: number, n: number) => {
+      const d = side[i];
+      for (; n && d.at < server.length; n--) {
+        const { from, u } = server[d.at++];
+        if (from !== i) Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN);
+      }
+    };
+    const log: string[] = [];
+    for (let n = 0; n < 18; n++) {
+      const i = rnd(3);
+      const d = side[i];
+      const op = rnd(7);
+      if (op < 3) {
+        const v = i === 2 ? `1${rnd(3)}:0${rnd(3)}` : ['', 'jedna', 'jedna dvě', `text ${n}`][rnd(4)];
+        d.own = (day1(d.p)! as unknown as Record<string, string>)[fields[i]] = v;
+        d.e.pushData(d.p);
+      } else if (op === 3) upload(i);
+      else if (op < 6) download(i, 1 + rnd(3));
+      else d.p = clone(d.e.read(base()));
+      log.push(`${'abc'[i]}${op < 3 ? `=${d.own}` : ['↑', '↓', '↓', 'r'][op - 3]}`);
+    }
+    for (let round = 0; round < 6; round++) {
+      side.forEach((_, i) => upload(i));
+      side.forEach((_, i) => download(i, 1e9));
+      side.forEach((d) => void d.e.read(base()));
+    }
+    const p = side[0].e.read(base());
+    const day = day1(p)! as unknown as Record<string, string>;
+    const wrote = side.map((_, i) => log.some((l) => l.startsWith(`${'abc'[i]}=`)));
+    const why = [
+      server.length > 60 && 'never ends',
+      side.some((d) => JSON.stringify(content(d.e)) !== JSON.stringify(content(side[0].e))) && 'documents differ',
+      ...side.map((d, i) => wrote[i] && (day[fields[i]] ?? '') !== d.own && `${fields[i]} „${day[fields[i]]}“ ≠ „${d.own}“`),
+      open(p).length > 0 && `records ${JSON.stringify(values(p))}`,
+    ].filter(Boolean);
+    if (why.length) bad.push(`${seed}: ${why.join('; ')} [${log.join(' ')}]`);
+  }
+  eq('three devices writing, any order: every last value, no record, the same on all', bad, []);
+}
+
 // The first task of the project made and removed before a read: not left at the colleague (#573).
 {
   const { a, b } = pairDev(1, 2);
