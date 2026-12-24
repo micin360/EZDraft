@@ -372,8 +372,10 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     }
     const row = dual?.rows.get(i);
     if (row) {
+      // On top of the next page the speeches go on: the space under its header is none of theirs.
+      const goesOn = dual?.start === i && !newPair;
       const side = (list: Seg[], name: 'left' | 'right') => {
-        if (list.length) out.push({ ...base, text: list.map((s) => s.text).join(' '), indent: list[0].x0 / cw, dual: name, ...(newPair && dual?.start === i ? { pairStart: true } : {}) });
+        if (list.length) out.push({ ...base, text: list.map((s) => s.text).join(' '), indent: list[0].x0 / cw, dual: name, ...(goesOn ? { blank: false } : {}), ...(newPair && dual?.start === i ? { pairStart: true } : {}) });
       };
       side(row.left, 'left');
       side(row.right, 'right');

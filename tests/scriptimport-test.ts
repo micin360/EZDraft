@@ -448,7 +448,8 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
     ['scene', 'Zpět do dílny'],
     ['scene', 'INT. MLÝN - DEN'],
     ['scene', 'INT. POKOJ 12'],
-    ['action', '5 pytlů. Víc jich neunese 5 Konec.'],
+    ['action', '5 pytlů. Víc jich neunese 5'],
+    ['action', 'Konec.'],
   ]);
   eq('PDF: days and years in the headings are no scene numbers', (() => { const d = layoutToScript(textLines(['INT. DŮM - DAY 1', '', 'EXT. POLE - DAY 1', '', 'INT. BAR - NIGHT 2', '', 'EXT. PRAHA - 1968'].join('\n'))); return [d.blocks.map((b) => b.text), d.sceneLock]; })(), [['INT. DŮM - DAY 1', 'EXT. POLE - DAY 1', 'INT. BAR - NIGHT 2', 'EXT. PRAHA - 1968'], null]);
   eq('text: numbers only after the headings', (() => { const d = layoutToScript(textLines(['INT. DŮM 3', '', 'EXT. POLE 3A', '', 'INT. BAR 7'].join('\n'))); return [d.blocks.map((b) => b.text), Object.values(d.sceneLock!.numbers)]; })(), [['INT. DŮM', 'EXT. POLE', 'INT. BAR'], ['3', '3A', '7']]);
