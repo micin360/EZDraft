@@ -1949,6 +1949,79 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(`clients ${ca}/${cb}: split by two at once ${name}`, [['Petr', 'vstane', 'z postele.', 'POMALU'].map(times), recs(p), all(a.e) === all(b.e)], [[1, 1, 1, 1], [], true]);
   }
 }
+// The same text taken elsewhere by two people at once and more done with it: it stays once, never nowhere (#577).
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
+  const set = (e: SyncEngine, ...list: string[]) => list.forEach((t) => change(e, (p) => (blk(p, 'a2').text = t)));
+  const T = 'Jde k oknu.';
+  const splitJoin = (e: SyncEngine, at: number, id: string) => {
+    change(e, (p) => {
+      blk(p, 'a2').text = T.slice(0, at);
+      p.blocks.splice(3, 0, { id, type: 'action', text: T.slice(at) });
+    });
+    change(e, (p) => {
+      drop(p, id);
+      blk(p, 'a2').text = T;
+    });
+  };
+  const both = (name: string, x: (e: SyncEngine) => void, y: (e: SyncEngine) => void) => {
+    const { a, b } = pair(ca, cb);
+    x(a.e);
+    y(b.e);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(name), [texts(p), recs(p), all(a.e) === all(b.e)], [texts(base()), [], true]);
+  };
+  both('cleared and taken back by both', (e) => set(e, '', T), (e) => set(e, '', T));
+  both('split and joined again by both', (e) => splitJoin(e, 3, 'n1'), (e) => splitJoin(e, 5, 'n2'));
+  both('cleared and taken back × split and joined', (e) => set(e, '', T), (e) => splitJoin(e, 5, 'n2'));
+  // The first part goes on after the split.
+  const S = 'Petr vstane z postele.';
+  const cutAt = (e: SyncEngine, at: number, id: string) =>
+    change(e, (p) => {
+      blk(p, 'a1').text = S.slice(0, at);
+      p.blocks.splice(2, 0, { id, type: 'action', text: S.slice(at).trim() });
+    });
+  for (const [name, f] of [
+    ['moved', (p: Project) => void p.blocks.splice(4, 0, p.blocks.splice(1, 1)[0])],
+    ['joined to the one before', (p: Project) => {
+      blk(p, 's1').text += ` ${blk(p, 'a1').text}`;
+      drop(p, 'a1');
+    }],
+    ['deleted', (p: Project) => drop(p, 'a1')],
+  ] as const) {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    change(a.e, f);
+    cutAt(b.e, 11, 'n2');
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
+    eq(n(`split by two, the first part ${name}`), [now.split('postele').length - 1, now.split('vstane').length - 1, all(a.e) === all(b.e)], [1, 1, true]);
+  }
+  // Written, deleted there by a third one: in whatever order the two splits come.
+  const ends = ([[0, 1], [1, 0]] as const).map((order) => {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(c.e, (p) => (blk(p, 'a1').text = 'Petr vstane z velké.'));
+    cutAt(a.e, 4, 'n1');
+    cutAt(b.e, 11, 'n2');
+    for (const i of order) send([a, b][i].e, c.e);
+    for (let i = 0; i < 6; i++) {
+      c.e.read(base());
+      for (const x of [a, b]) {
+        send(c.e, x.e);
+        x.e.read(base());
+        send(x.e, c.e);
+      }
+    }
+    const p = c.e.read(base());
+    return ['a1', 'n1', 'n2'].map((id) => blk(p, id).text);
+  });
+  eq(n('an edit by a third one × split by two'), ends, [['Petr', 'vstane z velké.', ''], ['Petr', 'vstane z velké.', '']]);
+}
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {
   const { a, b } = pair(1, 2);

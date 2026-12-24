@@ -26,15 +26,22 @@ const rng = (seed: number) => () => {
 class Person {
   readonly e = new SyncEngine();
   p: Project = newProject([]);
-  constructor(readonly client: number) {
+  /** Its script before its last step (Zpět). */
+  was: Block[] | null = null;
+  constructor(
+    readonly client: number,
+    /** With the formatting, as the app sends it (the ids of the characters are known then). */
+    readonly marks: boolean,
+  ) {
     this.e.doc.clientID = client;
     watchOverwrites(this.e, [REMOTE_ORIGIN]);
   }
   read() {
     this.p = clone(this.e.read(this.p));
+    this.was = null;
   }
   push() {
-    this.e.pushBlocks(this.p.blocks, undefined, () => this.p.alts);
+    this.e.pushBlocks(this.p.blocks, this.marks ? new Map() : undefined, () => this.p.alts);
     this.e.pushData(this.p);
   }
 }
@@ -53,7 +60,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   const letter = () => String.fromCharCode(next++);
   const bit = () => letter() + (emoji && R() < 0.6 ? PICS[int(PICS.length)] : '');
   const words = (n: number) => Array.from({ length: n }, bit).join('');
-  const all = [1, 2, 3].slice(0, people).sort(() => R() - 0.5).map((c) => new Person(c));
+  const all = [1, 2, 3].slice(0, people).sort(() => R() - 0.5).map((c) => new Person(c, seed % 2 === 0));
   const start = newProject([{ id: 's', type: 'scene', text: `INT. ${words(2)}` }, ...['a', 'b', 'c', 'd'].map((id): Block => ({ id, type: 'action', text: words(4) }))]);
   all[0].e.seed(start);
   all[0].e.pushData(start);
@@ -85,6 +92,15 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       log.push(`${w.client} ⇒ ${v.client}${reads ? '' : ' (nečte)'}`);
       continue;
     }
+    const { was } = w;
+    if (was && R() < 0.15) {
+      w.was = null;
+      w.p.blocks = was;
+      w.push();
+      log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
+      continue;
+    }
+    w.was = clone(blocks);
     const at = cuts(b.text);
     const [x, y] = [at[int(at.length)], at[int(at.length)]].sort((p, q) => p - q);
     if (op < 0.62) {
@@ -116,6 +132,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       blocks.splice(n, 1);
       did(`smaže ${b.id}`);
     } else {
+      w.was = null;
       blocks.splice(n, 1);
       const s = `st${++ids}`;
       w.p.stash = { items: [...(w.p.stash?.items ?? []), { id: s, title: '', at: 1, o: ids } as never], paras: [...(w.p.stash?.paras ?? []), { id: b.id, s, type: b.type, text: b.text, o: 0 } as never] };
@@ -136,6 +153,9 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   }
   const there = everywhere(all[0].p);
   for (let c = 0x4e00; c < next; c++) if (!known.has(String.fromCharCode(c)) && !there.includes(String.fromCharCode(c))) return bad(`ztracené ${String.fromCharCode(c)}`);
+  // Nothing twice: in the script and the stash together.
+  const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
+  for (let c = 0x4e00; c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   return null;
 };
 for (const emoji of [false, true]) {
