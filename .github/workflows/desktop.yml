@@ -12,6 +12,9 @@
 #   public identifiers) and the desktop OAuth client's secret (secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET,
 #   optional); also the web app and the page for the e-mail links (auth.html) with the same Firebase project.
 #   Without it the build has no cloud. Guide: docs/cloud-test-build.md.
+# - Input "profile=release" (#663): the regular app – identity from tauri.conf.json, optimisation from Cargo.toml,
+#   the portable exe, the NSIS and MSI installers and BUILD.txt; then it is started on this machine. Never with
+#   cloud (the variables belong to the test Firebase project). Unsigned, nothing is released here either.
 name: Desktop build
 
 on:
@@ -28,31 +31,27 @@ on:
         type: boolean
         default: false
       profile:
-        description: Test profile (test2 = a second user on the same PC)
+        description: test / test2 (a second user on the same PC) = test app; release = the regular app, without cloud
         type: choice
-        options: [test, test2]
+        options: [test, test2, release]
         default: test
 
 permissions:
   contents: read
 
-# A newer build of the same code (and kind) cancels the older one.
+# A newer build of the same code (and kind) cancels the older one; a release build that runs always finishes.
 concurrency:
   group: desktop-${{ inputs.ref || github.ref }}-${{ inputs.cloud && 'cloud' || 'local' }}-${{ inputs.profile || 'test' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ inputs.profile != 'release' }}
 
 jobs:
   build:
     name: Desktop build (windows-2025-vs2026)
     runs-on: windows-2025-vs2026
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.profile == 'release' && 75 || 45 }}
     env:
       # Same exact Rust as the gate's Rust job (gate.yml); raise them together.
       RUSTUP_TOOLCHAIN: 1.100.1
-      # Faster build of the test app: no whole-program optimisation. Same code and behaviour (panic=abort,
-      # opt-level and strip stay from Cargo.toml), only a slightly bigger exe than a release.
-      CARGO_PROFILE_RELEASE_LTO: 'false'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       # Only a manual run with cloud=true; a push (desktop/**) has no inputs and builds without cloud.
       CLOUD: ${{ github.event_name == 'workflow_dispatch' && inputs.cloud && 'true' || 'false' }}
       PROFILE: ${{ inputs.profile || 'test' }}
@@ -66,7 +65,10 @@ jobs:
           if [ -n "$REF" ] && { ! [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$REF" == refs/* ]] || [[ "$REF" == *..* ]]; }; then
             echo "::error::ref: jen název větve tohoto repozitáře nebo celý hash commitu"; exit 1
           fi
-          if [ "$PROFILE" != test ] && [ "$PROFILE" != test2 ]; then echo "::error::profile: test nebo test2"; exit 1; fi
+          if [ "$PROFILE" != test ] && [ "$PROFILE" != test2 ] && [ "$PROFILE" != release ]; then echo "::error::profile: test, test2 nebo release"; exit 1; fi
+          if [ "$PROFILE" = release ] && [ "$CLOUD" = true ]; then
+            echo "::error::profile=release nejde s cloud=true: proměnné repozitáře patří zkušebnímu projektu Firebase, běžná verze se sestavuje bez cloudu"; exit 1
+          fi
       # Whether the cloud configuration is complete – values are never printed, only whether they are set.
       - name: Check the cloud configuration
         if: env.CLOUD == 'true'
@@ -110,8 +112,13 @@ jobs:
       # The second profile: the test build's config with another identifier, name and link scheme (its own
       # WebView2 profile, data folders, keychain service and single instance), written outside the checkout.
       - name: Test profile
+        if: env.PROFILE != 'release'
         shell: bash
         run: |
+          # Faster build of the test app: no whole-program optimisation. Same code and behaviour (panic=abort,
+          # opt-level and strip stay from Cargo.toml), only a slightly bigger exe than a release.
+          echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
           conf=src-tauri/tauri.desktop-test.conf.json
           if [ "$PROFILE" = test2 ]; then
             conf="$RUNNER_TEMP/tauri.desktop-test2.conf.json"
@@ -133,8 +140,9 @@ jobs:
           for i in 1 2 3; do rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update && break; [ "$i" = 3 ] && exit 1; sleep 20; done
           rustc --version
       # Its own key (a release build, not the tests' debug build); only a run on main writes it, other
-      # branches read main's (as in gate.yml).
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # branches read main's (as in gate.yml). The regular app is compiled from scratch.
+      - if: env.PROFILE != 'release'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           shared-key: tauri-windows-desktop
@@ -154,7 +162,11 @@ jobs:
           VITE_GOOGLE_DESKTOP_CLIENT_SECRET: ${{ env.CLOUD == 'true' && secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET || '' }}
         run: |
           start=$(date +%s)
-          npm run tauri -- build --ci --config "$TAURI_TEST_CONF" --bundles nsis -- --locked
+          if [ "$PROFILE" = release ]; then
+            npm run tauri -- build --ci --bundles nsis,msi -- --locked
+          else
+            npm run tauri -- build --ci --config "$TAURI_TEST_CONF" --bundles nsis -- --locked
+          fi
           echo "BUILD_SECONDS=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
       # Cloud only: the web app (served on http://localhost, a second user in a browser) and auth.html (for
       # Firebase Hosting) with the same Firebase project – only the public Firebase config, never the
@@ -178,6 +190,7 @@ jobs:
             echo "::error::Webová část obsahuje ID desktopového klienta"; exit 1
           fi
       - name: Collect
+        if: env.PROFILE != 'release'
         shell: bash
         env:
           SHA: ${{ steps.commit.outputs.sha }}
@@ -207,9 +220,254 @@ jobs:
             echo "- sestavení: $BUILD_SECONDS s"
             for f in "$out"/portable/* "$out"/installer/*; do echo "- $(basename "$f"): $(( $(stat -c %s "$f") / 1048576 )) MB"; done
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect (release)
+        if: env.PROFILE == 'release'
+        shell: bash
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          setup="AIDraft_${version}_x64-setup.exe"
+          msi="AIDraft_${version}_x64_en-US.msi"
+          shopt -s nullglob
+          exes=(src-tauri/target/release/*.exe)
+          if [ ${#exes[@]} -ne 1 ]; then echo "::error::Čekala se jedna aplikace: ${exes[*]}"; exit 1; fi
+          cp "${exes[0]}" "$out/AIDraft.exe"
+          cp "src-tauri/target/release/bundle/nsis/$setup" "$out/"
+          cp "src-tauri/target/release/bundle/msi/$msi" "$out/"
+          cd "$out"
+          {
+            printf 'EZDraft (AIDraft) pro Windows\n\n'
+            printf 'Commit: %s\n' "$SHA"
+            printf 'Verze: %s\n' "$version"
+            printf 'Datum: %s\n' "$(date -u '+%Y-%m-%d %H:%M UTC')"
+            printf 'Cloud: ne\n\n'
+            printf 'SHA-256:\n'
+            for f in AIDraft.exe "$setup" "$msi"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "$f"; done
+            printf '\nTento build není podepsaný, Windows (SmartScreen) může při spuštění varovat.\n'
+          } > BUILD.txt
+          cat BUILD.txt
+          {
+            echo "### Desktop build (běžná verze)"
+            echo "- commit: \`$SHA\`"
+            echo "- verze: $version, cloud: ne, nepodepsáno"
+            echo "- sestavení: $BUILD_SECONDS s"
+            for f in AIDraft.exe "$setup" "$msi"; do echo "- $f: $(( $(stat -c %s "$f") / 1048576 )) MB"; done
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Before the check below: a build is never lost because this machine could not start it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ezdraft-windows-${{ steps.commit.outputs.short }}${{ env.CLOUD == 'true' && '-cloud' || '' }}${{ env.PROFILE == 'test2' && '-test2' || '' }}
+          name: ezdraft-windows-${{ steps.commit.outputs.short }}${{ env.CLOUD == 'true' && '-cloud' || '' }}${{ env.PROFILE == 'test2' && '-test2' || '' }}${{ env.PROFILE == 'release' && '-release' || '' }}
           path: ${{ runner.temp }}/out
           if-no-files-found: error
+          retention-days: 7
+      # The regular app really starts (#663): the portable exe, then the app installed by the NSIS installer; both
+      # must show the start page (read over WebView2's debugging port, open only while the app runs in this step).
+      # Then the MSI is installed. The script is here, not in the repository: the code built may be older than it.
+      - name: Start the app
+        if: env.PROFILE == 'release'
+        timeout-minutes: 15
+        shell: bash
+        env:
+          CHECK: |
+            const { spawn, spawnSync } = require('child_process');
+            const fs = require('fs');
+            const path = require('path');
+            const { chromium } = require(require.resolve('playwright', { paths: [process.cwd()] }));
+            const files = path.join(process.env.RUNNER_TEMP, 'out');
+            const out = path.join(process.env.RUNNER_TEMP, 'check');
+            const file = (end) => path.join(files, fs.readdirSync(files).find((f) => f.endsWith(end)));
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+            const exited = (p) => p.exitCode !== null || p.signalCode !== null;
+            const say = (t) => { console.log(t); fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${t}\n`); };
+            /** WebView2's version from the registry (for the machine or the user); null = not installed. */
+            const webview2 = () => {
+              for (const k of ['HKLM\\SOFTWARE\\WOW6432Node', 'HKLM\\SOFTWARE', 'HKCU\\Software']) {
+                const r = spawnSync('reg', ['query', `${k}\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`, '/v', 'pv'], { encoding: 'utf8' });
+                const v = /REG_SZ\s+(\d\S+)/.exec(r.stdout ?? '')?.[1];
+                if (v && v !== '0.0.0.0') return v;
+              }
+              return null;
+            };
+            const run = (cmd, args, ok = [0]) => {
+              const r = spawnSync(cmd, args, { stdio: 'inherit', timeout: 300_000 });
+              if (!ok.includes(r.status)) throw new Error(`${path.basename(cmd)} ${args.join(' ')}: ${r.error ?? r.signal ?? `kód ${r.status}`}`);
+            };
+            const appIn = (dir) => {
+              const found = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^aidraft\.exe$/i.test(f)) : [];
+              if (found.length !== 1) throw new Error(`v ${dir} není aplikace`);
+              return path.join(dir, found[0]);
+            };
+            const answers = (port) => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
+            /** The app's window on the screen („1280x760“), '' = none. Its helper windows count as visible too: they are
+                tool windows or tiny (the app's smallest size is 760 × 480), so MainWindowHandle would say nothing. */
+            const WINDOW = `Add-Type -TypeDefinition @'
+            using System; using System.Runtime.InteropServices;
+            public static class Win {
+              delegate bool Each(IntPtr h, IntPtr l);
+              public struct Rect { public int L, T, R, B; }
+              [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+              [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+              [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+              [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+              public static string Of(uint pid) {
+                string found = "";
+                EnumWindows((h, l) => {
+                  uint p; Rect r;
+                  GetWindowThreadProcessId(h, out p);
+                  if (p != pid || !IsWindowVisible(h) || (GetWindowLong(h, -20) & 0x80) != 0 || !GetWindowRect(h, out r)) return true;
+                  if (r.R - r.L < 700 || r.B - r.T < 450) return true;
+                  found = (r.R - r.L) + "x" + (r.B - r.T);
+                  return false;
+                }, IntPtr.Zero);
+                return found;
+              }
+            }
+            '@
+            [Win]::Of(`;
+            const windowShown = (pid) => {
+              const r = spawnSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(`${WINDOW}${pid})`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000 });
+              if (r.status !== 0) console.log(r.stderr);
+              return /\d+x\d+/.exec(r.stdout ?? '')?.[0] ?? '';
+            };
+            /** What the machine says when a start fails: WebView2's processes, the app's window, the whole screen. */
+            const explain = (name, pid) => {
+              const ps = (cmd) => spawnSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 60_000 });
+              console.log(`okno: ${windowShown(pid) || 'žádné'}`);
+              console.log(ps("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }").stdout);
+              const r = ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${path.join(out, `${name}-plocha.png`)}')`);
+              if (r.stderr) console.log(r.stderr);
+            };
+            // WebView2 takes the port from this policy; it ignores the environment variable in a process with
+            // administrator rights, which this machine's are. Only here, only for the app, removed after each start.
+            const POLICY = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+            /** The app gives a start up after 12 s and shows the same page (src/startcover.ts); a page's own answer
+                has no limit in Playwright, so a hung one would hold the step until its end without `explain`. */
+            const START_LIMIT = 12_000;
+            const within = (what, answer, ms = 30_000) =>
+              Promise.race([answer, sleep(ms).then(() => { throw new Error(`${what}: bez odpovědi do ${ms / 1000} s`); })]);
+            /** The app's own error log (src/crashlog.ts): it keeps also what happened before this script connected. */
+            const noErrors = async (page, name, when) => {
+              const log = JSON.parse((await within(`${name}: záznam chyb`, page.evaluate(() => localStorage.getItem('aidraft.crashlog')))) || '[]');
+              if (log.length) throw new Error(`${name}: ${when} aplikace zapsala chybu: ${log[0].message}`);
+            };
+            /** The lists of projects are filled in after the cover is gone; then a moment for an error to be written. */
+            const settled = async (page, name, when) => {
+              await page.locator('#hub', { hasText: 'Načítám…' }).waitFor({ state: 'detached', timeout: 30_000 })
+                .catch(async () => { await noErrors(page, name, when); throw new Error(`${name}: ${when} se seznamy projektů nenačetly`); });
+              await sleep(2000);
+            };
+            async function start(exe, name, port) {
+              if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('zásada v registru se mění jen na stroji GitHubu');
+              run('reg', ['add', POLICY, '/v', path.basename(exe), '/t', 'REG_SZ', '/d', `--remote-debugging-port=${port}`, '/f']);
+              const app = spawn(exe, [], { stdio: 'ignore' });
+              let failed = null;
+              app.on('error', (e) => (failed = e));
+              let browser = null;
+              try {
+                for (const until = Date.now() + 90_000; Date.now() < until && !browser; ) {
+                  if (failed) throw failed;
+                  if (exited(app)) throw new Error(`${name}: aplikace skončila hned po spuštění (kód ${app.exitCode})`);
+                  if (await answers(port)) browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 5000 }).catch(() => null);
+                  if (!browser) await sleep(1000);
+                }
+                if (!browser) throw new Error(`${name}: okno aplikace se do 90 s neozvalo`);
+                let page;
+                for (let i = 0; i < 30 && !page; i++) {
+                  page = browser.contexts().flatMap((c) => c.pages()).find((p) => /tauri\.localhost/.test(p.url()));
+                  if (!page) await sleep(1000);
+                }
+                if (!page) throw new Error(`${name}: stránka aplikace nenalezena`);
+                const errors = [];
+                page.on('pageerror', (e) => /^ResizeObserver loop/.test(e.message) || errors.push(e.message));
+                let first;
+                const covered = await within(`${name}: stránka`, page.locator('#start-cover').count());
+                try {
+                  // #hub first: the app's script makes it, so the cover of index.html is surely there by then.
+                  await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
+                  await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 60_000 });
+                  // From the page's own beginning; when the cover was gone before the script connected, it is the most
+                  // the start can have taken.
+                  first = Math.round(await within(`${name}: doba startu`, page.evaluate(() => performance.now())));
+                  await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
+                } finally {
+                  await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
+                }
+                if (!fs.existsSync(path.join(out, `${name}.png`))) throw new Error(`${name}: snímek se nepovedl`);
+                // A start that hangs or fails ends on the same page: the first one (on a clean profile for the portable
+                // app; the installed one shares its data) and the second one must be quick and without an error, and the
+                // app's own commands answer.
+                if (first >= START_LIMIT) throw new Error(covered ? `${name}: první start se zasekl (${first} ms)` : `${name}: zkouška se k oknu připojila pozdě, první start nejde změřit (${first} ms) – pusť běh znovu`);
+                await settled(page, name, 'při prvním startu');
+                await noErrors(page, name, 'při prvním startu');
+                const from = Date.now();
+                await page.reload({ timeout: 30_000 });
+                await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 30_000 });
+                const took = Date.now() - from;
+                await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
+                if (took >= START_LIMIT) throw new Error(`${name}: druhý start se zasekl (${took} ms)`);
+                // (Every version this workflow can build has the command: docs/desktop-build.md.)
+                const refused = await within(`${name}: příkaz library_list`, page.evaluate(() => window.__TAURI_INTERNALS__.invoke('library_list').then(() => '', (e) => String(e) || 'chyba')));
+                if (refused) throw new Error(`${name}: příkaz library_list selhal: ${refused}`);
+                let shown = '';
+                for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
+                if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
+                await settled(page, name, 'po druhém startu');
+                await noErrors(page, name, 'po druhém startu');
+                if (errors.length) throw new Error(`${name}: chyba stránky: ${errors[0]}`);
+                say(`${name}: okno (${shown}) a úvodní stránka se ukázaly, první start do ${first} ms, druhý ${took} ms (${await within(`${name}: název stránky`, page.title())}, ${page.url()})`);
+              } catch (e) {
+                explain(name, app.pid);
+                throw e;
+              } finally {
+                spawnSync('reg', ['delete', POLICY, '/v', path.basename(exe), '/f']);
+                await browser?.close().catch(() => {});
+                // As the window's close button; by force only when it does not help.
+                if (app.pid && !exited(app)) spawnSync('taskkill', ['/PID', String(app.pid)]);
+                for (let i = 0; i < 15 && !exited(app); i++) await sleep(1000);
+                if (app.pid && !exited(app)) {
+                  console.log(`::warning::${name}: aplikace se nezavřela sama, ukončena`);
+                  spawnSync('taskkill', ['/PID', String(app.pid), '/T', '/F']);
+                }
+                // WebView2's own processes end a little later; the next start shares their data folder.
+                for (let i = 0; i < 30 && (await answers(port)); i++) await sleep(1000);
+                await sleep(2000);
+              }
+            }
+            (async () => {
+              fs.mkdirSync(out, { recursive: true });
+              const before = webview2();
+              say(`WebView2: ${before ?? 'chybí, nainstaluje ho instalátor'}`);
+              const install = () => run(file('-setup.exe'), ['/S']);
+              if (!before) install();
+              // A copy: nothing is written beside the files of the artifact.
+              const portable = path.join(process.env.RUNNER_TEMP, 'portable');
+              fs.mkdirSync(portable, { recursive: true });
+              fs.copyFileSync(path.join(files, 'AIDraft.exe'), path.join(portable, 'AIDraft.exe'));
+              await start(path.join(portable, 'AIDraft.exe'), 'prenosna', 9333);
+              if (before) install();
+              await start(appIn(path.join(process.env.LOCALAPPDATA, 'AIDraft')), 'instalator', 9334);
+              // The MSI takes the folder over from the NSIS installer's note in the registry (the app is there already
+              // and the check would say nothing): as on a computer without it. 3010 = done, restart wanted.
+              spawnSync('reg', ['delete', 'HKCU\\Software\\aidraft\\AIDraft', '/ve', '/f']);
+              run('msiexec', ['/i', file('.msi'), '/qn', '/norestart'], [0, 3010]);
+              appIn(path.join(process.env.ProgramFiles, 'AIDraft'));
+              say('MSI: tichá instalace proběhla, aplikace je na místě');
+            })().then(() => process.exit(0), (e) => {
+              console.log(`::error::Zkouška spuštění: ${String(e.message).split('\n')[0]}`);
+              console.log(e.stack);
+              process.exit(1);
+            });
+        run: |
+          printf '%s\n' "$CHECK" > "$RUNNER_TEMP/check.cjs"
+          node "$RUNNER_TEMP/check.cjs"
+      - if: always() && env.PROFILE == 'release' && steps.commit.outputs.short
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ezdraft-windows-${{ steps.commit.outputs.short }}-release-check
+          path: ${{ runner.temp }}/check
+          if-no-files-found: warn
           retention-days: 7
