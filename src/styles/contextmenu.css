@@ -5,6 +5,8 @@
   /* border-box: the max-height set in contextmenu.ts includes the padding and border (#483) */
   box-sizing: border-box;
   min-width: 200px;
+  /* never wider than the window: a long label wraps (#582) */
+  max-width: calc(100vw - 16px);
   padding: 4px;
   display: grid;
   background: var(--bg-elevated);
@@ -54,6 +56,10 @@
   .ctx-item:not(:disabled):hover {
     background: var(--bg-hover);
   }
+}
+.ctx-item > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .ctx-hint {
   color: var(--text-2);

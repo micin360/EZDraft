@@ -454,6 +454,7 @@ async function main() {
     const d = declMap(css?.body ?? '');
     eq('.ctx-menu: the cap includes its padding and border (box-sizing: border-box), the width as before (190 + 2 × 4 + 2 × 1)', [d.get('box-sizing'), d.get('min-width')], ['border-box', '200px']);
     eq('.ctx-menu: a scroll at its end does not go on to the page (which would close it)', d.get('overscroll-behavior'), 'contain');
+    eq('.ctx-menu: never wider than the window, a long label wraps (#582)', [d.get('max-width'), declMap(rules(readStyle('contextmenu.css')).find((r) => r.path.join(' ') === '.ctx-item > span:first-child')?.body ?? '').get('overflow-wrap')], ['calc(100vw - 16px)', 'anywhere']);
     const op = await open();
     eq('the menu is never taller than the window (800 − 2 × 8)', menus()[0].style.maxHeight, '784px');
     item('Exportovat').focus();

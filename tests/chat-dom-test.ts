@@ -160,6 +160,35 @@ const sel = pop.querySelector<HTMLSelectElement>('.notify-mute select')!;
 sel.value = 'mine';
 sel.dispatchEvent(new Event('change'));
 eq('the mute set', mute, 'mine');
+// Its place (#582): under the bell with the right edges together, moved into a narrow window, again on a resize.
+{
+  const w0 = window.innerWidth;
+  let right = 0;
+  let width = 382;
+  Object.defineProperty(pop, 'offsetWidth', { configurable: true, get: () => width });
+  bell.getBoundingClientRect = () => ({ left: right - 32, right, top: 6, bottom: 38, width: 32, height: 32, x: right - 32, y: 6 }) as DOMRect;
+  const at = (win: number, bellRight: number, w: number) => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: win });
+    right = bellRight;
+    width = w;
+  };
+  const place = () => [pop.style.left, pop.style.top];
+  at(1280, 1000, 382);
+  center.close(false);
+  center.open(bell);
+  eq('a wide window: right edge at the bell’s, under it', place(), ['618px', '42px']);
+  at(400, 205, 382);
+  window.dispatchEvent(new Event('resize'));
+  eq('narrowed to 400 px while open: inside the window', place(), ['8px', '42px']);
+  at(320, 125, 304);
+  center.close(false);
+  center.open(bell);
+  eq('opened at 320 px: inside the window', place(), ['8px', '42px']);
+  at(1280, 1278, 382);
+  window.dispatchEvent(new Event('resize'));
+  eq('a bell at the right edge: 8 px stay free', place(), ['890px', '42px']);
+  at(w0, 1000, 382);
+}
 rows()[0].click();
 eq('a click opens the place and closes the centre', [opened, pop.hidden], [['c:m1'], true]);
 
