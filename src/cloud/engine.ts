@@ -1420,7 +1420,8 @@ export class SyncEngine {
    * its text (`shadow`) was put away as; null = the text was changed in another way.
    */
   private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt } | null {
-    const p = added?.find((a) => a.text === shadow);
+    // (Saved before the switch: it was there already.)
+    const p = added?.find((a) => a.text === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && a.text === shadow));
     // (The same text in both: only its type or formatting tells the switch.)
     if (shadow === b.text && !(p && (typed || (spans && !sameSpans(spans, this.shadowFmt.get(b.id)?.s ?? []))))) return null;
     const have = new Set((alts?.() ?? []).map((a) => a.id));
@@ -1453,7 +1454,8 @@ export class SyncEngine {
     if (!sw.p) return; // (only the text says so)
     const map = this.map('alt');
     const put = `alt/${sw.p.id}`;
-    if (!map.has(sw.p.id)) {
+    // (Written also when it is there already: a collaborator who takes that one away now knows nothing of this.)
+    if (!map.has(sw.p.id) || map.get(sw.p.id) === this.docSeen.get(put)) {
       const v = stableStringify(sw.p);
       if (!this.docSeen.has(put) && this.goneSeen.has(put)) returned.add(put);
       map.set(sw.p.id, v);
