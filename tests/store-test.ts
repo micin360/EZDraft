@@ -5250,6 +5250,18 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     failWrites.delete(path);
     eq('#581 S5: not saved – still locked; saved later – free', [held, await A.st.save(), shareOf(path), A.st.lockState, editLock(path) ?? null], ['SAk', true, null, 'none', null]);
   }
+  // The lock of a file that isn't shared, held elsewhere for another reason: both windows go on editing (D-074)
+  {
+    const path = file('Nesdileny', false);
+    const A = make('SAn');
+    await A.opener.openPath(path);
+    const other = new ProjectLocks(lh.client('SOn'), lb.client('SOn'), { ackMs: 10_000, readyMs: 10_000, acquireMs: 5000, settleMs: 20 });
+    const held = await other.acquire(localLockKey(path, ''), 1000);
+    await wait(80); // told to A and settled
+    A.type('Nesdílené A.');
+    eq('#581 S5: not shared – the other window’s lock never makes this one read-only', [held, editLock(path), A.st.lockState, A.st.readOnly, await A.st.save(), n(files.get(path), 'Nesdílené A.')], [true, 'SOn', 'none', false, true, 1]);
+    other.release(localLockKey(path, ''));
+  }
   // A Bible entry being edited in the other window: waited for, never dropped
   {
     const path = file('Bible', false);
