@@ -24,7 +24,7 @@ try {
   // „cargo“ keeps what it was given each time; its tests fail once the guard is gone.
   writeFileSync(
     join(dir, 'bin/cargo.cjs'),
-    `const fs = require('fs'); const s = fs.readFileSync('${file}', 'utf8'); fs.appendFileSync('seen.txt', JSON.stringify(s) + '\\n'); process.exit(s.includes('guard') ? 0 : 1);`,
+    `const fs = require('fs'); const s = fs.readFileSync('${file}', 'utf8'); fs.appendFileSync('seen.txt', JSON.stringify(s) + '\\n'); if (s.includes('guard')) process.exit(0); console.error('error: test failed, to rerun pass \`--lib\`'); process.exit(1);`,
   );
   writeFileSync(join(dir, 'bin/cargo'), `#!/bin/sh\nexec node "${join(dir, 'bin/cargo.cjs')}"\n`);
   chmodSync(join(dir, 'bin/cargo'), 0o755);
@@ -123,9 +123,11 @@ try {
   if (process.platform !== 'win32') eq('web: stopped from outside', webRun('stop'), ['w INVALID']);
   eq('a suite that doesn’t exist, also beside one that does: never run', [webRun('two', { suites: ['stroe'] }), webRun('two', { suites: ['store', 'stroe'] })], [['w BAD PATTERN'], ['w BAD PATTERN']]);
   eq('ids of the jobs’ own results', [webRun('two', { id: 'plan' }), webRun('two', { id: 'rust' })], [['#1 BAD PATTERN'], ['#1 BAD PATTERN']]);
-  writeFileSync(join(dir, 'bin/cargo.cjs'), `const s = require('fs').readFileSync('${file}', 'utf8'); if (s.includes('a()')) process.exit(0); console.error('error: could not compile \`x\` (lib test) due to 1 previous error'); process.exit(101);`);
-  run(['rust'], { MUTATIONS: JSON.stringify([{ id: 'r', file, old: 'a()', new: 'b(' }]) });
-  eq('Rust: can’t be built', brief(read('result-rust.json')), ['r INVALID']);
+  for (const why of ['could not compile `x` (lib test) due to 1 previous error', 'failed to run custom build command for `x`']) {
+    writeFileSync(join(dir, 'bin/cargo.cjs'), `const s = require('fs').readFileSync('${file}', 'utf8'); if (s.includes('a()')) process.exit(0); console.error(${JSON.stringify(`error: ${why}`)}); process.exit(101);`);
+    run(['rust'], { MUTATIONS: JSON.stringify([{ id: 'r', file, old: 'a()', new: 'b(' }]) });
+    eq(`Rust: ${why.split(' `')[0]}`, brief(read('result-rust.json')), ['r INVALID']);
+  }
   // A web mutation not found in its job (another checkout than the plan's).
   const web = run(['run', 'w'], { MUTATIONS: JSON.stringify([{ id: 'w', file, old: 'nic', new: '', suites: ['store'] }].map((m) => ({ ...m, file: 'src/a.ts' }))) });
   eq('a web job too', [web.status, existsSync(join(dir, 'out/result-w.json')) && brief(read('result-w.json'))], [0, ['w BAD PATTERN']]);

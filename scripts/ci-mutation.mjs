@@ -84,7 +84,7 @@ function attempt(m, cmd, args) {
   writeFileSync(m.file, mutated(original, m));
   try {
     const started = Date.now();
-    const r = spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32' && cmd === 'cargo', maxBuffer: 64 * 1024 * 1024 });
     const text = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     process.stdout.write(text);
     const fails = text
@@ -95,8 +95,9 @@ function attempt(m, cmd, args) {
     // Not even started, or stopped from outside: no test said anything.
     const invalid = (why) => ({ id: m.id, file: m.file, suites: m.suites, result: 'INVALID', fails: [why, ...fails].slice(0, 5) });
     if (r.status === null) return invalid(`the tests did not finish (${r.error?.message ?? r.signal})`);
-    // The mutated code can't be built: no test ran (another suite that ran and failed did catch it).
-    const unbuilt = isRust(m) ? /^error: could not compile/m.test(text) : /: could not be built\s*$/m.test(text) && !/^FAIL /m.test(text.replace(/^\s+/gm, ''));
+    // The mutated code can't be built: no test ran (another suite that ran and printed a FAIL did catch it). Cargo says
+    // „test failed“ whenever the tests ran – not for code, a permission or a manifest it refused.
+    const unbuilt = isRust(m) ? !/^error: test failed/m.test(text) : /: could not be built\s*$/m.test(text) && !/^FAIL /m.test(text.replace(/^\s+/gm, ''));
     if (r.status !== 0 && unbuilt) return invalid('the mutated code could not be built');
     return { id: m.id, file: m.file, suites: m.suites, result: r.status === 0 ? 'SURVIVED' : 'KILLED', seconds: Math.round((Date.now() - started) / 1000), fails };
   } finally {
