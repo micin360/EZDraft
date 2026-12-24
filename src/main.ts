@@ -569,6 +569,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
   cites: () => textCiteHost,
+  conflicts: () => state.project.mergeConflicts,
   workUi: () => workApp?.ui,
   lost: lostEdit,
   change: () => {

@@ -18,13 +18,14 @@ import { swapKeeping } from './keepel';
 import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
 import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, type MergeConflict, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
+import { LeftBehind } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -95,6 +96,8 @@ export interface BeatBoardEvents {
   entities?(): readonly BibleEntity[];
   /** Citations of research sources in a card's text (#286, D-194); none = the text as it is. */
   cites?(): CiteFieldHost | undefined;
+  /** The project's conflicts: a text kept from a deleted item (#620). */
+  conflicts?(): MergeConflict[] | undefined;
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
   workUi?(): WorkUi | undefined;
   /** A text written into an item deleted meanwhile (goneedit.ts). */
@@ -229,6 +232,10 @@ export class BeatBoard {
   /** The treatment (#268): the board as prose, read only. */
   private treatHost: HTMLElement;
   private inspector: HTMLElement;
+  /** The chosen item deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
+  /** What the inspector shows as drawn last (`sel` is let go as soon as its item is gone). */
+  private shownSel: Selection | null = null;
   /** The inspector's content (rebuilt on every change); the sheet's handle stays outside it. */
   private insBody!: HTMLElement;
   private grip!: HTMLElement;
@@ -426,6 +433,16 @@ export class BeatBoard {
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     this.buildSheet();
+    this.left = new LeftBehind({
+      root: this.inspector,
+      items: () => (this.insBody.childElementCount ? [this.inspector] : []),
+      key: () => `${this.shownSel?.kind ?? ''}:${this.shownSel?.id ?? ''}`,
+      there: (kind, id) => !!id && !!this.selected({ kind, id } as Selection),
+      project: () => ({ mergeConflicts: this.ev.conflicts?.() }),
+      draw: () => this.renderInspector(),
+      drawsAround: true,
+      home: () => this.host.focus({ preventScroll: true }),
+    });
     body.append(main, this.inspector);
     this.notice = h('div', 'bb-notice');
     this.notice.setAttribute('role', 'group');
@@ -595,6 +612,8 @@ export class BeatBoard {
     }
     this.pendingExternal = false;
     if (this.sel && !this.selected()) this.sel = null;
+    // Brought back while its field is still being written in (#620): chosen again.
+    if (!this.sel && this.selected(this.shownSel) && this.inspector.contains(typingTarget())) this.sel = this.shownSel;
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
@@ -781,8 +800,7 @@ export class BeatBoard {
   private lane(id: string) {
     return this.data.lanes.find((l) => l.id === id);
   }
-  private selected(): Beat | StoryAct | StoryLane | SeqEntry | undefined {
-    const s = this.sel;
+  private selected(s = this.sel): Beat | StoryAct | StoryLane | SeqEntry | undefined {
     if (!s) return undefined;
     if (s.kind === 'seq') return this.seqRange(s.id)?.entry;
     return s.kind === 'beat' ? this.beat(s.id) : s.kind === 'act' ? this.data.acts.find((a) => a.id === s.id) : this.lane(s.id);
@@ -3060,12 +3078,16 @@ export class BeatBoard {
    */
   private refreshInspector() {
     const a = typingTarget();
-    if (!a || !this.insBody.contains(a)) {
-      if (!a || !this.inspector.contains(a)) this.renderInspector();
+    if (!a || !this.inspector.contains(a)) {
+      this.renderInspector();
       return;
     }
-    // Its item is gone: what is written there stays on the screen (#571).
-    if (!this.selected()) return;
+    // Its item is gone: what is written there stays on the screen (#571) until the field is left (#620).
+    if (!this.selected()) {
+      this.left.mark();
+      return;
+    }
+    if (!this.insBody.contains(a)) return;
     const field = keptPart(a);
     if (field) syncActive(this.inspector);
     const live = this.insBody;
@@ -3096,6 +3118,7 @@ export class BeatBoard {
   private renderInspector() {
     this.paceCache = null;
     const item = this.selected();
+    this.shownSel = item ? this.sel : null;
     const wasOpen = this.host.classList.contains('has-inspector');
     this.host.classList.toggle('has-inspector', !!item);
     // Opening: the height as set (D-068: low for a selection; editing raises it in focusInspector).
