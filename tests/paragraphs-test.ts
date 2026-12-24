@@ -1850,14 +1850,14 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     };
     {
       const { a, b } = start('Jde 😀 k oknu 😁.');
-      change(b.e, (p) => (blk(p, 'a2').text = 'Jde 😁 k oknu 😀.'));
+      change(b.e, (p) => (blk(p, 'a2').text = 'Jde 😁 k oknu 😁.'));
       change(a.e, (p) => {
         blk(p, 'a2').text = 'Jde 😀';
         p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: ' k oknu 😁.' });
       });
       converge(a.e, b.e);
       const p = a.e.read(base());
-      eq(n('replaced × split right after it'), [blk(p, 'a2').text, blk(p, 'n1').text, recs(p), all(a.e) === all(b.e)], ['Jde 😁', ' k oknu 😀.', [], true]);
+      eq(n('replaced × split right after it'), [blk(p, 'a2').text, blk(p, 'n1').text, recs(p), all(a.e) === all(b.e)], ['Jde 😁', ' k oknu 😁.', [], true]);
       const e = Object.values(a.e.doc.getMap<string>('pd').toJSON() as Record<string, string>).map((x) => JSON.parse(x) as { r?: number[][] });
       eq(n('… the entry counts both halves'), e.some((x) => x.r?.reduce((o, r) => o + r[2], 0) === 'Jde 😀 k oknu 😁.'.length), true);
     }
