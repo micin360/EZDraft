@@ -578,14 +578,83 @@ function creditName(t: string): { credit: string; author: string } | null {
 }
 const SOURCE = /^(based\s+on|adapted\s+from|from\s+the|podle|na\s+motivy|námět)(?=[\s:]|$)/iu;
 const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)(?=[\s:]).*\d)/iu;
+const MONTH = String.raw`led(?:en|na)|únor[a]?|březen|března|dub(?:en|na)|květ(?:en|na)|červen(?:ec|ce)?|června|srp(?:en|na)|září|říj(?:en|na)|listopadu?|prosin(?:ec|ce)|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|jaro|léto|podzim|zima|spring|summer|fall|autumn|winter`;
+/** A right-aligned line that is a date or a draft in words („prosinec 2026“, "May 5, 2026", "Final", „Druhá verze“). */
+const DATE_WORDS = new RegExp(`^(?:(?:\\d{1,2}(?:\\.|st|nd|rd|th)?\\s*)?(?:${MONTH})\\.?,?\\s+(?:\\d{1,2}(?:st|nd|rd|th)?,?\\s+)?\\d{4}|\\d{4}|final|finální|(?:\\S+\\s+){0,2}(?:draft|version|verze|revize)|shooting\\s+script)$`, 'iu');
+const rightDate = (t: string) => DATE.test(t.slice(0, 200)) || (t.length <= 60 && DATE_WORDS.test(t));
+
+interface TitleLine {
+  align: string;
+  text: string;
+  /** Its place among the lines with text. */
+  i: number;
+  /** Lines with no empty one between them have the same number. */
+  block: number;
+}
+
+/** A longer title page is not looked at as our own export. */
+const OWN_ROWS = 400;
+const OWN_CHARS = 20_000;
+/**
+ * The title page of our own export (#627, D-223): the fields that give exactly these paragraphs when written
+ * again (fdxTitleRows), so nothing is lost and nothing lands in another field. Null = another file. Where more
+ * fields give the same page (a title and one line under it, no credit), the wording decides.
+ */
+function ownTitle(rows: { align: string; text: string }[]): TitleMeta | null {
+  if (!rows.some((r) => r.text) || rows.length > OWN_ROWS || rows.reduce((n, r) => n + r.text.length, 0) > OWN_CHARS) return null;
+  const end = (align: string, from: number) => rows.reduce((n, r, i) => (r.text && r.align === align ? Math.max(n, i + 1) : n), from);
+  const c = end('Center', 0);
+  const r = end('Right', c);
+  const text = (from: number, to?: number) => rows.slice(from, to).map((x) => x.text).join('\n').trim();
+  const middle = text(0, c);
+
+  // The centred blocks: every choice of the five fields in their order (the title and the credit are one line).
+  const blocks = middle ? middle.split(/\n{2,}/) : [];
+  const tops: [score: number, fields: string[]][] = [];
+  if (blocks.length <= 5) {
+    const sourced = SOURCE.test(blocks[blocks.length - 1] ?? '');
+    for (let mask = 0; mask < 32; mask++) {
+      let k = 0;
+      const f = [0, 1, 2, 3, 4].map((b) => (mask & (1 << b) ? (blocks[k++] ?? '') : ''));
+      if (k === blocks.length && !(f[0] + f[2]).includes('\n')) tops.push([(f[0] ? 8 : 0) + (!!f[4] === sourced ? 4 : 0) + (f[3] ? 2 : 0), f]);
+    }
+    tops.sort((a, b) => b[0] - a[0]);
+  }
+  // A page too full for empty lines: by the credit line.
+  if (blocks.length === 1) {
+    const ls = middle.split('\n');
+    const at = ls.findIndex((l) => l.length <= 120 && CREDIT_ONLY.test(l));
+    const head = ls.slice(0, at < 0 ? 1 : at);
+    const under = ls.slice(at < 0 ? 1 : at + 1);
+    const source = SOURCE.test(under[under.length - 1] ?? '') ? under.pop()! : '';
+    tops.unshift([0, [head[0] ?? '', head.slice(1).join('\n'), at < 0 ? '' : ls[at], under.join('\n'), source]]);
+  }
+
+  // The right block: the date is its last line under an empty one – alone only when it reads as a date.
+  const right = text(c, r);
+  const cut = right.lastIndexOf('\n');
+  const last = right.slice(cut + 1);
+  const dated = { contactR: right.slice(0, cut + 1).trim(), draftDate: last };
+  const sides = [{ contactR: right, draftDate: '' }];
+  if (last && (rightDate(last) || (right.includes('\n\n') && !CONTACT.test(last.slice(0, 200))))) sides.unshift(dated);
+
+  for (const [, [title, subtitle, credit, author, src]] of tops)
+    for (const { contactR, draftDate } of sides) {
+      const m: TitleMeta = { title, subtitle, credit, author, source: src, draftDate, contact: text(r), contactR };
+      const out = fdxTitleRows(m);
+      if (out.length === rows.length && out.every((o, i) => o.text === rows[i].text && (!o.text || o.align === rows[i].align))) return m;
+    }
+  return null;
+}
 
 /**
  * A title page with a credit line ("by", "Napsal", #601, #604): the title is all above it, the author the line
  * below it (or the name on it), whatever their alignment. Not in the title: a date, a contact, a corner text
- * (right-aligned, or beside the edge above the first centered line). `used` = the lines taken. Null = no such
+ * (right-aligned, or beside the edge above the first centered line). What stands under an empty line below the
+ * title is the subtitle (#627). `used` = the lines taken. Null = no such
  * line, or none with an author (then the centered lines decide as before).
  */
-function byCredit(ls: { align: string; text: string }[]): { meta: Partial<TitleMeta>; used: Set<number> } | null {
+function byCredit(ls: readonly TitleLine[]): { meta: Partial<TitleMeta>; used: Set<number> } | null {
   const center = (i: number) => !ls[i].align || ls[i].align === 'Center';
   // Short lines only (the patterns never run over a crafted long one).
   const short = ls.map((l) => (l.text.length <= 120 ? l.text : ''));
@@ -622,18 +691,30 @@ function byCredit(ls: { align: string; text: string }[]): { meta: Partial<TitleM
     by.push(ls[next].text, ls[next + 1].text);
     used.add(next).add(next + 1);
   }
-  const title = over.map((i) => ls[i].text).join(' ');
-  return { meta: { ...(title ? { title } : {}), credit: named[at]?.credit ?? ls[at].text, author: by.join(' ') }, used };
+  const part = (sub: boolean) => over.filter((i) => (ls[i].block !== ls[over[0]].block) === sub).map((i) => ls[i].text).join(' ');
+  const title = part(false);
+  const subtitle = part(true);
+  return { meta: { ...(title ? { title } : {}), ...(subtitle ? { subtitle } : {}), credit: named[at]?.credit ?? ls[at].text, author: by.join(' ') }, used };
 }
 
 /**
  * Title page paragraphs → title, credit, author, source, date, contact (heuristics, cleaned – D-120).
- * A credit line decides the title and the author (byCredit); else by the alignment. Centered lines: the title, the credit ("Written by", "Scénář" …) and the author after it (without a
- * credit: the author), then the source. Other lines: a date (or the first right-aligned line) is the
- * draft date, the rest is the contact.
+ * Our own export comes back as it was (ownTitle). Else a credit line decides the title and the author (byCredit);
+ * else the alignment. Centered lines: the title, the credit ("Written by", "Scénář" …) and the author after it
+ * (without a credit: the author), then the source. Other lines: what reads as a date is the draft date, the
+ * right-aligned ones under the title are the right contact, the rest is the contact. Empty lines matter where the
+ * caller has them.
  */
 export function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta> {
-  const ls = lines.map((l) => ({ align: l.align, text: l.text.trim() })).filter((l) => l.text);
+  const rows = lines.map((l) => ({ align: l.align, text: l.text.trim() }));
+  const own = ownTitle(rows);
+  if (own) return { ...cleanTitle(own), ...(own.credit ? {} : { credit: '' }) }; // not the default „Scénář“
+  const ls: TitleLine[] = [];
+  let block = 0;
+  for (const l of rows) {
+    if (l.text) ls.push({ ...l, i: ls.length, block });
+    else block++;
+  }
   const credited = byCredit(ls);
   const rest = credited ? ls.filter((_, k) => !credited.used.has(k)) : ls;
   const centered = (l: { align: string; text: string }) => !l.align || l.align === 'Center';
@@ -649,15 +730,26 @@ export function titleMeta(lines: { align: string; text: string }[]): Partial<Tit
     if (center[i] && !SOURCE.test(center[i])) meta.author = center[i++];
   }
   const contact: string[] = [];
+  const contactR: string[] = [];
+  // A right-aligned text above the title is no contact block of the bottom.
+  const top = ls.findIndex((l, k) => (credited ? credited.used.has(k) : centered(l)));
   if (center.length > i) meta.source = center.slice(i).join(' ');
   for (const l of other) {
-    if (!meta.draftDate && (DATE.test(l.text) || l.align === 'Right')) meta.draftDate = l.text;
+    if (!meta.draftDate && (DATE.test(l.text) || (l.align === 'Right' && rightDate(l.text)))) meta.draftDate = l.text;
+    else if (l.align === 'Right' && l.i > top) contactR.push(l.text);
     else contact.push(l.text);
   }
   if (contact.length) meta.contact = contact.join('\n');
+  if (contactR.length) meta.contactR = contactR.join('\n');
+  return cleanTitle(meta);
+}
+
+/** Fields that may have more lines. */
+const LINES: ReadonlySet<string> = new Set(['subtitle', 'author', 'source', 'contact', 'contactR']);
+function cleanTitle(meta: Partial<TitleMeta>): Partial<TitleMeta> {
   const out: Partial<TitleMeta> = {};
   for (const [k, v] of Object.entries(meta) as [keyof TitleMeta, string][]) {
-    const clean = k === 'contact' ? clipped([v], CONTACT_MAX) : cleanShortText(v, 300);
+    const clean = k === 'contact' || k === 'contactR' || (LINES.has(k) && v.includes('\n')) ? clipped([v], CONTACT_MAX) : cleanShortText(v, 300);
     if (clean) out[k] = clean;
   }
   return out;
