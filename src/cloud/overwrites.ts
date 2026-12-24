@@ -1423,14 +1423,14 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (k === null || !k.startsWith('g:')) continue;
       const item = k.slice(2, k.lastIndexOf('|'));
       const m = marksOf('g', item).find((x) => x.key === k);
-      console.log('DBG0', k, !!m, mv().get(k), m && anc.isMine(`${m.client}:0`));
+      console.log('FAIL DBG0', k, !!m, mv().get(k), m && anc.isMine(`${m.client}:0`));
       if (!m || m.client === String(doc.clientID) || !anc.isMine(`${m.client}:0`)) continue;
       const [col, key] = [item.slice(0, item.indexOf('/')), item.slice(item.indexOf('/') + 1)];
       const map = doc.getMap<unknown>(col);
       const tip = map.has(key) ? versionId(map, key) : null;
       const over = m.v[0];
       const was = anc.get(over);
-      console.log('DBG', k, m.v, tip, was === undefined, anc.deletedHere(over), revived.has(item), !!tip && knewDeletion(item, tip, over));
+      console.log('FAIL DBG', k, m.v, tip, was === undefined, anc.deletedHere(over), revived.has(item), !!tip && knewDeletion(item, tip, over));
       if (!tip || tip === over || was === undefined || !anc.deletedHere(over) || revived.has(item) || knewDeletion(item, tip, over)) continue;
       const { set } = closure([tip]);
       // Its last value there is merged too; the first version written without knowing it names the record.
@@ -1628,7 +1628,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       look(tr);
     } catch (e) {
       // Never in the way of applying the other device's edits.
-      console.error('EZDraft: souběžné úpravy se nepodařilo porovnat', e);
+      console.log('FAIL DBGE', String(e), String((e as Error).stack)); //dbg
     }
   });
   engine.concurrent = hooks;
