@@ -1838,7 +1838,6 @@ export class CloudController {
     if (this.host.project().share?.pid === pid) this.host.setShare(null);
     this.canvasUnshared(pid);
     await CollabSession.forget(pid, uid);
-    if (this.dlg.open) this.dlg.close();
   }
 
   // ------------------------------------------------------------------ UI

@@ -183,6 +183,27 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   await ctrl.startSharing();
   net.browserOnline = true;
   eq('#581: one attempt at a time, none offline', claims, 1);
+  // A dialog the user opened while the live copy was being deleted stays (the sharing one is closed as the session ends)
+  {
+    const dl = ctrl as unknown as { dlg: unknown };
+    const was = dl.dlg;
+    let shut = 0;
+    open = projectOf('pDialog581', 'Dialog');
+    store.set('projects/pDialog581', { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Dialog', stateVersion: 'v0' });
+    priv.info = { pid: 'pDialog581', title: 'Dialog', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+    let gone!: () => void;
+    gates.deleteDoc = new Promise<void>((r) => (gone = r));
+    const stops = priv.stopSharing();
+    await wait(30);
+    dl.dlg = { open: true, close: () => void shut++ }; // opened by the user meanwhile
+    gone();
+    await stops;
+    gates.deleteDoc = null;
+    eq('#584: ended – a dialog opened meanwhile stays open', [store.has('projects/pDialog581'), shut], [false, 0]);
+    dl.dlg = was;
+    priv.info = null;
+    open = newProject();
+  }
   // The lock lost while the live copy was being made (given up, not read-only): not shared either
   const hs = host as unknown as { holdsShared?: () => boolean };
   h.claimShared = async () => true;
