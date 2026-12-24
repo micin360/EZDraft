@@ -93,6 +93,22 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
   eq('the user\'s own action asks again (picked nothing: cancel)', [c.kind, log.length], ['cancel', 3]);
 }
 {
+  // Windows starting together (#629): the whole question waits for its turn; allowed meanwhile = not asked.
+  const allowed = new Set<string>();
+  const { io, log } = fakeIO(allowed, { explain: [true, false], pick: ['D:/S/a.json'] });
+  let go!: () => void;
+  const before = new Promise<void>((r) => (go = r));
+  const g = new AccessGate({ ...io, turn: async (ask) => (await before, ask()) });
+  const a = g.file('D:/S/a.json', { auto: true });
+  await new Promise((r) => setTimeout(r, 5));
+  eq('another window asks: nothing asked yet', log, []);
+  go();
+  eq('its turn: asked and picked', [(await a).kind, log.length], ['same', 2]);
+  const late = (await new AccessGate({ ...io, turn: async (ask) => (allowed.add('D:/S/x.json'), ask()) }).file('D:/S/x.json', { auto: true })).kind;
+  const dir = await new AccessGate({ ...io, turn: async (ask) => (allowed.add('D:/S/X'), ask()) }).folder('D:/S/X', { auto: true, why: 'x' });
+  eq('allowed while waiting: not asked', [late, dir, log.length], ['same', true, 2]);
+}
+{
   // The same file picked through another path (a mapped drive): reachable afterwards = the same.
   const allowed = new Set<string>();
   const io = {

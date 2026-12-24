@@ -133,8 +133,8 @@ import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
-import { afterRestore, endOfStart, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
-import { beginStart, decided, endStart } from './startcover';
+import { afterRestore, endOfStart, openNewWindow, reopenRoom, reopenWindows, startPlan, startQuestion, takeLaunch, tellTheme, type StartPlan } from './windows';
+import { beginStart, decided, endStart, heldUntilShown } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -2310,8 +2310,13 @@ const access: AccessGate | null =
           const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru', filters });
           return typeof r === 'string' ? r : null;
         },
+        turn: (run) => askAtStart(run),
       })
     : null;
+/** The start of this window goes on (its files are being opened). */
+let startRunning = true;
+/** A question or message of the start: after those of the other windows starting (#629). Later at once. */
+const askAtStart = <T>(run: () => Promise<T>): Promise<T> => (startRunning && isTauri() && !mobileApp ? startQuestion(lockApiFrom(window), run) : run());
 
 // The project locks between windows (D-071); the Hub reads which projects another window edits (#55).
 const projectLocks = new ProjectLocks(lockApiFrom(window), lockBusFrom());
@@ -5883,6 +5888,21 @@ window.addEventListener('beforeunload', (e) => {
   if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();
 });
 
+// The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
+if (desktopWindows) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cameInFront = () => {
+    if (heldUntilShown(cameInFront)) return;
+    clearTimeout(timer);
+    const at = Date.now();
+    // Not one that only passed by (shown behind another, the next one while the windows are being closed).
+    timer = setTimeout(() => document.hasFocus() && backups.inFront(at), 500);
+  };
+  window.addEventListener('focus', cameInFront);
+  // The first window has the focus from its beginning.
+  setTimeout(cameInFront);
+}
+
 if (isTauri()) {
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
     getCurrentWindow().onCloseRequested(async (e) => {
@@ -5970,7 +5990,7 @@ void (async () => {
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
   // A backup left in the Hub because its project couldn't be opened (#117): said why.
-  if (restored === false && note) void notify(note);
+  if (restored === false && note) void askAtStart(() => notify(note));
   await cloud.init();
   // The account was known before the project was restored: its live copy (own shared project) now.
   if (restored === true && !store.readOnly) void cloud.reconnect();
@@ -5986,18 +6006,20 @@ void (async () => {
   }
   decided();
   if (end.uncover) endStart();
-  // The other windows the last run ended with (#369, the first window of a start): each in a new window.
+  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
+  if (next.open) await openLaunched(next.open, end.newWindow);
+  // The other windows the last run ended with (#369, the first window of a start): each in a new window, behind this
+  // one – and only after what the file asked (#629).
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
     const room = reopenRoom(end.newWindow);
     void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
-  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
-  if (next.open) await openLaunched(next.open, end.newWindow);
 })().finally(() => {
   endStart();
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
+  startRunning = false;
   if (!hub.visible) sprintSayPending();
 });
 

@@ -6,11 +6,11 @@ import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, END_BURST_MS, endedWith, OPEN_PREFIX, slotKey, WindowBackups } from '../src/local/backup';
+import { BackupData, END_BURST_MS, endedWith, FRONT_PREFIX, frontOrder, OPEN_PREFIX, slotKey, WindowBackups } from '../src/local/backup';
 import { lockName } from '../src/local/projectlock';
 // The import-only types (src/importcmd.ts IMPORT_ONLY – not loaded here: it pulls the PDF worker in).
 const IMPORT_ONLY = /\.(pdf|docx|dotx|md|markdown)$/i;
-import { afterRestore, endOfStart, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenRoom, reopenWindows, RESTORE_WINDOWS, startPlan, takeLaunch, type Invoke } from '../src/windows';
+import { afterRestore, endOfStart, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenRoom, reopenWindows, RESTORE_WINDOWS, START_QUESTION, startPlan, startQuestion, takeLaunch, type Invoke } from '../src/windows';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -355,6 +355,100 @@ eq('W6 at most 3 other windows – 2 when the app was started with a file that o
   const first = new WindowBackups({ storage: ls2, session: new FakeStorage(), locks: l2.client('y'), newId: () => 'y', now: () => at, track: true });
   eq('W6 no marks (an older version): the best abandoned backup as before', (await first.start())?.info.id, 'x');
   eq('W6 … and no other windows', await first.lastRunOthers(3), []);
+}
+
+// ------------------------------------------------------------------ W7 – the window in front (#629)
+eq('W7 frontOrder: the one in front last first, never in front left out', frontOrder(['a', 'b', 'c'], { a: '1', b: '1', c: '1' }, { a: '100', b: '300 50' }), ['b', 'a']);
+eq('W7 frontOrder: in front only because the others were closed – what was before counts', frontOrder(['a', 'b', 'c'], { a: 'c1000', b: 'c1500', c: 'c2000' }, { a: '900 200', b: '1100 300', c: '1600 1550 400' }), ['a', 'c', 'b']);
+eq('W7 frontOrder: only the windows the app ended with, unreadable times ignored', frontOrder(['a', 'b'], { a: '1', b: '1', x: 'c5' }, { a: 'x -3 7', b: '', x: '999' }), ['a']);
+eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
+{
+  const ls = new FakeStorage({});
+  const locks = new FakeLockHub();
+  let at = Date.parse('2026-12-24T10:00:00.000Z');
+  const win = (name: string, track = true) => new WindowBackups({ storage: ls, session: new FakeStorage(), locks: locks.client(name), newId: () => name, now: () => at, track });
+  const fronts = () => Object.keys(ls.snapshot()).filter((k) => k.startsWith(FRONT_PREFIX)).map((k) => k.slice(FRONT_PREFIX.length)).sort();
+  const run = ['a', 'b', 'c'].map((n) => win(n));
+  for (const [i, w] of run.entries()) {
+    await w.start(i ? { abandoned: false } : {});
+    await w.write({ ...bk(w.id!.toUpperCase()), at: (at += 1000) });
+    w.inFront();
+  }
+  const web = win('web', false);
+  await web.start({ abandoned: false });
+  web.inFront();
+  eq('W7 only the desktop app\'s windows note it', fronts(), ['a', 'b', 'c']);
+  locks.crash('web');
+  // A in front; then closed one right after another, each giving the next one the focus.
+  at += 60_000;
+  run[0].inFront();
+  at += 5000;
+  for (const [i, w] of run.entries()) {
+    await w.closing();
+    locks.crash('abc'[i]);
+    at += 100;
+    run[i + 1]?.inFront();
+    at += 400;
+  }
+  const M = win('m');
+  M.inFront(); // not started yet: nothing noted
+  const t = await M.start();
+  eq('W7 the first window takes the one in front last (A), not the newest work (C)', titleOf(t?.data), 'A');
+  M.inFront((at += 1000));
+  t?.adopt();
+  eq('W7 its time goes with it to the backup it continues in', [fronts(), ls.getItem(FRONT_PREFIX + 'a')], [['a', 'b', 'c'], String(at)]);
+  eq('W7 the others as before, best first', await M.lastRunOthers(3), ['c', 'b']);
+  for (let i = 0; i < 9; i++) M.inFront((at += 10));
+  eq('W7 only its last times are kept', ls.getItem(FRONT_PREFIX + 'a')?.split(' ').length, 5);
+  // B and C restored; C closed much earlier: its time goes at the next start. A crash: the last one in front.
+  const B = win('b2');
+  (await B.start({ abandoned: false, only: 'b' }))?.adopt();
+  const C = win('c2');
+  (await C.start({ abandoned: false, only: 'c' }))?.adopt();
+  C.inFront((at += 1000));
+  await C.closing();
+  locks.crash('c2');
+  B.inFront((at += 60_000));
+  locks.crash('m');
+  locks.crash('b2');
+  const N = win('n');
+  const tn = await N.start();
+  eq('W7 after a crash: the one in front last', titleOf(tn?.data), 'B');
+  eq('W7 a window closed before is forgotten', fronts(), ['a', 'b']);
+  tn?.abandon();
+  // The one in front can't be restored (told about, #66): the one in front before it.
+  locks.crash('n');
+  ls.setItem(OPEN_PREFIX + 'a', '1');
+  ls.setItem(OPEN_PREFIX + 'b', '1');
+  win('t').tell('b', JSON.parse(ls.getItem(slotKey('b'))!).at);
+  eq('W7 the one in front waits in the Hub: the next one', titleOf((await win('o').start())?.data), 'A');
+}
+{
+  // Windows starting together ask one after another; the first one's question stays the only one until it is answered.
+  const locks = new FakeLockHub();
+  const log: string[] = [];
+  let answer!: (v: string) => void;
+  const one = startQuestion(locks.client('1'), () => (log.push('1?'), new Promise<string>((r) => (answer = r))));
+  const two = startQuestion(locks.client('2'), async () => (log.push('2?'), 'dvě'));
+  await new Promise((r) => setTimeout(r, 20));
+  eq('W7 a second window waits with its question', [log, locks.waiters(START_QUESTION)], [['1?'], 1]);
+  answer('jedna');
+  eq('W7 … until the first is answered', [await one, await two, log], ['jedna', 'dvě', ['1?', '2?']]);
+  const failed = await startQuestion(locks.client('1'), () => Promise.reject(new Error('dialog'))).catch((e: Error) => e.message);
+  eq('W7 a failed question is thrown and lets the next one go', [failed, await startQuestion(locks.client('2'), async () => 'dál')], ['dialog', 'dál']);
+  let n = 0;
+  const refusing = { request: () => Promise.reject(new Error('refused')) };
+  eq('W7 no lock, or refused: asked at once, once', [await startQuestion(null, async () => ++n), await startQuestion(refusing, async () => ++n)], [1, 2]);
+}
+{
+  // main.ts can't run here: the other windows only after what the file asked, the questions of the start in turn.
+  const main = readFileSync('src/main.ts', 'utf8').replace(/\r/g, '');
+  const start = main.slice(main.indexOf('opener.restoreLast('));
+  const at = (s: string) => start.indexOf(s);
+  eq('W7 main.ts: the file first, then the other windows of the last run', at('await openLaunched(') > 0 && at('await openLaunched(') < at('reopenWindows('), true);
+  eq('W7 main.ts: the questions of the start in turn', [/turn: \(run\) => askAtStart\(run\)/.test(main), /askAtStart\(\(\) => notify\(note\)\)/.test(start), /\.finally\(\(\) => \{[^}]*startRunning = false;/.test(start)], [true, true, true]);
+  const rust = readFileSync('src-tauri/src/windows.rs', 'utf8');
+  eq('W7 windows.rs: a window of the last run comes up behind', [rust.includes('let behind = backup.is_some();'), rust.includes('config.focus = !behind;'), rust.includes('prepare(&win, behind)')], [true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

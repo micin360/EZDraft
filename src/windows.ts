@@ -11,6 +11,7 @@
  * No DOM here – testable in Node; main.ts wires it.
  */
 import { ID_RE, LEGACY_ID } from './local/backup';
+import type { LockApi } from './local/projectlock';
 
 /** What this window was opened for (`take_launch`). */
 export interface Launch {
@@ -99,6 +100,22 @@ export async function reopenWindows(backups: readonly string[], invoke: Invoke =
     }
   }
   return opened;
+}
+
+/** The lock of a question asked while a window starts. */
+export const START_QUESTION = 'aidraft:startQuestion';
+
+/**
+ * A question asked while a window starts (#629): the windows of the last run start together, and each may ask – one
+ * waits for the answer of another, so none covers the one the user is reading. Without Web Locks at once.
+ */
+export async function startQuestion<T>(locks: Pick<LockApi, 'request'> | null, ask: () => Promise<T>): Promise<T> {
+  if (!locks) return ask();
+  let asked: Promise<T> | null = null;
+  const run = () => (asked ??= ask());
+  // (A lock refused never keeps the question from the user.)
+  await locks.request(START_QUESTION, {}, () => run().then(() => undefined, () => undefined)).catch(() => undefined);
+  return run();
 }
 
 /** What the start of a window does, in this order. */
