@@ -1172,16 +1172,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return [rid, stableStringify({ ...rec, kept: lineLabel([...head, { id, type, text } as Block], id, field) })];
   };
   /** Set by this device's user and not carried over: told on the screen, once (`notCarried`). */
-  const missed = new Set<Setting>();
+  const missed = new Map<string, { id: string; field: Setting }>();
+  const miss = (id: string, field: Setting) => void missed.set(`${field}|${id}`, { id, field });
   /** One set over a deletion not read yet (`m` = null: by this user), or a collaborator's one not read yet deleted here. */
   const droppedSetting = (m: Y.Map<unknown> | null, id: string, type: string, scene: string, text: string, field: Setting, v: string) => {
     if (!v || (field === 'dual' && type !== 'character')) return;
     readAll();
-    if (!m) missed.add(field);
+    if (!m) miss(id, field);
     engine.addRecords(new Map([setting(id, type, scene, text, field, v, m?._item ? keyOf(m._item.id) : [...(byId.get(id) ?? [])].join())]));
   };
-  const notCarried = (): Setting[] => {
-    const list = [...missed];
+  const notCarried = (): { id: string; field: Setting }[] => {
+    const list = [...missed.values()];
     missed.clear();
     return list;
   };
@@ -1522,7 +1523,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const v = newValue(s, e!, k);
         // (Put where the paragraph had gone, and that one deleted by someone who saw it: told to nobody.)
         if (!v?.now || (k === 'dual' && s.type !== 'character') || isDone(`w:${s.m}|${k}|${v.id}`, k, false)) continue;
-        if (!s.told && anc.isMine(v.id)) missed.add(k);
+        if (!s.told && anc.isMine(v.id)) miss(s.id, k);
         out.push(setting(s.id, s.type, s.scene, text, k, v.now, s.m));
       }
       return out;

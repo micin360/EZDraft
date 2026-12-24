@@ -725,7 +725,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     b.e.read(base());
     const first = said(b);
     converge(a.e, b.e);
-    eq(n(`a plot line not carried over${unread ? ', set over an unread join' : ''}: said once where it was set`), [first, said(b), said(a)], [['color'], [], []]);
+    eq(n(`a plot line not carried over${unread ? ', set over an unread join' : ''}: said once where it was set`), [first, said(b), said(a)], [[{ id: 's2', field: 'color' }], [], []]);
   }
   // A synopsis written into a scene whose deletion is not read yet; a collaborator's one deleted unread.
   {
