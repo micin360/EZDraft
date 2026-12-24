@@ -11,6 +11,7 @@
  * taken by a window started next: the one that opens its project (#532), else the first one after a while –
  * without counting that window's project; the history is one for the device (`storage` events keep it current).
  */
+import { announce } from './announce';
 import {
   activeMs,
   addRecord,
@@ -52,6 +53,7 @@ import {
   type SprintGoal,
   type SprintRecord,
 } from './sprint';
+import { keyOf, personKey, personSlot } from './accountkeys';
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 import { pluralForm } from './workspacestatus';
@@ -77,7 +79,8 @@ export interface SprintHost {
   /** Takes typing not yet tracked into the project – `update` is called with the numbers. */
   flush(): void;
   /** A short message (the app's message bar); `stay` = until closed (the summary of a sprint). */
-  say(msg: string, stay?: boolean): void;
+  /** `urgent`: work or its record would be lost. */
+  say(msg: string, stay?: boolean, urgent?: boolean): void;
   /** Saves a text file (the CSV of the history). */
   save(name: string, text: string): Promise<void>;
   /** Asks before something is deleted; true = go on. */
@@ -103,6 +106,19 @@ function readKey(key: string): string | null {
   } catch {
     return null;
   }
+}
+/** The ids of all sprints ended on this device, of every account (#606). */
+function endedIds(): Set<string> {
+  const out = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k === HISTORY_KEY || k?.startsWith(`${HISTORY_KEY}:`)) for (const r of parseHistory(readKey(k))) out.add(r.id);
+    }
+  } catch {
+    /* no storage */
+  }
+  return out;
 }
 /** The keys of running sprints stored on this device (all windows'). */
 function activeKeys(): string[] {
@@ -140,6 +156,8 @@ export class SprintView {
   private now: () => number;
   /** This window (#488): its sprint is stored under its own key, never another window's. */
   private readonly owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  /** Whose history and last sprint are shown. */
+  private person = personKey(HISTORY_KEY);
   private readonly ownKey = `${ACTIVE_KEY}:${this.owner}`;
   private readonly freeKey = `${ACTIVE_KEY}:free:${this.owner}`;
   /** A sprint held here without its project (#532): the window that opens its project takes it from here. */
@@ -178,7 +196,7 @@ export class SprintView {
       <form method="dialog" class="sp-form">
         <h2 id="sp-title">Psací sprint</h2>
         <p class="sp-now"></p>
-        <p class="sp-live" role="status" aria-live="polite"></p>
+        <p class="sp-live"></p>
         <div class="sp-run">
           <button type="button" class="btn primary" data-act="pause"></button>
           <button type="button" class="btn" data-act="stop">Ukončit sprint</button>
@@ -195,7 +213,7 @@ export class SprintView {
             <label class="sp-field"><input type="number" name="words" min="1" max="${WORDS_MAX}" step="1" inputmode="numeric" aria-label="Cíl sprintu – počet slov" aria-describedby="sp-err"> slov</label>
             <button type="button" class="btn" data-act="words">Spustit</button>
           </div>
-          <p id="sp-err" class="sp-err" role="alert" hidden></p>
+          <p id="sp-err" class="sp-err" hidden></p>
           <p class="muted small">Počítají se slova a strany přibylé ve scénáři od začátku sprintu (smazané se odečtou). Sprint a historie zůstávají jen v tomto zařízení, do projektu se neukládají.</p>
         </div>
         <label class="sp-pref"><input type="checkbox" name="liveWords"> Zobrazovat počet slov ve stavové liště</label>
@@ -255,7 +273,7 @@ export class SprintView {
     onSetting('statusWords', () => this.applyPref());
     this.applyPref();
     window.addEventListener('storage', (e) => {
-      if (e.key === null || e.key === this.ownKey || e.key === this.foreignKey || e.key === HISTORY_KEY) this.reload();
+      if (e.key === null || e.key === this.ownKey || e.key === this.foreignKey || e.key.startsWith(HISTORY_KEY)) this.reload();
       if (e.key === null || (e.key.startsWith(`${ACTIVE_KEY}:foreign:`) && e.key !== this.foreignKey)) this.heldNear = this.heldElsewhere();
     });
     // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later. The window
@@ -267,9 +285,22 @@ export class SprintView {
     document.addEventListener('visibilitychange', () => this.storeSeen(true));
   }
 
+  /** The history of the person now (an account of its own – #606). */
+  private ownHistory(): SprintRecord[] {
+    return parseHistory(readKey(personKey(HISTORY_KEY)));
+  }
+
+  /** Another account is signed in: its history. A sprint running goes to whoever began it (`who`). */
+  accountChanged() {
+    if (this.person !== personKey(HISTORY_KEY)) this.result = null;
+    this.person = personKey(HISTORY_KEY);
+    this.history = this.ownHistory();
+    this.render();
+  }
+
   /** At the start of the app: the sprint and the history of this device; a sprint left running is paused. */
   init() {
-    this.history = parseHistory(readKey(HISTORY_KEY));
+    this.history = this.ownHistory();
     this.look();
     this.heldNear = this.heldElsewhere();
     this.paint();
@@ -435,7 +466,7 @@ export class SprintView {
       this.measuring = null;
     }
     const now = this.now();
-    this.active = startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+    this.active = { ...startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`), who: personSlot() };
     this.result = null;
     writeKey(GOAL_KEY, JSON.stringify(goal));
     this.store();
@@ -516,15 +547,17 @@ export class SprintView {
         return;
       }
       // Another window ended it already (its storage event not here yet): its record is taken, said there.
-      const kept = parseHistory(readKey(HISTORY_KEY));
-      if (!stored && kept.some((x) => x.id === this.active!.id)) {
-        this.history = kept;
+      if (!stored && endedIds().has(this.active.id)) {
+        this.history = this.ownHistory();
         this.active = null;
         return;
       }
       const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
-      this.history = addRecord(parseHistory(readKey(HISTORY_KEY)), r);
-      const ok = writeKey(HISTORY_KEY, JSON.stringify(this.history));
+      const mine = personKey(HISTORY_KEY);
+      const key = this.active.who === undefined ? mine : keyOf(HISTORY_KEY, this.active.who);
+      const list = addRecord(parseHistory(readKey(key)), r);
+      const ok = writeKey(key, JSON.stringify(list));
+      this.history = key === mine ? list : this.ownHistory();
       this.active = null;
       writeKey(this.myKey, null);
       this.foreign = false;
@@ -607,14 +640,14 @@ export class SprintView {
     }
     this.seenStored = this.active.seen;
     const ok = writeKey(this.myKey, JSON.stringify(this.record(this.active)));
-    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.');
+    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.', false, true);
     this.storeFailed = !ok;
   }
 
   /** Another window changed the history (or took this window's sprint – it was not seen for minutes). */
   private reload() {
     if (this.ending) return;
-    this.history = parseHistory(readKey(HISTORY_KEY));
+    this.history = this.ownHistory();
     const a = parseActive(readKey(this.myKey));
     const had = !!this.active;
     // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
@@ -634,7 +667,7 @@ export class SprintView {
    */
   private find(which: (s: ActiveSprint) => boolean, held = false, onlyHeld = false): { key: string; sprint: ActiveSprint } | null {
     const now = this.now();
-    const ended = new Set(parseHistory(readKey(HISTORY_KEY)).map((r) => r.id));
+    const ended = endedIds();
     let best: { key: string; sprint: ActiveSprint } | null = null;
     for (const key of activeKeys()) {
       if (key === this.ownKey || key === this.foreignKey) continue;
@@ -700,8 +733,10 @@ export class SprintView {
     const n = kind === 'time' ? parseMinutes(input.value) : parseWords(input.value);
     if (n === null) {
       input.setAttribute('aria-invalid', 'true');
-      input.focus();
-      return this.err(kind === 'time' ? `Zadejte celý počet minut od 1 do ${MINUTES_MAX}.` : `Zadejte celý počet slov od 1 do ${WORDS_MAX.toLocaleString('cs-CZ')}.`);
+      // Coming to the field, its description says why; already in it, nothing would.
+      const there = document.activeElement === input;
+      this.err(kind === 'time' ? `Zadejte celý počet minut od 1 do ${MINUTES_MAX}.` : `Zadejte celý počet slov od 1 do ${WORDS_MAX.toLocaleString('cs-CZ')}.`, there);
+      return input.focus();
     }
     this.start(kind === 'time' ? { kind: 'time', minutes: n } : { kind: 'words', words: n });
   }
@@ -716,10 +751,11 @@ export class SprintView {
   private async clearHistory() {
     if (!this.history.length) return this.host.say('Historie sprintů je prázdná.');
     const n = this.history.length;
+    const key = personKey(HISTORY_KEY);
     const ok = await this.host.confirm('Vymazat historii sprintů?', `${n === 1 ? 'Smaže se 1 záznam' : n <= 4 ? `Smažou se ${n} záznamy` : `Smaže se ${n} záznamů`} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
-    if (!ok) return;
-    this.history = [];
-    writeKey(HISTORY_KEY, null);
+    if (!ok || key !== personKey(HISTORY_KEY)) return; // (another account signed in while asked: neither's goes)
+    writeKey(key, null);
+    this.history = this.ownHistory();
     this.render();
     this.host.say('Historie sprintů je vymazaná.');
   }
@@ -780,7 +816,7 @@ export class SprintView {
     if (!this.dlg.open) return;
     const a = this.active;
     this.renderNow();
-    // Said to a screen reader on a change of the state only (the clock ticks in .sp-now, not announced).
+    // Not a live region: every change of the state is said by host.say (once, #598).
     const live = this.dlg.querySelector<HTMLElement>('.sp-live')!;
     const state = a ? (a.pausedAt !== null ? 'Sprint je pozastavený.' : 'Sprint běží.') : this.result ? `Sprint skončil – ${summaryText(this.result)}.` : '';
     if (live.textContent !== state) live.textContent = state;
@@ -809,10 +845,11 @@ export class SprintView {
     this.q('clear').disabled = !this.history.length;
   }
 
-  private err(msg: string) {
+  private err(msg: string, say = false) {
     const e = this.dlg.querySelector<HTMLElement>('.sp-err')!;
     e.textContent = msg;
     e.hidden = !msg;
+    if (say) announce(msg);
     if (!msg) for (const n of ['minutes', 'words'] as const) this.field(n).removeAttribute('aria-invalid');
   }
 

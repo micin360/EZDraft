@@ -62,7 +62,7 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   eq('withContentLevelJson: nothing to raise – the same text', withContentLevelJson(atFormat), atFormat);
   eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, APP_LEVEL);
   eq('withContentLevelJson: not a project / an image – unchanged', ['{', 'data:image/png;base64,AAAA', '[]', JSON.stringify({ a: 1 })].map((x) => withContentLevelJson(x) === x), [true, true, true, true]);
-  eq('withContentLevelJson: a newer app\'s level never lowered', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: '' }], rev: { updatedAt: 1, version: 1, rw: 40 } }))) as { rev: { rw: number } }).rev.rw, 40);
+  eq('withContentLevelJson: a newer app\'s level never lowered', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: '' }], rev: { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 } }))) as { rev: { rw: number } }).rev.rw, APP_LEVEL + 1);
 }
 
 // ---- shared document: the level comes in the same update as the new type (G4)

@@ -4,7 +4,9 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
-import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, shownVersion, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { announce } from './announce';
+import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { shownVersion } from './conflictwords';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
@@ -111,6 +113,12 @@ export class ConflictPanel {
     this.build();
   }
 
+  /** The panel's result for screen readers (#598). */
+  private say(text: string) {
+    this.live.textContent = text;
+    announce(text);
+  }
+
   private build() {
     const p = this.host.panel;
     p.classList.add('cf-panel');
@@ -119,7 +127,7 @@ export class ConflictPanel {
     head.append(h('h2', 'cf-title', 'Konflikty sloučení'));
     this.countEl = h('span', 'sn-count');
     this.live = h('span', 'cf-live');
-    this.live.setAttribute('aria-live', 'polite');
+    this.live.setAttribute('aria-hidden', 'true');
     const close = h('button', 'btn icon cf-close panel-close', '×');
     close.type = 'button';
     close.setAttribute('aria-label', 'Zavřít panel konfliktů');
@@ -199,7 +207,7 @@ export class ConflictPanel {
     if (!(await this.host.confirm(msg, action === 'keep' ? `Ponechat moje (${n})` : `Označit (${n})`))) return;
     if (gen !== this.generation) return;
     const r = this.host.bulk(ids, action);
-    this.live.textContent = r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`;
+    this.say(r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`);
     this.refresh();
     this.keepFocus();
   }
@@ -216,7 +224,7 @@ export class ConflictPanel {
     this.pending = { ids, timer: 0, index };
     this.startTimer();
     this.render();
-    this.live.textContent = `${n === 1 ? 'Záznam smazán' : `Smazáno ${n} ${plural(n, 'záznam', 'záznamy', 'záznamů')}`}. Vrátit to jde tlačítkem Vrátit nahoře v seznamu.`;
+    this.say(`${n === 1 ? 'Záznam smazán' : `Smazáno ${n} ${plural(n, 'záznam', 'záznamy', 'záznamů')}`}. Vrátit to jde tlačítkem Vrátit nahoře v seznamu.`);
     this.keepFocus(index);
   }
 
@@ -241,9 +249,9 @@ export class ConflictPanel {
     const hadFocus = this.isOpen && this.list.contains(document.activeElement);
     const at = hadFocus ? [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')].findIndex((li) => li.contains(document.activeElement)) : -1;
     const r = this.host.bulk(pd.ids, 'delete');
-    if (r.failed && r.done) this.live.textContent = `${r.failed} ${plural(r.failed, 'záznam nešlo smazat', 'záznamy nešlo smazat', 'záznamů nešlo smazat')} (např. značka je zase v textu).`;
-    else if (!r.done) this.live.textContent = r.why === 'Projekt je jen pro čtení.' ? 'Projekt je jen pro čtení – nic se nesmazalo.' : 'Záznam už je smazaný nebo ho smazat nejde.';
-    else if (timeUp) this.live.textContent = r.done === 1 ? 'Záznam smazán.' : `Smazáno ${r.done} ${plural(r.done, 'záznam', 'záznamy', 'záznamů')}.`;
+    if (r.failed && r.done) this.say(`${r.failed} ${plural(r.failed, 'záznam nešlo smazat', 'záznamy nešlo smazat', 'záznamů nešlo smazat')} (např. značka je zase v textu).`);
+    else if (!r.done) this.say(r.why === 'Projekt je jen pro čtení.' ? 'Projekt je jen pro čtení – nic se nesmazalo.' : 'Záznam už je smazaný nebo ho smazat nejde.');
+    else if (timeUp) this.say(r.done === 1 ? 'Záznam smazán.' : `Smazáno ${r.done} ${plural(r.done, 'záznam', 'záznamy', 'záznamů')}.`);
     this.refresh();
     if (hadFocus) this.keepFocus(Math.max(0, at));
   }
@@ -300,7 +308,7 @@ export class ConflictPanel {
     if (!pd) return;
     clearTimeout(pd.timer);
     this.pending = null;
-    this.live.textContent = 'Smazání vráceno.';
+    this.say('Smazání vráceno.');
     this.render();
     this.keepFocus(pd.index);
   }
@@ -383,7 +391,7 @@ export class ConflictPanel {
     li.dataset.id = c.id;
     const go = h('button', 'cf-go');
     go.type = 'button';
-    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
+    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : isLineChange(c) ? 'Hodnota' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
     go.append(h('span', 'cf-kind', kind), h('span', 'cf-place', placeLabel(p, c)));
     const meta = [whenText(c.at), c.by].filter(Boolean).join(' · ');
     if (meta) go.append(h('span', 'cf-meta', meta));
@@ -417,14 +425,14 @@ export class ConflictPanel {
     } else if (c.kind === 'deleted') {
       // An edit of an item a collaborator deleted (#571, D-199): its text, and what happened to the item.
       const dl = h('dl', 'cf-versions');
-      dl.append(h('dt', 'cf-other-k', 'Text úpravy'), h('dd', 'cf-other', c.cut && !v.other ? '(příliš dlouhé pro seznam)' : v.other === '' ? '(prázdné)' : v.other));
+      dl.append(h('dt', 'cf-other-k', isLineChange(c) ? 'Nepřenesená změna' : 'Text úpravy'), h('dd', 'cf-other', c.cut && !v.other ? '(příliš dlouhé pro seznam)' : shownVersion(p, c, v.other) || '(prázdné)'));
       li.append(dl);
       if (v.why) li.append(h('p', 'cf-note', v.why));
     } else {
       const dl = h('dl', 'cf-versions');
       // A version that is missing here (on the device only / too long) is never shown as deleted.
       const show = (s: string, missing: boolean) =>
-        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : s === '' ? '(smazáno)' : shownVersion(p, c, s);
+        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : shownVersion(p, c, s) || '(smazáno)';
       const otherMissing = c.other === undefined && (!!c.onDevice || !!c.cut);
       const mineMissing = c.kept === undefined && (!!c.onDevice || !!c.cut);
       dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine, mineMissing)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other, otherMissing)));
@@ -445,14 +453,14 @@ export class ConflictPanel {
             const gen = this.generation;
             const why = await this.host.device.useOther(c.id, devOther);
             if (gen !== this.generation) return;
-            this.live.textContent = why ?? 'Použita druhá verze obrázku. Původní obrázek zůstal uložený v tomto zařízení.';
+            this.say(why ?? 'Použita druhá verze obrázku. Původní obrázek zůstal uložený v tomto zařízení.');
             this.devFor = null;
             this.refresh();
             this.keepFocus(index);
             return;
           }
           const why = this.host.resolve(c.id, how);
-          this.live.textContent = why ?? (how === 'other' ? 'Použita druhá verze.' : how === 'kept' ? 'Ponechána moje verze.' : 'Konflikt označen jako vyřešený.');
+          this.say(why ?? (how === 'other' ? 'Použita druhá verze.' : how === 'kept' ? 'Ponechána moje verze.' : 'Konflikt označen jako vyřešený.'));
           this.refresh();
           this.keepFocus(index);
         });
@@ -476,7 +484,7 @@ export class ConflictPanel {
         b.addEventListener('click', () => {
           const index = this.indexOf(c.id);
           const why = this.host.removeMarker(c.id);
-          this.live.textContent = why ?? 'Značka odstraněna.';
+          this.say(why ?? 'Značka odstraněna.');
           this.refresh();
           this.keepFocus(index);
         });
@@ -588,7 +596,7 @@ export class ConflictPanel {
           if (!ok || gen !== this.generation) return;
           const r = await host.remove(d.key, d.updatedAt);
           // The list is rebuilt (this row goes away): told through the panel's live region, the focus kept in place.
-          this.live.textContent = r === 'deleted' ? `Uložený obrázek zahozen, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r];
+          this.say(r === 'deleted' ? `Uložený obrázek zahozen, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r]);
           this.forgetDevice();
           this.refresh();
           this.keepFocus(index);

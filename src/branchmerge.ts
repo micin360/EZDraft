@@ -814,6 +814,25 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
   for (const id of Object.keys(marks)) if (!ids.has(id)) delete marks[id];
   marksFrom(p, fromMain, plan.main);
   marksFrom(p, fromBranch, plan.branch);
+  // „Z větve“: the alternate an earlier merge of this branch made of the same text („Obojí“) says nothing any more (#618).
+  // Only an exact copy of what is in the script now; an edited one, another branch's or one in doubt stays.
+  // (An alternate knows only the branch's name: with another branch of that name it may be that one's.)
+  if (!plan.main.branches?.some((x) => x.name === plan.name && x.id !== plan.branch.branch?.id)) {
+    const inScript = new Map(out.map((x) => [x.id, x]));
+    const spans = groupMarks(p.textMarks);
+    for (const it of plan.items) {
+      if (it.kind !== 'conflict' || used.get(it.key) !== 'branch') continue;
+      for (const { id, to } of altBlocks(it).map((b) => ({ id: b.id, to: altPlace(it, b) }))) {
+        const b = inScript.get(id);
+        if (!b) continue;
+        const fm = spansRecord(spans.get(id), b.text.length);
+        for (let i = alts.length - 1; i >= 0; i--) {
+          const a = alts[i];
+          if (a.src?.k === 'merge' && a.src.l === plan.name && (a.b === to || a.b === id) && a.type === b.type && a.text === b.text && sameSpans(a.fm, fm)) alts.splice(i, 1);
+        }
+      }
+    }
+  }
   if (alts.length || p.alts) p.alts = alts;
   return p;
 }

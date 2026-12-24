@@ -60,8 +60,14 @@ dialog.palette[open] {
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
+/* Empty: out of the layout but still in the accessibility tree (the first message is announced, #598) */
 .pal-status:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 .pal-list {
   list-style: none;

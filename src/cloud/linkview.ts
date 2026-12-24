@@ -5,6 +5,7 @@
  */
 import type { LinkAccess } from './firestore';
 import { firestoreErrText } from './firestoreerrors';
+import { waitingIn } from './waiting';
 
 /** Why the sharing's state isn't known now. */
 export type NotKnown = 'loading' | 'offline' | 'denied' | 'gone' | 'error';
@@ -99,6 +100,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
     if (busy) return; // written after the one being written now
     busy = true;
     el.setAttribute('aria-busy', 'true');
+    const done = waitingIn(state, 'Ukládám – čekám na server…');
     let wrote: LinkAccess;
     let run: typeof save;
     let failed: unknown;
@@ -119,9 +121,12 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       }
     } while (save !== run);
     busy = false;
+    done();
     el.removeAttribute('aria-busy');
     if (failed) {
-      const text = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
+      const why = firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed));
+      // Not confirmed in time: it may be written, so not „se nepodařilo“.
+      const text = why.startsWith('Server změnu včas nepotvrdil') ? why : `Nastavení odkazu se nepodařilo uložit. ${why}`;
       say.textContent = text;
       failedFor = wrote;
       if (!el.isConnected || el.closest('dialog')?.open === false) unseen?.(text);

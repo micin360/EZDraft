@@ -5,6 +5,7 @@
 import { APP_VERSION, RELEASES, type Release } from './releasenotes';
 import { getSetting, setSetting } from './settings';
 import { czechDate, startNotes } from './whatsnew';
+import { starting } from './startcover';
 
 /** Opens the dialog with `releases` (default: this version's). */
 export function openWhatsNew(releases: readonly Release[] = RELEASES.slice(0, 1)): HTMLDialogElement {
@@ -54,8 +55,8 @@ export function openWhatsNew(releases: readonly Release[] = RELEASES.slice(0, 1)
   return d;
 }
 
-/** Whether a modal dialog or the palette is up (the start's dialog waits for it). */
-const busy = () => !!document.querySelector('dialog[open]');
+/** Whether the start still covers the page (D-214), or a modal dialog or the palette is up (the start's dialog waits for it). */
+const busy = () => starting() || !!document.querySelector('dialog[open]');
 
 /**
  * At the start: after an update, the notes once (when on). Waits until no other dialog is up (at most a

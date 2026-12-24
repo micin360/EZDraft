@@ -10,6 +10,7 @@
     background: #fff;
   }
   #app,
+  .sr-say,
   .ac-popup,
   dialog {
     display: none !important;

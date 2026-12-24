@@ -17,7 +17,7 @@
 import * as Y from 'yjs';
 import { cleanSpans, clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, spansRecord, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type BranchLink, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, findMarkers, lineLabel, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, mergedStamp, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
@@ -161,6 +161,8 @@ export interface Candidate {
   place: ConflictPlace;
   kept: string;
   other: string;
+  /** The script line the change was on, in words (#618): it is gone, the record is one of a deleted item (D-199). */
+  gone?: string;
 }
 
 function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
@@ -946,7 +948,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const fieldSide = new Map<string, 'local' | 'remote'>();
   const record = (id: string, field: 'text' | 'synopsis' | 'color' | 'dual', v: string) => {
     const place = { col: 'blocks', item: id, field };
-    if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
+    if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v, ...(field === 'color' || field === 'dual' ? { gone: lineLabel(base.blocks, id, field) } : {}) });
   };
   for (const [id, o] of B) {
     if (M.has(id) || ap.absorbed.has(id)) continue;
@@ -1073,7 +1075,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
     }
     if (have.has(id) && known.get(id)?.state === 'open') continue;
     if (fresh.has(id)) continue;
-    const rec: MergeConflict & { deviceValue?: string; deviceKeptHash?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now, ...(opts.by ? { by: opts.by } : {}) };
+    const rec: MergeConflict & { deviceValue?: string; deviceKeptHash?: string } = { id, state: 'open', kind: c.gone ? 'deleted' : c.kind, place: c.place, kept: c.gone ?? c.kept, other: c.other, at: now, ...(opts.by ? { by: opts.by } : {}) };
     if (c.kind === 'image' && c.other.length > CONFLICT_LIMITS.image) {
       delete rec.other;
       rec.onDevice = true;

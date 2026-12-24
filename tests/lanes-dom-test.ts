@@ -42,7 +42,7 @@ await settle();
 
 const d = () => board['data'] as typeof data;
 const laneOf = (id: string) => d().beats.find((b) => b.id === id)?.laneId;
-const live = () => host.querySelector('.bb-sr[aria-live]')?.textContent ?? '';
+const live = () => board['phLive'].textContent;
 const rows = () => [...host.querySelectorAll<HTMLElement>('.tl-lane')].map((r) => r.dataset.lane);
 const filter = () => bar.querySelector<HTMLSelectElement>('.bb-lane-filter') ?? host.querySelector<HTMLSelectElement>('.bb-lane-filter');
 const key = (k: string) => host.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, altKey: k.startsWith('Arrow') }));

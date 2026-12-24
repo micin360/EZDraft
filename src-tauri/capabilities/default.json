@@ -24,6 +24,8 @@
     "allow-grant-folder",
     "allow-take-launch",
     "allow-new-window",
+    "allow-window-ready",
+    "allow-theme-set",
     "allow-library-list",
     "allow-library-add",
     "allow-library-remove",

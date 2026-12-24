@@ -6,6 +6,7 @@
  * versions only on Drive (read checked, never saved on the device), why one stays on the device,
  * sending it again, deleting the copy on Drive too (to its trash) and the room the versions take.
  */
+import { announce } from './announce';
 import type { DriveListing, DriveVersionItem, DriveVersionRead } from './cloud/driveversions';
 import { armDownload, type Prepared } from './fileio';
 import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionEntry, VersionReason } from './local/versions';
@@ -213,8 +214,6 @@ export class VersionsDialog {
     tools.append(save, imp, scopeLabel);
 
     this.status = h('p', 'ver-status');
-    this.status.setAttribute('role', 'status');
-    this.status.setAttribute('aria-live', 'polite');
 
     const body = h('div', 'ver-body');
     this.listEl = h('ul', 'ver-list');
@@ -225,7 +224,6 @@ export class VersionsDialog {
 
     this.quota = h('div', 'ver-quota');
     this.quota.hidden = true;
-    this.quota.setAttribute('aria-live', 'polite');
     const note = h(
       'p',
       'muted small ver-note',
@@ -245,6 +243,7 @@ export class VersionsDialog {
 
   private say(text: string) {
     this.status.textContent = text;
+    announce(text);
   }
 
   private async reload(fresh = false): Promise<void> {
@@ -331,7 +330,11 @@ export class VersionsDialog {
     this.quota.hidden = d.s === 'none';
     if (d.s === 'none') return this.quota.replaceChildren();
     if (d.s === 'loading') return this.quota.replaceChildren(h('p', 'ver-load', 'Načítám verze z Google Disku…'));
-    if (d.s === 'error') return this.quota.replaceChildren(h('p', 'ver-load', `${d.why} V seznamu jsou jen verze v tomto zařízení.`));
+    if (d.s === 'error') {
+      const why = `${d.why} V seznamu jsou jen verze v tomto zařízení.`;
+      if (this.quota.textContent !== why) announce(why);
+      return this.quota.replaceChildren(h('p', 'ver-load', why));
+    }
     const used = d.listing.used;
     const share = Math.min(1, used / DRIVE_ROOM_BYTES);
     const bar = h('div', 'ver-bar');
@@ -487,9 +490,11 @@ export class VersionsDialog {
     if (rowKey({ file: f }) !== this.selected) return;
     this.detail.querySelector('.ver-asis')?.remove();
     const box = h('div', 'ver-asis ver-warn');
-    box.setAttribute('role', 'alert');
-    box.append(h('p', '', 'Soubor na Google Disku se liší od verze, která se tam uložila (byl změněn nebo poškozen). Aplikace ho neotevře ani neporovná; můžete si ho stáhnout tak, jak je.'));
+    const why = h('p', '', 'Soubor na Google Disku se liší od verze, která se tam uložila (byl změněn nebo poškozen). Aplikace ho neotevře ani neporovná; můžete si ho stáhnout tak, jak je.');
+    why.id = 'ver-asis-why';
+    box.append(why);
     const asIs = button('Stáhnout tak, jak je');
+    asIs.setAttribute('aria-describedby', why.id); // the focus comes to it: the whole reason is read
     armDownload(
       asIs,
       async () => ({ name: `${cleanShortText(`${this.host.title() || 'Projekt'} – ${versionLabel(f)} (neověřeno)`, 120)}.json`, content: text, filter: { name: 'Soubor JSON', extensions: ['json'] } }),

@@ -23,8 +23,15 @@ function apply(pref: ThemePref): void {
   else delete root.dataset.theme;
 }
 
-/** Applies the stored theme now and on every later change (here or in another window). */
-export function initTheme(): void {
-  apply(getSetting('theme'));
-  onSetting('theme', apply);
+/**
+ * Applies the stored theme now and on every later change (here or in another window). `tell`: who else has to know
+ * the preference (the desktop app – its windows' colour before the page is there, D-214).
+ */
+export function initTheme(tell?: (pref: ThemePref) => void): void {
+  const set = (pref: ThemePref) => {
+    apply(pref);
+    tell?.(pref);
+  };
+  set(getSetting('theme'));
+  onSetting('theme', set);
 }

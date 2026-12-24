@@ -54,9 +54,28 @@
   box-shadow: 0 0 0 1px var(--border-ctl);
 }
 /* A picker button showing a status: its colour as a stripe at the start, the name stays the text. */
-.wk-pick.wk-has-status,
-.st-work:not([hidden]) {
+.wk-pick.wk-has-status {
   border-left: 4px solid var(--c, transparent);
+}
+/* The script's status in the status bar: a quiet button like the pages and the sprint beside it (#598) */
+.st-work:not([hidden]) {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-left: 4px solid var(--c, transparent);
+  border-radius: var(--r-1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.st-work:not([hidden]):hover {
+  background: var(--bg-hover);
+}
+.st-work:not([hidden]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 /* Beat Board inspector */
@@ -71,7 +90,6 @@
 }
 .sb-work {
   width: 100%;
-  margin-top: 4px;
 }
 
 /* The dialog */
