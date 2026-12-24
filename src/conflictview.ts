@@ -5,7 +5,7 @@
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
 import { announce } from './announce';
-import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, isOverwritten, markerRange, OVERWRITTEN_WHERE, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { shownVersion } from './conflictwords';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
@@ -391,7 +391,7 @@ export class ConflictPanel {
     li.dataset.id = c.id;
     const go = h('button', 'cf-go');
     go.type = 'button';
-    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : isLineChange(c) ? 'Hodnota' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
+    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : isOverwritten(c) ? 'Uložení' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : isLineChange(c) ? 'Hodnota' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
     go.append(h('span', 'cf-kind', kind), h('span', 'cf-place', placeLabel(p, c)));
     const meta = [whenText(c.at), c.by].filter(Boolean).join(' · ');
     if (meta) go.append(h('span', 'cf-meta', meta));
@@ -399,7 +399,8 @@ export class ConflictPanel {
     li.append(go);
 
     const copyRow = c.kind === 'copy' ? rows.find((d) => d.kind === 'project') : undefined;
-    if (c.kind === 'copy') {
+    if (isOverwritten(c)) li.append(h('p', 'cf-note', OVERWRITTEN_WHERE));
+    else if (c.kind === 'copy') {
       li.append(
         h(
           'p',
@@ -497,7 +498,7 @@ export class ConflictPanel {
         acts.append(b);
       }
       if (acts.childElementCount) li.append(acts);
-      if (c.kind === 'copy') li.append(h('p', 'cf-note', copyRow ? 'Smazáním záznamu se kopie nesmaže – zahodit ji můžete na úvodní stránce.' : 'Smazáním záznamu se soubor kopie nesmaže.'));
+      if (c.kind === 'copy' && !isOverwritten(c)) li.append(h('p', 'cf-note', copyRow ? 'Smazáním záznamu se kopie nesmaže – zahodit ji můžete na úvodní stránce.' : 'Smazáním záznamu se soubor kopie nesmaže.'));
     }
     // What is kept on this device: always downloadable (also resolved, also read-only); removable once resolved.
     const devActs = this.deviceActions(c, rows, copyRow, ro);
