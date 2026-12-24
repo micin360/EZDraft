@@ -146,6 +146,14 @@ const REPLACES = 'Mezitím se přihlásil účet b@example.com. Přihlášením 
 const STOPPED = 'Přihlášení se zastavilo, aby účet přihlášený mezitím nenahradilo bez vašeho souhlasu.';
 
 // ---- a window where nobody was signed in at its start: Firebase isn't asked before the dialog
+{
+  const quiet = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+  const before = document.querySelector('#account')!.firstElementChild;
+  await quiet.signInInteractive();
+  await wait();
+  eq('nobody signed in: the page under the dialog stays as it was', [!!before, document.querySelector('#account')!.firstElementChild === before], [true, true]);
+  [...document.querySelectorAll<HTMLDialogElement>('dialog.cloud-dialog')].forEach((d) => d !== dlg && d.remove());
+}
 offline = true;
 current = B;
 await ctrl.signInInteractive();
@@ -257,6 +265,74 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   button('Zapomenuté heslo?').click();
   await wait(1400);
   eq('„Zrušit“ while signing in: nobody replaced, another dialog stays open', [title(), ...who()], ['Zapomenuté heslo', 'u-b', 'u-b', []]);
+}
+
+{
+  // The first attempt hangs, given up; the next one with the same address is judged by itself.
+  await begin();
+  let answer: () => void = () => undefined;
+  const hung = new Promise<void>((r) => (answer = r));
+  during = () => hung;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  button('Zrušit').click();
+  during = () => undefined;
+  await ctrl.signInInteractive();
+  type('email', 'a@example.com');
+  type('password', 'spravne-heslo');
+  await submit();
+  eq('given up and tried again: signed in', [title(), ...who()], [null, 'u-a', 'u-a', ['in u-a']]);
+  elsewhere(null);
+  answer();
+  await wait(1400);
+  eq('… the first answered then: nobody signed in', who(), [null, null, ['in u-a']]);
+}
+{
+  // „Zrušit“, the dialog opened again: what the first one finds out never takes the place of what the new one tells.
+  await begin();
+  during = () => elsewhere(B);
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  button('Zrušit').click();
+  await ctrl.signInInteractive();
+  type('email', 'c@example.com');
+  await wait(1400);
+  const told = said('acc-who');
+  elsewhere(null);
+  eq('a dialog opened again tells of the account, and of its signing out', [told, said('acc-who')], [REPLACES, '']);
+}
+{
+  // An account created slowly while a sign-in with another address is shown already.
+  await begin('signup', 'novy@example.com');
+  let answer: () => void = () => undefined;
+  const slow = new Promise<void>((r) => (answer = r));
+  during = () => slow;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  button('Máte účet? Přihlásit se').click();
+  type('email', 'a@example.com');
+  type('password', 'spravne-heslo');
+  during = () => undefined;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  answer();
+  await wait(1);
+  await idle();
+  eq('created meanwhile: said, the sign-in goes on', [title(), ...who(), alerts], [null, 'u-a', 'u-a', ['create novy@example.com', 'link novy@example.com', 'in u-a'], ['Na adresu novy@example.com jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.']]);
+}
+{
+  // … or a sign-in with the same address (not verified yet).
+  await begin('signup', 'novy@example.com');
+  let answer: () => void = () => undefined;
+  const slow = new Promise<void>((r) => (answer = r));
+  during = () => slow;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  button('Máte účet? Přihlásit se').click();
+  type('password', 'spravne-heslo');
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  answer();
+  await wait(1);
+  await idle();
+  eq('… with the same address: created, told, not signed in', [alerts.length, ...who()], [1, null, null, ['create novy@example.com', 'link novy@example.com']]);
 }
 
 // ---- „Vytvořit účet“

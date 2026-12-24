@@ -478,7 +478,9 @@ export class CloudController {
           claimLegacy(u?.uid ?? null);
           if (u) adoptTokens(u.uid);
         }
-        this.accountTold(u);
+        // Asked because of the dialog, and nobody is signed in: nothing changes (what is under the dialog keeps the focus).
+        const same = first && quiet && !u && !this.user;
+        if (!same) this.accountTold(u);
         first = false;
       });
     } catch (e) {
@@ -781,6 +783,7 @@ export class CloudController {
     return {
       open: (build) => this.open(build),
       close: () => this.dlg.close(),
+      say: (text) => void notify(text),
       account: () => this.user && { uid: this.user.uid, email: this.user.email },
       watch: (f) => {
         this.dlgWatch = f;

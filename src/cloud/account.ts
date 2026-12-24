@@ -20,6 +20,22 @@ async function auth() {
   return fb;
 }
 
+/** The attempts with an address going on, the newest last. */
+const attempts: { address: string }[] = [];
+/**
+ * `run` as an attempt with `address`; `newest()`: no newer one with it goes on. Only the newest judges the account – one
+ * given up while the server didn't answer never refuses the next one (D-232).
+ */
+async function attempt<T>(address: string, run: (newest: () => boolean) => Promise<T>): Promise<T> {
+  const me = { address };
+  attempts.push(me);
+  try {
+    return await run(() => attempts.filter((a) => a.address === address).at(-1) === me);
+  } finally {
+    attempts.splice(attempts.indexOf(me), 1);
+  }
+}
+
 /**
  * The account of `address` for the calls that need it (the verification link), never signed in: whoever is signed in –
  * also from another window meanwhile – stays (D-232).
@@ -27,20 +43,21 @@ async function auth() {
 async function apart(fb: Awaited<ReturnType<typeof auth>>, address: string, run: () => Promise<import('firebase/auth').UserCredential>) {
   let mine: import('firebase/auth').User | null = null;
   const only = new Error('apart');
+  const judged = (newest: () => boolean) =>
+    signingIn(
+      fb,
+      (u) => {
+        if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
+        mine = u;
+        if (newest()) throw only;
+      },
+      run,
+    );
   try {
-    return (
-      await signingIn(
-        fb,
-        (u) => {
-          if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
-          mine = u;
-          throw only;
-        },
-        run,
-      )
-    ).user;
+    return (await attempt(address, judged)).user;
   } catch (e) {
-    if (e === only && mine) return mine as import('firebase/auth').User;
+    // (Refused by a newer sign-in with this address: the account is here all the same.)
+    if (mine && (e === only || codeOf(e) === 'auth/login-blocked')) return mine as import('firebase/auth').User;
     throw e;
   }
 }
@@ -78,15 +95,17 @@ export async function signInEmail(email: string, password: string, was: string |
   const fb = await auth();
   const address = normEmail(email);
   const may = replacing(fb, was);
-  const cred = await signingIn(
-    fb,
-    async (u) => {
-      if (normEmail(u.email ?? '') !== address) return; // another sign-in of this window
-      if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
-      await may(u);
-      if (!still()) throw new Error('Přihlášení bylo zrušeno.');
-    },
-    () => fb.A.signInWithEmailAndPassword(fb.auth, address, password),
+  const cred = await attempt(address, (newest) =>
+    signingIn(
+      fb,
+      async (u) => {
+        if (normEmail(u.email ?? '') !== address || !newest()) return; // another sign-in of this window
+        if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
+        await may(u);
+        if (!still()) throw new Error('Přihlášení bylo zrušeno.');
+      },
+      () => fb.A.signInWithEmailAndPassword(fb.auth, address, password),
+    ),
   );
   return toUser(cred.user);
 }

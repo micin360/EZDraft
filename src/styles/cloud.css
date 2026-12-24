@@ -170,8 +170,8 @@
   color: var(--warning);
 }
 /* Empty: still in the accessibility tree, so that the first message is announced (#598) */
-.acc-error:empty,
-.acc-who:empty {
+.acc-who:empty,
+.acc-error:empty {
   position: absolute;
   width: 1px;
   height: 1px;

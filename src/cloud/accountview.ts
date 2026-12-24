@@ -27,6 +27,8 @@ export interface AccountHost {
   /** Shows the dialog with the form `build` fills. */
   open(build: (form: HTMLFormElement) => void): void;
   close(): void;
+  /** Says what was done when another dialog is shown by then. */
+  say(text: string): void;
   /** The account signed in now; `watch`: `f` runs when it changes while this form is shown (also in another window: from now on it is looked for). */
   account(): { uid: string; email: string } | null;
   watch(f: () => void): void;
@@ -211,10 +213,12 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
       try {
         if (mode === 'reset') {
           await calls.resetPassword(address);
-          showSent(host, calls, address);
+          if (f.isConnected) showSent(host, calls, address);
+          else host.say(sentText(address));
         } else if (mode === 'signup') {
           await calls.signUpEmail(address, pass!.input.value, name?.input.value ?? '');
-          checkMail(host, calls, address);
+          if (f.isConnected) checkMail(host, calls, address);
+          else host.say(mailText(address));
         } else {
           const u = await calls.signInEmail(address, pass!.input.value, known, shown);
           await host.signedIn(u);
@@ -225,8 +229,10 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
         const unsure = mode === 'signup' && codeOf(x) === 'auth/network-request-failed';
         fail(unsure ? 'Server neodpověděl, takže nevíme, jestli účet vznikl. Až budete online, zkuste se s tímto e-mailem a heslem přihlásit. Když to nepůjde, založte účet znovu.' : authErrorText(x));
         if (x instanceof OtherAccountError) {
-          tell(x.account);
-          host.watch(changed);
+          if (shown()) {
+            tell(x.account);
+            host.watch(changed);
+          }
         } else again = true;
         // Signed in with the right password, e-mail not verified yet: the link may be sent again.
         if (codeOf(x) === 'app/unverified' && pass) offerResend(err, calls, address, () => pass.input.value);
@@ -240,11 +246,14 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
   });
 }
 
+const sentText = (email: string) => `Pokud k adrese ${email} existuje účet, poslali jsme na ni odkaz na nové heslo. Zkontrolujte i složku se spamem. Po nastavení nového hesla se přihlaste.`;
+const mailText = (email: string) => `Na adresu ${email} jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.`;
+
 function showSent(host: AccountHost, calls: AccountCalls, email: string) {
   host.open((f) => {
     f.append(
       h('h2', '', 'Odkaz je na cestě'),
-      h('p', '', `Pokud k adrese ${email} existuje účet, poslali jsme na ni odkaz na nové heslo. Zkontrolujte i složku se spamem. Po nastavení nového hesla se přihlaste.`),
+      h('p', '', sentText(email)),
     );
     const actions = h('div', 'dlg-actions');
     const back = btn('btn primary', 'Přihlásit se');
@@ -264,7 +273,8 @@ function offerResend(err: LiveLine, calls: AccountCalls, email: string, password
       await calls.resendVerification(email, password());
       err.textContent = `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`;
     } catch (e) {
-      err.textContent = authErrorText(e);
+      // The answer may have been lost after the link was sent.
+      err.textContent = codeOf(e) === 'auth/network-request-failed' ? 'Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.' : authErrorText(e);
     }
   });
   err.el.append(' ', again);
@@ -278,7 +288,7 @@ function checkMail(host: AccountHost, calls: AccountCalls, email: string) {
   host.open((f) => {
     f.append(
       h('h2', '', 'Zkontrolujte e-mail'),
-      h('p', '', `Na adresu ${email} jsme poslali e-mail s odkazem. Otevřete ho (podívejte se i do složky se spamem) a pak se tady přihlaste.`),
+      h('p', '', mailText(email)),
       h('p', 'muted small', `Účet začne fungovat po ověření e-mailu.${host.account() ? '' : ' Do té doby můžete pracovat lokálně jako bez přihlášení.'}`),
     );
     const actions = h('div', 'dlg-actions');

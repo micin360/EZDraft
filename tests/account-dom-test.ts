@@ -32,6 +32,7 @@ const host = {
     if (!dlg.open) dlg.showModal();
   },
   close: () => dlg.close(),
+  say: (text: string) => void log.push(`said ${text}`),
   account: () => null,
   watch: () => undefined,
   google: () => void log.push('google'),
@@ -139,6 +140,18 @@ await submit();
 eq('unverified: refused, said, nothing taken, the link offered again', [error().startsWith('E-mail ještě není ověřený.'), signed === before, dlg.open, !!dlg.querySelector('.acc-error button')], [true, true, true, true]);
 await clickText('Poslat odkaz znovu');
 eq('unverified: the link sent again (with the typed password), said', [log.at(-1), error().startsWith('Odkaz jsme poslali znovu na neovereny@example.com.')], ['resend neovereny@example.com spravne-heslo', true]);
+{
+  const works = calls.resendVerification;
+  signInDialog(host, calls, 'signin', 'neovereny@example.com');
+  type('password', 'spravne-heslo');
+  await submit();
+  calls.resendVerification = async () => {
+    throw { code: 'auth/network-request-failed' };
+  };
+  await clickText('Poslat odkaz znovu');
+  calls.resendVerification = works;
+  eq('the link again, the connection lost: not known whether it was sent', error().startsWith('Server neodpověděl, takže nevíme, jestli odkaz odešel.'), true);
+}
 host.close();
 
 // ---- forgotten password
@@ -146,6 +159,15 @@ signInDialog(host, calls, 'signin', 'jana@example.com');
 await clickText('Zapomenuté heslo?');
 eq('reset: e-mail kept, no password field', [title(), input('email').value, !!input('password')], ['Zapomenuté heslo', 'jana@example.com', false]);
 await submit();
+{
+  signInDialog(host, calls, 'reset', 'jana@example.com');
+  q<HTMLFormElement>('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  signInDialog(host, calls, 'signup');
+  await settle(20);
+  eq('reset: another dialog shown by then – said, the dialog stays', [title(), log.at(-1)?.startsWith('said Pokud k adrese jana@example.com existuje účet')], ['Vytvořit účet', true]);
+  signInDialog(host, calls, 'reset', 'jana@example.com');
+  await submit();
+}
 eq('reset: sent, and the text never says whether the account exists', [log.at(-1), title(), dlg.textContent?.includes('Pokud k adrese jana@example.com existuje účet')], ['reset jana@example.com', 'Odkaz je na cestě', true]);
 host.close();
 
