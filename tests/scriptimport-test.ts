@@ -213,6 +213,15 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a sentence about revisions stays, a header said once goes', f(['INT. MLÝN - DEN'], ['Olga ukládá tři revize ze 3. 12. do stolu.', 'a'], ['Blue Rev. (12/20/26)', 'b'], ['Modrá revize 20. 12.', 'c'], ['NÁPIS: REVIZE 12. 3. 1984', 'd']), [[], [], [0], [0], []]);
   eq('„5 CONTINUED: 5“ is no page number: the one under it goes', f(['INT. MLÝN'], ['5 CONTINUED: 5', '2.', 'x']), [[], [1]]);
   eq('a page number with a letter, a range of pages', f(['INT. MLÝN'], ['7A.', 'x'], ['11-12.', 'x'], ['A7.', 'x']), [[], [0], [0], [0]]);
+  const w = (n: number) => ['a', 'b', 'c', 'd', 'e'].map((x) => `${x}${'qwertyuiop'[n]}`);
+  const rows = (fn: (n: number) => string[], gaps: number[] = [1], k = 8) => pageFurniture(Array.from({ length: k }, (_, n) => fn(n).map((text, i) => ({ text, gap: gaps.includes(i) })))).map((x) => [...x].sort((a, b) => a - b));
+  eq('captions „DEN 1“ … under the page number stay', rows((n) => [`${n + 1}.`, ...(n % 2 ? [] : [`DEN ${n / 2 + 1}`]), 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('captions going on with every page stay under the page number', rows((n) => [`${n + 1}.`, `TÝDEN ${n + 1}`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a cue and a line that name a revision stay', f(['INT. MLÝN'], ['7.', 'REV. GREEN (60) vstane.', ...w(1)], ['8.', 'Poslední revize 2019.', ...w(2)]), [[], [0], [0]]);
+  eq('a year on top stays, the page number below goes', rows((n) => [...(n === 3 ? ['1989'] : n === 4 ? ['12.'] : []), 'INT. MLÝN', ...w(n), `${n + 1}`]), Array.from({ length: 8 }, (_, n) => [n === 3 || n === 4 ? 7 : 6]));
+  eq('an extract without a heading on page 1: its revision header goes', f(['5 CONTINUED: PINK REVISIONS 2.', 'OLGA', 'Ano.'], ['x']), [[0], []]);
+  eq('white and revised pages have one header', rows((n) => [n < 7 ? `"MLÝN" ${n + 2}.` : `"MLÝN" 8/26/98 (SALMON) ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a header of two lines, one of a date and a number', [rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n), `${n + 1}`], [2]), rows((n) => [`8/26/98 ${n + 1}.`, 'INT. MLÝN', ...w(n)])], [Array(8).fill([0, 1, 8]), Array(8).fill([0])]);
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
 }
 {

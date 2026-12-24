@@ -136,6 +136,8 @@ const EDGE = 4;
 /** „5  CONTINUED: (2)  5“ in front of a header on the same line. */
 const CONTINUED_LEAD = new RegExp(`^(?:${NO}\\.?\\s+)?\\(?CONTINUED\\)?:?(?:\\s*\\(\\d+\\))?(?:\\s+${NO}(?=\\s+\\S))?\\s+`, 'u');
 const COLOURS = /(?:^|[^\p{L}])(?:white|blue|pink|yellow|green|golden(?:rod)?|gold|buff|salmon|cherry|tan|ivory|bíl\p{L}|modr\p{L}|růžov\p{L}|žlut\p{L}|zelen\p{L}|zlat\p{L})(?=[^\p{L}]|$)/giu;
+/** A whole date (three numbers): a header's date changes with its revision. */
+const FULL_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}/gu;
 /** A numbered part of the script, never a header: "SCÉNA 5", "12. OBRAZ", "ACT 2". */
 const PART = /^(?:\d+[A-Z]?\.?\s*)?(?:scéna|scene|obraz|act|akt|dějství|jednání|část|part|kapitola|chapter|epizoda|episode|díl)(?:\s*\d+[A-Z]?)?[.:]?$/iu;
 const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
@@ -151,13 +153,14 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const s = withoutMarks(t.trim());
     return s.length > SHORT || PAGE_NOISE.test(pageCore(s)) ? s : s.replace(CONTINUED_LEAD, '');
   };
-  const isNumber = (t: string) => PAGE_NUMBER.test(t) || PAGE_LETTER.test(t);
+  const used = pages.filter((p) => p.length).length;
+  // A year on a line of its own is a caption, not a page.
+  const isNumber = (t: string) => (PAGE_NUMBER.test(t) || PAGE_LETTER.test(t)) && (used >= 1000 || !/\d{4}/.test(t));
   const heading = (t: string) => SCENE_RE.test(splitSceneNumber(t).text) || !!numberPair(t);
   const noise = (t: string) => PAGE_NOISE.test(pageCore(t));
   /** What repeats: the text without its numbers and colours; '' = never a header. */
-  const keyOf = (t: string) => (t.length > 120 || !hasLetter(t) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim());
+  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || t.search(FULL_DATE) >= 0) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/\(\s*\)/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim());
   const count = new Map<string, number>();
-  const used = pages.filter((p) => p.length).length;
   const zone = pages.map((p) => p.map((l, i) => (i < EDGE || i >= p.length - EDGE ? own(l.text) : '')));
   for (const z of zone) for (const k of new Set(z.map((t) => t && keyOf(t)))) if (k) count.set(k, (count.get(k) ?? 0) + 1);
   /** The page number a header line carries (its last word, else its first). */
@@ -186,30 +189,48 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
       if (d >= 0 && d <= (at[i].page - at[i - 1].page) * 2) on++;
     }
     const [a, z] = [at[0], at[at.length - 1]];
-    if (at.length >= 3 && on >= (at.length - 1) * 0.8 && z.no - a.no >= (z.page - a.page) * 0.5) running.add(key);
+    if (at.length >= 3 && on >= (at.length - 1) * 0.8 && z.no - a.no >= (z.page - a.page) * 0.7) running.add(key);
   }
+  const common = (key: string) => !!key && count.get(key)! >= 4 && count.get(key)! >= used * 0.5;
+  /** Whether a line stands apart from the script: a gap between them, only other repeated lines before it. */
+  const apart = (p: number, i: number, step: 1 | -1): boolean => {
+    const ls = pages[p];
+    for (let j = i; ; j += step) {
+      const next = j + step;
+      if (next < 0 || next >= ls.length || (step === 1 ? ls[next] : ls[j]).gap) return true;
+      if (Math.abs(next - i) >= EDGE || !common(keyOf(zone[p][next]))) return false;
+    }
+  };
   // Pages numbered at both edges (the printed number and the file's own).
   const doubled = pages.filter((p, i) => p.length > 1 && isNumber(zone[i][0]) && isNumber(zone[i][p.length - 1])).length;
+  // The edge that carries the page numbers is read first: a lone number at the other one is the script's.
+  const numbers = (at: (z: string[]) => string | undefined) => zone.filter((z) => isNumber(at(z) ?? '')).length;
+  const below = numbers((z) => z[z.length - 1]) > numbers((z) => z[0]);
   const twoNumbers = doubled >= 3 && doubled >= used * 0.5;
-  const isHeader = (p: number, i: number, step: 1 | -1): boolean => {
+  /** Said once is enough for a revision: a date, or a colour or page number and no other words. */
+  const isRevision = (t: string, n: number): boolean => {
+    if (!REV_HEADER.test(t) || !/\d/.test(t)) return false;
+    const words = t.split(' ').filter((w) => /^\p{Ll}{2,}[.,!?]?$/u.test(w)).length;
+    return n >= 2 || (!/^\p{L}+:/u.test(t) && ((words <= 1 && HEADER_DATE.test(t)) || (!words && (pageOf(t) !== null || t.replace(COLOURS, '') !== t))));
+  };
+  /** `numbered`: the edge had its page number already – a text with another number is no header. */
+  const isHeader = (p: number, i: number, step: 1 | -1, numbered: boolean): boolean => {
     const t = zone[p][i];
     const key = keyOf(t);
     if (!key) return false;
     const n = count.get(key)!;
-    if (REV_HEADER.test(t) && /\d/.test(t)) {
-      // Said once: a date, a colour or a page number, and not a sentence.
-      const words = t.split(' ').filter((w) => /^\p{Ll}{2,}[.,!?]?$/u.test(w)).length;
-      if (n >= 2 || (words <= 1 && !/^\p{L}+:/u.test(t) && (HEADER_DATE.test(t) || pageOf(t) !== null || t.replace(COLOURS, '') !== t))) return true;
-    }
-    if (running.has(key)) return n >= 3 && n >= used * 0.3;
+    if (isRevision(t, n)) return true;
+    if (running.has(key)) return !numbered && n >= used * 0.3;
     // Without a page number: on at least half of the pages and apart from the script.
-    const apart = step === 1 ? pages[p][i + 1]?.gap ?? true : pages[p][i].gap;
-    return apart && n >= 4 && n >= used * 0.5;
+    return common(key) && apart(p, i, step);
   };
   return pages.map((p, pi) => {
     const out = new Set<number>();
     // A title page keeps its lines: its date of a revision, the title a header repeats.
     const title = pi === 0 && !p.some((l) => heading(withoutMarks(l.text.trim())));
+    const first = zone[pi][0] ?? '';
+    // Its first line may be a revision header all the same (an extract starting within a scene).
+    const revised = title && isRevision(first, count.get(keyOf(first)) ?? 1);
     let number: string | null = null;
     const peel = (from: number, step: 1 | -1) => {
       let here = false;
@@ -222,12 +243,13 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
           number = no;
           here = true;
           out.add(i);
-        } else if (!title && isHeader(pi, i, step)) out.add(i);
+        } else if (title ? revised && isRevision(t, 1) : isHeader(pi, i, step, here)) out.add(i);
         else if (!noise(t)) return;
       }
     };
-    if (!title) peel(0, 1); // a title may be a number („1917“)
-    peel(p.length - 1, -1);
+    if (below) peel(p.length - 1, -1);
+    if (!title || revised) peel(0, 1); // a title may be a number („300“)
+    if (!below) peel(p.length - 1, -1);
     return out;
   });
 }
