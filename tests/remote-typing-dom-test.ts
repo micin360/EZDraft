@@ -848,6 +848,7 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   eq('… a colleague\'s new card is offered, the choice stays', [[...to.options].some((o) => o.text === 'Třetí od A'), to.value], [true, other]);
   press('Přidat vazbu').click();
   eq('… and „Přidat vazbu“ makes what is chosen', linksOfBeat(p.beatBoard, id).setsUp.map((l) => l.to), [other]);
+  eq('… the focus stays in the row of the links', document.activeElement === choice('Druh nové vazby'), true);
   const more = choice('Další scéna ke kartičce');
   more.focus();
   more.value = 's2';
@@ -855,6 +856,11 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   eq('Beat Board: a further scene being chosen stays', choice('Další scéna ke kartičce').value, 's2');
   press('+ Další scéna').click();
   eq('… and is added', moreScenes(p.beatBoard, id), ['s2']);
+  swap((q) => delete q.beatBoard.canvas.scenes);
+  press('+ Další scéna').focus();
+  swap((q) => Object.assign(q.beatBoard.beats.find((x) => x.id === id)!, { sceneId: undefined, color: BEAT_COLORS[1] }));
+  eq('… its row gone (the scene unlinked by a colleague): all is drawn again', [!!choice('Další scéna ke kartičce'), swatch()], [false, `Barva ${BEAT_COLORS[1]}`]);
+  color(BEAT_COLORS[0]);
   const [who, say] = [f<HTMLInputElement>('.thread-name'), f<HTMLTextAreaElement>('.thread-input')];
   type(say, 'Komentář B');
   who.focus();

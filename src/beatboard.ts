@@ -32,7 +32,7 @@ import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
-import { askDelete, goesOn, OTHER_PROJECT } from './askdelete';
+import { askDelete, goesOn, NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
@@ -3022,7 +3022,8 @@ export class BeatBoard {
     try {
       this.renderInspector();
       const fresh = this.insBody;
-      if (field) redrawAround(live, fresh, field);
+      // A group the new drawing hasn't (its scene unlinked by a colleague): nothing of it is worth keeping.
+      if (field) redrawAround(live, fresh, field) || (field.dataset.together && live.replaceChildren(...fresh.childNodes));
       else {
         // A button: drawn again too, the focus goes to the same one.
         const like = (r: Element) => [...r.querySelectorAll<HTMLElement>('button, a, [tabindex]')];
@@ -4537,7 +4538,7 @@ export class BeatBoard {
         this.editLinks(() => (made = addLink(this.data, beatId, target, k)));
         if (this.canvasLock || this.readOnly) return;
         if (!made) this.showNotice(target && !this.beat(target) ? 'Kartička mezitím zmizela.' : 'Taková vazba už existuje.');
-        else this.inspector.querySelector<HTMLElement>('.bb-link-add select')?.focus();
+        else this.inspector.querySelector<HTMLElement>('[data-key="add-link"] select')?.focus();
       });
       add.append(kind, to, ok);
       sec.append(add);
@@ -5139,7 +5140,7 @@ export class BeatBoard {
   private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
     if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
-    if (this.readOnly) return;
+    if (this.readOnly) return this.showNotice(NOW_READONLY); // since its menu opened
     if (!this.lane(id)) return this.showNotice('Linku mezitím smazal kolega.');
     if (moveTo && !this.lane(moveTo)) return this.showNotice('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
     if (this.data.lanes.length <= 1 || moveTo === id) return;
