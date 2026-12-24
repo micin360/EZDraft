@@ -7,8 +7,10 @@
  * D-191: a person added is invited – each row says whether they wait („Čeká na přijetí“), accepted, or
  * declined („Odmítl(a) pozvánku“, „Pozvat znovu“); a waiting invitation is revoked („Odvolat“), sent again,
  * and „Napsat e-mail“ opens the inviter's mail program (nothing is sent by the app).
+ * #588: the list follows the server while the dialog is open (`live`); until it is known nothing is claimed.
  */
 import { stripInvisible } from '../shorttext';
+import { AFTER_WRITE_MS, type NotKnown } from './linkview';
 import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
 
 export interface PeopleCalls {
@@ -21,24 +23,35 @@ export interface PeopleCalls {
   mail?(email: string): Promise<void>;
   /** Other shared projects the account manages, with their people (for „Přidat lidi z jiného projektu“). */
   otherProjects(): Promise<{ id: string; title: string; people: Person[] }[]>;
+  /** The people of one of them as the server has them now – read when they are really added (#588). */
+  peopleOf?(id: string): Promise<Person[]>;
+}
+
+/** Where the list as the server has it comes to while the dialog is open (#588). */
+export interface PeopleSink {
+  show(now: Person[]): void;
+  unknown(why: NotKnown): void;
 }
 
 export interface PeopleOpts {
-  people: Person[];
+  /** null = not known yet: nothing is listed (nor claimed empty) and nothing can be changed until it is (#588). */
+  people: Person[] | null;
   /** The account may change the list (owner or Správce). */
   manage: boolean;
   /** The account's own e-mails (never added). */
   ownEmails: string[];
   calls: PeopleCalls;
-  /** The list changed (written, or read again). */
-  changed?(list: Person[]): void;
-  /**
-   * The list as the server has it now, read when the dialog opens (#560): `people` may be what the project
-   * was opened with – someone may have accepted or declined since. Shown when it arrives, unless the list
-   * was written meanwhile (the write's answer is newer). A failed read leaves the list as it is.
-   */
-  fresh?: Promise<Person[]>;
+  /** Gets the sink for the server's list: each one is shown as it comes (one that comes during a write a moment after it). */
+  live?(sink: PeopleSink): void;
 }
+
+const WHY: Record<NotKnown, string> = {
+  loading: 'Zjišťuji, s kým je projekt sdílený…',
+  offline: 'Seznam lidí teď nejde ověřit – jste offline, nebo server neodpovídá.',
+  denied: 'Seznam lidí už nemůžete zobrazit ani změnit – vaše oprávnění k projektu se změnilo.',
+  gone: 'Sdílení projektu mezitím skončilo.',
+  error: 'Seznam lidí se nepodařilo načíst. Zavřete dialog a otevřete ho znovu.',
+};
 
 // E-mails come from the team document a Správce wrote: shown without invisible characters (D-120).
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -73,7 +86,9 @@ function roleSelect(value: PersonRole, label: string): HTMLSelectElement {
 }
 
 export function peopleSection(opts: PeopleOpts): HTMLElement {
-  let list = [...opts.people];
+  let list = [...(opts.people ?? [])];
+  /** The list was read (or written) at least once. */
+  let known = opts.people !== null;
   const own = new Set(opts.ownEmails.map(normEmail));
   const box = h('section', 'people');
   const head = h('h3');
@@ -84,19 +99,28 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   const undo = h('div', 'people-undo');
   undo.hidden = true;
   undo.setAttribute('role', 'status');
+  const state = h('p', 'muted small');
+  state.setAttribute('role', 'status');
+  state.hidden = true;
   let busy = false;
-  /** Writes started – a fresh read that arrives after one is older than the list it wrote. */
-  let writes = 0;
+  /** The server's list that came during a write: may be from before it, shown a moment after it (unless a newer comes). */
+  let held: Person[] | null = null;
+  let heldTimer = 0;
 
   const write = async (change: (now: Person[]) => Person[], resend?: string[]): Promise<boolean> => {
     if (busy) return false;
+    if (!known) {
+      say.textContent = 'Seznam lidí se ještě nenačetl – změnit ho půjde, až se načte.';
+      return false;
+    }
     busy = true;
-    writes++;
+    // One held from the previous write would come after this one's list.
+    clearTimeout(heldTimer);
+    held = null;
     box.setAttribute('aria-busy', 'true');
     say.textContent = '';
     try {
       list = await opts.calls.update(change, resend);
-      opts.changed?.(list);
       render();
       return true;
     } catch (e) {
@@ -106,6 +130,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     } finally {
       busy = false;
       box.removeAttribute('aria-busy');
+      if (held) heldTimer = window.setTimeout(() => held && show(held), AFTER_WRITE_MS);
     }
   };
 
@@ -130,9 +155,40 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     back.focus();
   };
 
+  /** The server's list (#588). */
+  const show = (now: Person[]) => {
+    if (busy) return void (held = now);
+    clearTimeout(heldTimer);
+    held = null;
+    state.hidden = true;
+    if (known && JSON.stringify(now) === JSON.stringify(list)) return;
+    known = true;
+    list = [...now];
+    render();
+  };
+
+  const unknown = (why: NotKnown) => {
+    state.textContent = WHY[why];
+    state.hidden = false;
+  };
+
+  /** Draws the rows anew; the focus stays where it was (same control, or its row's first one, or the heading). */
   const render = () => {
-    head.textContent = `Lidé (${list.length})`;
+    const f = document.activeElement;
+    const inRows = f && rows.contains(f) ? f : null;
+    const label = inRows?.getAttribute('aria-label');
+    const email = inRows?.closest('.people-row')?.querySelector('.people-email')?.textContent;
+    draw();
+    if (!inRows) return;
+    const row = Array.from(rows.querySelectorAll<HTMLElement>('.people-row')).find((r) => r.querySelector('.people-email')?.textContent === email);
+    const same = Array.from(row?.querySelectorAll<HTMLElement>('[aria-label]') ?? []);
+    (same.find((e) => e.getAttribute('aria-label') === label) ?? same[0] ?? head).focus();
+  };
+
+  const draw = () => {
+    head.textContent = known ? `Lidé (${list.length})` : 'Lidé';
     rows.replaceChildren();
+    if (!known) return;
     if (!list.length) rows.append(h('div', 'muted small', opts.manage ? 'Zatím s nikým podle e-mailu.' : 'Nikdo podle e-mailu.'));
     list.forEach((p, i) => {
       const row = h('div', 'people-row');
@@ -205,6 +261,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     });
   };
 
+  head.tabIndex = -1; // gets the focus of a row that went away
   box.append(head);
   if (opts.manage) {
     const add = h('div', 'people-add');
@@ -218,6 +275,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     const go = btn('btn', 'Přidat');
     const doAdd = async () => {
       const email = normEmail(input.value);
+      if (!known) return void (await write((now) => now)); // says why
       const why = addError(list, email, opts.ownEmails);
       if (why) {
         say.textContent = why;
@@ -243,7 +301,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     add.append(input, role, go);
     box.append(add);
   }
-  box.append(say, rows, undo);
+  box.append(say, state, rows, undo);
 
   if (opts.manage) {
     const from = btn('btn-link', 'Přidat lidi z jiného projektu…');
@@ -270,8 +328,20 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
             if (!src) return;
             let added = 0;
             let over = 0;
+            // Their people now, not when the list of projects was read (#588).
+            let from: Person[];
+            go.disabled = true;
+            try {
+              from = opts.calls.peopleOf ? await opts.calls.peopleOf(src.id) : src.people;
+            } catch {
+              say.textContent = 'Lidi z toho projektu se nepodařilo načíst. Zkuste to znovu.';
+              return;
+            } finally {
+              go.disabled = false;
+            }
+            if (!from.length) return void (say.textContent = 'Ten projekt už žádné lidi nemá.');
             const ok = await write((now) => {
-              const m = mergePeople(now, src.people, opts.ownEmails);
+              const m = mergePeople(now, from, opts.ownEmails);
               added = m.added;
               over = m.over;
               return m.list;
@@ -301,21 +371,6 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     );
   }
   render();
-  if (opts.fresh) {
-    const at = writes;
-    opts.fresh.then(
-      (now) => {
-        if (busy || writes !== at || JSON.stringify(now) === JSON.stringify(list)) return;
-        // The focus stays on the same control when it is still there (rows are drawn anew).
-        const f = document.activeElement;
-        const label = f && rows.contains(f) ? f.getAttribute('aria-label') : null;
-        list = [...now];
-        opts.changed?.(list);
-        render();
-        if (label) Array.from(rows.querySelectorAll<HTMLElement>('[aria-label]')).find((e) => e.getAttribute('aria-label') === label)?.focus();
-      },
-      () => undefined,
-    );
-  }
+  opts.live?.({ show, unknown });
   return box;
 }

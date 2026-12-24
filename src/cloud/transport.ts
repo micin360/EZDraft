@@ -34,8 +34,8 @@ export interface TransportHandlers {
    * NoAccessError = none now (removed from the people, link switched off), SharedGoneError = sharing ended.
    */
   access?(e: Error): void;
-  /** After connecting, the account's place among the people changed (made a Správce or no longer one, #560). */
-  member?(m: 'admin' | 'editor' | 'viewer'): void;
+  /** The account's place among the people: when connected, and when it changes (made a Správce or no longer one, #560); null = none. */
+  member?(m: 'admin' | 'editor' | 'viewer' | null): void;
   /** The connection's listeners ended while the access stayed (#566 b): the session connects again. */
   reconnect?(): void;
   peers(p: Peer[]): void;
@@ -67,7 +67,7 @@ export interface Transport {
  */
 export class EarlierWriteArrived extends Error {
   constructor() {
-    super('An earlier write reached the server – the rest is read again.');
+    super('Dřívější zápis mezitím dorazil na server – zbytek se odešle znovu.');
     this.name = 'EarlierWriteArrived';
   }
 }

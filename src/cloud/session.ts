@@ -178,7 +178,7 @@ export interface SessionEvents {
    */
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
-  member?(m: 'admin' | 'editor' | 'viewer'): void;
+  member?(m: 'admin' | 'editor' | 'viewer' | null): void;
 }
 
 export class CollabSession {

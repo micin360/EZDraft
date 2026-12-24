@@ -138,6 +138,10 @@ const tellDoc = (l: { path: string; fn: (s: unknown) => void; err?: (e: unknown)
   docListeners.delete(l);
   l.err?.(fail('permission-denied', 'Missing or insufficient permissions.'));
 };
+/** Tells every document listener again (after `cache`, `denyRead` or the store was changed by hand). */
+export const tellDocs = () => [...docListeners].forEach(tellDoc);
+/** Transactions fail with this code (offline: `unavailable`) – never queued, as in the SDK. */
+export const txFail: { code: string | null } = { code: null };
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -272,6 +276,7 @@ const F = {
   },
   /** Reads see the store; writes are applied together when the function returned (as committed). */
   runTransaction: async <T>(_db: unknown, fn: (tx: unknown) => Promise<T>): Promise<T> => {
+    if (txFail.code) throw fail(txFail.code, 'Failed to get document because the client is offline.');
     const ops: Op[] = [];
     const r = await fn({
       get: async (x: Ref) => snap(x.path),

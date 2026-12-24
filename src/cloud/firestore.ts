@@ -27,6 +27,7 @@ import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NO_ACCESS_INVITED, NO_ACCESS_PEOPLE, NoAccessError, Peer, PresenceInfo, readPresence, RoleChangedError, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
+import { ACCESS_LOST, firestoreErrText } from './firestoreerrors';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -392,7 +393,8 @@ export async function deleteCloudProject(pid: string) {
       if (errCode(e) !== 'not-found') throw e;
     });
     // The waiting invitations (D-191): their rules ask the project and the team who may remove them.
-    const team = await readTeam(pid);
+    // From the server (#588): a team as this device remembers it could miss who waits, or say there is none.
+    const team = await readTeam(pid, true);
     // No team any more (an earlier run removed it) and the link off: nobody has access already.
     if (!Object.keys(team).length) accessEnded = true;
     const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
@@ -421,9 +423,82 @@ export async function deleteCloudProject(pid: string) {
   }
 }
 
+/** How long the server may take to confirm the link's change. */
+const LINK_WRITE_MS = 20_000;
+
+/**
+ * Sets what the link allows – resolves only once the SERVER has it (#588). A transaction, never the device's
+ * write queue: offline it fails (said) instead of waiting unseen and being sent some time later.
+ */
 export async function setLinkAccess(pid: string, link: LinkAccess) {
   const { db, F } = await firebase();
-  await F.updateDoc(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
+  const done = F.runTransaction(db, async (tx) => {
+    tx.update(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
+    return true;
+  });
+  if (!(await raceTimeout(done, LINK_WRITE_MS))) throw Object.assign(new Error('network timeout – server did not confirm the write'), { code: 'deadline-exceeded' });
+}
+
+/** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */
+export type SharingUnread = 'offline' | 'denied' | 'gone' | 'error';
+
+/**
+ * The link and the people of a shared project as the server has them, now and after every change (#588) – while
+ * the sharing dialog is open. Only what the server confirmed is told, never the device's memory. Returns the
+ * stop. Reads: one per document when it starts, one per change of it (the project document changes with every
+ * delivery of edits too). `link` missing: only the people are followed.
+ */
+export function watchSharing(
+  pid: string,
+  h: { link?(now: LinkAccess): void; team(now: Record<string, unknown>): void; unread(part: 'link' | 'team', why: SharingUnread): void },
+): () => void {
+  let stopped = false;
+  const unsubs: (() => void)[] = [];
+  const follow = (F: Awaited<ReturnType<typeof firebase>>['F'], ref: import('firebase/firestore').DocumentReference, part: 'link' | 'team', tell: (d: Record<string, unknown> | null) => void) => {
+    let answered = false;
+    unsubs.push(
+      F.onSnapshot(
+        ref,
+        // Metadata too: the server confirming what the device remembers is a change of the metadata only.
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (stopped) return;
+          if (snap.metadata.fromCache) {
+            // Before the first answer it is just still loading; after it, the connection is lost.
+            if (answered) h.unread(part, 'offline');
+            return;
+          }
+          answered = true;
+          tell(snap.exists() ? ((snap.data() ?? {}) as Record<string, unknown>) : null);
+        },
+        (e) => {
+          if (!stopped) h.unread(part, errCode(e) === 'permission-denied' ? 'denied' : 'error');
+        },
+      ),
+    );
+  };
+  void firebase().then(
+    ({ db, F }) => {
+      if (stopped) return;
+      if (h.link) {
+        follow(F, F.doc(db, 'projects', pid), 'link', (d) => {
+          if (!d) h.unread('link', 'gone');
+          // Anything else than the two known values gives nobody access (the rules).
+          else h.link!(d.link === 'view' || d.link === 'edit' ? d.link : 'off');
+        });
+      }
+      follow(F, F.doc(db, 'teams', pid), 'team', (d) => h.team(d ?? {}));
+    },
+    () => {
+      if (stopped) return;
+      if (h.link) h.unread('link', 'error');
+      h.unread('team', 'error');
+    },
+  );
+  return () => {
+    stopped = true;
+    for (const u of unsubs) u();
+  };
 }
 
 /**
@@ -643,9 +718,10 @@ export class FirestoreTransport implements Transport {
     h.role?.(roleNow);
     this.h = h;
     this.role = roleNow;
-    // Made a Správce or no longer one while not connected (#566 b): told as by the team's listener.
+    // Made a Správce or no longer one while not connected (#566 b), or since the share info this device
+    // remembers (opened offline, #588): always told – also that the account is not among the people any more.
     const member = memberRole(team, this.user);
-    if (member && this.member && member !== this.member) h.member?.(member);
+    if (roleNow !== 'owner') h.member?.(member);
     this.member = member;
 
     // 1. compacted snapshot
@@ -723,7 +799,7 @@ export class FirestoreTransport implements Transport {
         }
       };
       const onErr = (first: () => boolean) => (err: Error) => {
-        h.status('error', err.message);
+        h.status('error', errCode(err) === 'permission-denied' ? ACCESS_LOST : (firestoreErrText(err) ?? err.message));
         if (first()) return reject(err);
         this.dead = true; // the listener has ended (#566 b: started again when the access is unchanged)
         // Refused while connected: the access may have changed (#559) – checked a moment later (#566 3).
@@ -816,11 +892,14 @@ export class FirestoreTransport implements Transport {
             const t = (snap.data() ?? {}) as Record<string, unknown>;
             // Made a Správce or no longer one (the same role to the rules): only the menu changes, no read.
             const m = memberRole(t, this.user);
-            if (m && m !== this.member) {
+            const changed = !!m && m !== this.member;
+            if (changed) {
               this.member = m;
               h.member?.(m);
             }
-            if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) this.checkNow();
+            // The link as it was when connecting (`pd`) may be changed since: a new place among the people that
+            // alone gives another role is always checked (#588).
+            if ((changed && roleOf({ owner: pd.owner, ...t }, this.user) !== this.role) || roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) this.checkNow();
           },
           // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why, a moment later.
           () => {
@@ -1018,7 +1097,7 @@ export class FirestoreTransport implements Transport {
         if (!ok) {
           // Still the write the server would not take: still the quota, never "offline" (G4b C8).
           if (f.quota) throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
-          throw new Error('network timeout – an earlier write is still being sent');
+          throw Object.assign(new Error('network timeout – an earlier write is still being sent'), { code: 'deadline-exceeded' });
         }
         this.inflight = null;
         // It arrived after all: its items were acknowledged then, and these may repeat them.
@@ -1075,7 +1154,7 @@ export class FirestoreTransport implements Transport {
           this.inflight.quota = true;
           throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         }
-        throw new Error('network timeout – server did not confirm the write');
+        throw Object.assign(new Error('network timeout – server did not confirm the write'), { code: 'deadline-exceeded' });
       }
       if (c.completes.length) await onCommitted?.(c.completes);
     }

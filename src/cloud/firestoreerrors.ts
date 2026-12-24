@@ -1,0 +1,35 @@
+/**
+ * Firestore's errors in Czech (#588): the SDK's own texts are English („Missing or insufficient permissions.“)
+ * and never belong on the screen (the status bar, its tooltip, messages of the sharing).
+ */
+
+const NOT_ANSWERING = 'Server sdílených projektů teď neodpovídá – zkontrolujte připojení k internetu.';
+const REFUSED = 'Server sdílených projektů požadavek nepřijal – zkuste to prosím znovu.';
+
+const TEXTS: Record<string, string> = {
+  'permission-denied': 'Nemáte k tomu oprávnění – přístup ke sdílenému projektu se nejspíš mezitím změnil.',
+  unauthenticated: 'Přihlášení už neplatí – přihlaste se prosím znovu.',
+  unavailable: NOT_ANSWERING,
+  'deadline-exceeded': NOT_ANSWERING,
+  'resource-exhausted': 'Server teď požadavky nepřijímá (nejspíš je vyčerpaný denní limit cloudu) – zkuste to později.',
+  'not-found': 'Sdílený projekt už neexistuje.',
+  aborted: REFUSED,
+  'already-exists': REFUSED,
+  cancelled: REFUSED,
+  'data-loss': REFUSED,
+  'failed-precondition': REFUSED,
+  internal: REFUSED,
+  'invalid-argument': REFUSED,
+  'out-of-range': REFUSED,
+  unimplemented: REFUSED,
+  unknown: REFUSED,
+};
+
+/** The Czech text of a Firestore error; null = not one (its own message is the app's). */
+export function firestoreErrText(e: unknown): string | null {
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && Object.hasOwn(TEXTS, code) ? TEXTS[code] : null;
+}
+
+/** A listener of the open project was refused: said until it is found out why (a moment later, firestore.ts `settle`). */
+export const ACCESS_LOST = 'K projektu teď nemáte přístup – zjišťuji proč…';

@@ -1,0 +1,156 @@
+/**
+ * „Kdo má odkaz, může“ in the sharing dialog (D-183, #588): the link as the server has it – never what the
+ * project was opened with. Until it is known (or while it can't be read) nothing is checked and nothing can be
+ * chosen. A choice is always written, also „Nikdo“ that looks chosen already.
+ */
+import type { LinkAccess } from './firestore';
+import { firestoreErrText } from './firestoreerrors';
+
+/** Why the sharing's state isn't known now. */
+export type NotKnown = 'loading' | 'offline' | 'denied' | 'gone' | 'error';
+
+/** A part of the dialog that follows the server. */
+export interface LiveView<T> {
+  el: HTMLElement;
+  /** As the server has it now. */
+  show(now: T): void;
+  unknown(why: NotKnown): void;
+}
+
+const WHY: Record<NotKnown, string> = {
+  loading: 'Zjišťuji, jak je odkaz nastavený…',
+  offline: 'Teď nejde zjistit, jak je odkaz nastavený – jste offline, nebo server neodpovídá. Změnit ho půjde, až se nastavení načte.',
+  denied: 'Nastavení odkazu už nemůžete zobrazit ani změnit – vaše oprávnění k projektu se změnilo.',
+  gone: 'Sdílení projektu mezitím skončilo.',
+  error: 'Nastavení odkazu se nepodařilo načíst. Zavřete dialog a otevřete ho znovu.',
+};
+
+const OPTIONS: readonly [LinkAccess, string][] = [
+  ['off', 'Nikdo – odkaz je dočasně vypnutý'],
+  ['view', 'Pouze číst (a vidět ostatní)'],
+  ['edit', 'Upravovat'],
+];
+
+/** The server's state seen while a write ran may be older than the write: shown only this long after it. */
+export const AFTER_WRITE_MS = 1_000;
+
+export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<LinkAccess> {
+  const el = document.createElement('fieldset');
+  const legend = document.createElement('legend');
+  legend.textContent = 'Kdo má odkaz, může';
+  const state = document.createElement('p');
+  state.className = 'muted small';
+  state.setAttribute('role', 'status');
+  const say = document.createElement('p');
+  say.className = 'acc-error';
+  say.setAttribute('role', 'alert');
+  say.hidden = true;
+
+  /** As last seen on the server; null = not known. */
+  let server: LinkAccess | null = null;
+  /** The user's choice being written (or just written); null = the server's state is shown. */
+  let want: LinkAccess | null = null;
+  let busy = false;
+  /** The server's state came since the running write started. */
+  let seen = false;
+  let timer = 0;
+  /** The option that had the focus when the options were disabled. */
+  let lost: HTMLInputElement | null = null;
+
+  const shown = () => (server === null ? null : (want ?? server));
+
+  const paint = () => {
+    const v = shown();
+    const active = document.activeElement;
+    if (v === null) lost = radios.find((r) => r === active) ?? lost;
+    for (const r of radios) {
+      r.checked = r.value === v;
+      r.disabled = v === null;
+    }
+    if (v === null || !lost) return;
+    // Back to the option it was on – unless the user is somewhere else by now.
+    if (!active || active.contains(lost)) lost.focus();
+    lost = null;
+  };
+
+  const settled = () => {
+    clearTimeout(timer);
+    want = null;
+    paint();
+  };
+
+  const choose = async (v: LinkAccess) => {
+    if (server === null) return paint();
+    clearTimeout(timer);
+    want = v;
+    paint();
+    if (busy) return; // written after the one being written now
+    busy = true;
+    el.setAttribute('aria-busy', 'true');
+    let wrote: LinkAccess;
+    let failed: unknown;
+    do {
+      wrote = want;
+      seen = false as boolean; // set by `show` meanwhile
+      failed = null;
+      say.hidden = true;
+      try {
+        await save(wrote);
+      } catch (e) {
+        failed = e ?? new Error('');
+      }
+    } while (want !== wrote);
+    busy = false;
+    el.removeAttribute('aria-busy');
+    if (failed) {
+      say.textContent = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
+      say.hidden = false;
+      return settled();
+    }
+    // Written. What came from the server meanwhile may be from before it (its own state follows in a moment)
+    // or a newer change of somebody else.
+    if (seen && server !== wrote) timer = window.setTimeout(settled, AFTER_WRITE_MS);
+    else {
+      if (server !== null) server = wrote;
+      settled();
+    }
+  };
+
+  const radios = OPTIONS.map(([v]) => {
+    const r = document.createElement('input');
+    r.type = 'radio';
+    r.name = 'link';
+    r.value = v;
+    // „Nikdo“ shown as chosen and clicked again: no `change` comes, yet the link must really be off (#588).
+    r.addEventListener('click', () => v === 'off' && shown() === 'off' && void choose('off'));
+    r.addEventListener('change', () => void choose(v));
+    return r;
+  });
+  el.append(legend, state);
+  OPTIONS.forEach(([, label], i) => {
+    const l = document.createElement('label');
+    l.className = 'check';
+    l.append(radios[i], document.createTextNode(' ' + label));
+    el.append(l);
+  });
+  el.append(say);
+
+  const unknown = (why: NotKnown) => {
+    server = null;
+    state.textContent = WHY[why];
+    state.hidden = false;
+    paint();
+  };
+  unknown('loading');
+  return {
+    el,
+    show(now) {
+      server = now;
+      seen = true;
+      state.hidden = true;
+      if (busy) paint();
+      else settled();
+    },
+    unknown,
+  };
+}

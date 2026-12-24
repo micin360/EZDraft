@@ -280,7 +280,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     e instanceof RoleChangedError ? `role:${e.role}` : e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? `noAccess:${e.message}` : String(e);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
-    const members: string[] = [];
+    const members: (string | null)[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
     await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
     await wait(10);
@@ -303,7 +303,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     // Made a Správce (the same role to the rules as an editor): told as the place among the people, no read.
     await F.updateDoc(team('p559a'), { roles: { [b]: 'admin', 'c@example.com': 'editor' } });
     await wait(20);
-    eq('#560 4: the place among the people is told as it changes (Čtenář, then Správce)', members, ['viewer', 'admin']);
+    eq('#560 4: the place among the people is told as it changes (when connected, then Čtenář, then Správce)', members, ['editor', 'viewer', 'admin']);
     await t.stop();
     eq('#559 a: stopped – no listener left', docListening(), listening);
   }
