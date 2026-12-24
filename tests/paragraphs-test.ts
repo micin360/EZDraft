@@ -2114,14 +2114,17 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const { a, b } = pair(ca, cb);
     splitJoin(a.e, 5, 'n1');
     const p = clone(a.e.read(base()));
-    const at = blk(p, 'a1').text.indexOf('ostele');
-    p.textMarks = [{ blockId: 'a1', start: at, end: at + 1, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+    const at = T.length - 2;
+    p.textMarks = [{ blockId: 'a2', start: at, end: at + 1, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
     a.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
     a.e.pushData(p);
-    cutAt(b.e, 11, 'n2');
+    change(b.e, (x) => {
+      blk(x, 'a2').text = T.slice(0, 3);
+      x.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(3) });
+    });
     converge(a.e, b.e);
     const q = a.e.read(base());
-    eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', 'o']], true]);
+    eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', T[T.length - 2]]], true]);
   }
   // Written, deleted there by a third one: in whatever order the two splits come.
   const ends = ([[0, 1], [1, 0]] as const).map((order) => {
