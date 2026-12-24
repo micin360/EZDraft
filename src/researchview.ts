@@ -79,7 +79,7 @@ import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { followProject, movedCaret, syncActive } from './livefield';
-import { focusView, LeftBehind, leavingField } from './leftbehind';
+import { afterClick, focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -342,7 +342,11 @@ export class ResearchView {
       this.afterPress = () => this.fieldLeft();
       return;
     }
-    this.render();
+    // Not under a menu the click opened (#636).
+    afterClick(() => {
+      const b = typingTarget();
+      if (this.pending && !(b && this.root.contains(b) && b.matches(FIELD))) this.render();
+    });
   }
 
   /** Another project: its own history, nothing chosen (the last visited note again – kept on the device). */

@@ -301,6 +301,11 @@ export class Stripboard {
     if (this.bar) {
       this.bar.replaceChildren(...Array.from(top.childNodes));
     }
+    // Known by their day / strip: a kept field never gets into another day (a collaborator moved them, #636).
+    for (const el of body.querySelectorAll<HTMLElement>('input, button')) {
+      const at = el.closest<HTMLElement>('.strip, .sched-day');
+      if (at) el.dataset.key = at.dataset.id ?? at.dataset.day;
+    }
     const fresh = h('div');
     fresh.append(...(this.bar ? [body] : [top, body]));
     if (!keep) this.root.replaceChildren(...fresh.childNodes);

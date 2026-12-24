@@ -75,7 +75,8 @@ export const leavingField = (root: Element): boolean => !!leaving && nowhere() &
 /** Runs `draw` now, or after the click in progress and the menu it opened: neither loses its button (#486, #636). */
 export function afterClick(draw: () => void): void {
   if (pressed) after.push(() => afterClick(draw));
-  else afterMenu(draw);
+  // (A menu closed by a press beside it: that click counts too.)
+  else afterMenu(() => (pressed ? void after.push(() => afterClick(draw)) : draw()));
 }
 
 const waiting = new WeakSet<Element>();

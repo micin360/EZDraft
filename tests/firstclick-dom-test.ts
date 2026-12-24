@@ -126,8 +126,18 @@ for (const colleague of [false, true]) {
   const t2 = field('title');
   t2.focus();
   type(t2, 'Kniha 2');
+  // (The first click opens a menu of the bar: its button stays under it.)
+  const exp = bar.querySelector<HTMLElement>('[aria-haspopup="menu"]')!;
+  await move(t2, exp, { press: true });
+  eq(`Zdroj: title -> a menu of the bar (${who})`, [!!document.querySelector('[role="menu"]'), exp.isConnected], [true, true]);
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await settle();
+  eq('… closed: drawn, the focus on its button', [exp.isConnected, (document.activeElement as HTMLElement).textContent === exp.textContent], [false, true]);
+  const t3 = field('title');
+  t3.focus();
+  type(t3, 'Kniha 2');
   const authors = field('authors');
-  await move(t2, authors, { press: true });
+  await move(t3, authors, { press: true });
   eq(`Zdroj: title -> authors (${who})`, [document.activeElement === authors, researchOf(p).refs[0].title], [true, 'Kniha 2']);
   root.remove();
   bar.remove();
@@ -368,6 +378,37 @@ for (const colleague of [false, true]) {
     title.blur();
     await settle();
   });
+  // … closed by a click on another button: the button is there for its click.
+  root.querySelector<HTMLElement>('.sched-day-title')!.blur();
+  await move(await edit('6'), more(), { press: true });
+  const other = root.querySelector<HTMLElement>('.sched-day button')!;
+  mouse(other, 'pointerdown');
+  await settle();
+  eq('… a press beside the menu: closed, nothing drawn under it', [!!document.querySelector('[role="menu"]'), other.isConnected], [false, true]);
+  other.focus();
+  mouse(other, 'pointerup');
+  await settle();
+  eq('… drawn after it', root.querySelector('.sched-day-stats b')!.textContent, '6');
+  // A collaborator put the days in another order meanwhile: a field stays the field of its day.
+  {
+    root.querySelector<HTMLElement>('.sched-day-title')!.blur();
+    p.schedule.days.push({ id: 'd0', date: '', title: 'Jiný den', callTime: '', notes: '', items: [] } as never);
+    (document.activeElement as HTMLElement).blur();
+    await settle();
+    v.refresh();
+    const from = await edit('7');
+    p.schedule.days = clone(p.schedule.days).reverse();
+    v.refresh();
+    const title = root.querySelector<HTMLInputElement>('.sched-day[data-day="d1"] .sched-day-title')!;
+    await move(from, title, { press: true });
+    const day = title.closest<HTMLElement>('.sched-day');
+    eq('… days moved by a collaborator: the title is in its own day', [day?.dataset.day, !!day?.querySelector('.strip[data-id="st1"]'), [...root.querySelectorAll<HTMLElement>('.sched-day')].map((x) => x.dataset.day)], ['d1', true, ['d0', 'd1']]);
+    title.blur();
+    p.schedule.days.shift();
+    await settle();
+    v.refresh();
+    await settle();
+  }
   // From one length into another one (a right click on its strip).
   p.blocks.push({ id: 's2', type: 'scene', text: 'EXT. LES - NOC' });
   p.schedule.days[0].items.push({ id: 'st2', sceneId: 's2' } as never);
