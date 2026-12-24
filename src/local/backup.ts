@@ -184,7 +184,7 @@ export interface Taken {
   foreign?: boolean;
   adopt(): void;
   abandon(): void;
-  /** Its project is being opened now (what it had to ask was answered). */
+  /** Its project is being opened now (the access to its file settled). */
   opening?(): void;
 }
 
@@ -301,6 +301,8 @@ export class WindowBackups {
   private lastFront: string[] = [];
   /** In front before this window had its backup (a slow sign-in). */
   private frontAt = 0;
+  /** The window of the last run whose project is being opened here. */
+  private openingId: string | null = null;
 
   constructor(private o: BackupOptions) {}
 
@@ -542,12 +544,20 @@ export class WindowBackups {
 
   /**
    * … waits until its project is being opened, or it is let go. (Not longer: a project the app ends with while
-   * opening it would come back at every start; `adopt` marks this window in it.)
+   * opening it would come back at every start; `adopt` marks this window in it. The window closed meanwhile: `closing`.)
    */
   private unpendWhenLeft(t: Taken): Taken {
-    const { abandon } = t;
-    t.opening = () => this.unpend(t.info.id);
+    const { adopt, abandon } = t;
+    t.opening = () => {
+      this.unpend(t.info.id);
+      this.openingId = t.info.id;
+    };
+    t.adopt = () => {
+      this.openingId = null;
+      adopt();
+    };
     t.abandon = () => {
+      this.openingId = null;
       if (this.slot !== t.info.id) this.unpend(t.info.id);
       abandon();
     };
@@ -616,6 +626,8 @@ export class WindowBackups {
    * app (the last window, or less than END_BURST_MS before it); closed earlier, its backup waits in the Hub.
    */
   async closing(): Promise<void> {
+    // Closed before its project was there (a slow drive): that is the window closed.
+    if (this.o.track && this.openingId) this.put(OPEN_PREFIX + this.openingId, `c${this.clock()}`);
     const id = this.slot;
     if (!this.o.track || !id || id === LEGACY_ID || !ID_RE.test(id)) return;
     this.put(OPEN_PREFIX + id, `c${this.clock()}`);

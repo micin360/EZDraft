@@ -93,6 +93,15 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
   eq('the user\'s own action asks again (picked nothing: cancel)', [c.kind, log.length], ['cancel', 3]);
 }
 {
+  // Declined before, waiting behind a question that allows it: reachable, never taken for declined.
+  const allowed = new Set<string>();
+  const { io, log } = fakeIO(allowed, { explain: [false, false, true], pick: ['D:/S'] });
+  const g = new AccessGate(io);
+  const no = [(await g.file('D:/S/P/P.aidraft.json', { auto: true })).kind, await g.folder('D:/S/P', { auto: true, why: 'x' })];
+  const [up, file, dir] = await Promise.all([g.folder('D:/S', { auto: false, why: 'x' }), g.file('D:/S/P/P.aidraft.json', { auto: true }), g.folder('D:/S/P', { auto: true, why: 'x' })]);
+  eq('declined, then allowed by the question before it', [no, up, file.kind, dir, log.length], [['cancel', false], true, 'same', true, 4]);
+}
+{
   // Windows starting together (#629): the whole question waits for its turn; allowed meanwhile = not asked.
   const allowed = new Set<string>();
   const { io, log } = fakeIO(allowed, { explain: [true, false], pick: ['D:/S/a.json'] });
@@ -214,9 +223,12 @@ const backup = (pending: boolean) => {
   const p = normalizeProject({ ...newProject(), blocks: [{ id: 'b1', type: 'action', text: 'Neuložená práce.' }] });
   return { project: p, loc: { kind: 'local', dir: 'D:/S/P', file: 'P.aidraft.json' }, name: 'P', dirty: pending, pending, guestPid: null, backupId: 'w1', at: 1 } as never;
 };
+/** The projects loaded by the time a backup said it is being opened (#629). */
+let opened: number[] = [];
 function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   const state = { adopted: 0, abandoned: 0 };
-  const t = { info: { id: 'w1' }, data, own: false, adopt: () => state.adopted++, abandon: () => state.abandoned++ };
+  opened = [];
+  const t = { info: { id: 'w1' }, data, own: false, adopt: () => state.adopted++, abandon: () => state.abandoned++, opening: () => void opened.push(x.log.filter((l) => l.startsWith('load:')).length) };
   (x.o as unknown as { h: { backups: unknown } }).h.backups = { list: async () => [{ id: 'w1' }], take: async () => t, start: async () => t };
   return state;
 }
@@ -251,12 +263,14 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   const x = opener({ kind: 'cancel' });
   const st = withBackup(x, backup(false));
   const r = await x.o.restoreLast();
+  eq('… never said to be opened (it waits for the next start until let go)', opened, []);
   eq('start-up, nothing unsaved, cancelled: the Hub (backup kept, nothing switched, said why); asked as automatic', [r.r, r.note, st, x.log], [false, ACCESS_KEPT, { adopted: 0, abandoned: 1 }, ['ask:D:/S/P/P.aidraft.json:auto']]);
 }
 {
   const x = opener({ kind: 'cancel' });
   const st = withBackup(x, backup(true));
   const r = await x.o.restoreLast();
+  eq('… said to be opened, once, before it is loaded', opened, [0]);
   eq('start-up, unsaved work, cancelled: opened unsaved, never read or bound to the file', [r.r, /nic nezapsalo/.test(r.note ?? ''), st, x.loc(), x.log.some((l) => l.startsWith('read:'))], [true, true, { adopted: 1, abandoned: 0 }, { kind: 'memory' }, false]);
 }
 {
@@ -264,7 +278,7 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   for (const kind of ['cancel', 'same'] as const) {
     const x = opener({ kind });
     const st = withBackup(x, backup(false));
-    const h = (x.o as unknown as { h: { attempts: OpenAttempts; writer: { hold(): () => void }; access: unknown; startLeft(): void } }).h;
+    const h = (x.o as unknown as { h: { attempts: InstanceType<typeof OpenAttempts>; writer: { hold(): () => void }; access: unknown; startLeft(): void } }).h;
     let released = 0;
     let left = 0;
     let go!: () => void;
@@ -278,7 +292,7 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
     h.attempts.begin();
     eq(`#629 another project opened while waiting (${kind}): let go at once, no longer wanted`, [before, still?.(), released, left, st.abandoned], [[true, 0, 0, 0], false, 1, 1, 1]);
     go();
-    eq(`#629 … the answer changes nothing (${kind})`, [await r, st.adopted, x.log.some((l) => l.startsWith('load:'))], [{ r: 'stale', note: null }, 0, false]);
+    eq(`#629 … the answer changes nothing (${kind})`, [await r, st.adopted, x.log.some((l) => l.startsWith('load:')), opened], [{ r: 'stale', note: null }, 0, false, []]);
   }
 }
 eq('the message names the project, says nothing was written and never sends the user to the file first (G4 C2)', [/„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), /Nedávných/.test(detachedMessage('access', 'P'))], [true, false]);

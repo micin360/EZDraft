@@ -134,7 +134,7 @@ import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
 import { afterRestore, endOfStart, frontWatcher, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
-import { beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
+import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -5971,8 +5971,8 @@ void (async () => {
     } catch {
       /* the sprint never stops the start */
     }
-    // A window the user opened comes in front: it asks at once, never waiting for a question it covers (#629).
-    if (l.fresh && !l.backup) startOver();
+    // (Also the one for a file the app was started with, opened beside a restored project – #629.)
+    if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));

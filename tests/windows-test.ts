@@ -465,6 +465,44 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   eq('W7 ended while opening it: not opened again by itself', [titleOf((await M4.start())?.data) === 'A', (await M4.list()).some((b) => b.id === t3!.info.id)], [false, true]);
 }
 {
+  // The window closed while its project was still being opened (a slow drive): that window is restored next time.
+  const ls = new FakeStorage({});
+  const locks = new FakeLockHub();
+  let at = Date.parse('2026-12-24T11:00:00.000Z');
+  const win = (name: string) => new WindowBackups({ storage: ls, session: new FakeStorage(), locks: locks.client(name), newId: () => name, now: () => at, track: true });
+  const A = win('a');
+  await A.start();
+  await A.write({ ...bk('A'), at });
+  locks.crash('a');
+  const next = async (n: string, how: (w: ReturnType<typeof win>, t: Awaited<ReturnType<ReturnType<typeof win>['start']>>) => void) => {
+    const w = win(n);
+    const t = await w.start();
+    how(w, t);
+    await w.closing();
+    locks.crash(n);
+    at += 60_000;
+    return titleOf(t?.data);
+  };
+  const closed = await next('b', (_w, t) => t!.opening!());
+  eq('W7 closed while opening: restored again', [closed, await next('c', (_w, t) => (t!.opening!(), t!.abandon()))], ['A', 'A']);
+  eq('W7 … let go before: not', titleOf((await win('d').start())?.data) === 'A', false);
+  locks.crash('d');
+  // Opened, then another backup restored in the same window: only that one is the window closed.
+  const Z = win('z');
+  await Z.start({ abandoned: false });
+  await Z.write({ ...bk('Z'), at: (at += 1000) });
+  locks.crash('z');
+  const E = win('e');
+  const te = await E.start();
+  te!.opening!();
+  te!.adopt();
+  (await E.take('a'))!.adopt();
+  await E.closing();
+  locks.crash('e');
+  const F = win('f');
+  eq('W7 … another one restored in it since: that one', [titleOf(te?.data), titleOf((await F.start())?.data), await F.lastRunOthers(3)], ['Z', 'A', []]);
+}
+{
   // The window in front, noted: once it is on the screen, and only when it stayed there.
   const noted: number[] = [];
   let focus = true;
@@ -496,7 +534,7 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   eq('W7 main.ts: the file first, then the other windows of the last run', at('await openLaunched(') > 0 && at('await openLaunched(') < at('reopenWindows('), true);
   eq('W7 main.ts: the questions of the start in turn', [/turn: inTurn,/.test(main), /locks: desktopWindows \? lockApiFrom\(window\) : null,/.test(main), /\.finally\(\(\) => \{[^}]*startOver\(\);/.test(start)], [true, true, true]);
   eq('W7 main.ts: in front noted in the backup', /frontWatcher\(\{[^\n]*note: \(at\) => backups\.inFront\(at\) \}\);\n  window\.addEventListener\('focus', cameInFront\);/.test(main), true);
-  eq('W7 main.ts: a window the user opened asks at once, one left too', [/if \(l\.fresh && !l\.backup\) startOver\(\);/.test(main), /startLeft: \(\) => startOver\(true\),/.test(main)], [true, true]);
+  eq('W7 main.ts: a window the user opened asks at once, one left too', [/if \(l\.fresh && !l\.backup\) askFirst\(\);/.test(main), /startLeft: \(\) => startOver\(true\),/.test(main)], [true, true]);
   const rust = readFileSync('src-tauri/src/windows.rs', 'utf8');
   eq('W7 windows.rs: a window of the last run comes up behind', [rust.includes('let behind = backup.is_some();'), rust.includes('config.focus = !behind;'), rust.includes('prepare(&win, behind)')], [true, true, true]);
 }

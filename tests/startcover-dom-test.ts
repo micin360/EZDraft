@@ -24,7 +24,7 @@ const invoke = async (cmd: string) => {
 };
 for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
 
-const { beginStart, decided, endStart, inTurn, SAFETY_MS, showWindow, START_QUESTION, starting, startOver } = await import('../src/startcover');
+const { askFirst, beginStart, decided, endStart, inTurn, SAFETY_MS, showWindow, START_QUESTION, starting, startOver } = await import('../src/startcover');
 const { ask, notify } = await import('../src/fileio');
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { tellTheme } = await import('../src/windows');
@@ -258,8 +258,11 @@ eq('a failed command never stops the start', covered(), false);
   const first = inTurn(() => new Promise<string>((r) => (close = () => r('první'))));
   await settle();
   const second = inTurn(() => new Promise<string>((r) => (close2 = () => r('druhá'))));
+  const before = told.length;
   close();
-  eq('two side by side: the first answered, the turn goes on', [await first, hub.holder(START_QUESTION)], ['první', 'me']);
+  const one = await first;
+  await settle();
+  eq('two side by side: the first answered, the turn goes on, the focus stays', [one, hub.holder(START_QUESTION), told.length - before], ['první', 'me', 0]);
   close2();
   eq('… until the second one is', await second, 'druhá');
   await settle();
@@ -298,6 +301,22 @@ eq('a failed command never stops the start', covered(), false);
   await settle();
   decided();
   endStart();
+
+  // A window the user opened: at once – and the others wait for it when they can.
+  cover();
+  answer = other();
+  go();
+  askFirst();
+  const mine: unknown[] = [];
+  await inTurn(async () => void mine.push(text(), hub.holder(START_QUESTION)));
+  answer();
+  await settle();
+  await inTurn(async () => void mine.push(text(), hub.holder(START_QUESTION)));
+  eq('a window the user opened: asked at once, the others wait for it', mine, ['Otevírám…', 'other', 'Otevírám…', 'me']);
+  decided();
+  endStart();
+  startOver();
+  await settle();
 
   let n = 0;
   cover();

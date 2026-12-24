@@ -29,6 +29,8 @@ let limit = START_LIMIT_MS;
 let call: ((args?: Record<string, unknown>) => Promise<void>) | null = null;
 /** The locks of the windows starting together (`inTurn`); null = questions are asked at once. */
 let locks: Pick<LockApi, 'request'> | null = null;
+/** This window doesn't wait for the others, they wait for it (`askFirst`). */
+let first = false;
 /** The questions of this window asked now (one, those in it, one that came beside it). */
 let open = 0;
 let quiet: (() => void)[] = [];
@@ -67,6 +69,7 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
   locks = o.locks ?? null;
   leave = new AbortController();
   said = null;
+  first = false;
   limit = o.limit ?? START_LIMIT_MS;
   call = o.desktop
     ? async (args) => {
@@ -100,13 +103,13 @@ export async function inTurn<T>(ask: () => Promise<T>): Promise<T> {
   const waits = running;
   const text = document.querySelector('#start-cover span');
   if (waits) clearTimeout(timer);
-  if (text) {
+  if (text && !first) {
     said ??= text.textContent ?? '';
     text.textContent = 'Čeká se na odpověď v jiném okně…';
   }
   const run = () => {
     if (asked) return asked;
-    if (text) text.textContent = said;
+    if (text && said !== null) text.textContent = said;
     if (waits && running) {
       clearTimeout(timer);
       timer = setTimeout(endStart, limit);
@@ -121,7 +124,7 @@ export async function inTurn<T>(ask: () => Promise<T>): Promise<T> {
       if (open) await new Promise<void>((r) => quiet.push(r));
     };
     // (A lock refused never keeps the question from the user.)
-    const lock = async () => l.request(START_QUESTION, leave ? { signal: leave.signal } : {}, turn);
+    const lock = async () => l.request(START_QUESTION, first ? { ifAvailable: true } : leave ? { signal: leave.signal } : {}, turn);
     lock().catch(() => void run().then(done, failed));
   });
 }
@@ -138,6 +141,11 @@ async function counted<T>(ask: () => Promise<T>): Promise<T> {
       for (const f of now) f();
     }
   }
+}
+
+/** A window the user opened comes in front: it asks at once, never waiting for a question it covers – the others wait for it. */
+export function askFirst(): void {
+  first = true;
 }
 
 /**
