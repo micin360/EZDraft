@@ -88,6 +88,9 @@ const offered = () => [...document.querySelectorAll<HTMLElement>('.merge-dialog 
 const mergeNow = async () => {
   document.querySelector<HTMLButtonElement>('.merge-dialog .mrg-merge')!.click();
   await settle();
+  // Until the merge is really done: a busy computer needs more than the usual moment.
+  for (let i = 0; i < 300 && (view as unknown as { busy: boolean }).busy; i++) await new Promise((r) => setTimeout(r, 10));
+  await settle(5);
 };
 const record = () => findBranch(main, 'b1');
 
