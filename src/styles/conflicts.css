@@ -299,12 +299,13 @@
 /* A dialog tall enough to reach under the bar ends above it (`--notice-h` = its height, `under-notice` = the dialog
    it is shown over: noticehost.ts). */
 dialog[open].under-notice:not(.palette) {
-  max-height: calc(100dvh - 2 * var(--notice-h, 0px) - 32px);
+  --dlg-max: calc(100dvh - 2 * var(--notice-h, 0px) - 32px);
+  max-height: var(--dlg-max);
 }
-@media (max-width: 600px), (max-height: 600px) {
+@media (max-width: 600px), (max-height: 700px) {
   dialog[open].under-notice:not(.palette) {
     bottom: var(--notice-h, 0px);
-    max-height: calc(100dvh - var(--notice-h, 0px) - 16px);
+    --dlg-max: calc(100dvh - var(--notice-h, 0px) - 16px);
   }
 }
 @media not all and (pointer: coarse) {

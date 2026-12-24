@@ -5,9 +5,10 @@
  */
 import { partErrText } from './lazypart';
 
-// Chromium (newer ones add the host), Firefox, Safari (its texts by the cause), the desktop app.
+// Chromium (newer ones add the host), Firefox, Safari (its texts by the cause), the desktop app; the connection lost
+// while an answer was being read; Firebase's sign-in.
 const NO_CONNECTION =
-  /^(?:(?:Failed to fetch|Load failed)(?: \([^)]*\))?\.?|NetworkError when attempting to fetch resource\.?|The (?:network connection was lost|Internet connection appears to be offline|request timed out)\.?|A server with the specified hostname could not be found\.?|Could not connect to the server\.?|error sending request\b.*)$/is;
+  /^(?:(?:Failed to fetch|Load failed)(?: \([^)]*\))?\.?|NetworkError when attempting to fetch resource\.?|The (?:network connection was lost|Internet connection appears to be offline|request timed out)\.?|A server with the specified hostname could not be found\.?|Could not connect to the server\.?|error sending request\b.*|network error|Error in (?:input|body) stream|error decoding response body\b.*|Firebase: .*\(auth\/network-request-failed\)\.?)$/is;
 const DRIVE_ADDRESS = /googleapis\.com\/(?:upload\/)?drive\//i;
 
 const ofDrive = new WeakSet<object>();

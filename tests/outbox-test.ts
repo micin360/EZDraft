@@ -1032,6 +1032,27 @@ let accountNow = false;
   await V.q.flush();
   await until(() => st?.waitingFor[0]?.title === 'Film „A“');
   eq('#645 the account back: named again', now(), [1, [['yjs', 'p645', 'Film „A“']]]);
+  // A slow reading of the names never replaces a later one; what waits no more is not named.
+  {
+    const table = db.docs as unknown as { get: unknown };
+    const real = db.docs.get.bind(db.docs) as (k: string) => Promise<unknown>;
+    const Q = V.q as unknown as { nameWaiting(): Promise<void>; emit(): void; waitingBy: Map<string, number> };
+    let slow: (v: unknown) => void = () => undefined;
+    table.get = () => new Promise((r) => (slow = r));
+    const first = Q.nameWaiting();
+    table.get = real;
+    await Q.nameWaiting();
+    slow({ info: { info: { title: 'Starý název' } } });
+    await first;
+    delete (table as { get?: unknown }).get;
+    Q.emit();
+    eq('#645 an older reading of the names comes late: not used', now(), [1, [['yjs', 'p645', 'Film „A“']]]);
+    const had = new Map(Q.waitingBy);
+    Q.waitingBy.clear();
+    Q.emit();
+    eq('#645 it waits no more: not named', now()?.[1], []);
+    for (const [k, n] of had) Q.waitingBy.set(k, n);
+  }
   await deleteDocs(shareKey('u1', 'p645'));
   await V.q.flush();
   await until(() => st?.waitingFor[0]?.title === null);

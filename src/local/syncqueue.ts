@@ -106,6 +106,7 @@ export class SyncQueue {
   private waitingBy = new Map<string, number>();
   /** Their names for `status.waitingFor`, and the account they are of (never told to another one). */
   private waitingNames: { uid: string | null; list: QueueStatus['waitingFor'] } = { uid: null, list: [] };
+  private namesTurn = 0;
   /** Targets whose last delivery was refused by the handler (Refused), for `status.refused`. */
   private refusedBy = new Map<string, NonNullable<QueueStatus['refused']>>();
   /** Passes (reading the queue, starting lanes) run one after another. */
@@ -595,6 +596,7 @@ export class SyncQueue {
 
   /** The names are read from the signed-in account's own rows only. */
   private async nameWaiting() {
+    const turn = ++this.namesTurn;
     const uid = currentAccount();
     const list = await Promise.all(
       [...this.waitingBy.keys()].map(async (t) => {
@@ -604,11 +606,11 @@ export class SyncQueue {
         return { kind, key, title: typeof title === 'string' ? title : null };
       }),
     );
-    if (currentAccount() === uid) this.waitingNames = { uid, list };
+    if (turn === this.namesTurn) this.waitingNames = { uid, list }; // a later reading knows better
   }
 
   private emit() {
-    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list : [];
+    this.status.waitingFor = this.waitingNames.uid === currentAccount() ? this.waitingNames.list.filter((w) => this.waitingBy.has(`${w.kind}\u0000${w.key}`)) : [];
     for (const fn of this.listeners) fn({ ...this.status });
   }
 }

@@ -1,5 +1,6 @@
 // #645: exact words of the messages – edits waiting for another project, no connection in Czech wherever an error is
 // shown, the window that handed editing over.
+import './offline-setup';
 import { readProjectFile } from './css-util';
 import { takenText, waitingText } from '../src/statuswords';
 import { fromDrive, netErrText, webErrText } from '../src/neterror';
@@ -7,6 +8,9 @@ import { errText } from '../src/local/access';
 import { isNetworkError } from '../src/local/connectivity';
 import { firestoreErrText } from '../src/cloud/firestoreerrors';
 import { authErrorText } from '../src/cloud/autherrors';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { unsavedSwitchQuestion } = await import('../src/opening');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -51,6 +55,12 @@ for (const m of [
   'A server with the specified hostname could not be found.',
   'Could not connect to the server.',
   'error sending request for url (https://www.example.com/x)',
+  'network error',
+  'Error in input stream',
+  'Error in body stream',
+  'error decoding response body',
+  'Firebase: Error (auth/network-request-failed).',
+  'Firebase: A network AuthError (such as timeout, interrupted connection or unreachable host) has occurred. (auth/network-request-failed).',
 ]) {
   const e = new TypeError(m);
   eq(`no connection in Czech: ${m}`, [errText(e), errText(m), firestoreErrText(e), authErrorText(e), webErrText(e)], Array(5).fill(SERVER));
@@ -61,14 +71,21 @@ for (const m of [
   eq('… told by the address too, a file’s and an upload’s', ['drive/v3/files/x', 'upload/drive/v3/files'].map((p) => netErrText(`error sending request for url (https://www.googleapis.com/${p})`)), [DRIVE, DRIVE]);
   eq('not an object: given back', [fromDrive('x'), fromDrive(null), fromDrive(undefined)], ['x', null, undefined]);
 }
-eq('another error stays as it is', ['Google Disk: 403', 'Něco jiného', 'It Failed to fetch the thing', 'Failed to fetch the list of files'].map((m) => [errText(new Error(m)), netErrText(new Error(m))]), [
+eq('another error stays as it is', ['Google Disk: 403', 'Něco jiného', 'It Failed to fetch', 'Failed to fetch the list of files'].map((m) => [errText(new Error(m)), netErrText(new Error(m))]), [
   ['Google Disk: 403', null],
   ['Něco jiného', null],
-  ['It Failed to fetch the thing', null],
+  ['It Failed to fetch', null],
   ['Failed to fetch the list of files', null],
 ]);
 eq('no error at all', [netErrText(null), netErrText({}), netErrText('')], [null, null, null]);
 eq('a part of the app not downloaded: its own words', errText(new TypeError('Failed to fetch dynamically imported module: https://x.example/a.js')).startsWith('Tuhle část aplikace se nepodařilo stáhnout.'), true);
+
+{
+  const e = Object.assign(new Error('Firebase: Error (auth/network-request-failed).'), { code: 'auth/network-request-failed' });
+  eq('the sign-in without a connection', [firestoreErrText(e), errText(e)], [SERVER, SERVER]);
+  eq('… another failure of it is not one', netErrText(new Error('Firebase: Error (auth/internal-error).')), null);
+}
+eq('a question with a reason that is a sentence: one full stop', unsavedSwitchQuestion(SERVER), `Poslední změny se nepodařilo uložit (${SERVER.slice(0, -1)}). Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`);
 
 // ---- 3. editing taken over
 const OLD = 'Tady projekt můžete jen číst; text nemusí být aktuální.';
