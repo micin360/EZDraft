@@ -440,10 +440,13 @@ await settle(5);
 await press(owner, 'Vrátit můj název');
 owner.dlg.close();
 await owner.ctrl.leave();
+const other = owner.ctrl as unknown as { reconnect?: () => Promise<void> };
+other.reconnect = async () => undefined; // another project is open: this one isn’t joined again by itself
 await net(true);
 eq('given back, sent with the project closed', [title(), await waits(owner)], ['Druhá volba', false]);
-await byAdmin('Jiná', 'Druhá volba');
 clear();
+await byAdmin('Jiná', 'Druhá volba');
+delete other.reconnect;
 await owner.ctrl.openCloud(pid, true);
 await settle(10);
 eq('… the other name again meanwhile: told when opened', [owner.priv.info?.title, owner.said.length], ['Jiná', 1]);
