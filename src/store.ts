@@ -688,6 +688,7 @@ async function readOrGiveUp(key: string, uid: string, read: () => Promise<string
     const n = (readTries.get(key) ?? 0) + 1;
     readTries.set(key, n);
     if (n < READ_TRIES) throw e;
+    readTries.delete(key);
     return { content: null, gaveUp: true };
   }
 }
@@ -855,6 +856,8 @@ async function deliverDriveRound(
     }
   };
   const unchanged = good && ((!!base!.version && pos.version === base!.version) || (!!pos.rev && pos.rev === baseV?.rev));
+  // A base from before the marks that is still what Drive has: contains what the file's marks say.
+  if (unchanged && baseV?.raw && pos.marks) have = joinSeen(pos.marks.seen, have);
   // Read and checked before anything is kept or replaced: an unreadable file (damaged, emptied) is
   // never replaced automatically – the snapshot waits (#78). An unknown version (either side) is read
   // too – never uploaded blindly over what Drive has (#78).
@@ -885,8 +888,10 @@ async function deliverDriveRound(
       if (by) for (const k of known) if ((!k.raw || named(by, k.h)) && contains(by, k, own) && (from = await k.content()) !== null) break;
       if (by && from === null) from = (await readOrGiveUp(`${a.uid}:${fileId}:from`, a.uid, () => commonVersion(fileId, by.anc, known, io, pos.marks!))).content;
       // The base is from before the marks, the versions named begin later: made from the base, as before D-230.
-      // (A file uploaded by hand over marked ones isn't such: not named = overwritten, unless older ones are left out there.)
-      if (by && from === null && baseV?.raw && (!Object.keys(baseV.seen).length || by.anc.length >= MAX_ANC)) from = base!.content!;
+      // (A file uploaded by hand over marked ones isn't such: not named = overwritten, unless those named all came later.)
+      const over = Object.values(baseV?.seen ?? {});
+      const later = by && by.anc.length >= MAX_ANC && !by.anc.some((h) => over.some((x) => h.startsWith(x.h)));
+      if (by && from === null && baseV?.raw && (!over.length || later)) from = base!.content!;
       // Never a copy made under another account that signed in meanwhile (its token answers 404, G4 Z2).
       if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
       if (from === null) await keepBoth(remote, line);

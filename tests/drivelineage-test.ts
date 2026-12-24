@@ -736,25 +736,29 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   eq('two own saves gone under a file uploaded by hand: both texts are on Drive (or in a copy)', ['PRVE', 'DRUHE', 'POZDNI', 'RUCNE'].filter((w) => !there.includes(w)), []);
   s2.retire();
 }
-{
+for (const saves of [1, 12]) {
   // The base is a file uploaded by hand, then overwritten by an upload that never saw it.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
   const start = drive.content;
   await writeOver(drive, start, 'b4', 'PRED', 'dpredzz');
+  const anc = [await L.contentId(drive.content), ...Array.from({ length: 9 }, (_x, i) => `starsi0${i}`)];
   const seen = L.parseMarks(drive.props).seen;
   const parent = drive.content;
   drive.hidden.add(parent);
   drive.write(edit(parent, 'b3', 'RUCNE'));
   const a = new Device('u0', drive, id, 'b2');
   await putDoc({ key: `base:drive:u0:${id}`, content: drive.content, version: String(drive.version), info: { h: await L.contentId(drive.content), seen, anc: [], raw: true } });
-  await writeOver(drive, parent, 'b4', 'CIZI');
+  const c = edit(parent, 'b4', 'CIZI');
+  const h = await L.contentId(c);
+  // As many versions named as fit: the list reaches before the file uploaded by hand.
+  drive.write(c, L.writeMarks({ head: null, seen: {}, slots: [] }, 'dpredzz', { h, seen, anc: saves > 1 ? anc : anc.slice(0, 1), n: 2, size: new TextEncoder().encode(c).length }));
   setCurrentAccount('u0');
   await a.type('MOJE');
   const io = drive.io();
   await a.settle(io);
   const there = [drive.content, ...io.copies].map((c) => textOf(c)).join('\n');
-  eq('a file uploaded by hand overwritten by an upload that never saw it: nothing taken for deleted', ['RUCNE', 'CIZI', 'MOJE'].filter((w) => !there.includes(w)), []);
+  eq(`a file uploaded by hand overwritten by an upload that never saw it (${saves} saves): nothing taken for deleted`, ['RUCNE', 'CIZI', 'MOJE'].filter((w) => !there.includes(w)), []);
 }
 {
   // An own overwritten save that can't be found any more: one stand-in writer, however many saves follow.
@@ -1035,6 +1039,21 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   const io = drive.io();
   await a.settle(io);
   eq('after an update: a snapshot only noted as sent is not taken for contained', [missing(['DRUHY', 'NEODESLANO'], drive.content), missing(['DRUHY', 'NEODESLANO'], a.cur), io.copies.length], [[], [], 0]);
+}
+{
+  // The first save after an update: the base (saved by the old app over marked saves) is still what Drive has.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  await writeOver(drive, drive.content, 'b3', 'ZNACENE');
+  drive.write(edit(drive.content, 'b4', 'STAROU'));
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  drive.calls = [];
+  const io = drive.io();
+  await a.settle(io);
+  eq('after an update: saves already in the base are not looked for, no copy', [drive.calls, io.copies.length, missing(['ZNACENE', 'STAROU', 'MOJE'], drive.content)], [['state', 'state', 'upload'], 0, []]);
 }
 {
   // The storage is full of earlier versions: they make room for a save.
