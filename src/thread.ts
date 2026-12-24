@@ -113,7 +113,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
     }
     if (nameInput) {
       if (!nameInput.value.trim() && !getAuthor()) return nameInput.focus();
-      giveAuthor(nameInput.value, who);
+      giveAuthor(nameInput.value);
     }
     if (key) drafts.delete(key);
     opts.comments.push({ id: uid(), author: getAuthor(), text, created: nowIso() });

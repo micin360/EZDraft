@@ -220,7 +220,7 @@ export class ChatApp {
     const n = await this.host.prompt('Vaše jméno (uvidí ho tým u zpráv)', 'Jméno', '', 'Použít');
     if (!n) return null;
     if (who !== authorSlot()) return this.ensureMe(); // another account signed in while asked: its own name
-    if (!giveAuthor(n, who)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+    if (!giveAuthor(n)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
     return this.me();
   }
 

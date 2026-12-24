@@ -279,9 +279,15 @@ eq('… a name given for D never becomes B’s', [getAuthor(), project.notes.at(
   eq('an old note edited: no name asked, its author stays', [saveNote(), project.notes[0].text, project.notes[0].author], [true, 'Upravená', 'Anna']);
   openThread();
   signIn(B);
+  const before = comments.length;
   reply('');
-  eq('a name asked for, B has one: signed by B', comments.at(-1)!.author, 'Bob Druhý');
+  eq('a name asked for, B has one: signed by B', [comments.length - before, comments.at(-1)!.author], [1, 'Bob Druhý']);
   signIn(K);
+  openThread();
+  setAuthor('Klára');
+  reply('Jiné');
+  eq('a name known meanwhile stays', [getAuthor(), comments.at(-1)!.author], ['Klára', 'Klára']);
+  setAuthor('');
   answer = 'Karel';
   assignItems(work.ui, undefined, (x) => (to = x))[0].action!();
   await settle();

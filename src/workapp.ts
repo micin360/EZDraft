@@ -64,7 +64,7 @@ export class WorkApp {
       },
       setMyName: (n) => {
         if (!getAuthor() && who !== authorSlot()) return host.notice('Mezitím se přihlásil jiný účet – zadejte jeho jméno.');
-        if (!giveAuthor(n, who)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+        if (!giveAuthor(n)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
       },
       addSuggested: () => this.addSuggested(),
       manageStatuses: () => this.view.open('statuses'),

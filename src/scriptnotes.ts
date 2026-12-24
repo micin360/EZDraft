@@ -536,7 +536,7 @@ export class ScriptNotes {
         who = authorSlot();
         return author.focus();
       }
-      if (!authorRow.hidden && author.value.trim()) giveAuthor(author.value, who);
+      if (!authorRow.hidden && author.value.trim()) giveAuthor(author.value);
       if (note) {
         const now = this.noteNow(note.id);
         if (now) {

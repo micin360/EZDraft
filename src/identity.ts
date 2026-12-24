@@ -58,10 +58,10 @@ export function setAuthor(name: string): boolean {
 }
 
 /**
- * The name given when none was known; `who` = whose it was asked for (`authorSlot` then). Another account signed in
- * meanwhile: never its name – it has one, or is asked itself.
+ * The name given when none was known – not over one known meanwhile. Who asks checks that it is still the same
+ * account's (`authorSlot`): another one without a name is asked itself.
  */
-export const giveAuthor = (name: string, who: string): boolean => !!getAuthor() || who !== authorSlot() || setAuthor(name);
+export const giveAuthor = (name: string): boolean => !!getAuthor() || setAuthor(name);
 
 export const nowIso = () => new Date().toISOString();
 
