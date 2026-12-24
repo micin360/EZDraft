@@ -260,6 +260,7 @@ for (const at of [1, 2, 3]) {
   for (const next of ['page', 'share'] as const) {
     reset();
     open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
+    const was = abandoned(ME.uid).size; // this window's memory outlives the cleared storage
     // The write n is on its way when the server goes silent.
     let n = 0;
     commitHook.fn = () => {
@@ -271,7 +272,7 @@ for (const at of [1, 2, 3]) {
       net.how = 'ok';
       return ctrl.startSharing();
     });
-    eq(`late write ${at}: said it failed, remembered`, [/zůstává nesdílený/.test(r.said), open.share ?? null, abandoned(ME.uid).size], [true, null, 1]);
+    eq(`late write ${at}: said it failed, remembered`, [/zůstává nesdílený/.test(r.said), open.share ?? null, abandoned(ME.uid).size - was], [true, null, 1]);
     await secs(45); // the clean-up gave up as well
     commitHook.fn = null;
     held.release(); // written now

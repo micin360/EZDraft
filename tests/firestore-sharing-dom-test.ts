@@ -264,7 +264,7 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   await settle();
   timers.runHeld();
   await settle();
-  eq('a write not confirmed in time: said', [shows(owner), say(owner).includes('Nastavení odkazu se nepodařilo uložit')], ['view', true]);
+  eq('a write not confirmed in time: said', [shows(owner), say(owner).startsWith('Server změnu včas nepotvrdil')], ['view', true]);
   txGate.p = null;
   pick(owner, 'off');
   await settle();
@@ -333,7 +333,7 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   close(owner);
   timers.runHeld();
   await settle();
-  eq('failed after the dialog was closed: said in a message', [alerts.length, alerts.splice(0).join().includes('Nastavení odkazu se nepodařilo uložit')], [1, true]);
+  eq('failed after the dialog was closed: said in a message', [alerts.length, alerts.splice(0).join().includes('Server změnu včas nepotvrdil')], [1, true]);
   release();
   await settle();
 }
