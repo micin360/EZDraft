@@ -580,7 +580,7 @@ const SOURCE = /^(based\s+on|adapted\s+from|from\s+the|podle|na\s+motivy|námět
 const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)(?=[\s:]).*\d)/iu;
 const MONTH = String.raw`led(?:en|na)|únor[a]?|březen|března|dub(?:en|na)|květ(?:en|na)|červen(?:ec|ce)?|června|srp(?:en|na)|září|říj(?:en|na)|listopadu?|prosin(?:ec|ce)|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|jaro|léto|podzim|zima|spring|summer|fall|autumn|winter`;
 /** A right-aligned line that is a date or a draft in words („prosinec 2026“, "May 5, 2026", "Final", „Druhá verze“). */
-const DATE_WORDS = new RegExp(`^(?:(?:\\d{1,2}(?:\\.|st|nd|rd|th)?\\s*)?(?:${MONTH})\\.?,?\\s+(?:\\d{1,2}(?:st|nd|rd|th)?,?\\s+)?\\d{4}|\\d{4}|final|finální|(?:\\S+\\s+){0,2}(?:draft|version|verze|revize)|shooting\\s+script)$`, 'iu');
+const DATE_WORDS = new RegExp(`^(?:(?:\\d{1,2}(?:\\.|st|nd|rd|th)?\\s*)?(?:${MONTH})\\.?,?\\s+(?:\\d{1,2}(?:st|nd|rd|th)?,?\\s+)?\\d{4}|(?:\\d{1,2}\\s?[./-]\\s?)?\\d{4}|final|finální|shooting\\s+script|(?:\\S+\\s+){0,2}(?:draft|version|revisions?|rev|verze|revize)[.,:]?(?:\\s.*\\d)?)$`, 'iu');
 const rightDate = (t: string) => DATE.test(t.slice(0, 200)) || (t.length <= 60 && DATE_WORDS.test(t));
 
 interface TitleLine {
@@ -608,7 +608,7 @@ function ownTitle(rows: { align: string; text: string }[]): TitleMeta | null {
   const text = (from: number, to?: number) => rows.slice(from, to).map((x) => x.text).join('\n').trim();
   const middle = text(0, c);
 
-  // The centred blocks: every choice of the five fields in their order (the title and the credit are one line).
+  // The centred blocks: every choice of the five fields in their order, the credit where it reads as one.
   const blocks = middle ? middle.split(/\n{2,}/) : [];
   const tops: [score: number, fields: string[]][] = [];
   if (blocks.length <= 5) {
@@ -616,27 +616,30 @@ function ownTitle(rows: { align: string; text: string }[]): TitleMeta | null {
     for (let mask = 0; mask < 32; mask++) {
       let k = 0;
       const f = [0, 1, 2, 3, 4].map((b) => (mask & (1 << b) ? (blocks[k++] ?? '') : ''));
-      if (k === blocks.length && !(f[0] + f[2]).includes('\n')) tops.push([(f[0] ? 8 : 0) + (!!f[4] === sourced ? 4 : 0) + (f[3] ? 2 : 0), f]);
+      if (k === blocks.length) tops.push([(CREDIT_ONLY.test(f[2].slice(0, 200)) ? 16 : 0) + (f[0] ? 8 : 0) + (!!f[4] === sourced ? 4 : 0) + (f[3] ? 2 : 0), f]);
     }
     tops.sort((a, b) => b[0] - a[0]);
   }
   // A page too full for empty lines: by the credit line.
   if (blocks.length === 1) {
     const ls = middle.split('\n');
-    const at = ls.findIndex((l) => l.length <= 120 && CREDIT_ONLY.test(l));
+    const credit = (l: string) => l.length <= 120 && CREDIT_ONLY.test(l);
+    const below = ls.findIndex((l, i) => i > 0 && credit(l)); // the first line may be a title that reads as a credit
+    const at = below < 0 && credit(ls[0]) ? 0 : below;
     const head = ls.slice(0, at < 0 ? 1 : at);
     const under = ls.slice(at < 0 ? 1 : at + 1);
-    const source = SOURCE.test(under[under.length - 1] ?? '') ? under.pop()! : '';
-    tops.unshift([0, [head[0] ?? '', head.slice(1).join('\n'), at < 0 ? '' : ls[at], under.join('\n'), source]]);
+    const from = under.findIndex((l) => SOURCE.test(l));
+    const source = from < 0 ? [] : under.splice(from);
+    tops.unshift([0, [head[0] ?? '', head.slice(1).join('\n'), at < 0 ? '' : ls[at], under.join('\n'), source.join('\n')]]);
   }
 
-  // The right block: the date is its last line under an empty one – alone only when it reads as a date.
+  // The right block: the date is its last line, only when it reads as one – an empty line may be the contact's own.
   const right = text(c, r);
   const cut = right.lastIndexOf('\n');
   const last = right.slice(cut + 1);
   const dated = { contactR: right.slice(0, cut + 1).trim(), draftDate: last };
   const sides = [{ contactR: right, draftDate: '' }];
-  if (last && (rightDate(last) || (right.includes('\n\n') && !CONTACT.test(last.slice(0, 200))))) sides.unshift(dated);
+  if (rightDate(last)) sides.unshift(dated);
 
   for (const [, [title, subtitle, credit, author, src]] of tops)
     for (const { contactR, draftDate } of sides) {
