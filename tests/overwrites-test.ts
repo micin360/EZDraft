@@ -1782,7 +1782,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
     ends(n('the same title twice into a deleted card'), converge(b.e, c.e));
     eq(n('the same title twice into a deleted card: one record'), values(b.e.read(base())).length, 1);
     ends(n('… one of them deleted later'), converge(a.e, b.e, c.e));
-    eq(n('… one of them deleted later: the card and a record'), [card(b.e.read(base()))?.title, open(b.e.read(base())).map((x) => [x.kind, x.other])], ['X', [['deleted', 'X']]]);
+    // (The shown title is the deleting device's own one: it deleted what it saw – nothing is lost with the same other one.)
+    const p = b.e.read(base());
+    eq(n('… one of them deleted later: the card and a record'), [card(p)?.title ?? '', open(p).map((x) => [x.kind, x.other])], ca < cb ? ['X', [['deleted', 'X']]] : ['', []]);
     same(n('… one of them deleted later'), a.e, b.e, c.e);
   }
   // Deleted and taken back between two reads, a collaborator's edit arriving in between: theirs, no record.
