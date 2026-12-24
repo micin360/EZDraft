@@ -63,7 +63,9 @@ export const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 /** Longer lines are never matched by the patterns below (a hostile file must not make them slow, G4). */
 const SHORT = 200;
 /** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
-export const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+export const cueName = (t: string) => (t.length > SHORT ? t : t.replace(/\s*\^$/, '').replace(/(?:\s*\([^()]*\))+\s*$/, '')).trim();
+/** „(CONT'D)“ alone: the name before it did not fit into its line. */
+export const isContd = (t: string) => t.length <= SHORT && t.startsWith('(') && t.endsWith(')') && !cueName(t) && CONTD_RE.test(t);
 const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
 const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘETÍ)(?:HO)?|(?:DRUH|ČTVRT|PÁT|ŠEST|SEDM|OSM)(?:Ý|É|ÉHO))';
 /** The name of an act or its end, alone on a line in capitals (#623): "ACT ONE", "END OF ACT 2", "PRVNÍ AKT", "1. DĚJSTVÍ: NÁVRAT". */
@@ -147,7 +149,7 @@ const pageCore = (t: string) => (t.length <= SHORT ? withoutMarks(t).replace(NO_
 
 /** Capitals but for a few letters, extensions aside: "OLGA (mimo obraz)", "MacDONALD", "VOJÁK č. 1", "OLGA a PETR". */
 export const mostlyCaps = (t: string): boolean => {
-  const letters = t.replace(/\([^)]*\)/g, '').match(/\p{L}/gu) ?? [];
+  const letters = t.replace(/\([^()]*\)/g, '').match(/\p{L}/gu) ?? [];
   return letters.filter((c) => c === c.toUpperCase()).length > letters.length * 0.6;
 };
 /** Lines at the top and at the bottom of a page looked at. */
@@ -627,12 +629,17 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       let p: ElementType | null = null;
       let open = false;
       let name = '';
-      for (const c of flushDual.filter((d) => d.line.dual === side)) {
+      const column = flushDual.filter((d) => d.line.dual === side);
+      for (let k = 0; k < column.length; k++) {
+        const c = column[k];
         // "PETR (CONT'D)" on top of the next page: the column split there goes on – no new line (#350, D-170).
-        if (p !== null && c.text.length <= SHORT && CONTD_RE.test(c.text) && cueName(c.text).toUpperCase() === name) {
+        const wrapped = !!column[k + 1] && isContd(column[k + 1].text);
+        if (p !== null && c.text.length <= SHORT && (wrapped || CONTD_RE.test(c.text)) && cueName(c.text).toUpperCase() === name) {
           open = false;
+          if (wrapped) k++;
           continue;
         }
+        if (p === null && wrapped) c.text += ` ${column[++k].text}`;
         const type: ElementType = p === null ? 'character' : open || c.text.startsWith('(') ? 'parenthetical' : 'dialogue';
         emit(type, type === 'character' ? c.text.replace(/\s+/g, ' ') : c.text, c.line, type === p && !c.line.blank && (type === 'dialogue' || open));
         // The right column's cue: side by side again (#350, D-170).
@@ -648,7 +655,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   };
   /** Whether line `i` in the place of a name has something said under it (also on the next page, also after another name). */
   const speaks = (i: number): boolean => {
-    for (let k = i; ; k++) {
+    for (let k = i; k < i + 6; k++) {
       const next = lines[k + 1];
       if (!next || next.dual) return false;
       const r = next.indent - m;
@@ -661,6 +668,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       if (CONTD_RE.test(t) && cueName(t).toUpperCase() === cueName(lines[k].text.trim()).toUpperCase()) return true;
       if (next.blank || next.page !== lines[k].page) return false;
     }
+    return false; // a column of names is a list
   };
   for (let i = start; i < lines.length; i++) {
     const l = lines[i];

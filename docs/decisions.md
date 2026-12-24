@@ -363,7 +363,7 @@ Ctrl/⌘+K (písmeno podle rozložení, D-134) nebo tlačítko s lupou v horním
 
 **D-217 – Import PDF: dvojitý dialog jen ze dvou jmen s replikami, jinak řádek zůstává v pořadí; BibTeX: přípona jména za křestním jménem** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #617 a #615; **upřesňuje D-150 a D-170**) · `src/pdfimport.ts`, `src/layoutimport.ts`, `src/refimport.ts` · issues #615, #617
 
-**Dvojitý dialog (PDF):** vznikne jen z řádku se dvěma jmény postav (velká písmena, případně dovětek v závorce) po mezeře, když jsou pod oběma repliky a sloupce od sebe odděluje místo, přes které žádný řádek nejde. Na další straně pokračuje ve stejných sloupcích, nebo jménem s „(CONT'D)“. Jinak širší mezera uvnitř řádku nic nedělí a slova zůstanou v pořadí. Tabulka ze samých velkých písmen dvojitý dialog není. Malý horní nebo dolní index („™“) patří k řádku, kterého se dotýká.
+**Dvojitý dialog (PDF):** vznikne jen z řádku se dvěma jmény postav (velká písmena, případně dovětek v závorce) po mezeře, když jsou pod oběma repliky a sloupce od sebe odděluje místo, přes které žádný řádek nejde. Na další straně pokračuje, jen když první řádek začíná tam, kde začínaly repliky, nebo jménem s „(CONT'D)“. Na titulní straně nevzniká. Jinak širší mezera uvnitř řádku nic nedělí a slova zůstanou v pořadí. Tabulka ze samých velkých písmen dvojitý dialog není. Malý horní nebo dolní index („™“) patří k řádku, kterého se dotýká.
 
 **Jména z BibTeXu:** „Příjmení, Přípona, Křestní“ se uloží jako z RIS a CSL-JSON (přípona za křestním jménem), i když je přípona v závorkách u příjmení nebo až na konci. Víceslovné příjmení ve složených závorkách na konci jména se nedělí.
 

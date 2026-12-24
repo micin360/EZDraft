@@ -8,7 +8,7 @@
  */
 import { CONTD_RE } from './paginate';
 import { SCENE_RE } from './scenes';
-import { cueName, isPageNoise, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
+import { cueName, isContd, isPageNoise, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
 
 /** A piece of text on a page: PDF user space (points, y up), `x`/`y` its baseline start. */
 export interface PdfItem {
@@ -123,13 +123,15 @@ function withExtensions(segs: Seg[]): Seg[] {
 
 /** A name of a character: capitals („MacDONALD“, „OLGA a PETR“ too), no sentence and no heading. */
 const isName = (t: string) => {
-  const name = t.replace(/\([^)]*\)/g, '').trim();
-  return t.length <= 60 && /^[\p{L}\d"“„#]/u.test(name) && mostlyCaps(name) && !/[.!?:;,…]$/.test(name.replace(/\b(?:JR|SR|DR|ST)\.$/, '')) && !SCENE_RE.test(t);
+  if (t.length > 60) return false;
+  const name = t.replace(/\([^()]*\)/g, '').trim();
+  return /^[\p{L}\d"“„#]/u.test(name) && mostlyCaps(name) && !/[.!?:;,…]$/.test(name.replace(/\b(?:JR|SR|DR|ST)\.$/, '')) && !SCENE_RE.test(t);
 };
 
 /**
  * Where the right column of a dual dialogue starts: between the two names, behind the widest space no piece of the
- * lines goes across – first of all where both have something under them („Ne.“ alone is narrower than the name over it).
+ * lines goes across – first of all where both have something under them („Ne.“ alone is narrower than the name over it;
+ * a long left name may reach over the start of the right column).
  */
 function columnStart(cues: Seg[], under: Seg[][], cw: number): number | null {
   const segs = [...cues, ...under.flat()];
@@ -137,10 +139,12 @@ function columnStart(cues: Seg[], under: Seg[][], cw: number): number | null {
   let at: number | null = null;
   let best = 0;
   for (const { x0 } of segs) {
-    if (right(cues[0], x0) || !right(cues[1], x0) || segs.some((s) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5)) continue;
+    const across = (s: Seg) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5;
+    if (right(cues[0], x0) || !right(cues[1], x0) || segs.some((s) => s !== cues[0] && across(s))) continue;
     let left = -Infinity;
     for (const s of segs) if (s.x0 < x0 - cw * 0.5) left = Math.max(left, s.x1);
     const both = under.some((l) => l.some((s) => right(s, x0))) && under.some((l) => l.some((s) => !right(s, x0)));
+    if (across(cues[0]) && !(both && x0 > cues[1].x0 - cw * 12)) continue;
     const width = x0 - left + (both ? 10_000 : 0);
     if (width > best) {
       at = x0;
@@ -149,6 +153,9 @@ function columnStart(cues: Seg[], under: Seg[][], cw: number): number | null {
   }
   return at;
 }
+
+/** „(CONT'D)“ in line `i`, or alone under it (a long name in a narrow column). */
+const saysContd = (raw: readonly RawLine[], i: number) => CONTD_RE.test(raw[i].text) || (raw[i + 1]?.page === raw[i].page && raw[i + 1].segs.some((s) => isContd(s.text)));
 
 interface Dual {
   /** The lines of the dual dialogue (indexes), each with its left and right text. */
@@ -184,6 +191,10 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   const isRight = (s: { x0: number }) => s.x0 >= split - cw * 1.5;
   const starts: number[] = started ? [] : [...before!.starts];
   if (!started && !inside(first) && !starts.some((x) => near(x, first.segs[0].x0))) return null;
+  const contd = (s: Seg) => CONTD_RE.test(s.text) && names.includes(cueName(s.text).toUpperCase());
+  // Without names each column goes on where it stood: a wide space of an action or a header does not.
+  const tops = [first.segs.find((s) => !isRight(s)), first.segs.find(isRight)].filter((s) => s !== undefined);
+  if (!started && tops.length === 2 && (tops.every((s) => s.text.startsWith('(')) || !tops.every((s) => s.text.startsWith('(') || contd(s) || starts.some((x) => near(x, s.x0))))) return null;
   // The lines under the names as long as they keep to the two columns: a larger space than under the names, or a line
   // across both columns ends them; a line of one column starts where its others do (or goes on with „(…“).
   const at: { k: number; segs: Seg[] }[] = started ? [{ k: i, segs: cues }] : [];
@@ -233,7 +244,7 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   const under = said.map((x) => rows.get(x.k)!);
   const both = under.some((x) => x.left.length) && under.some((x) => x.right.length);
   // Only one of the two goes on over the page: „PETR (CONT'D)“ in his column.
-  const goesOn = !started && first.segs.length <= 2 && CONTD_RE.test(first.text) && names.includes(cueName(first.text).toUpperCase());
+  const goesOn = !started && first.segs.length <= 2 && saysContd(raw, i) && names.includes(cueName(first.text).toUpperCase());
   return both || goesOn ? { rows, start: i, end, split, names, started, starts, spacing } : null;
 }
 
@@ -314,6 +325,8 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
   let tries = 0;
+  // A title page has no dialogue: two columns of it („SCÉNÁŘ“, „REŽIE“) are no names.
+  const front = paged.length > 1 && paged[0].length <= 40 && !paged[0].some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text)) ? paged[0][0].page : 0;
   let newPair = false;
   raw.forEach((l, i) => {
     const segs = l.segs;
@@ -327,10 +340,10 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     if (!dual || i >= dual.end) {
       const first = !raw.slice(Math.max(0, i - 8), i).some((b) => b.page === l.page && !b.drop && !isPageNoise(b.text));
       const before: Dual | null = first ? dual : null;
-      const next: Dual | null = tries < DUAL_MAX.tries ? dualRows(raw, i, margin, cw, before) : null;
+      const next: Dual | null = tries < DUAL_MAX.tries && l.page !== front ? dualRows(raw, i, margin, cw, before) : null;
       if (!next && segs.length > 1) tries += withExtensions(segs.slice(0, 20)).filter((s) => isName(s.text)).length === 2 ? 1 : 0;
       // The same two over the page: their speeches go on (#350), else a new pair.
-      newPair = !!next?.started && !(before && CONTD_RE.test(l.text) && next.names.join() === before.names.join());
+      newPair = !!next?.started && !(before && saysContd(raw, i) && next.names.join() === before.names.join());
       dual = next;
     }
     const row = dual?.rows.get(i);
