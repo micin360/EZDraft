@@ -183,6 +183,9 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   const r = layoutToScript(pdfLines(go));
   eq('PDF: a revision header in two columns under (CONTINUED) is no cue, no dual dialogue', [shape(r.blocks).filter((b) => b[0] === 'character').map((b) => b[1]), r.blocks.some((b) => b.dual), r.blocks.some((b) => /MLÝN"|Revisions|\*/.test(b.text))], [Array(6).fill('OLGA'), false, false]);
   eq('PDF: the text of every page kept', shape(r.blocks).filter((b) => b[0] !== 'character'), COL.flatMap((_, n) => [['scene', `INT. MLÝN ${'ABCDEF'[n]} - DEN`], ['action', `Olga nese pytel cislo ${n}.`], ['dialogue', `Tady je ${n}.`], ['action', 'Ticho.']]));
+  // Every word of the pages is in the script, but the header's, the numbers and the marks.
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).sort();
+  eq('PDF: no word of the script lost', words(r.blocks.map((b) => b.text).join(' ')), words(COL.map((_, n) => `INT. MLÝN ${'ABCDEF'[n]} - DEN Olga nese pytel cislo ${n}. OLGA Tady je ${n}. Ticho.`).join(' ')));
   eq('PDF: header and (CONTINUED) counted as left out', r.dropped, 12);
   const pink = COL.map((_, i) => page([...line(740, [10, `${i}`], [15, 'CONTINUED:'], [55, 'PINK REVISIONS'], [72, `${i + 2}A.`]), ...body(i)]));
   eq('PDF: a header beside „5 CONTINUED:“ is no transition', shape(layoutToScript(pdfLines(pink)).blocks), shape(r.blocks));
@@ -200,10 +203,16 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a cue on top of every page stays', f(...many(() => ["OLGA (CONT'D)", 'Ano.', 'x', 'y', 'z'])), Array(6).fill([]));
   eq('a repeated line without a gap after it stays', pageFurniture(many(() => ['OLGA', 'Ano.', 'x', 'y', 'z']).map((p) => p.map((text) => ({ text, gap: false })))).every((s) => !s.size), true);
   eq('a heading on top of every page stays', f(...many((n) => [`${n} INT. MLÝN - DEN ${n}`, 'x', 'y'])), Array(6).fill([]));
-  eq('one page number: a number under it is the script', f(['2.', '12.', 'x', 'y', 'z', 'u', '7.'], ['3.', 'x', 'y', 'z', '3.']), [[0], [0, 4]]);
-  eq('a sentence about revisions stays, a header said once goes', f(['Olga ukládá 3 revize do stolu.', 'x'], ['Blue Rev. (12/20/26)', 'x'], ['Modrá revize 20. 12.', 'x']), [[], [0], [0]]);
-  eq('„5 CONTINUED: 5“ is no page number: the one under it goes', f(['5 CONTINUED: 5', '2.', 'x']), [[1]]);
-  eq('a page number with a letter, a range of pages', f(['7A.', 'x'], ['11-12.', 'x']), [[0], [0]]);
+  eq('one page number: a number under it is the script', f(['INT. MLÝN'], ['2.', '12.', 'x', 'y', 'z', 'u', '7.'], ['3.', 'x', 'y', 'z', '3']), [[], [0], [0, 4]]);
+  eq('a number at both edges of every page: both go', f(['INT. MLÝN'], ...many((n) => [`${n + 2}.`, 'x', 'y', 'z', `${n + 12}`])).slice(1), Array(6).fill([0, 4]));
+  // Never the script's own: cues with a number, parts, transitions.
+  const nos = [1, 2, 1, 2, 3, 1];
+  eq('a cue with a number on top of the pages stays', pageFurniture(many((n) => [`${n + 2}.`, `VOJÁK ${nos[n]}`, 'Stát!', 'x', 'y', 'z', 'u', 'v']).map((p) => p.map((text, i) => ({ text, gap: i === 1 })))).slice(1).map((s) => [...s]), Array(5).fill([0]));
+  eq('parts of a play stay', [f(...many((n) => ['INT. x', `SCÉNA ${n + 1}`, 'a', 'b', 'c'])), f(...many((n) => [`${n + 1}. OBRAZ`, 'a', 'b', 'c', 'd'])), f(...many((n) => [`ACT ${n + 1}`, 'a', 'b', 'c', 'd']))].flat().every((s) => !s.length), true);
+  eq('a transition at the edge of every page stays', pageFurniture(many(() => ['CUT TO:', 'INT. MLÝN', 'x', 'y', 'z', 'u', 'v', 'STŘIH NA:']).map((p) => p.map((text) => ({ text, gap: true })))).every((s) => !s.size), true);
+  eq('a sentence about revisions stays, a header said once goes', f(['INT. MLÝN - DEN'], ['Olga ukládá tři revize ze 3. 12. do stolu.', 'x'], ['Blue Rev. (12/20/26)', 'x'], ['Modrá revize 20. 12.', 'x'], ['NÁPIS: REVIZE 12. 3. 1984', 'x']), [[], [], [0], [0], []]);
+  eq('„5 CONTINUED: 5“ is no page number: the one under it goes', f(['INT. MLÝN'], ['5 CONTINUED: 5', '2.', 'x']), [[], [1]]);
+  eq('a page number with a letter, a range of pages', f(['INT. MLÝN'], ['7A.', 'x'], ['11-12.', 'x'], ['A7.', 'x']), [[], [0], [0], [0]]);
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
 }
 {
@@ -233,6 +242,9 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
     ['scene', 'INT. POKOJ 12'],
     ['action', '5 pytlů. Víc jich neunese 5 Konec.'],
   ]);
+  eq('PDF: days and years in the headings are no scene numbers', (() => { const d = layoutToScript(textLines(['INT. DŮM - DAY 1', '', 'EXT. POLE - DAY 1', '', 'INT. BAR - NIGHT 2', '', 'EXT. PRAHA - 1968'].join('\n'))); return [d.blocks.map((b) => b.text), d.sceneLock]; })(), [['INT. DŮM - DAY 1', 'EXT. POLE - DAY 1', 'INT. BAR - NIGHT 2', 'EXT. PRAHA - 1968'], null]);
+  eq('text: numbers only after the headings', (() => { const d = layoutToScript(textLines(['INT. DŮM 3', '', 'EXT. POLE 3A', '', 'INT. BAR 7'].join('\n'))); return [d.blocks.map((b) => b.text), Object.values(d.sceneLock!.numbers)]; })(), [['INT. DŮM', 'EXT. POLE', 'INT. BAR'], ['3', '3A', '7']]);
+  eq('a range of omitted scenes', numberPair('12-15 OMITTED 12-15'), { text: 'OMITTED', no: '12-15' });
   eq('PDF: the numbers of the file kept, told how many are missing', [Object.values(r.sceneLock?.numbers ?? {}), r.numbersNote], [['A23', '31', '32', '48'], 'Číslo v souboru nemá 1 z 5 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).']);
   const one = layoutToScript(pdfLines([page([...line(700, [15, 'INT. DÍLNA - NOC']), ...line(676, [10, '3'], [15, 'KOLA'], [76, '3']), ...line(652, [15, 'Ticho.'])])]));
   eq('PDF: in a script without numbered headings such a line stays an action, whole', shape(one.blocks), [['scene', 'INT. DÍLNA - NOC'], ['action', '3 KOLA 3 Ticho.']]);
@@ -240,6 +252,11 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('text: a numbered line in capitals is a heading, a sentence is not', shape(txt2.blocks).slice(0, 6), [['scene', 'INT. A - DEN'], ['action', 'Akce.'], ['scene', 'INT. B - DEN'], ['scene', 'ŠIRŠÍ'], ['action', '4 kola a 4'], ['character', 'OLGA']]);
 }
 {
+  const label = layoutToScript(textLines(['                    1917', '', '                  WRITTEN BY:', '                  OLGA MALÁ', '', 'INT. A - DEN'].join('\n')));
+  eq('text: a credit with a colon is no transition', [label.meta.title, label.meta.author], ['1917', 'OLGA MALÁ']);
+  const big = Array.from({ length: 1000 }, (_, n) => page([...line(740, [15, 'Starý mlýn'], [72, `${n}.`]), ...Array.from({ length: 50 }, (_, k) => line(700 - k * 12, [15, `Věta číslo ${k}`])).flat()]));
+  const t0 = cpuMs();
+  eq('PDF: a thousand pages read quickly', [layoutToScript(pdfLines(big)).dropped, cpuMs() - t0 < 8000], [999, true]);
   // The title page by its credit line (#601, #604), the same rule as in an FDX; the numbers said in the preview.
   const t = page([...line(500, [38, 'MLÝN']), ...line(488, [32, 'Díl 1 - "2:15"']), ...line(464, [30, 'Written by Olga Malá']), ...line(100, [15, 'olga@example.com'])]);
   const b = page([...line(740, [72, '1.']), ...line(700, [10, '7'], [15, 'INT. MLÝN - DEN'], [76, '7']), ...line(676, [15, 'INT. DVŮR - DEN']), ...line(652, [15, 'Ticho.'])]);

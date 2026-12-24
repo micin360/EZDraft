@@ -565,6 +565,9 @@ const CONTACT = /@|https?:|www\.|^\+?[\d\s()./-]{7,}$/iu;
 /** Never a name: a number (a date, an address) or a word of a draft. */
 const NO_NAME = /\d|\b(?:draft|version)\b|^(?:verze|revize)(?=\s|$)/iu;
 
+/** A line under the title that is certainly no part of it („Based on the novel by …“, „Directed by …“). */
+const NO_TITLE = /^(?:based\s+on|adapted\s+from|na\s+motivy|námět|podle\s+(?:románu|povídky|knihy|hry|novely|skutečn\p{L}*)|directed\s+by|produced\s+by|režie)(?=[\s:]|$)/iu;
+
 /** "Written by Olga Malá" → credit and name; "By the Sea", "By Night" is no credit. */
 function creditName(t: string): { credit: string; author: string } | null {
   const m = CREDIT_NAME.exec(t);
@@ -602,6 +605,8 @@ function byCredit(ls: { align: string; text: string }[]): { meta: Partial<TitleM
   const used = new Set([at]);
   let over: number[] = [];
   for (let i = 0; i < at; i++) if (!only[i] && !named[i] && !aside(ls[i].text)) over.push(i);
+  // Never the first line: it is the title whatever it says.
+  over = over.filter((i, k) => !k || !NO_TITLE.test(ls[i].text));
   if (over.length) {
     const top = over.find(center);
     if (top !== undefined) over = over.filter((i) => i >= top && ls[i].align !== 'Right');
@@ -824,7 +829,7 @@ export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>
   const plain = !repeated && scenes.every((b, i) => !own(kept, b.id) || kept[b.id] === String(i + 1));
   const missing = scenes.length - seen.size;
   const note = missing
-    ? `Číslo v souboru ${pluralForm(missing, 'nemá', 'nemají', 'nemá')} ${missing} z ${scenes.length} scén${repeated ? ` (z toho ${repeated} ${pluralForm(repeated, 'má', 'mají', 'má')} číslo, které už má jiná scéna)` : ''} – ${plain ? 'scény se číslují 1, 2, 3 …' : 'čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A)'}.`
+    ? `Číslo v souboru ${pluralForm(missing, 'nemá', 'nemají', 'nemá')} ${missing} z ${scenes.length} scén${repeated ? ` (z toho ${repeated} ${pluralForm(repeated, 'má', 'mají', 'má')} číslo, které už má jiná scéna)` : ''} – ${plain ? 'scény se číslují 1, 2, 3 …' : 'čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).'}`
     : null;
   return { sceneLock: plain ? null : { locked: true, numbers: kept }, plain, note };
 }

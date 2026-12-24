@@ -110,8 +110,13 @@ const xmlOf = (nums: string[]) =>
   eq('some numbered: the numbers of the file stay, the others follow the scene before (#604)', [labels(some), some.numbered, some.scenes], [['5', '5A', '7', '7A', '7B'], 2, 5]);
   eq('some numbered: told how many are missing', importNote(some), 'Číslo v souboru nemají 3 z 5 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).');
   const gap = parseFdx(doc(['1', null, '3']));
-  eq('some numbered as they would be anyway: not locked, told', [gap.sceneLock, labels(gap), importNote(gap)], [null, ['1', '2', '3'], 'Číslo v souboru nemá 1 z 3 scén – scény se číslují 1, 2, 3 ….']);
+  eq('some numbered as they would be anyway: not locked, told', [gap.sceneLock, labels(gap), importNote(gap)], [null, ['1', '2', '3'], 'Číslo v souboru nemá 1 z 3 scén – scény se číslují 1, 2, 3 …']);
   const dup = parseFdx(doc(['1', '1', '4']));
+  const odd = parseFdx(doc(['12.1', null, null, '13']));
+  eq('after a number of another form its own letters', labels(odd), ['12.1', '12.1A', '12.1B', '13']);
+  const tl = cpuMs();
+  const lots = parseFdx(doc(Array.from({ length: 20_000 }, (_, i) => (i % 2 ? null : `${Math.floor(i / 180) + 1}.${(i / 2) % 90}`))));
+  eq('thousands of missing numbers: quick', [labels(lots).length, cpuMs() - tl < 4000], [20_000, true]);
   eq('duplicate numbers: the first keeps it, told', [labels(dup), importNote(dup)?.includes('(z toho 1 má číslo, které už má jiná scéna)')], [['1', '1A', '4'], true]);
   eq('letters kept (12A, A1)', Object.values(parseFdx(doc(['12', '12A', 'A13'])).sceneLock?.numbers ?? {}), ['12', '12A', 'A13']);
   // Production numbers only (PM 2026-12-17): plain 1 … N in order is used, not locked.
@@ -372,6 +377,7 @@ const xmlOf = (nums: string[]) =>
   ]);
   eq('a title with the word „by“ is no credit', [tp([C, 'By the Sea'], [C, 'Olga Malá']), tp([C, 'Vlak'], [C, 'by Night'], [C, 'Written by'], [C, 'Olga'])], [{ title: 'By the Sea', author: 'Olga Malá' }, { title: 'Vlak by Night', credit: 'Written by', author: 'Olga' }]);
   eq('a corner text and a right one above the title are no title', tp(['Left', 'Studio Potok'], [C, 'Mlýn'], ['Right', 'Final'], [C, 'Napsala'], [C, 'Olga']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga', draftDate: 'Final', contact: 'Studio Potok' });
+  eq('a source or a director above the credit is no title', [tp([C, 'Mlýn'], [C, 'Based on the novel by Jan Malý'], [C, 'Written by'], [C, 'Olga Malá']), tp([C, 'Příběhy'], [C, 'from the Mill'], [C, 'by'], [C, 'Olga Malá']).title], [{ title: 'Mlýn', credit: 'Written by', author: 'Olga Malá', source: 'Based on the novel by Jan Malý' }, 'Příběhy from the Mill']);
   eq('a centred date above the credit is the draft date', tp([C, 'Mlýn'], [C, '17. 12. 2026'], [C, 'Napsala'], [C, 'Olga'], [C, 'Podle hry']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga', source: 'Podle hry', draftDate: '17. 12. 2026' });
   // Without such a line, or without an author at it: as before.
   eq('no credit line: the centred lines in order', tp([C, 'Mlýn'], [C, 'Olga Malá'], [C, 'Podle povídky'], ['Right', 'Verze 2']), { title: 'Mlýn', author: 'Olga Malá', source: 'Podle povídky', draftDate: 'Verze 2' });
