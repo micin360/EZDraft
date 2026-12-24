@@ -31,7 +31,7 @@ import {
   type BranchStep,
   type StaleBase,
 } from './branches';
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
+import { altBlocks, applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { findMarkers } from './conflicts';
 import { errText } from './local/access';
 import { localLockKey } from './local/projectlock';
@@ -160,10 +160,11 @@ export function outcomeText(it: MergeItem, c: Choice): string {
     const text = b.text.trim() ? (whole ? `„${b.text}“` : quoted(b.text)) : b.type === 'image' ? 'obrázek bez popisku' : '(prázdný řádek)';
     return `${text}${m && v && m.type !== v.type ? ` (typ ${ELEMENT_LABELS[b.type]})` : ''}`;
   };
-  const b = how === 'script' ? v : it.inside ? undefined : m;
+  const b = how === 'script' ? v : m;
   const out = [b ? stop(`Ve scénáři bude: ${says(b)}`) : 'Ve scénáři odstavec nebude.'];
-  if (how === 'alt' && v) out.push(stop(`Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${says(v)}`));
-  if ((it.kind === 'chg' || it.conflict === 'both') && m && v && !it.inside) {
+  const alts = how === 'alt' ? altBlocks(it) : [];
+  if (alts.length) out.push(stop(`Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${it.parts ? alts.map((x) => quoted(x.text)).join(', ') : says(alts[0])}`));
+  if ((it.kind === 'chg' || it.conflict === 'both') && m && v && !it.parts) {
     const rest = [
       (m.synopsis ?? '') !== (v.synopsis ?? '') && (findMarkers(v.synopsis ?? '').length ? 'synopse (obě verze, konflikt v seznamu Konflikty sloučení)' : 'synopse'),
       (m.color ?? '') !== (v.color ?? '') && 'barva',
@@ -611,7 +612,7 @@ export class BranchView {
     const b = it.branch ?? it.main;
     const type = b ? (ELEMENT_LABELS[b.type] ?? b.type) : '';
     const tag = it.kind === 'conflict' ? `${KIND_LABEL.conflict}: ${CONFLICT_LABEL[it.conflict!]}` : KIND_LABEL[it.kind];
-    li.append(h('span', 'ver-tag', `${tag} · ${type}${it.group ? ' · část rozděleného / spojeného odstavce' : ''}`));
+    li.append(h('span', 'ver-tag', `${tag} · ${type}${it.group ? ' · část rozděleného / spojeného odstavce' : it.parts ? ' · rozdělený / spojený odstavec' : ''}`));
     if (it.group) li.title = 'Část rozděleného nebo spojeného odstavce – volba platí pro všechny jeho části.';
     const text = (cls: string, label: string, t: string | undefined) => {
       const row = h('span', `ver-text ${cls}`);
@@ -632,7 +633,7 @@ export class BranchView {
       if (it.main.type !== it.branch.type) row.append(h('span', 'muted', ` · typ: ${ELEMENT_LABELS[it.main.type]} → ${ELEMENT_LABELS[it.branch.type]}`));
       li.append(row);
     } else if (it.kind === 'conflict') {
-      li.append(it.inside ? h('span', 'ver-text', 'V hlavní verzi je tento text součástí sousedního odstavce.') : text('', 'Hlavní verze: ', it.main?.text), text('', 'Větev: ', it.branch?.text));
+      li.append(text('', 'Hlavní verze: ', it.main?.text), text('', 'Větev: ', it.branch?.text));
     } else li.append(text('', '', (it.kind === 'del' ? it.main : it.branch)?.text));
     const group = h('fieldset', 'mrg-choice');
     // Never a text of one version here: it read as the choice made (#580).
@@ -663,8 +664,7 @@ export class BranchView {
     // While a merge runs, it is as the preview was when it began.
     if (it && !this.busy) {
       this.choices.set(key, c);
-      const takes = c === 'accept' || c === 'branch';
-      for (const x of this.plan!.items) if (it.group && x.group === it.group && x !== it) this.choices.set(x.key, x.kind === 'conflict' ? (takes ? 'branch' : 'main') : takes ? 'accept' : 'reject');
+      for (const x of this.plan!.items) if (it.group && x.group === it.group) this.choices.set(x.key, c);
     }
     this.showChoices(it?.group ? undefined : key);
   }
@@ -818,7 +818,7 @@ export class BranchView {
       if (!sameContent(this.host.project(), plan.main)) return await this.replan();
       // A longer text would be cut as an alternate – never silently (#580).
       const used = usedChoices(plan, this.choices);
-      const long = plan.items.find((it) => it.branch && outcomeOf(it, used.get(it.key)!) === 'alt' && tooLong(it.branch));
+      const long = plan.items.find((it) => outcomeOf(it, used.get(it.key)!) === 'alt' && altBlocks(it).some(tooLong));
       if (long) return this.host.say(`Odstavec „${clipGraphemes(long.branch!.text, 40)}“ z větve je delší než ${ALT_TEXT_MAX.toLocaleString('cs')} znaků, jako alternativa by se zkrátil. Zvolte u něj „Z větve“ nebo „Hlavní verze“ – sloučení neproběhlo.`);
       const name = `Před sloučením větve „${clipGraphemes(src.name, 50)}“`;
       const versionKept = await this.host.keepVersion(name);

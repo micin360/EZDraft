@@ -365,6 +365,15 @@ for (const how of [null, 'throw'] as const) {
       eq('#580: another part to ask about – asked again, not ticked', [again()?.checked, /Titulní strana/.test(again()?.parentElement?.textContent ?? '')], [false, true]);
       doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
     }
+    // A click while the merge is running: the box shows what is used.
+    await view.mergeRecord(findBranch(main, 'c15')!);
+    await settle();
+    const keepV = host.keepVersion;
+    let shown: boolean | undefined;
+    host.keepVersion = async () => (again()!.click(), (shown = again()!.checked), true);
+    await mergeNow();
+    host.keepVersion = keepV;
+    eq('#580: ticked while merging – not taken, not shown', [shown, has()], [false, false]);
     // A choice clicked while the merge is running changes nothing.
     {
       await run('c16', edited);
@@ -385,15 +394,6 @@ for (const how of [null, 'throw'] as const) {
     pickRadio('both');
     await mergeNow();
     eq('#580: the alternate of a deleted paragraph – where it is said', [/v části Bez odstavce/.test(said.at(-1) ?? ''), alts()], [true, [['t1', 'Třetí ve větvi.']]]);
-    // A click while the merge is running: the box shows what is used.
-    await view.mergeRecord(findBranch(main, 'c15')!);
-    await settle();
-    const keepV = host.keepVersion;
-    let shown: boolean | undefined;
-    host.keepVersion = async () => (again()!.click(), (shown = again()!.checked), true);
-    await mergeNow();
-    host.keepVersion = keepV;
-    eq('#580: ticked while merging – not taken, not shown', [shown, has()], [false, false]);
     // Everything of the script refused: not archived either, though the other parts are merged.
     await run('c12', (b) => (edited(b), void (b.meta.title = 'Jiný název')));
     pickRadio('main');

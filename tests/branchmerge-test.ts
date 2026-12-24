@@ -457,6 +457,58 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const pp = plan(long0, m3, b3);
     const refuse = new Map(pp.items.map((x) => [x.key, (x.kind === 'conflict' ? 'main' : 'reject') as Choice]));
     eq('#580: split in the branch with a conflict, all refused – the main version\'s script', applyMerge(pp, refuse).blocks, m3.blocks);
+    // A table of its own: what each version did with „Anna přijde.“ „Karel odejde.“ (one paragraph or two) × the choice.
+    // Whole paragraphs of one version in the script, never a word twice or lost; the branch's changes as alternates.
+    const one = (t: string) => [B('v1', 'action', t)];
+    const two = (a: string, b: string) => [B('v1', 'action', a), B('v2', 'action', b)];
+    const bases: Record<string, Block[]> = { jeden: one('Anna přijde. Karel odejde.'), dva: two('Anna přijde.', 'Karel odejde.') };
+    const makes = (w: string): Record<string, Block[]> => ({
+      'beze změny, jeden': one('Anna přijde. Karel odejde.'),
+      'beze změny, dva': two('Anna přijde.', 'Karel odejde.'),
+      'první, jeden': one(`Anna ${w}. Karel odejde.`),
+      'první, dva': two(`Anna ${w}.`, 'Karel odejde.'),
+      'druhá, jeden': one(`Anna přijde. Karel ${w}.`),
+      'druhá, dva': two('Anna přijde.', `Karel ${w}.`),
+      'obě, dva': two(`Anna ${w}.`, `Karel ${w}.`),
+      smazáno: [],
+    });
+    const wrap = (l: Block[]) => {
+      const p = clone(b0);
+      p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4)];
+      return normalizeProject(p);
+    };
+    const words = (l: Block[]) => l.map((x) => x.text).join(' ').replace(/\s+/g, ' ').trim();
+    const wrong: string[] = [];
+    let rows = 0;
+    for (const [bn, bb] of Object.entries(bases))
+      for (const [mn, mb] of Object.entries(makes('zpívá')))
+        for (const [vn, vb] of Object.entries(makes('tančí'))) {
+          const [pb, pm, pv] = [wrap(bb), wrap(mb), wrap(vb)];
+          const p = plan(pb, pm, pv);
+          for (const how of ['main', 'both', 'branch'] as const) {
+            rows++;
+            const ch = new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? how : how === 'main' ? 'reject' : 'accept'] as [string, Choice]));
+            const r = applyMerge(p, ch, 1000);
+            const mine = r.blocks.filter((x) => /^v/.test(x.id));
+            const got = words(mine);
+            const all = `${got} ${(r.alts ?? []).map((x) => x.text).join(' ')}`;
+            const row = `${bn} × hlavní ${mn} × větev ${vn} × ${how}`;
+            const bad = (why: string) => wrong.push(`${row}: ${why} – „${got}“, alternativy ${JSON.stringify((r.alts ?? []).map((x) => x.text))}, položky ${kinds(p).join(' ')}`);
+            for (const name of ['Anna', 'Karel']) if (got.split(name).length > 2) bad(`dvakrát ${name}`);
+            if (findMarkers(got).length) bad('značka ve scénáři');
+            if (how === 'main' && JSON.stringify(r.blocks) !== JSON.stringify(pm.blocks) && p.items.length) bad('odmítnuto, a není to hlavní verze');
+            // What the main version wrote stays unless the branch's version was chosen in a conflict.
+            const conflict = p.items.some((x) => x.kind === 'conflict');
+            if (!(how === 'branch' && conflict) && words(mb).includes('zpívá') && !(how === 'branch' && vb.length === 0) && (got.match(/zpívá/g) ?? []).length !== (words(mb).match(/zpívá/g) ?? []).length) bad('chybí změna hlavní verze');
+            // What the branch wrote is in the script, an alternate, or was refused.
+            if (how !== 'main' && (all.match(/tančí/g) ?? []).length < (words(vb).match(/tančí/g) ?? []).length) bad('chybí změna větve');
+            if (how === 'branch' && conflict && p.items.length === 1 && vb.length && got !== words(vb)) bad('zvolena větev, a není to její text');
+            // Nobody deleted it and it is not there.
+            if (mb.length && vb.length) for (const name of ['Anna', 'Karel']) if (!got.includes(name)) bad(`chybí ${name}`);
+            if (notMerged(p, ch, r, r).length) bad('falešný poplach');
+          }
+        }
+    eq(`#580: split / joined paragraphs, ${rows} rows`, wrong, []);
   }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }
