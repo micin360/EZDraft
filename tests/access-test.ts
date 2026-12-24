@@ -259,6 +259,28 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   const r = await x.o.restoreLast();
   eq('start-up, unsaved work, cancelled: opened unsaved, never read or bound to the file', [r.r, /nic nezapsalo/.test(r.note ?? ''), st, x.loc(), x.log.some((l) => l.startsWith('read:'))], [true, true, { adopted: 1, abandoned: 0 }, { kind: 'memory' }, false]);
 }
+{
+  // #629: its question waits for another window. A project opened meanwhile is backed up at once.
+  for (const kind of ['cancel', 'same'] as const) {
+    const x = opener({ kind });
+    const st = withBackup(x, backup(false));
+    const h = (x.o as unknown as { h: { attempts: OpenAttempts; writer: { hold(): () => void }; access: unknown; startLeft(): void } }).h;
+    let released = 0;
+    let left = 0;
+    let go!: () => void;
+    let still: (() => boolean) | undefined;
+    h.writer.hold = () => () => void released++;
+    h.startLeft = () => void left++;
+    h.access = { file: (_p: string, o: { still?: () => boolean }) => ((still = o.still), new Promise((r) => (go = () => r({ kind })))) };
+    const r = x.o.restoreLast();
+    await new Promise((f) => setTimeout(f, 20));
+    const before = [still?.(), released, left, st.abandoned];
+    h.attempts.begin();
+    eq(`#629 another project opened while waiting (${kind}): let go at once, no longer wanted`, [before, still?.(), released, left, st.abandoned], [[true, 0, 0, 0], false, 1, 1, 1]);
+    go();
+    eq(`#629 … the answer changes nothing (${kind})`, [await r, st.adopted, x.log.some((l) => l.startsWith('load:'))], [{ r: 'stale', note: null }, 0, false]);
+  }
+}
 eq('the message names the project, says nothing was written and never sends the user to the file first (G4 C2)', [/„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), /Nedávných/.test(detachedMessage('access', 'P'))], [true, false]);
 {
   // U2: no gate (iPadOS, Android) – never told to confirm access it can't confirm.

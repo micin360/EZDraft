@@ -456,7 +456,13 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   await M2.closing();
   for (const n of ['m2', 'b2']) locks.crash(n);
   const M3 = win('m3');
-  eq('W7 ended while asking: nothing lost', [titleOf((await M3.start())?.data), await M3.lastRunOthers(3)], ['A', ['c', 'b']]);
+  const t3 = await M3.start();
+  eq('W7 ended while asking: nothing lost', [titleOf(t3?.data), await M3.lastRunOthers(3)], ['A', ['c', 'b']]);
+  // Its project being opened: it waits no more – one the app ends with would come back at every start.
+  t3!.opening!();
+  locks.crash('m3');
+  const M4 = win('m4');
+  eq('W7 ended while opening it: not opened again by itself', [titleOf((await M4.start())?.data) === 'A', (await M4.list()).some((b) => b.id === t3!.info.id)], [false, true]);
 }
 {
   // The window in front, noted: once it is on the screen, and only when it stayed there.
@@ -473,10 +479,14 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   hold!();
   await pause();
   eq('W7 frontWatcher: … then once it is shown', noted.length, 1);
+  const from = Date.now();
+  came();
+  await pause();
+  eq('W7 frontWatcher: the time it came, not the time it was noted', [noted.length, noted[1] - from < 15], [2, true]);
   came();
   focus = false;
   await pause();
-  eq('W7 frontWatcher: not one that only passed by', noted.length, 1);
+  eq('W7 frontWatcher: not one that only passed by', noted.length, 2);
 }
 {
   // main.ts can't run here: the other windows only after what the file asked, the questions of the start in turn.
@@ -485,6 +495,8 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   const at = (s: string) => start.indexOf(s);
   eq('W7 main.ts: the file first, then the other windows of the last run', at('await openLaunched(') > 0 && at('await openLaunched(') < at('reopenWindows('), true);
   eq('W7 main.ts: the questions of the start in turn', [/turn: inTurn,/.test(main), /locks: desktopWindows \? lockApiFrom\(window\) : null,/.test(main), /\.finally\(\(\) => \{[^}]*startOver\(\);/.test(start)], [true, true, true]);
+  eq('W7 main.ts: in front noted in the backup', /frontWatcher\(\{[^\n]*note: \(at\) => backups\.inFront\(at\) \}\);\n  window\.addEventListener\('focus', cameInFront\);/.test(main), true);
+  eq('W7 main.ts: a window the user opened asks at once, one left too', [/if \(l\.fresh && !l\.backup\) startOver\(\);/.test(main), /startLeft: \(\) => startOver\(true\),/.test(main)], [true, true]);
   const rust = readFileSync('src-tauri/src/windows.rs', 'utf8');
   eq('W7 windows.rs: a window of the last run comes up behind', [rust.includes('let behind = backup.is_some();'), rust.includes('config.focus = !behind;'), rust.includes('prepare(&win, behind)')], [true, true, true]);
 }

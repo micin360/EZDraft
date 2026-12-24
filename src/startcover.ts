@@ -29,7 +29,15 @@ let limit = START_LIMIT_MS;
 let call: ((args?: Record<string, unknown>) => Promise<void>) | null = null;
 /** The locks of the windows starting together (`inTurn`); null = questions are asked at once. */
 let locks: Pick<LockApi, 'request'> | null = null;
-let asking = false;
+/** The questions of this window asked now (one, those in it, one that came beside it). */
+let open = 0;
+let quiet: (() => void)[] = [];
+/** This window had the focus before it asked. */
+let had = false;
+/** What the cover said before „Čeká se…“. */
+let said: string | null = null;
+/** Ends the waiting for other windows (`startOver`). */
+let leave: AbortController | null = null;
 
 /** The lock of a question asked while a window starts. */
 export const START_QUESTION = 'aidraft:startQuestion';
@@ -57,6 +65,8 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
   undecided = o.late;
   document.getElementById('start-cover')?.setAttribute('data-live', '');
   locks = o.locks ?? null;
+  leave = new AbortController();
+  said = null;
   limit = o.limit ?? START_LIMIT_MS;
   call = o.desktop
     ? async (args) => {
@@ -78,37 +88,65 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
 /**
  * A question of the start (#629): the windows of the last run start together and each may ask – one waits for the
  * answer of another, so none covers the one the user is reading. Meanwhile its page says so, and its start isn't
- * taken for a hung one. After the answer the window in front before gets the focus back. After the start, in the
- * browser, without Web Locks and inside another question of this window: at once.
+ * taken for a hung one. After the answer the window in front before gets the focus back – unless the user was in
+ * this one already. After the start, in the browser, without Web Locks and beside another question of this window:
+ * at once. The turn ends with the last of this window's questions.
  */
 export async function inTurn<T>(ask: () => Promise<T>): Promise<T> {
-  if (!locks || asking) return ask();
+  const l = locks;
+  if (!l) return ask();
+  if (open) return counted(ask);
   let asked: Promise<T> | null = null;
   const waits = running;
   const text = document.querySelector('#start-cover span');
-  const before = text?.textContent ?? '';
   if (waits) clearTimeout(timer);
-  if (text) text.textContent = 'Čeká se na odpověď v jiném okně…';
-  const run = () =>
-    (asked ??= (async () => {
-      asking = true;
-      if (text) text.textContent = before;
-      if (waits && running) timer = setTimeout(endStart, limit);
-      try {
-        return await ask();
-      } finally {
-        asking = false;
-        await call?.({ answered: true });
-      }
-    })());
-  // (A lock refused never keeps the question from the user.)
-  await locks.request(START_QUESTION, {}, () => run().then(() => undefined, () => undefined)).catch(() => undefined);
-  return run();
+  if (text) {
+    said ??= text.textContent ?? '';
+    text.textContent = 'Čeká se na odpověď v jiném okně…';
+  }
+  const run = () => {
+    if (asked) return asked;
+    if (text) text.textContent = said;
+    if (waits && running) {
+      clearTimeout(timer);
+      timer = setTimeout(endStart, limit);
+    }
+    return (asked = counted(ask));
+  };
+  return new Promise<T>((done, failed) => {
+    const turn = async () => {
+      const mine = run();
+      mine.then(done, failed);
+      await mine.catch(() => undefined);
+      if (open) await new Promise<void>((r) => quiet.push(r));
+    };
+    // (A lock refused never keeps the question from the user.)
+    const lock = async () => l.request(START_QUESTION, leave ? { signal: leave.signal } : {}, turn);
+    lock().catch(() => void run().then(done, failed));
+  });
 }
 
-/** The start is over, its files opened: questions are asked at once from now on. */
-export function startOver(): void {
+async function counted<T>(ask: () => Promise<T>): Promise<T> {
+  if (!open++) had = !hidden && document.hasFocus();
+  try {
+    return await ask();
+  } finally {
+    if (!--open) {
+      if (!had) await call?.({ answered: true });
+      const now = quiet;
+      quiet = [];
+      for (const f of now) f();
+    }
+  }
+}
+
+/**
+ * The start is over, its files opened: questions are asked at once from now on. `left`: the user opened another
+ * project meanwhile – what still waits for another window goes on now (and finds out it isn't wanted any more).
+ */
+export function startOver(left = false): void {
   locks = null;
+  if (left) leave?.abort();
 }
 
 /** The desktop window shown now (once) – also with the page still covered, for a question asked during the start. */

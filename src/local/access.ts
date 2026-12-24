@@ -313,6 +313,7 @@ export class AccessGate {
     // Reachable: never behind a question about another file (it may wait for another window, #629).
     if (await this.io.can(path)) return { kind: 'same' };
     return this.serial(async () => {
+      if (await this.io.can(path)) return { kind: 'same' } as const; // (allowed by the question before it)
       const key = keyOf(path);
       if (o.auto && this.declined.has(key)) return { kind: 'cancel' } as const;
       return this.turn(async () => {
@@ -337,6 +338,7 @@ export class AccessGate {
   async folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
     if (await this.io.can(dir)) return true;
     return this.serial(async () => {
+      if (await this.io.can(dir)) return true;
       const key = keyOf(dir);
       if (o.auto && this.declined.has(key)) return false;
       return this.turn(async () => {

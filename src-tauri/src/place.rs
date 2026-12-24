@@ -89,10 +89,12 @@ pub fn place(size: (i32, i32), min: (i32, i32), area: Rect, near: Option<(i32, i
     };
     let half = (step / 2).max(1);
     let with = |r: &Rect| others.iter().chain([r]).copied().collect::<Vec<Rect>>();
+    // One of them already lies hidden under the others: no place of the new one changes that.
+    let can = all_seen(others, half);
     // A whole step of each window is seen, else half of one – in full size if it can be.
-    find(0..=0, &|r| all_seen(&with(r), step))
-        .or_else(|| find(0..=0, &|r| all_seen(&with(r), half)))
-        .or_else(|| find(1..=SHRINK, &|r| all_seen(&with(r), half)))
+    find(0..=0, &|r| can && all_seen(&with(r), step))
+        .or_else(|| find(0..=0, &|r| can && all_seen(&with(r), half)))
+        .or_else(|| find(1..=SHRINK, &|r| can && all_seen(&with(r), half)))
         // Too many (or too large) windows for the screen: at least each two of them …
         .or_else(|| find(0..=0, &|r| others.iter().all(|o| all_seen(&[*o, *r], half))))
         // … or the new one, in front, covers none, or lies on none exactly.

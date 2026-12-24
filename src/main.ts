@@ -3421,6 +3421,7 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p) => loadProject(p),
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
+  startLeft: () => startOver(true),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
     if (!store.readOnly) void cloud.reconnect();
@@ -5970,6 +5971,8 @@ void (async () => {
     } catch {
       /* the sprint never stops the start */
     }
+    // A window the user opened comes in front: it asks at once, never waiting for a question it covers (#629).
+    if (l.fresh && !l.backup) startOver();
     return startPlan(l, IMPORT_ONLY);
   });
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));

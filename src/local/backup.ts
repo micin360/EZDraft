@@ -50,7 +50,7 @@ export const TOLD_KEY = 'aidraft.backupTold';
  * The windows of the desktop app (#369): a key per window, `aidraft.openWindow:<its backup id>` – no shared list
  * two windows could overwrite; outside the backups' prefix. `1` = a window runs in this backup; `c<time>` = its
  * window was closed then; `p` = a window of the last run waiting to be restored (counts as open until its project is
- * open or declined: the app ending during the restore loses none). The next start restores the windows the app ended with (`endedWith`).
+ * being opened or declined: the app ending before that loses none). The next start restores the windows the app ended with (`endedWith`).
  */
 export const OPEN_PREFIX = 'aidraft.openWindow:';
 /**
@@ -184,6 +184,8 @@ export interface Taken {
   foreign?: boolean;
   adopt(): void;
   abandon(): void;
+  /** Its project is being opened now (what it had to ask was answered). */
+  opening?(): void;
 }
 
 export type WriteResult = 'ok' | 'quota' | 'off';
@@ -538,9 +540,13 @@ export class WindowBackups {
     if (this.get(OPEN_PREFIX + id) === 'p') this.remove(OPEN_PREFIX + id);
   }
 
-  /** … waits until its project is open (`adopt` marks this window in it) or let go. */
+  /**
+   * … waits until its project is being opened, or it is let go. (Not longer: a project the app ends with while
+   * opening it would come back at every start; `adopt` marks this window in it.)
+   */
   private unpendWhenLeft(t: Taken): Taken {
     const { abandon } = t;
+    t.opening = () => this.unpend(t.info.id);
     t.abandon = () => {
       if (this.slot !== t.info.id) this.unpend(t.info.id);
       abandon();

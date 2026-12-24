@@ -81,12 +81,18 @@ impl Reveals {
         lock(&self.0).shown.insert(label.to_owned())
     }
 
+    /// The window is there and wasn't shown yet. (A closed one never counts as shown again.)
+    fn due(&self, label: &str) -> bool {
+        let mut s = lock(&self.0);
+        s.placed.contains(label) && s.shown.insert(label.to_owned())
+    }
+
     /// The safety timer: `show` runs after `after` unless the window was shown by then.
     pub fn arm(&self, label: &str, after: Duration, show: impl FnOnce() + Send + 'static) {
         let (me, label) = (self.clone(), label.to_owned());
         std::thread::spawn(move || {
             std::thread::sleep(after);
-            if me.force(&label) {
+            if me.due(&label) {
                 show();
             }
         });
@@ -254,6 +260,10 @@ fn show<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
 #[cfg(desktop)]
 fn show_now<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     use tauri::Manager;
+    // Closed meanwhile: it must not count as the one in front.
+    if win.get_webview_window(win.label()).is_none() {
+        return;
+    }
     if let Some(front) = win.state::<Reveals>().behind(win.label()).and_then(|f| win.get_webview_window(&f)) {
         show_behind(win, &front);
         return;
@@ -300,9 +310,12 @@ fn give_back<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, before: *mut std:
         return;
     }
     // SAFETY: plain calls; a window gone meanwhile only makes them fail.
-    unsafe {
+    let back = unsafe {
         let popup = sys::GetLastActivePopup(before);
-        sys::SetForegroundWindow(if popup.is_null() { before } else { popup });
+        sys::SetForegroundWindow(if popup.is_null() { before } else { popup })
+    };
+    if back == 0 {
+        let _ = front.set_focus(); // (a dialog closed meanwhile)
     }
 }
 
@@ -424,6 +437,18 @@ mod tests {
         assert!(r.ready("w-2"));
     }
 
+    /// Closed before the limit: the timer shows nothing, it never counts as the one in front (#629).
+    #[test]
+    fn a_closed_window_is_left_by_the_timer() {
+        let r = Reveals::default();
+        r.placed("w-1", true);
+        assert!(r.ready("w-1"));
+        r.gone("w-1");
+        let (tx, rx) = mpsc::channel::<()>();
+        r.arm("w-1", Duration::from_millis(10), move || tx.send(()).unwrap());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
     /// Never shown before it has its place on the screen.
     #[test]
     fn a_window_is_placed_first() {
@@ -495,6 +520,13 @@ mod tests {
         assert_eq!(r.back_from("w-3"), None, "a window the user opened");
         assert_eq!(r.back_from("w-2"), Some("w-3".into()));
         // Closed windows are never gone back to, nor shown behind.
+        r.focused("w-2");
+        r.gone("w-3");
+        assert_eq!(r.back_from("w-2"), None, "the one before it was closed");
+        r.placed("w-3", false);
+        r.ready("w-3");
+        r.focused("main");
+        r.focused("w-3");
         r.gone("w-3");
         assert_eq!((r.front(), r.back_from("w-2")), (Some("main".into()), Some("main".into())));
         r.gone("main");
