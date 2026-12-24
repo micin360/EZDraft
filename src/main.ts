@@ -483,7 +483,7 @@ const board = new Board($('#board-view'), {
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
     };
     // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
-    const items = beatBoard.lineDeleteMenu(lane.id);
+    const items = beatBoard.lineDeleteMenu(lane.id, () => {}); // refused: `done` says it, once
     if (!items) return done(beatBoard.deleteLine(lane.id));
     const r = anchor.getBoundingClientRect();
     showContextMenu(

@@ -37,7 +37,7 @@ import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
-import { focusView, LeftBehind } from './leftbehind';
+import { afterClick, focusView, LeftBehind } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -172,11 +172,15 @@ export class ShotView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        const a = typingTarget(); // the palette open over a field: still in it (#535)
-        if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
-          this.history.seal();
-          if (this.pending) this.render();
-        }
+        // The palette open over a field: still in it (#535).
+        const left = () => {
+          const a = typingTarget();
+          return !a || !this.root.contains(a) || !a.matches('input, textarea, select');
+        };
+        if (!left()) return;
+        this.history.seal();
+        // (Never under the button being pressed: its click would be lost, #636.)
+        if (this.pending) afterClick(() => this.pending && left() && this.render());
       }, 0),
     );
   }

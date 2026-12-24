@@ -409,7 +409,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', [lineWrites.length >= 2, lineWrites.filter((w) => !/, 'step'\)$/.test(w))], [true, []]);
   // D-132 (D1): a deleted line's scenes keep their line's key (shown without a line) – nothing in the
   // script is rewritten, so the Beat Board's one undo step brings the line back to them too.
-  eq('main.ts: deleting a line never rewrites the scenes’ line', [/setMeta\(b\.id, \{ color: '' \}\)/.test(main), /forgetColor/.test(main), /beatBoard\.deleteLine\(lane\.id\)/.test(main)], [false, false, true]);
+  eq('main.ts: deleting a line never rewrites the scenes’ line', [/setMeta\(b\.id, \{ color: '' \}\)/.test(main), /forgetColor/.test(main), /beatBoard\.deleteLine\(lane\.id\)/.test(main), /beatBoard\.lineDeleteMenu\(lane\.id, \(\) => \{\}\)/.test(main)], [false, false, true, true]);
 
   eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));

@@ -49,17 +49,21 @@ const type = (text: string) => {
   input().value = text;
   input().dispatchEvent(new Event('input', { bubbles: true }));
 };
-const selected = () => pal.dlg.querySelector('.pal-row[aria-selected="true"] .pal-label')?.textContent ?? null;
+const selected = () => pal.dlg.querySelector('.pal-row.pal-on .pal-label')?.textContent ?? null;
 
 pal.open();
 eq('opens as a modal, the field focused', [pal.isOpen, document.activeElement === input(), events.at(-1)], [true, true, 'opened']);
 eq('only commands available here (no Záběry command in the Editor)', mineRows(), ['Uložit (paleta test)', 'Otevřít (paleta test)', 'Upravit text (paleta test)', 'Selže (paleta test)']);
 eq('a row shows its shortcut', [keysOf('Uložit (paleta test)'), keysOf('Upravit text (paleta test)')], ['Ctrl+S', null]);
 const active = () => input().getAttribute('aria-activedescendant');
+const selectedRows = () => pal.dlg.querySelectorAll('.pal-row[aria-selected="true"]').length;
 eq('just opened: the field itself is read, with the chosen row in its description (#598)', [active(), input().getAttribute('aria-description')], [null, `Vybráno: ${rows()[0]}`]);
+eq('… that row marked for the eye only (a selected one is read before the field)', [selectedRows(), [...pal.dlg.querySelectorAll('.pal-row')].map((r) => r.classList.contains('pal-on')).indexOf(true)], [0, 0]);
 key('ArrowDown');
 eq('combobox ARIA: the active row is the active descendant', [active(), input().getAttribute('aria-description')], [pal.dlg.querySelectorAll('.pal-row')[1].id, null]);
+eq('… and it alone is selected and marked', [selectedRows(), pal.dlg.querySelector('.pal-on') === pal.dlg.querySelector('[aria-selected="true"]'), pal.dlg.querySelectorAll('.pal-on').length], [1, true, 1]);
 key('ArrowUp');
+eq('… also after moving on', [selectedRows(), pal.dlg.querySelectorAll('.pal-on').length], [1, 1]);
 
 type('otevrit paleta');
 eq('typing searches without diacritics', rows()[0], 'Otevřít (paleta test)');
@@ -86,13 +90,15 @@ eq('typing searches without diacritics', rows()[0], 'Otevřít (paleta test)');
   eq('#598 the active descendant is in the list all the time', [missing, active() === first.id], [[], true]);
   const found = Number(pal.dlg.querySelector('.pal-status')!.textContent!.match(/\d+/)![0]);
   const place = [...pal.dlg.querySelectorAll('.pal-row')].map((r) => [r.getAttribute('aria-posinset'), r.getAttribute('aria-setsize')]);
-  eq('#598 „1 z N“ counts the commands found, the help row on its own', [place[0], place.at(-1), place.length], [['1', String(found)], ['1', '1'], found + 1]);
+  const all = String(found + 1);
+  eq('#598 „2 z N“ counts the commands said and the help row said with them', [pal.dlg.querySelector('.pal-status')!.textContent, place[0], place.at(-1), place.length], [`Nalezeno příkazů: ${found} a hledání v nápovědě`, ['1', all], [all, all], found + 1]);
   type('otevrit paleta');
 }
 eq('the last row offers the help', rows().at(-1), 'Hledat „otevrit paleta“ v nápovědě');
 key('Enter');
 eq('Enter runs the chosen command after the palette closed (focus back first)', [log.at(-1), pal.isOpen, events.at(-1)], ['open', false, 'closed true 0']);
 eq('the command is remembered as recent', recent, ['p.open']);
+eq('closed: no active row left to change as it opens again (#598)', active(), null);
 
 pal.open();
 eq('recent first on an empty query, marked', [rows()[0], pal.dlg.querySelector('.pal-row .pal-recent')?.textContent], ['Otevřít (paleta test)', 'naposledy']);
@@ -118,6 +124,7 @@ const topic = pal.dlg.querySelector<HTMLElement>('.pal-topic')!;
 eq('Enter opens the topic inside the palette, with the registered shortcuts', [topic.hidden, topic.querySelector('h3')!.textContent, [...topic.querySelectorAll('li')].some((li) => li.textContent === 'Ctrl+S – Uložit (paleta test) (Soubor)')], [false, 'Klávesové zkratky', true]);
 key('Escape');
 eq('Esc in a topic: back to the topics', [topic.hidden, rows()[0], pal.isOpen], [true, 'Klávesové zkratky', true]);
+eq('… the field is read, no row selected before it (#598)', [active(), selectedRows(), input().getAttribute('aria-description')], [null, 0, 'Vybráno: Klávesové zkratky']);
 type('qxzqxzq');
 eq('#598 nothing found in the help: no active descendant (never a row just removed)', [rows(), active(), input().getAttribute('aria-description')], [[], null, null]);
 type('zkratky');
@@ -126,6 +133,22 @@ key('Escape');
 eq('Esc in the help: back to the commands', pal.dlg.querySelector<HTMLElement>('.pal-mode')!.hidden, true);
 key('k', { ctrlKey: true });
 eq('Ctrl+K closes it', pal.isOpen, false);
+
+// #598: the pointer standing where the palette opens chooses nothing; a real move does.
+{
+  pal.open();
+  const over = (i: number, clientX: number) => pal.dlg.querySelectorAll('.pal-row')[i].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX, clientY: 5 }));
+  over(1, 5);
+  over(1, 5);
+  const still = [selected() === rows()[0], active()];
+  over(1, 6);
+  eq('the mouse: only a real move chooses a row', [still, selected() === rows()[1], selectedRows()], [[true, null], true, 1]);
+  pal.close();
+  pal.open();
+  over(1, 9);
+  eq('… also when it opens again', [selected() === rows()[0], active()], [true, null]);
+  pal.close();
+}
 
 readOnly = true;
 pal.open();

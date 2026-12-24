@@ -13,6 +13,7 @@ import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
+import { onceLeft } from './leftbehind';
 import { followProject, syncActive } from './livefield';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
@@ -169,6 +170,8 @@ export class StashView {
     const active = typingTarget();
     if (this.doc && !stashOf(this.host.project()).items.some((x) => x.id === this.doc!.id)) this.keepGoneDoc();
     else this.syncDoc();
+    // A title just left (its `change` renames the item): once the focus is where it goes (#636).
+    if (onceLeft(this.panel, () => this.refresh())) return;
     if (active && this.panel.contains(active) && active !== this.panel) return syncActive(this.panel);
     this.render();
   }
