@@ -512,7 +512,12 @@ host.close();
   // The connection lost and back: the focus returns to the option.
   v.unknown('offline');
   eq('#588 link offline: nothing checked, said', [now(), v.el.textContent!.includes('offline')], ['---', true]);
-  (document.activeElement as HTMLElement | null)?.blur(); // as a browser does with a disabled one
+  // As in a browser, where a disabled option loses the focus to the page.
+  const elsewhere = document.body.appendChild(document.createElement('button'));
+  elsewhere.focus();
+  elsewhere.blur();
+  elsewhere.remove();
+  eq('#588 link offline: the focus is on no option', document.activeElement === radio('off'), false);
   v.show('edit');
   eq('#588 link known again: shown, the focus is back', [now(), document.activeElement === radio('off')], ['edit', true]);
   // An older state that comes during the write isn't shown; the choice made meanwhile is written after it.
