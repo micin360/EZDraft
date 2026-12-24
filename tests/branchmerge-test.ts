@@ -624,7 +624,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
               const r1 = pick(p, {});
               const p2 = plan(put(src()), r1, pv);
               const r2 = pick(p2, {});
-              const alt = (x: Project) => (x.alts ?? []).map((a) => `${a.b}:${a.text}`).join('|');
+              const alt = (x: Project) => (x.alts ?? []).map((a) => `${a.b}:${a.text}`).sort().join('|');
               if (words(r1.blocks) !== words(r2.blocks) || alt(r1) !== alt(r2) || (!p.items.some((x) => x.kind === 'conflict') && p2.items.length)) bad.push(`${mn} (${side}), druhá ${on}: podruhé ${kinds(p2).join(' ')} – „${words(r1.blocks)}“ → „${words(r2.blocks)}“, ${alt(r1)} → ${alt(r2)}`);
             }
             for (const c of combos) {

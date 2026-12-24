@@ -403,6 +403,8 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     for (const c of list) {
       const also = carried[1 - side].filter((d) => d.from === c.from && (hasText(d.part, c.part) || hasText(c.part, d.part)));
       if (also.some((d) => d.to !== c.to && [c, d].every((x) => there(x.to, d.part.length < c.part.length ? d.part : c.part)))) twice.add(c.from);
+      // The other version edited right beside it: the merge kept it in both places.
+      if (there(c.from, c.part) && there(c.to, c.part)) twice.add(c.from);
       const was = flat0(inBase.get(c.from)!.text);
       const now = other.has(c.from) ? flat0(other.get(c.from)!.text) : was;
       if (!also.length && own.has(c.from) && now !== was && now !== flat0(own.get(c.from)!.text) && !hasText(now, c.part) && there(c.to, c.part) && !hasText(flat0(other.get(c.to)?.text), c.part)) twice.add(c.from);
