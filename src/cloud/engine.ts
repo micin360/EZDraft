@@ -19,13 +19,13 @@
  */
 import * as Y from 'yjs';
 import type { Gone, PutAway, watchParagraphs } from './paragraphs';
-import { putAlts } from './putalts';
+import { putAlts, type PutFrom } from './putalts';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { keptNoteImages, notePictures } from '../notedoc';
 import { type Alt, Block, cleanAlt, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
-import { valueConflictId } from '../conflicts';
+import { valueConflictId, valueHash } from '../conflicts';
 import { textDiff } from '../revisions';
 import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
@@ -1059,17 +1059,21 @@ export class SyncEngine {
     const paras = this.concurrent?.paras;
     const inScript = by.size ? paras?.shownAs() : undefined;
     // (A device that only reads: the entries are read when there is anything to look for.)
-    let all: Map<string, Set<string>> | undefined;
+    let all: Map<string, Map<string, PutFrom>> | undefined;
     for (const [b, whole] of by) {
       const isShown = inScript?.get(b);
       const list = whole.filter((x) => !isShown?.(x.id, x.a) || void hide(x.id, gone, b));
-      if (new Set(list.map((x) => x.a.text)).size === list.length) continue;
+      if (list.length < 2) continue;
       const put = paras ? paras.putIds(b) : (all ??= putAlts(this.doc)).get(b);
-      if (!put) continue;
-      const rank = (x: { id: string; a: Record<string, unknown> }) => (put.has(x.id) ? 2 : 0) + (x.a.src ? 0 : 1);
+      if (!put?.size) continue;
+      // (As it was put away, nothing written into it since.)
+      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.o && valueHash(wellFormed(String(x.a.text))) === put.get(x.id)!.h;
+      const rank = (x: (typeof list)[number]) => (put.has(x.id) ? (asPut(x) ? 4 : 2) : 0) + (x.a.src ? 0 : 1);
       const shown: typeof list = [];
       for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
-        const first = put.has(x.id) && shown.find(({ a }) => a.type === x.a.type && a.text === x.a.text && stableStringify(a.fm ?? []) === stableStringify(x.a.fm ?? []));
+        // (Of the same text put away by both: words that came to one of them since are its newer version.)
+        const newer = (y: (typeof list)[number]) => asPut(x) && !asPut(y) && put.get(y.id)?.o === put.get(x.id)!.o;
+        const first = put.has(x.id) && shown.find((y) => (y.a.type === x.a.type && y.a.text === x.a.text && stableStringify(y.a.fm ?? []) === stableStringify(x.a.fm ?? [])) || newer(y));
         if (first) hide(x.id, out, first.id);
         else shown.push(x);
       }

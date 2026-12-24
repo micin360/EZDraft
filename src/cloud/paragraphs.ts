@@ -31,7 +31,7 @@ import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
-import { GONE_PARAS, idsPut, restoredId } from './putalts';
+import { GONE_PARAS, idsPut, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
 
 export { GONE_PARAS };
@@ -720,9 +720,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return wrote;
   };
   /** The alternates of the paragraph `id` that switches put away or gave back – not saved by the user, nor edited into another. */
-  const putIds = (id: string): Set<string> => {
+  const putIds = (id: string): Map<string, PutFrom> => {
     readAll();
-    return idsPut([...(byId.get(id) ?? [])].flatMap((key) => (known.get(key)!.e!.s ? [[key, known.get(key)!.e!.s!.p] as const] : [])));
+    return idsPut([...(byId.get(id) ?? [])].flatMap((key) => {
+      const e = known.get(key)!.e!;
+      return e.s ? [[key, e.s.p, e.o, e.h] as const] : [];
+    }));
   };
   /**
    * Of the paragraphs whose text is an alternate taken in: whether an alternate is that very version, put away by
@@ -736,7 +739,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const key = m && m.parent === engine.blocks ? switchOn(m) : null;
       if (!m || !key) continue;
       const id = str(m.get('id'));
-      let put: Set<string> | undefined;
+      let put: ReadonlyMap<string, PutFrom> | undefined;
       const { g } = known.get(key)!.e!.s!;
       out.set(id, (x, a) => versionHash(str(a.type), str(a.text), a.fm) === g && (put ??= putIds(id)).has(x));
     }

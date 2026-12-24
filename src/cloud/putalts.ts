@@ -11,18 +11,25 @@ export const GONE_PARAS = 'pd';
 /** The alternate a lost switch becomes again: the same one on every device. */
 export const restoredId = (key: string) => conflictId(['alternate', key]).replace(/^mc/, 'av');
 
+/** What an alternate was put away from: the shared text (its id) and the hash of the words; '' = a lost switch's own. */
+export interface PutFrom {
+  o: string;
+  h: string;
+}
+
 /** The alternates of the switches in these entries: the one put away (`p`) and the lost switch's own. */
-export const idsPut = (list: readonly (readonly [key: string, p: string | undefined])[]): Set<string> => new Set(list.flatMap(([key, p]) => [restoredId(key), ...(p ? [p] : [])]));
+export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string])[]): Map<string, PutFrom> =>
+  new Map(list.flatMap(([key, p, o, h]): [string, PutFrom][] => [[restoredId(key), { o: '', h: '' }], ...(p ? [[p, { o: o ?? '', h }] as [string, PutFrom]] : [])]));
 
 /** By their paragraph – of a document only read (without `watchParagraphs`). */
-export function putAlts(doc: Y.Doc): Map<string, Set<string>> {
-  const by = new Map<string, [string, string | undefined][]>();
+export function putAlts(doc: Y.Doc): Map<string, Map<string, PutFrom>> {
+  const by = new Map<string, [string, string | undefined, string | undefined, string][]>();
   for (const [key, raw] of doc.getMap(GONE_PARAS).entries()) {
     if (!/^\d{1,16}:\d{1,16}\|/.test(key) || typeof raw !== 'string' || !raw.includes('"s":')) continue;
     try {
-      const e = JSON.parse(raw) as { i?: unknown; s?: { p?: unknown } } | null;
+      const e = JSON.parse(raw) as { i?: unknown; o?: unknown; h?: unknown; s?: { p?: unknown } } | null;
       if (typeof e?.i !== 'string' || !e.s || typeof e.s !== 'object') continue;
-      by.set(e.i, [...(by.get(e.i) ?? []), [key, typeof e.s.p === 'string' ? e.s.p : undefined]]);
+      by.set(e.i, [...(by.get(e.i) ?? []), [key, typeof e.s.p === 'string' ? e.s.p : undefined, typeof e.o === 'string' ? e.o : undefined, String(e.h ?? '')]]);
     } catch {
       /* unreadable: none */
     }
