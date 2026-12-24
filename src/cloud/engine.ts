@@ -2154,11 +2154,15 @@ export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'b
  */
 function splitOff(was: string, dom: readonly Block[], i: number, added: ReadonlySet<string>): { id: string; at: number } | null {
   const now = dom[i].text;
-  let { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
-  while (p < was.length && !was[p].trim()) p++; // (the space at the split)
-  const end = was.slice(p);
-  if (!end.trim() || now.endsWith(end)) return null;
-  for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at: p };
+  const { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
+  let q = p;
+  while (q < was.length && !was[q].trim()) q++;
+  // (The space at the split: with the end, or gone.)
+  for (const at of new Set([p, q])) {
+    const end = was.slice(at);
+    if (!end.trim() || now.endsWith(end)) continue;
+    for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at };
+  }
   return null;
 }
 

@@ -71,7 +71,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   /** Taken away by someone who had it on the screen. */
   const known = new Set<string>();
   const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
-  // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places).
+  // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places), and nothing
+  // written over what is not read yet (a split over it cannot say what it took).
   const once = seed % 3 === 0;
   const log: string[] = [start.blocks.map((b) => `${b.id}=${b.text}`).join(' ')];
   /** Places between whole characters. */
@@ -89,7 +90,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
     if (op < 0.4 || !b) {
       const v = all.filter((x) => x !== w)[int(people - 1)];
       give(w, v);
-      const reads = R() < 0.7; // (else its next edit is over what it has not read)
+      const reads = once || R() < 0.7; // (else its next edit is over what it has not read)
       if (reads) v.read();
       log.push(`${w.client} ⇒ ${v.client}${reads ? '' : ' (nečte)'}`);
       continue;
