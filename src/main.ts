@@ -53,7 +53,7 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { announce, showNote, startAnnouncer } from './announce';
+import { announce, startAnnouncer } from './announce';
 import { blockNativeMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
@@ -161,6 +161,8 @@ captureErrors();
 // Before anything can be said: the regions screen readers listen to (#598, D-211).
 startAnnouncer();
 if (isTauri()) blockNativeMenu();
+/** The save error said last to screen readers (updateTitle). */
+let saveErrorSaid = '';
 initTheme();
 applyIcons();
 
@@ -1792,7 +1794,7 @@ np('#notice-download').addEventListener('click', () => {
   if (!d) return;
   downloadNow(d.name, d.content);
   np('#notice-download').textContent = 'Stáhnout znovu';
-  np('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
+  noticeSay(`Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`);
 });
 
 // A backup with changes that aren't in its file (#66): its content opened unsaved (the file untouched) …
@@ -2928,7 +2930,6 @@ function updateTitle() {
   if (store.error && !cloud.isGuest && store.error !== saveErrorSaid) announce(`Neuloženo: ${store.error}`, { urgent: true });
   if (store.error || !store.pending) saveErrorSaid = store.error || '';
 }
-let saveErrorSaid = '';
 
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {

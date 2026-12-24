@@ -4,11 +4,14 @@
  * ancestors stay too (an element moved in the page loses the focus); everything else is replaced.
  */
 
-/** The elements from `el` up to the child of `root`, outermost first; null = not inside `root`. */
-function path(el: Element, root: Element | null): Element[] | null {
+/** The elements from `el` up to one of `tops`, outermost first; null = inside none of them. */
+function path(el: Element, tops: Element[]): Element[] | null {
   const out: Element[] = [];
-  for (let n: Element | null = el; n && n !== root; n = n.parentElement) out.unshift(n);
-  return out.length && out[0].parentElement === root ? out : null;
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    out.unshift(n);
+    if (tops.includes(n)) return out;
+  }
+  return null;
 }
 
 /** `el` gets the attributes of `from`; those in `skip` stay as they are. */
@@ -23,9 +26,9 @@ function copyAttrs(el: Element, from: Element, skip: readonly string[]) {
  * don't lie equally deep in the same elements): everything is replaced.
  */
 export function swapKeeping(root: Element, fresh: Element[], keep: Element | null, its: Element | null, skip: readonly string[] = []): boolean {
-  const old = keep && path(keep, root);
-  const now = its && path(its, null);
-  if (!old || !now || old.length !== now.length || !fresh.includes(now[0]) || old.some((el, i) => el.tagName !== now[i].tagName)) {
+  const old = keep && path(keep, [...root.children]);
+  const now = its && path(its, fresh);
+  if (!old || !now || old.length !== now.length || old.some((el, i) => el.tagName !== now[i].tagName)) {
     root.replaceChildren(...fresh);
     return false;
   }

@@ -150,16 +150,14 @@ eq('the timeline\'s scroller is the one in the page', board['scroll'] === host.q
 }
 
 // The story's order.
-board['byStory'] = true;
-board['renderMain']();
+board['setOrder']('story');
 await go(A.id);
 eq('by the story: Alt+→ – the same element', await kept('ArrowRight', { altKey: true }), same);
 eq('… the help above the places is there once', host.querySelectorAll('.tl-chrono-help').length, 1);
 
 for (const story of [false, true]) {
-  board['byStory'] = story;
+  board['setOrder'](story ? 'story' : 'script');
   board['setMode']('acts');
-  board['renderMain']();
   await settle();
   await go(B.id);
   const list = () => [...el(B.id).parentElement!.querySelectorAll<HTMLElement>('.ab-card')].map((x) => x.dataset.id);
@@ -168,8 +166,7 @@ for (const story of [false, true]) {
   eq(`acts${story ? ' by the story' : ''}: Alt+${k} – the same element, the focus never left it`, await kept(k, { altKey: true }), same);
   eq('… at its new place, the result said', [list().indexOf(B.id) !== o0.indexOf(B.id), list().length, live().includes('Zrada')], [true, o0.length, true]);
 }
-board['byStory'] = false;
-board['renderMain']();
+board['setOrder']('script');
 await go(B.id);
 eq('acts: Alt+→ to the next act – the same element', [await kept('ArrowRight', { altKey: true }), el(B.id).closest<HTMLElement>('.ab-list')!.dataset.act], [same, '1']);
 
