@@ -1,18 +1,21 @@
 /**
  * The last versions of a Drive project this device's work was made from (#641, D-230): when another device's
  * save overwrote this one's (or the other way round), the two are merged against the version both come from.
+ * Only a store of contents – that a version is here never means the work on hand contains it.
  *
- *   hist:drive:<uid>:<file>  the versions, newest first (big data: URLs replaced by their hash)
- *   himg:drive:<uid>:<file>  those data: URLs, each once
+ *   hist:drive:<uid>:<file>       the versions, newest first (without their contents)
+ *   hver:drive:<uid>:<file>:<id>  one content, its big data: URLs replaced by their hash
+ *   himg:drive:<uid>:<file>       those data: URLs, each once
  *
- * Limited per project (HISTORY_MAX_CHARS with the pictures counted): a big project keeps fewer – a missing
- * version ends as a conflict copy, never as a silent loss.
+ * Limited per project (HISTORY_MAX_CHARS with the pictures counted) and altogether (sweepHistory): a big project
+ * keeps fewer – a missing version ends as a conflict copy, never as a silent loss.
  */
 import { valueHash } from '../conflicts';
 import { contentId, type Line, readLine } from './drivelineage';
 import { db, keysWithPrefix } from './db';
 
 export const historyKey = (uid: string, fileId: string) => `hist:drive:${uid}:${fileId}`;
+const versionKey = (uid: string, fileId: string, h: string) => `hver:drive:${uid}:${fileId}:${h}`;
 export const historyImagesKey = (uid: string, fileId: string) => `himg:drive:${uid}:${fileId}`;
 const HISTORY_MAX = 12;
 const HISTORY_MAX_CHARS = 16_000_000;
@@ -23,8 +26,9 @@ export function setHistoryCapForTests(n = HISTORY_MAX_CHARS) {
 }
 
 interface Entry extends Line {
-  body: string;
-  /** Hashes of the data: URLs left out of `body`. */
+  /** Characters of its content without the pictures. */
+  size: number;
+  /** Hashes of the data: URLs left out of it. */
   img: string[];
 }
 /** A version known on this device, its content read when needed. */
@@ -47,7 +51,7 @@ function pack(content: string): { body: string; images: Map<string, string> } {
 
 const entriesOf = (row: { info?: unknown } | undefined): Entry[] => {
   const list = (row?.info as { list?: unknown } | undefined)?.list;
-  return Array.isArray(list) ? (list as Entry[]).filter((e) => typeof e?.body === 'string' && Array.isArray(e.img) && !!readLine(e)) : [];
+  return Array.isArray(list) ? (list as Entry[]).filter((e) => typeof e?.size === 'number' && Array.isArray(e.img) && !!readLine(e)) : [];
 };
 const imagesOf = (row: { info?: unknown } | undefined) => ((row?.info as { images?: Record<string, string> } | undefined)?.images ?? {}) as Record<string, string>;
 
@@ -56,12 +60,14 @@ export async function pushHistory(uid: string, fileId: string, add: (Line & { co
   if (!add.length) return;
   const old = entriesOf(await db.docs.get(historyKey(uid, fileId)));
   const fresh = new Map<string, string>();
+  const bodies = new Map<string, string>();
   const list: Entry[] = [];
   for (const a of add) {
     if (list.some((e) => e.h === a.h)) continue;
     const { body, images } = pack(a.content);
     for (const [k, v] of images) fresh.set(k, v);
-    list.push({ h: a.h, seen: a.seen, anc: a.anc, body, img: [...images.keys()] });
+    bodies.set(a.h, body);
+    list.push({ h: a.h, seen: a.seen, anc: a.anc, ...(a.raw ? { raw: true } : {}), size: body.length, img: [...images.keys()] });
   }
   for (const e of old) if (!list.some((x) => x.h === e.h)) list.push(e);
   const had = new Set(old.flatMap((e) => e.img));
@@ -75,13 +81,16 @@ export async function pushHistory(uid: string, fileId: string, add: (Line & { co
     const more = e.img.filter((k) => !used.has(k));
     // A picture lost = the version can't be put together again.
     if (more.some((k) => get(k) === undefined)) continue;
-    size += e.body.length + more.reduce((n, k) => n + get(k)!.length, 0);
+    size += e.size + more.reduce((n, k) => n + get(k)!.length, 0);
     if (size > maxChars) break;
     for (const k of more) used.add(k);
     kept.push(e);
   }
   const now = Date.now();
-  await db.docs.put({ key: historyKey(uid, fileId), info: { list: kept }, updatedAt: now });
+  await db.docs.put({ key: historyKey(uid, fileId), info: { list: kept, size: Math.min(size, maxChars) }, updatedAt: now });
+  const stays = new Set(kept.map((e) => e.h));
+  for (const [h, body] of bodies) if (stays.has(h)) await db.docs.put({ key: versionKey(uid, fileId, h), content: body, updatedAt: now });
+  await db.docs.bulkDelete(old.filter((e) => !stays.has(e.h)).map((e) => versionKey(uid, fileId, e.h)));
   if (used.size !== Object.keys(row).length || [...used].some((k) => row[k] === undefined)) {
     if (used.size) await db.docs.put({ key: historyImagesKey(uid, fileId), info: { images: Object.fromEntries([...used].map((k) => [k, get(k)!])) }, updatedAt: now });
     else await db.docs.delete(historyImagesKey(uid, fileId));
@@ -95,9 +104,12 @@ export async function readHistory(uid: string, fileId: string): Promise<Known[]>
       h: e.h,
       seen: e.seen,
       anc: e.anc,
+      ...(e.raw ? { raw: true } : {}),
       content: async () => {
+        const body = (await db.docs.get(versionKey(uid, fileId, e.h)).catch(() => undefined))?.content;
+        if (body === undefined) return null;
         const images = e.img.length ? imagesOf(await db.docs.get(historyImagesKey(uid, fileId)).catch(() => undefined)) : {};
-        const s = e.body.replace(HOLE, (m, k: string) => (images[k] === undefined ? m : `"${images[k]}"`));
+        const s = body.replace(HOLE, (m, k: string) => (images[k] === undefined ? m : `"${images[k]}"`));
         // Exactly what it was, or not used at all.
         return (await contentId(s)) === e.h ? s : null;
       },
@@ -107,11 +119,24 @@ export async function readHistory(uid: string, fileId: string): Promise<Known[]>
   }
 }
 
+/** Drops a project's versions – inside the caller's transaction over `docs` or alone. */
+export async function dropHistory(uid: string, fileId: string): Promise<void> {
+  const list = entriesOf(await db.docs.get(historyKey(uid, fileId)));
+  await db.docs.bulkDelete([historyKey(uid, fileId), historyImagesKey(uid, fileId), ...list.map((e) => versionKey(uid, fileId, e.h))]);
+}
+
 const SWEEP_MS = 30 * 24 * 3600_000;
-/** Versions of projects not saved here for 30 days are dropped (Drive keeps its revisions about as long). */
-export async function sweepHistory(uid: string, now = Date.now()): Promise<void> {
+const ALL_MAX_CHARS = 64_000_000;
+/** Versions of projects not saved here for 30 days are dropped (Drive keeps its revisions about as long), and the oldest projects' above the limit for all. */
+export async function sweepHistory(uid: string, now = Date.now(), max = ALL_MAX_CHARS): Promise<void> {
+  const all: { fileId: string; at: number; size: number }[] = [];
   for (const key of await keysWithPrefix(historyKey(uid, ''))) {
     const row = await db.docs.get(key);
-    if (row && now - row.updatedAt > SWEEP_MS) await db.docs.bulkDelete([key, historyImagesKey(uid, key.slice(historyKey(uid, '').length))]);
+    if (row) all.push({ fileId: key.slice(historyKey(uid, '').length), at: row.updatedAt, size: Number((row.info as { size?: unknown } | undefined)?.size) || 0 });
+  }
+  let total = 0;
+  for (const x of all.sort((a, b) => b.at - a.at)) {
+    total += x.size;
+    if (now - x.at > SWEEP_MS || total > max) await db.transaction('rw', db.docs, () => dropHistory(uid, x.fileId));
   }
 }

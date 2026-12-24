@@ -13,7 +13,7 @@
  *                               all windows; for a local file each window keeps its own base in memory
  *                               and this row only signals another window's write – F9, D-070)
  *                               (a Drive project's `info` = the line it is made from, D-230, local/drivelineage.ts)
- *                sent:drive:<uid>:<file>  the content being uploaded (D-082); hist: / himg:drive:<uid>:<file>
+ *                sent:drive:<uid>:<file>  the content being uploaded (D-082); hist: / hver: / himg:drive:<uid>:<file>
  *                               the last versions this device's work was made from (local/drivehistory.ts);
  *                               verify:drive:<uid>:<file> Drive to be asked once whether it still has the last
  *                               save; lost:drive:<uid>:<file> overwritten saves not found on Drive, told (D-230)

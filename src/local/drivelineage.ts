@@ -23,6 +23,8 @@ export interface Line {
   h: string;
   seen: Seen;
   anc: string[];
+  /** Its content wasn't what the file's marks said (or there were none): only its id tells where it went, never `seen`. */
+  raw?: boolean;
 }
 /** A writer's own last write as marked on the file. */
 export interface Slot {
@@ -39,12 +41,12 @@ export interface Marks {
 }
 /**
  * What the content on Drive is made from. `trusted` false = the content isn't what the marks say (written by
- * something else – a file uploaded by hand): nothing can be told. `partial` = only its line of versions is
- * known, not every write it contains.
+ * something else – a file uploaded by hand, also an earlier version put back on purpose): nothing can be told.
  */
 export interface Lineage extends Line {
   trusted: boolean;
-  partial?: boolean;
+  /** Writers whose own mark is on the file: one missing in `seen` was overwritten, not forgotten. */
+  marked: string[];
 }
 
 const HEAD = 'aidraftH';
@@ -138,31 +140,34 @@ export function writeMarks(before: Marks, w: string, write: Line & { n: number; 
   return props;
 }
 
-/** The marks speak of this content. */
-export const describes = (m: Marks, h: string): boolean => m.head?.h === h || m.slots.some((s) => s.h === h);
-
 /** What the content with the id `h` on a file with these marks is made from. */
 export function lineageOf(m: Marks, h: string): Lineage {
-  if (m.head?.h === h) return { h, seen: m.seen, anc: m.slots.find((s) => s.h === h)?.anc ?? [], trusted: true };
-  const s = m.slots.find((x) => x.h === h);
-  if (s) return { h, seen: { [s.w]: { n: s.n, h: s.h } }, anc: s.anc, trusted: true, partial: true };
-  return { h, seen: m.seen, anc: [], trusted: false };
-}
-
-/** The version `x` is one of those `l` was made from (or that one itself); never known for sure = as if it was (`trusted` false). */
-export function contains(l: Lineage, x: Line): boolean {
-  if (!l.trusted || x.h === l.h || l.anc.includes(x.h)) return true;
-  // A writer dropped from a full list hasn't written for 16 others: long contained.
-  const full = Object.keys(l.seen).length >= MAX_WRITERS;
-  return Object.entries(x.seen).every(([w, s]) => covers(l.seen, w, s.n, s.h) || (full && !l.partial && !l.seen[w]));
+  const marked = m.slots.map((x) => x.w);
+  if (m.head?.h === h) return { h, seen: m.seen, anc: m.slots.find((s) => s.h === h)?.anc ?? [], trusted: true, marked };
+  return { h, seen: m.seen, anc: [], trusted: false, raw: true, marked };
 }
 
 /**
- * Overwritten writes: marked on the file, not contained in `have` (what the version on hand contains) nor
- * among the versions `known` it was made from. One another of them was made from is left out (it comes with it).
+ * The version `x` is one of those `l` was made from (or that one itself); never known for sure = as if it was
+ * (`trusted` false). `own` = this device's writer.
  */
-export function overwritten(m: Marks, have: Seen, known: Iterable<string> = []): Slot[] {
-  const ids = new Set(known);
+export function contains(l: Lineage, x: Line, own = ''): boolean {
+  if (!l.trusted || x.h === l.h || l.anc.includes(x.h)) return true;
+  // Known by its id only: not among the versions named = not contained, unless older ones are left out there.
+  if (x.raw) return l.anc.length >= MAX_ANC;
+  // A writer dropped from a full list hasn't written for 16 others: long contained. Never said of this device's
+  // own writes, nor of a writer whose mark is still there (a contained one's goes with it).
+  const full = Object.keys(l.seen).length >= MAX_WRITERS;
+  return Object.entries(x.seen).every(([w, s]) => covers(l.seen, w, s.n, s.h) || (full && !l.seen[w] && w !== own && !l.marked.includes(w)));
+}
+
+/**
+ * Overwritten writes: marked on the file, not contained in `have` (what the version on hand contains), not one of
+ * the versions `made` it was made from, nor `lost` (looked for in vain). One another of them was made from is left
+ * out (it comes with it).
+ */
+export function overwritten(m: Marks, have: Seen, made: Iterable<string> = [], lost: Iterable<string> = []): Slot[] {
+  const ids = new Set([...made, ...lost]);
   const out = m.slots.filter((s) => !covers(have, s.w, s.n, s.h) && !ids.has(s.h));
   return out.filter((s) => !out.some((o) => o !== s && o.anc.includes(s.h) && !s.anc.includes(o.h)));
 }
@@ -174,7 +179,7 @@ export function nextN(w: string, m: Marks, ...seen: (Seen | undefined)[]): numbe
 
 /** A row's record of its line (kept in `info`); null = none or unreadable. */
 export function readLine(info: unknown): (Line & { plus?: Seen; rev?: string }) | null {
-  const x = info as { h?: unknown; seen?: unknown; anc?: unknown; plus?: unknown; rev?: unknown } | null | undefined;
+  const x = info as { raw?: unknown; h?: unknown; seen?: unknown; anc?: unknown; plus?: unknown; rev?: unknown } | null | undefined;
   if (!x || typeof x.h !== 'string' || !x.seen || typeof x.seen !== 'object' || !Array.isArray(x.anc)) return null;
-  return { h: x.h, seen: x.seen as Seen, anc: x.anc.filter((a): a is string => typeof a === 'string'), ...(x.plus ? { plus: x.plus as Seen } : {}), ...(typeof x.rev === 'string' && x.rev ? { rev: x.rev } : {}) };
+  return { h: x.h, seen: x.seen as Seen, anc: x.anc.filter((a): a is string => typeof a === 'string'), ...(x.raw === true ? { raw: true } : {}), ...(x.plus ? { plus: x.plus as Seen } : {}), ...(typeof x.rev === 'string' && x.rev ? { rev: x.rev } : {}) };
 }

@@ -13,6 +13,7 @@ const { SyncQueue, syncQueue, NotReady } = await import('../src/local/syncqueue'
 const { deliverDriveSnapshot, ProjectStore } = await import('../src/store');
 const L = await import('../src/local/drivelineage');
 const H = await import('../src/local/drivehistory');
+const { DriveError } = await import('../src/cloud/drive');
 const { connectivity } = await import('../src/local/connectivity');
 const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE } = await import('../src/conflicts');
 void viewConflict;
@@ -201,12 +202,13 @@ async function interleave(devices: Device[], order: number[], crash?: { device: 
         pump();
       });
       setCurrentAccount(d.uid);
-      if (what === crash?.after) seenUpload = true;
+      // 'answer' = ended at the first request after the upload's answer (all its rows written).
+      if (what === (crash?.after === 'answer' ? 'upload' : crash?.after)) seenUpload = true;
     };
     const io = d.drive.io(gate);
     const upload = io.upload;
     // Ended right after Drive carried the upload out: nothing of the answer reaches the device.
-    if (crash?.device === i)
+    if (crash?.device === i && crash.after === 'upload')
       io.upload = async (...a) => {
         await upload(...a);
         d.dead = true;
@@ -239,13 +241,17 @@ async function interleave(devices: Device[], order: number[], crash?: { device: 
   await Promise.all(jobs);
 }
 
-/** Every device looks at Drive once more, as at its next edit, and the ended ones start again. */
-async function nextLook(devices: Device[]) {
+/** The ended ones start again: what waits in the outbox is delivered, nothing is edited. */
+async function restart(devices: Device[]) {
   for (const d of devices) {
     setCurrentAccount(d.uid);
     d.dead = false;
     await d.settle(d.drive.io());
   }
+}
+/** Every device looks at Drive once more, as at its next edit. */
+async function nextLook(devices: Device[]) {
+  await restart(devices);
   for (const [i, d] of devices.entries()) {
     setCurrentAccount(d.uid);
     await d.type(`po${i}`);
@@ -258,9 +264,10 @@ async function nextLook(devices: Device[]) {
   }
 }
 
-async function scenario(n: number, order: number[], o: { rounds?: number; same?: boolean; crash?: { device: number; after: string } } = {}) {
+async function scenario(n: number, order: number[], o: { rounds?: number; same?: boolean; crash?: { device: number; after: string }; hideBase?: boolean } = {}) {
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
+  if (o.hideBase) drive.hidden.add(drive.content);
   const devices = Array.from({ length: n }, (_x, i) => new Device(`u${i}`, drive, id, o.same ? 'b2' : `b${i + 2}`));
   for (const d of devices) await d.open();
   const words: string[] = [];
@@ -313,11 +320,12 @@ function* orders(a: number, b: number): Generator<number[]> {
     const { drive, devices, words } = await scenario(2, o, { same: true });
     const p = normalizeProject(JSON.parse(drive.content));
     if (p.mergeConflicts?.length) marks++;
-    if (missing(words, drive.content).length) bad.push(o.join(''));
+    const left = await db.sync_queue.where('key').equals(devices[0].id).count();
+    if (missing(words, drive.content).length || twice(words, drive.content).length || left) bad.push(`${o.join('')}: ${missing(words, drive.content)} / ${twice(words, drive.content)} / ${left}`);
     await nextLook(devices);
-    for (const d of devices) if (missing(words, d.cur).length) bad.push(`${o.join('')} ${d.uid}`);
+    for (const d of devices) if (missing(words, d.cur).length || twice(words, d.cur).length) bad.push(`${o.join('')} ${d.uid}`);
   }
-  eq('two devices, the same paragraph: both texts stay in every order (a usual conflict)', [bad, marks > 0], [[], true]);
+  eq('two devices, the same paragraph: both texts stay in every order, each once (a usual conflict)', [bad.slice(0, 5), marks > 0], [[], true]);
 }
 {
   // Several saves in a row, each time overlapping otherwise.
@@ -367,19 +375,62 @@ function rnd(seed: number) {
 }
 
 // ------------------------------------------------------------------ ended between the upload and the check
-{
+for (const after of ['upload', 'answer', 'revision']) {
   const bad: string[] = [];
   for (const o of orders(4, 4)) {
     for (const device of [0, 1]) {
-      const { drive, devices, words, id } = await scenario(2, o, { crash: { device, after: 'upload' } });
+      const { drive, devices, words, id } = await scenario(2, o, { crash: { device, after } });
       const left = await db.sync_queue.where('key').equals(id).and((i) => i.uid === `u${device}`).count();
-      if (!left) bad.push(`${o.join('')}/${device}: nothing left in the outbox`);
+      if (!left && devices[device].dead) bad.push(`${o.join('')}/${device}: nothing left in the outbox`);
+      await restart(devices);
+      if (missing(words, drive.content).length || twice(words, drive.content).length) bad.push(`${o.join('')}/${device} started: ${missing(words, drive.content)} / ${twice(words, drive.content)}`);
       await nextLook(devices);
       if (missing(words, drive.content).length || twice(words, drive.content).length) bad.push(`${o.join('')}/${device}: ${missing(words, drive.content)} / ${twice(words, drive.content)}`);
       for (const d of devices) if (missing(words, d.cur).length) bad.push(`${o.join('')}/${device} ${d.uid}`);
     }
   }
-  eq('a device ended right after its upload: finished at its next start, nothing lost, nothing twice', bad.slice(0, 5), []);
+  eq(`a device ended after its ${after}: finished at its next start without an edit, nothing lost, nothing twice`, bad.slice(0, 5), []);
+}
+{
+  const bad: string[] = [];
+  for (let s = 1; s <= 60; s++) {
+    const r = rnd(s + 500);
+    const o = Array.from({ length: 30 }, () => Math.floor(r() * 3));
+    const { drive, devices, words } = await scenario(3, o, { same: s % 2 === 0, crash: { device: s % 3, after: s % 4 < 2 ? 'upload' : 'answer' } });
+    await restart(devices);
+    if (missing(words, drive.content).length || twice(words, drive.content).length) bad.push(`seed ${s} started: ${missing(words, drive.content)} / ${twice(words, drive.content)}`);
+    await nextLook(devices);
+    for (const d of devices) if (missing(words, d.cur).length || twice(words, d.cur).length) bad.push(`seed ${s} ${d.uid}: ${missing(words, d.cur)} / ${twice(words, d.cur)}`);
+  }
+  eq('three devices, one of them ended, also all in the same paragraph: nothing lost, nothing twice', bad.slice(0, 5), []);
+}
+{
+  // The version both come from is on the devices only (Drive doesn't list its revision).
+  const bad: string[] = [];
+  for (const o of orders(4, 4)) {
+    const { drive, words } = await scenario(2, o, { hideBase: true });
+    const copies = (normalizeProject(JSON.parse(drive.content)).mergeConflicts ?? []).filter((c) => c.kind === 'copy').length;
+    if (missing(words, drive.content).length || twice(words, drive.content).length || copies) bad.push(`${o.join('')}: ${missing(words, drive.content)} / ${copies}`);
+  }
+  eq('the common version only kept on the device: merged against it, no conflict copy', bad.slice(0, 5), []);
+}
+{
+  // The device refuses to keep earlier versions (storage full): the save itself is still recorded and delivered.
+  const refuse = (key: string) => {
+    if (/^(hist|hver):/.test(key)) throw new Error('QuotaExceededError');
+  };
+  const creating = (key: unknown) => refuse(String(key));
+  db.docs.hook('creating', creating);
+  const bad: string[] = [];
+  for (const o of orders(4, 4)) {
+    if (o[0]) continue;
+    const { drive, devices, words, id } = await scenario(2, o);
+    if (missing(words, drive.content).length || (await db.sync_queue.where('key').equals(id).count())) bad.push(o.join(''));
+    if (await getDoc(H.historyKey('u0', id))) bad.push('history kept');
+    void devices;
+  }
+  db.docs.hook('creating').unsubscribe(creating);
+  eq('earlier versions can’t be kept on the device: still nothing lost', bad.slice(0, 5), []);
 }
 
 /** The first two devices overlap: 0 uploads, then 1 goes over it. */
@@ -454,6 +505,154 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   function textFrom(p: Project) {
     return JSON.stringify(p);
   }
+}
+
+{
+  // Found, but what it was made from is nowhere: kept whole as a copy.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  const io = drive.io();
+  const upload = io.upload;
+  let once = true;
+  io.upload = async (i, c, p) => {
+    if (once) {
+      once = false;
+      await writeOver(drive, edit(start, 'b4', 'NEZNAMY'), 'b3', 'CIZI');
+    }
+    return upload(i, c, p);
+  };
+  await a.settle(io);
+  eq('overwritten, its ancestor unknown: kept whole as a conflict copy', [io.copies.length, textOf(io.copies[0]).includes('CIZI'), missing(['MOJE'], drive.content), await db.sync_queue.where('key').equals(id).count()], [1, true, [], 0]);
+}
+{
+  // Another account signs in while the common version is being looked for: nothing written with its access.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  drive.hidden.add(drive.content);
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  await a.settle(drive.io());
+  await writeOver(drive, start, 'b3', 'CIZI');
+  await db.docs.delete(H.historyKey('u0', id));
+  await a.type('DALSI');
+  const io = drive.io();
+  const revisions = io.revisions!;
+  io.revisions = async (f) => {
+    setCurrentAccount('jiny');
+    return revisions(f);
+  };
+  const before = drive.revs.length;
+  const ok = await a.deliver(io);
+  eq('another account signed in during the search: no copy, no upload, the work waits', [ok, last instanceof NotReady, io.copies.length, drive.revs.length - before, await db.sync_queue.where('key').equals(id).count()], [false, true, 0, 0, 1]);
+  setCurrentAccount('u0');
+}
+{
+  // A version only kept on this device is no proof that the work contains it (a merge given up by the user).
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const [a, b] = [new Device('u0', drive, id, 'b2'), new Device('u1', drive, id, 'b3')];
+  await a.open();
+  await b.open();
+  setCurrentAccount('u0');
+  await a.type('PREPSANE');
+  await a.settle(drive.io());
+  const lost = { h: await L.contentId(drive.content), seen: {}, anc: [await L.contentId(start)], content: drive.content };
+  // b goes over it and ends; the version is in its history, but not in its work.
+  const seen = L.parseMarks(drive.props);
+  await writeOver(drive, start, 'b4', 'TRETI');
+  await putDoc({ key: `base:drive:u1:${id}`, content: drive.content, version: String(drive.version), info: { h: await L.contentId(drive.content), seen: { djinezz: { n: 1, h: (await L.contentId(drive.content)).slice(0, 3) } }, anc: [await L.contentId(start)] } });
+  b.cur = drive.content;
+  await db.transaction('rw', db.docs, () => H.pushHistory('u1', id, [lost]));
+  setCurrentAccount('u1');
+  await b.type('DAL');
+  await b.settle(drive.io());
+  eq('a version in the device’s history that the work doesn’t contain is still brought back', [seen.slots.length, missing(['PREPSANE', 'TRETI', 'DAL'], drive.content)], [1, []]);
+}
+{
+  // The answer to the upload already shows another device's write over it.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  const io = drive.io();
+  let once = true;
+  io.upload = async (_i, c, p) => {
+    drive.write(c, p);
+    if (once) {
+      once = false;
+      await writeOver(drive, start, 'b3', 'HNED');
+    }
+    return drive.meta();
+  };
+  const ok = await a.settle(io);
+  eq('the upload’s answer has a newer write over it: merged in the same delivery', [ok, missing(['MOJE', 'HNED'], drive.content), twice(['MOJE', 'HNED'], drive.content), missing(['HNED'], a.cur)], [true, [], [], []]);
+}
+{
+  // One of the revisions can't be read any more: the search goes on.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  const io = drive.io();
+  const upload = io.upload;
+  let bad = '';
+  io.upload = async (i, c, p) => {
+    if (!bad) {
+      await writeOver(drive, start, 'b3', 'CIZI');
+      // The same size as the one looked for: asked first, gone.
+      drive.write(drive.content.replace('CIZI', 'XXXX'));
+      bad = drive.revs[drive.revs.length - 1].id;
+    }
+    return upload(i, c, p);
+  };
+  const revision = io.revision!;
+  let refused = 0;
+  io.revision = async (f, r) => {
+    if (r !== bad) return revision(f, r);
+    refused++;
+    throw new DriveError('Revize není.', 404);
+  };
+  await a.settle(io);
+  eq('one revision refused for good: the others are still looked through', [refused > 0, missing(['MOJE', 'CIZI'], drive.content)], [true, []]);
+}
+{
+  // Sixteen writers known on the file, a new device's first save overwritten by one that never saw it.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  for (let i = 0; i < 16; i++) {
+    const m = L.parseMarks(drive.props);
+    const c = edit(drive.content, 'b4', `z${i}.`);
+    const h = await L.contentId(c);
+    drive.write(c, L.writeMarks(m, L.writerId(`z${i}`, 'z'), { h, seen: m.seen, anc: [await L.contentId(drive.content)], n: 1, size: c.length }));
+  }
+  const m = L.parseMarks(drive.props);
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('NOVE');
+  await a.settle(drive.io());
+  const c = edit(start, 'b3', 'PLNY');
+  const h = await L.contentId(c);
+  drive.write(c, L.writeMarks(m, m.head!.w, { h, seen: m.seen, anc: [await L.contentId(start)], n: 2, size: new TextEncoder().encode(c).length }));
+  await a.type('DAL');
+  await a.settle(drive.io());
+  eq('a full list of writers never hides an overwritten save', [Object.keys(m.seen).length, missing(['NOVE', 'PLNY', 'DAL'], drive.content)], [16, []]);
 }
 
 // ------------------------------------------------------------------ the cost of a usual save; a file changed outside
@@ -605,6 +804,41 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   s3.retire();
 }
 {
+  // An earlier version put back by hand on drive.google.com: taken as it is, never undone by an opening.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const s1 = await storeFor('u10', drive);
+  await s1.open(id);
+  await s1.save('b2', 'STARSI');
+  await s1.flush(id);
+  s1.retire();
+  const older = drive.content;
+  const s2 = await storeFor('u11', drive);
+  await s2.open(id);
+  await s2.save('b3', 'ZRUSENE');
+  await s2.flush(id);
+  s2.retire();
+  drive.write(older);
+  const s3 = await storeFor('u11', drive);
+  await s3.open(id);
+  await s3.flush(id);
+  eq('an earlier version put back by hand stays: shown, nothing uploaded over it', [drive.content === older, missing(['STARSI', 'ZRUSENE'], JSON.stringify(s3.shown)), await db.sync_queue.where('key').equals(id).count()], [true, ['ZRUSENE'], 0]);
+  s3.retire();
+}
+{
+  // The file is gone when asked after the start: asked once, not at every start again.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  await putDoc({ key: `verify:drive:u12:${id}`, content: 'AAAAAAAA' });
+  const s = await storeFor('u12', drive, 20);
+  s.io.state = async () => {
+    throw new DriveError('Soubor není.', 404);
+  };
+  for (let i = 0; i < 100 && (await getDoc(`verify:drive:u12:${id}`)); i++) await wait(10);
+  eq('the check of a file that is gone isn’t repeated', await getDoc(`verify:drive:u12:${id}`), undefined);
+  s.retire();
+}
+{
   // The check a while after the last save: one request; overwritten = brought back without any edit.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
@@ -675,6 +909,26 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   await s.open(id);
   await s.flush(id);
   eq('… the next opening brings it back', missing(['VETEV', 'SOUBEZNE', 'ZNOVU', 'NENAJDE'], drive.content), []);
+  // Another device's write between the two readings: nothing written over it.
+  const read = s.io.read;
+  s.io.read = async (i) => {
+    const c = await read(i);
+    await writeOver(drive, drive.content, 'b4', 'MEZI', 'dmezizz');
+    return c;
+  };
+  const revs = drive.revs.length;
+  const r3 = await s.st.rewriteAt(`drive:${id}`, (c) => edit(c, 'b2', 'NE'));
+  s.io.read = read;
+  eq('… written between reading and writing: left alone', [r3, drive.revs.length - revs], ['changed', 1]);
+  s.io.upload = async (_i, c, p) => {
+    const was = drive.content;
+    drive.write(c, p);
+    await writeOver(drive, was, 'b3', 'NAD', 'dnadzzz');
+    return drive.meta();
+  };
+  const r4 = await s.st.rewriteAt(`drive:${id}`, (c) => edit(c, 'b2', 'POD'));
+  s.io.upload = upload;
+  eq('… the answer has another write over it: said', r4, 'raced');
   s.retire();
 }
 
@@ -711,6 +965,20 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   eq('marks: an overwritten save stays marked after 30 other writers', L.overwritten(m2, m2.seen).map((s) => s.w), ['dztrata']);
 }
 
+{
+  const id8 = (c: string) => c.repeat(8);
+  const full = Object.fromEntries(Array.from({ length: 16 }, (_x, i) => [L.writerId(`p${i}`, 'u'), { n: 5, h: 'AAA' }]));
+  const at = (marked: string[]) => ({ h: id8('B'), seen: full, anc: [], trusted: true, marked });
+  const x = { h: id8('C'), seen: { dnovyzz: { n: 1, h: 'CCC' } }, anc: [] };
+  eq('full list: a writer not in it is long contained – unless its mark is on the file or it is this device', [L.contains(at([]), x), L.contains(at(['dnovyzz']), x), L.contains(at([]), x, 'dnovyzz')], [true, false, false]);
+  eq('a version known by its id only: contained when named', [L.contains({ ...at([]), anc: [id8('D')] }, { h: id8('D'), seen: {}, anc: [], raw: true }), L.contains(at([]), { h: id8('D'), seen: {}, anc: [], raw: true })], [true, false]);
+  const none = L.parseMarks({});
+  eq('the next number is above one only noted on the device', [L.nextN('dnovyzz', none, { dnovyzz: { n: 7, h: 'CCC' } }), L.nextN('dnovyzz', none)], [8, 1]);
+  const slot = (w: string, h: string, anc: string[]) => ({ w, n: 1, h: id8(h), size: 1, anc: anc.map(id8) });
+  const two = { head: null, seen: {}, slots: [slot('dprvniz', 'E', []), slot('ddruhyz', 'F', ['E'])] };
+  eq('an overwritten save another one was made from comes with it; that one not found = looked for itself', [L.overwritten(two, {}).map((s) => s.w), L.overwritten(two, {}, [], [id8('F')]).map((s) => s.w)], [['ddruhyz'], ['dprvniz']]);
+}
+
 // ------------------------------------------------------------------ the versions kept on the device
 {
   const url = (c: string, n: number) => `data:image/png;base64,${c.repeat(n)}`;
@@ -733,15 +1001,23 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   await push(await v(100, 'B'));
   await push(await v(101, 'C'));
   const big = await H.readHistory('u9', 'h1');
-  const total = JSON.stringify([(await getDoc(H.historyKey('u9', 'h1')))!.info, (await getDoc(H.historyImagesKey('u9', 'h1')))!.info]).length;
+  const bodies = () => db.docs.where('key').startsWith('hver:drive:u9:h1:').toArray();
+  const total = JSON.stringify([(await getDoc(H.historyKey('u9', 'h1')))!.info, (await getDoc(H.historyImagesKey('u9', 'h1')))!.info, (await bodies()).map((r) => r.content)]).length;
+  eq('history: contents of dropped versions are deleted', (await bodies()).length, 2);
   eq('history: limited with the pictures counted – fewer versions of a big project', [big.length, total < 16_000, (await big[0].content())?.includes('"n":101')], [2, true, true]);
   H.setHistoryCapForTests(1000);
   await push(await v(102, 'D'));
-  eq('history: nothing fits – none kept, no pictures left', [(await H.readHistory('u9', 'h1')).length, await getDoc(H.historyImagesKey('u9', 'h1'))], [0, undefined]);
+  eq('history: nothing fits – none kept, no pictures left', [(await H.readHistory('u9', 'h1')).length, await getDoc(H.historyImagesKey('u9', 'h1')), (await bodies()).length], [0, undefined, 0]);
   H.setHistoryCapForTests();
   await push(await v(103, 'E'));
+  const other = await v(104, 'F');
+  await db.transaction('rw', db.docs, () => H.pushHistory('u9', 'h2', [other]));
+  await db.docs.update(H.historyKey('u9', 'h1'), { updatedAt: Date.now() - 1000 });
+  await H.sweepHistory('u9', Date.now(), 7000);
+  eq('history: above the limit for all projects the oldest one’s go', [(await H.readHistory('u9', 'h1')).length, (await H.readHistory('u9', 'h2')).length], [0, 1]);
+  await push(await v(103, 'E'));
   await H.sweepHistory('u9', Date.now() + 31 * 24 * 3600_000);
-  eq('history: dropped after 30 days without a save', [await getDoc(H.historyKey('u9', 'h1')), await getDoc(H.historyImagesKey('u9', 'h1'))], [undefined, undefined]);
+  eq('history: dropped after 30 days without a save', [await getDoc(H.historyKey('u9', 'h1')), await getDoc(H.historyImagesKey('u9', 'h1')), (await bodies()).length], [undefined, undefined, 0]);
 }
 
 void currentAccount;
