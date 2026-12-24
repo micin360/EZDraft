@@ -8,7 +8,7 @@ import { FirestoreTransport, renameCloudProject } from '../src/cloud/firestore';
 import { clientId, type Peer, type PresenceInfo, type TransportHandlers } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { writes } from '../src/cloud/writes';
-import { NotReady, SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
+import { NotReady, Refused, SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
 import { db, setCurrentAccount } from '../src/local/db';
 
@@ -307,6 +307,23 @@ await fast(async () => {
   await A.close();
 }, 10);
 
+// P5l. The device slept while a text was on its way: one more wait before the limit is told.
+await fast(async () => {
+  const A = await open('p5l');
+  let free!: () => void;
+  pipe.gate = new Promise((r) => (free = r));
+  A.type();
+  const real = performance.now.bind(performance);
+  setTimeout(() => (performance.now = () => real() + 3_600_000), 1_000);
+  const from = Date.now();
+  await A.q.flush();
+  within('P5l told after two waits, ms', A.st.at(-1)!.refused ? Date.now() - from : -1, 3_900, 9_000);
+  performance.now = real;
+  pipe.gate = null;
+  free();
+  await A.close();
+}, 10);
+
 // P5d. No answer to a read either: the connection, not the limit.
 await fast(async () => {
   const A = await open('p5d');
@@ -335,9 +352,15 @@ await fast(async () => {
   A.type();
   await A.q.flush();
   eq('P5e behind a large write of another project: no limit', [A.st.some((s) => s.refused), await queued('p5e')], [false, 1]);
+  // Its own time (3 minutes) has passed and still nothing is confirmed: the limit after all.
+  connectivity.report(true);
+  const real = performance.now.bind(performance);
+  performance.now = () => real() + 600_000;
+  await A.q.flush();
+  eq('P5e … nothing confirmed for longer than the large one may take: the limit, told', A.st.at(-1)!.refused?.code, 'resource-exhausted');
+  performance.now = real;
   pipe.gate = null;
   free();
-  connectivity.report(true);
   eq('P5e … then it goes', await until(async () => (A.q.flushSoon(), (await queued('p5e')) === 0), 3_000), true);
   await A.close();
 
@@ -445,6 +468,15 @@ await fast(async () => {
   shut = true;
   await q.flush();
   eq('P5j closed: the limit no more the reason', [was, q.refusedAs('yjs', 'p5j')], ['resource-exhausted', undefined]);
+  // Drive's refusal, which the user can do something about, is told before the limit.
+  shut = false;
+  q.register('drive-save', () => Promise.reject(new Refused('Disk je plný.', 60_000, 'plný', 'drive-full')));
+  await q.flush();
+  await q.enqueue('drive-save', 'p5j', 'x', false, 'u1');
+  await q.flush();
+  let st: QueueStatus | null = null;
+  q.subscribe((s) => (st = s))();
+  eq('P5j Drive full too: that is told', [q.refusedAs('yjs', 'p5j'), st!.refused?.code], ['resource-exhausted', 'drive-full']);
   await db.sync_queue.where('key').equals('p5j').delete();
 }
 

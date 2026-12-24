@@ -244,7 +244,7 @@ export class SyncQueue {
         this.refusedBy.delete(t);
         this.retryAt.delete(t);
         this.backoffs.delete(t);
-        this.status.refused = this.refusedBy.values().next().value ?? null;
+        this.status.refused = this.firstRefused();
       }
     } catch {
       /* ignore */
@@ -295,7 +295,7 @@ export class SyncQueue {
       this.retryAt.delete(t);
       this.backoffs.delete(t);
     }
-    this.status.refused = this.refusedBy.values().next().value ?? null;
+    this.status.refused = this.firstRefused();
     this.status.lastError = null;
     this.emit();
     this.wakes++;
@@ -309,6 +309,12 @@ export class SyncQueue {
   /** The code a target is refused for, if any. */
   refusedAs(kind: QueueKind, key: string): string | undefined {
     return this.refusedBy.get(`${kind}\u0000${key}`)?.code;
+  }
+
+  /** The refusal to be told: Drive's first – the user can do something about it. */
+  private firstRefused() {
+    const all = [...this.refusedBy.values()];
+    return all.find((r) => r.kind !== 'yjs') ?? all[0] ?? null;
   }
 
   /** When retryRefused last started a try (0 = never). */
@@ -416,7 +422,7 @@ export class SyncQueue {
     }
     for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
     for (const t of [...this.refusedBy.keys()]) if (!lanes.has(t)) this.refusedBy.delete(t);
-    this.status.refused = this.refusedBy.values().next().value ?? null;
+    this.status.refused = this.firstRefused();
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     const now = Date.now();
     for (const [t, groups] of lanes) {
@@ -508,8 +514,8 @@ export class SyncQueue {
         const [kind, key] = t.split('\u0000') as [QueueKind, string];
         this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
       } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
-      else if (waiting && this.refusedBy.get(t)?.code === LIMIT) this.refusedBy.delete(t); // its project was closed: that is what it waits for now
-      this.status.refused = this.refusedBy.values().next().value ?? null;
+      else if (waiting && this.refusedBy.get(t)?.kind === 'yjs') this.refusedBy.delete(t); // its project was closed: that is what it waits for now
+      this.status.refused = this.firstRefused();
       this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
       if (failed) {
         const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);

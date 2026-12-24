@@ -1136,7 +1136,9 @@ export class FirestoreTransport implements Transport {
     // Somebody whose app ended without a word is gone after the TTL, even when nothing else changes here.
     this.heartbeat = window.setInterval(() => {
       if (this.herePeers().map((p) => p.id).join() !== this.shown) this.tellPeers(h);
-      this.planPresence();
+      // Now, not by another timer: a hidden window gets one a minute.
+      if (this.presenceIn() <= 0 && this.graceLeft() <= 0 && !this.texts) void this.writePresence();
+      else this.planPresence();
     }, PRESENCE_BEAT_MS);
     window.addEventListener('beforeunload', this.onUnload);
   }
@@ -1408,8 +1410,10 @@ export class FirestoreTransport implements Transport {
     const { auth } = await firebase();
     for (;;) {
       const was = writes.settled;
+      const from = ticks();
       if (await raceTimeout(write.then(() => true), ms)) return 'ok';
       if (auth.currentUser?.uid !== this.user.uid) return 'account';
+      if (ticks() - from > ms + 5_000) now = 'unsure'; // the device slept: the connection is only coming back
       if (writes.settled === was) {
         if (!small || this.compacting || writes.large || !(await this.serverAnswers())) return 'timeout';
         const moving = now !== 'unsure' && (await writes.movingElsewhere(ms));
@@ -1483,8 +1487,12 @@ export class FirestoreTransport implements Transport {
     clearTimeout(this.presenceTimer);
     const due = this.presenceIn();
     if (this.texts || due === Infinity) return;
-    const grace = PRESENCE_GRACE_MS + Math.max(this.newSince || -Infinity, this.noCarry ? -Infinity : this.textAt) - ticks();
-    this.presenceTimer = window.setTimeout(() => void this.writePresence(), Math.max(0, due, grace));
+    this.presenceTimer = window.setTimeout(() => void this.writePresence(), Math.max(0, due, this.graceLeft()));
+  }
+
+  /** How long a position still waits for its text. */
+  private graceLeft(): number {
+    return PRESENCE_GRACE_MS + Math.max(this.newSince || -Infinity, this.noCarry ? -Infinity : this.textAt) - ticks();
   }
 
   private async writePresence() {

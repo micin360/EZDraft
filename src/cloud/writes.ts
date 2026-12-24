@@ -4,9 +4,9 @@
  * confirmed in time says nothing by itself: the limit is exhausted only when the server settles none at all.
  * Every window of the device shares that line: the others are asked before the limit is told.
  */
-import { STALL_PROBE_BYTES } from './updatelog';
+import { commitTimeoutMs, STALL_PROBE_BYTES } from './updatelog';
 
-const line = new Map<object, number>(); // the writes on their way and their sizes
+const line = new Map<object, { bytes: number; at: number }>(); // the writes on their way
 let account: string | null = null;
 let settled = 0;
 let settledAt = -Infinity;
@@ -16,7 +16,8 @@ const now = () => performance.now();
 /** Not an answer to the write: the limit itself, no connection, the account changed. */
 const NO_ANSWER = new Set(['resource-exhausted', 'unavailable', 'deadline-exceeded', 'cancelled', 'unauthenticated']);
 
-const large = () => [...line.values()].some((bytes) => bytes > STALL_PROBE_BYTES);
+/** A large write may be going for as long as its size takes, since it was sent or the one before it settled. */
+const large = () => [...line.values()].some((w) => w.bytes > STALL_PROBE_BYTES && now() - Math.max(w.at, settledAt) < commitTimeoutMs(w.bytes));
 
 // ---- the other windows: asked only when the limit is about to be told
 
@@ -47,7 +48,7 @@ export const writes = {
   get pending() {
     return line.size;
   },
-  /** A large one is among them: it may take minutes by itself. */
+  /** A large one is among them and its own time has not passed yet (minutes). */
   get large() {
     return large();
   },
@@ -66,7 +67,7 @@ export const writes = {
   follow<T>(write: Promise<T>, bytes = 0): Promise<T> {
     others();
     const me = {};
-    line.set(me, bytes);
+    line.set(me, { bytes, at: now() });
     const answered = () => {
       settled++;
       settledAt = now();
@@ -87,7 +88,7 @@ export const writes = {
   /** Writes left by the last run (or another window): in the line before the new ones, their end tells nothing. */
   before(rest: Promise<unknown>) {
     const me = {};
-    line.set(me, 0);
+    line.set(me, { bytes: 0, at: now() });
     const end = () => void line.delete(me);
     rest.then(end, end);
   },
