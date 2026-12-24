@@ -1,6 +1,8 @@
 // Final Draft XML (#177, D-122): mapping, title page, scene numbers, round trip, the safe XML reader
 // (no DTD / entities, limits, malformed files), export escaping.
 import { fdxColor, FDX_LIMITS, FdxError, importNote, looksLikeFdx, parseFdx, parseXml, toFdx, xmlText } from '../src/fdx';
+import { readFileSync } from 'node:fs';
+import { linesPerPage, textLines } from '../src/paginate';
 import { cpuMs } from './cputime';
 import { sceneLabels } from '../src/scenes';
 import { emptyMeta, normalizeProject, newProject, type Block } from '../src/types';
@@ -281,10 +283,57 @@ const xmlOf = (nums: string[]) =>
   eq('transitions right-aligned', /<ElementSettings Type="Transition">.*?Alignment="Right"/.test(xml), true);
   eq('cues and headings in capitals', /<ElementSettings Type="Character"><FontSpec [^>]*Style="AllCaps"/.test(xml) && /<ElementSettings Type="Scene Heading"><FontSpec [^>]*Style="AllCaps"/.test(xml), true);
   eq('header with the tab stops centre 4.25" and right 7.25"', /<Header>.*<Tabstop Position="4\.25" Type="Center"\/><Tabstop Position="7\.25" Type="Right"\/>.*<DynamicLabel Type="Page #"\/>/.test(xml), true);
-  eq('title page paragraphs carry the tab stops', /<TitlePage>[\s\S]*<Paragraph Alignment="Center" Type="General"><Tabstops>/.test(xml), true);
+  eq('title page paragraphs carry the tab stops', /<TitlePage>[\s\S]*<Paragraph Alignment="Center" [^>]*Type="General"><Tabstops>/.test(xml), true);
   const back = parseFdx(xml);
   eq('a file with settings reads back the same script and title page', [shape(back.blocks), back.meta.title, back.meta.author], [shape(blocks.map((b) => ({ ...b, text: b.type === 'transition' || b.type === 'character' ? b.text.toUpperCase() : b.text }))), 'Dům', 'Petr']);
   eq('the header and settings are no paragraphs of the script', back.blocks.length, blocks.length);
+}
+
+// ---- the title page's places held by empty paragraphs (#622, D-221)
+{
+  const xmlOf = (m: Partial<ReturnType<typeof emptyMeta>>) => toFdx({ ...emptyMeta(), ...m }, [{ id: 's', type: 'scene', text: 'INT. A' }]);
+  const page = (m: Partial<ReturnType<typeof emptyMeta>>) =>
+    [.../<TitlePage>([\s\S]*)<\/TitlePage>/.exec(xmlOf(m))![1].matchAll(/<Paragraph Alignment="(\w+)"[^>]*>.*?<Text>(.*?)<\/Text>/g)].map((x) => ({ align: x[1], text: x[2] }));
+  const at = (rows: { text: string }[], t: string) => rows.findIndex((r) => r.text === t);
+  const used = (rows: { text: string }[]) => rows.reduce((n, r) => n + textLines(r.text, 60), 0);
+  const full = { title: 'Dům', subtitle: 'Drama', credit: 'Scénář', author: 'Eva', source: 'Podle povídky', contact: 'Praha\n123', contactR: 'Agentura', draftDate: '1. 2. 2026' };
+  const rows = page(full);
+  eq('#622: the title a third down the page, the rest under it as printed', ['Dům', 'Drama', 'Scénář', 'Eva', 'Podle povídky'].map((t) => at(rows, t)), [14, 16, 21, 23, 25]);
+  eq('#622: the right contact, the date and the left contact at the bottom', [at(rows, 'Agentura'), at(rows, '1. 2. 2026'), at(rows, 'Praha'), at(rows, '123'), rows.length], [46, 48, 50, 51, 52]);
+  eq('#622: the bottom fits both papers (the file does not say which one)', (['letter', 'a4'] as const).map((s) => rows.length <= linesPerPage(s)), [true, true]);
+  eq('#622: aligned as before', rows.filter((r) => r.text).map((r) => r.align), ['Center', 'Center', 'Center', 'Center', 'Center', 'Right', 'Right', 'Left', 'Left']);
+  // „General“ in the script has a line before it – here every paragraph is exactly one line.
+  eq('#622: no space of their own', (/<TitlePage>[\s\S]*<\/TitlePage>/.exec(xmlOf(full))![0].match(/<Paragraph [^>]*LeftIndent="1\.50" RightIndent="7\.50" SpaceBefore="0" Spacing="1"/g) ?? []).length, 52);
+  // As printed (titlepage.css): 3.3in from the top edge, one and four lines between the fields.
+  const css = readFileSync('src/styles/titlepage.css', 'utf8');
+  eq('#622: the places of the printed title page', [Math.round((Number(/\.tp-center \{[^}]*top: ([\d.]+)in/.exec(css)![1]) - 1) * 6), Number(/\.tp-credit \{[^}]*var\(--line\) \* (\d)/.exec(css)![1])], [at(rows, 'Dům'), at(rows, 'Scénář') - at(rows, 'Drama') - 1]);
+
+  eq('#622: only a title – nothing under it', page({ title: 'Dům', credit: '' }).length, 15);
+  eq('#622: no title – the credit in its place', at(page({ author: 'Eva' }), 'Scénář'), 14);
+  eq('#622: only a contact – at the bottom', [at(page({ credit: '', contact: 'Praha' }), 'Praha'), page({ credit: '', contact: 'Praha' }).length], [51, 52]);
+  eq('#622: an empty line inside a contact stays', page({ ...full, contact: 'Praha\n\n123' }).slice(-3).map((r) => r.text), ['Praha', '', '123']);
+
+  // Long ones: always one page, no text lost; the title goes up only when it has to.
+  const names = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w} ${i + 1}`).join('\n');
+  const authors = page({ ...full, author: names(8, 'Autor') });
+  eq('#622: more authors – the title stays, one page', [at(authors, 'Dům'), used(authors)], [14, 52]);
+  const long = page({ ...full, contact: names(25, 'Řádek') });
+  eq('#622: a long contact – the title up, one page, the contact whole', [at(long, 'Dům'), used(long), long.filter((r) => /^Řádek/.test(r.text)).length], [10, 52, 25]);
+  eq('#622: …a line between the two blocks', long[at(long, 'Agentura') - 1].text, '');
+  const packed = page({ ...full, author: names(10, 'Autor'), contact: names(30, 'Řádek') });
+  eq('#622: a longer one – the empty lines inside go too', [used(packed), at(packed, 'Drama') - at(packed, 'Dům'), packed.filter((r) => r.text).length], [52, 1, 46]);
+  const wrapped = page({ ...full, source: 'slovo '.repeat(40).trim() });
+  eq('#622: a line wrapped over several counted as it is', [used(wrapped), wrapped.length], [52, 49]);
+  const over = page({ ...full, contact: names(70, 'Řádek') });
+  eq('#622: longer than a page – no text lost, no empty lines but one', [over.filter((r) => /^Řádek/.test(r.text)).length, over.filter((r) => !r.text).length], [70, 1]);
+
+  // Read back: the same as from the lines with text alone.
+  const lean = (x: string) => x.replace(/ {6}<Paragraph [^>]*>(?:(?!<\/Paragraph>).)*<Text><\/Text><\/Paragraph>\n/g, '');
+  for (const [name, m] of [['full', full], ['no title', { author: 'Eva' }], ['contacts only', { credit: '', contact: 'Praha\n123' }], ['long', { ...full, contact: names(25, 'Řádek') }]] as const) {
+    const x = xmlOf(m);
+    eq(`#622: read back the same as without the empty paragraphs (${name})`, [x.length > lean(x).length, parseFdx(x).meta], [true, parseFdx(lean(x)).meta]);
+  }
+  eq('#622: an empty title page still not written', ['', '  '].map((t) => xmlOf({ title: t, contact: t }).includes('TitlePage')), [false, false]);
 }
 
 // Revisions out to Final Draft (#345, D-169): the sets with their names and colours, the revised text in runs.

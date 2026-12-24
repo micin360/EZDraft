@@ -11,6 +11,7 @@ import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
+import { fdxTitleRows } from './fdxtitle';
 import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
@@ -608,6 +609,9 @@ function elementSettings(format?: StoredFormat): string[] {
   });
 }
 
+/** The title page's lines (#622): the text column, single spaced – „General“ in the script has a line before it. */
+const FDX_TITLE_SPEC = 'FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No"';
+
 /** Header with the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
 const HEADER_FOOTER = [
   '  <HeaderAndFooter FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes" StartingPage="1">',
@@ -732,22 +736,11 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
   }
   if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
   out.push('  </Content>', ...sets.xml);
-  const tp: [string, string][] = [
-    ['Center', meta.title],
-    ['Center', meta.subtitle ?? ''],
-    ['Center', meta.credit],
-    ['Center', meta.author],
-    ['Center', meta.source],
-    ['Right', meta.contactR ?? ''],
-    ['Right', meta.draftDate],
-    ['Left', meta.contact],
-  ];
+  const tp = [meta.title, meta.subtitle, meta.credit, meta.author, meta.source, meta.contactR, meta.draftDate, meta.contact];
   // A title page only with something more than the credit (every project has „Scénář“ by default).
-  if (tp.some(([, v]) => v?.trim() && v !== meta.credit)) {
+  if (tp.some((v) => v?.trim() && v !== meta.credit)) {
     out.push('  <TitlePage>', '    <Content>');
-    for (const [align, v] of tp) {
-      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General">${FDX_TABS}<Text>${xmlText(line.trim())}</Text></Paragraph>`);
-    }
+    for (const r of fdxTitleRows(meta)) out.push(`      <Paragraph Alignment="${r.align}" ${FDX_TITLE_SPEC} Type="General">${FDX_TABS}<Text>${xmlText(r.text)}</Text></Paragraph>`);
     out.push('    </Content>', '  </TitlePage>');
   }
   out.push(...HEADER_FOOTER, ...elementSettings(format));
