@@ -510,6 +510,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       } else if (it.content instanceof Y.ContentString) {
         for (const n of old) if (n.c[1] < 0) n.c = [it.id.client, it.id.clock];
         run.push({ c: it.id.client, k: it.id.clock, s: it.content.str, ...(Object.keys(active).length ? { f: { ...active } } : {}) });
+      }
     }
     const x: Ids = [];
     for (const it of itemsOf(yt)) if (had(it) && !visible(it)) addId(x, it.id.client, it.id.clock, it.length);
