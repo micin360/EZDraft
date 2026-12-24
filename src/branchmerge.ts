@@ -357,7 +357,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
         // Moved over the edge into the paragraph beside.
         for (const step of [-1, 1]) {
           const z = near(i, step);
-          if (z >= 0 && /\p{L}/u.test(rest) && !repeats(b0.blocks[z]) && hasText(text.get(b0.blocks[z].id)!, rest) && !hasText(baseText[z], rest)) carry(x.id, b0.blocks[z].id, rest);
+          if (z < 0 || repeats(b0.blocks[z])) continue;
+          const zt = text.get(b0.blocks[z].id)!;
+          // What it gained: also when the rest of this paragraph was edited.
+          const gain = zt === baseText[z] || !baseText[z] ? '' : zt.startsWith(baseText[z]) ? zt.slice(baseText[z].length).trim() : zt.endsWith(baseText[z]) ? zt.slice(0, zt.length - baseText[z].length).trim() : '';
+          if (/\p{L}/u.test(gain) && hasText(was, gain) && !hasText(cur, gain)) carry(x.id, b0.blocks[z].id, gain);
+          else if (/\p{L}/u.test(rest) && hasText(zt, rest) && !hasText(baseText[z], rest)) carry(x.id, b0.blocks[z].id, rest);
         }
         return;
       }
@@ -400,7 +405,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       if (also.some((d) => d.to !== c.to && [c, d].every((x) => there(x.to, d.part.length < c.part.length ? d.part : c.part)))) twice.add(c.from);
       const was = flat0(inBase.get(c.from)!.text);
       const now = other.has(c.from) ? flat0(other.get(c.from)!.text) : was;
-      if (!also.length && own.has(c.from) && now !== was && now !== flat0(own.get(c.from)!.text) && !hasText(now, c.part) && there(c.to, c.part)) twice.add(c.from);
+      if (!also.length && own.has(c.from) && now !== was && now !== flat0(own.get(c.from)!.text) && !hasText(now, c.part) && there(c.to, c.part) && !hasText(flat0(other.get(c.to)?.text), c.part)) twice.add(c.from);
     }
   });
   for (const ids of sets) {

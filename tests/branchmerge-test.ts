@@ -596,6 +596,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         'část na konec': (n) => put([B('v1', 'action', 'Anna přijde.'), src()[1]], [B(n, 'action', 'Karel odejde.')]),
         'do nového s dalším': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'action', 'Karel odejde. Petr tady mlčí.')]),
         'do dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'do dalšího, zbytek upraven': () => put([B('v1', 'action', 'Anna rychle přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'jiný typ, zbytek upraven': (n) => put([B('v1', 'action', 'Anna rychle přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
         'celý do dalšího': () => put([B('v3', 'action', 'Anna přijde. Karel odejde. Petr tady mlčí.')]),
         'vyjmuto a vloženo': (n) => put([src()[0]], [B(n, 'action', 'Petr tady mlčí.')]),
       };
@@ -605,6 +607,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
           const l = src().map((x) => (x.id === edit ? { ...x, text: x.text.replace(/ \S+\.$/, ' tančí.') } : x));
           others[`přesun ${moved.join('+')} úprava ${edit}`] = put(l.filter((x) => !moved.includes(x.id)), l.filter((x) => moved.includes(x.id)));
         }
+      others['úprava začátku v1'] = put([B('v1', 'action', 'Anna pomalu přijde. Karel odejde.'), src()[1]]);
+      others['nové slovo v1'] = put([B('v1', 'action', 'Anna přijde brzy. Karel odejde.'), src()[1]]);
       for (const [k, f] of Object.entries(makes)) others[`také ${k}`] = f('nO');
       const bad: string[] = [];
       let n = 0;
@@ -615,6 +619,14 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
             const p = plan(put(src()), pm, pv);
             let combos: Record<string, Choice>[] = [{}];
             for (const it of p.items) combos = combos.flatMap((c) => choicesOf(it).map((x) => ({ ...c, [it.key]: x })));
+            {
+              // The same merge again, its base not moved: nothing new.
+              const r1 = pick(p, {});
+              const p2 = plan(put(src()), r1, pv);
+              const r2 = pick(p2, {});
+              const alt = (x: Project) => (x.alts ?? []).map((a) => `${a.b}:${a.text}`).join('|');
+              if (words(r1.blocks) !== words(r2.blocks) || alt(r1) !== alt(r2) || (!p.items.some((x) => x.kind === 'conflict') && p2.items.length)) bad.push(`${mn} (${side}), druhá ${on}: podruhé ${kinds(p2).join(' ')} – „${words(r1.blocks)}“ → „${words(r2.blocks)}“, ${alt(r1)} → ${alt(r2)}`);
+            }
             for (const c of combos) {
               n++;
               const r = pick(p, c);
