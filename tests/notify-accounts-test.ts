@@ -307,6 +307,21 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   s.carry('l:ofB', 'p:id', false);
   eq('… and B’s choice never to A', s.get('p:id'), undefined);
 }
+// A's file renamed by B to a place where a mark of B's is left: one mark of both – nobody's document.
+{
+  const d = new Device();
+  const w = d.open('B');
+  const s = d.stores[w];
+  s.set('l:new', real(9, 'none', 60));
+  d.users[w] = 'A';
+  s.set('l:old', real(400, 'all', 50));
+  d.users[w] = 'B';
+  s.carry('l:old', 'l:new', true);
+  s.carry('l:new', 'p:id', false);
+  d.users[w] = 'A';
+  s.carry('l:new', 'p:id', false);
+  eq('a mark merged of A’s and B’s: in neither’s document', [s.get('l:new'), s.get('p:id')], [real(400, 'none', 60), undefined]);
+}
 // Marked before any account: the first account's, as the other marks.
 {
   const d = new Device();
@@ -390,7 +405,16 @@ for (const when of ['reading', 'uploading', 'saving'] as const)
   eq('… A’s still there after B', [s.get(K)?.m, s.opened.has('c:1')], ['none', true]);
   await d.pass(3 * PUSH_DELAY_MS);
   eq('… and uploaded', d.docs.A?.[K]?.m, 'none');
+  // Room again: another window stores its own – both are kept.
   quota = Infinity;
+  const key = keyOf(OPENED_KEY, 'A');
+  mem.set(key, '["c:other"]');
+  s.reloadLocal(key);
+  eq('… room again: with what another window stored', [[...s.opened].sort(), JSON.parse(mem.get(key)!).sort()], [['c:1', 'c:other'], ['c:1', 'c:other']]);
+  mem.set(STATE_KEY, JSON.stringify({ 'p:x': baseline(3) }));
+  mem.set(keyOf(STATE_KEY, 'A'), JSON.stringify({ 'p:y': real(1, 'all', 3) }));
+  s.reloadLocal(keyOf(STATE_KEY, 'A'));
+  eq('… the marks too', Object.keys(JSON.parse(mem.get(keyOf(STATE_KEY, 'A'))!) as object).sort(), [K, 'p:y']);
   s.set(K, real(500, 'none', d.now));
   s.markOpened('c:2');
   s.set('l:x', real(1, 'all', 5));

@@ -286,7 +286,7 @@ export class NotifyStore {
 
   private put(key: string, s: ProjState, by: string) {
     if (!syncable(key, s)) {
-      const was = this.othersMark(key);
+      const was = this.device[key]?.t ? readMadeBy()[key] : undefined;
       this.device = cleanState({ ...this.device, [key]: s });
       this.storeDevice();
       if (key.startsWith('l:')) writeMadeBy({ ...readMadeBy(), [key]: was && was !== by ? SEVERAL : by }, this.device);
@@ -351,8 +351,12 @@ export class NotifyStore {
     // Signed out here: an account signed in in another window is the last one now.
     const holder = key === ACCOUNT_KEY && !this.backend.user() ? readKey(ACCOUNT_KEY) : null;
     if (holder && holder !== this.who) this.enter(holder);
-    else if (key === STATE_KEY || key === keyOf(STATE_KEY, this.who) || key === keyOf(OPENED_KEY, this.who)) this.reread();
-    else return;
+    else if (key === STATE_KEY || key === keyOf(STATE_KEY, this.who) || key === keyOf(OPENED_KEY, this.who)) {
+      // What the storage refused here before goes in with what the other window has just stored.
+      const again = unsaved.delete(key);
+      this.reread();
+      if (again) key === STATE_KEY ? this.storeDevice() : key === keyOf(STATE_KEY, this.who) ? this.storeMine() : this.storeOpened([]);
+    } else return;
     this.onChange();
   }
 
