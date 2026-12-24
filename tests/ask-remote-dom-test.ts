@@ -338,6 +338,17 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   swap((q) => void newBeat(q.beatBoard, 'lane2', 1, { title: 'Od kolegy' }));
   last(m);
   eq('Beat Board: a card added into the line since the menu opened – nothing deleted, said', [cards(), p.beatBoard.lanes.some((l) => l.id === 'lane2'), host.textContent!.includes('Kolega mezitím změnil obsah této linky')], [['L1', 'Od kolegy'], true, true]);
+  {
+    // From the Nástěnka: refused there, said by it only (#598: twice to screen readers otherwise).
+    const said: string[] = [];
+    const bar = host.querySelector<HTMLElement>('.bb-notice')!;
+    bar.textContent = '';
+    const own = board.lineDeleteMenu('lane2', (t) => said.push(t))!;
+    swap((q) => void newBeat(q.beatBoard, 'lane2', 2, { title: 'Další' }));
+    last(own);
+    eq('Beat Board: a refusal the caller says itself – handed over once, not said here', [said.length, said[0]?.startsWith('Kolega mezitím změnil obsah'), bar.textContent, cards().includes('Další')], [1, true, '', true]);
+    swap((q) => (q.beatBoard.beats = q.beatBoard.beats.filter((b) => b.title !== 'Další')));
+  }
   m = menu();
   swap((q) => (q.beatBoard.beats[0].text = 'přepsáno'));
   last(m);

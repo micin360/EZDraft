@@ -5198,13 +5198,14 @@ export class BeatBoard {
   /**
    * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its content when the menu offering it
    * opened: a card or a scene a collaborator added, or a card they wrote into since, never goes unseen (#575).
+   * `say` = where a refusal is said.
    */
-  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
-    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
+  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>, say = (text: string) => this.showNotice(text)) {
+    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return say('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
-    if (this.readOnly) return this.showNotice(NOW_READONLY); // since its menu opened
-    if (!this.lane(id)) return this.showNotice('Linku mezitím smazal kolega.');
-    if (moveTo && !this.lane(moveTo)) return this.showNotice('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
+    if (this.readOnly) return say(NOW_READONLY); // since its menu opened
+    if (!this.lane(id)) return say('Linku mezitím smazal kolega.');
+    if (moveTo && !this.lane(moveTo)) return say('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
     if (this.data.lanes.length <= 1 || moveTo === id) return;
     this.record();
     // Its cards placed by hand on the canvas go with them into the target's band, as with a new line
@@ -5229,7 +5230,7 @@ export class BeatBoard {
    * without asking). Moving takes both along (the scenes through the line's aliases); deleting deletes the
    * cards, the scenes keep their text and show no line. One undo step either way.
    */
-  private laneDeleteItems(id: string): MenuItem[] | null {
+  private laneDeleteItems(id: string, say?: (text: string) => void): MenuItem[] | null {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
     const scenes = this.sceneCount(id);
     if (!count && !scenes) return null;
@@ -5238,13 +5239,13 @@ export class BeatBoard {
     return [
       ...this.data.lanes
         .filter((x) => x.id !== id)
-        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
+        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id, undefined, say) })),
       { separator: true, label: '' },
       {
         label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
         hint: scenes ? 'scény zůstanou bez linky' : undefined,
         danger: true,
-        action: () => this.dropLane(id, null, seen),
+        action: () => this.dropLane(id, null, seen, say),
       },
     ];
   }
@@ -5284,9 +5285,12 @@ export class BeatBoard {
     this.setLane([beatId], laneId);
   }
 
-  /** Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. */
-  lineDeleteMenu(id: string): MenuItem[] | null {
-    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id);
+  /**
+   * Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. `say` =
+   * the caller says a refusal in its own view (said here too, it would be read twice – #598).
+   */
+  lineDeleteMenu(id: string, say?: (text: string) => void): MenuItem[] | null {
+    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id, say);
   }
 
   /** Deletes a line (nothing in it, or after `lineDeleteMenu`); false = refused (the last line, read-only). */
