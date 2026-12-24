@@ -109,9 +109,11 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       failed = null;
       say.textContent = '';
       try {
-        // Written: only that is what a choice waiting may still find there.
-        if ((await run(saw)) !== false) saw = [wrote];
-        mine = server === wrote ? null : wrote;
+        // Written: only that is what a choice waiting may still find there. (Replaced by it: nothing was written.)
+        if ((await run(saw)) !== false) {
+          saw = [wrote];
+          mine = server === wrote ? null : wrote;
+        }
       } catch (e) {
         failed = e ?? new Error('');
       }

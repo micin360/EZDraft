@@ -19,7 +19,9 @@
  * Without Web Locks (old web views, no secure context) or BroadcastChannel nothing changes:
  * `supported` is false and the store behaves as before (every window edits).
  *
- * A local file (issue #52) has no edit lock – every window edits and merges (D-070) – only the short
+ * A local file whose project is shared (#581, D-203) has the same edit lock under its `localLockKey`: two live
+ * windows would bring each other's text into the shared document twice, by the file and live.
+ * Any other local file (issue #52) has no edit lock – every window edits and merges (D-070) – only the short
  * `aidraft:io:local:<path>` around reading the base, merging and writing (`localLockKey`), and a
  * `moved` message when a window renames the project (the others follow it to the new path).
  */
@@ -138,7 +140,8 @@ type Msg =
   | { t: 'ack'; key: string; req: string }
   | { t: 'ready'; key: string; req: string }
   | { t: 'refuse'; key: string; req: string; why: string }
-  | { t: 'taken'; key: string; req: string; v?: number }
+  /** `s`: the window is turning sharing of the local project on (D-203) – its file may not say so yet. */
+  | { t: 'taken'; key: string; req: string; v?: number; s?: boolean }
   | { t: 'moved'; key: string; req: string; to: MovedTo }
   | { t: 'dropped'; key: string; req: string };
 
@@ -174,7 +177,7 @@ export class ProjectLocks {
   private handing = new Set<string>();
   private handOver: HandOver | null = null;
   private handedOver: ((key: string) => Promise<void> | void) | null = null;
-  private taken: ((key: string) => void) | null = null;
+  private taken: ((key: string, shared: boolean) => void) | null = null;
   private onMoved: ((key: string, to: MovedTo) => void) | null = null;
   private onDropped: ((key: string) => void) | null = null;
   private onLost: ((key: string) => void) | null = null;
@@ -213,7 +216,7 @@ export class ProjectLocks {
    * What the holder does when asked to hand over, after it released the lock (awaited before the
    * other window is told), and what a window does when another one took a project's lock.
    */
-  setHandOver(fn: HandOver, after: (key: string) => Promise<void> | void, taken?: (key: string) => void) {
+  setHandOver(fn: HandOver, after: (key: string) => Promise<void> | void, taken?: (key: string, shared: boolean) => void) {
     this.handOver = fn;
     this.handedOver = after;
     this.taken = taken ?? null;
@@ -256,9 +259,10 @@ export class ProjectLocks {
 
   /**
    * Takes the edit lock. `waitMs` 0 = only if free right now; otherwise waits that long (a window
-   * learning that the project is free holds it for a moment). True = held by this window.
+   * learning that the project is free holds it for a moment). True = held by this window. `sharing`: told to the
+   * others (`taken`, D-203).
    */
-  acquire(key: string, waitMs = 0): Promise<boolean> {
+  acquire(key: string, waitMs = 0, sharing = false): Promise<boolean> {
     const api = this.api;
     if (!api || !this.bus) return Promise.resolve(true);
     if (this.held.has(key)) return Promise.resolve(true);
@@ -268,7 +272,7 @@ export class ProjectLocks {
     const p = this.request(api, key, waitMs).then((ok) => {
       this.acquiring.delete(key);
       // The others learn that somebody edits it now (an offer to continue no longer holds).
-      if (ok) this.bus?.post({ t: 'taken', key, req: this.id, v: PROTO } satisfies Msg);
+      if (ok) this.bus?.post({ t: 'taken', key, req: this.id, v: PROTO, ...(sharing ? { s: true } : {}) } satisfies Msg);
       return ok;
     });
     this.acquiring.set(key, p);
@@ -530,7 +534,7 @@ export class ProjectLocks {
     }
     if (m.t === 'taken') {
       this.holderProto.set(m.key, typeof m.v === 'number' ? m.v : 0);
-      if (!this.held.has(m.key)) this.taken?.(m.key);
+      if (!this.held.has(m.key)) this.taken?.(m.key, m.s === true);
       return;
     }
     if (m.t === 'who') {

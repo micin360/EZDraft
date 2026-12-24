@@ -366,6 +366,7 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   store.set(`invites/${pid}~b@example.com`, { pid, to: 'b@example.com', from: OWNER.email, title: 'Film' });
   const offered = () => who.ctrl.shareMenuItems().some((i) => i.label === 'Sdílení…');
   await who.ctrl.openCloud(pid);
+  await settle(20); // connected (the local copy is shown first)
   eq('through the link: no „Sdílení…“', offered(), false);
   await who.ctrl.answerInvite(pid, 'joined');
   await settle(20);

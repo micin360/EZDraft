@@ -494,11 +494,15 @@ host.close();
   const saves: string[] = [];
   let hold: Promise<void> | null = null;
   let failWith: unknown = null;
+  let failFor = '';
+  /** The choice a newer one replaced: not written. */
+  let replaced = '';
   const v = linkSection((x) => async (expected) => {
     allowed.push(expected);
     saves.push(x);
     await hold;
-    if (failWith) throw failWith;
+    if (failWith && (!failFor || x === failFor)) throw failWith;
+    return x !== replaced;
   });
   document.body.append(v.el);
   const radio = (x: string) => v.el.querySelector<HTMLInputElement>(`input[value="${x}"]`)!;
@@ -583,6 +587,27 @@ host.close();
   hold = null;
   await settle();
   eq('#588 link: a waiting choice expects only what was written before it', allowed, [['view'], ['edit']]);
+  v.show('edit'); // changed elsewhere since: what was written here before it counts no more
+  allowed.length = 0;
+  radio('view').click();
+  await settle();
+  eq('#588 link: the state seen since is the only one expected', allowed, [['edit']]);
+  // The first choice replaced (never written), the second failed: tried again, only the state shown is expected.
+  v.show('view');
+  hold = new Promise((r) => (release = r));
+  replaced = 'off';
+  failFor = 'edit';
+  failWith = new Error('x');
+  radio('off').click();
+  await settle();
+  radio('edit').click();
+  release();
+  hold = null;
+  await settle();
+  allowed.length = 0;
+  radio('edit').click();
+  await settle();
+  eq('#588 link: a replaced choice is never taken for written', allowed, [['view']]);
   v.el.remove();
 }
 

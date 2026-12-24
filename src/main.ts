@@ -2248,8 +2248,10 @@ const store: ProjectStore = new ProjectStore({
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
   afterHandOver: (): Promise<void> => cloud.leave(),
+  editingBack: () => cloud.reconnectIdle(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
+    if (cloud.endingSharing) return 'V druhém okně se právě ukončuje sdílení projektu – chvíli počkejte.';
     refresh(); // what was typed into the project before it is saved
     return null;
   },
@@ -2440,15 +2442,16 @@ function flashLockBanner() {
 
 /** „Převzít úpravy“ / „Pokračovat v úpravách“: the other window saves, then the project is loaded here again. */
 async function cmdTakeOver() {
-  if (takingOver || store.loc.kind !== 'drive') return;
-  const fileId = store.loc.fileId;
+  const loc = store.loc;
+  const key = store.editKey;
+  if (takingOver || !key || loc.kind === 'memory') return;
   const name = store.name;
   takingOver = true;
   applyReadOnly();
   try {
     let r = await store.takeOver();
     // A window that doesn't answer (frozen, asleep): taken over only when the user confirms it (#53).
-    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.loc.kind === 'drive' && store.loc.fileId === fileId) {
+    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.editKey === key) {
       const force = await ask(
         store.forceAware
           ? 'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.'
@@ -2456,7 +2459,7 @@ async function cmdTakeOver() {
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
-      if (store.loc.kind !== 'drive' || store.loc.fileId !== fileId) return;
+      if (store.editKey !== key) return;
       r = await store.forceTakeOver();
     }
     if (!r.ok) {
@@ -2465,7 +2468,7 @@ async function cmdTakeOver() {
     }
     // What the other window saved is loaded (never this window's older content). Until it is, the
     // project stays read-only ('taking'); not loaded = the lock given up again.
-    const msg = await opener.reloadTakenOver(fileId, name);
+    const msg = await opener.reloadTakenOver(loc.kind === 'drive' ? loc.fileId : loc, name);
     if (msg) void notify(msg);
   } finally {
     takingOver = false;
@@ -2514,12 +2517,17 @@ const cloud = new CloudController({
     if (share) state.project.share = share;
     else delete state.project.share;
     setDirty(true);
+    if (!share) void store.unshared();
   },
   openHub: () => hub.show(),
   // Without a file, an own shared project lives in the window's backup (F6b): writing it is its save (#31).
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  refresh: () => refresh(),
+  claimShared: () => store.claimShared(),
+  holdsShared: () => store.holdsShared,
+  unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
   hubShown: (): boolean => hub.visible,
