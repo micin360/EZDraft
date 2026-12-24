@@ -28,7 +28,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
-import { followProject, redrawAround, syncActive } from './livefield';
+import { followProject, keepWith, redrawAround, syncActive } from './livefield';
 import { afterClick, focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -419,6 +419,7 @@ export class Stripboard {
       this.changed(false);
     });
     followProject(notes, () => this.dayNow(d.id)?.notes);
+    keepWith(date, wd);
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
     const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
     pdf.addEventListener('click', () => this.host.exportPdf(d.id));
@@ -643,11 +644,13 @@ export class Stripboard {
       }
       // Left by a click or Tab: the focus is still on its way to another field (#636).
       const later = () => {
-        cell.textContent = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
+        // (The same length opened again from the menu meanwhile: its field stays.)
+        if (input.isConnected) cell.textContent = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
+        if (this.dnd.isDragging()) return void setTimeout(later, 200);
         const a = typingTarget();
         // The totals of the day at once, not only when the focus leaves the board.
-        if (this.visible && a && a !== this.root && this.root.contains(a) && !this.dnd.isDragging()) this.render(a);
-        else this.refresh();
+        if (!this.visible || !a || a === this.root || !this.root.contains(a)) this.refresh();
+        else this.render(a.matches('input, button') ? a : null);
       };
       if (onceLeft(this.root, later)) return;
       input.blur();

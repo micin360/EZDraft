@@ -337,7 +337,8 @@ export class ResearchView {
     }
     this.history.seal();
     // (A list of the bar just opened by the click would be closed: drawn once it is left.)
-    if (!this.pending || (a?.matches('select') && this.bar?.contains(a))) return;
+    const list = (x: Element | null) => !!x?.matches('select') && !!this.bar?.contains(x);
+    if (!this.pending || list(a)) return;
     if (this.pressed) {
       this.afterPress = () => this.fieldLeft();
       return;
@@ -345,7 +346,7 @@ export class ResearchView {
     // Not under a menu the click opened (#636).
     afterClick(() => {
       const b = typingTarget();
-      if (this.pending && !(b && this.root.contains(b) && b.matches(FIELD))) this.render();
+      if (this.pending && !list(b) && !(b && this.root.contains(b) && b.matches(FIELD))) this.render();
     });
   }
 

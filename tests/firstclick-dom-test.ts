@@ -113,6 +113,16 @@ for (const colleague of [false, true]) {
   eq(`… title -> a list of the bar stays open under the click (${who})`, [style.isConnected, document.activeElement === style], [true, true]);
   await move(style, null, { changed: false });
   eq('… and all is drawn after it', style.isConnected, false);
+  // A menu of the bar first, then its list.
+  await move(write(), bar.querySelector<HTMLElement>('[aria-haspopup="menu"]')!, { press: true });
+  const style2 = bar.querySelector<HTMLElement>('.rs-style')!;
+  mouse(style2, 'pointerdown');
+  style2.focus();
+  await settle();
+  mouse(style2, 'pointerup');
+  await settle();
+  eq(`… a menu, then the list: it stays (${who})`, [style2.isConnected, document.activeElement === style2], [true, true]);
+  await move(style2, null, { changed: false });
   // A field elsewhere being left: nothing in the view waits for it.
   const outside = div().appendChild(document.createElement('input'));
   outside.addEventListener('change', () => v.refresh());
@@ -409,6 +419,27 @@ for (const colleague of [false, true]) {
     v.refresh();
     await settle();
   }
+  // Into the day's date: the weekday beside it goes on following it.
+  const weekday = () => root.querySelector('.sched-weekday')!.textContent;
+  const date = root.querySelector<HTMLInputElement>('.sched-date')!;
+  await move(await edit('8'), date, { press: true });
+  date.value = '2026-12-24';
+  date.dispatchEvent(new Event('change', { bubbles: true }));
+  eq('… -> the date: its weekday follows', [date.isConnected, /čt/i.test(weekday()!)], [true, true]);
+  date.blur();
+  await settle();
+  // The focus on the day itself (brought there by „Ukázat v Natáčení“): all is drawn.
+  const section = root.querySelector<HTMLElement>('.sched-day')!;
+  section.tabIndex = -1;
+  await move(await edit('9'), section, { press: true });
+  eq('… -> the day itself: drawn', root.querySelector('.sched-day-stats b')!.textContent, '9');
+  // The same length again from the menu, opened while it is written in.
+  await edit('10');
+  await edit('11');
+  const again = root.querySelector<HTMLInputElement>('.strip-pages-input');
+  eq('… the same length again: its field stays', [!!again, document.activeElement === again, p.schedule.days[0].items[0].pageCountEighths], [true, true, 80]);
+  again?.blur();
+  await settle();
   // From one length into another one (a right click on its strip).
   p.blocks.push({ id: 's2', type: 'scene', text: 'EXT. LES - NOC' });
   p.schedule.days[0].items.push({ id: 'st2', sceneId: 's2' } as never);
