@@ -23,7 +23,7 @@ app.append(main, bar, status);
 document.body.append(app);
 
 const log: string[] = [];
-const host = new NoticeHost(bar, { modal: (open) => log.push(`modal ${open}`), moved: (inDialog) => log.push(`moved ${inDialog}`) });
+const host = new NoticeHost(bar, { modal: (open) => log.push(`modal ${open}`) });
 const where = () => (bar.parentElement === app ? `app:${[...app.children].indexOf(bar)}` : (bar.parentElement?.id ?? 'none'));
 const dialog = (id: string) => {
   const d = document.createElement('dialog');
@@ -41,18 +41,18 @@ eq('no dialog: the bar at its place, nothing said', [where(), host.modalOpen, ho
 const a = dialog('dlg-a');
 a.showModal();
 await settle();
-eq('a modal dialog opens: the bar moved into it (after its content), counted as open', [where(), a.lastElementChild === bar, bar.classList.contains('in-dialog'), host.modalOpen, log.splice(0)], ['dlg-a', true, true, true, ['moved true', 'modal true']]);
+eq('a modal dialog opens: the bar moved into it (after its content), counted as open', [where(), a.lastElementChild === bar, bar.classList.contains('in-dialog'), host.modalOpen, log.splice(0)], ['dlg-a', true, true, true, ['modal true']]);
 eq('its own controls stay first (the bar never comes before them)', a.querySelector('button')?.textContent, 'Hotovo');
 const b = dialog('dlg-b');
 b.showModal();
 await settle();
-eq('a second one over it: the bar goes to the top one', [where(), log.splice(0)], ['dlg-b', ['moved true']]);
+eq('a second one over it: the bar goes to the top one', [where(), log.splice(0)], ['dlg-b', []]);
 b.close();
 await settle();
-eq('the top one closed: back into the one under it (still a modal open)', [where(), host.modalOpen, log.splice(0)], ['dlg-a', true, ['moved true']]);
+eq('the top one closed: back into the one under it (still a modal open)', [where(), host.modalOpen, log.splice(0)], ['dlg-a', true, []]);
 a.close();
 await settle();
-eq('the last one closed: back at its place (between the same neighbours), the countdown may run', [where(), bar.nextElementSibling === status, bar.classList.contains('in-dialog'), host.modalOpen, log.splice(0)], ['app:1', true, false, false, ['moved false', 'modal false']]);
+eq('the last one closed: back at its place (between the same neighbours), the countdown may run', [where(), bar.nextElementSibling === status, bar.classList.contains('in-dialog'), host.modalOpen, log.splice(0)], ['app:1', true, false, false, ['modal false']]);
 
 // A dialog taken out of the page while it holds the bar (closed and removed at once, or removed open).
 const c = dialog('dlg-c');
@@ -148,11 +148,14 @@ host.disconnect();
   eq('#491 a sprint’s messages are of one kind (a newer one replaces the older one)', [/say: \(t, stay\) => sprintSay\(t, !!stay\)/.test(m) && /function sprintSay\([^)]*\) \{\n[^\n]*\n  else showNotice\(text, 0, 0, undefined, undefined, stay, false, 'sprint'\);/.test(m), /notices\.offer\(\{[^\n]*\.\.\.\(kind \? \{ kind \} : \{\}\) \}\) === 'show'/.test(m)], [true, true]);
   eq('the 8 s only while no modal dialog is open; paused when one opens, counted anew when the last closes', [/!sticky\(n\) && !noticeHost\.modalOpen\) noticeTimer = window\.setTimeout\(hideNotice, 8000\)/.test(m), /modal: \(open\) => \(open \? clearTimeout\(noticeTimer\) : noticeCountdown\(\)\)/.test(m)], [true, true]);
   eq('a shown message counts through the same place (no other 8 s timer)', [/function renderNotice[\s\S]*?noticeCountdown\(\);\n\}/.test(m), (m.match(/setTimeout\(hideNotice/g) ?? []).length], [true, 1]);
-  eq('moved: said again there (the text set anew)', /moved: \(\) => \{[\s\S]{0,300}np\('#notice-text'\)\.textContent = '';[\s\S]{0,200}requestAnimationFrame/.test(m), true);
+  eq('its words shown and said in one place (#598), the bar itself no live region', [/function noticeSay\(text: string, urgent = false\) \{\n  np\('#notice-text'\)\.textContent = text;\n  announce\(text, \{ urgent \}\);\n\}/.test(m), (m.match(/'#notice-text'\)\.textContent =/g) ?? []).length], [true, 1]);
   eq('a message that stays is marked (its close waits for the dialog)', /noticeBar\.classList\.toggle\('keep', sticky\(n\)\)/.test(m), true);
   eq('in a dialog: kept in view at its bottom; the actions for the app wait; one that stays can’t be closed there', [/\.notice\.in-dialog \{[^}]*position: sticky;[^}]*bottom:/.test(css), /\.notice\.in-dialog \.btn:not\(#notice-close\),\s*\.notice\.in-dialog\.keep #notice-close \{\s*display: none;/.test(css)], [true, true]);
   const html = readProjectFile('index.html');
-  eq('the bar is a live region (read out where it is)', /id="notice"[^>]*role="status"[^>]*aria-live="polite"/.test(html), true);
+  for (const id of ['notice', 'lock-banner']) {
+    const tag = html.match(new RegExp(`<div id="${id}"[^>]*>`))![0];
+    eq(`#${id}: a named group, not a live region (hidden before its message it is never read, #598)`, [/role="group"/.test(tag), /aria-label="[^"]+"/.test(tag), /aria-live|role="(status|alert)"/.test(tag)], [true, true, false]);
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

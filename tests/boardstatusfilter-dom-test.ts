@@ -220,7 +220,7 @@ await settle();
 eq('a deleted status: no chip on the act', chip(colHead()), null);
 
 // ------------------------------------------------------------------ 3. follow-up of the manual test (#525)
-const live = () => (board['phLive'] as HTMLElement).textContent;
+const live = () => board['phLive'].textContent;
 const fsel = () => (bar.querySelector<HTMLSelectElement>('.bb-status-filter') ?? host.querySelector<HTMLSelectElement>('.bb-status-filter'))!;
 const cur = () => board['data'] as typeof data;
 board['setMode']('timeline');

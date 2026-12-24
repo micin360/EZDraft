@@ -55,10 +55,36 @@ pal.open();
 eq('opens as a modal, the field focused', [pal.isOpen, document.activeElement === input(), events.at(-1)], [true, true, 'opened']);
 eq('only commands available here (no Záběry command in the Editor)', mineRows(), ['Uložit (paleta test)', 'Otevřít (paleta test)', 'Upravit text (paleta test)', 'Selže (paleta test)']);
 eq('a row shows its shortcut', [keysOf('Uložit (paleta test)'), keysOf('Upravit text (paleta test)')], ['Ctrl+S', null]);
-eq('combobox ARIA: the active row is the active descendant', input().getAttribute('aria-activedescendant'), pal.dlg.querySelector('.pal-row')!.id);
+const active = () => input().getAttribute('aria-activedescendant');
+eq('just opened: the field itself is read, with the chosen row in its description (#598)', [active(), input().getAttribute('aria-description')], [null, `Vybráno: ${rows()[0]}`]);
+key('ArrowDown');
+eq('combobox ARIA: the active row is the active descendant', [active(), input().getAttribute('aria-description')], [pal.dlg.querySelectorAll('.pal-row')[1].id, null]);
+key('ArrowUp');
 
 type('otevrit paleta');
 eq('typing searches without diacritics', rows()[0], 'Otevřít (paleta test)');
+// #598: while typing, the active descendant never points at a row that isn't there; a row still found stays.
+{
+  const missing: string[] = [];
+  const list = pal.dlg.querySelector('.pal-list')!;
+  const remove = Element.prototype.remove;
+  // Every row that goes: is the active descendant in the list at that moment?
+  Element.prototype.remove = function (this: Element) {
+    const inList = this.parentElement === list;
+    remove.call(this);
+    if (inList && !document.getElementById(active() ?? '')) missing.push(this.id);
+  };
+  const first = pal.dlg.querySelector('.pal-row')!;
+  type('otevrit palet');
+  type('otevrit');
+  Element.prototype.remove = remove;
+  eq('#598 a row still found stays the same element', [pal.dlg.querySelector('.pal-row') === first, first.isConnected], [true, true]);
+  eq('#598 the active descendant is in the list all the time', [missing, active() === first.id], [[], true]);
+  const found = Number(pal.dlg.querySelector('.pal-status')!.textContent!.match(/\d+/)![0]);
+  const place = [...pal.dlg.querySelectorAll('.pal-row')].map((r) => [r.getAttribute('aria-posinset'), r.getAttribute('aria-setsize')]);
+  eq('#598 „1 z N“ counts the commands found, the help row on its own', [place[0], place.at(-1), place.length], [['1', String(found)], ['1', '1'], found + 1]);
+  type('otevrit paleta');
+}
 eq('the last row offers the help', rows().at(-1), 'Hledat „otevrit paleta“ v nápovědě');
 key('Enter');
 eq('Enter runs the chosen command after the palette closed (focus back first)', [log.at(-1), pal.isOpen, events.at(-1)], ['open', false, 'closed true 0']);

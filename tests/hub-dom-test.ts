@@ -212,7 +212,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   prev().click();
   await settle();
   const miss = card(image)!.querySelector('.hub-dthumb-missing');
-  eq('preview of a version that is gone: said (role status), no image, expanded', [miss?.textContent, miss?.getAttribute('role'), card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', 'status', null, 'true']);
+  eq('preview of a version that is gone: said (announce.ts), no image, expanded', [miss?.textContent, miss?.getAttribute('role') ?? null, card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', null, null, 'true']);
   prev().click();
   contents[image.key] = 'data:image/svg+xml;base64,PHN2Zy8+';
   prev().click();
