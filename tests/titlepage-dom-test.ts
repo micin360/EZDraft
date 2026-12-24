@@ -224,7 +224,7 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
     field(name).dispatchEvent(e);
     return e.defaultPrevented;
   };
-  const kind = (name: string) => [field(name).tagName, (field(name) as HTMLTextAreaElement).rows];
+  const kind = (name: string) => [field(name).tagName, Number((field(name) as HTMLTextAreaElement).rows)]; // happy-dom: a string
   view.open('title');
   eq('#637: every author on their line in the field, as high as its lines', [field('author').value, kind('author'), field('source').value, kind('source')], [lines.author, ['TEXTAREA', 2], lines.source, ['TEXTAREA', 2]]);
   eq('#637: …and in the preview', [dlg.querySelector('.tpv-paper .tp-author')?.textContent, dlg.querySelector('.tpv-paper .tp-source')?.textContent], [lines.author, lines.source]);
@@ -256,7 +256,20 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('#637: …in its label, in the same order', [...dlg.querySelectorAll('#tpv-panel-title > label')].slice(0, 6).map((l) => l.querySelector('input, textarea')?.getAttribute('name')), ['title', 'subtitle', 'credit', 'author', 'source', 'draftDate']);
   sent = [];
   eq('#637: saved untouched – nothing sent', [key('title', { key: 'Enter' }), sent], [true, [{}]]);
-  Object.assign(q.meta, { title: 'Film' });
+  view.open('title');
+  eq('#637: opened with the title of more lines focused, Enter in a contact stays a new line', [document.activeElement === field('title'), key('contact', { key: 'Enter' }), dlg.open], [true, false, true]);
+  type('title', 'Film\no horách');
+  eq('#637: a title of more lines edited – the preview', dlg.querySelector('.tpv-paper .tp-title')?.textContent, 'Film\no horách');
+  sent = [];
+  key('title', { key: 'Enter' });
+  eq('#637: …and saved', sent, [{ title: 'Film\no horách' }]);
+  const odd = 'Eva\r\nIvo\u200B';
+  Object.assign(q.meta, { title: 'Film', author: odd });
+  sent = [];
+  view.open('title');
+  type('subtitle', 'Drama');
+  key('author', { key: 'Enter' });
+  eq('#637: an untouched author stays to the letter', [sent, q.meta.author === odd], [[{ subtitle: 'Drama' }], true]);
   view.open('title');
   eq('#637: one line again – an input again', [field('title').tagName, field('title').value], ['INPUT', 'Film']);
   dlg.close();

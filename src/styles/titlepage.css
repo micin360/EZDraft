@@ -119,6 +119,7 @@
 /* As high as its lines (rows), a long line scrolls as in an input */
 .tpv-lines {
   resize: none;
+  padding-block: calc((var(--ctl-h) - 1lh - 2px) / 2); /* one line in the middle as in an input, on touch too */
   white-space: pre;
   overflow: hidden auto;
 }
