@@ -1184,6 +1184,18 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     sign(JINY);
     answer();
     eq('open project left, another account while it closes: nothing sent', [/Účet se mezitím změnil/.test(await go(p)), joined(BY_MAIL)], [true, [ME.email]]);
+    // The same when Firebase knows of the other account before the app does.
+    await begin();
+    store.set(`projects/${BY_MAIL}`, { ...store.get(`projects/${BY_MAIL}`), visitors: [ME.uid] });
+    await go(ctrl.openCloud(BY_MAIL));
+    net.how = 'silent';
+    const early = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
+    await secs(1);
+    auth.uid = JINY.uid;
+    auth.email = JINY.email;
+    answer();
+    eq('open project left, another account before the first request: nothing sent', [(await go(early)).startsWith(CHANGED), store.get(`projects/${BY_MAIL}`)?.visitors, joined(BY_MAIL)], [true, [ME.uid], [ME.email]]);
+    sign(JINY);
     // Asked on the Projects page only while the account is the one that chose it.
     await begin();
     await go(hub.show());
