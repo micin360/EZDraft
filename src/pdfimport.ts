@@ -90,6 +90,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const cw = Math.min(15, Math.max(3, median(widths, 7.2)));
 
   const raw: RawLine[] = [];
+  const spacing: number[] = [];
   pages.forEach((p, pi) => {
     const items = p.items.filter((it) => it.str.trim() && Number.isFinite(it.x) && Number.isFinite(it.y)).sort((a, b) => b.y - a.y || a.x - b.x);
     const lines: { y: number; h: number; items: PdfItem[] }[] = [];
@@ -100,6 +101,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     }
     const deltas = lines.slice(1).map((l, i) => lines[i].y - l.y).filter((d) => d > 0);
     const lh = median(deltas, 12);
+    spacing.push(lh);
     lines.forEach((l, li) => {
       const its = l.items.sort((a, b) => a.x - b.x);
       // Pieces collected in arrays (never a growing string tested again and again – a hostile page has many, G4).
@@ -133,7 +135,9 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     else byPage.set(l.page, [l]);
   }
   const paged = [...byPage.values()];
-  pageFurniture(paged).forEach((out, i) => out.forEach((k) => (paged[i][k].drop = true)));
+  // Heights in lines: headers stand outside of the area where the pages have their text.
+  const lineHeight = median(spacing, 12) || 12;
+  pageFurniture(paged.map((ls) => ls.map((l) => ({ text: l.text, gap: l.gap, y: l.y / lineHeight })))).forEach((out, i) => out.forEach((k) => (paged[i][k].drop = true)));
   for (const l of raw) if (!l.drop) takeNumber(l, cw);
 
   // The action margin (in points) – the smallest left edge used by several lines.

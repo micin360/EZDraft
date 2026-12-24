@@ -258,6 +258,14 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a revision named once without a date or a page stays', f(['INT. MLÝN'], ['REVIZE 2', 'x', 'y'], ['Rev. 22.', 'z', 'u'], ['REV. GREEN (60)', 'v']), [[], [], [], []]);
   eq('a colour alone is no date', rows((n) => [`${n + 1}.`, ...(n === 4 ? ['MODRÁ'] : ['8/26/98']), 'INT. MLÝN', ...w(n)], [1, 2]), Array.from({ length: 8 }, (_, n) => (n === 4 ? [0] : [0, 1])));
   eq('a text with a number that does not go on with the pages stays', rows((n) => [`Mlýn ${[3, 1, 9, 2, 8, 1, 7, 4][n]}`, 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
+  // PDF: by its height on the page (y in lines) – where the other pages have their text nothing is left out.
+  const at = (fn: (n: number) => [number, string][], k = 10) => pageFurniture(Array.from({ length: k }, (_, n) => fn(n).map(([y, text], i, ls) => ({ text, y, gap: i > 0 && ls[i - 1][0] - y > 1.5 })))).map((x) => [...x].sort((a, b) => a - b));
+  const text = (n: number, top = 55, bottom = 6): [number, string][] => [[top, 'INT. MLÝN'], ...w(n % 10).map((t, i): [number, string] => [top - 2 - i, t]), [bottom, `z${w(n % 10)[0]}`]];
+  eq('height: a header above the text and a footer below it go', at((n) => [[60, `Starý mlýn ${n + 1}.`], ...text(n), [3, 'Potok film']]), Array(10).fill([0, 8]));
+  eq('height: a name on top of half of the pages stands where the others have their text – it stays', [at((n) => (n % 2 ? [[55, 'OLGA'], ...text(n, 53)] : text(n))), at((n) => [[60, `${n + 1}.`], ...((n % 2 ? [[55, 'OLGA'], ...text(n, 53)] : text(n)) as [number, string][])])], [Array(10).fill([]), Array(10).fill([0])]);
+  eq('height: a number at the end of the text area stays, one below it goes', at((n) => [...text(n, 55, n === 4 ? 8 : 6), ...((n === 4 ? [[6, '5.']] : [[3, `${n + 1}.`]]) as [number, string][])]), Array.from({ length: 10 }, (_, n) => (n === 4 ? [] : [7])));
+  eq('height: on one page a header where the others have their text stays with what is under it', at((n) => (n === 5 ? [[55, 'Starý mlýn 6.'], [54, 'Olga Malá'], ...text(n, 52)] : [[60, `Starý mlýn ${n + 1}.`], [59, 'Olga Malá'], ...text(n)])), Array.from({ length: 10 }, (_, n) => (n === 5 ? [] : [0, 1])));
+  eq('a text file: a revision named once stays, a header of most pages goes', [pageFurniture([['INT. A'], ['Blue Rev. 3/4/98', 'x'], ['y']].map((q) => q.map((t, i) => ({ text: t, gap: i === 1 }))), true).map((x) => x.size), pageFurniture(Array.from({ length: 8 }, (_, n) => [`Starý mlýn ${n + 1}.`, 'INT. MLÝN', ...w(n)].map((t, i) => ({ text: t, gap: i === 1 }))), true).map((x) => x.size)], [[0, 0, 0], Array(8).fill(1)]);
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
 }
 {

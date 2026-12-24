@@ -159,8 +159,10 @@ const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
  * aside – or names a revision; it may stand under „(CONTINUED)“ or beside it. Taken from the edge inwards only as
  * far as the page's own lines go, so a line of the script behind the first other one is never touched.
  * In doubt a line stays: a header left in the script is easily deleted, a lost text is not found by anyone.
+ * `y` = the line's height on the page in lines, up (PDF): a line where the script's text stands on as many
+ * pages as a header is never one. `strict` (a text file, no heights): only what is on most pages, never a revision named once.
  */
-export function pageFurniture(pages: readonly (readonly { text: string; gap: boolean }[])[]): Set<number>[] {
+export function pageFurniture(pages: readonly (readonly { text: string; gap: boolean; y?: number }[])[], strict = false): Set<number>[] {
   const own = (t: string) => {
     const s = withoutMarks(t.trim());
     return s.length > SHORT || PAGE_NOISE.test(pageCore(s)) ? s : s.replace(CONTINUED_LEAD, '');
@@ -281,6 +283,13 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const no = numberIn(t)!;
     const gap = !!pages[p][step === 1 ? i + 1 : i]?.gap;
     if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || gap : no === p + 1 && gap);
+    // The same distance from the page's order as on most pages around (up to 3 at each side).
+    const around = [-1, 1].flatMap((dir) => {
+      const xs: number[] = [];
+      for (let q = p + dir; q >= 0 && q < pages.length && xs.length < 3; q += dir) if (edges[step][q]) xs.push(edges[step][q]!.no - q);
+      return xs;
+    });
+    if (around.filter((x) => x === no - p).length * 2 > around.length) return true;
     let close = gap;
     for (const dir of [-1, 1]) {
       let q = p + dir;
@@ -299,12 +308,12 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const key = keyOf(t);
     if (!key) return false;
     const n = count.get(key)!;
-    if (isRevision(t, n)) return true;
-    if (running.has(key)) return !numbered && (most(n) || (revisedDate(t) && n >= used * 0.3));
+    if (!strict && isRevision(t, n)) return true;
+    if (running.has(key)) return !numbered && (most(n) || (!strict && revisedDate(t) && n >= used * 0.3));
     // Without a page number: on at least half of the pages and apart from the script.
     return common(t) && apart(p, i, step);
   };
-  return pages.map((p, pi) => {
+  const found = pages.map((p, pi) => {
     const out = new Set<number>();
     // A title page keeps its lines: its date of a revision, the title a header repeats.
     const title = pi === 0 && !p.some((l) => heading(withoutMarks(l.text.trim())));
@@ -334,6 +343,42 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     if (!below) peel(p.length - 1, -1);
     return out;
   });
+  outsideText(pages, found, (t) => noise(withoutMarks(t.trim())));
+  return found;
+}
+
+/**
+ * Takes back what stands in the text area of the pages (by `y`): at a height where the script's own first (last) line
+ * stands – or it goes even further – on at least as many pages as have a header there. So a cue on top of a page or a line „12.“
+ * at its end stays, whatever it says. Lines behind the first one taken back stay too.
+ */
+function outsideText(pages: readonly (readonly { text: string; y?: number }[])[], found: Set<number>[], noise: (t: string) => boolean): void {
+  const NEAR = 0.4;
+  // How far the script goes on each page: its first and last line that is not left out.
+  const area = pages.map((p, i) => {
+    const own = p.filter((l, k) => l.y !== undefined && !found[i].has(k) && !noise(l.text)).map((l) => l.y!);
+    return own.length ? { top: own[0], bottom: own[own.length - 1] } : null;
+  });
+  const heights = pages.map((p, i) => [...found[i]].flatMap((k) => p[k].y ?? []));
+  const inText = (y: number, side: 1 | -1) => {
+    let text = 0;
+    let furniture = 0;
+    for (const a of area) if (a && (side === 1 ? a.top >= y - NEAR : a.bottom <= y + NEAR)) text++;
+    for (const hs of heights) if (hs.some((h) => Math.abs(h - y) <= NEAR)) furniture++;
+    return text >= 2 && text >= furniture;
+  };
+  const back = pages.map((p, i) => {
+    const a = area[i];
+    const out: number[] = [];
+    if (!a) return out;
+    for (const side of [1, -1] as const) {
+      const mine = [...found[i]].filter((k) => p[k].y !== undefined && (side === 1 ? p[k].y! > a.top : p[k].y! < a.bottom)).sort((x, y) => (x - y) * side);
+      const first = mine.findIndex((k) => inText(p[k].y!, side));
+      if (first >= 0) out.push(...mine.slice(first));
+    }
+    return out;
+  });
+  back.forEach((ks, i) => ks.forEach((k) => found[i].delete(k)));
 }
 
 /** The action margin: the smallest indentation used by more than one line (a stray line further left never moves it). */
@@ -434,7 +479,7 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   let more = false;
   // Page headers of printed pages: found by the PDF reader, else (text with form feeds) here.
   const printed = [...pages].filter(([p, ls]) => p > 0 && !ls.some((l) => l.para || l.drop !== undefined)).map(([, ls]) => ls);
-  const furniture = new Map(pageFurniture(printed.map((ls) => ls.map((l) => ({ text: l.text, gap: !!l.blank })))).map((s, i) => [printed[i], s]));
+  const furniture = new Map(pageFurniture(printed.map((ls) => ls.map((l) => ({ text: l.text, gap: !!l.blank }))), true).map((s, i) => [printed[i], s]));
   for (const ls of pages.values()) {
     ls.forEach((l, i) => {
       const t = l.text.trim();
