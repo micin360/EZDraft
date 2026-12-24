@@ -11,7 +11,8 @@
  *
  * KILLED = a test failed (it caught the mutation); SURVIVED = all passed (a gap or an equivalent mutation);
  * BAD PATTERN = the text to replace is missing or not unique, or the entry is malformed (it never ran);
- * INVALID = the tests fail even without the mutation (or did not finish with it), so the mutation says nothing.
+ * INVALID = the tests fail even without the mutation, or with it did not finish or could not be built: no test
+ * said anything about it.
  * Line ends don't matter: `old` of more lines is found in a checkout with LF or CRLF (Windows), `new` gets the file's.
  * The run is green only when every mutation is KILLED or SURVIVED: BAD PATTERN, INVALID or no result makes it fail (#658).
  * summary: env TOTAL = number of mutations, BASELINE = result of the job with the web suites without a mutation.
@@ -52,17 +53,22 @@ function load() {
   if (!Array.isArray(list) || !list.length) throw new Error('MUTATIONS must be a non-empty array');
   if (list.length > MAX) throw new Error(`at most ${MAX} mutations per run`);
   const ids = new Set();
+  const known = existsSync('tests') ? readdirSync('tests').filter((f) => f.endsWith('-test.ts')) : [];
   return list.map((m, i) => {
-    const id = typeof m?.id === 'string' && /^[\w.-]{1,60}$/.test(m.id) && !ids.has(m.id) ? m.id : `#${i + 1}`;
+    // „plan“ and „rust“ are names of the results of those jobs.
+    const id = typeof m?.id === 'string' && /^[\w.-]{1,60}$/.test(m.id) && !['plan', 'rust'].includes(m.id) && !ids.has(m.id) ? m.id : `#${i + 1}`;
     ids.add(id);
     const bad = (why) => ({ id, file: String(m?.file ?? ''), invalid: why });
     if (typeof m?.file !== 'string' || typeof m.old !== 'string' || typeof m.new !== 'string') return bad('file, old and new must be strings');
-    if (id !== m.id) return bad('id missing, duplicate or not [A-Za-z0-9_.-]{1,60}');
+    if (id !== m.id) return bad('id missing, duplicate, plan, rust or not [A-Za-z0-9_.-]{1,60}');
     const file = normalize(m.file).split(sep).join('/');
     if (file.startsWith('..') || file.startsWith('/') || /^[a-z]:/i.test(file) || file.startsWith('.git/') || file.startsWith('.github/')) return bad('file outside the source tree');
     if (!existsSync(file)) return bad('file not found');
     const suites = Array.isArray(m.suites) ? m.suites : [];
     if (!suites.every((s) => typeof s === 'string' && /^[\w-]+$/.test(s))) return bad('suites must be names like "store"');
+    // tests/run.mjs leaves a name it doesn't know out: the baseline would pass and the mutation look killed (#658).
+    const unknown = isRust({ file }) ? [] : suites.filter((s) => !known.some((f) => f.includes(s)));
+    if (unknown.length) return bad(`no such suite: ${unknown.join(', ')}`);
     const mut = { id, file, old: m.old, new: m.new, suites };
     if (!isRust(mut) && !suites.length) return bad('a web mutation needs its suites');
     const count = found(readFileSync(file, 'utf8'), m.old).length;
@@ -87,7 +93,11 @@ function attempt(m, cmd, args) {
       .map((l) => l.trim())
       .slice(0, 5);
     // Not even started, or stopped from outside: no test said anything.
-    if (r.status === null) return { id: m.id, file: m.file, suites: m.suites, result: 'INVALID', fails: [`the tests did not finish (${r.error?.message ?? r.signal})`] };
+    const invalid = (why) => ({ id: m.id, file: m.file, suites: m.suites, result: 'INVALID', fails: [why, ...fails].slice(0, 5) });
+    if (r.status === null) return invalid(`the tests did not finish (${r.error?.message ?? r.signal})`);
+    // The mutated code can't be built: no test ran (another suite that ran and failed did catch it).
+    const unbuilt = isRust(m) ? /^error: could not compile/m.test(text) : /: could not be built\s*$/m.test(text) && !/^FAIL /m.test(text.replace(/^\s+/gm, ''));
+    if (r.status !== 0 && unbuilt) return invalid('the mutated code could not be built');
     return { id: m.id, file: m.file, suites: m.suites, result: r.status === 0 ? 'SURVIVED' : 'KILLED', seconds: Math.round((Date.now() - started) / 1000), fails };
   } finally {
     writeFileSync(m.file, original);
@@ -118,7 +128,7 @@ if (cmd === 'plan') {
   save(
     'result-rust.json',
     list.map((m) =>
-      m.invalid ? badResult(m) : base.status === 0 ? attempt(m, 'cargo', cargo) : { id: m.id, file: m.file, result: 'INVALID', fails: ['Rust tests fail without the mutation'] },
+      m.invalid ? badResult(m) : base.status === 0 ? attempt(m, 'cargo', cargo) : { id: m.id, file: m.file, result: 'INVALID', baseline: 'failure', fails: ['Rust tests fail without the mutation'] },
     ),
   );
 } else if (cmd === 'summary') {
@@ -136,11 +146,16 @@ if (cmd === 'plan') {
   const totals = { KILLED: count('KILLED'), SURVIVED: count('SURVIVED'), 'BAD PATTERN': count('BAD PATTERN'), INVALID: count('INVALID') };
   // A job that did not finish (cancelled, timed out, npm ci failed) leaves no result: the run must not look complete.
   const missing = Number(process.env.TOTAL) - rows.length;
-  const invalid = webInvalid || totals.INVALID > 0;
-  save('summary.json', { valid: !invalid, totals, mutations: rows });
+  const total = Number(process.env.TOTAL);
+  // The first line: nothing is valid, or not everything has been evaluated.
+  const baseFailed = webInvalid || rows.some((r) => r.baseline);
+  const open = totals.INVALID + totals['BAD PATTERN'];
+  const complete = !baseFailed && total > 0 && missing === 0 && !open;
+  const verdict = baseFailed ? 'Výsledek neplatí: testy neprošly (nebo nedoběhly) ani bez mutace' : complete ? '' : 'Výsledek není úplný: některé mutace nejsou vyhodnocené';
+  save('summary.json', { valid: complete, totals, mutations: rows });
   const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').slice(0, 200);
   const md = [
-    ...(invalid ? ['### ❌ Výsledek neplatí: testy neprošly (nebo nedoběhly) ani bez mutace', ''] : []),
+    ...(verdict ? [`### ❌ ${verdict}`, ''] : []),
     `### Mutace: ${totals.KILLED} zabito, ${totals.SURVIVED} přežilo, ${totals['BAD PATTERN']} chybný vzor, ${totals.INVALID} neplatných` +
       (missing ? `, **${missing} bez výsledku**` : ''),
     '',
@@ -150,19 +165,13 @@ if (cmd === 'plan') {
   ].join('\n');
   writeFileSync(join(out, 'summary.md'), md + '\n');
   console.log(md);
-  if (invalid) {
-    console.error(`::error::Výsledek neplatí: testy neprošly (nebo nedoběhly) ani bez mutace${totals.INVALID ? ` – ${rows.filter((r) => r.result === 'INVALID').map((r) => r.id).join(', ')}` : ''}.`);
+  if (!complete) {
+    console.error(`::error::${verdict}${totals.INVALID ? ` – ${rows.filter((r) => r.result === 'INVALID').map((r) => r.id).join(', ')}` : ''}.`);
     process.exitCode = 1;
   }
-  if (missing !== 0) {
-    console.error(`::error::${missing} mutací nemá výsledek (job nedoběhl) – sada není úplná.`);
-    process.exitCode = 1;
-  }
+  if (missing) console.error(`::error::${missing} mutací nemá výsledek (job nedoběhl) – sada není úplná.`);
   const bad = rows.filter((r) => r.result === 'BAD PATTERN');
-  if (bad.length) {
-    console.error(`::error::${bad.length} mutací neběželo (chybný vzor): ${bad.map((r) => `${r.id} – ${cell(r.fails?.[0])}`).join('; ')}`);
-    process.exitCode = 1;
-  }
+  if (bad.length) console.error(`::error::${bad.length} mutací neběželo (chybný vzor): ${bad.map((r) => `${r.id} – ${cell(r.fails?.[0])}`).join('; ')}`);
 } else {
   console.error('usage: node scripts/ci-mutation.mjs plan | run <id> | rust | summary <dir>');
   process.exit(2);
