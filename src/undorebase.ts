@@ -45,18 +45,9 @@ const copy = (b: Block): Block => {
   return c;
 };
 
-const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
-const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
-
-/** The one changed region a -> b, widened to whole code points (never half of an emoji). */
+/** The one changed region a -> b (whole characters – `textDiff`). */
 function region(a: string, b: string) {
-  let { p, oldEnd, newEnd } = textDiff(a, b);
-  if (p > 0 && isLow(a.charCodeAt(p)) && isHigh(a.charCodeAt(p - 1))) p--;
-  else if (p > 0 && p < b.length && isLow(b.charCodeAt(p)) && isHigh(b.charCodeAt(p - 1))) p--;
-  if (oldEnd < a.length && isLow(a.charCodeAt(oldEnd)) && oldEnd > 0 && isHigh(a.charCodeAt(oldEnd - 1))) {
-    oldEnd++;
-    newEnd++;
-  }
+  const { p, oldEnd, newEnd } = textDiff(a, b);
   return { p, oldEnd, ins: b.slice(p, newEnd) };
 }
 

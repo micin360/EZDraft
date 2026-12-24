@@ -10,6 +10,7 @@
  */
 import { isAddress } from './cloud/doclayout';
 import { addMark, covers, removeMark, shift, sliceSpans, tidy, insertSpans, type Pending, type Span, type StyleKind } from './textmarks';
+import { clipText } from './shorttext';
 
 /** The kinds of spans a note keeps (others – a highlight, a footnote pasted from the script – are dropped). */
 export const NOTE_MARKS: readonly StyleKind[] = ['bold', 'italic', 'underline'];
@@ -104,7 +105,7 @@ export function keptNoteImages(text: string): string[] {
 }
 
 /** A line showing a picture (the caption without characters that would end it). */
-export const imageLine = (address: string, alt = ''): string => `![${alt.replace(/[\]\n\r]/g, ' ').slice(0, 300)}](${address})`;
+export const imageLine = (address: string, alt = ''): string => `![${clipText(alt.replace(/[\]\n\r]/g, ' '), 300)}](${address})`;
 
 // ------------------------------------------------------------------ the document and its edits
 

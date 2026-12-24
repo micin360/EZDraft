@@ -8,6 +8,8 @@
  * is never changed. Elements map to the six types EZDraft has (#10 / #297 add more: `layoutimport.ts`,
  * `docx.ts` and `fdx.ts` have one place each to extend).
  */
+import { clipText, wellFormed } from './shorttext';
+import { inPair } from './textdiff';
 import { readDocx } from './docx';
 import { FdxError, importNote, looksLikeFdx, parseFdx, type ImportedNote } from './fdx';
 import { parseFountain } from './fountain';
@@ -248,7 +250,7 @@ export const pageNotes = (r: LayoutScript): string[] => {
  */
 export async function parseImport(src: ImportSource, mode: TextMode = 'auto', deps: ImportDeps = {}): Promise<ImportResult> {
   const format = importFormat(src.name, src.bytes);
-  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${src.name.slice(-120)}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
+  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${wellFormed(src.name.slice(-120))}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
   if (!format) throw new ImportError('Tento soubor nejde importovat jako scénář. Podporované formáty: Final Draft (.fdx), Fountain, prostý text (.txt), Markdown (.md), Word (.docx) a PDF.');
   const max = IMPORT_MAX_BYTES[format];
   if (src.bytes.byteLength > max) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(max / (1024 * 1024))} MB).`);
@@ -349,10 +351,13 @@ export function applyImported(p: Project, extra: { revisions: RevisionState | nu
       .filter((n) => text.has(n.blockId))
       .map((n): ScriptNote => {
         const t = text.get(n.blockId)!;
-        const start = Math.min(n.start ?? 0, t.length);
+        // Whole characters only (#614): a part that begins or ends inside an emoji takes all of it.
+        const from = Math.min(n.start ?? 0, t.length);
+        const start = inPair(t, from) ? from - 1 : from;
+        const to = Math.min(n.end ?? t.length, t.length);
         // The start of a long element; a part the file marks as a whole (up to a page of text).
-        const end = Math.min(n.end ?? t.length, t.length, start + (n.end === undefined ? 500 : 3000));
-        return { id: uid(), blockId: n.blockId, start, end, quote: t.slice(start, end), tag: n.tag ?? '', text: n.text, author: n.author || author || 'Import', created: n.created ?? created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
+        const quote = clipText(t.slice(start, inPair(t, to) ? to + 1 : to), n.end === undefined ? 500 : 3000);
+        return { id: uid(), blockId: n.blockId, start, end: start + quote.length, quote, tag: n.tag ?? '', text: n.text, author: n.author || author || 'Import', created: n.created ?? created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
       });
   }
 }

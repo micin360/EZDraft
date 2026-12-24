@@ -9,7 +9,7 @@
  */
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 import { runNodes } from './formatdom';
-import { MARK_LIMITS, shift, sliceSpans, toRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
+import { MARK_LIMITS, shift, sliceSpans, wholeRuns, typingFormat, type Pending, type Span, type StyleKind } from './textmarks';
 import { stripInvisible } from './shorttext';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
@@ -289,7 +289,7 @@ export class NoteEditor {
       t.className = 'rs-nl-text';
       const c = contentStart(l);
       const own = text.slice(c, l.end);
-      if (own) t.append(...runNodes(toRuns(own, sliceSpans(spans, c, l.end))));
+      if (own) t.append(...runNodes(wholeRuns(own, sliceSpans(spans, c, l.end))));
       else t.append(document.createElement('br'));
       row.append(t);
       out.push(row);

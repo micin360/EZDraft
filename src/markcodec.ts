@@ -8,7 +8,8 @@
  * no scripts run, no images or styles load), only text and these few marks are taken from it, nothing of it is
  * ever put into the page, and it has limits on size and depth.
  */
-import { cleanFootNote, HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, toRuns, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
+import { cleanFootNote, HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, wholeRuns, wholeSpans, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
+import { inPair } from './textdiff';
 
 // ------------------------------------------------------------------ Fountain
 
@@ -101,7 +102,7 @@ const FOUNTAIN_KINDS = ['underline', 'bold', 'italic'] as const;
 /** The spans Fountain can say of one line: bold, italic, underline, without spaces at their ends. */
 function lineSpans(line: string, spans: readonly Span[]): Span[] {
   const out: Span[] = [];
-  for (const m of spans) {
+  for (const m of wholeSpans(line, spans)) {
     if (!(FOUNTAIN_KINDS as readonly string[]).includes(m.k)) continue;
     let s = m.s;
     let e = m.e;
@@ -229,7 +230,7 @@ const WORD_HL: Partial<Record<HlColor, string>> = { yellow: 'yellow', green: 'li
 export function toHtml(paras: readonly { text: string; spans: readonly Span[] }[]): string {
   const body = paras
     .map((p) => {
-      const inner = toRuns(p.text, p.spans)
+      const inner = wholeRuns(p.text, p.spans)
         .map((r) => {
           let h = escHtml(r.t).replace(/\n/g, '<br>');
           if (r.f.strike) h = `<s>${h}</s>`;
@@ -329,9 +330,10 @@ export function htmlRuns(html: string): Run[] | null {
       if (fnSeen.has(fn.id)) f = rest;
       else {
         fnSeen.add(fn.id);
-        if (t.length > 1) {
-          add(t[0], f);
-          t = t.slice(1);
+        const one = inPair(t, 1) ? 2 : 1; // an emoji is one character
+        if (t.length > one) {
+          add(t.slice(0, one), f);
+          t = t.slice(one);
           f = rest;
         }
       }
@@ -424,8 +426,9 @@ export function alignRuns(source: readonly Run[], texts: readonly string[]): Spa
     }
     if (!r) return [];
     j = r.end;
-    let at = 0;
-    const runs: Run[] = r.f.map((f) => ({ t: t[at++], f }));
+    const f = r.f;
+    // (A footnote on an emoji is on its second half only – one character.)
+    const runs: Run[] = f.map((x, i) => ({ t: t[i], f: x.fn && inPair(t, i + 1) && f[i + 1].fn?.id === x.fn.id ? { ...x, fn: undefined } : x }));
     return fromRuns(runs);
   });
 }

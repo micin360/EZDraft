@@ -8,6 +8,7 @@
 import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
 import { Block, CONFLICT_LIMITS, ConflictKind, ConflictPlace, ELEMENT_LABELS, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
+import { clipText } from './shorttext';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -435,7 +436,7 @@ function deletedLabel(col: string, was: unknown, field: string): string {
   const name = raw.replace(/\s+/g, ' ').trim();
   const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
   const sub = /^replies\[/.test(field) ? 'odpověď' : /^comments\[/.test(field) ? 'komentář' : col === 'bseq' ? SEQ_FIELDS[f] ?? f : FIELD_NAMES[f] ?? f;
-  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${name.slice(0, 59)}…` : name}“` : ''} · ${sub}`;
+  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${clipText(name, 59)}…` : name}“` : ''} · ${sub}`;
 }
 
 /**
@@ -506,9 +507,11 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   }
   // (Longer than a record may be: several of them – nothing of the text is left out.)
   const max = CONFLICT_LIMITS.value;
-  const n = Math.ceil(text.length / max);
+  const parts: string[] = [];
+  for (let at = 0; at < text.length; at += parts[parts.length - 1].length) parts.push(clipText(text.slice(at), max));
+  const n = parts.length;
   for (let i = 0; i < n; i++) {
-    const rec = deletedRecord(place, was, text.slice(i * max, (i + 1) * max), valueHash(text) + (n > 1 ? `:${i}` : ''));
+    const rec = deletedRecord(place, was, parts[i], valueHash(text) + (n > 1 ? `:${i}` : ''));
     if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
     // (The same text again after its record gave way to another: a new record, a gone one never opens.)
     while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
@@ -662,7 +665,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Citace ve scénáři · ${sub}`;
     case 'wtask': {
       const t = p.work?.tasks.find((x) => x.id === pl.item)?.text ?? '';
-      return `Úkol${t ? ` „${t.length > 40 ? t.slice(0, 40) + '…' : t}“` : ''} · ${sub}`;
+      return `Úkol${t ? ` „${t.length > 40 ? clipText(t, 40) + '…' : t}“` : ''} · ${sub}`;
     }
     case 'wst':
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;

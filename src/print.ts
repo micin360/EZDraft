@@ -20,6 +20,7 @@
  * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  * Title page, intro pages, header and footer templates (#344, D-168): titlepage.ts.
  */
+import { inPair } from './textdiff';
 import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader, revisionLook } from './revpalette';
 import { inLabelRange, lastPageNumber, pageLabel, pagesOf } from './pagelock';
@@ -28,7 +29,7 @@ import { MORE_TEXT, pageRules, type DualPlace, type Pagination } from './paginat
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
-import { groupMarks, sliceSpans, toRuns } from './textmarks';
+import { groupMarks, sliceSpans, wholeRuns } from './textmarks';
 import { FN_CLASS, runNodes } from './formatdom';
 import { formatDate, formatDay } from './identity';
 import { isOmittedHeading, type SceneInfo } from './scenes';
@@ -361,15 +362,22 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         const page = pageAt(p);
         const el = div('el');
         const spans = sliceSpans(fmt.get(b.id) ?? [], from, to);
-        el.append(...runNodes(toRuns(b.text.slice(from, to), spans)));
+        const shown = b.text.slice(from, to);
+        el.append(...runNodes(wholeRuns(shown, spans)));
         el.dataset.type = b.type;
         const marks = Array.from(el.querySelectorAll<HTMLElement>(`.${FN_CLASS}`));
+        let k = -1;
+        let last = -1;
         spans
           .filter((m) => m.k === 'footnote' && m.n)
           .sort((x, y) => x.s - y.s)
-          .forEach((m, k) => {
+          .forEach((m) => {
             const no = String(++footnoteNo);
-            if (marks[k]) marks[k].dataset.n = no;
+            // Two footnotes on one emoji (a file of another program): one mark with both numbers (#614).
+            const on = inPair(shown, m.s) ? m.s - 1 : m.s;
+            if (on !== last) k++;
+            if (marks[k]) marks[k].dataset.n = on === last ? `${marks[k].dataset.n}, ${no}` : no;
+            last = on;
             if (!page.notes) page.el.appendChild((page.notes = div('pfoot')));
             const note = div('pfoot-note');
             note.append(div('pfoot-n', `${no}`), div('pfoot-t', m.n!.text));

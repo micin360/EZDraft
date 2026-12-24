@@ -9,7 +9,8 @@
  * (other keys, other values, embeds) is no formatting – and validation (`cleanTextMarks`) still follows.
  */
 import * as Y from 'yjs';
-import { cleanFootNote, diffText, Format, fromRuns, HlColor, isHlColor, Run, Span, StyleKind, STYLE_KINDS, tidy, toRuns } from '../textmarks';
+import { cleanFootNote, diffText, Format, fromRuns, HlColor, isHlColor, Run, Span, StyleKind, STYLE_KINDS, tidy, toRuns, wholeRuns } from '../textmarks';
+import { inPair } from '../textdiff';
 import { charIds, charKey, type CharId, charRuns, convertNotes, FN_ATTR, type NoteContext, type NoteIndex, notesIn, placeNote, removeNote } from './noterecords';
 
 /** The attribute of each style. */
@@ -54,7 +55,7 @@ export function newText(text: string, spans?: readonly Span[]): Y.Text {
 export function insertRuns(yt: Y.Text, at: number, text: string, spans: readonly Span[]) {
   convertNotes(yt);
   let p = at;
-  for (const r of toRuns(text, spans.filter((m) => m.k !== 'footnote'))) {
+  for (const r of wholeRuns(text, spans.filter((m) => m.k !== 'footnote'))) {
     yt.insert(p, r.t, fmtAttrs(r.f));
     p += r.t.length;
   }
@@ -149,6 +150,8 @@ export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Sp
 function perChar(text: string, spans: readonly Span[]): Format[] {
   const out: Format[] = [];
   for (const r of toRuns(text, spans)) for (let i = 0; i < r.t.length; i++) out.push(r.f);
+  // Both halves of an emoji have the style of the first one (#614): it is always written whole.
+  for (let i = 1; i < out.length; i++) if (inPair(text, i)) out[i] = { ...out[i - 1], fn: out[i].fn };
   return out;
 }
 

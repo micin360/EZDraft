@@ -1,4 +1,4 @@
-import { cleanShortText, stripInvisible } from './shorttext';
+import { cleanShortText, stripInvisible, clipText } from './shorttext';
 import { cleanSpans, cleanTextMarks, type Span, type TextMark } from './textmarks';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
@@ -929,7 +929,7 @@ export function cleanShot(v: unknown): Shot | null {
     size: key(v.size),
     angle: key(v.angle),
     move: cleanShortText(txt(v.move), SHOT_MOVE_MAX),
-    description: txt(v.description).slice(0, SHOT_DESC_MAX),
+    description: clipText(txt(v.description), SHOT_DESC_MAX),
   };
   if (isEmbeddedImage(v.image)) out.image = str(v.image);
   return out;
@@ -1273,14 +1273,14 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   const out: ResearchNote = {
     id,
     title: cleanShortText(txt(v.title), RNOTE_TITLE_MAX),
-    text: txt(v.text).slice(0, RNOTE_TEXT_MAX),
+    text: clipText(txt(v.text), RNOTE_TEXT_MAX),
     links,
     created: str(v.created).slice(0, 40),
     updated: str(v.updated).slice(0, 40),
   };
   const ref = okId(v.ref);
   if (ref) out.ref = ref;
-  const quote = txt(v.quote).slice(0, RNOTE_QUOTE_MAX);
+  const quote = clipText(txt(v.quote), RNOTE_QUOTE_MAX);
   if (quote) out.quote = quote;
   const page = shortOpt(v.page, LOCATOR_MAX);
   if (page) out.page = page;
@@ -1333,7 +1333,7 @@ export function cleanCitation(v: unknown): Citation | null {
   if (!id || !ref || !blockId || blockId.length > 64) return null;
   const start = Math.max(0, Math.floor(num(v.start, 0)));
   const end = Math.max(start, Math.floor(num(v.end, start)));
-  const out: Citation = { id, blockId, start, end, quote: str(v.quote).slice(0, RNOTE_QUOTE_MAX), ref };
+  const out: Citation = { id, blockId, start, end, quote: clipText(str(v.quote), RNOTE_QUOTE_MAX), ref };
   const loc = shortOpt(v.locator, LOCATOR_MAX);
   if (loc) out.locator = loc;
   return out;
@@ -1429,7 +1429,7 @@ export function cleanAlt(v: unknown): Alt | null {
     id,
     b,
     type: ELEMENT_ORDER.includes(v.type as ElementType) ? (v.type as ElementType) : 'action',
-    text: v.text.slice(0, ALT_TEXT_MAX),
+    text: clipText(v.text, ALT_TEXT_MAX),
     at: Math.max(0, num(v.at, 0)),
     o: num(v.o, 0),
   };
@@ -1489,7 +1489,7 @@ export function cleanTranslation(v: unknown): Translation | null {
   const b = okId(v.b);
   const l = v.l;
   if (!b || !isLangTag(l) || typeof v.text !== 'string') return null;
-  const out: Translation = { id: trId(l, b), b, l, text: stripInvisible(v.text).slice(0, TRANSLATION_TEXT_MAX) };
+  const out: Translation = { id: trId(l, b), b, l, text: clipText(stripInvisible(v.text), TRANSLATION_TEXT_MAX) };
   if (typeof v.h === 'string' && /^[0-9a-z]{1,16}$/.test(v.h)) out.h = v.h;
   return out;
 }
@@ -1977,7 +1977,7 @@ export function cleanBreakdownMark(v: unknown): BreakdownMark | null {
   if (!id || !entityId || !blockId || blockId.length > 64) return null;
   const start = Math.max(0, Math.floor(num(v.start, 0)));
   const end = Math.floor(num(v.end, start));
-  const quote = str(v.quote).slice(0, RNOTE_QUOTE_MAX);
+  const quote = clipText(str(v.quote), RNOTE_QUOTE_MAX);
   return end > start && quote ? { id, blockId, start, end, quote, entityId } : null; // an empty mark marks nothing
 }
 

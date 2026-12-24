@@ -25,6 +25,7 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
+import { soundBlock } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
@@ -668,7 +669,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
-      this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
+      this.blocks.push(p.blocks.map((b) => blockToMap(soundBlock(b), marks.get(b.id))));
       if (p.textMarks?.some((m) => m.kind === 'footnote')) this.blocks.forEach((m) => placeNotes(m.get('text'), marks.get(blockId(m))));
       this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(p.research?.notes)], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
@@ -1038,6 +1039,7 @@ export class SyncEngine {
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
+    p = { ...p, blocks: p.blocks.map(soundBlock) };
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     const marks = groupMarks(p.textMarks);
@@ -1150,6 +1152,9 @@ export class SyncEngine {
    * (#353) – without it the formatting in the document is left as it is.
    */
   pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+    // Half of an emoji standing alone goes as the others would get it – and is remembered so: else it would look like
+    // a collaborator's change with every next edit (#614).
+    dom = dom.map(soundBlock);
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
@@ -1207,7 +1212,8 @@ export class SyncEngine {
           if (yt instanceof Y.Text) {
             const p = applyLocalEdit(yt, shadow, b.text, spans);
             this.moveChars(b, yt, shadow, p);
-            this.shadowText.set(b.id, yt.toString());
+            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#614).
+            this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));

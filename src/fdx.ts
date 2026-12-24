@@ -13,9 +13,10 @@ import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
 import { fdxTitleRows } from './fdxtitle';
-import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
+import { flatMarks, fromRuns, wholeRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
-import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
+import { clipGraphemes, clipText, cleanShortText, stripInvisible } from './shorttext';
+import { inPair } from './textdiff';
 import { DEFAULT_NOTE_TAGS, REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
 import { pluralForm } from './plural';
@@ -396,7 +397,7 @@ function noteText(n: XNode): { body: string; cut: boolean } {
         if (typeof t !== 'string') continue;
         const room = max - line.length;
         if (t.length > room) cut = true;
-        if (room > 0) line += t.slice(0, room);
+        if (room > 0) line += clipText(t, room);
       }
     }
     lines.push(line);
@@ -508,7 +509,7 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
     // The name once, when the text is it or has it as its first line.
     const body = read === name ? '' : name && read.startsWith(`${name}\n`) ? read.slice(name.length + 1) : read;
     const whole = [name, type && !tag ? `Typ: ${type}` : '', body].filter(Boolean).join('\n');
-    const text = whole.length > FDX_NOTE_CHARS ? whole.slice(0, FDX_NOTE_CHARS).replace(/[\uD800-\uDBFF]$/, '') : whole;
+    const text = clipText(whole, FDX_NOTE_CHARS);
     if (cut || text.length < whole.length) loss.cut++;
     const r = noteRange(n);
     let spot = home ? within(home, r) : r && locate(r);
@@ -542,7 +543,7 @@ function clipped(lines: string[], max: number): string {
     s += (s ? '\n' : '') + l;
     if (s.length > max * 4) break;
   }
-  return clipGraphemes(stripInvisible(s.slice(0, max * 4)).trim(), max).trim();
+  return clipGraphemes(stripInvisible(clipText(s, max * 4)).trim(), max).trim();
 }
 
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
@@ -1070,10 +1071,12 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
   const out: [number, number, number][] = [];
   let at = 0;
   for (const [s, e, id] of marks) {
-    const from = Math.max(s, at);
-    if (e <= from) continue;
-    out.push([from, e, id]);
-    at = e;
+    // An emoji revised by half (an older mark, a cue in capitals of another length) is revised whole (#614).
+    const from = Math.max(inPair(text, s) ? s - 1 : s, at);
+    const to = inPair(text, e) ? e + 1 : e;
+    if (to <= from) continue;
+    out.push([from, to, id]);
+    at = to;
   }
   return out;
 }
@@ -1083,7 +1086,7 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
  * (#345): such a piece split further, a revised part in a run of its revision set (`RevisionID`).
  */
 const para = (type: string, text: string, extra = '', inner = '', spans?: readonly Span[], rev: readonly [number, number, number][] = []) => {
-  const runs = spans?.length ? toRuns(text, spans) : [{ t: text, f: {} }];
+  const runs = spans?.length ? wholeRuns(text, spans) : [{ t: text, f: {} }];
   const parts: string[] = [];
   let at = 0;
   for (const r of runs) {
