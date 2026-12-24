@@ -334,6 +334,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   const cf = pl.items[0];
   eq('#580: outcomes of a conflict', (['both', 'main', 'branch'] as Choice[]).map((c) => outcomeOf(cf, c)), ['alt', 'main', 'script']);
   eq('#580: a paragraph the branch deleted has no alternate', outcomeOf({ ...cf, conflict: 'branchDeleted' }, 'both'), 'main');
+  eq('#580: …nor a whole without a text of the branch to keep', outcomeOf({ ...cf, parts: { main: [], branch: [], alts: [] } }, 'both'), 'main');
   eq('#580: accepted / rejected', [outcomeOf(pl.items[1], 'accept'), outcomeOf(pl.items[1], 'reject')], ['script', 'main']);
   eq('#580: merged as chosen – nothing missing', [missing({}), missing({ 'conflict:d1': 'branch' }), missing({ 'conflict:d1': 'main', 'del:a3': 'reject' })], [[], [], []]);
   eq('#580: only spaces differ – nothing missing', missing({ 'conflict:d1': 'branch' }, (p) => set(p, 'd1', 'Je tu snad  někdo?\u00a0Haló, ozvěte se. ')), []);
@@ -376,6 +377,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const fb = clone(b0);
     fb.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'bold' }];
     eq('#580: formatting alone is named (no paragraph changed)', [plan(b0, clone(b0), fb).items, plan(b0, clone(b0), fb).other], [[], ['Formátování a poznámky pod čarou']]);
+    eq('#580: …not when that paragraph is decided in the preview', otherChanges(b0, fb, new Set(['a1'])), []);
     set(fb, 'a1', 'Petr jde.');
     eq('#580: …of a changed paragraph it is not', otherChanges(b0, fb), []);
     fb.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
@@ -536,6 +538,45 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       const p = plan(pb, pm, pv);
       const count = (c: Choice) => words(applyMerge(p, new Map(p.items.map((x) => [x.key, c]))).blocks).split('Karel').length - 1;
       eq('#580: joined in the branch, moved in main – once with every choice', [kinds(p), count('both'), count('main'), count('branch')], [['conflict/both:v1'], 1, 1, 1]);
+    }
+    {
+      // Three paragraphs, joined in one version, moved and changed in the other; every combination of choices:
+      // what nobody deleted is in the script exactly once.
+      const names = ['Anna', 'Karel', 'Petr'];
+      const bad: string[] = [];
+      let n = 0;
+      for (const type of ['action', 'dialogue'] as const) {
+        const src = () => [B('v1', 'action', 'Anna přijde.'), B('v2', type, 'Karel odejde.'), B('v3', 'action', 'Petr mlčí.')];
+        const put = (l: Block[], end: Block[] = []) => {
+          const p = clone(b0);
+          p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4), ...clone(end)];
+          return normalizeProject(p);
+        };
+        const joinsOf: Record<string, (w: string) => Block[]> = {
+          'vše do v1': (w) => [B('v1', 'action', `Anna ${w || 'přijde'}. Karel odejde. Petr mlčí.`)],
+          'v2 do v1': (w) => [B('v1', 'action', `Anna ${w || 'přijde'}. Karel odejde.`), src()[2]],
+          'v3 do v2': (w) => [src()[0], B('v2', type, `Karel ${w || 'odejde'}. Petr mlčí.`)],
+        };
+        for (const [jn, make] of Object.entries(joinsOf))
+          for (const jw of ['', 'zpívá'])
+            for (const moved of [[], ['v1'], ['v2'], ['v3'], ['v2', 'v3']])
+              for (const edit of ['', 'v1', 'v2', 'v3'])
+                for (const side of ['větev', 'hlavní']) {
+                  const other = src().map((x) => (x.id === edit ? { ...x, text: x.text.replace(/ \S+\.$/, ' tančí.') } : x));
+                  const o = put(other.filter((x) => !moved.includes(x.id)), other.filter((x) => moved.includes(x.id)));
+                  const j = put(make(jw));
+                  const p = side === 'větev' ? plan(put(src()), o, j) : plan(put(src()), j, o);
+                  let combos: Record<string, Choice>[] = [{}];
+                  for (const it of p.items) combos = combos.flatMap((c) => choicesOf(it).map((x) => ({ ...c, [it.key]: x })));
+                  for (const c of combos) {
+                    n++;
+                    const got = words(pick(p, c).blocks);
+                    const wrong1 = names.filter((x) => got.split(x).length !== 2);
+                    if (wrong1.length) bad.push(`${type} ${jn} ${jw} (${side}), druhá přesun ${moved.join('+')} úprava ${edit}, ${JSON.stringify(c)}: ${wrong1.join(' ')} – „${got}“`);
+                  }
+                }
+      }
+      eq(`#580: three paragraphs, ${n} combinations – each once (${bad.length} wrong)`, bad.slice(0, 25), []);
     }
     // The place: where the main version has the paragraph – after its own new one before it.
     {

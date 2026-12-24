@@ -279,24 +279,31 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const wholes: { ids: string[]; item: Omit<MergeItem, 'key' | 'scene' | 'sceneId'> }[] = [];
   const inWhole = new Set<string>();
   const joined = (l: readonly Block[]): Block | undefined => (l.length ? { ...l[0], text: l.map((x) => x.text).join('\n') } : undefined);
-  // Joined in the branch, the joined one moved in the main version: no region of the merge, the same thing (text twice).
+  // Joined in one version: a paragraph it lacks whose text is in the nearest one before it that it kept. The merge has
+  // no region for it when the other version moved a part (or the types differ), the same thing (text twice or lost).
   const flat0 = (t: string | undefined) => (t ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const joins: string[][] = [];
-  for (const [id, kind] of conflicts) {
-    const gone = flat0(inBase.get(id)?.text);
-    if (kind !== 'branchDeleted' || !gone) continue;
-    for (let k = b0.blocks.findIndex((x) => x.id === id) - 1; k >= 0; k--) {
-      const pid = b0.blocks[k].id;
-      if (!Br.has(pid)) continue;
-      if (M.has(pid) && flat0(Br.get(pid)!.text).includes(gone) && !flat0(b0.blocks[k].text).includes(gone)) joins.push([pid, id]);
-      break;
+  for (const own of [Br, M])
+    b0.blocks.forEach((x, i) => {
+      const gone = flat0(x.text);
+      if (own.has(x.id) || !gone) return;
+      const into = b0.blocks.slice(0, i).reverse().find((y) => own.has(y.id));
+      if (into && flat0(own.get(into.id)!.text).includes(gone) && !flat0(into.text).includes(gone)) joins.push([into.id, x.id]);
+    });
+  // Those with a paragraph in common are one.
+  const sets: Set<string>[] = [];
+  for (const own of [...rp.regions.map((r) => [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])])]), ...rp.deleted.map((d) => [d.k, ...d.ids]), ...joins]) {
+    const all = new Set(own);
+    for (const s of sets.filter((x) => own.some((id) => x.has(id)))) {
+      for (const id of s) all.add(id);
+      sets.splice(sets.indexOf(s), 1);
     }
+    sets.push(all);
   }
   const spansB = groupMarks(b0.textMarks);
   const spansV = groupMarks(branch.textMarks);
-  for (const own of [...rp.regions.map((r) => [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])])]), ...rp.deleted.map((d) => [d.k, ...d.ids]), ...joins]) {
-    const ids = new Set(own);
-    if (own.some((id) => inWhole.has(id)) || ![...ids].some((id) => conflicts.has(id))) continue;
+  for (const ids of sets) {
+    if (![...ids].some((id) => conflicts.has(id))) continue;
     const mains = main.blocks.filter((x) => ids.has(x.id)).map(clone);
     const merged0 = new Map(merged.blocks.map((x) => [x.id, x]));
     // The branch's paragraphs: their text and type, the rest (synopsis, colour …) as merged.
