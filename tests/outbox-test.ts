@@ -5,7 +5,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { NotReady, Refused, SyncQueue, syncQueue, type QueueStatus } from '../src/local/syncqueue';
-import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
+import { CollabSession, LiveSessions, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
 import { currentAccount, db, deleteDocs, getDoc, putDoc, setCurrentAccount, shareKey } from '../src/local/db';
@@ -1064,6 +1064,40 @@ let accountNow = false;
   await V.q.flush();
   await until(() => st?.waitingFor[0]?.n === 2);
   eq('#672 read-only here: they wait for the right to edit', [st!.waiting, why()], [2, [['p645', 'project', 2]]]);
+  // … the project open with it in another window: that one sends them (e.g. after its daily limit), never „open it“.
+  {
+    const other = new LiveSessions('O672', hub.client('O672'));
+    const mine = new LiveSessions('M672', hub.client('M672'));
+    const item = [{ seq: 1, kind: 'yjs', key: 'p645', uid: 'u1', payload: new Uint8Array([0, 0]), timestamp: 1, attempts: 0 }] as never;
+    const told = () => yjsDelivery(mine, 'M672', hub.client('M672'))(item, async () => undefined).then(() => 'sent', (e: { why?: string }) => e.why);
+    const s = (canWrite: boolean) => ({ t: transport(new FakeFS()), doc: new Y.Doc(), canWrite, uid: 'u1' });
+    const got = [await told()];
+    other.set('p645', s(true));
+    await wait(5);
+    got.push(await told());
+    mine.set('p645', s(false));
+    got.push(await told());
+    other.set('p645', s(false)); // its right taken away
+    await wait(5);
+    got.push(await told());
+    other.set('p645', s(true));
+    other.set('p645', s(true)); // connected again
+    await wait(5);
+    got.push(await told());
+    setCurrentAccount('u2');
+    got.push(await told());
+    setCurrentAccount('u1');
+    other.delete('p645');
+    await wait(5);
+    got.push(await told());
+    mine.set('p645', s(true));
+    await wait(5);
+    got.push(await told());
+    mine.delete('p645');
+    await wait(5);
+    got.push(await told());
+    eq('#672 the project in another window', got, ['project', 'window', 'window', 'project', 'window', 'project', 'project', 'sent', 'project']);
+  }
   let reason: 'merge' | 'window' = 'merge';
   V.q.register('drive-save', () => Promise.reject(new NotReady('x', reason)));
   await db.sync_queue.add({ kind: 'drive-save', key: 'd672', payload: 'x', timestamp: Date.now(), attempts: 0, uid: 'u1' });

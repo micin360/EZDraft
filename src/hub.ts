@@ -791,7 +791,7 @@ export class ProjectsHub {
     const was = this.body.querySelector<HTMLElement>('.hub-again');
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const link = this.focusedDownload();
-    this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') ? was : null;
+    this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') && was.dataset.at === String(this.againBackup()?.at) ? was : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
@@ -1133,6 +1133,7 @@ export class ProjectsHub {
     const card = h('article', again ? 'hub-card hub-backup hub-again' : 'hub-card hub-backup');
     const tid = `bk-${b.id}`;
     card.setAttribute('aria-labelledby', tid);
+    card.dataset.at = String(b.at); // its content
     const body = h('div', 'hub-backup-body');
     const t = h('strong', 'hub-title', title);
     t.id = tid;
@@ -1213,7 +1214,7 @@ export class ProjectsHub {
     restore.addEventListener('click', () =>
       b.recent ? this.confirmRestore(b, actions, restore) : b.id === LEGACY_ID ? void this.recheckRestore(b) : this.doRestore(b),
     );
-    const save = this.arm(card, `${tid} ${b.at}`, download, () => this.host.downloadBackup(b.id));
+    const save = this.arm(card, `${tid} ${b.at || Math.random()}`, download, () => this.host.downloadBackup(b.id));
     discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     // Only its place is known (#652): nothing to download.
     actions.append(restore, ...(b.place ? [] : [save]), discard);

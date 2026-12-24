@@ -742,12 +742,57 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     const back = c().querySelector('a[download]') === l;
     hub['renderLists']();
     eq('#672 „Zahodit“ asked in „Pokračovat“ while all is read again, „Zpět“: the link is there and stays', [!!l, asked, back, c().querySelector('a[download]') === l], [true, true, true, true]);
+    // … a file prepared only after a question was taken back.
+    timers.runHeld();
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    await hub['reload']();
+    await settle(30);
+    c().querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    const l2 = c().querySelector('a[download]');
+    hub['renderLists']();
+    eq('#672 … a file prepared after „Zpět“ stays too', [!!l2, c().querySelector('a[download]') === l2], [true, true]);
     // Its content changed: the card of now, never the earlier file; the focus stays in it.
-    (l as HTMLElement).focus();
+    (l2 as HTMLElement).focus();
     backups = backups.map((b, j) => (j ? b : { ...b, at: AT + 60_000 }));
     await hub['reload']();
     await settle(30);
     eq('#672 „Pokračovat“ with another content: its own button, the focus in the card', [c().querySelector('a[download]'), !!c().querySelector('[data-act="download"]'), (document.activeElement as HTMLElement).dataset.act], [null, true, 'restore']);
+    // … while „Zahodit“ is asked over a link: the question about the earlier content goes with it.
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+    backups = backups.map((b, j) => (j ? b : { ...b, at: AT + 120_000 }));
+    await hub['reload']();
+    await settle(30);
+    eq('#672 … also with „Zahodit“ asked', [c().querySelector('a[download], .hub-backup-confirm'), !!c().querySelector('[data-act="download"]'), !!document.activeElement?.closest('.hub-again')], [null, true, true]);
+    // A time that is not known tells nothing about the content.
+    backups = backups.map((b, j) => (j ? b : { ...b, at: 0 }));
+    await hub['refreshBackups']();
+    c().querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+    await settle();
+    hub['renderLists']();
+    eq('#672 a backup of an unknown time: its own button after a redraw', [c().querySelector('a[download]'), !!c().querySelector('[data-act="download"]')], [null, true]);
+  }
+  // Unsent and discarded changes
+  {
+    const was = { u: host.unsentDamaged, d: host.droppedVersions, du: host.downloadUnsent, dd: host.downloadDropped };
+    let at = AT;
+    host.unsentDamaged = async () => [{ fileId: 'f672', title: 'Neodeslaný', at, count: 1, content: '{}', token: {}, why: 'damaged', shared: false }] as never;
+    host.droppedVersions = async () => [{ key: 'k', fileId: 'f673', title: 'Zahozený', at }];
+    host.downloadUnsent = host.downloadDropped = async () => ({ name: 'n.aidraft.json', content: '{}' });
+    await hub['reload']();
+    const links = () => ['un-f672', `dr-${at}-f673`].map((id) => document.getElementById(id)!.closest('.hub-backup')!.querySelector('a[download]'));
+    for (const id of ['un-f672', `dr-${at}-f673`]) [...document.getElementById(id)!.closest('.hub-backup')!.querySelectorAll('button')].find((b) => b.textContent === 'Stáhnout')!.click();
+    await settle();
+    const before = links();
+    await hub['reload']();
+    const after = links();
+    at += 1000;
+    await hub['reload']();
+    eq('#672 unsent and discarded changes: the links stay, another content has none', [before.every(Boolean), after.every((a, i) => a === before[i]), links()], [true, true, [null, null]]);
+    [host.unsentDamaged, host.droppedVersions, host.downloadUnsent, host.downloadDropped] = [was.u, was.d, was.du, was.dd];
   }
   host.downloadBackup = wasDownload;
   host.backups = async () => [];

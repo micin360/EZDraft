@@ -16,9 +16,10 @@ import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type Ances
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
+import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, currentAccount, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
+import { lockApiFrom, lockName, type LockApi } from '../local/projectlock';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 import { AccountChangedError } from './firestoreerrors';
 import { writes } from './writes';
@@ -44,7 +45,43 @@ const CHUNK_BYTES = 700_000;
  * account (only that account's items are delivered – issue #63).
  */
 export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string; /** A client whose edits are this device's. */ wrote?: (client: number) => void };
-const live = new Map<string, LiveSession>();
+/** The sessions of a window; its other windows see which projects it may write (a Web Lock held meanwhile, #672). */
+export class LiveSessions extends Map<string, LiveSession> {
+  private held = new Map<string, () => void>();
+  constructor(
+    private win: string,
+    private locks: LockApi | null,
+  ) {
+    super();
+  }
+  override set(pid: string, l: LiveSession): this {
+    this.free(pid);
+    if (l.canWrite && this.locks) {
+      let end: () => void = () => undefined;
+      const over = new Promise<void>((r) => (end = r));
+      this.held.set(pid, end);
+      void this.locks.request(lockName.live(l.uid, pid, this.win), {}, () => over).catch(() => undefined);
+    }
+    return super.set(pid, l);
+  }
+  override delete(pid: string): boolean {
+    this.free(pid);
+    return super.delete(pid);
+  }
+  private free(pid: string) {
+    this.held.get(pid)?.();
+    this.held.delete(pid);
+  }
+}
+/** Another window of this account has the project connected with the right to edit: it sends what waits. */
+async function writtenElsewhere(locks: LockApi | null, uid: string | null, pid: string, win: string): Promise<boolean> {
+  if (!locks || !uid) return false;
+  const all = lockName.live(uid, pid, '');
+  const { held } = await locks.query().catch(() => ({ held: [] as { name?: string }[] }));
+  return (held ?? []).some((x) => !!x.name?.startsWith(all) && x.name !== all + win);
+}
+const locks = lockApiFrom(globalThis);
+const live = new LiveSessions(clientId, locks);
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -63,10 +100,11 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *    device until the app is updated (as Drive saves do, D-099).
  *    The queue hands over the items of one account at a time.
  */
-export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
+export function yjsDelivery(live: Map<string, LiveSession>, win: string, locks: LockApi | null = null): QueueHandler {
   return async (items, ack) => {
     const l = live.get(items[0].key);
     const t = l?.t;
+    if ((!l || !t?.sendBatch || !l.canWrite) && (await writtenElsewhere(locks, currentAccount(), items[0].key, win))) throw new NotReady('Projekt upravuje jiné okno – odešle změny to okno.', 'window');
     if (!l || !t?.sendBatch) throw new NotReady();
     // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
     if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
@@ -163,7 +201,7 @@ export function leanUpdate(doc: Y.Doc, payloads: Uint8Array[]): Uint8Array | nul
   }
 }
 
-syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
+syncQueue.register('yjs', yjsDelivery(live, clientId, locks), { exclusive: true });
 // Any write confirmed: the daily limit is not used up (#649).
 writes.onSettled(() => syncQueue.limitOver());
 
