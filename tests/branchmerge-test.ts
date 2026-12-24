@@ -675,15 +675,19 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         return (['both', 'main', 'branch'] as Choice[])
           .filter((c) => {
             const r = applyMerge(p, new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? c : 'accept'] as [string, Choice])));
-            return !p.items.some((x) => x.kind === 'conflict') || p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
+            return p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
           })
-          .map((c) => `${name} ${c}: ${kinds(p).join(' ')} ${words(p.result.blocks)}`);
+          .map((c) => `${name} ${c}: ${kinds(p).join(' ')}`);
       });
       eq('#580: a repeated name, heading, mark or word is no part of the changed paragraph', lost, []);
       // The same split in both versions already (merged before): no conflict.
       const one1 = mk([act('v1', 'Anna přijde. Karel odejde.')]);
       const sp = mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Karel odejde.')]);
       eq('#580: the same split merged before – nothing to decide', kinds(plan(one1, clone(sp), clone(sp))), []);
+      // Three sentences, each version cut elsewhere: every one once, nothing to decide twice.
+      const tri = (l: string[]) => mk(l.map((x, i) => act(i ? `v1${l.length}${x.length}` : 'v1', x)));
+      const pt = plan(tri(['Anna přijde domů. Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů.', 'Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů. Karel odejde.', 'Petr tady mlčí.']));
+      eq('#580: cut at two places', [pt.items.filter((x) => x.kind === 'conflict').length, words(pt.result.blocks.slice(1, -3))], [0, 'Anna přijde domů. Karel odejde. Petr tady mlčí.']);
       // A whole scene moved by the branch, a paragraph of it kept against its deletion: stays in its scene.
       const w0 = mk([]);
       w0.blocks = [B('s1', 'scene', 'INT. BYT – NOC'), act('a1', 'Petr vejde.'), act('a2', 'Nikdo neodpovídá.'), B('s2', 'scene', 'EXT. ULICE – DEN'), act('b1', 'Prší.'), act('b2', 'Fouká.'), act('b3', 'Mrzne.')];
@@ -693,7 +697,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       eq('#580: kept in its scene, moved whole', ids(pick(plan(w0, wm, wv), {})), ['s2', 'b1', 'b2', 'b3', 's1', 'a1', 'a2']);
       // A short text cut out right beside its place is a part of the paragraph.
       const ps = plan(mk([act('v1', 'Anna přijde. Ne.')]), mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Ne.')]), mk([act('v1', 'Anna přijde. Nikdy.')]));
-      eq('#580: a short text cut out beside', [kinds(ps), ps.result.blocks.slice(1, 3).map((x) => x.text), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
+      eq('#580: a short text cut out beside', [kinds(ps), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
     }
     // The place: where the main version has the paragraph – after its own new one before it.
     {

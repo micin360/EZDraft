@@ -317,7 +317,8 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   // twice or lost).
   const flat0 = (t: string | undefined) => (t ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const joins: string[][] = [];
-  const news = [new Set<string>(), new Set<string>()];
+  // What each version (the branch, the main one) carried: the text, from which paragraph to which.
+  const carried: { from: string; to: string; part: string }[][] = [[], []];
   const baseText = b0.blocks.map((x) => flat0(x.text));
   [Br, M].forEach((own, side) => {
     const text = new Map([...own].map(([id, x]) => [id, flat0(x.text)]));
@@ -328,9 +329,9 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     // Anywhere in the script only a text long enough to be the same one, a shorter one only right beside its place.
     const isPart = (n: Block, hay: string, part: string, prev: string | undefined) =>
       /\p{L}/u.test(part) && hasText(hay, part) && ((part.length >= 8 && part.includes(' ')) || beside.get(n.id) === prev);
-    const pair = (n: Block, id: string) => {
-      joins.push([n.id, id]);
-      news[side].add(n.id);
+    const carry = (from: string, to: string, part: string) => {
+      joins.push([to, from]);
+      carried[side].push({ from, to, part });
     };
     /** The nearest paragraph of the base this version kept, from the i-th backwards / on (none = -1). */
     const near = (i: number, step: number) => {
@@ -350,12 +351,13 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
           const t = text.get(n.id)!;
           // A few words of it („Po chvíli“) elsewhere are not the same text: a sentence or more.
           const same = beside.get(n.id) === x.id || /[.!?…]["“”]?$/.test(rest) || rest.split(' ').length > 3;
-          if ((isPart(n, was, t, x.id) && !hasText(cur, t)) || (same && isPart(n, t, rest, x.id))) pair(n, x.id);
+          if (isPart(n, was, t, x.id) && !hasText(cur, t)) carry(x.id, n.id, t);
+          else if (same && isPart(n, t, rest, x.id)) carry(x.id, n.id, rest);
         }
         // Moved over the edge into the paragraph beside.
         for (const step of [-1, 1]) {
           const z = near(i, step);
-          if (z >= 0 && /\p{L}/u.test(rest) && !repeats(b0.blocks[z]) && hasText(text.get(b0.blocks[z].id)!, rest) && !hasText(baseText[z], rest)) joins.push([b0.blocks[z].id, x.id]);
+          if (z >= 0 && /\p{L}/u.test(rest) && !repeats(b0.blocks[z]) && hasText(text.get(b0.blocks[z].id)!, rest) && !hasText(baseText[z], rest)) carry(x.id, b0.blocks[z].id, rest);
         }
         return;
       }
@@ -365,12 +367,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       const k = near(i, -1);
       const on = near(i, 1);
       const into = k >= 0 ? text.get(b0.blocks[k].id)! : '';
-      if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) joins.push([b0.blocks[k].id, x.id]);
-      else if (!repeats(x) && on >= 0 && !repeats(b0.blocks[on]) && hasText(text.get(b0.blocks[on].id)!, was) && !hasText(baseText[on], was)) joins.push([b0.blocks[on].id, x.id]);
+      if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) carry(x.id, b0.blocks[k].id, was);
+      else if (!repeats(x) && on >= 0 && !repeats(b0.blocks[on]) && hasText(text.get(b0.blocks[on].id)!, was) && !hasText(baseText[on], was)) carry(x.id, b0.blocks[on].id, was);
       else if (!repeats(x)) {
         // Cut and pasted as a new one.
         const n = added.find((y) => isPart(y, text.get(y.id)!, was, b0.blocks[k]?.id));
-        if (n) pair(n, x.id);
+        if (n) carry(x.id, n.id, was);
       }
     });
   });
@@ -386,10 +388,23 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   }
   const spansB = groupMarks(b0.textMarks);
   const spansV = groupMarks(branch.textMarks);
+  // Merged without a conflict, yet twice in the script: a text the versions carried to different places, or one carried
+  // and the other rewrote where it was.
+  const mergedText = new Map(merged.blocks.map((x) => [x.id, flat0(x.text)]));
+  const there = (id: string, part: string) => hasText(mergedText.get(id) ?? '', part);
+  const twice = new Set<string>();
+  carried.forEach((list, side) => {
+    const [own, other] = side ? [M, Br] : [Br, M];
+    for (const c of list) {
+      const also = carried[1 - side].filter((d) => d.from === c.from && (hasText(d.part, c.part) || hasText(c.part, d.part)));
+      if (also.some((d) => d.to !== c.to && [c, d].every((x) => there(x.to, d.part.length < c.part.length ? d.part : c.part)))) twice.add(c.from);
+      const was = flat0(inBase.get(c.from)!.text);
+      const now = other.has(c.from) ? flat0(other.get(c.from)!.text) : was;
+      if (!also.length && own.has(c.from) && now !== was && now !== flat0(own.get(c.from)!.text) && !hasText(now, c.part) && there(c.to, c.part)) twice.add(c.from);
+    }
+  });
   for (const ids of sets) {
-    // Also a text each version put into a new paragraph of its own: it would be there twice.
-    const twice = news.every((s, i) => merged.blocks.some((x) => s.has(x.id) && ids.has(x.id) && !(i ? Br : M).has(x.id)));
-    if (!twice && ![...ids].some((id) => conflicts.has(id))) continue;
+    if (![...ids].some((id) => twice.has(id)) && ![...ids].some((id) => conflicts.has(id))) continue;
     const mains = main.blocks.filter((x) => ids.has(x.id)).map(clone);
     const merged0 = new Map(merged.blocks.map((x) => [x.id, x]));
     // The branch's paragraphs: their text and type, the rest (synopsis, colour …) as merged.
