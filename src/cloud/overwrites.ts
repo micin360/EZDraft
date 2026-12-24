@@ -503,12 +503,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const more = merged(id);
     return o === null || without.get(id) === o ? [...more] : [o, ...more];
   };
-  /** The version a version was written over, whatever it holds. */
-  const writtenOver = (id: string): string | null => {
-    const [client, clock] = id.split(':').map(Number);
-    const x = structAt(doc, Y.createID(client, clock));
-    return !x ? null : clock > x.id.clock ? `${client}:${clock - 1}` : x.origin ? idKey(x.origin) : null;
-  };
   /** Everything the versions `ids` hold, themselves too; `whole` = followed to the item's first versions. */
   const closure = (ids: readonly string[]): { set: Set<string>; whole: boolean } => {
     const set = new Set(ids);
@@ -594,8 +588,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     return id;
   };
   /** The version that brought a field's value (one that only took it over from another says nothing about it). */
-  const originOf = (where: Where, id: string, field: string, value?: unknown): string => {
-    let v = fieldOf(where, value ?? anc.get(id), field);
+  const originOf = (where: Where, id: string, field: string, value?: unknown, text?: string): string => {
+    let v = text ?? fieldOf(where, value ?? anc.get(id), field);
     for (let n = 0; v !== undefined && n < CHAIN_MAX; n++) {
       const p = from(id)?.find((x) => fieldOf(where, anc.get(x), field) === v);
       if (!p) break;
@@ -691,9 +685,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const p = rec?.place;
       const m = /^(\S+) (\S+) (.+)$/s.exec(about);
       if (rec?.kind !== 'deleted' || !p || !m) return false;
-      const [, e, d, whole] = m;
+      const [, e0, d, whole] = m;
       const item = `${p.col}/${p.item}`;
-      if (!isVersion(item, e)) return false;
+      if (!isVersion(item, e0)) return false;
+      // (Told by a device that knew only the merge it came in: the edit itself.)
+      const e = originOf({ col: p.col, item: p.item, json: true }, e0, p.field, undefined, typeof rec.other === 'string' ? rec.other : undefined);
       // Its own device deleted the item afterwards (and did not take that back).
       if (marksOf('g', item).some((g) => g.client === e.slice(0, e.indexOf(':')) && !takenBack(item, g.v[0]) && closure([g.v[0]]).set.has(e))) return true;
       // The deletion taken back, the edit in the item shown.
@@ -737,7 +733,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             const told = toldEdits(where.col, where.item, parse(was) ?? {}, parse(other), id, at);
             // A silent change only – unless it moved the part to a whole that is there.
             // (Taken back by the device that deleted it, after it was deleted here only for that.)
-            const back = !out0.has(curId) && marksOf('b', item).some((m) => m.v[0] === id);
+            const back = !out0.has(curId) && marksOf('b', item).some((m) => closure([id]).set.has(m.v[0]) && !closure([curId]).set.has(m.v[0]));
             if (!told.size && !back && !(movedPart(where.col, parse(was), parse(other)) && wholeOf(where.col, parse(other)))) continue;
             if (!back) for (const [rid, rec] of told) out.records.set(rid, { rec, about: `${originOf(where, id, placeField(rec), other)} ${curId} ${item}` });
             const m = inWhole(where, value === undefined ? (last !== undefined && base ? mergeVersions(where, base.value, other, last) : null) : base ? mergeVersions(where, base.value, value, other) : null, other, value);
@@ -885,14 +881,21 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (b === undefined) continue;
       // (The deletion taken back, then edited: an ordinary edit.)
       const undone = knewDeletion(`${col}/${item}`, curId, over);
-      // (Brought back by a merge on another device: that one told it.)
-      const merge = marksOf('a', `${col}/${item}`).some((m) => m.v[0] === curId) && writtenOver(curId) === over;
       const edits = toldEdits(col, item, b, now, by, at);
-      if (!undone && !merge) for (const [id, rec] of edits) out.records.set(id, { rec, about: `${originOf({ col, item, json: true }, curId, placeField(rec), value)} ${over} ${col}/${item}` });
+      for (const [id, rec] of undone ? [] : edits) {
+        const field = placeField(rec);
+        const origin = originOf({ col, item, json: true }, curId, field, value);
+        // (Told already by the device that merged it.)
+        if (recordsAt(col, item).some(([x, had]) => had.kind === 'deleted' && had.place?.field === field && aboutOf(x, `${col}/${item}`)[0] === origin)) continue;
+        out.records.set(id, { rec, about: `${origin} ${over} ${col}/${item}` });
+      }
       // It stays: with what went with it at the deletion here. A mere move is deleted again.
       if (!here) continue;
-      if (undone || merge || edits.size || movedPart(col, b, now)) out.parts.add(over);
-      else if (!w) out.deletes.push({ map, key: item, over, item: `${col}/${item}` });
+      if (undone || edits.size || movedPart(col, b, now)) out.parts.add(over);
+      else {
+        if (w) out.writes.splice(out.writes.indexOf(w), 1);
+        out.deletes.push({ map, key: item, over, item: `${col}/${item}` });
+      }
     }
     const items = new Set<string>();
     for (const k of parts) {
