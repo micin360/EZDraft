@@ -6,6 +6,7 @@
  * the page-break marks of the editor have no text).
  */
 import { ELEMENT_ORDER, type Block, type ElementType } from './types';
+import { inPair } from './textdiff';
 
 /** Where a match is: the element's text or its synopsis (scene headings). */
 export type FindField = 'text' | 'synopsis';
@@ -210,8 +211,11 @@ export function matchFrom(matches: readonly FindMatch[], order: ReadonlyMap<stri
 
 /** A short piece of text around a match (a synopsis in the bar): before, the match, after. */
 export function excerpt(s: string, start: number, end: number, around = 30): [string, string, string] {
-  const from = Math.max(0, start - around);
-  const to = Math.min(s.length, end + around);
+  let from = Math.max(0, start - around);
+  let to = Math.min(s.length, end + around);
+  // Never half of an emoji at the ends.
+  if (inPair(s, from)) from++;
+  if (inPair(s, to)) to--;
   return [(from > 0 ? '…' : '') + s.slice(from, start), s.slice(start, end), s.slice(end, to) + (to < s.length ? '…' : '')];
 }
 

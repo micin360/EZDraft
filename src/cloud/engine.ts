@@ -26,6 +26,7 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { type Alt, Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
+import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
@@ -691,7 +692,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
-      this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
+      this.blocks.push(p.blocks.map((b) => blockToMap(soundBlock(b), marks.get(b.id))));
       if (p.textMarks?.some((m) => m.kind === 'footnote')) this.blocks.forEach((m) => placeNotes(m.get('text'), marks.get(blockId(m))));
       this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(p.research?.notes)], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
@@ -1061,6 +1062,7 @@ export class SyncEngine {
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
+    p = { ...p, blocks: p.blocks.map(soundBlock) };
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     const marks = groupMarks(p.textMarks);
@@ -1195,6 +1197,9 @@ export class SyncEngine {
    * (#353) – without it the formatting in the document is left as it is. `alts`: the project's alternates now (#577).
    */
   pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
+    // Half of an emoji standing alone goes as the others would get it – and is remembered so: else it would look like
+    // a collaborator's change with every next edit (#614).
+    dom = dom.map(soundBlock);
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
@@ -1313,7 +1318,7 @@ export class SyncEngine {
               if (wrapped && chars && yt.toString() !== b.text) chars.r = undefined;
             }
             this.moveChars(b, yt, shadow, p);
-            // (What the project here has: a collaborator's words not read yet are never taken for deleted by the next edit.)
+            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#577, #614).
             this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
@@ -1379,7 +1384,8 @@ export class SyncEngine {
       try {
         const a = JSON.parse(raw) as { b?: unknown; text?: unknown };
         // (Taken into the script it is no alternate any more: else only the same text typed again.)
-        if (a.b === id && a.text === text) return !alts?.()?.some((x) => x.id === key);
+        // (`text` as the script holds it: half of an emoji an alternate from a file has is „\ufffd“ there, #614.)
+        if (a.b === id && typeof a.text === 'string' && wellFormed(a.text) === text) return !alts?.()?.some((x) => x.id === key);
       } catch {
         /* unreadable: none */
       }
@@ -2148,8 +2154,7 @@ export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'b
  */
 function splitOff(was: string, dom: readonly Block[], i: number, added: ReadonlySet<string>): { id: string; at: number } | null {
   const now = dom[i].text;
-  let p = 0;
-  while (p < was.length && p < now.length && was[p] === now[p]) p++;
+  let { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
   while (p < was.length && !was[p].trim()) p++; // (the space at the split)
   const end = was.slice(p);
   if (!end.trim() || now.endsWith(end)) return null;

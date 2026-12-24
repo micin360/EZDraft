@@ -21,7 +21,7 @@
 import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
 import { stableOrder, stableStringify } from './cloud/engine';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
-import { cleanShortText } from './shorttext';
+import { cleanShortText, clipText } from './shorttext';
 import { flatMarks, groupMarks, joinSpans, noteIds, renewNotes, sameSpans, sliceSpans, spansKey, spansRecord, tidy, type Span, type TextMark } from './textmarks';
 
 /**
@@ -144,7 +144,7 @@ export function itemLabel(p: Pick<Project, 'stash'>, it: StashItem): string {
   if (it.omit) return `Vypuštěná scéna: ${it.heading?.trim() || '(bez záhlaví)'}`;
   const first = itemParas(p, it.id).find((x) => x.text.trim());
   const t = (first?.text ?? '').replace(/\s+/g, ' ').trim();
-  return t ? (t.length > 60 ? `${t.slice(0, 59)}…` : t) : '(prázdná položka)';
+  return t ? (t.length > 60 ? `${clipText(t, 59)}…` : t) : '(prázdná položka)';
 }
 
 /** Items whose title, heading or text contains the query (without regard to case and diacritics); empty = all. */

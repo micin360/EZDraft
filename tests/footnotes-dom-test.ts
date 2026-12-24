@@ -225,6 +225,12 @@ root.contentEditable = 'true';
   eq('PR1 the marks numbered through the script', [...pr.querySelectorAll<HTMLElement>('.fm-fn')].map((m) => `${m.textContent}${m.dataset.n}`), ['r1', 'a2']);
   eq('PR2 the footnotes at the bottom of their page (a working note\'s never)', [...pr.querySelectorAll('.pfoot .pfoot-note')].map((n) => `${n.querySelector('.pfoot-n')?.textContent} ${n.querySelector('.pfoot-t')?.textContent}`), ['1 První.', '2 Druhá.']);
   eq('PR3 the printed text unchanged', [...pr.querySelectorAll('.el[data-type="action"]')].map((e) => e.textContent), ['Petr sedí.', 'Jana čte.']);
+  // A file of another program: a footnote on each half of one emoji (#614) – one mark, the next ones keep their numbers.
+  pr.replaceChildren();
+  p.blocks = [B('a', 'A😀B')];
+  p.textMarks = [1, 2, 3].map((s) => ({ blockId: 'a', start: s, end: s + 1, kind: 'footnote' as const, note: { id: `g${s}`, text: `P${s}` } }));
+  printProject(p, { ...DEFAULT_PRINT, titlePage: false }, { labels: new Map(), scenes: [], blockOrder: new Map([['a', 0]]) });
+  eq('PR4 two footnotes on one emoji', [[...pr.querySelectorAll<HTMLElement>('.fm-fn')].map((m) => `${m.textContent}${m.dataset.n}`), pr.querySelectorAll('.pfoot-note').length], [['😀1, 2', 'B3'], 3]);
 }
 
 await settle();

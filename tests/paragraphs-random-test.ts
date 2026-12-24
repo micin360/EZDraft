@@ -1,0 +1,152 @@
+// Random orders of edits of the script by two and three people (#577 with #614, fixed seeds): written, taken away,
+// split, joined, moved, put into the stash, written over, deleted – also over what has not been read yet. With emoji
+// and without: the copies end the same, no emoji is ever broken, and no word is lost without a record.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
+import { newProject, type Block, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const BAD = /[\ud800-\udfff]|\ufffd/u; // (with `u` only a lone half matches)
+// The same first half (😀 😁 👍 👩), the same second half (😀 U+1F600, U+1FA00), a skin tone, a flag, a family.
+const PICS = ['😀', '😁', '👍', '\u{1FA00}', '👍🏽', '🇨🇿', '👩‍👩‍👧'];
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+class Person {
+  readonly e = new SyncEngine();
+  p: Project = newProject([]);
+  constructor(readonly client: number) {
+    this.e.doc.clientID = client;
+    watchOverwrites(this.e, [REMOTE_ORIGIN]);
+  }
+  read() {
+    this.p = clone(this.e.read(this.p));
+  }
+  push() {
+    this.e.pushBlocks(this.p.blocks, undefined, () => this.p.alts);
+    this.e.pushData(this.p);
+  }
+}
+const give = (from: Person, to: Person) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), p.stash?.paras.map((x) => [x.id, x.text]) ?? [], (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.id, c.other]).sort()]);
+const everywhere = (p: Project) =>
+  [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
+const LETTER = /[\u4e00-\u9fff]/g;
+
+type Bad = { why: string; log: string };
+const run = (seed: number, people: number, emoji: boolean): Bad | null => {
+  const R = rng(seed);
+  const int = (n: number) => Math.floor(R() * n);
+  let next = 0x4e00;
+  let ids = 0;
+  const letter = () => String.fromCharCode(next++);
+  const bit = () => letter() + (emoji && R() < 0.6 ? PICS[int(PICS.length)] : '');
+  const words = (n: number) => Array.from({ length: n }, bit).join('');
+  const all = [1, 2, 3].slice(0, people).sort(() => R() - 0.5).map((c) => new Person(c));
+  const start = newProject([{ id: 's', type: 'scene', text: `INT. ${words(2)}` }, ...['a', 'b', 'c', 'd'].map((id): Block => ({ id, type: 'action', text: words(4) }))]);
+  all[0].e.seed(start);
+  all[0].e.pushData(start);
+  for (const x of all) {
+    if (x !== all[0]) give(all[0], x);
+    x.read();
+  }
+  /** Taken away by someone who had it on the screen. */
+  const known = new Set<string>();
+  const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
+  const log: string[] = [start.blocks.map((b) => `${b.id}=${b.text}`).join(' ')];
+  /** Places between whole characters. */
+  const cuts = (t: string) => [...t].reduce((o, c) => [...o, o[o.length - 1] + c.length], [0]);
+  for (let i = 0; i < 6 + int(10); i++) {
+    const w = all[int(people)];
+    const { blocks } = w.p;
+    const n = blocks.length > 1 ? 1 + int(blocks.length - 1) : -1;
+    const b = blocks[n];
+    const op = R();
+    const did = (s: string) => {
+      w.push();
+      log.push(`${w.client} ${s} → ${blocks.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
+    };
+    if (op < 0.4 || !b) {
+      const v = all.filter((x) => x !== w)[int(people - 1)];
+      give(w, v);
+      const reads = R() < 0.7; // (else its next edit is over what it has not read)
+      if (reads) v.read();
+      log.push(`${w.client} ⇒ ${v.client}${reads ? '' : ' (nečte)'}`);
+      continue;
+    }
+    const at = cuts(b.text);
+    const [x, y] = [at[int(at.length)], at[int(at.length)]].sort((p, q) => p - q);
+    if (op < 0.62) {
+      const t = bit();
+      b.text = b.text.slice(0, x) + t + b.text.slice(x);
+      did(`píše ${t} do ${b.id}`);
+    } else if (op < 0.72) {
+      forget(b.text.slice(x, y));
+      b.text = b.text.slice(0, x) + (R() < 0.5 && emoji ? PICS[int(PICS.length)] : '') + b.text.slice(y);
+      did(`maže ${x}-${y} v ${b.id}`);
+    } else if (op < 0.8) {
+      const [it] = blocks.splice(n, 1);
+      blocks.splice(1 + int(blocks.length), 0, it);
+      did(`přesune ${b.id}`);
+    } else if (op < 0.86 && x > 0 && x < b.text.length) {
+      blocks.splice(n + 1, 0, { id: `n${++ids}`, type: 'action', text: b.text.slice(x) });
+      b.text = b.text.slice(0, x);
+      did(`rozdělí ${b.id}`);
+    } else if (op < 0.91 && n > 1) {
+      blocks[n - 1].text += b.text;
+      blocks.splice(n, 1);
+      did(`spojí ${b.id} s předchozím`);
+    } else if (op < 0.94) {
+      forget(b.text);
+      b.text = words(3);
+      did(`přepíše ${b.id}`);
+    } else if (op < 0.97) {
+      forget(b.text);
+      blocks.splice(n, 1);
+      did(`smaže ${b.id}`);
+    } else {
+      blocks.splice(n, 1);
+      const s = `st${++ids}`;
+      w.p.stash = { items: [...(w.p.stash?.items ?? []), { id: s, title: '', at: 1, o: ids } as never], paras: [...(w.p.stash?.paras ?? []), { id: b.id, s, type: b.type, text: b.text, o: 0 } as never] };
+      did(`odloží ${b.id}`);
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    for (const x of all) for (const y of all) if (x !== y) give(x, y);
+    for (const x of all) x.read();
+  }
+  const bad = (why: string): Bad => ({ why, log: `seed ${seed}: ${log.join(' ; ')} ⇒ ${all.map((x) => shown(x.p)).join(' | ')}` });
+  for (const x of all) {
+    if (BAD.test(everywhere(x.p))) return bad('neplatný znak');
+    if (shown(x.p) !== shown(all[0].p)) return bad('kopie se liší');
+  }
+  const there = everywhere(all[0].p);
+  for (let c = 0x4e00; c < next; c++) if (!known.has(String.fromCharCode(c)) && !there.includes(String.fromCharCode(c))) return bad(`ztracené ${String.fromCharCode(c)}`);
+  return null;
+};
+for (const emoji of [false, true]) {
+  for (const [people, runs] of [[2, 1500], [3, 800]] as const) {
+    const errs: Bad[] = [];
+    for (let s = 1; s <= runs; s++) {
+      const e = run(s * 7919 + people, people, emoji);
+      if (e) errs.push(e);
+    }
+    const kinds: Record<string, number> = {};
+    for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
+    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.sort((x, y) => x.log.length - y.log.length).slice(0, 6).map((e) => `${e.why} | ${e.log}`)], [{}]);
+  }
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

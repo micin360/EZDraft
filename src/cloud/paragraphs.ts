@@ -19,6 +19,8 @@ import * as Y from 'yjs';
 import { conflictId, deletedRecord, valueHash } from '../conflicts';
 import { cleanSpans, fromRuns, spansRecord, tidy, toRuns, type Format, type Run, type Span } from '../textmarks';
 import { OMITTED } from '../scenes';
+import { clipText, wellFormed } from '../shorttext';
+import { textDiff } from '../textdiff';
 import { CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
@@ -533,7 +535,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = visible(it) && it.content instanceof Y.ContentType ? it.content.type : null;
       if (!(x instanceof Y.Map) || lastOf(shown(x as Y.Map<unknown>, 'type')) !== 'scene') continue;
       const t = lastOf(shown(x as Y.Map<unknown>, 'text'));
-      if (t instanceof Y.Text) scene = itemsOf(t).filter((y) => visible(y) && y.content instanceof Y.ContentString).map((y) => (y.content as Y.ContentString).str).join('').slice(0, 80) || ' ';
+      if (t instanceof Y.Text) scene = clipText(itemsOf(t).filter((y) => visible(y) && y.content instanceof Y.ContentString).map((y) => (y.content as Y.ContentString).str).join(''), 80) || ' ';
     }
     const sv: Shot['sv'] = {};
     for (const [client, clock] of tr.beforeState) sv[client] = clock;
@@ -973,23 +975,21 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const e = at === undefined ? undefined : known.get(at)!.e!;
     const s: Shot = { m: at === undefined ? 'L' : mapOf(at), id, type, scene, run: [], sv: {}, v: {}, at: Date.now(), over, text, ...(had?.told ? { told: had.told } : {}) };
     {
-      let p = 0;
-      while (p < over.length && p < text.length && over[p] === text[p]) p++;
-      let q = 0;
-      while (q < over.length - p && q < text.length - p && over[over.length - 1 - q] === text[text.length - 1 - q]) q++;
-      // (An emoji is two characters: never one half of it.)
-      if (p && /[\ud800-\udbff]/.test(over[p - 1])) p--;
-      if (q && /[\udc00-\udfff]/.test(over[over.length - q])) q--;
+      const { p, oldEnd, newEnd } = textDiff(over, text);
       let n = 0;
-      const ins = text.slice(p, text.length - q);
+      const ins = text.slice(p, newEnd);
       s.ins = ins.trim() !== '';
       const x: Ids = [];
       const typed = () => ins && s.run.push({ c: doc.clientID, k: 2 ** 40 + (Date.now() % 2 ** 40), s: ins });
       for (const [c, from, len] of e?.r ?? []) {
         for (let i = 0; i < len; i++, n++) {
           if (n === p) typed();
-          if (n < p || n >= over.length - q) s.run.push({ c, k: from + i, s: over[n] });
-          else addId(x, c, from + i, 1);
+          if (n < p || n >= oldEnd) {
+            // (Whole pieces: never half of an emoji alone.)
+            const last = s.run[s.run.length - 1];
+            if (last && last.c === c && last.k + last.s.length === from + i) last.s += over[n];
+            else s.run.push({ c, k: from + i, s: over[n] });
+          } else addId(x, c, from + i, 1);
         }
         s.sv[c] = Math.max(s.sv[c] ?? 0, from + len);
       }
@@ -1022,9 +1022,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** The records of a text written into a deleted paragraph (a long one in several parts); `by` = which deletion. */
   const tell = (id: string, type: string, scene: string, field: string, text: string, by: string): [string, string][] => {
     const at = new Date().toISOString();
-    const n = Math.ceil(text.length / CONFLICT_LIMITS.value);
-    return Array.from({ length: n }, (_, i) => {
-      const part = text.slice(i * CONFLICT_LIMITS.value, (i + 1) * CONFLICT_LIMITS.value);
+    const parts: string[] = [];
+    for (let from = 0; from < text.length; from += parts[parts.length - 1].length) parts.push(clipText(text.slice(from), CONFLICT_LIMITS.value));
+    const n = parts.length;
+    return parts.map((part, i): [string, string] => {
       const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'blocks', item: id, field }, { type, scene }, part, `${by}:${valueHash(text)}${n > 1 ? `:${i}` : ''}`, at);
       if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
       return [rid, stableStringify(rec)];
@@ -1146,9 +1147,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Thrown away: where the paragraph is now with its new text (it may have moved on since).
     const on = thrown && !there ? live.get(s.id) : undefined;
     const away = thrown && !there && !on ? obj(doc.getMap<string>('sblk').get(s.id)) : null;
-    const homeText = () => (there ? textOf(mc, mk) : on ? String(on.get('text') ?? '') : str(away?.text));
+    const homeText = () => (there ? textOf(mc, mk) : on ? String(on.get('text') ?? '') : wellFormed(str(away?.text)));
     const home = thrown && (there || on || away) ? { col: away ? 'sblk' : 'blocks', text: homeText() } : null;
-    const asItWas = !!away && !!e && valueHash(str(away.text)) === e.h;
+    const asItWas = !!away && !!e && valueHash(wellFormed(str(away.text))) === e.h;
     /** Whether anything is written there beside the edit itself (its letters go from there, `clear`). */
     const hasText = (): boolean => {
       const c = there ? it.content : null;
@@ -1335,7 +1336,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     /** A text kept as a value: merged in, or the two to choose from. */
     const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>): boolean => {
       const [T, F] = col === 'stash' ? ['heading', 'hfm'] : ['text', 'fm'];
-      const was = str(x[T]);
+      // (As the script held it: a value may have half of an emoji, from a file – #614.)
+      const was = wellFormed(str(x[T]));
       const asIs = !!e && valueHash(was) === e.h && was.length === total(e.r);
       if (!asIs && others && was !== text) return false;
       const next: Record<string, unknown> = { ...x };
@@ -1396,7 +1398,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (thrown && e) {
       for (const [id, raw] of doc.getMap<string>('alt').entries()) {
         const a = obj(raw);
-        if (a?.b !== s.id || (valueHash(str(a.text)) !== e.h && a.text !== text)) continue;
+        if (a?.b !== s.id || (valueHash(wellFormed(str(a.text))) !== e.h && a.text !== text)) continue;
         if (!into('alt', id, a)) return wait();
         clear(true);
         drop(s.told);
@@ -1406,7 +1408,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const left = there && str(textOf(mc, mk)).trim().toUpperCase() === OMITTED;
       for (const [id, raw] of left ? doc.getMap<string>('stash').entries() : []) {
         const x = obj(raw);
-        if (x?.omit !== s.id || (valueHash(str(x.heading)) !== e.h && x.heading !== text)) continue;
+        if (x?.omit !== s.id || (valueHash(wellFormed(str(x.heading))) !== e.h && x.heading !== text)) continue;
         if (!into('stash', id, x)) return wait();
         clear(true);
         drop(s.told);

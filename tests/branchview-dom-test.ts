@@ -252,6 +252,33 @@ for (const how of [null, 'throw'] as const) {
   await mergeNow();
   eq('#580: …said so', /^Ve větvi „Vedlejší“ není nic nového ke sloučení\./.test(said.at(-1) ?? ''), true);
 
+  // #618: „Obojí“, merged again with „Z větve“ – the alternate with the same text goes; Zpět / Znovu with the script.
+  await run('d1', edited, during);
+  pickRadio('both');
+  await mergeNow();
+  eq('#618: „Obojí“ – the branch\'s text as an alternate', [main.blocks[1].text, alts()], [T, [['t1', 'Třetí ve větvi.']]]);
+  await view.mergeRecord(findBranch(main, 'd1')!);
+  await settle();
+  pickRadio('branch');
+  await mergeNow();
+  eq('#618: „Z větve“ then – the text in the script, no alternate left', [main.blocks[1].text, alts()], ['Třetí ve větvi.', []]);
+  sides.at(-1)!.undo();
+  eq('#618: Zpět – the alternate is back', alts(), [['t1', 'Třetí ve větvi.']]);
+  sides.at(-1)!.redo();
+  eq('#618: Znovu – gone again', alts(), []);
+  await run('d2', edited, during);
+  pickRadio('both');
+  await mergeNow();
+  main.alts![0].text = 'Třetí ve větvi, upravená.';
+  await view.mergeRecord(findBranch(main, 'd2')!);
+  await settle();
+  pickRadio('branch');
+  await mergeNow();
+  eq('#618: an alternate the user edited stays', [main.blocks[1].text, alts()], ['Třetí ve větvi.', [['t1', 'Třetí ve větvi, upravená.']]]);
+  sides.at(-1)!.undo();
+  sides.at(-1)!.redo();
+  eq('#618: …also after Zpět and Znovu', alts(), [['t1', 'Třetí ve větvi, upravená.']]);
+
   await run('c2', edited, during);
   pickRadio('branch');
   await mergeNow();

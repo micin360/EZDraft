@@ -12,7 +12,7 @@ import { anchorCite, citedRefs, citeOf, citeStyleOf, lettersOf, linkLabel, noteK
 import { isLive, textLinks } from './notelinks';
 import { contentStart, noteLines, noteSpans, replace, type NoteDoc } from './notedoc';
 import { runNodes } from './formatdom';
-import { sliceSpans, toRuns, type Span } from './textmarks';
+import { sliceSpans, wholeRuns, type Span } from './textmarks';
 import { bibliography, bibliographyTitle, plain, type Run } from './citations';
 import { CITE_STYLES } from './types';
 import type { PageDoc } from './printpages';
@@ -112,7 +112,7 @@ export function noteBody(text: string, fm: readonly Span[] | undefined, image: (
     if (l.kind === 'todo' || l.kind === 'done') row.append(el('span', 'rr-mark', l.kind === 'done' ? '☑' : '☐'));
     const c = contentStart(l);
     const own = d.text.slice(c, l.end);
-    if (own) row.append(...runNodes(toRuns(own, sliceSpans(d.spans, c, l.end))));
+    if (own) row.append(...runNodes(wholeRuns(own, sliceSpans(d.spans, c, l.end))));
     else row.append(document.createElement('br'));
     box.append(row);
   }

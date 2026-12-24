@@ -5,6 +5,7 @@
  * rename under the same lock. `unsupported` (iPadOS): the caller writes through the fs plugin.
  */
 import { invoke } from '@tauri-apps/api/core';
+import { wellFormed } from '../shorttext';
 
 /** The exact damaged content the user agrees to replace (#27): its time of change, length, FNV-1a hash. */
 export type DamagedToken = { mtime: string; len: number; hash: string };
@@ -45,9 +46,9 @@ export const WRITE_HEADERS = { dir: 'ezd-dir', file: 'ezd-file', expect: 'ezd-ex
 export function localWrite(dir: string, file: string, text: string, expect: Expect): Promise<LocalOutcome> {
   return invoke<LocalOutcome>('local_write', new TextEncoder().encode(text), {
     headers: {
-      [WRITE_HEADERS.dir]: encodeURIComponent(dir),
-      [WRITE_HEADERS.file]: encodeURIComponent(file),
-      [WRITE_HEADERS.expect]: encodeURIComponent(expectHeader(expect)),
+      [WRITE_HEADERS.dir]: encodeURIComponent(wellFormed(dir)),
+      [WRITE_HEADERS.file]: encodeURIComponent(wellFormed(file)),
+      [WRITE_HEADERS.expect]: encodeURIComponent(wellFormed(expectHeader(expect))),
     },
   });
 }
