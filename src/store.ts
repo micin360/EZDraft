@@ -50,7 +50,7 @@ import type { QueueItem } from './local/db';
 import { connectivity } from './local/connectivity';
 import { putImageCopies } from './local/devicecopies';
 import { dropHistory, freeHistory, pushHistory, readHistory, sweepHistory, type Known as KnownVersion } from './local/drivehistory';
-import { comesWith, contains, contentId, covers, joinSeen, named, type Line, type Lineage, lineageOf, type Marks, nextN, overwritten, parseMarks, readLine, type Seen, type Slot, writeMarks, writerId } from './local/drivelineage';
+import { comesWith, contains, contentId, MAX_ANC, covers, joinSeen, named, type Line, type Lineage, lineageOf, type Marks, nextN, overwritten, parseMarks, readLine, type Seen, type Slot, writeMarks, writerId } from './local/drivelineage';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
@@ -675,18 +675,45 @@ const lostTries = new Map<string, number>();
 const READ_TRIES = 6;
 const readTries = new Map<string, number>();
 
-/** Those not looked for again in this run: told (also when the device storage can't keep it), or unreadable. */
+/** Overwritten saves whose revisions could not be read in this run: the mark on the file stays, looked for again after the next start. */
+const unread = new Set<string>();
+/** Reads the revisions; failing every time = null after READ_TRIES deliveries (the device's own work isn't held back by it for good). */
+async function readOrGiveUp(key: string, uid: string, read: () => Promise<string | null>): Promise<{ content: string | null; gaveUp?: true }> {
+  try {
+    const content = await read();
+    readTries.delete(key);
+    return { content };
+  } catch (e) {
+    if (currentAccount() !== uid || !connectivity.online) throw e;
+    const n = (readTries.get(key) ?? 0) + 1;
+    readTries.set(key, n);
+    if (n < READ_TRIES) throw e;
+    return { content: null, gaveUp: true };
+  }
+}
+
+/** Those told in this run (also when the device storage can't keep it). */
 const lostTold = new Set<string>();
 
 /** This device's writer for an account; without Web Locks two windows may upload at once – each is its own. */
 const winId = Math.random().toString(36).slice(2);
 const ownWriter = (uid: string) => writerId(deviceId, uid, typeof navigator !== 'undefined' && 'locks' in navigator ? '' : winId);
 
+/** `w`, or the writer that stands in for it while its own mark is of a write not contained (the same one every time – the list of writers is short). */
+function freeWriter(marks: Marks, uid: string, w: string, contained: (s: Slot) => boolean): string {
+  for (let i = 0; i < 8; i++) {
+    const s = marks.slots.find((x) => x.w === w);
+    if (!s || contained(s)) return w;
+    w = writerId(`${deviceId}|${s.h}`, uid, w);
+  }
+  return writerId(`${deviceId}|${Math.random()}`, uid);
+}
+
 /** Overwritten writes marked on the file that this device's work wasn't made from and that can still be looked for. */
 async function openOverwritten(uid: string, fileId: string, marks: Marks, have: Seen, made: Iterable<string>): Promise<Slot[]> {
   if (!overwritten(marks, have, made).length) return [];
   const kept = ((await getDoc(lostKey(uid, fileId)))?.info as { ids?: unknown } | undefined)?.ids;
-  const lost = [...(Array.isArray(kept) ? (kept as string[]) : []), ...marks.slots.map((x) => x.h).filter((h) => lostTold.has(`${uid}:${fileId}:${h}`))];
+  const lost = [...(Array.isArray(kept) ? (kept as string[]) : []), ...marks.slots.map((x) => x.h).filter((h) => lostTold.has(`${uid}:${fileId}:${h}`) || unread.has(`${uid}:${fileId}:${h}`))];
   return overwritten(marks, have, made, lost);
 }
 
@@ -695,6 +722,7 @@ const REVISIONS_MAX_BYTES = 100 * 1024 * 1024;
 async function revisionOf(fileId: string, ids: string[], io: DriveIO, marks: Marks): Promise<string | null> {
   if (!io.revisions || !io.revision || !ids.length) return null;
   let best: string | null = null;
+  let failed: unknown;
   let rank = ids.length;
   const sizes = ids.map((h) => marks.slots.find((x) => x.h === h)?.size);
   let bytes = 0;
@@ -706,8 +734,8 @@ async function revisionOf(fileId: string, ids: string[], io: DriveIO, marks: Mar
       if (bytes && bytes + (Number(r.size) || 0) > REVISIONS_MAX_BYTES) break;
       bytes += Number(r.size) || 0;
       const c = await io.revision(fileId, r.id).catch((e: unknown) => {
-        // This one is gone for good: the others still may have it.
-        if (!driveLasting(e)) throw e;
+        // This one can't be read (gone for good, or just now): the others still may have it.
+        if (!driveLasting(e)) failed ??= e;
         return null;
       });
       if (c === null) continue;
@@ -719,6 +747,7 @@ async function revisionOf(fileId: string, ids: string[], io: DriveIO, marks: Mar
     // Refused for good (gone, not allowed): as not there. A passing failure: the delivery is tried again.
     if (!driveLasting(e)) throw e;
   }
+  if (best === null && failed) throw failed;
   return best;
 }
 /** The newest version both `anc` (what the other one was made from) and `known` have: kept here, else in the file's revisions. */
@@ -854,9 +883,10 @@ async function deliverDriveRound(
       let from: string | null = by ? null : base!.content!;
       // (One from before the marks: only its id tells – a noted snapshot may never have got there.)
       if (by) for (const k of known) if ((!k.raw || named(by, k.h)) && contains(by, k, own) && (from = await k.content()) !== null) break;
-      if (by && from === null) from = await commonVersion(fileId, by.anc, known, io, pos.marks!);
+      if (by && from === null) from = (await readOrGiveUp(`${a.uid}:${fileId}:from`, a.uid, () => commonVersion(fileId, by.anc, known, io, pos.marks!))).content;
       // The base is from before the marks, the versions named begin later: made from the base, as before D-230.
-      if (from === null && baseV?.raw) from = base!.content!;
+      // (A file uploaded by hand over marked ones isn't such: not named = overwritten, unless older ones are left out there.)
+      if (by && from === null && baseV?.raw && (!Object.keys(baseV.seen).length || by.anc.length >= MAX_ANC)) from = base!.content!;
       // Never a copy made under another account that signed in meanwhile (its token answers 404, G4 Z2).
       if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
       if (from === null) await keepBoth(remote, line);
@@ -884,16 +914,13 @@ async function deliverDriveRound(
   // file's revisions and merged against the version both come from, before anything more is uploaded.
   for (const m of pos.marks ? await openOverwritten(a.uid, fileId, pos.marks, have, made) : []) {
     const tryKey = `${a.uid}:${fileId}:${m.h}`;
-    let got = (await known.find((k) => k.h === m.h)?.content()) ?? null;
-    try {
-      got ??= await revisionOf(fileId, [m.h], io, pos.marks!);
-    } catch (e) {
-      // Reading the history keeps failing: this device's work isn't held back by it for good – the mark stays,
-      // it is looked for again after the next start (or by another device).
-      if (currentAccount() !== a.uid || !connectivity.online || (readTries.set(tryKey, (readTries.get(tryKey) ?? 0) + 1).get(tryKey) ?? 0) < READ_TRIES) throw e;
-      lostTold.add(tryKey);
+    const kept = (await known.find((k) => k.h === m.h)?.content()) ?? null;
+    const read = kept !== null ? { content: kept } : await readOrGiveUp(tryKey, a.uid, () => revisionOf(fileId, [m.h], io, pos.marks!));
+    if ('gaveUp' in read) {
+      unread.add(tryKey);
       continue;
     }
+    const got = read.content;
     if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
     if (got === null) {
       const tries = (lostTries.get(tryKey) ?? 0) + 1;
@@ -905,7 +932,9 @@ async function deliverDriveRound(
     }
     lostTries.delete(tryKey);
     const other = tooNewJson(got) ? null : tryParse(got);
-    const from = await commonVersion(fileId, m.anc, known, io, pos.marks!);
+    // Only against a version this work really contains (one merely kept on the device could say its text was deleted).
+    const inWork = known.filter((k) => made.includes(k.h) || (!k.raw && Object.entries(k.seen).every(([w, x]) => covers(have, w, x.n, x.h))));
+    const { content: from } = await readOrGiveUp(`${a.uid}:${fileId}:from`, a.uid, () => commonVersion(fileId, m.anc, inWork, io, pos.marks!));
     if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
     have = joinSeen(have, comesWith(pos.marks!, m));
     made.splice(1, 0, m.h);
@@ -955,8 +984,7 @@ async function deliverDriveRound(
   let mine: (Line & { props: Record<string, string | null> }) | null = null;
   if (pos.marks) {
     // An own write that isn't in this one (another window's, not found any more) keeps its mark: written as another writer.
-    const slot = pos.marks.slots.find((x) => x.w === ownWriter(a.uid));
-    const w = slot && !covers(have, slot.w, slot.n, slot.h) && !made.includes(slot.h) ? writerId(`${deviceId}|${Math.random()}`, a.uid) : ownWriter(a.uid);
+    const w = freeWriter(pos.marks, a.uid, ownWriter(a.uid), (x) => covers(have, x.w, x.n, x.h) || made.includes(x.h));
     const h = await contentId(upload);
     const n = nextN(w, pos.marks, have);
     const line = { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
@@ -1754,9 +1782,8 @@ async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string,
     const h = await contentId(cur);
     try {
       // Not this device's line of saves (its own unsent work isn't in it); an own overwritten one is never said to be contained.
-      let w = writerId(deviceId, uid, 'rewrite');
-      const own = marks.slots.find((s) => s.w === w);
-      if (own && !covers(seen, w, own.n, own.h)) w = writerId(`${deviceId}|${Math.random()}`, uid, 'rewrite');
+      const has = seen;
+      const w = freeWriter(marks, uid, writerId(deviceId, uid, 'rewrite'), (x) => covers(has, x.w, x.n, x.h));
       const n = nextN(w, marks, seen);
       seen = joinSeen({ [w]: { n, h } }, seen);
       up = await io.upload(id, cur, writeMarks(marks, w, { h, seen, anc, n, size: utf8Bytes(cur) }));
@@ -3805,7 +3832,8 @@ export class ProjectStore {
     }
     const line = lineageOf(pos.marks, pos.marks.head.h);
     if (contains(line, base, ownWriter(uid)) && !(await openOverwritten(uid, fileId, pos.marks, line.seen, [line.h, ...line.anc])).length) {
-      await done();
+      // Its revisions couldn't be read in this run: asked again after the next start.
+      if (!pos.marks.slots.some((x) => unread.has(`${uid}:${fileId}:${x.h}`))) await done();
       return 'ok';
     }
     if (currentAccount() !== uid) return 'skipped';

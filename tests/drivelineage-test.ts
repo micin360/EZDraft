@@ -684,8 +684,97 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
   };
   let tries = 0;
   while (tries < 20 && !(await a.deliver(io))) tries++;
+  const v = await storeFor('u0', drive);
+  eq('… the check keeps the file to be asked about after the next start', [await v.st.verifyDrive(id, 'u0'), !!(await getDoc(`verify:drive:u0:${id}`))], ['ok', true]);
+  v.retire();
   const m = L.parseMarks(drive.props);
   eq('the history can’t be read again and again: delivered in the end, the other save stays marked', [tries, missing(['MOJE'], drive.content), L.overwritten(m, m.seen).map((s2) => s2.w)], [5, [], ['djinezz']]);
+}
+{
+  // The common version isn't kept here and no revision can be read: a copy in the end, never stuck.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  await a.settle(drive.io());
+  await writeOver(drive, start, 'b3', 'CIZI');
+  await db.transaction('rw', db.docs, () => H.dropHistory('u0', id));
+  await a.type('DAL');
+  const io = drive.io();
+  io.revision = async () => {
+    throw new DriveError('Chyba serveru.', 500);
+  };
+  let tries = 0;
+  while (tries < 20 && !(await a.deliver(io))) tries++;
+  eq('no revision can be read for the common version: the other one kept as a copy in the end', [tries, io.copies.length, textOf(io.copies[0]).includes('CIZI'), missing(['MOJE', 'DAL'], drive.content)], [5, 1, true, []]);
+}
+{
+  // Two own saves gone (a late write, then a file uploaded by hand); opened again: a version kept on the device
+  // that the work doesn't contain is never what the other one is merged against.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const s1 = await storeFor('u16', drive);
+  await s1.open(id);
+  await s1.save('b2', 'PRVE');
+  await s1.flush(id);
+  await s1.save('b3', 'DRUHE');
+  await s1.flush(id);
+  s1.retire();
+  await writeOver(drive, start, 'b4', 'POZDNI');
+  drive.write(edit(drive.content, 'b4', 'RUCNE'));
+  const s2 = await storeFor('u16', drive);
+  await s2.open(id);
+  await s2.flush(id);
+  const there = [drive.content, ...s2.io.copies].map((c) => textOf(c)).join('\n');
+  eq('two own saves gone under a file uploaded by hand: both texts are on Drive (or in a copy)', ['PRVE', 'DRUHE', 'POZDNI', 'RUCNE'].filter((w) => !there.includes(w)), []);
+  s2.retire();
+}
+{
+  // The base is a file uploaded by hand, then overwritten by an upload that never saw it.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  await writeOver(drive, start, 'b4', 'PRED', 'dpredzz');
+  const seen = L.parseMarks(drive.props).seen;
+  const parent = drive.content;
+  drive.hidden.add(parent);
+  drive.write(edit(parent, 'b3', 'RUCNE'));
+  const a = new Device('u0', drive, id, 'b2');
+  await putDoc({ key: `base:drive:u0:${id}`, content: drive.content, version: String(drive.version), info: { h: await L.contentId(drive.content), seen, anc: [], raw: true } });
+  await writeOver(drive, parent, 'b4', 'CIZI');
+  setCurrentAccount('u0');
+  await a.type('MOJE');
+  const io = drive.io();
+  await a.settle(io);
+  const there = [drive.content, ...io.copies].map((c) => textOf(c)).join('\n');
+  eq('a file uploaded by hand overwritten by an upload that never saw it: nothing taken for deleted', ['RUCNE', 'CIZI', 'MOJE'].filter((w) => !there.includes(w)), []);
+}
+{
+  // An own overwritten save that can't be found any more: one stand-in writer, however many saves follow.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const start = drive.content;
+  const a = new Device('u0', drive, id, 'b2');
+  await a.open();
+  setCurrentAccount('u0');
+  await a.type('ZTRACENE');
+  await a.settle(drive.io());
+  drive.hidden.add(drive.content);
+  await writeOver(drive, start, 'b3', 'CIZI');
+  // The device starts anew from what Drive has (its rows were cleared).
+  await db.transaction('rw', db.docs, () => H.dropHistory('u0', id));
+  await a.open();
+  a.cur = drive.content;
+  for (let i = 0; i < 20; i++) {
+    await a.type(`t${i}`);
+    await a.settle(drive.io());
+  }
+  const m = L.parseMarks(drive.props);
+  eq('an own save not found any more: one more writer on the file, its mark stays', [m.slots.length, L.overwritten(m, m.seen).length, missing(['t0', 't19', 'CIZI'], drive.content)], [3, 1, []]);
 }
 {
   // One of the revisions can't be read any more: the search goes on.
