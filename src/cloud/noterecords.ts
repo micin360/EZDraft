@@ -104,14 +104,18 @@ interface Anchor {
 }
 function anchorOf(doc: Y.Doc, key: string): Anchor | null {
   for (const k of [key, key + BASE]) {
-    const v = anchors(doc).get(k);
-    if (typeof v !== 'string') continue;
-    try {
-      const a: unknown = JSON.parse(v);
-      if (Array.isArray(a) && count(a[0]) && count(a[1]) && typeof a[2] === 'string' && count(a[3])) return { c: [a[0], a[1]], block: a[2], at: a[3] };
-    } catch {
-      /* malformed: none */
-    }
+    const a = anchorFrom(anchors(doc).get(k));
+    if (a) return a;
+  }
+  return null;
+}
+function anchorFrom(v: unknown): Anchor | null {
+  if (typeof v !== 'string') return null;
+  try {
+    const a: unknown = JSON.parse(v);
+    if (Array.isArray(a) && count(a[0]) && count(a[1]) && typeof a[2] === 'string' && count(a[3])) return { c: [a[0], a[1]], block: a[2], at: a[3] };
+  } catch {
+    /* malformed: none */
   }
   return null;
 }
@@ -394,6 +398,64 @@ export function leaveNote(doc: Y.Doc, id: string) {
   if (!hasRecords(doc, key)) return;
   if (text === undefined) texts(doc).set(key + BASE, '');
   for (const k of [key, key + BASE]) anchors(doc).delete(k);
+}
+
+/** A footnote standing in some text: its key, character and text, and the versions of the two records that say so. */
+export interface NoteAt {
+  key: string;
+  c: CharId;
+  text: string;
+  by: CharId;
+  /** (none: the text has no record of its own) */
+  textBy?: CharId;
+}
+/**
+ * The footnotes whose character is among `of` (#577); `seen` = which versions of the records count (a deletion just
+ * read: the state before it), else the living ones.
+ */
+export function notesAt(doc: Y.Doc, of: (c: CharId) => boolean, seen: (it: Y.Item) => boolean = (it) => !it.deleted): NoteAt[] {
+  const out: NoteAt[] = [];
+  if (!anchors(doc)._map.size) return out;
+  const last = (m: Y.Map<unknown>, key: string): [string, CharId] | null => {
+    for (const k of [key, key + BASE]) {
+      for (let it: Y.Item | null = m._map.get(k) ?? null; it; it = it.left) {
+        if (!seen(it) || it.content instanceof Y.ContentDeleted) continue;
+        const v: unknown = it.content.getContent()[it.length - 1];
+        if (typeof v === 'string') return [v, [it.id.client, it.id.clock]];
+        break;
+      }
+    }
+    return null;
+  };
+  for (const key of new Set([...anchors(doc)._map.keys()].map((k) => (k.endsWith(BASE) ? k.slice(0, -BASE.length) : k)))) {
+    const a = last(anchors(doc), key);
+    const c = a && anchorFrom(a[0])?.c;
+    if (!a || !c || !of(c)) continue;
+    const t = last(texts(doc), key);
+    out.push({ key, c, text: t?.[0] ?? '', by: a[1], ...(t ? { textBy: t[1] } : {}) });
+  }
+  return out;
+}
+/** Everyone who wrote a version of the footnote's records. */
+export function noteWriters(doc: Y.Doc, key: string): Set<number> {
+  const out = new Set<number>();
+  for (const m of [anchors(doc), texts(doc)]) for (const k of [key, key + BASE]) for (let it: Y.Item | null = m._map.get(k) ?? null; it; it = it.left) out.add(it.id.client);
+  return out;
+}
+/** The footnote of a key as it is now; null = deleted. */
+export function noteNow(doc: Y.Doc, key: string, text: string): FootNote | null {
+  return gone(doc).has(key) ? null : cleanFootNote({ id: idOf(key), text: textOf(doc, key) ?? text });
+}
+/** The character of a footnote is another one now (its paragraph was moved, #577); not when someone placed it since. */
+export function carryNote(doc: Y.Doc, key: string, from: CharId, yt: Y.Text, to: CharId, text: string) {
+  if (gone(doc).has(key)) return;
+  // (No record: a footnote of a document from before them, or let go of with its paragraph.)
+  const a = anchorOf(doc, key) ?? { c: from };
+  if (textOf(doc, key) === undefined) texts(doc).set(key + BASE, text);
+  const pos = charIds(charRuns(yt)).findIndex((c) => charKey(c) === charKey(to));
+  if (charKey(a.c) !== charKey(from) || pos < 0) return;
+  setAnchor(doc, key, to, blockOf(yt), pos);
+  mark(yt, key, pos);
 }
 
 /** A footnote the local user removed from this text (`pos` = where it stood). */

@@ -2037,11 +2037,13 @@ function dropNotices() {
 
 /**
  * Leaving the Bible for a conflict asks first, like the switcher (D-088). A conflict without a place
- * or one in the title page (a dialog over the current workspace) leaves nothing, so nothing is asked.
+ * or one in the title page (a dialog over the current workspace) leaves nothing, nor does one of a paragraph
+ * that is no more, so nothing is asked.
  */
 async function goToConflictAsked(c: MergeConflict) {
   const pl = c.place;
-  const leaves = !!pl && !(pl.col === 'f' && pl.item === 'meta');
+  const noMore = pl?.col === 'blocks' && !currentProject().blocks.some((x) => x.id === pl.item);
+  const leaves = !!pl && !noMore && !(pl.col === 'f' && pl.item === 'meta');
   const to = pl?.col === 'bible' || pl?.col === 'blinks' ? 'bible' : 'editor';
   if (!leaves || (await mayLeave(state.view, to, bibleView))) goToConflict(c);
 }
@@ -2051,6 +2053,8 @@ function goToConflict(c: MergeConflict) {
   const pl = c.place;
   if (!pl) return;
   if (pl.col === 'blocks') {
+    // (A deleted paragraph: only the record has its text – nowhere to go, the view stays.)
+    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice(`Tenhle odstavec už ve scénáři není.${c.kind === 'deleted' ? ' Text úpravy je v seznamu konfliktů.' : ''}`, 0);
     showView('editor');
     const b = editor.getBlocks().find((x) => x.id === pl.item);
     if (!b) return;

@@ -986,7 +986,7 @@ export class CloudController {
   /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
   localEdit() {
     if (!this.canSend) return;
-    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
   }
 
   /** Anything in the project changed. */
@@ -995,7 +995,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = window.setTimeout(() => {
       if (!this.canSend) return;
-      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
       this.session?.pushData(this.host.project());
     }, 150);
   }
@@ -1074,7 +1074,7 @@ export class CloudController {
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
-          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
           s.pushData(this.host.project());
         }
         // Incoming: read and shown also while the session is still being opened.
@@ -1231,7 +1231,7 @@ export class CloudController {
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.
     if (this.canSend) {
-      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
       s.pushData(this.host.project());
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
       // – never when a colleague's change arrived that isn't shown here yet.
