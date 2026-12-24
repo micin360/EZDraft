@@ -1024,6 +1024,7 @@ export class SyncEngine {
     }
     this.shadowKV = shadow;
     this.docSeen = new Map(kv);
+    for (const id of this.map('alt').keys()) this.altsRead.add(id);
     this.goneSeen.clear();
     this.wrote.clear();
     // The places in the records as just parsed (#287, D-192): the next push parses no record again.
@@ -1094,6 +1095,12 @@ export class SyncEngine {
     this.altTwins.delete(id);
   }
 
+  /** Alternates this session has read or put away. */
+  private altsRead = new Set<string>();
+  /** Whether the alternate was ever here (else nobody here can say who threw it away). */
+  knewAlt(id: string): boolean {
+    return this.altsRead.has(id);
+  }
   /** The alternate as it was at the last read (shown or as the same as another one), or written since; undefined = none, or thrown away here. */
   sawAlt(id: string): string | undefined {
     return this.docSeen.get(`alt/${id}`) ?? [this.altTwins, this.altInScript].flatMap((twins) => [...twins.values()].flat()).find(([x]) => x === id)?.[1];
@@ -1588,6 +1595,7 @@ export class SyncEngine {
       this.wrote.add(put);
       this.docSeen.set(put, v);
       this.shadowKV.set(put, v);
+      this.altsRead.add(sw.p.id);
       // (One of the same version left there by a switch that lost: thrown away with this one.)
       const same = (this.altInScript.get(sw.p.b) ?? []).filter(([, raw]) => altVersion(raw) === altVersion(v));
       if (same.length) this.altTwins.set(sw.p.id, same);

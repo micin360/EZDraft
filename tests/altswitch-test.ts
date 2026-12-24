@@ -595,6 +595,26 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n('thrown away by the one who switched, one of the same hidden: gone'), [blk(r).text, alts(r).includes(O)], [V[1], false]);
   }
   for (const c of [3, 0.5]) {
+    // … carried over by a third one, offline until then: it has never read the version put away.
+    for (const how of ['thrown away', 'written anew']) {
+      const [a, b, d] = start(seedOf(abc()), ca * 2, cb * 2, c * 2);
+      change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+      change(a, take('v0'));
+      send(a, b);
+      send(a, d);
+      change(b, (p) => {
+        if (how === 'written anew') p.alts!.find((x) => x.text === O)!.text = 'Něco jiného.';
+        else p.alts = p.alts!.filter((x) => x.text !== O);
+      });
+      send(b, d);
+      read(d);
+      settle(d, b);
+      settle(a, b, d);
+      const r = read(b);
+      eq(n(`moved, carried over by a third one, ${c}, the version put away ${how} there`), [blk(r).text, alts(r).filter((t) => t === O).length, all(a) === all(b) && all(b) === all(d)], [V[0], 1, true]);
+    }
+  }
+  for (const c of [3, 0.5]) {
     // … put away by two at once (one of the two is not shown), or by one who switched there, back and on.
     const [a, b, d] = start(seedOf(abc()), ca * 2, cb * 2, c * 2);
     change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
