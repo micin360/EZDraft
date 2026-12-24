@@ -738,7 +738,7 @@ v.init();
     /say: \(t, stay, urgent\) => sprintSay\(t, !!stay, !!urgent\),/.test(main),
     /function sprintSay\(text: string, stay: boolean, urgent = false\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay, urgent \};\n  else showNotice\(/.test(main),
     /hidden: \(\) => \{\n    sprintSayPending\(\);/.test(main),
-    /\}\)\(\)\.finally\(\(\) => \{\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
+    /\}\)\(\)\.finally\(\(\) => \{\n  endStart\(\);\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
     /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
   ], [true, true, true, true, true]);
   eq('#488: a desktop window closing frees its sprint (after the questions, not left to pagehide)', /onCloseRequested\(async \(e\) => \{[\s\S]*?await backups\.closing\(\)[^\n]*\n[^\n]*\n      sprintView\.closing\(\);\n    \}\),/.test(main), true);

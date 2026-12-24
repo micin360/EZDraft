@@ -9,6 +9,7 @@
  * opens, and a message goes to the topmost dialog open at the moment it is said.
  */
 import { ModalStack } from './noticehost';
+import { heldUntilShown } from './startcover';
 
 /** From `announce()` to the text in the region: the focus settles first; a new region is known by then. */
 export const SAY_DELAY = 150;
@@ -55,6 +56,9 @@ function put(to: Element, text: string) {
 }
 
 function flush() {
+  // Said before the desktop window is on the screen (#602): nobody would hear it – all of it once it is there.
+  // (`timer` stays set, so nothing said meanwhile starts another one.)
+  if (heldUntilShown(() => (timer = setTimeout(flush, SAY_DELAY)))) return;
   timer = undefined;
   const r = regions();
   // A region just made (a dialog that opened or was re-rendered right now) is known a moment later.
