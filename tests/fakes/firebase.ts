@@ -60,7 +60,8 @@ export const commits: { writes: number; bytes: number; paths: string[] }[] = [];
 /**
  * Decides commit #n (from 1, counted while set): 'ok', 'network' (nothing written, connection error),
  * 'after' (written, then reported as a timeout), 'invalid', 'quota', 'denied' (the rules refuse it), 'hang' (neither confirmed nor
- * failed until `held.release()` – then written and confirmed: the SDK kept sending it).
+ * failed until `held.release()` – then written and confirmed: the SDK kept sending it), 'again' (a transaction: not
+ * written, the connection lost at `held.release()` – the SDK runs it again).
  */
 export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; n: number } = { fn: null, n: 0 };
 export const held: { release: () => void } = { release: () => undefined };
@@ -88,7 +89,7 @@ const wireSize = (d: Data) =>
   Object.entries(d).reduce((n, [k, x]) => n + strSize(k) + (isBytes(x) ? Math.ceil(valSize(x) / 3) * 4 : valSize(x)), 0);
 
 /** Checks a commit before it is applied; returns what happens after applying it. */
-function check(ops: Op[]): 'ok' | 'after' | 'hang' {
+function check(ops: Op[]): 'ok' | 'after' | 'hang' | 'again' {
   let how = 'ok';
   if (commitHook.fn) how = commitHook.fn(++commitHook.n, ops.map((o) => o.ref.path));
   if (how === 'network') throw fail('unavailable', 'Failed to get document because the client is offline.');
@@ -110,7 +111,7 @@ function check(ops: Op[]): 'ok' | 'after' | 'hang' {
     if (bytes > limits.commitBytes) throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
     commits.push({ writes: ops.length, bytes, paths: ops.map((o) => o.ref.path) });
   }
-  return how === 'after' || how === 'hang' ? how : 'ok';
+  return how === 'after' || how === 'hang' || how === 'again' ? how : 'ok';
 }
 
 const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void; err?: (e: unknown) => void }>();
@@ -165,6 +166,10 @@ const server = async (code = 'unavailable') => {
 const remembered = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => memory.get(path) ?? {}, exists: () => memory.has(path), metadata: { fromCache: true } });
 /** Queries followed until the server answers them (the account's lists). */
 export const asking = new Set<object>();
+/** How many times such a list was asked for (answered or not). */
+export const asked = { n: 0 };
+/** Runs after each document a transaction reads. */
+export const afterTxGet: { fn: ((path: string) => void) | null } = { fn: null };
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -285,6 +290,7 @@ const F = {
     if (c.where && !c.col.includes('/')) {
       // A list of the account: the device's memory at once, then the server's answer.
       const me = {};
+      asked.n++;
       asking.add(me);
       const on = b as (s: unknown) => void;
       const ask = async () => {
@@ -329,7 +335,13 @@ const F = {
     // A document read here and changed before the commit: refused, the function runs again (at most 5 times).
     const seen = new Map<string, Data | undefined>();
     const r = await fn({
-      get: async (x: Ref) => (await server('resource-exhausted'), seen.set(x.path, store.get(x.path)), snap(x.path)),
+      get: async (x: Ref) => {
+        await server('resource-exhausted');
+        seen.set(x.path, store.get(x.path));
+        const s = snap(x.path);
+        afterTxGet.fn?.(x.path);
+        return s;
+      },
       update: (x: Ref, d: Data) => void ops.push({ op: 'update', ref: x, d }),
       set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
       delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
@@ -343,10 +355,11 @@ const F = {
       return F.runTransaction(_db, fn, attempt + 1);
     }
     // Written without reading (#597): decided by `commitHook` like a batch.
-    if (!seen.size && ops.length) {
+    if ([...seen.values()].every((d) => d === undefined) && ops.length) {
       if (ops.some((o) => o.op === 'delete' && /^(projects|teams)\/[^/]+$/.test(o.ref.path))) await gates.deleteDoc;
       const how = check(ops);
-      if (how === 'hang') await new Promise<void>((r) => (held.release = r));
+      if (how === 'hang' || how === 'again') await new Promise<void>((r) => (held.release = r));
+      if (how === 'again') return F.runTransaction(_db, fn, attempt + 1);
       apply(ops);
       if (how === 'after') throw new Error('network timeout – server did not confirm the write');
       return r;

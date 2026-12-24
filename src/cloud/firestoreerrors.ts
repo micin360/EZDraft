@@ -5,7 +5,7 @@
 import { partErrText } from '../lazypart';
 
 // The SDK reports a refusal (the daily limit) of a read as „unavailable“ too (#597).
-const NOT_ANSWERING = 'Server sdílených projektů teď neodpovídá – zkontrolujte připojení k internetu. Je-li v pořádku, je nejspíš vyčerpaný denní limit cloudu – zkuste to později.';
+const NOT_ANSWERING = 'Server sdílených projektů teď neodpovídá – zkontrolujte připojení k internetu. Je-li v pořádku, může být vyčerpaný denní limit cloudu – zkuste to později.';
 const REFUSED = 'Server sdílených projektů požadavek nepřijal – zkuste to prosím znovu.';
 
 const TEXTS: Record<string, string> = {
@@ -34,8 +34,11 @@ export function firestoreErrText(e: unknown): string | null {
   const code = (e as { code?: unknown } | null)?.code;
   if (typeof code === 'string') return Object.prototype.hasOwnProperty.call(TEXTS, code) ? TEXTS[code] : null;
   // The app's own wait for the server's answer (firestore.ts; the English text also marks it as a network error).
-  return e instanceof Error && e.message.startsWith('network timeout') ? NOT_ANSWERING : null;
+  return unconfirmed(e) ? NOT_ANSWERING : null;
 }
+
+/** The server didn't confirm a write in time: it may have been written after all. */
+export const unconfirmed = (e: unknown): boolean => e instanceof Error && e.message.startsWith('network timeout');
 
 /** A listener of the open project was refused: said until it is found out why (a moment later, firestore.ts `settle`). */
 export const ACCESS_LOST = 'K projektu teď nemáte přístup – zjišťuji proč…';

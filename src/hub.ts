@@ -174,6 +174,13 @@ export class ProjectsHub {
   /** Ends what still waits for the server's answer. */
   private asking: AbortController | null = null;
   private retrying = false;
+  /** The first word about the cloud's lists is still awaited. */
+  private cloudPending = false;
+  /** Asked for (or the network came back) while the lists were being read: once more after it. */
+  private retryDue = false;
+  /** The lists changed while the focus (or an open question) kept them as they are: drawn once it leaves. */
+  private redrawDue = false;
+  private noteEl: { box: HTMLElement; text: HTMLElement; again: HTMLButtonElement } | null = null;
   private backups: BackupInfo[] = [];
   /** Versions of colleagues' projects kept when their sharing ended (#60). */
   private rescued: Rescued[] = [];
@@ -212,6 +219,9 @@ export class ProjectsHub {
         e.preventDefault();
         this.host.continueCurrent();
       }
+    });
+    this.root.addEventListener('focusout', () => {
+      if (this.redrawDue) setTimeout(() => this.redrawDue && this.visible && !this.loading && this.redrawLists(), 0);
     });
     host.cloud.subscribe(() => {
       if (this.visible) void this.reload();
@@ -266,7 +276,8 @@ export class ProjectsHub {
     this.render();
     [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
-    const [local, drive, , backups, rescued, network, libs] = await Promise.all([
+    const cloud = this.askCloud();
+    const [local, drive, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -274,7 +285,6 @@ export class ProjectsHub {
             return null;
           })
         : Promise.resolve(null),
-      this.askCloud(),
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
@@ -296,6 +306,12 @@ export class ProjectsHub {
     if (eg === this.elsewhereGen) this.elsewhere = elsewhere;
     this.loading = false;
     if (this.visible) this.render();
+    // The projects of this device never wait for the cloud's (#597).
+    if (this.cloudPending) {
+      await cloud;
+      if (this.visible && !this.loading) this.redrawLists();
+    }
+    this.retryIfDue();
   }
 
   /**
@@ -304,6 +320,8 @@ export class ProjectsHub {
    */
   private async askCloud(): Promise<void> {
     this.asking?.abort();
+    if (!this.visible) return; // left before it was asked
+    this.cloudPending = true;
     const asking = (this.asking = new AbortController());
     const c = this.host.cloud;
     const { signal } = asking;
@@ -329,21 +347,30 @@ export class ProjectsHub {
         this.invitesReadAt = Date.now();
       }),
     ]);
+    if (this.asking === asking) this.cloudPending = false;
   }
 
   private cloudUnread(): ListWhy | null {
     const { shared, invites } = this.cloudWhy;
-    return shared === 'offline' || invites === 'offline' ? 'offline' : shared === 'refused' || invites === 'refused' ? 'refused' : (shared ?? invites);
+    return (['offline', 'refused', 'failed', 'silent'] as const).find((w) => shared === w || invites === w) ?? null;
   }
 
   /** „Zkusit znovu“, or the network is back: only the lists from the cloud are asked for again. */
   private async retryCloud() {
-    if (this.retrying || this.loading || !this.visible) return;
+    if (!this.visible) return;
+    if (this.retrying || this.loading || this.cloudPending) return void (this.retryDue = true);
     this.retrying = true;
     this.redrawLists();
     await this.askCloud();
     this.retrying = false;
     if (this.visible) this.redrawLists();
+    this.retryIfDue();
+  }
+
+  private retryIfDue() {
+    if (!this.retryDue || this.loading || this.cloudPending) return;
+    this.retryDue = false;
+    if (this.cloudUnread()) void this.retryCloud();
   }
 
   /** The lists drawn again while the page is used: the focus stays on the same control. False = left for the next drawing. */
@@ -352,36 +379,57 @@ export class ProjectsHub {
     const f = document.activeElement;
     const inLists = !!lists && !!f && lists.contains(f);
     const label = inLists ? f!.getAttribute('aria-label') : null;
-    // A control without a name (or a question open in a card) would lose the focus: drawn next time.
-    if (inLists && !label) return false;
+    this.paintNote(); // true at once, whatever keeps the lists
+    // A control without a name would lose the focus, a question open in a card its answer: drawn once it is left.
+    this.redrawDue = (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
+    if (this.redrawDue) return false;
+    // More of them may have the same name („Další akce“): the one in the same place.
+    const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label);
+    const at = label ? named().indexOf(f as HTMLElement) : -1;
     this.renderLists();
     if (!label) return true;
-    const same = Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).find((e) => e.getAttribute('aria-label') === label);
+    const same = named()[at] as HTMLElement | undefined;
     (same ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
     return true;
   }
 
-  /** Said above the lists from the cloud while they are not the server's (#597). */
+  /** Said above the lists from the cloud while they are not the server's (#597) – one element, so a change is announced. */
   private cloudNote(): HTMLElement {
-    const why = this.cloudUnread()!;
-    const box = h('div', 'hub-note hub-cloud-note');
-    const text = h('p', 'small');
-    text.setAttribute('role', 'status');
+    if (!this.noteEl) {
+      const box = h('div', 'hub-note hub-cloud-note');
+      const text = h('p', 'small');
+      text.setAttribute('role', 'status');
+      const again = btn('btn small', 'Zkusit znovu', 'Zkusit znovu načíst sdílené projekty a pozvánky');
+      again.addEventListener('click', () => this.retrying || void this.retryCloud());
+      box.append(text, again);
+      this.noteEl = { box, text, again };
+    }
+    this.paintNote();
+    return this.noteEl.box;
+  }
+
+  private paintNote() {
+    if (!this.noteEl) return;
+    const { box, text, again } = this.noteEl;
+    const why = this.cloudUnread();
+    box.hidden = !why;
+    if (!why) return;
+    const { shared, invites } = this.cloudWhy;
+    const what = shared && invites ? 'Sdílené projekty a pozvánky' : shared ? 'Sdílené projekty' : 'Pozvánky';
     const reason = {
       offline: 'Zařízení je offline.',
-      silent: 'Server sdílených projektů teď neodpovídá (nejspíš je vyčerpaný denní limit cloudu, nebo vypadlo připojení).',
+      silent: 'Server sdílených projektů zatím neodpověděl (pomalé připojení, nebo je vyčerpaný denní limit cloudu).',
       refused: 'Server teď požadavky nepřijímá (nejspíš je vyčerpaný denní limit cloudu).',
+      failed: 'Načtení ze serveru se nepodařilo dokončit.',
     }[why];
-    const some = this.shared.length || this.invites.length;
-    text.textContent = this.retrying
+    const some = (shared && this.shared.length) || (invites && this.invites.length);
+    const now = this.retrying
       ? 'Načítám sdílené projekty a pozvánky ze serveru…'
-      : `${reason} Sdílené projekty a pozvánky ze serveru teď nejde načíst – ${some ? 'vidíte jen to, co je uložené v tomto zařízení, a nemusí to být aktuální' : 'v tomto zařízení žádné uložené nejsou'}.${why === 'refused' ? '' : ' Doplní se, jakmile server odpoví.'}`;
+      : `${reason} ${what} ze serveru teď nejde načíst – ${some ? 'vidíte jen to, co je uložené v tomto zařízení, a nemusí to být aktuální' : 'v tomto zařízení nic z nich uložené není'}.${why === 'silent' || why === 'offline' ? ' Doplní se, jakmile server odpoví.' : ''}`;
+    if (text.textContent !== now) text.textContent = now;
     // Not `disabled` while it runs: the focus would be lost.
-    const again = btn('btn small', 'Zkusit znovu', 'Zkusit znovu načíst sdílené projekty a pozvánky');
     if (this.retrying) again.setAttribute('aria-disabled', 'true');
-    again.addEventListener('click', () => void this.retryCloud());
-    box.append(text, again);
-    return box;
+    else again.removeAttribute('aria-disabled');
   }
 
   /** The network folders' projects; a folder that only lacks access is remembered for its card (#115). */
@@ -715,6 +763,7 @@ export class ProjectsHub {
   }
 
   private renderLists() {
+    this.redrawDue = false;
     const lists = this.body.querySelector<HTMLElement>('.hub-lists');
     if (!lists) return;
     this.answerBtns.clear();
@@ -1638,7 +1687,7 @@ export class ProjectsHub {
   private async refreshInvites() {
     // Offline nothing is read (the list would be empty – the invitations shown stay until the next drawing).
     // The server doesn't answer: asked again only as `retryCloud` does.
-    if (!this.visible || this.loading || this.inviteBusy || this.cloudUnread() || !this.host.cloud.online || Date.now() - this.invitesReadAt < 30_000) return;
+    if (!this.visible || this.loading || this.inviteBusy || this.cloudPending || this.cloudUnread() || !this.host.cloud.online || Date.now() - this.invitesReadAt < 30_000) return;
     this.invitesReadAt = Date.now();
     const gen = ++this.invitesGen;
     const next = await Promise.resolve()
@@ -1709,7 +1758,7 @@ export class ProjectsHub {
     } catch (e) {
       // InviteGoneError (firestore.ts – not loaded here): its own message says why.
       done = e instanceof Error && e.name === 'InviteGoneError';
-      this.inviteMsg = done ? (e as Error).message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
+      this.inviteMsg = done || (e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
     } finally {
       this.inviteBusy = false;
     }
@@ -1735,7 +1784,7 @@ export class ProjectsHub {
       try {
         await this.host.cloud.leaveShared(p.id);
       } catch (e) {
-        void notify(`Projekt se nepodařilo opustit.\n${errMsg(e)}`);
+        void notify((e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Projekt se nepodařilo opustit.\n${errMsg(e)}`);
       }
       if (this.visible) void this.reload();
     };

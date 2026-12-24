@@ -22,9 +22,9 @@ import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost
 import { passwordStrength } from './password';
 import { peopleSection, type PeopleSink } from './peopleview';
 import { linkSection, type LiveView } from './linkview';
-import { firestoreErrText } from './firestoreerrors';
+import { firestoreErrText, unconfirmed } from './firestoreerrors';
 import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
-import { waiting } from './waiting';
+import { prepareWaiting, waiting } from './waiting';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, iso } from '../shorttext';
@@ -207,6 +207,12 @@ const notHere = (e?: unknown): Error =>
     ? new Error(`${errMsg(e)}\nTento projekt zatím v zařízení uložený není.`)
     : new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
 
+/** `what` wasn't confirmed in time – it may have gone through: said so, never as a failure (its message is the whole text). */
+const notConfirmed = (what: string) => (e: unknown): never => {
+  if (unconfirmed(e)) throw Object.assign(new Error(what), { name: 'UnconfirmedError' });
+  return inCzech(e);
+};
+
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
 
@@ -368,6 +374,7 @@ export class CloudController {
   pendingShared: string | null = null;
 
   constructor(private host: CloudHost) {
+    prepareWaiting();
     this.cursors = new CursorLayer(host.editor, host.paperWrap);
     this.dlg = h('dialog', 'cloud-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
@@ -704,7 +711,7 @@ export class CloudController {
     }
     return listInvites(this.user, ear).catch((e: unknown) => {
       if (!ear) throw e;
-      ear.told([], 'silent'); // Firebase itself could not be loaded
+      ear.told([], 'failed'); // Firebase itself could not be loaded
       return [];
     });
   }
@@ -714,7 +721,9 @@ export class CloudController {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.browser) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
     const done = waiting(answer === 'joined' ? 'Přijímám pozvánku – čekám na server…' : 'Odmítám pozvánku – čekám na server…');
-    await answerInvite(this.user, pid, answer).catch(inCzech).finally(done);
+    await answerInvite(this.user, pid, answer)
+      .catch(notConfirmed(`Server ${answer === 'joined' ? 'přijetí' : 'odmítnutí'} pozvánky včas nepotvrdil. Než to zkusíte znovu, podívejte se, jestli už není ${answer === 'joined' ? 'projekt mezi sdílenými' : 'pryč'}.`))
+      .finally(done);
     // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
     if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
@@ -736,9 +745,18 @@ export class CloudController {
     if (!connectivity.browser) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
     const uid = this.user.uid;
     const done = waiting('Opouštím projekt – čekám na server…');
+    const wasOpen = this.isGuest && this.info?.pid === pid;
     try {
-      if (this.isGuest && this.info?.pid === pid) await this.leave();
-      await leaveProject(this.user, pid).catch(inCzech);
+      if (wasOpen) await this.leave();
+      const loads = this.loads;
+      await leaveProject(this.user, pid).catch((e: unknown) => {
+        // Still shown and editable: connected again, or what is typed would go nowhere.
+        if (wasOpen && this.loads === loads && !this.session) {
+          this.pendingShared = pid;
+          void this.reconnect();
+        }
+        return notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.')(e);
+      });
     } finally {
       done();
     }
@@ -765,7 +783,7 @@ export class CloudController {
       if (!connectivity.browser) told([], 'offline');
       else await listCloudProjects(this.user, { signal: ear?.signal ?? once.signal, told });
     } catch {
-      told([], 'silent'); // Firebase itself could not be loaded
+      told([], 'failed'); // Firebase itself could not be loaded
     }
     if (!ear) once.abort();
     return out;
@@ -1020,7 +1038,11 @@ export class CloudController {
     if (pid) this.pendingShared = pid;
   }
 
+  /** Takes back what an opening says it waits for (left meanwhile: nobody waits for it). */
+  private openWait: () => void = () => undefined;
+
   async leave() {
+    this.openWait();
     this.openSeq++; // any opening still waiting is stale now (D-033)
     this.accessNotice = null;
     const s = this.session;
@@ -1152,6 +1174,7 @@ export class CloudController {
     let s: CollabSession | null = null;
     const WAITS = 'Otevírám sdílený projekt – čekám na server…';
     let done = waiting(WAITS);
+    this.openWait = () => done();
     let dropCopy = false;
     let copied = false;
     try {
@@ -1768,11 +1791,9 @@ export class CloudController {
     if (this.host.mayOpenOwn?.() === false) return void notify('Úpravy projektu mezitím převzalo jiné okno – ukončete sdílení tam.');
     const loads = this.loads;
     this.sharingEnds = loads;
-    const done = waiting('Ukončuji sdílení – čekám na server…');
     try {
       await this.endSharing(info.pid);
     } finally {
-      done();
       if (this.sharingEnds === loads) this.sharingEnds = -1;
     }
   }
@@ -1788,10 +1809,13 @@ export class CloudController {
     // stays ended whatever a later attempt reports.
     let ended = false;
     for (;;) {
+      const done = waiting('Ukončuji sdílení – čekám na server…');
       try {
         await deleteCloudProject(pid);
+        done();
         break;
       } catch (e) {
+        done(); // before what is said or asked now
         ended ||= e instanceof StopSharingError && e.accessEnded;
         if (!ended) {
           void notify(`Sdílení se nepodařilo ukončit – kolegové můžou mít k projektu přístup dál. Zkuste to znovu.\n${errMsg(e)}`);
@@ -2170,6 +2194,7 @@ export class CloudController {
               },
               peopleOf: (id) => readTeam(id, true, true).then(readPeople),
             },
+            unseen: (m) => void notify(m),
             live: (sink) => {
               const focus = follow;
               follow = () => {

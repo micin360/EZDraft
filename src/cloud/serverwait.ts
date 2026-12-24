@@ -24,8 +24,8 @@ export async function answered<T>(p: Promise<T>, ms = SERVER_WAIT_MS): Promise<T
   }
 }
 
-/** Why a list is not the server's: no network, no answer, or refused (the daily limit). */
-export type ListWhy = 'offline' | 'silent' | 'refused';
+/** Why a list is not the server's: no network, no answer yet (still waited for), refused (the daily limit), or another failure. */
+export type ListWhy = 'offline' | 'silent' | 'refused' | 'failed';
 
 /** Follows a list until the server answers or `signal` ends it: `told` first with what is known, then again when it is the server's (`why` null). */
 export interface ListEar<T> {
@@ -37,6 +37,7 @@ export interface ListEar<T> {
 const MEMORY_MS = 300;
 
 const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
+const whyOf = (e: unknown): ListWhy => (errCode(e) === 'resource-exhausted' ? 'refused' : 'failed');
 
 /**
  * Asks the server the queries and builds one list of their documents. With `ear`: never fails – after
@@ -66,7 +67,7 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
         list = await build([...docs], !why);
       } catch (e) {
         // The rest of the server's answer could not be read: not the whole list.
-        if (!why && n === turn) return tell(errCode(e) === 'resource-exhausted' ? 'refused' : 'silent', e);
+        if (!why && n === turn) return tell(whyOf(e), e);
       }
       if (n !== turn || ear?.signal.aborted) return;
       last = list;
@@ -74,6 +75,7 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
       resolve(list);
     };
     let refused = false;
+    let said = false;
     const failed = (e: unknown) => {
       if (ended || refused) return;
       refused = true;
@@ -81,14 +83,15 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
       // The other lists have a moment to come from the device's memory.
       timer = window.setTimeout(() => {
         stop();
-        void tell(errCode(e) === 'resource-exhausted' ? 'refused' : 'silent', e);
+        void tell(whyOf(e), e);
       }, MEMORY_MS);
     };
     const got = (i: number, d: Docs, server: boolean) => {
       if (ended) return;
       docs[i] = d;
       fresh[i] ||= server;
-      if (!fresh.every(Boolean)) return;
+      // Said already without it (the SDK was busy): shown as soon as the device remembers it.
+      if (!fresh.every(Boolean)) return void (said && tell('silent'));
       stop();
       void tell(null);
     };
@@ -99,6 +102,7 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
     });
     timer = window.setTimeout(() => {
       if (!ear) stop();
+      said = true;
       void tell('silent', new Error('network timeout – the server did not answer'));
     }, ear ? LIST_WAIT_MS : SERVER_WAIT_MS);
     asks.forEach(({ q, deniedIsNone }, i) => {

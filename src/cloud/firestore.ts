@@ -29,7 +29,7 @@ import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommit
 import { stripInvisible } from '../shorttext';
 import { ACCESS_LOST, firestoreErrText } from './firestoreerrors';
 import { abandon, abandoned, goneFromServer } from './abandoned';
-import { answered, askLists, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
+import { answered, askLists, LIST_WAIT_MS, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -96,17 +96,23 @@ const tsToMs = (v: unknown): number =>
  * told had failed could go through much later. Not confirmed within `ms`: an error, and it isn't tried again (only the
  * request already on its way may still arrive).
  */
-async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => void, ms = SERVER_WAIT_MS): Promise<void> {
+async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => unknown, ms = SERVER_WAIT_MS): Promise<void> {
   const { db, F } = await firebase();
   let over = false;
+  let runs = 0;
   try {
     await answered(
       F.runTransaction(db, async (tx) => {
+        runs++;
+        await fill(tx);
         if (over) throw new Error('network timeout – given up');
-        fill(tx);
       }),
       ms,
     );
+  } catch (e) {
+    // Sent again by the SDK after a lost answer: a refusal then may only mean the first one was written.
+    if (runs > 1 && (errCode(e) === 'permission-denied' || errCode(e) === 'not-found')) throw new Error('network timeout – maybe written already');
+    throw e;
   } finally {
     over = true;
   }
@@ -125,7 +131,14 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
   // The version is set only once every chunk is written (a snapshot may take several commits): until
   // then the project has no snapshot – never one that points at missing chunks (#61).
   try {
-    await writeNow((tx) =>
+    await writeNow(async (tx) => {
+      // +1 read: sent again after a lost answer, it never goes over what was made meanwhile. (Rules older than D-191
+      // deny reading a project that does not exist.)
+      const there = await tx.get(ref).then((d) => d.exists(), (e: unknown) => {
+        if (errCode(e) !== 'permission-denied') throw e;
+        return false;
+      });
+      if (there) return;
       tx.set(ref, {
         title,
         owner: user.uid,
@@ -139,8 +152,8 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
         creating: true,
         createdAt: F.serverTimestamp(),
         updatedAt: F.serverTimestamp(),
-      }),
-    );
+      });
+    });
     for (const c of snapshotCommits(F, db, ref.id, version, state)) await writeNow((tx) => c.docs.forEach((d) => tx.set(d.ref, d.data)), commitTimeoutMs(c.bytes));
     // An update: never written once the copy was removed.
     await writeNow((tx) => tx.update(ref, { stateVersion: version, creating: false, updatedAt: F.serverTimestamp() }));
@@ -259,7 +272,7 @@ async function projectList(user: CloudUser, [own, shared, teams = []]: Docs[], f
   await Promise.all(
     [...team.keys()].filter((id) => !docs.has(id)).map(async (id) => {
       const ref = F.doc(db, 'projects', id);
-      const d = await (fresh ? answered(F.getDoc(ref)) : F.getDocFromCache(ref)).catch((e: unknown) => {
+      const d = await (fresh ? answered(F.getDoc(ref), LIST_WAIT_MS) : F.getDocFromCache(ref)).catch((e: unknown) => {
         if (fresh && errCode(e) !== 'permission-denied') throw e; // the list would silently lack it
         return null;
       });
@@ -617,7 +630,6 @@ export async function updatePeople(pid: string, change: (now: Person[]) => Perso
   let over = false;
   const done = F.runTransaction(db, async (tx) => {
     const p = await tx.get(proj);
-    if (over) throw new Error('network timeout – given up');
     if (!p.exists()) throw new SharedGoneError();
     const snap = await tx.get(ref);
     const now = snap.exists() ? readPeople(snap.data() ?? {}) : [];
@@ -627,6 +639,7 @@ export async function updatePeople(pid: string, change: (now: Person[]) => Perso
     // Every read before the writes (a transaction's rule): which invitations exist already.
     const missing: string[] = [];
     for (const e of invite) if (!(await tx.get(inv(e))).exists()) missing.push(e);
+    if (over) throw new Error('network timeout – given up'); // said as failed already: nothing is written
     const gone = invitesGone(now, next);
     const same = JSON.stringify(peopleFields(next)) === JSON.stringify(peopleFields(now));
     // Nothing changed (e.g. someone else did the same meanwhile): nothing written.

@@ -10,7 +10,7 @@
  * #588: the list follows the server while the dialog is open (`live`); until it is known nothing is claimed.
  */
 import { stripInvisible } from '../shorttext';
-import { firestoreErrText } from './firestoreerrors';
+import { firestoreErrText, unconfirmed } from './firestoreerrors';
 import { AFTER_WRITE_MS, type NotKnown } from './linkview';
 import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
 import { waitingIn } from './waiting';
@@ -45,6 +45,8 @@ export interface PeopleOpts {
   calls: PeopleCalls;
   /** Gets the sink for the server's list: each one is shown as it comes (one that comes during a write a moment after it). */
   live?(sink: PeopleSink): void;
+  /** A change failed after the dialog was closed – never only written into it (#597). */
+  unseen?(message: string): void;
 }
 
 const NOT_READ = 'Seznam lidí teď není načtený ze serveru – změnit ho půjde, až se načte.';
@@ -74,7 +76,9 @@ function btn(cls: string, text: string): HTMLButtonElement {
 const errText = (e: unknown) =>
   (e as { code?: unknown } | null)?.code === 'permission-denied'
     ? 'Na změnu seznamu lidí nemáte oprávnění (nebo vlastník ještě nenasadil nová pravidla Firebase).'
-    : `Seznam lidí se nepodařilo uložit. ${firestoreErrText(e) ?? 'Jste připojení k internetu? Zkuste to znovu.'}`;
+    : unconfirmed(e)
+      ? 'Server změnu seznamu lidí včas nepotvrdil – než ji zopakujete, zkontrolujte, kdo v seznamu je.'
+      : `Seznam lidí se nepodařilo uložit. ${firestoreErrText(e) ?? 'Jste připojení k internetu? Zkuste to znovu.'}`;
 const CHECKING = 'Čekám na server…';
 
 function roleSelect(value: PersonRole, label: string): HTMLSelectElement {
@@ -134,6 +138,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       return true;
     } catch (e) {
       say.textContent = errText(e);
+      if (!box.isConnected || box.closest('dialog')?.open === false) opts.unseen?.(`${say.textContent}\nKdo má přístup, vidíte v dialogu Sdílení.`);
       render(); // the select shows the stored role again
       return false;
     } finally {

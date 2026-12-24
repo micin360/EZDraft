@@ -124,7 +124,9 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
     done();
     el.removeAttribute('aria-busy');
     if (failed) {
-      const text = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
+      const why = firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed));
+      // Not confirmed in time: it may be written, so not „se nepodařilo“.
+      const text = why.startsWith('Server změnu včas nepotvrdil') ? why : `Nastavení odkazu se nepodařilo uložit. ${why}`;
       say.textContent = text;
       failedFor = wrote;
       if (!el.isConnected || el.closest('dialog')?.open === false) unseen?.(text);
