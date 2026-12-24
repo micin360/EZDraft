@@ -256,11 +256,13 @@ export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() =
   });
 }
 
-export async function signIn(): Promise<CloudUser> {
+/** `same`: Drive access given again to this account – not finished once another one is signed in (the wait for the system browser is long, D-225). */
+export async function signIn(same?: string): Promise<CloudUser> {
   const fb = await firebase();
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();
+    if (same && fb.auth.currentUser?.uid !== same) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
     // Stored only once signed in, with the account: a failed sign-in never leaves another account's
     // tokens behind; an earlier refresh token only when it is the same account's (G4 Z2).
     cred = await fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken));

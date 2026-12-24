@@ -26,6 +26,7 @@ import { linkSection, type LiveView } from './linkview';
 import { accountChanged, AccountChangedError, firestoreErrText, unconfirmed } from './firestoreerrors';
 import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
 import { dropWaiting, prepareWaiting, waiting } from './waiting';
+import { chooseAction } from '../promptdialog';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, iso } from '../shorttext';
@@ -227,8 +228,11 @@ const notConfirmed = (what: string) => (e: unknown): never => {
   return inCzech(e);
 };
 
+/** Firebase looks for an account changed in another window every 0.8 s: within this time it knows of it (D-225). */
+const ACCOUNT_SEEN_MS = 1_200;
+
 /** The question of signing out was answered after another account signed in (D-225). */
-const NOT_SIGNED_OUT = 'Účet se mezitím změnil, proto se nikdo neodhlásil. Chcete-li odhlásit současný účet, zvolte Odhlásit znovu.';
+const NOT_SIGNED_OUT = 'Účet se mezitím změnil, proto nebyl nikdo odhlášen. Chcete-li odhlásit současný účet, zvolte Odhlásit znovu.';
 
 /** Said to the account that comes back to a sharing it was turning on (D-215). */
 const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapněte ho znovu.';
@@ -509,6 +513,8 @@ export class CloudController {
    * the server may have refused it because of the account signed in now.
    */
   private accountTurn = 0;
+  /** Aborted when the account changes. */
+  private accountEnd = new AbortController();
   /** The account whose own dialog (a new password) is open; null = any other dialog (D-225). */
   private dlgOf: string | null = null;
 
@@ -528,6 +534,8 @@ export class CloudController {
     if (changed) {
       if (this.dlgOf && this.dlg.open) this.dlg.close(); // the previous account's password
       this.accountTurn++;
+      this.accountEnd.abort(); // questions about the previous account close
+      this.accountEnd = new AbortController();
       dropWaiting();
     }
     setCurrentAccount(u?.uid ?? null);
@@ -758,7 +766,7 @@ export class CloudController {
 
   /** „Povolit / Připojit Google Disk“: a password account links Google (same account), any other signs in again. */
   connectDrive(): Promise<void> {
-    return this.user?.password ? this.doConnectGoogle() : this.doSignIn();
+    return this.user?.password ? this.doConnectGoogle() : this.doSignIn(this.user?.uid);
   }
 
   /** The account dialogs draw into the cloud dialog; a sign-in there is taken like a Google one. */
@@ -801,7 +809,7 @@ export class CloudController {
       this.renderAccount();
       this.host.stateChanged();
     } catch (e) {
-      void notify(`Google Disk se nepodařilo připojit.\n${errMsg(e)}`);
+      if ((this.user?.uid ?? null) === uid) void notify(`Google Disk se nepodařilo připojit.\n${errMsg(e)}`); // never told to another account (D-215)
     }
   }
 
@@ -2160,9 +2168,10 @@ export class CloudController {
     el.append(b);
   }
 
-  private async doSignIn() {
+  /** `same`: the account Drive access is given again to. */
+  private async doSignIn(same?: string) {
     try {
-      this.setUser(await signIn());
+      this.setUser(await signIn(same));
       this.renderAccount();
       await this.watch();
     } catch (e) {
@@ -2177,7 +2186,6 @@ export class CloudController {
       if (this.user) void notify(NOT_SIGNED_OUT); // (none = signed out already)
       return true;
     };
-    if (other()) return;
     // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
     const mine = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)) : [];
     // Versions waiting for Drive (#184) counted apart from the projects' changes.
@@ -2188,17 +2196,23 @@ export class CloudController {
       unsent ? `${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}` : '',
       versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
     ].filter(Boolean);
-    if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
+    // Never `ask`: in the browser window.confirm stops the whole window, which then doesn't know of another account (D-225).
+    if (parts.length) {
+      const text = `Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte.`;
+      const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
+      if (!yes) return void other();
+    }
+    const done = waiting('Odhlašuji…', 0);
+    await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
+    done();
     if (other()) return;
     // A colleague's project open: closed, its work kept for this account (D-204).
     const owner = this.copyOwner;
     let told: (() => void) | null = null;
     if (owner) {
       if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
-      if (other()) return;
       told = await this.closeShared();
     } else await this.leave();
-    if (other()) return void told?.();
     // Firebase may know of another account a moment before the app is told.
     if (!(await signOutUser(uid).catch(() => true))) {
       told?.();
