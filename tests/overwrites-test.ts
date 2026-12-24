@@ -1049,6 +1049,17 @@ for (const [ca, cb] of [
     eq(n('a scene in another day meanwhile: one strip of it in the document'), [...a.e.doc.getMap('strips').keys()].sort(), ['b1', 'c2']);
   }
   {
+    // The day changed and then deleted there, edited offline here: back with its strips, whichever version is shown.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.notes = 'Vzít'));
+    change(b.e, (p) => (day1(p)!.title = 'Den B'));
+    change(b.e, (p) => p.schedule.days.shift());
+    ends(n('a day edited × changed and deleted'), converge(a.e, b.e));
+    same(n('a day edited × changed and deleted'), a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a day edited × changed and deleted: back with its strips'), [day1(p)?.title, day1(p)?.notes, day1(p)?.items.map((x) => x.id)], ['Den B', 'Vzít', ['b1']]);
+  }
+  {
     // Only reordered in its day, removed by the other: stays removed.
     const p0 = full();
     p0.schedule.days[0].items.push({ id: 'b2', isBanner: true, bannerKind: 'note', label: 'Přesun' } as never);
@@ -1074,10 +1085,11 @@ for (const [ca, cb] of [
     let q = '';
     change(a.e, (p) => {
       q = addSequence(p.beatBoard, p.beatBoard.acts[1].id, 0, 3, 'Útěk')!;
-      p.beatBoard.canvas.work = { ...p.beatBoard.canvas.work, [`q:${q}`]: { w: ['Jana'] } } as never;
+      p.beatBoard.canvas.work = { ...p.beatBoard.canvas.work, [`q:${q}`]: { s: 'draft', w: 'Jana' } } as never;
     });
     converge(a.e, b.e);
     const marks = a.e.doc.getMap('bwork').size;
+    eq(n('an act with a marked sequence'), marks, 1);
     const act = a.e.read(base()).beatBoard.acts[1].id;
     change(a.e, (p) => (p.beatBoard.acts[1].name = 'Akt jinak'));
     change(b.e, (p) => {
