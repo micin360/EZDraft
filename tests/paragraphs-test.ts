@@ -70,6 +70,16 @@ const stash = (p: Project, id: string) => {
 };
 const drop = (p: Project, ...ids: string[]) => (p.blocks = p.blocks.filter((b) => !ids.includes(b.id)));
 
+/** Where in the project `word` is. */
+const places = (p: Project, word: string): string[] => [
+  ...p.blocks.filter((b) => b.text.includes(word)).map((b) => `script ${b.id}`),
+  ...p.blocks.filter((b) => b.synopsis?.includes(word)).map((b) => `synopsis ${b.id}`),
+  ...(p.stash?.paras ?? []).filter((x) => x.text.includes(word)).map((x) => `stash ${x.id}`),
+  ...(p.stash?.items ?? []).filter((x) => x.heading?.includes(word)).map((x) => `heading ${x.omit}`),
+  ...(p.alts ?? []).filter((x) => x.text.includes(word)).map((x) => `alternate ${x.b}`),
+  ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open' && String(c.other).includes(word)).map((c) => `${c.kind} ${c.place?.col} ${c.place?.item} ${c.place?.field}`),
+];
+
 for (const [ca, cb] of [
   [1, 2],
   [2, 1],
@@ -348,15 +358,6 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
 }
 // Every other way a text is thrown away (or its deletion heard of): the edit made without knowing is somewhere – once.
-/** Where in the project `word` is. */
-const places = (p: Project, word: string): string[] => [
-  ...p.blocks.filter((b) => b.text.includes(word)).map((b) => `script ${b.id}`),
-  ...p.blocks.filter((b) => b.synopsis?.includes(word)).map((b) => `synopsis ${b.id}`),
-  ...(p.stash?.paras ?? []).filter((x) => x.text.includes(word)).map((x) => `stash ${x.id}`),
-  ...(p.stash?.items ?? []).filter((x) => x.heading?.includes(word)).map((x) => `heading ${x.omit}`),
-  ...(p.alts ?? []).filter((x) => x.text.includes(word)).map((x) => `alternate ${x.b}`),
-  ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open' && String(c.other).includes(word)).map((c) => `${c.kind} ${c.place?.col} ${c.place?.item} ${c.place?.field}`),
-];
 type Mode = 'at once' | 'one by one' | 'backwards';
 /** What `x` made since its `out` was emptied goes to `y`, read after each part. */
 const deliver = (x: Dev, y: Dev, mode: Mode) => {
