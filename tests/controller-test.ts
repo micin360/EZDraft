@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import { imageAddress } from '../src/cloud/doclayout';
+import { watchOverwrites } from '../src/cloud/overwrites';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
@@ -146,7 +147,7 @@ const elById = (id: string) => {
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));
 
-const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED } = await import('../src/cloud/controller');
+const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, SWITCHED_BOTH, WRITTEN_AWAY } = await import('../src/cloud/controller');
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -176,6 +177,8 @@ let loadSharedCalls = 0;
 /** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
 const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
+/** Told of a text that went among the alternates (#619). */
+const putAway: string[] = [];
 /** The `live` flag of the last host.applyRemote (#248: whether the script's Zpět / Znovu stay). */
 let lastLive: boolean | undefined;
 let failAfterLoad = false;
@@ -242,6 +245,7 @@ const host = {
     local = pp;
     editorBlocks = pp.blocks;
   },
+  putAway: (text: string) => void putAway.push(text),
   applyRemote: (pp: Project, live?: boolean) => {
     applyRemoteCalls++;
     lastLive = live;
@@ -402,6 +406,41 @@ const project = () => {
   await o2.colleagueEdits((cp) => (cp.blocks[1].text = 'Petr stojí.'));
   eq('#248 … while the session is still being opened: not live', [lastLive, editorBlocks[1].text], [false, 'Petr stojí.']);
   await ctrl.leave();
+}
+
+// 6b. A colleague switches a paragraph to an alternate at once (#619): where one's own words are is said, once.
+for (const switched of [false, true]) {
+  const pr = project();
+  pr.alts = [{ id: 'v1', b: 'a1', type: 'action', text: 'Jana sedí.', at: 1, o: 0 }, { id: 'v2', b: 'a1', type: 'action', text: 'Jana stojí.', at: 1, o: 1 }];
+  const o = await open('editor', pr);
+  const col = new SyncEngine();
+  col.doc.clientID = 2 ** 32 - 1; // (of two switches at once the higher client's one is shown)
+  watchOverwrites(col, [REMOTE_ORIGIN]);
+  Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(o.s.engine.doc), REMOTE_ORIGIN);
+  const cp = col.read(clone(pr));
+  const swap = (p: Project, blocks: Project['blocks'], id: string, as: string) => {
+    const a = p.alts!.find((x) => x.id === id)!;
+    p.alts = [...p.alts!.filter((x) => x !== a), { id: as, b: 'a1', type: 'action', text: blocks[1].text, at: 2, o: a.o }];
+    blocks[1].text = a.text;
+  };
+  if (switched) swap(local, editorBlocks, 'v2', 'mine');
+  else editorBlocks[1].text = 'Petr sedí a čeká.';
+  ctrl.localEdit();
+  ctrl.changed();
+  await wait(200);
+  swap(cp, cp.blocks, 'v1', 'theirs');
+  col.pushBlocks(cp.blocks, undefined, () => cp.alts);
+  col.pushData(cp);
+  putAway.length = 0;
+  Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, Y.encodeStateVector(o.s.engine.doc)), REMOTE_ORIGIN);
+  await wait(80);
+  eq(`#619 ${switched ? 'both switched' : 'written into, the colleague switched'}: the script, the alternates, what is said`, [editorBlocks[1].text, local.alts?.map((a) => a.text).sort(), putAway], [
+    'Jana sedí.',
+    switched ? ['Jana stojí.', 'Petr sedí.'] : ['Jana stojí.', 'Petr sedí a čeká.'],
+    [switched ? SWITCHED_BOTH : WRITTEN_AWAY],
+  ]);
+  await o.colleagueEdits((c) => (c.notes[0].text = 'něco dalšího'));
+  eq('#619 … once', putAway.length, 1);
 }
 
 // 7. Editor: after showing failed, no path sends the old local state into the shared document
