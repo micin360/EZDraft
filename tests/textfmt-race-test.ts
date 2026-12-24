@@ -261,6 +261,16 @@ for (const ids of [[1, 2], [2, 1]]) {
     sync(x, y);
     eq(`O7 the first edit is structural (${how}): both footnotes with one id stay`, [x.show().split(':Dvakrát]').length - 1, x.show() === y.show()], [2, true]);
   }
+  for (const first of [false, true]) {
+    const [x, y] = old();
+    const other = x.spans('c')[0].n!.id;
+    if (first) x.unnote(other);
+    x.blocks.splice(1, 1);
+    x.marks.delete('b');
+    x.push();
+    sync(x, y);
+    eq(`O8 the first one’s paragraph deleted${first ? ', the second one deleted before' : ''}: never shown in the other paragraph`, [x.show(), y.show()], Array(2).fill(`Petr[n:Stará] sedí. / Jana.${first ? '' : `[${other}:Dvakrát]`}`));
+  }
   const recs = (x: Copy) => JSON.stringify([...x.e.doc.getMap('fna').entries(), ...x.e.doc.getMap('fnt').entries()].sort());
   const same = [recs(a), recs(b)];
   sync(a, b);
@@ -363,6 +373,37 @@ for (const ids of [[1, 2], [2, 1]]) {
   eq(`U5 ${ids}: the edit of its text taken back, its words deleted by the collaborator – stays deleted`, same(a, b), 'Petr. / čte.');
 }
 
+for (const ids of [[1, 2], [2, 1]]) {
+  // Put away with its paragraph, put back by the collaborator, then deleted here: Zpět is of the user's own deletion.
+  const [a, b] = team(2, [B('a', 'Petr.'), B('b', 'Jana.')], ids);
+  a.note(3, 'n', 'Pozn');
+  sync(a, b);
+  const was = b.snap();
+  a.blocks.shift();
+  a.marks.delete('a');
+  a.push();
+  sync(a, b);
+  b.load(was);
+  Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc), NET);
+  a.read();
+  const step = history(a, () => a.unnote('n'));
+  sync(a, b);
+  eq(`U6 ${ids}: one’s own deletion taken back after the paragraph was away`, [step(), same(a, b)], [true, 'Petr[n:Pozn]. / Jana.']);
+  // Znovu where the word is gone and the last character is an emoji taken by another footnote.
+  const [c, d] = team(2, [B('a', 'Ahoj 😀')], ids);
+  c.note(6, 'q', 'Q');
+  sync(c, d);
+  const redo = history(c, () => c.note(3, 'n', 'N'));
+  sync(c, d);
+  redo();
+  sync(c, d);
+  d.edit(0, 4, 'Nazdar');
+  sync(c, d);
+  redo();
+  sync(c, d);
+  eq(`U7 ${ids}: never into an emoji`, [c.at().text, d.at().text], ['Nazdar 😀', 'Nazdar 😀']);
+}
+
 // ---- a footnote whose paragraph was moved (a new copy of it) by somebody who didn't know the footnote yet
 for (const ids of [[1, 2], [2, 1]]) {
   const start = () => team(2, [B('a', 'Petr sedí.'), B('z', 'Konec.')], ids);
@@ -387,6 +428,27 @@ for (const ids of [[1, 2], [2, 1]]) {
   sync(a, b);
   b.edit(0, 0, 'A ');
   eq(`V2 ${ids}: moved by both at once, then typed before it`, same(a, b).replace('Konec. / ', '').replace(' / Konec.', ''), 'A Dnes Petr[m:Pozn] sedí.');
+}
+{
+  // Two copies of a paragraph with an emoji, one bold: the kept one takes the format, the emoji whole.
+  for (const ids of [[1, 2], [2, 1]]) for (const w of [0, 1]) {
+    const t = team(2, [B('a', '😀 Petr'), B('z', 'Konec.')], ids);
+    t[w].set([{ s: 0, e: 7, k: 'bold' }]);
+    for (const c of t) {
+      c.blocks.reverse();
+      c.push();
+    }
+    sync(...t);
+    eq(`V4 ${ids} ${w}: copies with an emoji united`, t.map((c) => [c.at().text, c.fmt('bold')]), Array(2).fill(['😀 Petr', ['😀 Petr']]));
+  }
+  // Several changes of the order in one push (a file edited offline): the footnote where the file has it.
+  const [f, g] = team(2, [B('a', 'Petr sedí.'), B('b', 'Dva.'), B('c', 'Tři.')]);
+  f.note(8, 'n', 'Pozn');
+  sync(f, g);
+  f.blocks = [B('c', 'Tři.'), B('b', 'Dva.'), B('s', 'sedí.'), B('a', 'Petr ')];
+  f.marks = new Map([['s', [{ s: 3, e: 4, k: 'footnote', n: { id: 'n', text: 'Pozn' } }]]]);
+  f.push();
+  eq('V5 split and moved in one push', same(f, g), 'Tři. / Dva. / sedí[n:Pozn]. / Petr ');
 }
 {
   // Files: a paragraph new on both sides with another text (two copies of it in the merge's document).

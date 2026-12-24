@@ -279,6 +279,7 @@ export function rehomeNotes(copy: unknown, kept: unknown) {
   const doc = copy.doc;
   const from = new Map(charIds(charRuns(copy)).map((c, i) => [charKey(c), i]));
   const to = charIds(charRuns(kept));
+  const text = kept.toString();
   if (!to.length) return;
   const { p, oldEnd, newEnd } = diffText(copy.toString(), kept.toString());
   for (const k of [...anchors(doc).keys()]) {
@@ -286,7 +287,8 @@ export function rehomeNotes(copy: unknown, kept: unknown) {
     const a = gone(doc).has(key) ? null : anchorOf(doc, key);
     const i = a ? from.get(charKey(a.c)) : undefined;
     if (i === undefined) continue;
-    const j = Math.max(0, Math.min(to.length - 1, i < p ? i : i >= oldEnd ? i + newEnd - oldEnd : newEnd - 1));
+    const at = Math.max(0, Math.min(to.length - 1, i < p ? i : i >= oldEnd ? i + newEnd - oldEnd : newEnd - 1));
+    const j = at + 1 < to.length && /[\ud800-\udbff]/.test(text[at]) ? at + 1 : at; // after a whole emoji
     setAnchor(doc, key, to[j], blockOf(kept), j);
   }
 }
@@ -298,7 +300,7 @@ export function rehomeNotes(copy: unknown, kept: unknown) {
  */
 export function convertAll(doc: Y.Doc, also?: Y.Text) {
   const first = new Set<string>();
-  const todo: { key: string; as: string; c: CharId; block: string; pos: number; text: string }[] = [];
+  const todo: { yt: Y.Text; key: string; as: string; c: CharId; block: string; pos: number; text: string }[] = [];
   const shown = [...shownTexts(doc)];
   if (also && !shown.some(([, t]) => t === also)) shown.push([blockOf(also), also]);
   for (const [block, yt] of shown) {
@@ -308,12 +310,17 @@ export function convertAll(doc: Y.Doc, also?: Y.Text) {
     for (const m of old) {
       const as = first.has(m.key) ? noteIdFor(m.key, `${block}:${m.pos}`, new Set([m.key])) : m.key;
       first.add(m.key);
-      if (ids[m.pos] && !gone(doc).has(as)) todo.push({ key: m.key, as, c: ids[m.pos], block, pos: m.pos, text: m.text ?? textOf(doc, m.key) ?? '' });
+      if (ids[m.pos] && !gone(doc).has(as)) todo.push({ yt, key: m.key, as, c: ids[m.pos], block, pos: m.pos, text: m.text ?? textOf(doc, m.key) ?? '' });
     }
   }
   for (const x of todo) {
     setAnchor(doc, x.as + BASE, x.c, x.block, x.pos);
     if (textOf(doc, x.as) === undefined) texts(doc).set(x.as + BASE, x.text);
+    // Its mark with its own id: left with the first one's, it would show that one here once that one has no place.
+    if (x.as !== x.key) {
+      mark(x.yt, x.key, -1);
+      mark(x.yt, x.as, x.pos);
+    }
   }
 }
 
@@ -336,7 +343,9 @@ export interface NoteContext {
  */
 function mark(yt: Y.Text, key: string, pos: number) {
   const text = yt.toString();
-  const from = pos > 0 && /[\udc00-\udfff]/.test(text[pos]) && /[\ud800-\udbff]/.test(text[pos - 1]) ? pos - 1 : pos;
+  const pair = (i: number) => i >= 0 && i + 1 < text.length && /[\ud800-\udbff]/.test(text[i]) && /[\udc00-\udfff]/.test(text[i + 1]);
+  const from = pair(pos - 1) ? pos - 1 : pos;
+  const to = pair(pos) ? pos + 2 : pos + 1;
   let p = 0;
   const off: [number, number][] = [];
   for (const op of yt.toDelta() as { insert?: unknown; attributes?: Record<string, unknown> }[]) {
@@ -347,7 +356,7 @@ function mark(yt: Y.Text, key: string, pos: number) {
   }
   // Taken away first: Yjs leaves a value that is only replaced behind its character.
   for (const [i, len] of off) yt.format(i, len, { [FN_ATTR]: null });
-  if (pos >= 0) yt.format(from, pos + 1 - from, { [FN_ATTR]: { id: key } });
+  if (pos >= 0) yt.format(from, to - from, { [FN_ATTR]: { id: key } });
 }
 
 /**

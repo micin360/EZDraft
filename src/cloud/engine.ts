@@ -1157,7 +1157,11 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
     if (!marks) return;
     const now = notesOf(marks, dom);
-    for (const [id, text] of this.shadowNotes) if (!now.has(id) && isLive(this.doc, id)) this.awayNotes.set(id, text);
+    for (const [id, text] of this.shadowNotes) {
+      if (now.has(id)) continue;
+      if (isLive(this.doc, id)) this.awayNotes.set(id, text);
+      else this.awayNotes.delete(id);
+    }
     for (const id of now.keys()) this.awayNotes.delete(id);
     this.shadowNotes = now;
   }
@@ -1222,6 +1226,7 @@ export class SyncEngine {
         idx = prev + 1;
         const yt = arr.get(idx).get('text');
         placeNotes(yt, spans, ctx);
+        if (spans?.some((m) => m.k === 'footnote')) index = undefined; // they stand here now
         this.shadowText.set(b.id, b.text);
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])], r: yt instanceof Y.Text ? charRuns(yt) : undefined });
       } else if (idx <= prev) {
@@ -1238,6 +1243,7 @@ export class SyncEngine {
         const yt = arr.get(idx).get('text');
         // Its footnotes as the document has them: only their characters are new.
         placeNotes(yt, curSpans, { known: notesOf(new Map([[b.id, curSpans]])) });
+        if (curSpans.some((m) => m.k === 'footnote')) index = undefined;
         const had = this.shadowFmt.get(b.id);
         if (had) had.r = yt instanceof Y.Text && cur.text === had.t ? charRuns(yt) : undefined;
       }

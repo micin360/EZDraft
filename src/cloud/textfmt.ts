@@ -128,15 +128,16 @@ export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Sp
   let wrote = false;
   for (let i = 0; i < text.length; i++) {
     const a: Record<string, unknown> = {};
-    for (const s of STYLE_KINDS) if (c[i][s] && !k[i][s]) a[FMT_ATTR[s]] = true;
-    if (c[i].highlight && !k[i].highlight) a[HL_ATTR] = c[i].highlight;
+    // The second half of an emoji has its style with the first one (never one half: Yjs would replace it).
+    const second = i > 0 && /[\udc00-\udfff]/.test(text[i]) && /[\ud800-\udbff]/.test(text[i - 1]);
+    if (!second) for (const s of STYLE_KINDS) if (c[i][s] && !k[i][s]) a[FMT_ATTR[s]] = true;
+    if (!second && c[i].highlight && !k[i].highlight) a[HL_ATTR] = c[i].highlight;
     const n = c[i].fn;
     if (n && !k[i].fn && !ids.has(n.id)) {
       ids.add(n.id);
       if (placeNote(yt, n, chars[i], i, n, true, {})) wrote = true;
     }
     if (!Object.keys(a).length) continue;
-    // (Never one half of an emoji: Yjs would replace it.)
     const pair = /[\ud800-\udbff]/.test(text[i]) && i + 1 < text.length;
     yt.format(i, pair ? 2 : 1, a);
     wrote = true;

@@ -574,7 +574,7 @@ export function keepNotes(spans: readonly Span[], from: readonly Span[], fromTex
   const markers = opts.markers ?? [];
   const inMarker = (i: number) => markers.find((k) => i >= k.start && i < k.end);
   const taken = new Set(spans.filter((m) => m.k === 'footnote').map((m) => m.s));
-  const ok = (i: number) => i >= 0 && i < text.length && !taken.has(i) && !inMarker(i) && !/\s/.test(text[i]);
+  const ok = (i: number) => i >= 0 && i < text.length && !taken.has(i) && !inMarker(i) && !/[\s\ud800-\udbff]/.test(text[i]);
   const before = (i: number) => {
     for (let j = i - 1; j >= 0; j--) if (ok(j)) return j;
     for (let j = i; j < text.length; j++) if (ok(j)) return j;
