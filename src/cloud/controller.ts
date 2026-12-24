@@ -64,7 +64,7 @@ import {
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
-import { LIMIT, syncQueue } from '../local/syncqueue';
+import { LIMIT, syncQueue, type QueueStatus } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
@@ -452,8 +452,9 @@ export class CloudController {
     this.renderAccount();
     this.renderStatus();
     // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
-    connectivity.onChange((on) => {
-      if (on && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
+    // Only when a server answered: a report taken back comes also while a project is being left (#675).
+    connectivity.onChange((on, sure) => {
+      if (on && sure && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
     syncQueue.subscribe(() => this.countUnsent());
@@ -2454,6 +2455,12 @@ export class CloudController {
     el.textContent = `👥 ${where} · ${role} · ${st}`;
     el.title = this.statusDetail;
     el.dataset.state = this.status === 'online' && this.limitHere ? 'offline' : this.status; // (its warning colour)
+  }
+
+  /** All that waits is of the open shared project and its server doesn't answer: it waits for the connection, not to be opened. */
+  waitsForServer(s: Pick<QueueStatus, 'pending' | 'waiting' | 'waitingFor'>): boolean {
+    const pid = this.info && !this.info.local ? this.info.pid : null;
+    return !!pid && this.status === 'offline' && s.waiting > 0 && s.waiting === s.pending && s.waitingFor.length > 0 && s.waitingFor.every((w) => w.key === pid);
   }
 
   /** Items for the "Soubor" menu. */

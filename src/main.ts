@@ -2735,7 +2735,7 @@ syncQueue.subscribe((s) => {
     : '';
   const text = refused
     ? '⚠ Neodesláno'
-    : !s.online
+    : !s.online || cloud.waitsForServer(s)
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : s.versions

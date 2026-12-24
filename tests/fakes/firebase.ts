@@ -152,7 +152,20 @@ export const txBetween: { fn: (() => void) | null } = { fn: null };
  * commit already sent is then written, whether or not anybody still waits for it. As in the SDK, a read that gets no
  * answer gives `memory` (what the device remembers) or `unavailable`; it never says `resource-exhausted`.
  */
-export const net: { how: 'ok' | 'refuse' | 'silent' } = { how: 'ok' };
+export const net: { how: 'ok' | 'refuse' | 'silent' | 'down' } = { how: 'ok' };
+/** How many times a document was asked for from the server. */
+export const serverAsks = { n: 0 };
+/**
+ * The server can't be reached though the device has its network (#675): reads fail, a commit waits in the SDK until the
+ * server is back, and the listeners say their documents come from the device – as the SDK does by itself.
+ */
+export const outage = (on: boolean) => {
+  cache.on = on;
+  if (on) net.how = 'down';
+  else answer();
+  for (const l of [...listeners]) l.fn(qsnap(l.col, [], l.where));
+  tellDocs();
+};
 export const memory = new Map<string, Data>();
 let unanswered: (() => void)[] = [];
 export const answer = () => {
@@ -161,6 +174,7 @@ export const answer = () => {
 };
 const server = async (code = 'unavailable') => {
   if (net.how === 'refuse') throw fail(code, 'Quota exceeded.');
+  if (net.how === 'down') throw fail('unavailable', 'Failed to get document because the client is offline.');
   while (net.how === 'silent') await new Promise<void>((r) => unanswered.push(r));
 };
 const remembered = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => memory.get(path) ?? {}, exists: () => memory.has(path), metadata: { fromCache: true } });
@@ -289,6 +303,7 @@ const F = {
     return snap(r.path);
   },
   getDocFromServer: async (r: Ref) => {
+    serverAsks.n++;
     const hook = afterGetFromServer.fn;
     afterGetFromServer.fn = null;
     hook?.();
@@ -351,6 +366,7 @@ const F = {
       commit: async () => {
         const how = check(ops);
         if (how === 'hang') await new Promise<void>((r) => (held.release = r));
+        while (net.how === 'down') await new Promise<void>((r) => unanswered.push(r));
         if (slow()) await line(ops.map((o) => o.ref.path));
         else line(ops.map((o) => o.ref.path));
         apply(ops);

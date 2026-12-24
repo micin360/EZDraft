@@ -1,0 +1,336 @@
+// #675 (D-239): the server doesn't answer for a while though the device keeps its network (no `online` event ever
+// comes). Whatever is done with the shared project meanwhile, the edits go as soon as the server is back – and nobody
+// asks when there is nothing to wait for. The real CloudController, session and outbox over the in-memory Firestore; the
+// suite moves the clock itself (./clock).
+import './dom-setup';
+import { readdirSync, readFileSync } from 'node:fs';
+import { startClock } from './clock';
+import 'fake-indexeddb/auto';
+import * as Y from 'yjs';
+import { auth, bytes, commitHook, outage, reads, rules, serverAsks, store } from './fakes/firebase';
+import type { Project } from '../src/types';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clock = startClock();
+const { go } = clock;
+const alerts: string[] = [];
+for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
+  t.alert = (m: unknown) => void alerts.push(String(m));
+  t.confirm = () => true;
+}
+for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
+const secs = (s: number) => clock.advance(s * 1000);
+/** Seconds until `f`, at most `max` (-1 = never). */
+const until = async (f: () => boolean, max: number) => {
+  for (let i = 0; i <= max * 2; i++) {
+    if (f()) return i / 2;
+    await secs(0.5);
+  }
+  return -1;
+};
+const within = async (f: () => boolean, max: number) => (await until(f, max)) >= 0;
+
+const { connectivity } = await import('../src/local/connectivity');
+const { db } = await import('../src/local/db');
+const { syncQueue, NotReady } = await import('../src/local/syncqueue');
+const { SyncEngine } = await import('../src/cloud/engine');
+const { NoAccessError } = await import('../src/cloud/transport');
+const { newProject } = await import('../src/types');
+const { CloudController } = await import('../src/cloud/controller');
+
+const person = (uid: string, name: string) => ({ uid, name, email: `${uid}@example.com`, photo: null, verified: true, password: true, google: false });
+const ME = person('uM', 'Marie');
+const OTHER = person('uO', 'Otto');
+rules.getMissing = true;
+Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+const network = (on: boolean) => {
+  Object.defineProperty(globalThis.navigator, 'onLine', { value: on, configurable: true });
+  window.dispatchEvent(new Event(on ? 'online' : 'offline'));
+};
+network(true);
+
+const seed = new SyncEngine();
+seed.seed(newProject([{ id: 'b1', type: 'scene', text: 'INT. KAVÁRNA - DEN' }]));
+const state = Y.encodeStateAsUpdate(seed.doc);
+let made = 0;
+/** A colleague's project ME may edit. */
+const shared = () => {
+  const pid = `pOutage675${String(++made).padStart(2, '0')}`;
+  store.set(`projects/${pid}`, { owner: 'uX', ownerName: 'Ota', ownerEmail: 'ota@example.com', link: 'edit', visitors: [ME.uid, OTHER.uid], title: `Film ${made}`, stateVersion: 'v0', updatedAt: 5 });
+  store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(state) });
+  return pid;
+};
+/** The text the server has. */
+const onServer = (pid: string) => {
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, state);
+  for (const [k, d] of store) if (k.startsWith(`projects/${pid}/updates/`)) Y.applyUpdate(e.doc, (d.u as { toUint8Array(): Uint8Array }).toUint8Array());
+  return e.read(newProject()).blocks.map((b) => b.text).join(' | ');
+};
+const has = (pid: string, ...words: string[]) => words.every((w) => onServer(pid).includes(w));
+
+for (const id of ['account', 'presence', 'cloud-status']) {
+  const e = document.createElement('div');
+  e.id = id;
+  document.body.append(e);
+}
+let open: Project = newProject();
+const host = {
+  editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
+  paperWrap: document.createElement('div'),
+  project: () => open,
+  loadShared(p: Project) {
+    open = p;
+    ctrl.noteLoaded(p);
+  },
+  applyRemote: (p: Project) => void (open = p),
+  setReadOnly() {},
+  stateChanged() {},
+  setShare() {},
+  openHub() {},
+  keepUnsaved() {},
+  saveConflictCopy: async () => true,
+  locKey: () => null,
+  currentFile: () => null,
+  fileChanged() {},
+  saveCurrent: async () => true,
+};
+const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+const priv = ctrl as unknown as { setUser(u: unknown): void; session: { accessChanged(e: Error): Promise<void>; isConnected: boolean } | null };
+const signIn = (u: typeof ME | null) => {
+  auth.uid = u?.uid ?? '';
+  auth.email = u?.email ?? '';
+  priv.setUser(u);
+};
+signIn(ME);
+let queue!: import('../src/local/syncqueue').QueueStatus;
+syncQueue.subscribe((s) => (queue = s));
+/** What the outbox does with a Drive save. */
+const drive = { how: 'ok' as 'ok' | 'down', sent: [] as string[], tries: 0 };
+syncQueue.register('drive-save', async (items) => {
+  if (items[0].uid !== auth.uid) throw new NotReady('Jiný účet');
+  drive.tries++;
+  if (drive.how === 'down') throw new Error('error sending request');
+  drive.sent.push(items[0].key);
+});
+const save = (key: string) => syncQueue.enqueue('drive-save', key, 'x', true, auth.uid);
+
+const type = async (word: string) => {
+  open.blocks = [...open.blocks, { id: `b-${word}`, type: 'action', text: word }];
+  ctrl.localEdit();
+  await secs(1);
+};
+/** Another project of this device opened, as main.ts does. */
+const another = async () => {
+  await go(ctrl.leaveForSwitch());
+  open = newProject([{ id: 'x1', type: 'scene', text: 'INT. JINDE - DEN' }]);
+  ctrl.noteLoaded(open);
+};
+/** The project open and in step, then the server stops answering and a word is typed: „Offline“. */
+const cut = async (word: string) => {
+  const pid = shared();
+  eq(`${word}: opened`, await go(ctrl.openCloud(pid)), true);
+  await type(`${word}-před`);
+  await secs(5);
+  eq(`${word}: sent while connected`, has(pid, `${word}-před`), true);
+  outage(true);
+  await type(`${word}-výpadek`);
+  await secs(40);
+  eq(`${word}: the server doesn't answer – offline, the edit waits`, [connectivity.online, connectivity.browser, queue.pending > 0, has(pid, `${word}-výpadek`)], [false, true, true, false]);
+  return pid;
+};
+const done = async (word: string) => {
+  await another();
+  await secs(5);
+  eq(`${word}: nothing waits any more, online`, [queue.pending, connectivity.online], [0, true]);
+};
+await secs(2);
+
+// ---- stays open (also under the Projects page): it goes by itself
+{
+  const pid = await cut('A');
+  outage(false);
+  eq('A: left open – sent within a minute', await within(() => has(pid, 'A-výpadek'), 60), true);
+  await done('A');
+}
+
+// ---- the issue: another project, the server back, then returned to
+{
+  const pid = await cut('B');
+  await another();
+  eq('B: another project open – the closed one’s report is taken back', await within(() => connectivity.online, 60), true);
+  const asked = serverAsks.n + reads.get + reads.list;
+  await secs(600);
+  eq('B: nothing to connect – the server is not asked', serverAsks.n + reads.get + reads.list - asked, 0);
+  outage(false);
+  eq('B: returned to', await go(ctrl.openCloud(pid)), true);
+  await type('B-návrat');
+  eq('B: all of it goes at once', await within(() => has(pid, 'B-výpadek', 'B-návrat'), 10), true);
+  await done('B');
+}
+
+// ---- returned to at once, before the outbox tried again
+{
+  const pid = await cut('C');
+  await another();
+  outage(false);
+  await go(ctrl.openCloud(pid));
+  eq('C: returned to at once – connected and sent at once', await within(() => has(pid, 'C-výpadek'), 10), true);
+  await done('C');
+}
+
+// ---- returned to while the server still doesn't answer
+{
+  const pid = await cut('D');
+  await another();
+  eq('D: opened from the device', [await go(ctrl.openCloud(pid)), open.blocks.some((b) => b.text === 'D-výpadek')], [true, true]);
+  await type('D-návrat');
+  await secs(120);
+  eq('D: said to wait for the connection, not for the project to be opened', [ctrl.waitsForServer(queue), document.getElementById('cloud-status')!.textContent!.includes('offline')], [true, true]);
+  const asked = serverAsks.n;
+  await secs(600);
+  const n = serverAsks.n - asked;
+  eq('D: asked about once a minute', n >= 5 && n <= 11 ? 'ok' : n, 'ok');
+  outage(false);
+  eq('D: the server back – sent without the user', await within(() => has(pid, 'D-výpadek', 'D-návrat'), 90), true);
+  eq('D: … and no more said to wait', ctrl.waitsForServer(queue), false);
+  await done('D');
+}
+
+// ---- signed out, another account
+{
+  const pid = await cut('E');
+  signIn(null);
+  open = newProject();
+  ctrl.noteLoaded(open);
+  await secs(70);
+  eq('E: signed out – nobody’s report is left', connectivity.online, true);
+  signIn(OTHER);
+  outage(false);
+  const own = shared();
+  await go(ctrl.openCloud(own));
+  await type('E-druhý');
+  eq('E: another account connects and sends its own', await within(() => has(own, 'E-druhý'), 10), true);
+  await secs(60);
+  eq('E: … never the first one’s', has(pid, 'E-výpadek'), false);
+  await another();
+  signIn(null);
+  signIn(ME);
+  await go(ctrl.openCloud(pid));
+  eq('E: signed in again and returned to: sent', await within(() => has(pid, 'E-výpadek'), 10), true);
+  await done('E');
+}
+
+// ---- the access lost while offline: the others don't wait half an hour for it
+{
+  const pid = await cut('F');
+  await go(priv.session!.accessChanged(new NoAccessError()));
+  await save('F-disk');
+  eq('F: no access – a Drive save goes', await within(() => drive.sent.includes('F-disk'), 70), true);
+  outage(false);
+  eq('F: the access back – connected again and sent', await within(() => has(pid, 'F-výpadek'), 90), true);
+  await done('F');
+}
+
+// ---- edits of a window closed meanwhile, the project open in this one too
+{
+  const pid = await cut('G');
+  const e = new SyncEngine();
+  Y.applyUpdate(e.doc, state);
+  const sv = Y.encodeStateVector(e.doc);
+  const p = e.read(newProject());
+  e.pushBlocks([...p.blocks, { id: 'b-okno', type: 'action', text: 'G-zavřené' }]);
+  await db.sync_queue.add({ kind: 'yjs', key: pid, payload: Y.encodeStateAsUpdate(e.doc, sv), timestamp: Date.now(), attempts: 0, uid: ME.uid });
+  outage(false);
+  eq('G: both windows’ edits go from the one left', await within(() => has(pid, 'G-výpadek', 'G-zavřené'), 60), true);
+  await done('G');
+}
+
+// ---- Drive doesn't answer: the shared project is another server
+{
+  drive.how = 'down';
+  await save('H-disk');
+  await secs(5);
+  eq('H: Drive reported down', connectivity.online, false);
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await type('H-text');
+  eq('H: the shared project connects and sends', await within(() => has(pid, 'H-text'), 10), true);
+  const tries = drive.tries;
+  await secs(600);
+  const n = drive.tries - tries;
+  eq('H: Drive asked about once a minute', n >= 5 && n <= 14 ? 'ok' : n, 'ok');
+  drive.how = 'ok';
+  eq('H: Drive back – saved', await within(() => drive.sent.includes('H-disk'), 70), true);
+  await done('H');
+}
+
+// ---- the device really disconnected: nothing is asked, its return is used at once
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  network(false);
+  outage(true);
+  await type('I-bez sítě');
+  await another();
+  await go(ctrl.openCloud(pid));
+  const asked = serverAsks.n;
+  await secs(600);
+  eq('I: no network – offline, not asked', [connectivity.online, serverAsks.n - asked], [false, 0]);
+  outage(false);
+  network(true);
+  eq('I: the network back – sent at once', await within(() => has(pid, 'I-bez sítě'), 10), true);
+  await done('I');
+}
+
+// ---- the daily limit (D-233) is no lost connection
+{
+  const pid = shared();
+  await go(ctrl.openCloud(pid));
+  await secs(5);
+  commitHook.fn = (_n, paths) => (paths.some((p) => p.includes('/updates/')) ? 'quota' : 'ok');
+  await type('J-limit');
+  await secs(5);
+  const refused = () => syncQueue.refusedAs('yjs', pid);
+  eq('J: the limit is said, online', [refused(), connectivity.online], ['resource-exhausted', true]);
+  commitHook.n = 0;
+  await secs(600);
+  eq('J: … not tried before its half hour', [commitHook.n > 45, refused()], [false, 'resource-exhausted']);
+  commitHook.fn = null;
+  syncQueue.limitOver();
+  eq('J: over – sent', await within(() => has(pid, 'J-limit'), 10), true);
+  await done('J');
+}
+
+// ---- the reports themselves
+{
+  const told: string[] = [];
+  const off = connectivity.onChange((on, sure) => told.push(`${on}${sure ? '' : '?'}`));
+  const [a, b] = [{}, {}];
+  connectivity.report(false, a);
+  connectivity.report(false, b);
+  connectivity.release(a);
+  eq('two report it down: one taken back is not enough', [connectivity.online, connectivity.mayAsk], [false, true]);
+  connectivity.release(b);
+  connectivity.release(b);
+  connectivity.report(true);
+  connectivity.report(true);
+  eq('taken back = unknown, told as such; the first answer is told too', told, ['false', 'true?', 'true']);
+  connectivity.report(false);
+  eq('the whole device: nobody asks', connectivity.mayAsk, false);
+  connectivity.report(true);
+  off();
+  const src = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? src(`${dir}/${f.name}`) : f.name.endsWith('.ts') ? [`${dir}/${f.name}`] : []));
+  const nobody = src('src').filter((f) => f !== 'src/local/connectivity.ts' && /connectivity\.report\((?!true\))[^,()]*\)/.test(readFileSync(f, 'utf8')));
+  eq('the app never reports a server down without saying who asks again', nobody, []);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

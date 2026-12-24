@@ -138,6 +138,11 @@ export class SyncQueue {
    * `online` event, which never comes while the device stays connected (only Drive in use). 0 = none.
    */
   private probeAt = 0;
+  /**
+   * The targets that report is about (#675). Once none of them can be tried any more (its project closed, another
+   * account, nothing left to send), the report is taken back – there would be nobody to find out the server is back.
+   */
+  private downBy = new Set<string>();
   private listeners = new Set<(s: QueueStatus) => void>();
   private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, waitingFor: [], online: connectivity.online, flushing: false, lastError: null, refused: null };
 
@@ -152,6 +157,7 @@ export class SyncQueue {
       this.status.online = online;
       this.emit();
       if (online) {
+        this.downBy.clear();
         this.wakes++;
         this.dirty = true;
         // Failed for the connection: tried at once. Refused (the target answered – a full or damaged
@@ -426,6 +432,7 @@ export class SyncQueue {
       if (!g.has(u)) g.set(u, []);
       g.get(u)!.push(it);
     }
+    for (const t of [...this.downBy]) if (!lanes.has(t)) this.notDown(t);
     for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
     for (const t of [...this.refusedBy.keys()]) if (!lanes.has(t)) this.refusedBy.delete(t);
     this.status.refused = this.firstRefused();
@@ -457,6 +464,11 @@ export class SyncQueue {
     }
     this.fill();
     return started;
+  }
+
+  /** `t` says nothing about the connection any more. */
+  private notDown(t: string) {
+    if (this.downBy.delete(t) && !this.downBy.size) connectivity.release(this);
   }
 
   /** Starts waiting targets while a lane is free (at most LANES at once, in their order). */
@@ -546,6 +558,8 @@ export class SyncQueue {
     } finally {
       this.active.delete(t);
     }
+    // Not handed over, or failed for another reason than the connection (another window delivering it = not known).
+    if (!busy && this.netFailAt < began) this.notDown(t);
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     this.schedule(next);
     await this.refreshCount();
@@ -614,7 +628,8 @@ export class SyncQueue {
       this.status.lastError = firestoreErrText(e) ?? msg; // shown in the status bar's tooltip: never the SDK's English (#588)
       if (isNetworkError(e)) {
         this.netFailAt = Date.now();
-        connectivity.report(false);
+        this.downBy.add(`${items[0].kind}\u0000${items[0].key}`);
+        connectivity.report(false, this);
       }
       await this.countAttempt(items, msg);
       return 'failed';
