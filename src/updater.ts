@@ -5,6 +5,8 @@
  * Pure logic here; the bar is updaterview.ts.
  */
 
+import { netErrText } from './neterror';
+
 /** The event of a new state (updates.rs `EVENT`). */
 export const UPDATE_EVENT = 'ezd-update';
 /** A check by itself at most this often. */
@@ -77,7 +79,7 @@ export function statusText(st: UpdateStatus, asked: boolean, current: string): s
     case 'ready':
       return `Nová verze${v} je připravená. Nainstaluje se při zavření aplikace, nebo hned po restartu.`;
     case 'failed':
-      return asked ? `Novou verzi se nepodařilo zjistit nebo stáhnout${st.message ? `: ${st.message}` : '.'}` : null;
+      return asked ? `Novou verzi se nepodařilo zjistit nebo stáhnout${st.message ? `: ${netErrText(st.message) ?? st.message}` : '.'}` : null;
     default:
       return null;
   }

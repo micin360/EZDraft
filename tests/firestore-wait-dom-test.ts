@@ -1275,7 +1275,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     const all = [errText(e), firestoreErrText(e), authErrorText(e)];
     eq(`part not downloaded: in Czech, no address (${m.slice(0, 20)}…)`, all.map((t) => /^Tuhle část aplikace se nepodařilo stáhnout\. Připojte se/.test(t ?? '') && !/example|assets/.test(t ?? '')), [true, true, true]);
   }
-  eq('another error stays as it is', errText(new Error('Failed to fetch')), 'Failed to fetch');
+  eq('another error stays as it is', errText(new Error('Něco jiného')), 'Něco jiného');
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

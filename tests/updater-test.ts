@@ -46,6 +46,7 @@ eq('asked: each result told', [statusText(st('checking'), true, v), statusText(s
   'Máte nejnovější verzi (1.0.0).',
   'Novou verzi se nepodařilo zjistit nebo stáhnout: offline',
 ]);
+eq('#645 no connection: in Czech, no address', statusText(st('failed', { message: 'error sending request for url (https://example.com/latest.json)' }), true, v), 'Novou verzi se nepodařilo zjistit nebo stáhnout: Nepodařilo se spojit se serverem. Zkontrolujte připojení k internetu a zkuste to znovu.');
 eq('a download and a ready update are always told', [statusText(dl(456, 1000), false, v), statusText(dl(3 * 1_048_576), false, v), statusText(st('ready', { version: '1.2.0' }), false, v)], [
   'Stahuje se nová verze 1.2.0… 45 %',
   'Stahuje se nová verze 1.2.0… 3,0 MB',

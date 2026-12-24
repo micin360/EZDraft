@@ -17,6 +17,7 @@ import { BackupData, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
 import { isForbidden, type AccessGate } from './local/access';
+import { inBrackets } from './neterror';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -530,7 +531,7 @@ export interface LeaveHost {
 }
 
 export const unsavedSwitchQuestion = (error: string | null) =>
-  `Poslední změny se nepodařilo uložit${error ? ` (${error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
+  `Poslední změny se nepodařilo uložit${error ? ` (${inBrackets(error)})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
 
 /**
  * Saves the open project and leaves its live session before another project is opened. False = stay
