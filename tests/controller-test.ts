@@ -3420,12 +3420,14 @@ async function colleagueChange(edit: (cp: Project) => void) {
   // The same account again: the project with the edit is back
   cu.setUser(A);
   eq('#584: the same account again – opened with the unsent edit', [await ctrl.openCloud('pG584a'), JSON.stringify(local).includes('Rozepsáno hostem.')], [true, true]);
-  // Signing out: refused (nothing lost), then done (nothing unsent: no question, this page has no dialogs)
+  // Signing out: refused (nothing lost), then done. Nothing unsent (the open project's session adds to it), so no
+  // question: this page has no dialogs, nobody would answer it.
   await db.sync_queue.clear();
   mayClose = false;
   await cu.doSignOut();
   eq('#584: signing out refused – still open and signed in', [closed, ctrl.isGuest, ctrl.user?.uid], [1, true, 'u1']);
   mayClose = true;
+  await db.sync_queue.clear();
   await cu.doSignOut();
   eq('#584: signed out – closed', [closed, ctrl.user, ctrl.copyOwner, local.meta.title], [2, null, null, 'Můj jiný projekt']);
   // Disconnected (the session ended, the content stays): still the account's
