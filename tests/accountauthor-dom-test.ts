@@ -6,6 +6,13 @@ import { readFileSync } from 'node:fs';
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _def = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
 const { FIRST_KEY, nameOfAccount, personKey, setAccountSource } = await import('../src/accountkeys');
 const { authorTag, getAuthor, noteAccount, setAuthor } = await import('../src/identity');
 const { ChatApp } = await import('../src/chatapp');

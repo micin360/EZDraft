@@ -284,20 +284,20 @@ export class SprintView {
   }
 
   /** The history of the person now (an account of its own – #606). */
-  private own(): SprintRecord[] {
+  private ownHistory(): SprintRecord[] {
     return parseHistory(readKey(personKey(HISTORY_KEY)));
   }
 
   /** Another account is signed in: its history. A sprint running goes to whoever was here when it began. */
   accountChanged() {
     if (!this.active) this.sprintOf = personKey(HISTORY_KEY);
-    this.history = this.own();
+    this.history = this.ownHistory();
     this.render();
   }
 
   /** At the start of the app: the sprint and the history of this device; a sprint left running is paused. */
   init() {
-    this.history = this.own();
+    this.history = this.ownHistory();
     this.look();
     this.heldNear = this.heldElsewhere();
     this.paint();
@@ -546,14 +546,14 @@ export class SprintView {
       }
       // Another window ended it already (its storage event not here yet): its record is taken, said there.
       if (!stored && endedIds().has(this.active.id)) {
-        this.history = this.own();
+        this.history = this.ownHistory();
         this.active = null;
         return;
       }
       const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
       const list = addRecord(parseHistory(readKey(this.sprintOf)), r);
       const ok = writeKey(this.sprintOf, JSON.stringify(list));
-      this.history = this.sprintOf === personKey(HISTORY_KEY) ? list : this.own();
+      this.history = this.sprintOf === personKey(HISTORY_KEY) ? list : this.ownHistory();
       this.sprintOf = personKey(HISTORY_KEY);
       this.active = null;
       writeKey(this.myKey, null);
@@ -644,7 +644,7 @@ export class SprintView {
   /** Another window changed the history (or took this window's sprint – it was not seen for minutes). */
   private reload() {
     if (this.ending) return;
-    this.history = this.own();
+    this.history = this.ownHistory();
     const a = parseActive(readKey(this.myKey));
     const had = !!this.active;
     // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
@@ -750,7 +750,7 @@ export class SprintView {
     const ok = await this.host.confirm('Vymazat historii sprintů?', `${n === 1 ? 'Smaže se 1 záznam' : n <= 4 ? `Smažou se ${n} záznamy` : `Smaže se ${n} záznamů`} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
     if (!ok) return;
     writeKey(key, null);
-    this.history = this.own();
+    this.history = this.ownHistory();
     this.render();
     this.host.say('Historie sprintů je vymazaná.');
   }
