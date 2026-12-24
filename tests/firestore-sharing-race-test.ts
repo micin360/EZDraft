@@ -579,7 +579,8 @@ const check = (name: string, got: unknown, exp: unknown) => {
     const path2 = pathOf(name);
     files.set(path2, JSON.stringify(newProject([{ id: `h${id}`, type: 'action', text: 'Základ.' }])));
     mtimes.set(path2, ++clock);
-    const [C, D] = [openWindow(`C${id}`), openWindow(`D${id}`)];
+    const w = ended ? 'e' : 't'; // (a closed window's name is never used again)
+    const [C, D] = [openWindow(`C${id}${w}`), openWindow(`D${id}${w}`)];
     await C.opener.openPath(path2);
     await D.opener.openPath(path2);
     const on = C.cloud.startSharing();
