@@ -340,7 +340,7 @@ const run = (name: string, clients: readonly number[], how: How, rounds: readonl
     if (converge(list) !== 0) why.push('merging the same again writes');
     for (const w of why) {
       const kind = w.replace(/„[^“]*“/g, '…').replace(/\(.*\)/, '');
-      if (!failed.has(kind)) traces.set(kind, JSON.stringify([...['mv', 'conflicts', 'cgone', 'beats', 'sdays', 'strips'].map((m) => [m, list[0].e.doc.getMap(m).toJSON()])]).replace(/\\"/g, "'").slice(0, 2_500));
+      if (!failed.has(kind)) traces.set(kind, JSON.stringify([...['mv', 'conflicts', 'cgone', 'beats', 'sdays', 'strips'].map((m) => [m, list[0].e.doc.getMap(m).toJSON()])]).replace(/\\"/g, "'").slice(0, 4_000));
       failed.set(kind, [...(failed.get(kind) ?? []), `${name} [${clients}] ${how}: ${say} → ${w}`]);
     }
   });

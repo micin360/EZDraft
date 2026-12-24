@@ -398,6 +398,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const MARKS = ['g', 'b', 'a'] as const;
   type Mark = (typeof MARKS)[number];
   let marks: Record<Mark, Map<string, Set<string>>> = { g: new Map(), b: new Map(), a: new Map() };
+  /** Versions merges wrote on this device in this session (their marks are written over). */
+  const ownMerges = new Set<string>();
   /** A mark or a record came: records and merged items may have lost their reason. */
   let marked = false;
   const mv = () => doc.getMap<string>(MERGED_MAP);
@@ -838,12 +840,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const merges = new Set(marksOf('a', item).map((m) => m.v[0]));
         const [client, clock] = e.split(':');
         const all = closure([tip, ...(pending.get(placeKey(where))?.others.keys() ?? [])]).set;
-        const last = [...all].filter((x) => x.split(':')[0] === client && Number(x.split(':')[1]) > Number(clock) && !merges.has(x) && !merged(x).length && closure([x]).set.has(e)).sort((x, y) => Number(y.split(':')[1]) - Number(x.split(':')[1]))[0];
+        const last = [...all].filter((x) => x.split(':')[0] === client && Number(x.split(':')[1]) > Number(clock) && !merges.has(x) && !ownMerges.has(x) && closure([x]).set.has(e)).sort((x, y) => Number(y.split(':')[1]) - Number(x.split(':')[1]))[0];
         const value = last && (anc.get(last) ?? (last === tip ? map.get(p.item) : undefined));
         const now = value === undefined ? undefined : fieldOf(where, value, p.field);
         if (!last || now === undefined || now === rec.other) continue;
         out.gone.add(id);
-        if (now === fieldOf(where, anc.get(d), p.field)) continue; // back as it was
+        if (!closure([d]).set.has(e) && now === fieldOf(where, anc.get(d), p.field)) continue; // back as it was
         const origin = originOf(where, last, p.field, value);
         const { id: own, state: _s, ...next } = deletedRecord(p, undefined, now, origin, at);
         out.records.set(recordId(own), { rec: stableStringify({ ...next, kept: rec.kept }), about: `${origin} ${d} ${item}` });
@@ -1059,6 +1061,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const edits = w.item ? editsIn(w.item, w.blind ? w.holds : [was, ...w.holds]) : [];
         w.map.set(w.key, w.value);
         const now = versionId(w.map, w.key)!;
+        ownMerges.add(now);
         hold(now, w.holds);
         if (w.blind) mv().set(`${now}!${was}`, '1');
         if (w.item) setMark('a', w.item, [now, ...edits].join(' '));
