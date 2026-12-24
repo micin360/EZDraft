@@ -63,6 +63,7 @@ key('ArrowDown');
 eq('combobox ARIA: the active row is the active descendant', [active(), input().getAttribute('aria-description')], [pal.dlg.querySelectorAll('.pal-row')[1].id, null]);
 eq('… and it alone is selected and marked', [selectedRows(), pal.dlg.querySelector('.pal-on') === pal.dlg.querySelector('[aria-selected="true"]'), pal.dlg.querySelectorAll('.pal-on').length], [1, true, 1]);
 key('ArrowUp');
+eq('… also after moving on', [selectedRows(), pal.dlg.querySelectorAll('.pal-on').length], [1, 1]);
 
 type('otevrit paleta');
 eq('typing searches without diacritics', rows()[0], 'Otevřít (paleta test)');
@@ -123,6 +124,7 @@ const topic = pal.dlg.querySelector<HTMLElement>('.pal-topic')!;
 eq('Enter opens the topic inside the palette, with the registered shortcuts', [topic.hidden, topic.querySelector('h3')!.textContent, [...topic.querySelectorAll('li')].some((li) => li.textContent === 'Ctrl+S – Uložit (paleta test) (Soubor)')], [false, 'Klávesové zkratky', true]);
 key('Escape');
 eq('Esc in a topic: back to the topics', [topic.hidden, rows()[0], pal.isOpen], [true, 'Klávesové zkratky', true]);
+eq('… the field is read, no row selected before it (#598)', [active(), selectedRows(), input().getAttribute('aria-description')], [null, 0, 'Vybráno: Klávesové zkratky']);
 type('qxzqxzq');
 eq('#598 nothing found in the help: no active descendant (never a row just removed)', [rows(), active(), input().getAttribute('aria-description')], [[], null, null]);
 type('zkratky');
@@ -131,6 +133,22 @@ key('Escape');
 eq('Esc in the help: back to the commands', pal.dlg.querySelector<HTMLElement>('.pal-mode')!.hidden, true);
 key('k', { ctrlKey: true });
 eq('Ctrl+K closes it', pal.isOpen, false);
+
+// #598: the pointer standing where the palette opens chooses nothing; a real move does.
+{
+  pal.open();
+  const over = (i: number, clientX: number) => pal.dlg.querySelectorAll('.pal-row')[i].dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX, clientY: 5 }));
+  over(1, 5);
+  over(1, 5);
+  const still = [selected() === rows()[0], active()];
+  over(1, 6);
+  eq('the mouse: only a real move chooses a row', [still, selected() === rows()[1], selectedRows()], [[true, null], true, 1]);
+  pal.close();
+  pal.open();
+  over(1, 9);
+  eq('… also when it opens again', [selected() === rows()[0], active()], [true, null]);
+  pal.close();
+}
 
 readOnly = true;
 pal.open();

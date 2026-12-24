@@ -3137,7 +3137,7 @@ export class BeatBoard {
       b.setAttribute('aria-label', CARD_TYPE_LABELS[t]); // the visible word (#130); the key in the tooltip
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
-      if (this.canvasLock) b.title = this.lockedText();
+      if (this.canvasLock && !this.readOnly) b.title = this.lockedText(); // (read-only: no bar on the canvas)
       b.addEventListener('click', () => this.setTypes(ids, t));
       group.append(b);
     });
@@ -4260,7 +4260,7 @@ export class BeatBoard {
       b.dataset.tagKey = tagKey;
       b.setAttribute('aria-label', `${field}: ${label.replace(' ▾', '')}`); // „Bez stavu“ alone doesn't say of what (#598)
       b.disabled = this.readOnly;
-      if (locked) b.title = `${title}\n${this.lockedText()}`;
+      if (locked && !this.readOnly) b.title = `${title}\n${this.lockedText()}`;
       b.addEventListener('click', () => {
         if (locked) return this.lockedAttempt();
         const r = b.getBoundingClientRect();
@@ -4428,7 +4428,7 @@ export class BeatBoard {
       bt.dataset.tagKey = `v:${v}`;
       if (v) bt.dataset.v = v;
       bt.disabled = ro;
-      if (locked) bt.title = `${bt.title}\n${lockNote}`;
+      if (locked && !ro) bt.title = `${bt.title}\n${lockNote}`;
       bt.addEventListener('click', () => {
         if (!on) this.setValues([beatId], v);
       });
@@ -4443,7 +4443,7 @@ export class BeatBoard {
     for (const r of STORY_ROLES) role.append(new Option(r.label, r.id, false, r.id === t.r));
     if (t.r && !STORY_ROLES.some((r) => r.id === t.r)) role.append(new Option(roleLabel(t.r), t.r, false, true));
     role.disabled = ro;
-    if (locked) role.title = lockNote;
+    if (locked && !ro) role.title = lockNote;
     role.addEventListener('change', () => {
       if (!this.tagEdit((d) => setRole(d, beatId, role.value), `Strukturní role: ${roleLabel(role.value).toLowerCase() || 'žádná'}.`, 'role')) role.value = tagsOf(this.data, beatId)?.r ?? '';
     });

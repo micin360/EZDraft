@@ -356,7 +356,12 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   // The target, or the line itself, deleted meanwhile: nothing done, no step of the history, said.
   swap((q) => void q.beatBoard.lanes.push({ id: 'laneX', name: 'Cíl', color: '#3e63dd' }));
   m = menu();
+  const moved: string[] = [];
+  const mine = board.lineDeleteMenu('lane2', (t) => moved.push(t))!;
   swap((q) => (q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'laneX')));
+  host.querySelector<HTMLElement>('.bb-notice')!.textContent = '';
+  mine.find((x) => (x as { label?: string }).label?.includes('„Cíl“'))!.action!();
+  eq('Beat Board: … moving into it, the caller says it itself (#598)', [moved.length, moved[0]?.startsWith('Cílovou linku mezitím smazal'), host.querySelector('.bb-notice')!.textContent], [1, true, '']);
   let mark = board.undoMark();
   m.find((x) => (x as { label?: string }).label?.includes('„Cíl“'))!.action!();
   eq('Beat Board: the target line gone since the menu opened', [cards(), p.beatBoard.lanes.some((l) => l.id === 'lane2'), board.undoMark() === mark, host.textContent!.includes('Cílovou linku mezitím smazal kolega')], [['L1', 'Od kolegy'], true, true, true]);

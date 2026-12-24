@@ -56,6 +56,8 @@ export class CommandPalette {
   /** The open topic, or null (the list is shown). */
   private topic: HelpTopic | null = null;
   private readonly id = `pal${++seq}`;
+  /** Where the mouse was seen last over the list since it opened. */
+  private mouse: { x: number; y: number } | null = null;
 
   constructor(private readonly host: PaletteHost) {
     const dlg = document.createElement('dialog');
@@ -130,13 +132,13 @@ export class CommandPalette {
       e.preventDefault();
       this.back();
     });
-    // Only a real move of the mouse chooses a row (Chromium sends one after scrolling under a still pointer).
-    let lx = -1;
-    let ly = -1;
+    // Only a real move of the mouse chooses a row (Chromium sends one after scrolling, or as the palette opens,
+    // under a still pointer: the first one only tells where it is).
     list.addEventListener('mousemove', (e) => {
-      if (e.clientX === lx && e.clientY === ly) return;
-      lx = e.clientX;
-      ly = e.clientY;
+      const was = this.mouse;
+      if (was?.x === e.clientX && was.y === e.clientY) return;
+      this.mouse = { x: e.clientX, y: e.clientY };
+      if (!was) return;
       const i = this.rowIndex(e.target);
       if (i >= 0 && i !== this.active) this.setActive(i, false);
     });
@@ -158,6 +160,7 @@ export class CommandPalette {
     this.mode = mode;
     this.topic = null;
     this.input.value = query;
+    this.mouse = null;
     this.host.opened?.();
     // Drawn before it is shown, and the first row is neither the active descendant nor selected yet: a screen
     // reader then reads the focused field – NVDA read a row selected in the field's list even before it (#598).
