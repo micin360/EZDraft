@@ -29,7 +29,7 @@ import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
-import { focusView, LeftBehind, leavingField, onceLeft } from './leftbehind';
+import { focusView, LeftBehind, onceLeft } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
@@ -616,7 +616,6 @@ export class Stripboard {
     const commit = (save: boolean) => {
       if (done) return;
       done = true;
-      const leaving = leavingField(this.root);
       if (save && input.value !== shown) {
         const t = input.value.trim();
         const v = t ? parseEighths(t) : null;
@@ -633,7 +632,7 @@ export class Stripboard {
         cell.textContent = formatEighths((this.stripNow(item.id) ?? item).pageCountEighths ?? f.eighths);
         this.refresh();
       };
-      if (leaving && onceLeft(this.root, later)) return;
+      if (onceLeft(this.root, later)) return;
       input.blur();
       this.render();
     };
