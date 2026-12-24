@@ -154,7 +154,7 @@ const lh = new FakeLockHub();
 const lb = new FakeBusHub();
 type Host = ConstructorParameters<typeof CloudController>[0];
 function openWindow(id: string) {
-  const w = { shown: newProject(), closed: false, copies: 0 };
+  const w = { shown: newProject(), closed: false, copies: 0, taking: false };
   /** main.ts applyRemoteProject: the open project changes in place, its share stays. */
   const inPlace = (p: Project) => {
     const share = w.shown.share;
@@ -246,9 +246,12 @@ function openWindow(id: string) {
     /** main.ts cmdTakeOver. */
     async take() {
       const loc = st.loc as { dir: string; file: string };
-      if (!st.editKey) return;
+      // (The bar with the button is shown in a read-only window only.)
+      if (w.taking || !st.editKey || !st.readOnly) return;
+      w.taking = true;
       const r = await st.takeOver();
       if (r.ok) await opener.reloadTakenOver(loc, st.name);
+      w.taking = false;
     },
     /** The window is gone: its locks and messages at once, nothing of it is saved or sent any more. */
     close() {
@@ -404,11 +407,13 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   await wait(delay);
   running.push(start(second, 1));
   type(B, 'Napsáno v B během.');
-  await Promise.race([Promise.all(running), wait(8000).then(() => bad.add(`neskončilo: ${[...doing].join(', ')}`))]);
+  await Promise.race([Promise.all(running), wait(8000)]);
+  if (doing.size) bad.add(`neskončilo: ${[...doing].join(', ')}`);
 
   if (delay % 60) for (const x of wins) if (!x.w.closed && !x.st.readOnly) void x.st.saveCurrent(); // else by the autosave
   // Settled: nothing unsaved, no waiting lock, the same end twice in a row
-  const fileNow = () => [again, later, name].map(pathOf).find((f) => files.has(f))!;
+  // (Renamed twice at once: the second name's file may be in the first one's folder.)
+  const fileNow = () => [...files.keys()].find((f) => [again, later, name].some((n) => f.endsWith(`/${n}.aidraft.json`)))!;
   const content = () => JSON.parse(files.get(fileNow())!) as Project;
   const holder = (path: string) => lh.holder(lockName.edit(localLockKey(path, '')));
   const end = (): End | '?' => {
