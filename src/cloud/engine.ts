@@ -99,18 +99,22 @@ export function docEntries(e: Map<string, string>, m: object): Map<string, strin
 }
 
 /** Collections whose entries go with another item: places, links, parts of a whole. */
-const WITH_ITEM = new Set(['bpos', 'btype', 'bscn', 'bchr', 'btag', 'bwork', 'bedge', 'bseq', 'strips', 'rord', 'word', 'pord']);
+export const WITH_ITEM = new Set(['laka', 'blinks', 'bmark', 'rcite', 'sblk', 'bpos', 'btype', 'bscn', 'bchr', 'btag', 'bwork', 'bedge', 'bseq', 'strips', 'rord', 'word', 'pord']);
+/** Parts naming their item: its collection and the field with its id. */
+const PART_OF: Record<string, [string, string]> = { bseq: ['acts', 'a'], strips: ['sdays', 'day'], blinks: ['bible', 'entityId'], bmark: ['bible', 'entityId'], rcite: ['rref', 'ref'], sblk: ['stash', 's'] };
 /** The items (`<collection>/<id>`) such an entry goes with. */
-function itemsOf(col: string, key: string, raw: string): string[] {
+export function itemsOf(col: string, key: string, raw: string): string[] {
   const id = key.slice(key.indexOf(':') + 1);
   if (col === 'pord') return [key.replace(':', '/')];
   if (col === 'rord') return [`${key[0] === 'n' ? 'rnote' : key[0] === 'r' ? 'rref' : 'rcite'}/${id}`];
   if (col === 'word') return [`${key[0] === 's' ? 'wst' : 'wtask'}/${id}`];
-  if (col === 'bwork') return key.startsWith('c:') ? [`beats/${id}`] : [];
-  if (col !== 'bedge' && col !== 'bseq' && col !== 'strips') return [`beats/${key}`];
+  if (col === 'bwork') return [`${key[0] === 'c' ? 'beats' : key[0] === 'a' ? 'acts' : 'bseq'}/${id}`];
+  if (col === 'laka') return [`lanes/${key}`];
+  const by = PART_OF[col];
+  if (!by && col !== 'bedge') return [`beats/${key}`];
   try {
     const x = JSON.parse(raw) as Record<string, unknown>;
-    return col === 'bedge' ? [`beats/${String(x.f)}`, `beats/${String(x.t)}`] : [col === 'bseq' ? `acts/${String(x.a)}` : `sdays/${String(x.day)}`];
+    return by ? [`${by[0]}/${String(x[by[1]])}`] : [`beats/${String(x.f)}`, ...(x.t === undefined ? [] : [`beats/${String(x.t)}`])];
   } catch {
     return [];
   }
@@ -1379,7 +1383,8 @@ export class SyncEngine {
         // it against the version seen, never written over it (the shadow keeps the local value: the next read brings
         // the merge, a push before it writes nothing again).
         const there = this.map(col).get(key);
-        const seen = this.docSeen.get(k);
+        // (A metadata field from the old one value, #419: seen there.)
+        const seen = this.docSeen.get(k) ?? join?.get(k);
         const m = this.concurrent && typeof there === 'string' && there !== seen && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
           this.map(col).set(key, m.value);
@@ -1408,7 +1413,10 @@ export class SyncEngine {
         const [col, key] = splitKey(k);
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
         const own = this.wrote.has(k);
-        if (stay.size && WITH_ITEM.has(col) && itemsOf(col, key, this.shadowKV.get(k)!).some((x) => stay.has(x))) {
+        // (A stash paragraph returned to the script goes: never twice.)
+        const of = stay.size && WITH_ITEM.has(col) && !(col === 'sblk' && p.blocks.some((b) => b.id === key)) ? itemsOf(col, key, this.shadowKV.get(k)!) : [];
+        if (of.some((x) => stay.has(x)) && of.every((x) => stay.has(x) || cur.has(x))) {
+          stay.add(k);
           this.shadowKV.delete(k);
           continue;
         }

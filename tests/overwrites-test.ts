@@ -912,6 +912,91 @@ for (const [ca, cb] of [
   }
 }
 
+// Three devices writing (the second review of #571): the third one never saw the common version of the first two.
+for (const [ca, cb, cc] of [
+  [1, 2, 3],
+  [1, 3, 2],
+  [2, 1, 3],
+  [2, 3, 1],
+  [3, 1, 2],
+  [3, 2, 1],
+] as const) {
+  const { a, b } = pairDev(ca, cb);
+  const c = dev(cc);
+  send(b.e, c.e);
+  c.e.read(base());
+  change(a.e, (p) => (day1(p)!.title = 'Den A')); // offline
+  change(b.e, (p) => (day1(p)!.callTime = '08:00'));
+  send(b.e, c.e);
+  change(c.e, (p) => (day1(p)!.notes = 'Poznámka C'));
+  ends(`three devices ${ca}${cb}${cc}`, converge(a.e, b.e, c.e));
+  same(`three devices ${ca}${cb}${cc}`, a.e, b.e, c.e);
+  const d = day1(a.e.read(base()))!;
+  eq(`three devices ${ca}${cb}${cc}: every field, no record`, [d.title, d.callTime, d.notes, values(a.e.read(base()))], ['Den A', '08:00', 'Poznámka C', []]);
+}
+for (const [ca, cb] of [
+  [1, 2],
+  [2, 1],
+] as const) {
+  const n = (x: string) => `clients ${ca}/${cb}, ${x}`;
+  {
+    // Only one of the two knows the common version: the one that does merges.
+    const { a, b: b0 } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.title = 'Den A'));
+    change(b0.e, (p) => (day1(p)!.notes = 'Vzít'));
+    const rows = new Map([...b0.rows].filter(([id]) => id.startsWith('c')));
+    const b = restart(b0, cb + 10, rows);
+    ends(n('the common version known to one'), converge(a.e, b.e));
+    same(n('the common version known to one'), a.e, b.e);
+    const d = day1(a.e.read(base()))!;
+    eq(n('the common version known to one: both edits'), [d.title, d.notes], ['Den A', 'Vzít']);
+  }
+  {
+    // A strip moved to another day, its old day deleted with its strips.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => p.schedule.days[1].items.push(p.schedule.days[0].items.pop()!));
+    change(b.e, (p) => p.schedule.days.shift());
+    ends(n('moved × its old day deleted'), converge(a.e, b.e));
+    same(n('moved × its old day deleted'), a.e, b.e);
+    eq(n('moved × its old day deleted: it is in the new one'), a.e.read(base()).schedule.days.map((d) => [d.id, d.items.length]), [['d2', 1]]);
+  }
+  {
+    // The day edited offline comes back with its strips.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (day1(p)!.notes = 'Vzít'));
+    change(b.e, (p) => p.schedule.days.shift());
+    ends(n('a day edited × deleted with its strips'), converge(a.e, b.e));
+    same(n('a day edited × deleted with its strips'), a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a day edited × deleted with its strips: back with them'), [day1(p)?.notes, day1(p)?.items.map((x) => x.id), values(p).length], ['Vzít', ['b1'], 1]);
+  }
+  {
+    // A label of a list in one setting: the record of one stays when another one is edited.
+    const p0 = full();
+    p0.noteTags = [{ id: 't1', name: 'Jedna', color: '#ff0000' }, { id: 't2', name: 'Dvě', color: '#00ff00' }] as never;
+    const { a, b } = pairDev(ca, cb, p0);
+    const tag = (p: Project, i: number, name: string) => ((p.noteTags as unknown as { name: string }[])[i].name = name);
+    change(a.e, (p) => tag(p, 0, 'Postava'));
+    change(b.e, (p) => tag(p, 0, 'Kostým'));
+    send(b.e, a.e);
+    a.e.read(base());
+    change(b.e, (p) => tag(p, 1, 'Dvě B'));
+    ends(n('labels of a list'), converge(a.e, b.e));
+    eq(n('labels of a list: the record stays'), open(a.e.read(base())).map((c) => [c.kept, c.other].sort().join(' | ')), ['Kostým | Postava']);
+  }
+  {
+    // Deleted on both, taken back on one.
+    const { a, b } = pairDev(ca, cb);
+    const day = clone(a.e.read(base()).schedule.days[1]);
+    change(a.e, (p) => p.schedule.days.pop());
+    change(b.e, (p) => p.schedule.days.pop());
+    converge(a.e, b.e);
+    change(a.e, (p) => p.schedule.days.push(day));
+    converge(a.e, b.e);
+    eq(n('deleted on both, taken back on one: there'), b.e.read(base()).schedule.days.length, 2);
+  }
+}
+
 // Pictures kept apart from their item (D-084), and what goes with a card that stays.
 {
   const pic = (c: string) => `data:image/png;base64,${c.repeat(40)}`;

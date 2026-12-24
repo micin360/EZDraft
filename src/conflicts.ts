@@ -464,12 +464,12 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   if (!text.trim() || itemThere(p, place)) return false;
   const old = was && typeof was === 'object' ? (was as Record<string, unknown>)[place.field] : undefined;
   if (typeof old === 'string' && old === text) return false;
-  // A date / time field reports every digit typed: one record with the last value.
+  // A date / time field reports every digit typed: one open record with the last value.
   const last = p.mergeConflicts?.find((c) => c.state === 'open' && c.kind === 'deleted' && STEP_FIELDS.has(place.field) && c.place?.col === place.col && c.place.item === place.item && c.place.field === place.field);
   if (last && Date.now() - Date.parse(last.at ?? '') < 60_000) {
     if (last.other === text) return false;
-    last.other = text;
-    return true;
+    // (A new record – the content of one never changes under its id.)
+    p.mergeConflicts = p.mergeConflicts!.map((c) => (c === last ? { id: c.id, state: 'gone' } : c));
   }
   addConflicts(p, [{ ...deletedRecord(place, was, text, valueHash(text)), ...(by ? { by } : {}) }]);
   return true;
