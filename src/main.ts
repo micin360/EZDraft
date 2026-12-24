@@ -1038,6 +1038,7 @@ async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null)
 
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
+  twinOf: (id) => cloud.altTwin(id),
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
@@ -2647,9 +2648,17 @@ const cloud = new CloudController({
   unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  asFileName: sanitizeName,
+  renameFile: (name) => {
+    if (cloud.isGuest || sanitizeName(name) === store.name) return;
+    if (store.readOnly) return flashLockBanner();
+    void renameProject(name);
+  },
+  say: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
+  putAway: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {
@@ -4232,13 +4241,18 @@ async function cmdSaveAs(target: 'local' | 'drive') {
 
 /** Soubor → Přejmenovat projekt… (folder + file). */
 async function cmdRename() {
-  if (cloud.isGuest) return;
+  if (cloud.isGuest) return void cloud.renameShared(); // a Správce: only the shared title (D-183)
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
   const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
   if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
+  await renameProject(name);
+}
+
+async function renameProject(name: string) {
+  const old = store.name;
   try {
     await store.flush();
     const renamed = state.project;
@@ -4265,8 +4279,8 @@ async function cmdRename() {
     chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
-    // Shared by this account: its shared title follows (#566).
-    cloud.renamed(store.name);
+    // Shared by this account: its shared title follows (#566), unless a Správce changed it (#660).
+    void cloud.renamed(store.name, old);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
@@ -4337,7 +4351,7 @@ function fileMenu(): MenuItem[] {
         },
       ],
     },
-    { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
+    { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest && !cloud.canRenameShared, action: () => void cmdRename() },
     { label: 'Verze projektu…', action: () => void versionsDialog.open() },
     {
       // Branches (#358, D-179).
@@ -5651,6 +5665,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
+    // A colleague's project: never one hidden under the Projects page, nor over a dialog (#660).
+    const c = keyContext(document, null);
+    if (cloud.isGuest && (c.hubOpen || c.modalOpen)) return;
     void cmdRename();
     return;
   }

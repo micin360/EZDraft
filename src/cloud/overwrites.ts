@@ -1656,6 +1656,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const mine = (a: Set<string>, b: Set<string>) => [...a].some((x) => !b.has(x) && anc.isMine(x));
           if (!mine(theirs, held) && !mine(held, theirs)) others.delete(id); // the devices that wrote them see to it
         }
+        // The types of two alternates taken in at once (#619): each goes with its text, nothing to choose from.
+        if (where.field === 'type' && paras.isSwitchType(type as Y.Map<unknown>, curId)) for (const id of [...others.keys()]) if (paras.isSwitchType(type as Y.Map<unknown>, id)) others.delete(id);
         if (!others.size) {
           if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others });
           else pending.delete(k);
