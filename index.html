@@ -13,10 +13,24 @@
         if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
       } catch (e) {}
     </script>
+    <!-- The start (#602, D-214): a plain cover in the theme's colour (--bg-app; tests/startcover-dom-test.ts) until it
+         is decided what is opened – never the empty editor before the Projects page. Below dialogs (top layer).
+         src/startcover.ts takes it away; a page whose script never got there uncovers itself after 10 s. -->
+    <style>
+      #start-cover { position: fixed; inset: 0; z-index: 2147483647; display: grid; place-items: center; background: #f7f7f9; color: #5c5d6c; }
+      @media (prefers-color-scheme: dark) { #start-cover { background: #121318; color: #b9bac8; } }
+      :root[data-theme='light'] #start-cover { background: #f7f7f9; color: #5c5d6c; }
+      :root[data-theme='dark'] #start-cover { background: #121318; color: #b9bac8; }
+      #start-cover:not([data-live]) { animation: start-cover-off 1ms 10s forwards; }
+      #start-cover span { opacity: 0; animation: start-cover-text 200ms 1500ms forwards; }
+      @keyframes start-cover-off { to { visibility: hidden; } }
+      @keyframes start-cover-text { to { opacity: 1; } }
+    </style>
     <!-- The app icon in the browser tab (#98) – without it the browser asks for /favicon.ico and gets a 404. -->
     <link rel="icon" type="image/png" href="/favicon.png" />
   </head>
   <body data-page-size="a4" data-view="editor">
+    <div id="start-cover" aria-hidden="true"><span>Otevírám…</span></div>
     <div id="app">
       <header id="toolbar">
         <div id="global-bar" class="bar bar-global">

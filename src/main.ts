@@ -125,7 +125,8 @@ import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
-import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
+import { beginStart, endStart } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -156,7 +157,7 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 // Look first (issue #81): the chosen theme and the line icons of the static markup.
 // The error log (D-184): the page's errors from here on, kept on this device only.
 captureErrors();
-initTheme();
+initTheme((pref) => void tellTheme(isTauri(), pref));
 applyIcons();
 
 const ZOOM_KEY = 'aidraft.zoom';
@@ -5825,6 +5826,19 @@ updateTypeIndicator('scene');
 sprintView.init();
 // Updates, „Co je nového“ after an update and errors since the last start (D-184).
 startDesktopShell();
+// Covered until it is decided what is opened (#602, D-214): the Projects page or a file, never the empty editor.
+// A start that takes too long (a hung sign-in) shows the Projects page meanwhile.
+const collabTest = new URLSearchParams(location.search).has('collab');
+let startLate = false;
+let startDecided = false;
+beginStart({
+  desktop: desktopWindows,
+  late: () => {
+    if (collabTest || startDecided) return; // decided: a file is being opened – only uncovered
+    startLate = true;
+    if (!hub.visible) void hub.show();
+  },
+});
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   // What this window was opened for (D-161): a further window restores only its own project after a
@@ -5854,24 +5868,32 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: new URLSearchParams(location.search).has('collab'), keep: state.dirty || restoredNote !== null });
-  if (restored !== 'stale' || writer.showingSample) {
-    // Start page (not in the two-window collaboration test mode)
-    if (next.hub) hub.show();
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null });
+  // The Projects page shown while the start took too long, and left by the user since: they stay where they are.
+  const wentOn = startLate && !hub.visible;
+  if (!wentOn && (restored !== 'stale' || writer.showingSample)) {
+    // Start page (not in the two-window collaboration test mode); shown already = the focus stays.
+    if (next.hub) hub.show(!startLate);
     else {
       editor.focusStart();
       showRestoredNote();
     }
   }
+  startDecided = true;
+  // Decided: the page is uncovered. A project file opened here comes first – the Projects page doesn't flash before
+  // it (an import has its preview over the Projects page).
+  const newWindow = next.newWindow || (!!next.open && wentOn);
+  if (next.open?.how !== 'open' || newWindow) endStart();
   // The other windows the last run ended with (#369, the first window of a start): each in a new window.
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
-    const room = reopenRoom(!!next.open && next.newWindow);
+    const room = reopenRoom(newWindow);
     void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
-  if (next.open) await openLaunched(next.open, next.newWindow);
+  if (next.open) await openLaunched(next.open, newWindow);
 })().finally(() => {
+  endStart();
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();

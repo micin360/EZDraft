@@ -1,0 +1,146 @@
+// The start of a window (#602, D-214): the cover until it is decided what is opened, the desktop window shown once
+// – with content, or for a question asked meanwhile –, the limit of a start that hangs, the theme told to the app;
+// and that index.html, the tokens, the native part and main.ts agree on it.
+import { settle, win } from './dom-setup';
+import { between, declMap, readProjectFile, readStyle, resolve, rules } from './css-util';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+const calls: string[] = [];
+/** What the page looked like when the window was asked for. */
+const coveredAt: boolean[] = [];
+const covered = () => !!document.getElementById('start-cover');
+const invoke = async (cmd: string) => {
+  if (cmd === 'window_ready') coveredAt.push(covered());
+  calls.push(cmd);
+  return cmd.startsWith('plugin:dialog') ? 'Ok' : null;
+};
+for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
+
+const { beginStart, endStart, showWindow, starting } = await import('../src/startcover');
+const { ask, notify } = await import('../src/fileio');
+const { chooseAction } = await import('../src/promptdialog');
+const { tellTheme } = await import('../src/windows');
+const { initTheme } = await import('../src/theme');
+const { setSetting } = await import('../src/settings');
+
+const fresh = () => {
+  document.body.innerHTML = '<div id="start-cover" aria-hidden="true"></div><div id="app"></div>';
+  calls.length = 0;
+  coveredAt.length = 0;
+};
+let late = 0;
+const begin = (desktop: boolean, limit = 60_000) => beginStart({ desktop, limit, late: () => void late++, invoke: invoke as never });
+
+// ---- before any start nothing is asked (dialogs of a running app)
+await notify('x');
+eq('no start: a message shows no window', calls.filter((c) => c === 'window_ready'), []);
+
+// ---- the usual start
+fresh();
+begin(true);
+eq('covered, the cover held by the script', [starting(), covered(), document.getElementById('start-cover')?.hasAttribute('data-live')], [true, true, true]);
+await tick(10);
+eq('the window waits for the decision', calls, []);
+endStart();
+await settle();
+eq('decided: uncovered, then the window shown', [starting(), covered(), calls, coveredAt], [false, false, ['window_ready'], [false]]);
+endStart();
+await showWindow();
+eq('shown once', calls, ['window_ready']);
+eq('in time: nothing late', late, 0);
+
+// ---- a question during the start: the window first, the page still covered
+fresh();
+begin(true);
+await ask('Otevřít?');
+eq('a native question: the window before it, still covered', [calls[0], calls.length, covered(), starting()], ['window_ready', 2, true, true]);
+await notify('Zpráva');
+endStart();
+await settle();
+eq('… and never again', calls.filter((c) => c === 'window_ready').length, 1);
+fresh();
+begin(true);
+const choice = chooseAction('Co s tím?', '…', [{ value: 'a', label: 'A' }]);
+await settle();
+eq('the app\'s own question: the window shown, still covered', [calls, covered()], [['window_ready'], true]);
+document.querySelector('dialog')?.close();
+await choice;
+endStart();
+
+// ---- the browser: the same cover, no window
+fresh();
+begin(false);
+endStart();
+await settle();
+eq('browser: uncovered, no command', [covered(), calls], [false, []]);
+
+// ---- a start that hangs
+fresh();
+begin(true, 20);
+await tick(120);
+eq('the limit: the late start told, uncovered, shown', [late, covered(), starting(), calls], [1, false, false, ['window_ready']]);
+fresh();
+beginStart({ desktop: true, limit: 60_000, late: () => undefined, invoke: (async () => Promise.reject(new Error('old app'))) as never });
+endStart();
+await settle();
+eq('a failed command never stops the start', covered(), false);
+
+// ---- the theme told to the app
+{
+  const told: unknown[] = [];
+  const inv = (async (cmd: string, args: unknown) => void told.push([cmd, args])) as never;
+  await tellTheme(false, 'dark', inv);
+  await tellTheme(true, 'dark', inv);
+  eq('the theme: only the desktop app', told, [['theme_set', { theme: 'dark' }]]);
+  await tellTheme(true, 'dark', (async () => Promise.reject(new Error('x'))) as never);
+  const prefs: string[] = [];
+  initTheme((p) => prefs.push(p));
+  setSetting('theme', 'dark');
+  setSetting('theme', 'system');
+  eq('told at the start and at every change', prefs, ['system', 'dark', 'system']);
+}
+
+// ---- the colours are one: tokens, index.html, the native window
+{
+  const tokens = readStyle('tokens.css');
+  const light = declMap(rules(tokens).find((r) => r.path.length === 1 && r.path[0] === ':root')!.body);
+  const darkBody = rules(between(tokens, 'DARK-BEGIN (explicit)', 'DARK-END (explicit)')).find((r) => r.path[0] === ":root[data-theme='dark']")!.body;
+  const dark = new Map([...light, ...declMap(darkBody)]);
+  const [l, d] = [light, dark].map((t) => ['--bg-app', '--text-2'].map((k) => resolve(t, k).toLowerCase()));
+  const html = readProjectFile('index.html');
+  const style = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? '';
+  const pairs = [...style.matchAll(/background: (#\w+); color: (#\w+);/g)].map((m) => [m[1], m[2]]);
+  eq('index.html: light, dark by the system, light / dark chosen', pairs, [l, d, l, d]);
+  eq('index.html: the cover comes before the app, not read out', html.indexOf('<div id="start-cover" aria-hidden="true">') > 0 && html.indexOf('id="start-cover" aria-hidden') < html.indexOf('<div id="app">'), true);
+  eq('index.html: a page whose script never ran uncovers itself', /#start-cover:not\(\[data-live\]\) \{ animation: start-cover-off 1ms 10s forwards; \}/.test(style), true);
+  const rs = readProjectFile('src-tauri/src/reveal.rs');
+  const rust = (name: string) => `#${[...(new RegExp(`const ${name}: Color = Color\\(([^)]*)\\)`).exec(rs)?.[1] ?? '').matchAll(/0x(\w\w)/g)].map((m) => m[1]).slice(0, 3).join('')}`;
+  eq('the native window has the page\'s colours', [rust('LIGHT'), rust('DARK')], [l[0], d[0]]);
+}
+
+// ---- the wiring (main.ts and the native start can't run here)
+{
+  const main = readProjectFile('src/main.ts');
+  const start = main.slice(main.indexOf('beginStart({'));
+  const at = (s: string) => start.indexOf(s);
+  eq('main.ts: covered before the restore, uncovered after the Projects page is there', at('beginStart({') === 0 && at('opener.restoreLast(') > 0 && at('opener.restoreLast(') < at('hub.show(!startLate)') && at('hub.show(!startLate)') < at("if (next.open?.how !== 'open' || newWindow) endStart();"), true);
+  eq('main.ts: whatever happens, uncovered at the end', /\.finally\(\(\) => \{\n\s*endStart\(\);/.test(start.replace(/\r/g, '')), true);
+  const lib = readProjectFile('src-tauri/src/lib.rs').replace(/\r/g, '');
+  const windows = readProjectFile('src-tauri/src/windows.rs').replace(/\r/g, '');
+  eq('lib.rs: the windows start hidden', /reveal::hide_at_first\(context\.config_mut\(\)\);\n\s*builder\n\s*\.build\(context\)/.test(lib), true);
+  eq('lib.rs, windows.rs: every window is prepared once it has its place', [/fit_to_work_area\(&win\);\n\s*reveal::prepare\(&win\);/.test(lib), /fit_to_work_area\(&win\);\n[^\n]*\n\s*crate::reveal::prepare\(&win\);/.test(windows)], [true, true]);
+  const perms = JSON.parse(readProjectFile('src-tauri/capabilities/default.json')).permissions as unknown[];
+  eq('the page may only say it is ready and its theme – not show, hide or focus windows', [perms.includes('allow-window-ready'), perms.includes('allow-theme-set'), perms.filter((p) => /window:allow-(show|hide|set-focus|set-background)/.test(String(p)))], [true, true, []]);
+  const foot = rules(readStyle('settings.css')).find((r) => r.path[0] === '.set-foot .btn');
+  eq('Nastavení: „Hotovo“ on one line', [declMap(foot?.body ?? '').get('white-space'), declMap(foot?.body ?? '').get('flex')], ['nowrap', 'none']);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

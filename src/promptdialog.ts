@@ -1,3 +1,5 @@
+import { showWindow } from './startcover';
+
 /** Small text prompt (window.prompt is not available in every web view). `ok` names the action
  *  of the confirm button (Uložit, Přejmenovat, …) – never a fixed word for every use. */
 export function promptText(title: string, label: string, value: string, ok: string): Promise<string | null> {
@@ -39,6 +41,7 @@ export function promptText(title: string, label: string, value: string, ok: stri
       d.remove();
       resolve(result);
     });
+    void showWindow(); // asked during the start: its window may still be hidden (D-214)
     d.showModal();
     input.select();
   });
@@ -89,6 +92,7 @@ export function chooseAction(title: string, message: string, choices: { value: s
       d.remove();
       resolve(result);
     });
+    void showWindow(); // asked during the start: its window may still be hidden (D-214)
     d.showModal();
     btns[0]?.focus();
   });

@@ -58,6 +58,16 @@ export async function takeLaunch(desktop: boolean, invoke: Invoke = tauriInvoke)
   }
 }
 
+/** The chosen theme for the desktop app: the colour of its windows, also at the next start (D-214, src-tauri/src/reveal.rs). */
+export async function tellTheme(desktop: boolean, theme: string, invoke: Invoke = tauriInvoke): Promise<void> {
+  if (!desktop) return;
+  try {
+    await invoke<void>('theme_set', { theme });
+  } catch {
+    /* an older app: the system's colour */
+  }
+}
+
 /** Nové okno: a further window with the Hub – or with `file` (absolute). Throws what failed (the caller tells it). */
 export async function openNewWindow(invoke: Invoke = tauriInvoke, file: string | null = null): Promise<void> {
   await invoke<void>('new_window', { file });
