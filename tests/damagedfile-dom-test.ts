@@ -4,12 +4,13 @@ import './dom-setup';
 import 'fake-indexeddb/auto';
 import { readProjectFile } from './css-util';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
-const { damagedFileText, DAMAGED_FILE, fromDrive } = await import('../src/neterror');
+const { damagedFileText, DAMAGED_COPY, DAMAGED_FILE, DAMAGED_VERSION, fromDrive } = await import('../src/neterror');
 const { errText } = await import('../src/local/access');
 const { isNetworkError } = await import('../src/local/connectivity');
 const { NOT_A_PROJECT, normalizeProject } = await import('../src/types');
 const { BranchView } = await import('../src/branchview');
 const { SeasonView } = await import('../src/seasonview');
+const { VersionsDialog } = await import('../src/versionsview');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -17,6 +18,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
+Object.defineProperty(navigator, 'onLine', { configurable: true, value: true }); // the test window says offline
 const logged: unknown[] = [];
 console.warn = (...a: unknown[]) => void logged.push(a[1]);
 const failure = (f: () => unknown): unknown => {
@@ -41,6 +43,9 @@ eq('another error stays as it is', [errText(new SyntaxError('Invalid regular exp
 {
   const e = failure(() => JSON.parse('<html>'));
   eq('an answer of Drive that is no JSON: no damaged file', [errText(fromDrive(e)), damagedFileText(e)], ['Google Disk poslal odpověď, které aplikace nerozumí. Zkontrolujte připojení k internetu a zkuste to znovu.', null]);
+  logged.length = 0;
+  errText(e);
+  eq('… its raw text in the console', logged, [e]);
   const safari = Object.assign(new Error('The string did not match the expected pattern.'), { name: 'SyntaxError' });
   eq('… nor Safari’s words for it', errText(fromDrive(safari)).startsWith('Google Disk poslal odpověď'), true);
   eq('… the retries decide as before', isNetworkError(e), false);
@@ -55,6 +60,32 @@ for (const [content, want] of [['{"blocks":[', DAMAGED_FILE], ['{"x":1}', 'Vybra
   await SeasonView.prototype.findEpisode.call(self as never, 'e');
   await SeasonView.prototype.findSeason.call(self as never);
   eq(`a file picked for a branch, an episode, a season: ${content}`, said, [want, want, want]);
+}
+
+// ---- a version on the device and on Drive compared with the script; gone is another thing than damaged
+{
+  type Compare = { compare(v: unknown, b: unknown): Promise<void>; compareDrive(f: unknown, b: unknown): Promise<void> };
+  const compare = VersionsDialog.prototype as unknown as Compare;
+  const run = async (content: string | null) => {
+    const said: string[] = [];
+    const box = document.createElement('div');
+    box.className = 'ver-diff';
+    document.body.append(box);
+    const self = { detail: document.body, selected: 'k', host: { read: async () => (content === null ? null : { content }) }, say: (t: string) => void said.push(t) };
+    await compare.compare.call(self, { key: 'k' }, {});
+    if (content !== null) {
+      const f = { fileId: 'f' };
+      await compare.compareDrive.call({ ...self, selected: 'drv:f', driveText: async () => content }, f, {});
+    }
+    box.remove();
+    return said;
+  };
+  eq('a damaged version', [DAMAGED_VERSION, await run('{"blocks":[')], ['Verze je poškozená nebo neúplná, a tak ji nejde přečíst. Zkuste jinou verzi nebo zálohu, tuhle si můžete stáhnout jako soubor.', [DAMAGED_VERSION, DAMAGED_VERSION]]);
+  eq('a version that is no project', await run('{"x":1}'), ['Verzi se nepodařilo přečíst jako projekt.', 'Verzi z Google Disku se nepodařilo přečíst jako projekt.']);
+  eq('a version gone', await run(null), ['Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.']);
+  eq('a damaged copy', DAMAGED_COPY, 'Kopie je poškozená nebo neúplná, a tak ji nejde otevřít. Zkuste jinou kopii, verzi nebo zálohu, tuhle si můžete stáhnout jako soubor.');
+  const main = readProjectFile('src/main.ts');
+  eq('main.ts: copies kept on the device, a version restored', [(main.match(/return damagedFileText\(e, DAMAGED_COPY\) \?\? '(Kopii|Obsah) se nepodařilo přečíst/g) ?? []).length, /return damagedFileText\(e, DAMAGED_VERSION\) \?\? 'Verzi se nepodařilo přečíst jako projekt – stáhněte/.test(main)], [2, true]);
 }
 eq('main.ts: a file imported as a version', /if \(e instanceof FdxError\) return e\.message;\n\s*return damagedFileText\(e\) \?\? 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft\.';/.test(readProjectFile('src/main.ts')), true);
 

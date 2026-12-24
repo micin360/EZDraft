@@ -1762,7 +1762,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   for (const [name, content] of [['useknuty.json', '{"format":"aidraft","blocks":[{"id'], ['prazdny.json', ''], ['projekt', '{"format":'], ['hra.cau', '{"formatVersion":1,"snippets":'], ['jiny.json', '{"name":"balíček"}'], ['cislo.json', '5']])
     await A.opener.openChosen(async () => ({ path: null, name, content })).catch(() => undefined); // reported, then rethrown
   const damaged = 'Soubor se nepodařilo otevřít.\nSoubor je poškozený nebo neúplný, a tak ho nejde otevřít. Zkuste jeho starší verzi, zálohu z úvodní stránky nebo kopii na Google Disku.';
-  const other = 'Soubor se nepodařilo otevřít.\nSoubor jde přečíst, ale není to projekt EZDraftu. Vyberte soubor projektu (obvykle končí na .aidraft.json).';
+  const other = 'Soubor se nepodařilo otevřít.\nSoubor jde přečíst, ale není to projekt EZDraftu. Soubory projektů obvykle končí na .aidraft.json.';
   eq('#659 a damaged file and a file of something else: each its own sentence', A.w.notes.slice(was), [damaged, damaged, damaged, damaged, other, other]);
   eq('#659 … the open project stays', texts(A.w.shown), ['otevřený projekt']);
 }

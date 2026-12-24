@@ -356,7 +356,7 @@ export class DriveDamaged extends Refused {
         ? `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
         : when === 'other'
           ? `Soubor na Google Disku jde přečíst, ale není platný projekt EZDraftu (nejspíš ho přepsal jiný program). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
-          : `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
+          : `Soubor projektu na Google Disku není platný projekt (je poškozený, prázdný, nebo ho přepsal jiný program) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
       DRIVE_DAMAGED_RETRY_MS,
       'soubor na Google Disku je poškozený – změny čekají v zařízení',
     );

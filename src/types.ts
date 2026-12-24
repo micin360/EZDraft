@@ -2733,7 +2733,7 @@ export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Projec
 }
 
 /** Readable JSON of something else (a damaged file is told by its SyntaxError: damagedFileText of neterror.ts, #659). */
-export const NOT_A_PROJECT = 'Soubor jde přečíst, ale není to projekt EZDraftu. Vyberte soubor projektu (obvykle končí na .aidraft.json).';
+export const NOT_A_PROJECT = 'Soubor jde přečíst, ale není to projekt EZDraftu. Soubory projektů obvykle končí na .aidraft.json.';
 
 /**
  * Validates and fills in a project loaded from JSON. The story lines are joined into one list (D-132) –

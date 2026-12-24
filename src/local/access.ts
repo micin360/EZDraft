@@ -69,7 +69,7 @@ export function fsErrorText(e: unknown): string | null {
   }
 }
 
-/** The text of a failure for the user: a raw file system error (`fsErrorText`) no connection (`webErrText`) or a damaged file (`damagedFileText`) in Czech, otherwise its message. */
+/** The text of a failure for the user: a raw file system error (`fsErrorText`), no connection (`webErrText`) or a damaged file (`damagedFileText`) in Czech, otherwise its message. */
 export function errText(e: unknown): string {
   const fs = fsErrorText(e);
   if (fs !== null) {

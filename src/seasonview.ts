@@ -10,7 +10,7 @@
 import { announce } from './announce';
 import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { errText, FS_MISSING } from './local/access';
-import { damagedFileText, inBrackets } from './neterror';
+import { damagedFileText } from './neterror';
 import { getDoc, putDoc } from './local/db';
 import type { SeasonHooks } from './beatboard';
 import { cardLink, columnsToMake, episodeColumns, exchange, makeEpisode, markMade, seasonShows, type ExchangeResult } from './season';
@@ -417,7 +417,7 @@ export class SeasonView {
           continue;
         }
         // Known here but not readable now (offline, no access): a new file only when the user says so.
-        if ('error' in known && !known.missing && !(await this.host.confirm(`Scénář epizody „${c.act.name || `Epizoda ${c.index + 1}`}“ už byl vytvořen, ale teď nejde přečíst (${inBrackets(known.error)}).\n\nVytvořit nový soubor? Starý soubor se pak se sérií přestane propojovat.`, 'Vytvořit nový'))) {
+        if ('error' in known && !known.missing && !(await this.host.confirm(`Scénář epizody „${c.act.name || `Epizoda ${c.index + 1}`}“ už byl vytvořen, ale teď nejde přečíst:\n${known.error}\n\nVytvořit nový soubor? Starý soubor se pak se sérií přestane propojovat.`, 'Vytvořit nový'))) {
           failed.push(`„${c.act.name || `Epizoda ${c.index + 1}`}“: ${known.error}`);
           continue;
         }

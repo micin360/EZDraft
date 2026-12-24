@@ -46,7 +46,7 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
-import { damagedFileText } from './neterror';
+import { DAMAGED_COPY, DAMAGED_VERSION, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -2258,8 +2258,8 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
-  } catch {
-    return 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
@@ -2978,8 +2978,8 @@ async function openAsUnsaved(content: string, title: string, owner: string | nul
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
-  } catch {
-    return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
   const account = currentAccount();
   if (!(await beforeSwitch()) || currentAccount() !== account) return null;
@@ -3838,8 +3838,8 @@ const versionsDialog = new VersionsDialog({
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(content));
-    } catch {
-      return 'Verzi se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+    } catch (e) {
+      return damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
     }
     // A new project: never bound to the sharing it came from.
     delete p.share;

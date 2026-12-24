@@ -11,6 +11,7 @@ import type { DriveListing, DriveVersionItem, DriveVersionRead } from './cloud/d
 import { armDownload, type Prepared } from './fileio';
 import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionEntry, VersionReason } from './local/versions';
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
+import { DAMAGED_VERSION, damagedFileText } from './neterror';
 import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
 import { diffVersions, wordDiff, type Change, type VersionDiff } from './versiondiff';
 import { plural, pluralForm } from './workspacestatus';
@@ -517,8 +518,8 @@ export class VersionsDialog {
       let marks: TextMark[] | undefined;
       try {
         ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(text)));
-      } catch {
-        return this.say('Verzi z Google Disku se nepodařilo přečíst jako projekt.');
+      } catch (e) {
+        return this.say(damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi z Google Disku se nepodařilo přečíst jako projekt.');
       }
       const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
@@ -616,13 +617,13 @@ export class VersionsDialog {
       const r = await this.host.read(v.key);
       // Another version was chosen meanwhile: its detail is shown, this result is not.
       if (!box.isConnected || this.selected !== v.key) return;
+      if (!r) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
       let blocks: Block[];
       let marks: TextMark[] | undefined;
       try {
-        if (!r) throw new Error('gone');
         ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(r.content)));
-      } catch {
-        return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
+      } catch (e) {
+        return this.say(damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi se nepodařilo přečíst jako projekt.');
       }
       const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
