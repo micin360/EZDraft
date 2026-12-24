@@ -14,6 +14,7 @@ import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
+import { focusView, LeftBehind } from './leftbehind';
 import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
@@ -53,6 +54,8 @@ export class BudgetView {
   private visible = false;
   private pending = false;
   private tip!: HTMLElement;
+  /** A row deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
 
   constructor(
     private root: HTMLElement,
@@ -61,6 +64,16 @@ export class BudgetView {
     private bar?: HTMLElement,
   ) {
     root.classList.add('budget');
+    this.left = new LeftBehind({
+      root,
+      items: () => root.querySelectorAll<HTMLElement>('[data-row]'),
+      key: (x) => `row:${x.dataset.entity ?? x.dataset.row}`,
+      // A line from the Bible without its rate only goes with the next drawing: its entry is there.
+      there: (_kind, id) => this.budget.items.some((x) => x.id === id) || this.host.project().bible.entities.some((x) => x.id === id),
+      project: () => this.host.project(),
+      draw: () => this.render(),
+      home: () => focusView(root, 'Rozpočet'),
+    });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
         if (this.pending && !this.root.contains(typingTarget())) this.render();
@@ -83,6 +96,7 @@ export class BudgetView {
     // (Also with the command palette open over a field, #535.)
     if (this.root.contains(typingTarget())) {
       this.pending = true;
+      if (this.left.mark()) return;
       syncActive(this.root);
       this.syncPerDay();
       this.update();
@@ -339,6 +353,7 @@ export class BudgetView {
     const a = l.auto!;
     const tr = h('tr', 'budget-auto');
     tr.dataset.row = l.id;
+    tr.dataset.entity = a.entityId;
     const item = h('td', 'c-item');
     const open = btn('budget-link', l.description, 'Otevřít v Bibli');
     open.addEventListener('click', () => this.host.openInBible(a.entityId));

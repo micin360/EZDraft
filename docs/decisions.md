@@ -912,6 +912,12 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 
 **Alternativa z „Obojí“:** když se u téhož konfliktu později zvolí „Z větve“, odebere se jen alternativa z větve stejného názvu se stejným typem, textem i formátováním, jaké má odstavec ve scénáři. Upravená, z jiné větve nebo při dvou větvích stejného názvu zůstane. Zpět vrátí obojí.
 
+**D-220 – Položka smazaná kolegou zmizí, jakmile z ní odejde kurzor** · 2026-12-24 · platí (issue #620, rozhodnuto za vlastníka v samostatném režimu; **upřesňuje D-199**) · `src/leftbehind.ts`, `src/stripboard.ts`, `src/budgetview.ts`, `src/shotview.ts`, `src/researchview.ts`, `src/bibleview.ts`, `src/beatboard.ts`, `src/workview.ts`, `src/main.ts`
+**Proč:** plocha se nepřekresluje pod polem, do kterého se píše. Smazaný den proto zůstal vidět, i když kurzor přešel Tabem do dalšího pole téhož dne, a dalo se do něj dál psát.
+**Pravidlo** (Natáčení, Rozpočet, Záběry, Rešerše, Bible, panel Vlastnosti v Beat Boardu, Úkoly a stavy): pole, do kterého se právě píše, zůstane. Jakmile ho uživatel opustí jakkoli, položka zmizí, i když kurzor skončil v jejím dalším poli. Stál-li kurzor na jejím tlačítku, zmizí hned. Kurzor přejde na sousední položku stejného druhu (z posledního pruhu na jeho den), a když žádná není, na plochu samotnou (v Úkolech na nový úkol nebo stav). Přešel-li uživatel do pole jiné položky, kurzor zůstane tam.
+**Text a hlášení:** napsaný text je v Konfliktech sloučení (D-199), nově i název smazaného stavu. Čtečka to řekne jednou: zprávou o uloženém textu, a když se nic nepsalo, větou „Položku mezitím smazal kolega.“ Vlastní smazání se tak nehlásí.
+**Výjimky:** přepnutí okna ani paleta příkazů nad polem se nepočítají jako odchod. Při stisknutém tlačítku myši se čeká na dokončení kliknutí. Vrátí-li kolega položku dřív, než uživatel pole opustí, položka zůstane. Bible se u smazané položky neptá na uložení změn. **Formát:** ne.
+
 **D-221 – Titulní strana ve FDX: polohu drží prázdné odstavce podle tištěné strany, výška podle Letteru** · 2026-12-24 · platí (issue #622, samostatný režim; **upřesňuje D-162**) · `src/fdxtitle.ts`, `src/fdx.ts` · issue #622
 
 **Rozložení:** Final Draft nemá pro titulní stranu polohu ani pole. Export proto píše prázdné odstavce tak, aby údaje stály jako na tištěné straně (`titlepage.css`): 14 řádků nad názvem (chybějící název nechá svůj řádek prázdný), mezi údaji 1 řádek, před titulkem 4, kontakty dole. Pravý kontakt a datum jsou nad levým kontaktem; vedle sebe by šly jen tabulátorem v jednom odstavci a zpětný import by je spojil.
