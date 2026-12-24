@@ -83,6 +83,15 @@ export interface CloudHost {
    */
   keepUnsaved(p: Project, title: string, replace: boolean): void;
   /**
+   * The colleague's project shown is being closed – its account signed out (D-204): what is shown is taken at
+   * once and kept for that account on this device. False = it could not be kept.
+   */
+  keepForAccount?(uid: string, guestPid: string | null): Promise<boolean>;
+  /** … then nothing of it is shown any more: the Projects page, as after a start without a project. */
+  closeShared?(): void;
+  /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). */
+  mayCloseShared?(uid: string, joined: boolean): Promise<boolean>;
+  /**
    * Keeps a version that can't be merged automatically as a separate project; true = really kept.
    * Not kept: false, or why (not told by the host – the controller says it once, #33).
    */
@@ -414,6 +423,8 @@ export class CloudController {
    */
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
+    // A colleague's project open under another account: closed before the new one is known (D-204).
+    if (this.copyOwner && this.copyOwner !== (u?.uid ?? null)) void this.closeShared();
     // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
     // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
     if (changed && this.user) this.pendingShared = null;
@@ -422,6 +433,49 @@ export class CloudController {
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
     this.canvasLockChanged();
+  }
+
+  /**
+   * The account the open project belongs to when it is a colleague's opened here (D-204) – also after its session
+   * or its sharing ended; null = not one (an own project, a file, another project loaded since).
+   */
+  private guestOwner: string | null = null;
+  get copyOwner(): string | null {
+    if (!this.guestOwner) return null;
+    // Saved as an own file since (Uložit jako): the user's own. (Without a file its backup is its place, F6b.)
+    const at = this.host.locKey();
+    return at && !at.startsWith('backup:') ? null : this.guestOwner;
+  }
+
+  /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
+  setCopyOwner(uid: string | null) {
+    this.guestOwner = uid;
+  }
+
+  /** The signed-in account when `pid` is a colleague's project for it (its copies are its own, D-204), else null. */
+  async guestAccountOf(pid: string | null): Promise<string | null> {
+    const uid = this.user?.uid;
+    if (!uid || !pid || !SHARED_PID.test(pid)) return null;
+    const c = await this.cachedShare(uid, pid).catch(() => undefined);
+    return c && c.role !== 'owner' ? uid : null;
+  }
+
+  /**
+   * The colleague's project shown is closed (its account signed out, D-204). In one step, so the next account
+   * never sees it: its content is taken, the session ends (what was typed goes into the account's shared copy
+   * and outbox), another project is shown. Resolves once everything is stored.
+   */
+  private async closeShared(): Promise<void> {
+    const owner = this.copyOwner;
+    if (!owner) return;
+    const joined = this.isGuest ? (this.info?.pid ?? null) : this.pendingShared;
+    const kept = this.host.keepForAccount?.(owner, joined) ?? Promise.resolve(true);
+    const left = this.leave();
+    this.guestOwner = null;
+    if (this.dlg.open) this.dlg.close(); // the project's people
+    this.host.closeShared?.();
+    await left;
+    if (!(await kept.catch(() => false))) void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 
   /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
@@ -1222,6 +1276,8 @@ export class CloudController {
     // before a restart is not reopened over it (D-033).
     this.loads++;
     this.pendingShared = null;
+    // A colleague's project belongs to the account that opened it (D-204).
+    this.guestOwner = this.ownLoad && this.isGuest ? (this.user?.uid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
@@ -1476,6 +1532,7 @@ export class CloudController {
     if (kept && still()) {
       try {
         this.host.keepUnsaved(kept, name, showing);
+        this.guestOwner = uid; // still the account's only (D-204)
         shown = true;
       } catch {
         /* stays stored in gone:<pid> */
@@ -1731,7 +1788,12 @@ export class CloudController {
       versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
     ].filter(Boolean);
     if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
-    await this.leave();
+    // A colleague's project open: closed, its work kept for this account (D-204).
+    const owner = this.copyOwner;
+    if (owner) {
+      if (!((await this.host.mayCloseShared?.(owner, this.isGuest)) ?? true)) return;
+      await this.closeShared();
+    } else await this.leave();
     await signOutUser().catch(() => undefined);
     this.setUser(null);
     this.host.stateChanged();

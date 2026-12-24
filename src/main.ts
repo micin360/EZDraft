@@ -2143,8 +2143,10 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
 /** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
 async function openDeviceCopy(key: string): Promise<string | null> {
   if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
-  const r = await readDeviceCopy(key, currentAccount());
+  const account = currentAccount();
+  const r = await readDeviceCopy(key, account);
   if (!r) return 'Kopie už v tomto prohlížeči není.';
+  const guest = await cloud.guestAccountOf(r.meta.pid ?? null);
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
@@ -2153,8 +2155,9 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
-  if (!(await beforeSwitch())) return null;
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, r.meta.title, false);
+  cloud.setCopyOwner(guest); // of a colleague's project: this account's only (D-204)
   return null;
 }
 
@@ -2536,6 +2539,27 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
+  // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
+  keepForAccount: (uid, pid) => {
+    document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
+    bibleView.finish();
+    refresh();
+    return writer.keepForAccount(uid, pid);
+  },
+  closeShared: () => {
+    const o = attempts.begin(); // an opening still running ends without loading
+    showSample();
+    o.done = true;
+    showView('editor');
+    void hub.show();
+  },
+  mayCloseShared: async (uid, joined) => {
+    if (!(await bibleView.confirmLeave())) return false;
+    // Joined: what was typed is in the account's shared copy on this device anyway.
+    if (joined || (await writer.canKeep(uid))) return true;
+    void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
+    return false;
+  },
   saveConflictCopy: async (p, why, uid) => {
     const kept = await saveConflictCopyFile(p, why, uid ?? null);
     // Not kept: the controller says it once, with why and what it means (#33).
@@ -2728,10 +2752,12 @@ const hub = new ProjectsHub({
   openRescued: async (pid) => {
     if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
     // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
+    const account = currentAccount();
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
-    if (!(await beforeSwitch())) return null;
+    if (!(await beforeSwitch()) || currentAccount() !== account) return null;
     keepUnsaved(r.project, r.title, false);
+    cloud.setCopyOwner(account); // a colleague's project: this account's only (D-204)
     return null;
   },
   unsentDamaged: () => store.unsentDamaged(),
@@ -2807,16 +2833,21 @@ async function offerMergeFailed(fileId: string, differs: boolean) {
   if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
 }
 
-/** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
-async function openAsUnsaved(content: string, title: string): Promise<string | null> {
+/**
+ * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
+ * from a colleague's project – that account's only (D-204).
+ */
+async function openAsUnsaved(content: string, title: string, owner: string | null = null): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
   } catch {
     return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
-  if (!(await beforeSwitch())) return null;
+  const account = currentAccount();
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, title, false);
+  cloud.setCopyOwner(owner);
   return null;
 }
 
@@ -2883,6 +2914,15 @@ function keepUnsaved(p: Project, title: string, replace: boolean) {
 function projectName(): string {
   // A file name, a Drive name or a shared title: shown without invisible characters (D-120).
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
+}
+
+/** The sample: shown until a project is restored / opened, and after a colleague's project was closed (D-204). Not saved anywhere. */
+function showSample() {
+  const p = newProject(sampleBlocks());
+  p.meta.title = 'Ukázkový scénář';
+  loadProject(p);
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  writer.showingSample = true;
 }
 
 /** Window title + status bar (name, where it is saved, save state). */
@@ -3185,6 +3225,7 @@ const backups = new WindowBackups({
   storage: storageOf('localStorage'),
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
+  account: () => currentAccount(),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3198,6 +3239,7 @@ const writer: BackupWriter = new BackupWriter({
   dirty: () => state.dirty,
   isGuest: () => cloud.isGuest,
   guestPid: () => cloud.info?.pid,
+  copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
   attempts,
@@ -3218,6 +3260,7 @@ const opener: ProjectOpener = new ProjectOpener({
   setPendingShared: (pid) => {
     cloud.pendingShared = pid;
   },
+  setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
@@ -3620,7 +3663,7 @@ const versionsDialog = new VersionsDialog({
     delete p.share;
     const before = state.project;
     if (scriptImport.busy) return IMPORT_BUSY; // #536
-    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), v.proj.startsWith('shared:') ? currentAccount() : cloud.copyOwner);
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);
   },
@@ -3743,7 +3786,7 @@ async function readByKey(key: string, auto = false): Promise<string> {
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
   const before = state.project;
-  const why = await openAsUnsaved(JSON.stringify(p), title);
+  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
   if (why) return { error: why };
   if (state.project === before) return null;
   const fromKey = versionProj();
@@ -5691,14 +5734,7 @@ try {
 // Conflict copies other devices make from now on are told when first seen here (#29).
 void startCopyLog();
 
-// The sample is shown until a project is restored / opened (it is not saved anywhere).
-{
-  const p = newProject(sampleBlocks());
-  p.meta.title = 'Ukázkový scénář';
-  loadProject(p);
-  store.set({ kind: 'memory' }, 'Ukázkový scénář');
-  writer.showingSample = true;
-}
+showSample();
 showView('editor');
 updateTypeIndicator('scene');
 // A sprint left running on this device: paused since the app was closed (or ended, its time over).

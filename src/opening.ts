@@ -9,7 +9,8 @@ import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, Opened
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, type ImportSource } from './scriptimport';
 import { IMPORT_BUSY } from './importbusy';
-import { currentAccount, legacyOwner } from './local/db';
+import { copyKey, currentAccount, getDoc, legacyOwner } from './local/db';
+import { addProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
@@ -113,7 +114,7 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave'>>;
   store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
@@ -122,6 +123,8 @@ export interface BackupWriterHost {
   dirty(): boolean;
   isGuest(): boolean;
   guestPid(): string | null | undefined;
+  /** The account the open project belongs to as a colleague's (D-204); null / missing = not one. */
+  copyOwner?(): string | null;
   /** The shared project without a file now holds this content (F6b). */
   noteFile(key: string, content: string): void;
   /** The browser storage is full (said once). */
@@ -185,6 +188,43 @@ export class BackupWriter {
   /** Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073). */
   storeChanged() {
     if (this.h.store.pending !== this.writtenPending) this.schedule();
+  }
+
+  /** The backup of a colleague's project as it is now (D-204); null = nothing to keep (a newer app's version). */
+  private guestData(owner: string, guestPid: string | null): BackupData | null {
+    const h = this.h;
+    if (h.store.newer === 'opened') return null;
+    // Taken at once: another project is loaded right after.
+    const project = JSON.parse(JSON.stringify(h.project())) as Project;
+    return { project, loc: { kind: 'memory' }, name: h.store.name, dirty: h.dirty(), guestPid, owner, backupId: this.id, at: Date.now(), pending: false };
+  }
+
+  /**
+   * Can what is shown be kept for its account when it signs out (D-204)? Written now; false = no room (the user
+   * saves it elsewhere first).
+   */
+  async canKeep(owner: string): Promise<boolean> {
+    const data = this.guestData(owner, null);
+    return !data || (await this.h.backups.write(data)) === 'ok';
+  }
+
+  /**
+   * The colleague's project shown is being closed – its account signed out (D-204). Its content is taken now
+   * (synchronously) and kept for that account: in this window's backup, which the window then leaves; no room
+   * there – a joined project (`guestPid`) is in the account's shared copy and outbox on this device already,
+   * any other goes among its copies in the device's storage. False = kept nowhere.
+   */
+  keepForAccount(owner: string, guestPid: string | null): Promise<boolean> {
+    this.cancel();
+    const data = this.guestData(owner, guestPid);
+    if (!data) return Promise.resolve(true);
+    return (async () => {
+      if ((await this.h.backups.keepAndLeave?.(data)) === 'ok') return true;
+      if (guestPid && (await getDoc(copyKey(owner, guestPid)).catch(() => undefined))?.state) return true;
+      const p = data.project as Project;
+      delete p.share;
+      return (await addProjectCopy({ uid: owner, pid: guestPid, title: sanitizeName(data.name || p.meta.title || 'Sdílený projekt'), content: JSON.stringify(p) })) !== null;
+    })();
   }
 
   /** Another project loaded: another backup (and never the sample's). */
@@ -255,6 +295,8 @@ export class BackupWriter {
       name: h.store.name,
       dirty: h.dirty(),
       guestPid: h.isGuest() ? h.guestPid() : null,
+      // A colleague's project (also after its session or sharing ended) is its account's only (D-204).
+      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner() } : {}),
       ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
       backupId: this.id,
       at: Date.now(),
@@ -428,6 +470,8 @@ export interface OpenerHost {
   setDirty(d: boolean): void;
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
+  /** The project just loaded from a backup is a colleague's, opened under this account (D-204; null = not one). */
+  setCopyOwner?(uid: string | null): void;
   notify(msg: string): void;
   /** Remembers a file opened from outside the projects folder. */
   addRecent(path: string, name: string): void;
@@ -629,6 +673,12 @@ export class ProjectOpener {
     const loc: Location = l && ['local', 'drive', 'memory'].includes(l.kind) ? l : { kind: 'memory' };
     const name = data.name || 'Bez názvu';
     const o = this.h.attempts.begin();
+    // A colleague's project of another account (it changed since the backup was offered, D-204): stays as it is.
+    const owner = typeof data.owner === 'string' && data.owner ? data.owner : null;
+    if (owner && owner !== currentAccount()) {
+      this.h.attempts.fail(o);
+      return res(false);
+    }
     try {
       if (opts.force && loc.kind !== 'memory') detached = opts.force;
       else if (loc.kind === 'local' && isTauri()) {
@@ -713,6 +763,7 @@ export class ProjectOpener {
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
       this.h.load(p);
+      this.h.setCopyOwner?.(owner);
       if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
         // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
         store.set({ kind: 'memory' }, name);

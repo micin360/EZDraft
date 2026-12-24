@@ -111,6 +111,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
   const w = {
     id,
     pendingShared: undefined as string | null | undefined,
+    copyOwner: null as string | null,
     shown: newProject(),
     dirty: false,
     notes: [] as string[],
@@ -155,6 +156,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     dirty: () => w.dirty,
     isGuest: () => false,
     guestPid: () => null,
+    copyOwner: () => w.copyOwner,
     noteFile() {},
     quotaFull() {},
     attempts,
@@ -197,6 +199,9 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     },
     setPendingShared(pid) {
       w.pendingShared = pid;
+    },
+    setCopyOwner(uid) {
+      w.copyOwner = uid;
     },
     notify: (m) => void w.notes.push(m),
     addRecent() {},
@@ -1299,6 +1304,42 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const res2 = await R2.opener.restoreLast();
   eq('K9b: without a file – unsaved copy, warned, never joined as a guest', [res2.r, R2.store.loc.kind, texts(R2.w.shown), R2.w.pendingShared, res2.stay, res2.note?.includes('jiné otevřené okno')], [true, 'memory', ['K11 cizí'], null, true, true]);
   ls.removeItem(LEGACY_KEY);
+}
+
+{
+  // #584 (D-204): a colleague's project belongs to the account that opened it – its backup says so, only that
+  // account opens it, and signing out keeps the shown content for it.
+  const G = win('G584');
+  await G.opener.restoreLast();
+  G.w.shown = proj('Hostův', 'Text kolegy');
+  G.store.set({ kind: 'memory' }, 'Hostův');
+  G.w.copyOwner = 'uT';
+  await G.writer.write();
+  const id = G.backups.id!;
+  const owner = () => (JSON.parse(ls.getItem(slotKey(id)) ?? 'null') as { owner?: string } | null)?.owner ?? null;
+  eq('#584: the backup names the account', owner(), 'uT');
+  const data = G.backups.read(id)!;
+  const { setCurrentAccount } = await import('../src/local/db');
+  setCurrentAccount('uJiny');
+  const no = await G.opener.openBackupData(data);
+  setCurrentAccount(null);
+  const none = await G.opener.openBackupData(data);
+  setCurrentAccount('uT');
+  G.w.copyOwner = null;
+  const yes = await G.opener.openBackupData({ ...data, guestPid: 'pHost' });
+  eq('#584: opened only under its account, still its own', [no.r, none.r, yes.r, texts(G.w.shown), G.w.copyOwner, G.w.pendingShared], [false, false, true, ['Text kolegy'], 'uT', 'pHost']);
+  const kept = G.writer.keepForAccount('uT', 'pHost');
+  G.w.shown = proj('Ukázka', 'Ukázka'); // loaded right after, before anything is stored
+  eq('#584: kept as it was shown, the window in another backup', [await kept, texts(G.backups.read(id)!.project as Project), G.backups.read(id)!.guestPid, G.backups.id !== id], [true, ['Text kolegy'], 'pHost', true]);
+  // No Web Locks: among the account's copies on the device
+  const L = win('G584l', undefined, { noLocks: true });
+  L.w.shown = proj('Odpojený', 'Bez zámků');
+  L.store.set({ kind: 'memory' }, 'Odpojený');
+  const ok = await L.writer.keepForAccount('uT', null);
+  const { listDeviceCopies } = await import('../src/local/devicecopies');
+  const names = async (who: string | null) => (await listDeviceCopies(who)).filter((c) => c.title === 'Odpojený').length;
+  eq('#584: no room in the backup – a copy only its account sees', [ok, await names('uT'), await names('uJiny'), await names(null)], [true, 1, 0, 0]);
+  ls.removeItem(slotKey(id));
 }
 
 {

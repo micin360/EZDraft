@@ -276,6 +276,12 @@ export class BibleView {
     this.renderDetail();
   }
 
+  /** Ended without asking (the project is being closed, D-204): what is written goes into the entry when it can. */
+  finish() {
+    this.save();
+    this.draft = this.orig = null;
+  }
+
   /**
    * Before switching to another entity / tab / project or closing the app: offer to save the edits
    * („Uložit“ / „Zahodit“). Returns false only when the save was refused (empty name).

@@ -3363,6 +3363,85 @@ async function colleagueChange(edit: (cp: Project) => void) {
   await wait(20);
 }
 
+// #584 (D-204). A colleague's project open when its account signs out: closed in the same step, its work kept for
+// that account; its content is the account's only also after its session ended.
+{
+  const cu = ctrl as unknown as { setUser(u: unknown): void; doSignOut(): Promise<void> };
+  const A = { uid: 'u1', name: 'Eva', email: '', photo: null };
+  const C = { uid: 'u9', name: 'Cizí', email: '', photo: null };
+  const locBefore = fileLoc;
+  fileLoc = null;
+  const kept: { uid: string; pid: string | null; text: string }[] = [];
+  let closed = 0;
+  let mayClose = true;
+  const h = host as unknown as Record<string, unknown>;
+  h.keepForAccount = async (uid: string, pid: string | null) => {
+    kept.push({ uid, pid, text: JSON.stringify(local) });
+    return true;
+  };
+  h.closeShared = () => {
+    closed++;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+  };
+  h.mayCloseShared = async () => mayClose;
+  const loadWas = onLoad;
+  onLoad = (p) => ctrl.noteLoaded(p);
+  const openGuest = async (pid: string) => {
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await cacheShare(pid, 'editor');
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    return ctrl.openCloud(pid);
+  };
+  cu.setUser(A);
+  eq('#584: opened as a guest – the copy is the account’s', [await openGuest('pG584a'), ctrl.isGuest, ctrl.copyOwner], [true, true, 'u1']);
+  editorBlocks = [...editorBlocks, { id: 'g584', type: 'action', text: 'Rozepsáno hostem.' }];
+  cu.setUser(C); // another account, without waiting for anything
+  eq('#584: another account – closed at once, its content kept for the first one', [closed, local.meta.title, ctrl.copyOwner, kept.map((k) => [k.uid, k.pid])], [1, 'Můj jiný projekt', null, [['u1', 'pG584a']]]);
+  await wait(60);
+  eq('#584: what was typed is in the account’s copy on the device', [(await stored('pG584a'))?.includes('Rozepsáno hostem.') ?? false, priv.session === null], [true, true]);
+  // The same account again: the project with the edit is back
+  cu.setUser(A);
+  eq('#584: the same account again – opened with the unsent edit', [await ctrl.openCloud('pG584a'), JSON.stringify(local).includes('Rozepsáno hostem.')], [true, true]);
+  // Signing out: refused (nothing lost), then done
+  mayClose = false;
+  await cu.doSignOut();
+  eq('#584: signing out refused – still open and signed in', [closed, ctrl.isGuest, ctrl.user?.uid], [1, true, 'u1']);
+  mayClose = true;
+  await cu.doSignOut();
+  eq('#584: signed out – closed', [closed, ctrl.user, ctrl.copyOwner, local.meta.title], [2, null, null, 'Můj jiný projekt']);
+  // Disconnected (the session ended, the content stays): still the account's
+  cu.setUser(A);
+  await openGuest('pG584b');
+  await ctrl.leave();
+  eq('#584: disconnected – still the account’s', [ctrl.isGuest, ctrl.copyOwner], [false, 'u1']);
+  // … saved as an own file: the user's own, never closed
+  fileLoc = 'local:/projekty/Kopie/Kopie.aidraft.json';
+  cu.setUser(null);
+  eq('#584: saved as an own file – stays open', [ctrl.copyOwner, closed], [null, 2]);
+  fileLoc = null;
+  cu.setUser(A);
+  await openGuest('pG584c');
+  await ctrl.leave();
+  cu.setUser(null);
+  eq('#584: disconnected, signed out – closed, kept without the project to join', [closed, kept[kept.length - 1].pid], [3, null]);
+  // An own project (also shared) stays as it is
+  cu.setUser(A);
+  local = sharedProject();
+  local.share = { pid: 'pOwn584', owner: 'u1' };
+  ctrl.noteLoaded(local);
+  cu.setUser(null);
+  eq('#584: an own shared project stays open', [closed, local.share?.pid], [3, 'pOwn584']);
+  cu.setUser(A);
+  await wait(20);
+  delete h.keepForAccount;
+  delete h.closeShared;
+  delete h.mayCloseShared;
+  onLoad = loadWas;
+  fileLoc = locBefore;
+}
+
 // G4 F2. A shared project id must be a Firestore id: a project file's `share.pid` with anything else
 // (e.g. "<uid>:<pid>" – another account's local keys) is never opened, nothing is read or removed.
 {

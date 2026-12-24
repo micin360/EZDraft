@@ -42,7 +42,7 @@ function device(entries: Record<string, string> = {}) {
   /** The windows' clock (null = the real one). */
   const time = { now: null as number | null };
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi; account?: () => string | null } = {}) => {
     const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
@@ -51,12 +51,14 @@ function device(entries: Record<string, string> = {}) {
       newId: () => `${name.replace(/[^a-z0-9]/g, '')}${++n}`,
       reloadWaitMs: 60,
       now: () => time.now ?? Date.now(),
+      ...(opts.account ? { account: opts.account } : {}),
     });
     return { b, session, name };
   };
   return { ls, locks, win, time };
 }
 
+const parseOf = (ls: FakeStorage, id: string) => JSON.parse(ls.getItem(slotKey(id)) ?? 'null') as BackupData | null;
 const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { title?: string } } | undefined)?.meta?.title ?? null;
 
 // ------------------------------------------------------------------ B1 – every window its own key
@@ -1397,6 +1399,62 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   release();
   await wait(0);
   eq('#507 okno zavřené: už ne', [await A.b.openElsewhere(key('vetev.aidraft.json')), await A.b.openElsewhere('drive:D7')], [false, false]);
+}
+// ------------------------------------------------------------------ #584 (D-204) – a colleague's project is its account's only
+{
+  const { ls, locks, win } = device();
+  let who: string | null = 'uA';
+  const account = () => who;
+  const A = win('a', undefined, { account });
+  await A.b.start();
+  const id = A.b.id!;
+  const guest = (t: string, o: Partial<BackupData> = {}) => bk(t, memory, { guestPid: 'pHost', owner: 'uA', ...o });
+  // Signed out: the last state kept in the backup, the window goes on in a new one
+  void A.b.write(guest('Starší zápis'));
+  const kept = A.b.keepAndLeave(guest('Hostův text'));
+  eq('#584 odhlášení: poslední stav uložený, okno má novou zálohu', [await kept, titleOf(parseOf(ls, id)), A.b.id !== id, locks.holder(lockName.backup(id)) ?? null], ['ok', 'Hostův text', true, null]);
+  who = null;
+  eq('#584 odhlášený: nenabídne se, nepřečte, nepřevezme, nezahodí', [await A.b.list(), A.b.read(id), await A.b.take(id), await A.b.discard(id)], [[], null, null, 'changed']);
+  who = 'uC';
+  eq('#584 jiný účet: totéž', [await A.b.list(), A.b.read(id), await A.b.take(id), await A.b.discard(id), ls.getItem(slotKey(id)) !== null], [[], null, null, 'changed', true]);
+  // Startup and a reload of the very window under another account
+  const N = win('n', undefined, { account });
+  eq('#584 jiný účet po startu: nic k obnovení', await N.b.start(), null);
+  const R = win('r', new FakeStorage({ [WINDOW_HINT]: id }), { account });
+  eq('#584 jiný účet po načtení stránky: nic, okno v nové záloze, původní beze změny', [await R.b.start(), R.b.id !== id, titleOf(parseOf(ls, id))], [null, true, 'Hostův text']);
+  who = 'uA';
+  eq('#584 týž účet: v Projektech je zpět', (await A.b.list()).map((b) => [b.id, b.title, b.owner]), [[id, 'Hostův text', 'uA']]);
+  const t = await win('s', undefined, { account }).b.start();
+  eq('#584 týž účet po startu: obnoví se', titleOf(t?.data), 'Hostův text');
+  t!.abandon();
+  // Signed out again and again: only the newest one of the same project and account stays
+  const B = win('b', undefined, { account });
+  await B.b.start({ abandoned: false });
+  await B.b.keepAndLeave(guest('Hostův text 2'));
+  await B.b.keepAndLeave(guest('Jiný projekt', { guestPid: 'pJiny' }));
+  await B.b.keepAndLeave(guest('Odpojená kopie', { guestPid: null }));
+  await B.b.keepAndLeave(guest('Odpojená kopie 2', { guestPid: null }));
+  await B.b.keepAndLeave(guest('Jiný účet', { owner: 'uB' }));
+  await B.b.settled();
+  await B.b.cleanup();
+  eq('#584 zálohy se nehromadí; odpojené kopie a jiné projekty zůstanou', (await B.b.list()).map((b) => b.title).sort(), ['Hostův text 2', 'Jiný projekt', 'Odpojená kopie', 'Odpojená kopie 2']);
+  // Without its account known (an earlier version's backup): nobody's; own work without a file: everybody's
+  const X = win('x', undefined, { account });
+  await X.b.start({ abandoned: false });
+  await X.b.keepAndLeave(bk('Bez účtu', memory, { guestPid: 'pHost' }));
+  await X.b.keepAndLeave(bk('Vlastní rozepsaný'));
+  await X.b.settled();
+  who = null;
+  eq('#584 odhlášený vidí dál jen vlastní rozepsaný projekt', (await X.b.list()).map((b) => b.title), ['Vlastní rozepsaný']);
+}
+{
+  // Without Web Locks: the single key of another account is not opened, work kept only there is moved aside
+  const { ls, win } = device();
+  ls.setItem(LEGACY_KEY, JSON.stringify(bk('Odpojená', memory, { owner: 'uA' })));
+  const W = win('w', undefined, { noLocks: true, account: () => 'uC' });
+  eq('#584 bez zámků: cizí záloha se neotevře', await W.b.start(), null);
+  await W.b.write(bk('Nový'));
+  eq('#584 bez zámků: ani se nepřepíše', Object.keys(ls.snapshot()).filter((k) => k.startsWith(LEGACY_KEY)).map((k) => titleOf(JSON.parse(ls.getItem(k)!))).sort(), ['Nový', 'Odpojená']);
 }
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
