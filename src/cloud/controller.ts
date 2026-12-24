@@ -2129,13 +2129,8 @@ export class CloudController {
       this.status === 'online'
         ? n
           ? this.info.role === 'viewer' || this.session?.noAccess
-<<<<<<< HEAD
-            ? `neodesláno – ${waits} (vidíte je jen vy, odešlou se, až budete mít právo úprav)`
-            : waits + (this.limitHere ? ' (nejspíš je vyčerpaný denní limit cloudu)' : '')
-=======
             ? `neodesláno – ${waits} (vidíte ${n === 1 ? 'ji jen vy, odešle' : 'je jen vy, odešlou'} se, až budete mít právo úprav)`
-            : waits
->>>>>>> origin/main
+            : waits + (this.limitHere ? ' (nejspíš je vyčerpaný denní limit cloudu)' : '')
           : 'synchronizováno'
         : this.status === 'offline'
           ? 'offline – změny se odešlou po připojení'
