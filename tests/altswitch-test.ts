@@ -308,7 +308,7 @@ const rnd = (n: number) => {
 };
 const versions = [O, ...V];
 let traced = 0;
-const random = (s: number, devices: number, words: boolean) => {
+const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
   const list = start(seedOf(V.map((t, i) => alt(`v${i}`, t, i))), ...[[1, 2, 3], [3, 1, 2], [2, 3, 1]][s % 3].slice(0, devices));
   const log: string[] = [];
@@ -327,7 +327,7 @@ const random = (s: number, devices: number, words: boolean) => {
   for (let step = 0; step < 14; step++) {
     const i = rnd(devices);
     const d = list[i];
-    const what = rnd(words ? 8 : 6);
+    const what = rnd(moves ? 9 : words ? 8 : 6);
     if (what < 2) {
       const j = (i + 1 + rnd(devices - 1)) % devices;
       send(list[j], d);
@@ -342,6 +342,14 @@ const random = (s: number, devices: number, words: boolean) => {
       const t = rnd(9);
       change(d, (p) => p.alts?.length && write(p, promoteAlt(p, marked(p), altsFor(p, 'a2')[t % altsFor(p, 'a2').length].id)));
       log.push(`${i} promote ${t}`);
+    } else if (what === 8) {
+      const by = rnd(2) ? 1 : -1;
+      change(d, (p) => {
+        const at = p.blocks.findIndex((b) => b.id === 'a2');
+        const to = Math.min(p.blocks.length - 1, Math.max(1, at + by));
+        p.blocks.splice(to, 0, ...p.blocks.splice(at, 1));
+      });
+      log.push(`${i} moves ${by}`);
     } else {
       const word = `slovo${typed.length}`;
       typed.push(word);
@@ -360,7 +368,7 @@ const random = (s: number, devices: number, words: boolean) => {
   }
   settle(...list);
   const p = read(list[0]);
-  const n = `~random ${devices} devices, seed ${s}${words ? ', written into' : ''} (${log.join(', ')})`;
+  const n = `~random ${devices} devices, seed ${s}${words ? ', written into' : ''}${moves ? ' and moved' : ''} (${log.join(', ')})`;
   eq(`${n}: the same document`, list.every((d) => all(d) === all(list[0])), true);
   const clean = (t: string) => t.replace(/slovo\d+/g, '').replace(/\s+/g, ' ').trim();
   // Never two versions in one text.
@@ -373,10 +381,12 @@ const random = (s: number, devices: number, words: boolean) => {
 };
 for (const devices of [2, 3]) {
   const before = fails;
-  for (let s = 1; s <= 150; s++) random(s, devices, false);
-  for (let s = 1; s <= 150; s++) random(s, devices, true);
+  for (let s = 1; s <= 300; s++) random(s, devices, false);
+  for (let s = 1; s <= 500; s++) random(s, devices, true);
+  for (let s = 1; s <= 300; s++) random(s, devices, true, true);
   console.log(`${fails === before ? 'OK  ' : 'FAIL'} random switches of ${devices} devices: 300 runs`);
 }
 
-console.log(fails ? `\n${fails} of ${checks} FAILED` : `\nALL ${checks} PASSED`);
+console.log(`${checks} checks`);
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
