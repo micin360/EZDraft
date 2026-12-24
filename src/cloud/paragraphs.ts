@@ -18,6 +18,7 @@
 import * as Y from 'yjs';
 import { conflictId, deletedRecord, valueHash } from '../conflicts';
 import { cleanSpans, fromRuns, spansRecord, tidy, toRuns, type FootNote, type Format, type Run, type Span } from '../textmarks';
+import { OMITTED } from '../scenes';
 import { CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
@@ -318,6 +319,21 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (best >= 0) placed(g, yt, best);
   };
+  /** Called before the paragraph `m` is split: its text from `at` is the end of `yt` now. */
+  const split = (m: Y.Map<unknown>, id: string, at: number, yt: unknown) => {
+    const g = yt instanceof Y.Text ? gone(m, id, 2) : null;
+    const e = g && known.get(g.key)?.e;
+    if (!g || !e) return;
+    const there = idsOf(yt as Y.Text);
+    const from = total(there) - (g.text.length - at);
+    const n: Ids = [];
+    for (let i = 0; i < g.text.length; i++) {
+      const x = i < at ? idAt(e.r, i) : idAt(there, from + i - at);
+      if (!x) return;
+      addId(n, x[0], x[1], 1);
+    }
+    if (total(n) === total(e.r)) put(g.key, { ...e, n });
+  };
   /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again). */
   const back = (id: string, yt: unknown) => {
     readAll();
@@ -326,7 +342,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const h = valueHash(text);
     for (const key of [...byId.get(id)!].sort((a, b) => clockOf(b) - clockOf(a))) {
       const e = known.get(key)?.e;
-      if (!e || e.h !== h || total(e.r) !== text.length || (e.n && spot(...idAt(e.n, 0)!))) continue;
+      // (Joined to a neighbour and taken back at once: the characters are still there now – not in this paragraph.)
+      const to = e?.n && spot(...idAt(e.n, 0)!)?.yt;
+      if (!e || e.h !== h || total(e.r) !== text.length || (to && str(paraOf(to)?.get('id')) === id)) continue;
       placed({ key, text }, yt);
       return;
     }
@@ -346,6 +364,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const paraOf = (yt: unknown): Y.Map<unknown> | null => {
     const m = yt instanceof Y.Text && yt._item?.parentSub === 'text' ? yt._item.parent : null;
     return m instanceof Y.Map && m.parent === engine.blocks ? (m as Y.Map<unknown>) : null;
+  };
+  /** The text of the paragraph whose map is at `client:clock`. */
+  const textOf = (client: number, clock: number): string => {
+    const c = itemAt(client, clock)?.content;
+    const m = c instanceof Y.ContentType ? c.type : null;
+    return m instanceof Y.Map ? String((m as Y.Map<unknown>).get('text') ?? '') : '';
   };
   /** The shared text a character is in now, followed through the moves of its paragraph; null = nowhere. */
   const spot = (client: number, clock: number): { yt: Y.Text; c: number; k: number } | null => {
@@ -846,15 +870,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return end();
     }
     /** A text kept as a value: merged in, or the two to choose from. */
-    const into = (col: 'sblk' | 'alt', item: string, x: Record<string, unknown>) => {
-      const was = str(x.text);
+    const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>) => {
+      const [T, F] = col === 'stash' ? ['heading', 'hfm'] : ['text', 'fm'];
+      const was = str(x[T]);
       const next: Record<string, unknown> = { ...x };
       if (e && m && merges && valueHash(was) === e.h && was.length === total(e.r)) {
-        const c = compose(was, cleanSpans(x.fm, was.length), m);
+        const c = compose(was, cleanSpans(x[F], was.length), m);
         const fm = spansRecord(c.spans, c.text.length);
-        next.text = c.text;
-        if (fm) next.fm = fm;
-        else delete next.fm;
+        next[T] = c.text;
+        if (fm) next[F] = fm;
+        else delete next[F];
       } else if (own && was !== text) {
         const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
         set([[conflictId([id, s.m]), rec]]);
@@ -889,7 +914,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         drop(s.told);
         return end();
       }
-      if (e.a === 1 && there && Date.now() - s.at < ALT_MS) {
+      // A heading of a scene left out waits with its content in the stash.
+      const left = there && str(textOf(mc, mk)).trim().toUpperCase() === OMITTED;
+      for (const [id, raw] of left ? doc.getMap<string>('stash').entries() : []) {
+        const x = obj(raw);
+        if (x?.omit !== s.id || valueHash(str(x.heading)) !== e.h) continue;
+        into('stash', id, x);
+        clear(true);
+        drop(s.told);
+        return end();
+      }
+      if ((e.a === 1 || left) && there && Date.now() - s.at < ALT_MS) {
         marked = true; // (the alternate comes right after the text)
         return wrote;
       }
@@ -898,7 +933,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // Cleared or written over: the paragraph has the other text, this one is in the list.
       if (!own || s.told) return s.told ? wrote : end();
       clear(false);
-      const cur = str((itemAt(mc, mk)!.content as Y.ContentType).type instanceof Y.Map ? ((itemAt(mc, mk)!.content as Y.ContentType).type as Y.Map<Y.Text>).get('text')?.toString() : '');
+      const cur = textOf(mc, mk);
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: s.id, field: 'text' }, kept: cur, other: text }, new Date().toISOString());
       const rid = conflictId([id, s.m, valueHash(text)]);
       set([[rid, rec]]);
@@ -935,5 +970,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, waits: () => marked && shots().length > 0, lost, dropped, gone, placed, joined, back };
+  return { settle, waits: () => marked && shots().length > 0, lost, dropped, gone, placed, split, joined, back };
 }

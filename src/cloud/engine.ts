@@ -23,7 +23,7 @@ import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { keptNoteImages, notePictures } from '../notedoc';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { type Alt, Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
@@ -1130,9 +1130,9 @@ export class SyncEngine {
 
   /**
    * Pushes local script edits (call synchronously on every editor change). `marks`: the formatting of the elements
-   * (#353) – without it the formatting in the document is left as it is.
+   * (#353) – without it the formatting in the document is left as it is. `alts`: the project's alternates now (#577).
    */
-  pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+  pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
@@ -1142,7 +1142,7 @@ export class SyncEngine {
       const since = tr.beforeState.get(this.doc.clientID) ?? 0;
       // An edit of a paragraph moved elsewhere, not merged there yet (#577): first, so this one continues it.
       if (paras?.waits()) paras.settle();
-      const joins = order !== this.shadowOrder ? this.pushStructure(dom, marks) : [];
+      const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks) : { joins: [], added: new Set<string>() };
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
         const id = blockId(m);
@@ -1201,7 +1201,9 @@ export class SyncEngine {
           if (yt instanceof Y.Text) {
             // An alternate taken into the script (its text put away as another one), or a text cleared or written over
             // whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
-            const thrown = !paras ? 0 : this.isAlternate(b.id, b.text) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
+            const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
+            if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
+            const thrown = !paras || cut ? 0 : this.isAlternate(b.id, b.text, alts) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
             if (thrown) {
               const there = yt.toString();
               paras!.gone(m, b.id, thrown);
@@ -1240,12 +1242,13 @@ export class SyncEngine {
   }
 
   /** Whether the document has `text` as an alternate of the paragraph. */
-  private isAlternate(id: string, text: string): boolean {
-    for (const raw of this.map('alt').values()) {
+  private isAlternate(id: string, text: string, alts?: () => readonly Alt[] | undefined): boolean {
+    for (const [key, raw] of this.map('alt').entries()) {
       if (typeof raw !== 'string' || !raw.includes(JSON.stringify(id))) continue;
       try {
         const a = JSON.parse(raw) as { b?: unknown; text?: unknown };
-        if (a.b === id && a.text === text) return true;
+        // (Taken into the script it is no alternate any more: else only the same text typed again.)
+        if (a.b === id && a.text === text) return !alts?.()?.some((x) => x.id === key);
       } catch {
         /* unreadable: none */
       }
@@ -1262,9 +1265,10 @@ export class SyncEngine {
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text)) this.edited = true;
   }
 
-  /** The paragraphs joined to a neighbour (its id) are returned. */
-  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>): [Gone, string][] {
+  /** The paragraphs joined to a neighbour (its id) and the new ones are returned. */
+  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>): { joins: [Gone, string][]; added: Set<string> } {
     const joins: [Gone, string][] = [];
+    const added = new Set<string>();
     const paras = this.concurrent?.paras;
     const arr = this.blocks;
     const domIds = new Set(dom.map((b) => b.id));
@@ -1333,6 +1337,7 @@ export class SyncEngine {
         const spans = marks?.get(b.id);
         arr.insert(prev + 1, [blockToMap(b, spans)]);
         idx = prev + 1;
+        added.add(b.id);
         paras?.back(b.id, arr.get(idx).get('text'));
         this.shadowText.set(b.id, b.text);
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])] });
@@ -1354,7 +1359,7 @@ export class SyncEngine {
     }
     this.shadowIds = new Set(dom.map((b) => b.id));
     this.shadowOrder = dom.map((b) => b.id).join('\n');
-    return joins;
+    return { joins, added };
   }
 
   /**
@@ -1976,6 +1981,21 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/**
+ * The paragraph `dom[i]` (`was` in the document) split: the end of its text is the end of one of the new paragraphs right
+ * after it. `at` = where that end starts.
+ */
+function splitOff(was: string, dom: readonly Block[], i: number, added: ReadonlySet<string>): { id: string; at: number } | null {
+  const now = dom[i].text;
+  let p = 0;
+  while (p < was.length && p < now.length && was[p] === now[p]) p++;
+  while (p < was.length && !was[p].trim()) p++; // (the space at the split)
+  const end = was.slice(p);
+  if (!end.trim() || now.endsWith(end)) return null;
+  for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at: p };
+  return null;
+}
 
 /** Whether nearly nothing of `was` stays in `now`: a new text, not an edit of the old one. */
 function writtenOver(was: string, now: string): boolean {

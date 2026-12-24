@@ -52,7 +52,7 @@ const pair = (ca: number, cb: number) => {
   return { a, b };
 };
 const push = (e: SyncEngine, p: Project) => {
-  e.pushBlocks(p.blocks);
+  e.pushBlocks(p.blocks, undefined, () => p.alts);
   e.pushData(p);
 };
 const change = (e: SyncEngine, f: (p: Project) => void) => {
@@ -395,7 +395,26 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     run('a heading edited × its scene left out', type('s1', 'INT. BYT - ZIMNÍ DEN'), [(p) => {
       const r = omitScene(p, p.blocks, 's1');
       if ('script' in r) p.blocks = r.script;
-    }], 'ZIMNÍ', ['value blocks s1 text'], (p, n) => eq(`${n} – it reads OMITTED`, blk(p, 's1').text, 'OMITTED'));
+    }], 'ZIMNÍ', ['heading s1'], (p, n) => eq(`${n} – it reads OMITTED`, blk(p, 's1').text, 'OMITTED'));
+    // Joined to the neighbour and taken back at once.
+    const join = (p: Project) => ((blk(p, 'a1').text += 'Jde k oknu.'), drop(p, 'a2'));
+    const unjoin = (p: Project) => ((blk(p, 'a1').text = 'Petr vstane z postele.'), p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' }));
+    run('edited × joined and taken back', slowly, [join, unjoin], 'pomalu', ['script a2'], (p, n) => eq(`${n} – the texts`, [blk(p, 'a1').text, blk(p, 'a2').text], ['Petr vstane z postele.', 'Jde pomalu k oknu.']));
+    run('edited × joined, taken back, joined again', slowly, [join, unjoin, join], 'pomalu', ['script a1'], (p, n) => eq(`${n} – the text`, blk(p, 'a1').text, 'Petr vstane z postele.Jde pomalu k oknu.'));
+    // Split near its beginning, in its middle, at its beginning; the split taken back.
+    const at = (i: number) => (p: Project) => {
+      const b = blk(p, 'a1');
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: b.text.slice(i).trimStart() });
+      b.text = b.text.slice(0, i).trimEnd();
+    };
+    const late = type('a1', 'Petr vstane z velké postele.');
+    for (const [i, first] of [[4, 'Petr'], [11, 'Petr vstane'], [0, '']] as const) {
+      run(`the end edited × split at ${i}`, late, [at(i)], 'velké', ['script n1'], (p, n) => eq(`${n} – the texts`, [blk(p, 'a1').text, blk(p, 'n1').text, recs(p)], [first, 'Petr vstane z velké postele.'.slice(i).trimStart(), []]));
+    }
+    run('the beginning edited × split', type('a1', 'Petr rychle vstane z postele.'), [at(11)], 'rychle', ['script a1'], (p, n) => eq(`${n} – the texts`, [blk(p, 'a1').text, blk(p, 'n1').text], ['Petr rychle vstane', 'z postele.']));
+    run('the end edited × split and taken back', late, [at(4), (p) => ((blk(p, 'a1').text = 'Petr vstane z postele.'), drop(p, 'n1'))], 'velké', ['script a1'], (p, n) => eq(`${n} – the text`, blk(p, 'a1').text, 'Petr vstane z velké postele.'));
+    // Kept as an alternate, a letter typed and taken away: no swap, the edit merges.
+    run('edited × kept as an alternate, typed and taken back', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Jde k oknu.x'), type('a2', 'Jde k oknu.')], 'pomalu', ['script a2'], (p, n) => eq(`${n} – no record`, recs(p), []));
     run('edited × deleted, taken back, deleted again', slowly, [(p) => drop(p, 'a2'), (p) => p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' }), (p) => drop(p, 'a2')], 'pomalu', ['deleted blocks a2 text']);
     run('edited × deleted and taken back', slowly, [(p) => drop(p, 'a2'), (p) => p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' })], 'pomalu', ['script a2']);
     run('a synopsis × the scene changed its own, then moved', (p) => (blk(p, 's1').synopsis = 'Zde'), [(p) => (blk(p, 's1').synopsis = 'Tam'), (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])], 'Zde', null, (p, n) =>

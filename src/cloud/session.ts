@@ -9,7 +9,7 @@
  *    computed from state vectors and queued, so nothing is lost even if a queue entry was lost
  */
 import * as Y from 'yjs';
-import type { Block, Project } from '../types';
+import type { Alt, Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
@@ -684,8 +684,8 @@ export class CollabSession {
   }
 
   /** `marks`: the formatting by element (#353); without it the shared formatting stays as it is. */
-  pushBlocks(blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
-    if (this.ready && this.canWrite) this.engine.pushBlocks(blocks, marks);
+  pushBlocks(blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
+    if (this.ready && this.canWrite) this.engine.pushBlocks(blocks, marks, alts);
   }
 
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
