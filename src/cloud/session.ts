@@ -217,6 +217,8 @@ export interface SessionEvents {
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
+  /** The shared title as the server has it (when connected, when renamed – #660). */
+  title?(t: string): void;
 }
 
 export class CollabSession {
@@ -519,6 +521,9 @@ export class CollabSession {
         reconnect: () => void this.listenAgain(),
         member: (m) => {
           if (!this.stopped) this.ev.member?.(m);
+        },
+        title: (t) => {
+          if (!this.stopped) this.ev.title?.(t);
         },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);

@@ -121,12 +121,10 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   const [key] = mine()[0] ?? [''];
   const pid3 = key.slice(9);
   priv.info = { pid: pid3, title: 'Můj film', role: 'owner', link: 'off', local: false, ownerName: 'Eva' };
-  ctrl.renamed('Film po přejmenování');
-  await wait(20);
+  await ctrl.renamed('Film po přejmenování', 'Můj film');
   eq('#566: renamed by the owner – the shared title follows', [store.get(key)?.title, (priv.info as { title: string }).title], ['Film po přejmenování', 'Film po přejmenování']);
   priv.info = { pid: pid3, title: 'Film po přejmenování', role: 'editor', link: 'off', local: false, ownerName: 'Eva' };
-  ctrl.renamed('Cizí název');
-  await wait(20);
+  await ctrl.renamed('Cizí název', 'Film po přejmenování');
   eq('#566: a colleague never renames the shared title', store.get(key)?.title, 'Film po přejmenování');
 }
 

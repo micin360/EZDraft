@@ -412,8 +412,9 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     else if (e === 'take') await B.take();
     else if (e === 'rename') {
       const to = nth && first === 'rename' ? again : later;
+      const old = A.st.name;
       await A.st.rename(to).catch(() => undefined);
-      A.cloud.renamed(A.st.name);
+      void A.cloud.renamed(A.st.name, old);
     } else if (e === 'close') A.close();
     else await loseNet();
   };

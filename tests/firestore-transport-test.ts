@@ -383,14 +383,15 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     const t = new FirestoreTransport('p559f', userB, true);
     await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
     await wait(10);
-    eq('#559 f: the owner does not listen to the team', docListening(), listening);
+    eq('#660: the owner listens to the team (renamed by a Správce)', docListening(), listening + 1);
     await t.stop();
+    eq('#660: … stopped with it', docListening(), listening);
     store.set('projects/p559g', { owner: 'uOwner', ownerName: 'A', link: 'view', visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
     store.set('projects/p559g/state/v0_0', { v: 'v0', i: 0, n: 1, data: bytes(base) });
     const v = new FirestoreTransport('p559g', userB, false);
     await v.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array());
     await wait(10);
-    eq('#559 f: the owner and a link visitor never start a listener of the team', [docListened.includes('teams/p559f'), docListened.includes('teams/p559g')], [false, false]);
+    eq('#559 f: a link visitor never starts a listener of the team', docListened.includes('teams/p559g'), false);
     await v.stop();
     eq('#559: the link message is unchanged for a visitor', new NoAccessError().message, NO_ACCESS_LINK);
   }

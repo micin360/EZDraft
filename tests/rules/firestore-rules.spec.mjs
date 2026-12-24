@@ -134,6 +134,16 @@ await check('people: an editor may not switch the link', updateDoc(doc(edi, 'pro
 await check('people: a Správce adds a person', setDoc(doc(adm, 'teams/q1'), team([['adm@example.com', 'admin'], ['edi@example.com', 'editor'], ['rea@example.com', 'viewer'], ['new@example.com', 'viewer']], { ...q1joined, updatedAt: serverTimestamp() })), true);
 await check('people: a Správce switches the link', updateDoc(doc(adm, 'projects/q1'), { link: 'view' }), true);
 await check('people: a Správce renames like an editor (D-120, plan #347)', updateDoc(doc(adm, 'projects/q1'), { title: 'X' }), true);
+const renames = (who) => {
+  const w = writeBatch(who);
+  w.update(doc(who, 'projects/q1'), { title: 'Y', updatedAt: serverTimestamp() });
+  w.update(doc(who, 'teams/q1'), { updatedAt: serverTimestamp() });
+  return w.commit();
+};
+await check('#660: a Správce renames the project, the team told of it', renames(adm), true);
+await check('#660: … the owner too', renames(own), true);
+await check('#660: … an editor does not', renames(edi), false);
+await check('#660: … a viewer neither', renames(rea), false);
 await check('people: a Správce may not change the owner', updateDoc(doc(adm, 'projects/q1'), { owner: 'adm' }), false);
 await check('people: a Správce may not change visitors', updateDoc(doc(adm, 'projects/q1'), { visitors: ['adm', 'x'] }), false);
 await check('people: a Správce may not set an unknown link', updateDoc(doc(adm, 'projects/q1'), { link: 'public' }), false);
