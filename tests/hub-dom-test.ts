@@ -709,6 +709,8 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   }
   {
     const c = () => cards()[0];
+    backups = backups.map((b) => ({ ...b, elsewhere: false })); // („Zahodit“ asks)
+    await hub['refreshBackups']();
     const l = c().querySelector('a[download]');
     c().querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
     await hub['reload']();
