@@ -303,6 +303,14 @@ jobs:
             const answers = (port) => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
             /** Whether the process has a window on the screen (the app shows it itself, once the page is ready). */
             const windowShown = (pid) => /^[1-9]/.test(spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).MainWindowHandle`], { encoding: 'utf8' }).stdout?.trim() ?? '');
+            /** What the machine says when a start fails: WebView2's processes, the app's window, the whole screen. */
+            const explain = (name, pid) => {
+              const ps = (cmd) => spawnSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 60_000 });
+              console.log(`okno: ${windowShown(pid)}`);
+              console.log(ps("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }").stdout);
+              const r = ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${path.join(out, `${name}-plocha.png`)}')`);
+              if (r.stderr) console.log(r.stderr);
+            };
             async function start(exe, name, port) {
               const app = spawn(exe, [], { stdio: 'ignore', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
               let failed = null;
@@ -334,6 +342,9 @@ jobs:
                 for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
                 if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
                 say(`${name}: okno a úvodní stránka se ukázaly (${await page.title()}, ${page.url()})`);
+              } catch (e) {
+                explain(name, app.pid);
+                throw e;
               } finally {
                 await browser?.close().catch(() => {});
                 // As the window's close button; by force only when it does not help.
