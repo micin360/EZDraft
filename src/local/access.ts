@@ -165,7 +165,7 @@ export const NARROWER_LABEL = 'Vybrat užší složku…';
 export const ALLOW_WIDE_LABEL = 'Přesto povolit';
 export const CANCEL_WIDE_LABEL = 'Zrušit';
 /** Where the platform has no folder dialog (iPadOS, Android – the plugin's dialog fails there). */
-export const NO_FOLDER_PICKER_MSG = 'Na tomto zařízení zatím nejde vybrat složku. Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).';
+export const noFolderPicker = (cloud: boolean) => `Na tomto zařízení zatím nejde vybrat složku.${cloud ? ' Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).' : ''}`;
 
 /** The warning before a wide folder is granted (#123, D-126). */
 export function wideWarning(path: string, kind: WideKind, lasting = false): string {
@@ -266,7 +266,8 @@ export const tauriFolderIO: FolderPickIO = {
   },
   unsupported: async () => {
     const { notify } = await import('../fileio');
-    await notify(NO_FOLDER_PICKER_MSG);
+    const { cloudConfig } = await import('../cloud/config');
+    await notify(noFolderPicker(!!cloudConfig));
   },
 };
 

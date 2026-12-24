@@ -637,9 +637,17 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const listLocal = store.listLocal;
   let go!: () => void;
   store.listLocal = () => new Promise((r) => (go = () => r([])));
+  // (The backups come only once the focus is there.)
+  const backups = host.backups;
+  let came!: () => void;
+  host.backups = () => new Promise((r) => (came = () => r([])));
   const slow = hub.show();
   await settle();
   const early = (document.activeElement as HTMLElement).className;
+  came();
+  await settle();
+  eq('#668 … the backups read: the focus stays on it', (document.activeElement as HTMLElement).className, 'small hub-nocloud');
+  host.backups = backups;
   go();
   await slow;
   store.listLocal = listLocal;

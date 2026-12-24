@@ -2366,9 +2366,12 @@ eq('no network request was made', network, 0);
     eq(`#668 last on Drive (${track}): not opened, known why, nothing else instead`, [r.r, r.note, N.backups.cloudLast, N.w.shown === shown, onDevice(id) === was], [false, null, true, true, true]);
     eq(`#668 … its title is not shown without its account (${track})`, (await N.backups.list()).map((b) => b.title), ['Starší']);
     hub.crash(`NC2${track}`);
+    // (Whatever another window worked on meanwhile.)
+    ls.setItem(slotKey('jine'), JSON.stringify({ project: proj('Jiné okno', 'jiné'), loc: { kind: 'memory' }, dirty: true, at: Date.now() + 1000 }));
     const R = without(`NC3${track}`, { track }, session.copy());
     eq(`#668 … after a reload too (${track})`, [(await R.opener.restoreLast()).r, R.backups.cloudLast], [false, true]);
     await R.backups.closing();
+    ls.removeItem(slotKey('jine'));
     hub.crash(`NC3${track}`);
     const B = withCloud(`NC4${track}`, { track });
     // (The web takes older unsaved work first, as before.)
@@ -2403,6 +2406,15 @@ eq('no network request was made', network, 0);
   const r3 = await B.opener.restoreLast();
   eq('#668 … with the cloud again: both windows', [r3.r, texts(B.w.shown), await B.backups.lastRunOthers()], [true, ['místní'], [id]]);
   hub.crash('ND4');
+
+  // Its explanation closed, work goes on in another window: the mark waits on
+  const C = without('ND5', { track: true });
+  ls.setItem(OPEN_PREFIX + id, 'p');
+  ls.removeItem(slotKey(N2.backups.id!));
+  const rc = await C.opener.restoreLast();
+  await C.backups.closing();
+  eq('#668 the window with the explanation closed: the Drive project still waits', [rc.r, C.backups.cloudLast, ls.getItem(OPEN_PREFIX + id)], [false, true, 'p']);
+  hub.crash('ND5');
 
   // Unsaved changes of a Drive project: in the list; opened as a copy, its backup stays for the version with the cloud
   clearSlots();

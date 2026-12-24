@@ -29,7 +29,7 @@ const tauriScript: Record<string, unknown[]> = {};
   },
 };
 
-const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE, shownPath, wideFolder, wideWarning, wideAnswer, pickFolderChecked, tauriFolderIO, NO_FOLDER_PICKER_MSG } = await import('../src/local/access');
+const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE, shownPath, wideFolder, wideWarning, wideAnswer, pickFolderChecked, tauriFolderIO, noFolderPicker } = await import('../src/local/access');
 const { ACCESS_KEPT, ACCESS_KEPT_NO_GATE, OpenAttempts, ProjectOpener, detachedMessage } = await import('../src/opening');
 
 // ---------------------------------------------------------------- the refusal
@@ -453,7 +453,7 @@ eq('S1 shownPath: direction, invisible and control characters removed', shownPat
   {
     const f = fakePick(['unsupported'], []);
     eq('pick: iPadOS / Android – no folder dialog: told so, nothing picked', [await pickFolderChecked(f.io, t), f.log, f.refsAsked()], [null, ['pick:D:\\Scénáře', 'unsupported'], 0]);
-    eq('pick: … the message', NO_FOLDER_PICKER_MSG, 'Na tomto zařízení zatím nejde vybrat složku. Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).');
+    eq('pick: … the message', [noFolderPicker(true), noFolderPicker(false)], ['Na tomto zařízení zatím nejde vybrat složku. Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).', 'Na tomto zařízení zatím nejde vybrat složku.']); // (without the cloud: #668)
   }
   {
     // The gate's folder dialog goes through the check too (main.ts wires pick → pickFolderChecked).

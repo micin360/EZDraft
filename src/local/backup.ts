@@ -803,7 +803,9 @@ export class WindowBackups {
 
   private noteClosed() {
     // The project it could not open (#656) was this window's: closed with it.
-    if (this.again && this.get(OPEN_PREFIX + this.again) === 'p') this.put(OPEN_PREFIX + this.again, `c${this.clock()}`);
+    // (One only the version with the cloud opens waits for it, #668.)
+    const left = this.again ? parseBackup(this.get(slotKey(this.again))) : null;
+    if (this.again && !(left && this.beyond(describe(this.again, left))) && this.get(OPEN_PREFIX + this.again) === 'p') this.put(OPEN_PREFIX + this.again, `c${this.clock()}`);
     // Closed before its project was there (a question unanswered, a slow drive): that is the window closed.
     if (this.o.track && this.restoringId) this.put(OPEN_PREFIX + this.restoringId, `c${this.clock()}`);
     const id = this.slot;

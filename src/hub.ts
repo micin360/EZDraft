@@ -836,12 +836,14 @@ export class ProjectsHub {
     const top = this.body.querySelector<HTMLElement>('.hub-top');
     const old = top?.querySelector<HTMLElement>('.hub-again') ?? null;
     const b = this.againBackup();
-    const card = b ? this.backupCard(b, true) : this.cloudLastCard();
+    // Always the same text (#668): the one there stays, with its focus.
+    const card = b ? this.backupCard(b, true) : this.cloudLastCard(old);
     // The sample is not what the user goes on with then.
     const cur = top?.querySelector<HTMLElement>('.hub-current');
     const onSample = !!cur?.contains(document.activeElement);
     if (cur) cur.hidden = !!card;
     const act = old?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
+    if (card && card === old) return;
     if (card && old) {
       old.replaceWith(card);
       if (act) card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
@@ -852,8 +854,9 @@ export class ProjectsHub {
   }
 
   /** „Pokračovat“ when the project worked on last needs the cloud this build doesn't have (#668): why it isn't there. */
-  private cloudLastCard(): HTMLElement | null {
+  private cloudLastCard(old: HTMLElement | null): HTMLElement | null {
     if (!this.host.cloudLast?.() || (this.host.current() && !this.host.sampleShown?.())) return null;
+    if (old?.querySelector('.hub-nocloud')) return old;
     const card = h('article', 'hub-card hub-continue hub-again');
     const title = h('strong', 'hub-title', NO_CLOUD_LAST);
     title.id = 'hub-nocloud-h';
@@ -1865,7 +1868,7 @@ export class ProjectsHub {
       if (sec && listed.length) sec.replaceWith(this.backupSection());
       else if (sec) sec.remove();
       else if (listed.length) lists?.prepend(this.backupSection());
-      if (inCards) {
+      if (inCards && document.activeElement !== active) {
         if (keepId) this.focusBackup(keepId, keepAct, ids);
         else (this.body.querySelector<HTMLElement>('.hub-recovery .btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
       }
