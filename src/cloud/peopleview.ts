@@ -45,6 +45,8 @@ export interface PeopleOpts {
   live?(sink: PeopleSink): void;
 }
 
+const NOT_READ = 'Seznam lidí se ještě nenačetl – změnit ho půjde, až se načte.';
+
 const WHY: Record<NotKnown, string> = {
   loading: 'Zjišťuji, s kým je projekt sdílený…',
   offline: 'Seznam lidí teď nejde ověřit – jste offline, nebo server neodpovídá.',
@@ -99,9 +101,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   const undo = h('div', 'people-undo');
   undo.hidden = true;
   undo.setAttribute('role', 'status');
-  const state = h('p', 'muted small');
+  const state = h('p', 'muted small share-state');
   state.setAttribute('role', 'status');
-  state.hidden = true;
   let busy = false;
   /** The server's list that came during a write: may be from before it, shown a moment after it (unless a newer comes). */
   let held: Person[] | null = null;
@@ -110,17 +111,18 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   const write = async (change: (now: Person[]) => Person[], resend?: string[]): Promise<boolean> => {
     if (busy) return false;
     if (!known) {
-      say.textContent = 'Seznam lidí se ještě nenačetl – změnit ho půjde, až se načte.';
+      say.textContent = NOT_READ;
       return false;
     }
     busy = true;
-    // One held from the previous write would come after this one's list.
+    // One held from the previous write is older than what this one writes – unless it fails.
     clearTimeout(heldTimer);
-    held = null;
+    const before = held;
     box.setAttribute('aria-busy', 'true');
     say.textContent = '';
     try {
       list = await opts.calls.update(change, resend);
+      if (held === before) held = null;
       render();
       return true;
     } catch (e) {
@@ -160,7 +162,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     if (busy) return void (held = now);
     clearTimeout(heldTimer);
     held = null;
-    state.hidden = true;
+    state.textContent = '';
+    if (say.textContent === NOT_READ) say.textContent = '';
     if (known && JSON.stringify(now) === JSON.stringify(list)) return;
     known = true;
     list = [...now];
@@ -169,7 +172,6 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
 
   const unknown = (why: NotKnown) => {
     state.textContent = WHY[why];
-    state.hidden = false;
   };
 
   /** Draws the rows anew; the focus stays where it was (same control, or its row's first one, or the heading). */
@@ -182,6 +184,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     if (!inRows) return;
     const row = Array.from(rows.querySelectorAll<HTMLElement>('.people-row')).find((r) => r.querySelector('.people-email')?.textContent === email);
     const same = Array.from(row?.querySelectorAll<HTMLElement>('[aria-label]') ?? []);
+    head.tabIndex = -1; // only now: a dialog would otherwise start on it
     (same.find((e) => e.getAttribute('aria-label') === label) ?? same[0] ?? head).focus();
   };
 
@@ -261,7 +264,6 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     });
   };
 
-  head.tabIndex = -1; // gets the focus of a row that went away
   box.append(head);
   if (opts.manage) {
     const add = h('div', 'people-add');

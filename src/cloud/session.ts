@@ -499,7 +499,7 @@ export class CollabSession {
    * rarely. Reported while still connecting: handled once connected (start).
    */
   /** The transport's listeners ended, the access unchanged (#566 b): connected again (as after a lost connection). */
-  private async listenAgain() {
+  async listenAgain() {
     if (this.stopped || !this.connected) return;
     this.connected = false;
     await this.transport.stop().catch(() => undefined);

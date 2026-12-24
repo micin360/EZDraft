@@ -376,11 +376,16 @@ host.close();
   let server: Person[] = [{ email: 'b@example.com', role: 'editor', status: 'pending' }];
   let sink!: PeopleSink;
   let written!: () => void;
+  let failNext = false;
   const box = peopleSection({
     people: server,
     manage: true,
     ownEmails: [],
-    calls: { update: async (change) => (await new Promise<void>((r) => (written = r)), (server = change(server))), otherProjects: async () => [] },
+    calls: { update: async (change) => {
+        await new Promise<void>((r) => (written = r));
+        if (failNext) throw new Error('x');
+        return (server = change(server));
+      }, otherProjects: async () => [] },
     live: (s) => void (sink = s),
   });
   document.body.append(box);
@@ -402,6 +407,22 @@ host.close();
   written();
   await settle(250);
   eq('#588: a list that came during a write is shown a moment after it', [...box.querySelectorAll('.people-email')].map((e) => e.textContent), ['z@example.com']);
+  // A write that fails right after it doesn't lose somebody else's change either.
+  server = [];
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'pending' }]);
+  const revoke = () => [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
+  revoke();
+  await settle();
+  sink.show([{ email: 'x@example.com', role: 'viewer', status: 'pending' }]);
+  server = [{ email: 'q@example.com', role: 'viewer', status: 'pending' }];
+  written();
+  await settle();
+  failNext = true;
+  revoke();
+  await settle();
+  written();
+  await settle(250);
+  eq('#588: a held list survives a write that failed', [...box.querySelectorAll('.people-email')].map((e) => e.textContent), ['x@example.com']);
   box.remove();
 }
 // #588: until the list is known nothing is claimed and nothing is written; what is typed stays.
@@ -430,11 +451,12 @@ host.close();
   input.focus();
   box.querySelector<HTMLButtonElement>('.people-add button')!.click();
   await settle();
-  eq('#588 people not known: no count, not „Zatím s nikým“, nothing written', [box.querySelector('h3')!.textContent, box.textContent!.includes('Zatím s nikým'), writes, state().hidden, state().textContent], ['Lidé', false, 0, false, 'Zjišťuji, s kým je projekt sdílený…']);
+  eq('#588 people not known: no count, not „Zatím s nikým“, nothing written', [box.querySelector('h3')!.textContent, box.textContent!.includes('Zatím s nikým'), writes, !state().textContent, state().textContent], ['Lidé', false, 0, false, 'Zjišťuji, s kým je projekt sdílený…']);
   sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
-  eq('#588 people known: listed, what was typed and the focus stay', [box.querySelector('h3')!.textContent, state().hidden, input.value, role.value, document.activeElement === input], ['Lidé (1)', true, 'rozepsany@exa', 'viewer', true]);
+  eq('#588 people known: listed, what was typed and the focus stay', [box.querySelector('h3')!.textContent, !state().textContent, input.value, role.value, document.activeElement === input], ['Lidé (1)', true, 'rozepsany@exa', 'viewer', true]);
   sink.show([]);
   eq('#588 people: nobody any more – now it is said', box.textContent!.includes('Zatím s nikým'), true);
+  eq('#588 people known: „ještě nenačetl“ taken back', box.querySelector('.acc-error')!.textContent, '');
   // The focused person is gone: the focus goes to the heading, never lost.
   sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }, { email: 'c@example.com', role: 'viewer', status: 'pending' }]);
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.focus();
@@ -443,7 +465,7 @@ host.close();
   sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
   eq('#588 people: the focused row went away – the focus on the heading', document.activeElement === box.querySelector('h3'), true);
   sink.unknown('offline');
-  eq('#588 people offline: said, the last list stays', [state().hidden, box.querySelectorAll('.people-row').length], [false, 1]);
+  eq('#588 people offline: said, the last list stays', [!state().textContent, box.querySelectorAll('.people-row').length], [false, 1]);
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Přidat lidi z jiného projektu…')!.click();
   await settle();
   box.querySelector<HTMLButtonElement>('.people-from button')!.click();
@@ -483,21 +505,23 @@ host.close();
   // The connection lost and back: the focus returns to the option.
   v.unknown('offline');
   eq('#588 link offline: nothing checked, said', [now(), v.el.textContent!.includes('offline')], ['---', true]);
+  (document.activeElement as HTMLElement | null)?.blur(); // as a browser does with a disabled one
   v.show('edit');
   eq('#588 link known again: shown, the focus is back', [now(), document.activeElement === radio('off')], ['edit', true]);
   // An older state that comes during the write isn't shown; the choice made meanwhile is written after it.
   let release!: () => void;
   hold = new Promise((r) => (release = r));
+  saves.length = 0;
   radio('off').click();
   await settle();
   v.show('view');
   eq('#588 link during a write: the choice stays shown', now(), 'off');
+  radio('view').click();
   radio('edit').click();
-  radio('off').click();
   release();
   hold = null;
   await settle();
-  eq('#588 link: the last choice is what was written last', [saves.at(-1), now()], ['off', 'off']);
+  eq('#588 link: the last choice is what was written last', [saves, now()], [['off', 'edit'], 'edit']);
   v.show('off');
   // Another's change that came during the write and nothing newer: shown a moment after it.
   hold = new Promise((r) => (release = r));
@@ -512,6 +536,8 @@ host.close();
   radio('off').click();
   await settle();
   eq('#588 link: a refused write – the server’s state again, said in Czech', [now(), err().includes('nepodařilo uložit'), /Missing/.test(err())], ['view', true, false]);
+  v.show('off');
+  eq('#588 link: the server has it after all – the failure is taken back', err(), '');
   v.el.remove();
 }
 

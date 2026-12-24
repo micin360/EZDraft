@@ -425,18 +425,35 @@ export async function deleteCloudProject(pid: string) {
 
 /** How long the server may take to confirm the link's change. */
 const LINK_WRITE_MS = 20_000;
+/** The number of the last choice made here per project: an older one still being tried is never written after it. */
+const linkChoice = new Map<string, number>();
 
 /**
  * Sets what the link allows – resolves only once the SERVER has it (#588). A transaction, never the device's
- * write queue: offline it fails (said) instead of waiting unseen and being sent some time later.
+ * write queue: offline it fails (said) instead of waiting unseen and being sent some time later. The document is
+ * read in it (+1 read), so an attempt still on its way when a newer change is written is refused by the server –
+ * never switches the link on again – and one given up here, or replaced by a newer choice, isn't tried again.
  */
 export async function setLinkAccess(pid: string, link: LinkAccess) {
   const { db, F } = await firebase();
-  const done = F.runTransaction(db, async (tx) => {
-    tx.update(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
-    return true;
-  });
-  if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('network timeout – server did not confirm the write');
+  const ref = F.doc(db, 'projects', pid);
+  const n = (linkChoice.get(pid) ?? 0) + 1;
+  linkChoice.set(pid, n);
+  let over = false;
+  try {
+    const done = F.runTransaction(db, async (tx) => {
+      const p = await tx.get(ref);
+      if (over || linkChoice.get(pid) !== n) throw new Error('Volbu odkazu nahradila novější.');
+      if (!p.exists()) throw new SharedGoneError();
+      tx.update(ref, { link, updatedAt: F.serverTimestamp() });
+      return true;
+    });
+    if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('network timeout – server did not confirm the write');
+  } catch (e) {
+    over = true;
+    // A newer choice (the dialog closed and opened again): that one says how it ended.
+    if (linkChoice.get(pid) === n) throw e;
+  }
 }
 
 /** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */

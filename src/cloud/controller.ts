@@ -661,6 +661,8 @@ export class CloudController {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.online) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
     await answerInvite(this.user, pid, answer);
+    // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
+    if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
 
   /** Changes of a colleague's project not sent yet from this device (asked before leaving it, D-191). */
@@ -1857,7 +1859,13 @@ export class CloudController {
         team: (t) => {
           if (info.role !== 'owner') {
             info.member = memberRole(t, this.user ?? {});
-            if ((info.member === 'admin') !== manage) return this.openShare();
+            if (!info.member) {
+              refused.add('link').add('team');
+              if (link) unknown('link', 'denied');
+              return unknown('team', 'denied');
+            }
+            if ((info.member === 'admin') !== manage)
+              return this.openShare(manage ? 'Už nejste správce projektu – sdílení teď jen vidíte.' : 'Jste správce projektu – sdílení teď můžete měnit.');
           }
           known.team = true;
           people.show(readPeople(t));
@@ -1887,13 +1895,21 @@ export class CloudController {
     start();
   }
 
-  openShare() {
+  /** `note`: why the open dialog was built anew (said, the focus on its heading). */
+  openShare(note = '') {
     const info = this.info;
     if (!info || !info.pid) return;
     // Built first, followed once shown (`open` ends what the dialog followed before).
     let follow = () => {};
     this.open((f) => {
-      f.append(h('h2', '', `Sdílet „${info.title}“`));
+      const head = h('h2', '', `Sdílet „${info.title}“`);
+      f.append(head);
+      if (note) {
+        f.append(h('p', 'muted small', note));
+        head.tabIndex = -1;
+        head.setAttribute('aria-label', `Sdílet „${info.title}“. ${note}`);
+        follow = () => head.focus();
+      }
       const link = h('input', 'share-link');
       link.readOnly = true;
       link.value = shareLink(info.pid!);
@@ -1913,7 +1929,7 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
-      const linkView = manage ? linkSection((v) => setLinkAccess(info.pid!, v)) : null;
+      const linkView = manage ? linkSection((v) => setLinkAccess(info.pid!, v), (m) => void notify(m)) : null;
       if (linkView) {
         f.append(linkView.el);
         if (info.role === 'owner') f.append(
@@ -1946,7 +1962,13 @@ export class CloudController {
               },
               peopleOf: (id) => readTeam(id, true, true).then(readPeople),
             },
-            live: (sink) => (follow = () => this.followShare(info, manage, linkView, sink)),
+            live: (sink) => {
+              const focus = follow;
+              follow = () => {
+                focus();
+                this.followShare(info, manage, linkView, sink);
+              };
+            },
           }),
         );
       }

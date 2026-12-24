@@ -34,12 +34,13 @@ const OPTIONS: readonly [LinkAccess, string][] = [
 /** The server's state seen while a write ran may be older than the write: shown only this long after it. */
 export const AFTER_WRITE_MS = 1_000;
 
-export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<LinkAccess> {
+/** `unseen`: a choice failed after the dialog was closed – never only written into it. */
+export function linkSection(save: (v: LinkAccess) => Promise<void>, unseen?: (message: string) => void): LiveView<LinkAccess> {
   const el = document.createElement('fieldset');
   const legend = document.createElement('legend');
   legend.textContent = 'Kdo má odkaz, může';
   const state = document.createElement('p');
-  state.className = 'muted small';
+  state.className = 'muted small share-state'; // empty = nothing to say (always there, so it is announced)
   state.setAttribute('role', 'status');
   const say = document.createElement('p');
   say.className = 'acc-error';
@@ -54,6 +55,8 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<Li
   /** The server's state came since the running write started. */
   let seen = false;
   let timer = 0;
+  /** The choice whose writing failed (said) – taken back when the server has it after all. */
+  let failedFor: LinkAccess | null = null;
   /** The option that had the focus when the options were disabled. */
   let lost: HTMLInputElement | null = null;
 
@@ -103,8 +106,11 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<Li
     busy = false;
     el.removeAttribute('aria-busy');
     if (failed) {
-      say.textContent = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
+      const text = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
+      say.textContent = text;
       say.hidden = false;
+      failedFor = wrote;
+      if (!el.isConnected || el.closest('dialog')?.open === false) unseen?.(text);
       return settled();
     }
     // Written. What came from the server meanwhile may be from before it (its own state follows in a moment)
@@ -138,7 +144,6 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<Li
   const unknown = (why: NotKnown) => {
     server = null;
     state.textContent = WHY[why];
-    state.hidden = false;
     paint();
   };
   unknown('loading');
@@ -147,7 +152,8 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>): LiveView<Li
     show(now) {
       server = now;
       seen = true;
-      state.hidden = true;
+      state.textContent = '';
+      if (!busy && now === failedFor) say.hidden = true;
       if (busy) paint();
       else settled();
     },

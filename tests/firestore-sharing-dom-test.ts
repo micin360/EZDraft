@@ -1,12 +1,13 @@
 // #588: the sharing dialog of the real CloudController over the in-memory Firestore, in a browser DOM: the
 // link and the people as the server has them, whoever changes them (another Správce, another device of the same
 // account), with the dialog open or closed; offline; the last access; no English error in the status bar.
-import { settle } from './dom-setup';
+import { holdLongTimers, settle } from './dom-setup';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { auth, bytes, cache, denyRead, docListened, docListening, firebase, reads, rules, store, tellDocs, txFail } from './fakes/firebase';
+import { auth, bytes, cache, denyRead, docListened, docListening, firebase, reads, rules, store, tellDocs, txFail, txGate } from './fakes/firebase';
 import { SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
+import { shareKey, putDoc } from '../src/local/db';
 import { newProject, type Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -145,6 +146,8 @@ for (const by of sides) {
           }
           if (shows(who) !== to) bad.push(`${at}: ukazuje ${shows(who)}`);
           // … and switching it off there really switches it off, whatever it was.
+          // (Also when the dialog says „Nikdo“ and the server has something else it wasn't told of yet.)
+          if (to === 'off') store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'edit' });
           pick(who, 'off');
           await settle();
           if (link() !== 'off') bad.push(`${at}: nejde vypnout`);
@@ -220,11 +223,72 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   await settle();
   txFail.code = null;
   eq('switching off fails: the server’s state shown, said in Czech', [shows(owner), link(), say(owner).includes('Nastavení odkazu se nepodařilo uložit'), /Failed to/.test(say(owner))], ['view', 'view', true, false]);
+  connectivity.report(false);
+  eq('the device offline while the dialog is open: not known', shows(owner), '?');
+  connectivity.report(true);
+  await settle();
+  eq('… and back online', shows(owner), 'view');
   denyRead.add(`teams/${pid}`);
   tellDocs();
   denyRead.delete(`teams/${pid}`);
   eq('the people refused: said', say(owner).includes('Seznam lidí už nemůžete zobrazit'), true);
   close(owner);
+}
+
+// A slow network: the server doesn't answer; a write given up, replaced or failed after closing.
+{
+  const timers = holdLongTimers(9_000);
+  cache.on = true;
+  owner.ctrl.openShare();
+  await settle();
+  eq('no answer yet: still loading', say(owner).includes('Zjišťuji, jak je odkaz'), true);
+  timers.runHeld();
+  eq('no answer for long: said', [shows(owner), say(owner).includes('Teď nejde zjistit, jak je odkaz nastavený')], ['?', true]);
+  cache.on = false;
+  tellDocs();
+  eq('answered after all: shown', shows(owner), 'view');
+  const gate = () => {
+    let open!: () => void;
+    txGate.p = new Promise((r) => (open = r));
+    return () => {
+      txGate.p = null;
+      open();
+    };
+  };
+  let release = gate();
+  pick(owner, 'edit');
+  await settle();
+  timers.runHeld();
+  await settle();
+  eq('a write not confirmed in time: said', [shows(owner), say(owner).includes('Nastavení odkazu se nepodařilo uložit')], ['view', true]);
+  txGate.p = null;
+  pick(owner, 'off');
+  await settle();
+  release();
+  await settle();
+  eq('… its late attempt never switches the link on again', [link(), shows(owner)], ['off', 'off']);
+  release = gate();
+  pick(owner, 'edit');
+  await settle();
+  txGate.p = null;
+  close(owner);
+  owner.ctrl.openShare();
+  await settle();
+  pick(owner, 'off');
+  await settle();
+  release();
+  await settle();
+  eq('replaced by a choice in the dialog opened again: never written, nothing said', [link(), shows(owner), alerts.splice(0)], ['off', 'off', []]);
+  await setLinkAccess(pid, 'view');
+  release = gate();
+  pick(owner, 'off');
+  await settle();
+  close(owner);
+  timers.runHeld();
+  await settle();
+  eq('failed after the dialog was closed: said in a message', [alerts.length, alerts.splice(0).join().includes('Nastavení odkazu se nepodařilo uložit')], [1, true]);
+  release();
+  await settle();
 }
 
 // The Správce's right to manage goes with the dialog open; the menu follows, also when removed.
@@ -236,10 +300,42 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   await F.updateDoc(team(), { roles: { 'b@example.com': 'editor', 'd@example.com': 'viewer' } });
   await settle();
   eq('no longer a Správce: nothing to change in the dialog nor in the menu', [items(), radios(admin).length, !!admin.dlg.querySelector('.people-input')], [false, 0, false]);
+  eq('… said, the focus on the heading', [say(admin).includes('Už nejste správce'), document.activeElement === admin.dlg.querySelector('h2')], [true, true]);
   await F.updateDoc(team(), { roles: { 'b@example.com': 'admin', 'd@example.com': 'viewer' } });
   await settle();
   eq('a Správce again: both back', [items(), radios(admin).length, shows(admin)], [true, 3, 'view']);
   close(admin);
+}
+
+// Open through the link, then invited and accepted in Projects: the role is the new one without opening it again.
+// And opened offline as a Správce the device remembers, who isn't one any more.
+{
+  const who = sides[3];
+  await who.ctrl.leave();
+  auth.uid = ADMIN.uid;
+  auth.email = ADMIN.email;
+  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'edit', visitors: [ADMIN.uid] });
+  store.set(`teams/${pid}`, { people: ['b@example.com'], roles: { 'b@example.com': 'admin' }, joined: [], declined: [] });
+  store.set(`invites/${pid}~b@example.com`, { pid, to: 'b@example.com', from: OWNER.email, title: 'Film' });
+  const offered = () => who.ctrl.shareMenuItems().some((i) => i.label === 'Sdílení…');
+  await who.ctrl.openCloud(pid);
+  eq('through the link: no „Sdílení…“', offered(), false);
+  await who.ctrl.answerInvite(pid, 'joined');
+  await settle(20);
+  eq('the invitation accepted: „Sdílení…“ is there', offered(), true);
+  await who.ctrl.leave();
+  store.set(`teams/${pid}`, { people: [], roles: {}, joined: [], declined: [] });
+  connectivity.report(false);
+  await putDoc({ key: shareKey(ADMIN.uid, pid), info: { info: { id: pid, title: 'Film', owner: OWNER.uid, ownerName: 'Alena', link: 'edit', updatedAt: 0, people: [], member: 'admin' }, role: 'editor' } });
+  await who.ctrl.openCloud(pid);
+  connectivity.report(true);
+  await settle(20);
+  eq('remembered as a Správce, the server says none: „Sdílení…“ goes', offered(), false);
+  await who.ctrl.leave();
+  auth.uid = OWNER.uid;
+  auth.email = OWNER.email;
+  store.set(`teams/${pid}`, { people: ['b@example.com'], roles: { 'b@example.com': 'admin' }, joined: ['b@example.com'], declined: [] });
+  store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), visitors: [] });
 }
 
 // Removed while connected: the refused listeners never show the SDK's English text (now with the rules of B).
