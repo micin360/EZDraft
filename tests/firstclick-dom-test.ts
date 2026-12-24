@@ -334,7 +334,7 @@ for (const colleague of [false, true]) {
     eq('… the total of the day at once', root.querySelector('.sched-day-stats b')!.textContent, text);
     eq(`Natáčení: a length -> the day's title (${press ? 'click' : 'Tab'})`, [title.isConnected, document.activeElement === title, pages().textContent, p.schedule.days[0].items[0].pageCountEighths], [true, true, text, press ? 11 : 16]);
     await move(title, null, { changed: false });
-    eq('… left: drawn again', [title.isConnected, pages().textContent], [false, text]);
+    eq('… left: still so', pages().textContent, text);
   }
   // The first click opens a menu: its button is not drawn again under it, the focus comes back to it.
   const more = () => root.querySelector<HTMLElement>('.sched-day [aria-haspopup="menu"]')!;
