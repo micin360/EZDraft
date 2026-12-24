@@ -133,6 +133,16 @@ for (const [ca, cb] of [
         blk(p, 'a1').type = 'note';
         blk(p, 's1').synopsis = 'Ráno';
       }, (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1]), (p, n) => eq(n, [blk(p, 'a1').type, blk(p, 's1').synopsis, recs(p)], ['note', 'Ráno', []]));
+      // #624: the plot line / the dual mark of a line joined to another one or deleted there.
+      const s2Joined = (p: Project) => ((blk(p, 'a3').text += blk(p, 's2').text), drop(p, 's2'));
+      run('a plot line × the heading joined to the line before', (p) => (blk(p, 's2').color = 'a'), s2Joined, (p, n) =>
+        eq(n, [blk(p, 'a3').text, blk(p, 'a3').color ?? '', recs(p), placeLabel(p, p.mergeConflicts![0])], ['Venku prší.EXT. ULICE - NOC', '', [['deleted', 's2', 'color', 'a']], 'Scéna „EXT. ULICE - NOC“ · dějová linka']));
+      run('a plot line and an edit × joined', (p) => ((blk(p, 's2').color = 'a'), (blk(p, 's2').text = 'EXT. ULICE - RÁNO')), s2Joined, (p, n) =>
+        eq(n, [blk(p, 'a3').text, recs(p)], ['Venku prší.EXT. ULICE - RÁNO', [['deleted', 's2', 'color', 'a']]]));
+      run('a plot line × deleted', (p) => (blk(p, 's2').color = 'a'), (p) => drop(p, 's2'), (p, n) => eq(n, recs(p), [['deleted', 's2', 'color', 'a']]));
+      run('a dual mark × the cue joined', (p) => Object.assign(blk(p, 'a2'), { type: 'character', dual: 1 }), (p) => ((blk(p, 'a1').text += blk(p, 'a2').text), drop(p, 'a2')), (p, n) =>
+        eq(n, [recs(p), placeLabel(p, p.mergeConflicts![0])], [[['deleted', 'a2', 'dual', 'ano']], 'Postava „Jde k oknu.“ ve scéně „INT. BYT - DEN“ · dvojitý dialog']));
+      run('a plot line × moved: it goes along, no record', (p) => (blk(p, 's2').color = 'a'), (p) => void p.blocks.unshift(...p.blocks.splice(4, 2)), (p, n) => eq(n, [blk(p, 's2').color, recs(p)], ['a', []]));
       run('synopsis × the scene deleted', (p) => (blk(p, 's2').synopsis = 'Večer'), (p) => drop(p, 's2', 'b1'), (p, n) => eq(n, recs(p), [['deleted', 's2', 'synopsis', 'Večer']]));
       run('edited × put into the stash', (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => {
         const x = blk(p, 'a2');
@@ -611,6 +621,60 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     push(b.e, p);
     converge(a.e, b.e);
     eq(n('words taken away over an unread deletion: no record'), recs(a.e.read(base())), []);
+  }
+  // #624: a plot line set over an unread deletion; a collaborator's one deleted unread; one taken away; Zpět.
+  for (const joined of [false, true]) {
+    const away = (p: Project) => (joined && (blk(p, 'a3').text += blk(p, 's2').text), drop(p, 's2'));
+    const what = joined ? 'joined' : 'deleted';
+    {
+      const { a, b } = pair(ca, cb);
+      const p = clone(b.e.read(base()));
+      change(a.e, away);
+      send(a.e, b.e);
+      blk(p, 's2').color = 'a';
+      push(b.e, p);
+      push(b.e, p);
+      converge(a.e, b.e);
+      eq(n(`a plot line over an unread one ${what}`), [recs(a.e.read(base())), all(a.e) === all(b.e)], [[['deleted', 's2', 'color', 'a']], true]);
+    }
+    {
+      const { a, b } = pair(ca, cb);
+      const p = clone(a.e.read(base()));
+      change(b.e, (q) => (blk(q, 's2').color = 'a'));
+      send(b.e, a.e);
+      away(p);
+      push(a.e, p);
+      converge(a.e, b.e);
+      eq(n(`${what} over an unread plot line`), [recs(a.e.read(base())), all(a.e) === all(b.e)], [[['deleted', 's2', 'color', 'a']], true]);
+    }
+    {
+      const { a, b } = pair(ca, cb);
+      change(a.e, (p) => (blk(p, 's2').color = 'a'));
+      converge(a.e, b.e);
+      change(b.e, (p) => delete blk(p, 's2').color);
+      change(a.e, away);
+      converge(a.e, b.e);
+      eq(n(`a plot line taken away × ${what}: no record`), recs(a.e.read(base())), []);
+    }
+    {
+      const { a, b } = pair(ca, cb);
+      change(b.e, (p) => (blk(p, 's2').color = 'a'));
+      converge(a.e, b.e);
+      change(a.e, away);
+      converge(a.e, b.e);
+      eq(n(`a plot line seen, then ${what}: no record`), recs(a.e.read(base())), []);
+    }
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    const was = clone(a.e.read(base())).blocks;
+    change(b.e, (p) => (blk(p, 's2').color = 'a'));
+    change(a.e, (p) => drop(p, 's2'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (p.blocks = clone(was)));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a plot line × deleted, taken back: it is there, the record gone'), [blk(p, 's2').color, recs(p), all(a.e) === all(b.e)], ['a', [], true]);
   }
   // A synopsis written into a scene whose deletion is not read yet; a collaborator's one deleted unread.
   {
@@ -2125,6 +2189,114 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const q = a.e.read(base());
     eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', T[T.length - 2]]], true]);
+  }
+  // The same, more of it taken there: it stays where it was written.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 3, 'n1');
+    const p = clone(a.e.read(base()));
+    const at = T.length - 2;
+    p.textMarks = [{ blockId: 'a2', start: at, end: at + 1, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+    a.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
+    a.e.pushData(p);
+    change(b.e, (x) => {
+      blk(x, 'a2').text = T.slice(0, 5);
+      x.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(5) });
+    });
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n('a footnote on a character joined again, the other end goes'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', T[T.length - 2]]], true]);
+  }
+  // Two splits read by a third one before a word both of them had taken along: the end is there once.
+  {
+    const { a, b } = pair(ca, cb);
+    const [c, d] = [dev(3), dev(4)];
+    for (const x of [c, d]) {
+      send(a.e, x.e);
+      x.e.read(base());
+    }
+    change(c.e, (p) => (blk(p, 'a2').text = 'Jde k velkému oknu.'));
+    for (const x of [a, b]) {
+      send(c.e, x.e);
+      x.e.read(base());
+    }
+    const seen = [a, b].map((x) => x.out.length);
+    [a, b].forEach((x, i) =>
+      change(x.e, (p) => {
+        const t = blk(p, 'a2').text;
+        blk(p, 'a2').text = t.slice(0, 3 + 2 * i);
+        p.blocks.splice(3, 0, { id: `n${i}`, type: 'action', text: t.slice(3 + 2 * i) });
+      }));
+    [a, b].forEach((x, i) => x.out.slice(seen[i]).forEach((u) => Y.applyUpdate(d.e.doc, u, REMOTE_ORIGIN)));
+    d.e.read(base());
+    send(c.e, d.e);
+    eq(n('two splits before a word they took along'), [texts(d.e.read(base())).join(' ').split('oknu').length - 1, texts(d.e.read(base())).join(' ').split('velkému').length - 1], [1, 1]);
+  }
+  // Split here and its first part deleted; split by the other one: the end is there once at the first read.
+  {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    change(a.e, (p) => drop(p, 'a1'));
+    cutAt(b.e, 11, 'n2');
+    send(b.e, a.e);
+    eq(n('split by two, the first part deleted: at the first read'), texts(a.e.read(base())).join(' ').split('postele').length - 1, 1);
+    converge(a.e, b.e);
+    eq(n('… and then'), [texts(a.e.read(base())).join(' ').split('postele').length - 1, all(a.e) === all(b.e)], [1, true]);
+  }
+  // Split by two; one has read the other's end, which took more, and deletes what is left of the paragraph; there it
+  // is joined again meanwhile: the end is told.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => {
+      blk(p, 'a2').text = T.slice(0, 3);
+      p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: T.slice(3) });
+    });
+    change(b.e, (p) => {
+      blk(p, 'a2').text = T.slice(0, 1);
+      p.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(1) });
+    });
+    send(b.e, a.e);
+    a.e.read(base());
+    change(a.e, (p) => drop(p, 'a2'));
+    change(b.e, (p) => {
+      drop(p, 'n2');
+      blk(p, 'a2').text = T;
+    });
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('the end joined again in a paragraph deleted there'), [[...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ').includes('oknu'), all(a.e) === all(b.e)], [true, true]);
+  }
+  // Cleared, put into the stash there; a third one put the clearing into the stash; then taken back here.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    set(b.e, '');
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => stash(p, 'a2'));
+    send(a.e, c.e);
+    c.e.read(base());
+    set(b.e, T);
+    converge(a.e, b.e, c.e);
+    const p = b.e.read(base());
+    eq(n('taken back, the older clearing in the stash already'), [places(p, 'oknu').length > 0, all(a.e) === all(b.e), all(b.e) === all(c.e)], [true, true, true]);
+  }
+  // Written over here; there the next one joined to it (read here), then moved: what was joined stays in the script.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => {
+      blk(p, 'a2').text += 'Venku prší.';
+      drop(p, 'a3');
+    });
+    change(b.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    send(a.e, b.e);
+    b.e.read(base());
+    change(a.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], ['Usne.Venku prší.', true]);
   }
   // Split and joined again, then written over or a word of it deleted: what was taken away never comes back.
   const back2 = (e: SyncEngine) => splitJoin(e, 3, 'n1');
