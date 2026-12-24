@@ -12,6 +12,7 @@ import { detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, 
 import { avatar } from './bibleview';
 import { stripInvisible } from './shorttext';
 import { reveal } from './navigate';
+import { typingTarget } from './focusreturn';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { afterClick, focusView } from './leftbehind';
 import {
@@ -92,8 +93,8 @@ export class SceneBreakdown {
   private lastKey = '';
   /** A change came while a name was being written. */
   private pending = false;
-  /** The name written into „Přidat položku…“, not added yet (kept when the panel is drawn), and its project. */
-  private newName: { project: Project; text: string } | null = null;
+  /** The names written into „Přidat položku…“ of the scenes, not added yet (kept when the panel is drawn), and their project. */
+  private newNames: { project: Project; of: Map<string, string> } | null = null;
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
   private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 
@@ -101,6 +102,10 @@ export class SceneBreakdown {
     private panel: HTMLElement,
     private host: BreakdownHost,
   ) {
+    // A key held on „×“ never goes on to the button that got the focus after it.
+    panel.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLButtonElement) e.preventDefault();
+    });
     // What waited for a field: drawn once it is left (#653).
     panel.addEventListener('focusout', () => setTimeout(() => this.pending && this.refresh(), 0));
   }
@@ -129,7 +134,7 @@ export class SceneBreakdown {
   private drawnScene = '';
 
   private writing(): boolean {
-    const a = document.activeElement;
+    const a = typingTarget(); // (the palette open over the field counts – #535)
     return !!a && this.panel.contains(a) && a.matches('input:not([type="checkbox"]), select');
   }
 
@@ -445,8 +450,10 @@ export class SceneBreakdown {
     input.placeholder = 'Přidat položku…';
     input.setAttribute('aria-label', 'Název položky');
     const project = this.host.project();
-    if (this.newName?.project === project) input.value = this.newName.text;
-    input.addEventListener('input', () => (this.newName = { project, text: input.value }));
+    if (this.newNames?.project !== project) this.newNames = { project, of: new Map() };
+    const names = this.newNames.of;
+    input.value = names.get(scene.id) ?? '';
+    input.addEventListener('input', () => names.set(scene.id, input.value));
     const dl = h('datalist');
     dl.id = 'bd-add-list';
     const fill = () => {
@@ -468,7 +475,7 @@ export class SceneBreakdown {
       if (!name) return;
       const catId = cat.value;
       this.lastCat = catId;
-      this.newName = null;
+      names.delete(scene.id);
       this.step((q) => {
         const c = catInfo(catId, q.bible);
         if (!c) return false;

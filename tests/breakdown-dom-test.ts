@@ -40,6 +40,8 @@ const original = text();
 let ro = false;
 const said: string[] = [];
 let panelOpen = false;
+/** The scene with the caret. */
+let cur = 0;
 // The step as the app records it (main.ts bdStep): a side-only step of the script's history.
 const step = (f: (q: Project) => boolean) => {
   if (ro) return false;
@@ -70,7 +72,7 @@ const exported: unknown[] = [];
 const bd = new SceneBreakdown(panel, {
   project: () => p,
   scenes,
-  currentScene: () => 0,
+  currentScene: () => cur,
   step,
   openInBible: () => {},
   showPanel: (o) => {
@@ -271,8 +273,24 @@ eq('the sheet: PDF and CSV of the scene and of the script', exported, [['pdf', '
   const again = panel.querySelector<HTMLInputElement>('.bd-add input')!;
   eq('#653 … left: drawn, the name written stays', [heading(), again === input, again.value, document.activeElement?.textContent], ['EXT. LES - NOC', false, 'Rozeps', 'Přidat']);
   eq('… scrolled where it was', panel.querySelector('.bd-body')!.scrollTop, 40);
-  again.value = '';
-  again.dispatchEvent(new Event('input', { bubbles: true }));
+  cur = -1;
+  bd.refresh();
+  cur = 0;
+  bd.refresh();
+  eq('… back in the scene: the name is there', panel.querySelector<HTMLInputElement>('.bd-add input')!.value, 'Rozeps');
+  const blocksWas = ed.getBlocks();
+  ed.applyExternal([{ id: 's0', type: 'scene', text: 'INT. PŮDA' }, ...blocksWas]);
+  bd.refresh();
+  eq('#653 … another scene: never its name', panel.querySelector<HTMLInputElement>('.bd-add input')!.value, '');
+  ed.applyExternal(blocksWas);
+  bd.refresh();
+  btnOf('Přidat').focus();
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  btnOf('Přidat').dispatchEvent(held);
+  eq('#653 … a held Enter presses no other button', held.defaultPrevented, true);
+  const again2 = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  again2.value = '';
+  again2.dispatchEvent(new Event('input', { bubbles: true }));
   // Its own „×“: the focus stays in the panel (Esc closes it).
   p.bible.links.push({ sceneId: 's1', entityId: auto.id } as never);
   bd.refresh(true);

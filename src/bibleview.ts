@@ -137,6 +137,8 @@ export class BibleView {
   private asking: Draft | null = null;
   /** The field of the entry written in last and its caret. */
   private caret: { id: string; field: string; at: [number, number] | null } | null = null;
+  /** Whether the detail was drawn read-only. */
+  private drawnRo = false;
   private saveBar: { bar: HTMLElement } | null = null;
   visible = false;
 
@@ -193,10 +195,7 @@ export class BibleView {
     });
     // The field written in last and its caret: „Zrušit“ of the question about unsaved edits goes back there (#655).
     this.detailEl.addEventListener('focusout', (ev) => {
-      const t = ev.target as HTMLElement;
-      if (!t.dataset.field || !this.draft) return;
-      const text = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
-      this.caret = { id: this.draft.id, field: t.dataset.field, at: text ? [t.selectionStart ?? 0, t.selectionEnd ?? 0] : null };
+      this.noteField(ev.target as HTMLElement);
     });
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
@@ -252,13 +251,22 @@ export class BibleView {
     if (!this.visible) return;
     // Under the question about the edits (#655) nothing is drawn: they stay as they are, drawn after the answer.
     if (this.asking && this.draft === this.asking && this.draftOf === this.host.project()) return;
+    // A collaborator gave the entry being edited another kind: its tab follows, the edits stay (#655).
+    const e = this.entityOf(this.draft);
+    if (e && e.id === this.selected && this.isDirty()) this.tab = e.kind;
     const drawn = this.left.mark(); // before the list is drawn: the neighbours are in it
     this.renderTabs();
     this.renderCategories();
     this.renderSuggestions();
     if (drawn) return;
     this.renderList();
-    if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+    // Read-only began or ended: the field with the focus follows too, the caret stays in it (#655).
+    const a = document.activeElement;
+    if (this.drawnRo !== this.host.readOnly() && a instanceof HTMLElement && a.dataset.field && this.detailEl.contains(a)) {
+      this.noteField(a);
+      this.renderDetail();
+      this.backToField();
+    } else if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
     else syncActive(this.detailEl);
   }
 
@@ -407,6 +415,12 @@ export class BibleView {
     } else if (!refused) this.backToField();
     this.refresh(); // what came while the question was open
     return false;
+  }
+
+  private noteField(t: HTMLElement) {
+    if (!t.dataset.field || !this.draft) return;
+    const text = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
+    this.caret = { id: this.draft.id, field: t.dataset.field, at: text ? [t.selectionStart ?? 0, t.selectionEnd ?? 0] : null };
   }
 
   /** The focus and the caret back in the field written in last. */
@@ -589,7 +603,7 @@ export class BibleView {
       d.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
       return;
     }
-    const ro = this.host.readOnly();
+    const ro = (this.drawnRo = this.host.readOnly());
     if (this.draft?.id !== e.id) this.keepGoneDraft();
     // (Not edited, of a project closed meanwhile: the entry of this one.)
     // (Read-only now: edits not saved stay to be copied, never dropped quietly – #655.)
@@ -613,7 +627,8 @@ export class BibleView {
     const follow = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, f: Exclude<DraftField, 'images'>, after?: () => void) => {
       el.dataset.field = f;
       const theirs = () => {
-        const x = this.draft === dr ? this.entityOf(dr) : undefined;
+        // An edited one is never overwritten, also after it was drawn again with the edit in it (#655).
+        const x = this.draft === dr && this.orig && sameField(dr, this.orig, f) ? this.entityOf(dr) : undefined;
         return x && toDraft(x, this.bible)[f];
       };
       followProject(

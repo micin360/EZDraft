@@ -283,6 +283,39 @@ function setup() {
     t.root.remove();
   }
   {
+    // Read-only begins and ends with the caret in the field: it follows, the text and the caret stay.
+    const t = await writing();
+    ro = true;
+    t.bv.refresh();
+    const f = () => t.input('Jméno') as HTMLInputElement;
+    eq('#655 read-only under the caret: to be copied, the caret stays', [f().value, f().readOnly, t.at()], ['HANA B', true, [true, 2, 3]]);
+    // A collaborator's edit of the same field never takes it away.
+    t.q.bible.entities[0].name = 'OD KOLEGY';
+    t.bv.refresh();
+    eq('#655 … nor does a collaborator’s edit of the same field', [f().value, t.bv.isDirty()], ['HANA B', true]);
+    ro = false;
+    t.bv.refresh();
+    eq('… and back', [f().value, f().readOnly, t.at()], ['HANA B', false, [true, 2, 3]]);
+    // The same drawn again, entered again.
+    t.other().focus();
+    t.bv.refresh();
+    t.q.bible.entities[0].name = 'ZASE KOLEGA';
+    t.bv.refresh();
+    f().focus();
+    t.bv.refresh();
+    eq('#655 an edited field entered after a collaborator’s edit: the edit stays', [f().value, t.bv.isDirty()], ['HANA B', true]);
+    t.root.remove();
+  }
+  {
+    // A collaborator gives the entry another kind: the tab follows, the edits stay.
+    const t = await writing();
+    t.other().focus();
+    t.q.bible.entities[0].kind = 'prop';
+    t.bv.refresh();
+    eq('#655 another kind meanwhile: the edits stay on the screen', [t.input('Jméno')?.value, t.bv.isDirty(), t.root.querySelector('.bible-tab[aria-selected="true"]')?.textContent?.endsWith('(1)')], ['HANA B', true, true]);
+    t.root.remove();
+  }
+  {
     // A rate that is no number: the focus in it, not in the field written in last.
     const t = await writing();
     const rate = t.detail().querySelector<HTMLInputElement>('input[name="dayRate"]')!;

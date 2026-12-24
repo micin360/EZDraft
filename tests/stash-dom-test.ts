@@ -396,7 +396,12 @@ const before = texts();
     add('Při mezerníku');
     view.refresh();
     const still = btn.isConnected;
+    // The mouse pressed meanwhile: the key's release alone draws nothing.
+    btn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     btn.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }));
+    await settle();
+    eq('… nor under the mouse still pressed', btn.isConnected, true);
+    btn.dispatchEvent(new Event('pointerup', { bubbles: true }));
     await settle();
     eq('#653 the space bar held: drawn after its release', [still, btn.isConnected], [true, false]);
   }
