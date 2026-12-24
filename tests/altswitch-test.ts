@@ -76,7 +76,7 @@ const write = (p: Project, v: Version | null, id = 'a2') => {
   Object.assign(blk(p, id), { type: v.type, text: v.text });
   const by = groupMarks(p.textMarks);
   by.set(id, v.fm ?? []);
-  p.textMarks = flatMarks(by);
+  p.textMarks = flatMarks(by, p.blocks);
 };
 const next = (p: Project) => write(p, cycleAlt(p, marked(p), 1));
 const take = (id: string) => (p: Project) => write(p, promoteAlt(p, marked(p), id));
@@ -185,7 +185,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       {
         // A footnote on the text put away, written there meanwhile.
         const foot = { s: 9, e: 10, k: 'footnote', n: { id: 'n2', text: 'Okno do dvora' } } as Span;
-        const { p } = two([alt('v0', V[0], 0)], [next], [(p) => (p.textMarks = flatMarks(new Map([['a2', [foot]]])))]);
+        const { p } = two([alt('v0', V[0], 0)], [next], [(p) => (p.textMarks = flatMarks(new Map([['a2', [foot]]]), p.blocks))]);
         eq(n('a footnote written meanwhile: with the version put away'), [blk(p).text, altsFor(p, 'a2')[0]?.fm?.[0]?.n?.text, count(p, 'do dvora')], [V[0], 'Okno do dvora', 1]);
       }
       {
