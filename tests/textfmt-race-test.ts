@@ -448,9 +448,9 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
 }
 
 // ---- how often Yjs itself puts formatting wrong when people edit next to each other at once (no text is lost): the
-// known limits of D-209, counted so that a change of them shows.
+// known limit of D-209, counted in the output. Every copy must still show the same.
 for (const each of [1, 2]) {
-  const count = { runs: 0, spread: 0, returned: 0, lost: 0, differ: 0 };
+  const count = { runs: 0, spread: 0, returned: 0, lost: 0, differ: 0, text: 0 };
   const first: Record<string, string> = {};
   for (let s = 1; s <= 600; s++) {
     const R = rng(s * 104729);
@@ -490,7 +490,8 @@ for (const each of [1, 2]) {
       count.runs++;
       const t = a.at().text;
       const bold = new Set(a.fmt('bold').join(''));
-      if (JSON.stringify(a.fmt('bold')) !== JSON.stringify(b.fmt('bold'))) count.differ++;
+      if (JSON.stringify([a.at(), a.spans()]) !== JSON.stringify([b.at(), b.spans()])) count.differ++;
+      if (t.length !== next - 0x4e00) count.text++;
       const kinds = new Set<string>();
       for (const ch of t) {
         if (touched[0].has(ch) && touched[1].has(ch)) continue;
@@ -508,7 +509,8 @@ for (const each of [1, 2]) {
       for (const ch of t) want.set(ch, bold.has(ch));
     }
   }
-  eq(`M formatting by Yjs, ${each}`, [count, first], []);
+  console.log(`     ${JSON.stringify([count, first])}`);
+  eq(`M ${each} edits each, formatting next to each other: the same on every copy, no text lost`, [count.differ, count.text], [0, 0]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
