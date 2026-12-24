@@ -134,6 +134,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
+import { captureFocus, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -5270,8 +5271,11 @@ for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]
 const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 let palette: CommandPalette | null = null;
 let paletteLoading: Promise<CommandPalette> | null = null;
-/** Where the focus goes back when the palette closes: the caret in the script, else the focused element. */
-let paletteReturn: { range: Range | null; el: HTMLElement | null } = { range: null, el: null };
+/**
+ * Where the focus goes back when the palette closes: the caret in the script, else the focused element with its
+ * caret / selection (#535 – an Odkladiště item or a note's text got its caret at the start by focus() alone).
+ */
+let paletteReturn: { range: Range | null; el: FocusReturn | null } = { range: null, el: null };
 function loadPalette(): Promise<CommandPalette> {
   paletteLoading ??= import('./palette')
     .then(
@@ -5285,13 +5289,15 @@ function loadPalette(): Promise<CommandPalette> {
           const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const sel = window.getSelection();
           const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
-          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el };
+          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el: captureFocus() };
         },
         closed: () => {
           const { range, el } = paletteReturn;
           paletteReturn = { range: null, el: null };
-          if (range && scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreSelection(range);
-          else if (el?.isConnected && el !== document.body) el.focus();
+          if (range && scriptOnScreen(layoutOf(state.view, state.split))) {
+            releaseFocus();
+            editor.restoreSelection(range);
+          } else restoreFocus(el);
         },
         failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
       })),
