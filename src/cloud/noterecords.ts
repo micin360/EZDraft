@@ -1,0 +1,323 @@
+/**
+ * Footnotes in the shared document (#596, D-209). The mark in the text (the attribute `fn` of one character) carries
+ * only the footnote's id; what the footnote is lives in records of the document, so typing next to the mark, which
+ * makes Yjs copy or move attributes, can neither bring a deleted footnote back nor move a living one:
+ *
+ * - `fna/<key>` – the character it stands after: `[client, clock, element id, offset]`, the character's own id in the
+ *   shared text. Written by whoever adds the footnote or whose edit takes its character elsewhere (a split, a join, a move).
+ * - `fnt/<key>` – its text (the last writer wins).
+ * - `fngone/<key>` – deleted. Only ever added, so a deletion wins over any concurrent edit and over any mark left.
+ *
+ * `<key>` is the footnote's id; put back after a deletion (Zpět) it is a new issue of it: `<id>~2`, `<id>~3` …
+ *
+ * A document written before has everything in the attribute (`{ id, text }`) and no records: read as before. The first
+ * edit of an element converts its footnotes into records under `<key>|0` – apart from the ones an edit writes, which
+ * have priority: two devices converting at once write the same, and never over the other one's edit.
+ *
+ * A footnote whose character is gone although nobody deleted the footnote stays in its element, at the nearest character.
+ * Records come from collaborators: anything malformed counts as none.
+ */
+import * as Y from 'yjs';
+import { cleanFootNote, noteIdFor, type FootNote } from '../textmarks';
+
+/** The attribute of a footnote's mark. */
+export const FN_ATTR = 'fn';
+const ANCHORS = 'fna';
+const TEXTS = 'fnt';
+const GONE = 'fngone';
+/** The records of a converted footnote. */
+const BASE = '|0';
+
+/** A character of a shared text: who wrote it and its number (stable on every device). */
+export type CharId = readonly [client: number, clock: number];
+/** Characters written in one go: [client, first clock, how many]. */
+export type CharRun = readonly [client: number, clock: number, len: number];
+
+const anchors = (doc: Y.Doc) => doc.getMap<unknown>(ANCHORS);
+const texts = (doc: Y.Doc) => doc.getMap<unknown>(TEXTS);
+const gone = (doc: Y.Doc) => doc.getMap<unknown>(GONE);
+const idOf = (key: string) => key.split('~')[0];
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+const itemsOf = (yt: Y.Text): Y.Item[] => {
+  const out: Y.Item[] = [];
+  for (let it = (yt as unknown as Y.AbstractType<unknown>)._start; it; it = it.right) out.push(it);
+  return out;
+};
+const isText = (it: Y.Item): boolean => !it.deleted && it.content instanceof Y.ContentString;
+
+/** The characters of a shared text, in order. */
+export function charRuns(yt: Y.Text): CharRun[] {
+  const out: [number, number, number][] = [];
+  for (const it of itemsOf(yt)) {
+    if (!isText(it)) continue;
+    const last = out[out.length - 1];
+    if (last && last[0] === it.id.client && last[1] + last[2] === it.id.clock) last[2] += it.length;
+    else out.push([it.id.client, it.id.clock, it.length]);
+  }
+  return out;
+}
+
+/** The runs one character each. */
+export const charIds = (runs: readonly CharRun[]): CharId[] => runs.flatMap(([c, k, n]) => Array.from({ length: n }, (_, i): CharId => [c, k + i]));
+/** One character as text (a key of a map). */
+export const charKey = (c: CharId): string => `${c[0]}:${c[1]}`;
+
+/** The element (`Y.Map` of the script) a text belongs to; '' = none. */
+function blockOf(yt: Y.Text): string {
+  const m = yt.parent;
+  const id = m instanceof Y.Map ? (m as Y.Map<unknown>).get('id') : undefined;
+  return typeof id === 'string' ? id : '';
+}
+
+/** The script's texts as shown (of duplicated elements the first), by element id. */
+function shownTexts(doc: Y.Doc): Map<string, Y.Text> {
+  const out = new Map<string, Y.Text>();
+  const seen = new Set<string>();
+  for (const m of doc.getArray<unknown>('blocks').toArray()) {
+    if (!(m instanceof Y.Map)) continue;
+    const id: unknown = m.get('id');
+    if (typeof id !== 'string' || !id || seen.has(id)) continue;
+    seen.add(id);
+    const yt: unknown = m.get('text');
+    if (yt instanceof Y.Text) out.set(id, yt);
+  }
+  return out;
+}
+
+/** The key of the living issue of a footnote. */
+function liveKey(doc: Y.Doc, id: string): string {
+  const g = gone(doc);
+  let key = id;
+  for (let n = 2; g.has(key); n++) key = `${id}~${n}`;
+  return key;
+}
+
+const hasRecords = (doc: Y.Doc, key: string): boolean => anchors(doc).has(key) || anchors(doc).has(key + BASE);
+
+interface Anchor {
+  c: CharId;
+  block: string;
+  at: number;
+}
+function anchorOf(doc: Y.Doc, key: string): Anchor | null {
+  for (const k of [key, key + BASE]) {
+    const v = anchors(doc).get(k);
+    if (typeof v !== 'string') continue;
+    try {
+      const a: unknown = JSON.parse(v);
+      if (Array.isArray(a) && count(a[0]) && count(a[1]) && typeof a[2] === 'string' && count(a[3])) return { c: [a[0], a[1]], block: a[2], at: a[3] };
+    } catch {
+      /* malformed: none */
+    }
+  }
+  return null;
+}
+function textOf(doc: Y.Doc, key: string): string | undefined {
+  for (const k of [key, key + BASE]) {
+    const v = texts(doc).get(k);
+    if (typeof v === 'string') return v;
+  }
+  return undefined;
+}
+
+/** The item of a character still known in the document (deleted ones too; null = dropped with its element). */
+function itemOf(doc: Y.Doc, c: CharId): Y.Item | null {
+  if (c[1] >= Y.getState(doc.store, c[0])) return null;
+  try {
+    const it: unknown = Y.getItem(doc.store, Y.createID(c[0], c[1]));
+    return it instanceof Y.Item ? it : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A footnote of one text: where it stands; `exact` = on its own character, else that one is gone (the nearest place). */
+interface Placed {
+  key: string;
+  n: FootNote;
+  pos: number;
+  exact: boolean;
+}
+/** The footnotes with a record, by the text they are in. */
+export type NoteIndex = ReadonlyMap<Y.Text, Placed[]>;
+
+/** Where every footnote with a record is. Read once for the whole script (`readSpans` of each text takes it). */
+export function noteIndex(doc: Y.Doc): NoteIndex {
+  const out = new Map<Y.Text, Placed[]>();
+  if (!anchors(doc).size) return out;
+  const shown = shownTexts(doc);
+  const keys = new Set([...anchors(doc).keys()].map((k) => (k.endsWith(BASE) ? k.slice(0, -BASE.length) : k)));
+  for (const key of keys) {
+    if (gone(doc).has(key)) continue;
+    const a = anchorOf(doc, key);
+    const n = a && cleanFootNote({ id: idOf(key), text: textOf(doc, key) ?? '' });
+    if (!a || !n) continue;
+    const it = itemOf(doc, a.c);
+    let yt = it?.parent instanceof Y.Text && !it.parent._item?.deleted ? it.parent : null;
+    // A text of the script that isn't shown (a copy of an element): the shown one.
+    const m = yt?.parent as Y.Map<unknown> | null | undefined;
+    if (yt && m && (m._item?.deleted || (m.parent === doc.getArray('blocks') && shown.get(blockOf(yt)) !== yt))) yt = null;
+    let pos = a.at;
+    let exact = false;
+    if (yt && it) {
+      pos = 0;
+      for (const x of itemsOf(yt)) {
+        if (x === it) break;
+        if (isText(x)) pos += x.length;
+      }
+      exact = isText(it);
+      // Gone: the place it was at – right after the text before it.
+      pos = exact ? pos + a.c[1] - it.id.clock : Math.max(0, pos - 1);
+    } else yt = shown.get(a.block) ?? null;
+    if (!yt) continue;
+    const l = out.get(yt) ?? [];
+    l.push({ key, n, pos, exact });
+    out.set(yt, l);
+  }
+  return out;
+}
+
+/** The marks in a text: the key and text (of a document before records) of each, at its first character. */
+function marksIn(yt: Y.Text): { key: string; text?: string; pos: number }[] {
+  const out: { key: string; text?: string; pos: number }[] = [];
+  const seen = new Set<string>();
+  let p = 0;
+  for (const op of yt.toDelta() as { insert?: unknown; attributes?: Record<string, unknown> }[]) {
+    if (typeof op.insert !== 'string') continue;
+    const v = op.attributes?.[FN_ATTR] as { id?: unknown; text?: unknown } | null | undefined;
+    if (v && typeof v === 'object' && typeof v.id === 'string' && cleanFootNote({ id: idOf(v.id), text: '' }) && !seen.has(v.id)) {
+      seen.add(v.id);
+      out.push({ key: v.id, pos: p, ...(typeof v.text === 'string' ? { text: v.text } : {}) });
+    }
+    p += op.insert.length;
+  }
+  return out;
+}
+
+/**
+ * The footnotes of a text: the ones with a record where the record says, and those of a document before records at their
+ * mark. Two never share a character: the second one goes to the nearest free one (never lost).
+ */
+export function notesIn(yt: Y.Text, index?: NoteIndex): { key: string; n: FootNote; pos: number }[] {
+  const doc = yt.doc;
+  const text = yt.toString();
+  if (!doc || !text) return [];
+  const list = [...((index ?? noteIndex(doc)).get(yt) ?? [])];
+  for (const m of marksIn(yt)) {
+    if (gone(doc).has(m.key) || hasRecords(doc, m.key)) continue;
+    const n = cleanFootNote({ id: idOf(m.key), text: textOf(doc, m.key) ?? m.text ?? '' });
+    if (n) list.push({ key: m.key, n, pos: m.pos, exact: true });
+  }
+  list.sort((a, b) => Number(b.exact) - Number(a.exact) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const taken = new Set<number>();
+  const free = (i: number, blank: boolean) => i >= 0 && i < text.length && !taken.has(i) && (blank || !/\s/.test(text[i]));
+  const near = (from: number, blank: boolean) => {
+    for (let i = from; i >= 0; i--) if (free(i, blank)) return i;
+    for (let i = from + 1; i < text.length; i++) if (free(i, blank)) return i;
+    return -1;
+  };
+  const out: { key: string; n: FootNote; pos: number }[] = [];
+  for (const x of list) {
+    const from = Math.min(x.pos, text.length - 1);
+    let pos = x.exact && free(from, true) ? from : near(from, false);
+    if (pos < 0) pos = near(from, true);
+    if (pos < 0) continue; // more footnotes than characters
+    taken.add(pos);
+    out.push({ key: x.key, n: x.n, pos });
+  }
+  return out;
+}
+
+function setAnchor(doc: Y.Doc, key: string, c: CharId, block: string, at: number) {
+  const v = JSON.stringify([c[0], c[1], block, at]);
+  if (anchors(doc).get(key) !== v) anchors(doc).set(key, v);
+}
+
+/**
+ * Before an edit of a text from before the records (in its transaction): its footnotes get theirs. One mark in more
+ * elements (two copies of a paragraph kept): the first keeps the id, each other one the id validation shows it with.
+ */
+export function convertNotes(yt: Y.Text) {
+  const doc = yt.doc;
+  if (!doc) return;
+  const old = marksIn(yt).filter((m) => !gone(doc).has(m.key) && !hasRecords(doc, m.key));
+  if (!old.length) return;
+  const all = [...shownTexts(doc)].map(([block, t]) => ({ block, t, marks: marksIn(t), ids: charIds(charRuns(t)) }));
+  if (!all.some((x) => x.t === yt)) all.push({ block: blockOf(yt), t: yt, marks: marksIn(yt), ids: charIds(charRuns(yt)) });
+  for (const { key } of old) {
+    let first = true;
+    for (const x of all) {
+      const m = x.marks.find((k) => k.key === key);
+      if (!m || !x.ids[m.pos]) continue;
+      const k = first ? key : noteIdFor(key, `${x.block}:${m.pos}`, new Set([key]));
+      first = false;
+      if (gone(doc).has(k)) continue;
+      setAnchor(doc, k + BASE, x.ids[m.pos], x.block, m.pos);
+      if (textOf(doc, k) === undefined) texts(doc).set(k + BASE, m.text ?? '');
+    }
+  }
+}
+
+export interface NoteContext {
+  /** The footnotes the local user's project had when it last agreed with the document (id -> text). */
+  known?: ReadonlyMap<string, string>;
+  /** The footnotes the local user's project has now, anywhere (a footnote taken to another element isn't deleted). */
+  now?: () => ReadonlySet<string>;
+}
+
+/** The mark (its id only) on the character at `pos`, and on no other one of this text. */
+function mark(yt: Y.Text, key: string, pos: number) {
+  let p = 0;
+  const off: number[] = [];
+  for (const op of yt.toDelta() as { insert?: unknown; attributes?: Record<string, unknown> }[]) {
+    const len = typeof op.insert === 'string' ? op.insert.length : 1;
+    const v = op.attributes?.[FN_ATTR] as { id?: unknown } | null | undefined;
+    if (v && (v.id === key || (pos >= p && pos < p + len))) for (let i = 0; i < len; i++) off.push(p + i);
+    p += len;
+  }
+  // Taken away first: Yjs leaves a value that is only replaced behind its character.
+  for (const i of off) yt.format(i, 1, { [FN_ATTR]: null });
+  if (pos >= 0) yt.format(pos, 1, { [FN_ATTR]: { id: key } });
+}
+
+/**
+ * A footnote of the local user written: a new one, one whose character is now `c` (at `pos` of the text; -1 = a
+ * collaborator deleted that character meanwhile) or one with a new text.
+ */
+export function placeNote(yt: Y.Text, n: FootNote, c: CharId | null, pos: number, had: FootNote | undefined, moved: boolean, ctx: NoteContext): boolean {
+  const doc = yt.doc;
+  if (!doc) return false;
+  const key = liveKey(doc, n.id);
+  const seen = had?.text ?? ctx.known?.get(n.id);
+  // Deleted by a collaborator, not read here yet: the deletion wins. (One the user hadn't, put back: a new issue.)
+  if (seen !== undefined && key !== n.id && !hasRecords(doc, key)) return false;
+  let wrote = false;
+  if (seen === undefined ? textOf(doc, key) !== n.text : seen !== n.text) {
+    texts(doc).set(key, n.text);
+    wrote = true;
+  }
+  if (moved && c) {
+    setAnchor(doc, key, c, blockOf(yt), Math.max(0, pos));
+    if (textOf(doc, key) === undefined) texts(doc).set(key + BASE, n.text);
+    mark(yt, key, pos);
+    wrote = true;
+  }
+  return wrote;
+}
+
+/** A footnote the local user removed from this text (`pos` = where it stood). */
+export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
+  const doc = yt.doc;
+  if (!doc) return false;
+  const key = liveKey(doc, n.id);
+  if (ctx.now?.().has(n.id)) return false; // taken to another element (its record follows from there)
+  if (!hasRecords(doc, key)) return false; // deleted by a collaborator already
+  gone(doc).set(key, '1');
+  for (const k of [key, key + BASE]) {
+    anchors(doc).delete(k);
+    texts(doc).delete(k);
+  }
+  mark(yt, key, -1);
+  return true;
+}

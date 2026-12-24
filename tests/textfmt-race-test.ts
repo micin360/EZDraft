@@ -1,96 +1,437 @@
-// #596 – reproduction: the exact steps of the issue on two copies of a shared project.
+// Footnotes and formatting of a shared project edited by several people at once (#596, D-209): the steps of the
+// issue, deletion against a concurrent edit, splits, joins, moves, documents from before the records, Zpět / Znovu
+// and random orders (fixed seeds). Every copy is a real SyncEngine; edits go the way the app sends them (each one
+// pushed at once; before a read what is shown is pushed first – controller.ts).
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
-import { groupMarks, shift, type Span } from '../src/textmarks';
-import { newProject, type Project } from '../src/types';
+import { groupMarks, joinSpans, shift, sliceSpans, type Span } from '../src/textmarks';
+import { rebaseMarks, rebaseStep } from '../src/undorebase';
+import { newProject, type Block, type Project } from '../src/types';
 
-const p: Project = { ...newProject(), blocks: [{ id: 'a', type: 'action', text: 'vychladla.' }] };
-const NET = { net: true };
 let fails = 0;
-for (const [ca, cb] of [[1, 2], [2, 1]]) for (const before of [true, false]) for (const twoStep of [true, false]) {
-  const a = new SyncEngine();
-  const b = new SyncEngine();
-  a.doc.clientID = ca;
-  b.doc.clientID = cb;
-  a.seed(p);
-  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
-  b.read(p);
-  const sync = () => {
-    for (let i = 0; i < 4; i++) {
-      Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc, Y.encodeStateVector(b.doc)), NET);
-      Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(a.doc)), NET);
-    }
-    a.read(p);
-    b.read(p);
-  };
-  const show = (e: SyncEngine) => e.peek(p);
-  const raw = (e: SyncEngine) => {
-    const out: string[] = [];
-    for (let it = (e.blocks.get(0).get('text') as Y.Text)._start; it; it = it.right) {
-      if (it.deleted) out.push('x');
-      else if (it.content instanceof Y.ContentFormat) out.push(`[${String((it.content.value as { text?: string } | null)?.text ?? it.content.value)}]`);
-      else out.push((it.content as Y.ContentString).str);
-    }
-    return out.join(' ');
-  };
-  let log = '';
-  const say = (...x: unknown[]) => (log += `\n       ${x.join(' ')}`);
-  const cur = new Map<SyncEngine, { t: string; s: Span[] }>();
-  const load = (e: SyncEngine) => cur.set(e, { t: show(e).blocks[0].text, s: groupMarks(show(e).textMarks).get('a') ?? [] });
-  const push = (e: SyncEngine) => {
-    const c = cur.get(e)!;
-    e.pushBlocks([{ id: 'a', type: 'action', text: c.t }], new Map([['a', c.s]]));
-  };
-  const note = (e: SyncEngine, id: string, text: string) => {
-    const c = cur.get(e)!;
-    if (twoStep) {
-      c.s = [{ s: 9, e: 10, k: 'footnote', n: { id, text: '' } }];
-      push(e);
-    }
-    c.s = [{ s: 9, e: 10, k: 'footnote', n: { id, text } }];
-    push(e);
-  };
-  const type = (e: SyncEngine, ch: string, at: number) => {
-    const c = cur.get(e)!;
-    const t = c.t.slice(0, at) + ch + c.t.slice(at);
-    c.s = shift(c.s, c.t, t);
-    c.t = t;
-    push(e);
-  };
-  const del = (e: SyncEngine) => {
-    cur.get(e)!.s = [];
-    push(e);
-  };
-  load(a);
-  load(b);
-  if (before) {
-    note(a, 'n1', 'Mazana');
-    sync();
-    load(a);
-    load(b);
-    del(b);
-    sync();
-    load(a);
-    load(b);
-  }
-  note(a, 'n2', 'Mazana2');
-  say('A po vložení   ', raw(a));
-  sync();
-  load(a);
-  load(b);
-  say('synchronizováno', raw(a), ' | B:', raw(b));
-  for (let i = 0; i < 4; i++) {
-    type(a, 'A', 10 + i);
-    type(b, 'B', 10 + i);
-  }
-  say('A napsal       ', raw(a), ' | B:', raw(b));
-  del(b);
-  say('B smazal       ', raw(b));
-  sync();
-  const m = show(a).textMarks;
-  const ok = !m && !show(b).textMarks;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
   if (!ok) fails++;
-  console.log(`${ok ? 'OK  ' : 'FAIL'} klienti ${ca}/${cb}, dřív smazaná: ${before}, vložení ve dvou krocích: ${twoStep}${ok ? '' : ` got ${JSON.stringify(m)} ${show(a).blocks[0].text} raw ${raw(a)}${log}`}`);
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : ` got ${JSON.stringify(a)} exp ${JSON.stringify(b)}`}`);
+};
+const NET = { net: true };
+const B = (id: string, text: string): Block => ({ id, type: 'action', text });
+type Doc = { blocks: Block[]; marks: Map<string, Span[]> };
+
+/** One person: the engine and what their editor shows. */
+class Copy {
+  readonly e = new SyncEngine();
+  blocks: Block[] = [];
+  marks = new Map<string, Span[]>();
+  base: Project = newProject();
+  constructor(client: number) {
+    this.e.doc.clientID = client;
+  }
+  read() {
+    this.base = this.e.read(this.base);
+    this.blocks = this.base.blocks.map((b) => ({ ...b }));
+    this.marks = groupMarks(this.base.textMarks);
+  }
+  push() {
+    this.e.pushBlocks(this.blocks.map((b) => ({ ...b })), this.marks);
+  }
+  at(id = 'a') {
+    return this.blocks.find((b) => b.id === id)!;
+  }
+  spans(id = 'a') {
+    return this.marks.get(id) ?? [];
+  }
+  set(spans: Span[], id = 'a') {
+    this.marks.set(id, spans);
+    this.push();
+  }
+  /** The text of [from, to) replaced. */
+  edit(from: number, to: number, ins: string, id = 'a') {
+    const b = this.at(id);
+    const t = b.text.slice(0, from) + ins + b.text.slice(to);
+    this.marks.set(id, shift(this.spans(id), b.text, t, null, from + ins.length));
+    b.text = t;
+    this.push();
+  }
+  /** A footnote as the bubble makes it: empty first, its text after. */
+  note(at: number, nid: string, text: string, id = 'a') {
+    const rest = this.spans(id).filter((m) => m.k !== 'footnote' || m.s !== at);
+    this.set([...rest, { s: at, e: at + 1, k: 'footnote', n: { id: nid, text: '' } }], id);
+    this.retext(nid, text);
+  }
+  retext(nid: string, text: string) {
+    for (const [id, l] of this.marks) if (l.some((m) => m.n?.id === nid)) return this.set(l.map((m) => (m.n?.id === nid ? { ...m, n: { id: nid, text } } : m)), id);
+  }
+  unnote(nid: string) {
+    for (const [id, l] of this.marks) if (l.some((m) => m.n?.id === nid)) return this.set(l.filter((m) => m.n?.id !== nid), id);
+  }
+  split(id: string, at: number, nid: string) {
+    const b = this.at(id);
+    const l = this.spans(id);
+    this.marks.set(id, sliceSpans(l, 0, at));
+    this.marks.set(nid, sliceSpans(l, at, b.text.length));
+    this.blocks.splice(this.blocks.indexOf(b) + 1, 0, B(nid, b.text.slice(at)));
+    b.text = b.text.slice(0, at);
+    this.push();
+  }
+  join(id: string) {
+    const i = this.blocks.findIndex((b) => b.id === id);
+    const [p, b] = [this.blocks[i - 1], this.blocks[i]];
+    this.marks.set(p.id, joinSpans(this.spans(p.id), p.text.length, this.spans(id), b.text.length));
+    p.text += b.text;
+    this.blocks.splice(i, 1);
+    this.marks.delete(id);
+    this.push();
+  }
+  snap(): Doc {
+    return { blocks: this.blocks.map((b) => ({ ...b })), marks: new Map([...this.marks].map(([k, v]) => [k, [...v]])) };
+  }
+  load(d: Doc) {
+    this.blocks = d.blocks.map((b) => ({ ...b }));
+    this.marks = new Map(d.marks);
+    this.push();
+  }
+  /** „text¹[id:text]“ – where every footnote is. */
+  show() {
+    return this.blocks
+      .map((b) => {
+        const l = this.spans(b.id).filter((m) => m.k === 'footnote');
+        return [...b.text].map((c, i) => c + l.filter((m) => m.s === i).map((m) => `[${m.n!.id}:${m.n!.text}]`).join('')).join('');
+      })
+      .join(' / ');
+  }
+  fmt(k: Span['k'], id = 'a') {
+    const t = this.at(id).text;
+    return this.spans(id).filter((m) => m.k === k).map((m) => t.slice(m.s, m.e));
+  }
 }
+const give = (from: Copy, to: Copy) => {
+  const u = Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc));
+  Y.applyUpdate(to.e.doc, u, NET);
+  to.push();
+  to.read();
+};
+const sync = (...all: Copy[]) => {
+  for (let i = 0; i < 3; i++) for (const x of all) for (const y of all) if (x !== y) give(x, y);
+};
+const team = (n: number, blocks: Block[], ids = [1, 2, 3]): Copy[] => {
+  const all = Array.from({ length: n }, (_, i) => new Copy(ids[i]));
+  all[0].e.seed({ ...newProject(), blocks });
+  all[0].read();
+  for (const x of all.slice(1)) give(all[0], x);
+  return all;
+};
+
+// ---- the steps of the issue, both orders of the writers
+for (const ids of [[1, 2], [2, 1]]) for (const before of [true, false]) {
+  const [a, b] = team(2, [B('a', 'vychladla.')], ids);
+  if (before) {
+    a.note(9, 'n1', 'Mazana');
+    sync(a, b);
+    b.unnote('n1');
+    sync(a, b);
+  }
+  a.note(9, 'n2', 'Mazana2');
+  sync(a, b);
+  for (let i = 0; i < 4; i++) {
+    a.edit(10 + i, 10 + i, 'A');
+    b.edit(10 + i, 10 + i, 'B');
+  }
+  const kept = team(1, [])[0];
+  Y.applyUpdate(kept.e.doc, Y.encodeStateAsUpdate(a.e.doc), NET);
+  Y.applyUpdate(kept.e.doc, Y.encodeStateAsUpdate(b.e.doc), NET);
+  kept.read();
+  eq(`I1 ${ids} ${before}: not deleted – it stays at its character`, kept.show().startsWith('vychladla.[n2:Mazana2]') && kept.show().split('[').length, 2);
+  b.unnote('n2');
+  sync(a, b);
+  eq(`I2 ${ids} ${before}: deleted while both type – gone on both sides`, [a.show(), a.show() === b.show(), a.show().length], [a.at().text, true, 18]);
+}
+
+// ---- deletion against what the other one does at the same time
+for (const ids of [[1, 2], [2, 1]]) {
+  const start = () => {
+    const t = team(2, [B('a', 'Petr sedí. Jana čte.'), B('z', 'Konec.')], ids);
+    t[0].note(9, 'n', 'Pozn');
+    sync(...t);
+    return t;
+  };
+  const both = (a: Copy, b: Copy) => (sync(a, b), a.show() === b.show() ? a.show() : `${a.show()} <> ${b.show()}`);
+  let [a, b] = start();
+  b.unnote('n');
+  a.retext('n', 'Jiná');
+  eq(`D1 ${ids}: its text edited meanwhile – stays deleted`, both(a, b), 'Petr sedí. Jana čte. / Konec.');
+  [a, b] = start();
+  b.unnote('n');
+  a.split('a', 5, 's');
+  eq(`D2 ${ids}: taken to a new paragraph meanwhile – stays deleted`, both(a, b), 'Petr  / sedí. Jana čte. / Konec.');
+  [a, b] = start();
+  b.unnote('n');
+  a.edit(9, 10, '');
+  eq(`D3 ${ids}: its character deleted meanwhile – stays deleted`, both(a, b), 'Petr sedí Jana čte. / Konec.');
+  [a, b] = start();
+  a.edit(8, 10, '');
+  b.retext('n', 'Jiná');
+  b.edit(10, 10, 'X');
+  eq(`D4 ${ids}: its character deleted here (the footnote with it), edited there – gone, never on another one`, both(a, b), 'Petr sedX Jana čte. / Konec.');
+  [a, b] = start();
+  a.split('a', 5, 's');
+  b.retext('n', 'Jiná');
+  eq(`D5 ${ids}: split here, its text edited there – both`, both(a, b), 'Petr  / sedí.[n:Jiná] Jana čte. / Konec.');
+  a.join('s');
+  eq(`D6 ${ids}: joined back`, both(a, b), 'Petr sedí.[n:Jiná] Jana čte. / Konec.');
+  [a, b] = start();
+  a.note(3, 'm', 'Nová');
+  b.edit(0, 4, 'Karel');
+  eq(`D7 ${ids}: put on a character deleted meanwhile – at the nearest place, not lost`, both(a, b).split('[m:Nová]').length, 2);
+  [a, b] = start();
+  a.note(3, 'p', 'A');
+  b.note(3, 'q', 'B');
+  eq(`D8 ${ids}: two put after one character – both there`, both(a, b), 'Pet[q:B]r[p:A] sedí.[n:Pozn] Jana čte. / Konec.');
+  [a, b] = start();
+  a.blocks.reverse();
+  a.push();
+  b.retext('n', 'Jiná');
+  eq(`D9 ${ids}: the paragraph moved here, the text of the footnote edited there`, both(a, b), 'Konec. / Petr sedí.[n:Jiná] Jana čte.');
+  b.unnote('n');
+  a.blocks.reverse();
+  a.push();
+  eq(`D10 ${ids}: moved here, deleted there`, both(a, b), 'Petr sedí. Jana čte. / Konec.');
+}
+
+// ---- a document from before the records: { id, text } in the attribute
+{
+  const old = () => {
+    const [a] = team(1, [B('a', 'Petr sedí.'), B('b', 'Jana.'), B('c', 'Jana.')]);
+    const yt = (i: number) => a.e.blocks.get(i).get('text') as Y.Text;
+    yt(0).format(3, 1, { fn: { id: 'n', text: '' } });
+    yt(0).format(3, 1, { fn: { id: 'n', text: 'Stará' } });
+    yt(1).format(4, 1, { fn: { id: 'd', text: 'Dvakrát' } });
+    yt(2).format(4, 1, { fn: { id: 'd', text: 'Dvakrát' } });
+    const all = [new Copy(5), new Copy(6)];
+    for (const x of all) {
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(a.e.doc), NET);
+      x.read();
+    }
+    return all;
+  };
+  let [a, b] = old();
+  const was = a.show();
+  eq('O1 read as before (a second one with one id under its own)', was.replace(/d-[a-z0-9]+/, 'd-X'), 'Petr[n:Stará] sedí. / Jana.[d:Dvakrát] / Jana.[d-X:Dvakrát]');
+  a.push();
+  eq('O2 opened and pushed: nothing written', [a.e.doc.getMap('fna').size, a.e.doc.getMap('fnt').size], [0, 0]);
+  a.edit(4, 4, 'A');
+  b.edit(4, 4, 'B');
+  a.edit(5, 5, '!', 'c');
+  b.edit(5, 5, '?', 'b');
+  const recs = (x: Copy) => JSON.stringify([...x.e.doc.getMap('fna').entries(), ...x.e.doc.getMap('fnt').entries()].sort());
+  const same = [recs(a), recs(b)];
+  sync(a, b);
+  eq('O3 both converted at once: every footnote once, at its place, the same text', a.show().replace(/[AB!?]/g, ''), was);
+  eq('O4 … the same records on both sides, none doubled', [recs(a) === recs(b), a.e.doc.getMap('fna').size, same[0] === same[1]], [true, 3, true]);
+  [a, b] = old();
+  a.retext('n', 'Nová');
+  b.edit(4, 4, 'B');
+  sync(a, b);
+  eq('O5 converted there, edited here: the edit stays', [a.show().split(' ')[0], b.show() === a.show()], ['Petr[n:Nová]B', true]);
+  [a, b] = old();
+  a.unnote('n');
+  b.edit(4, 4, 'B');
+  b.retext('n', 'Jiná');
+  sync(a, b);
+  eq('O6 deleted here, edited there: gone', [a.show().split(' ')[0], b.show() === a.show()], ['PetrB', true]);
+}
+
+// ---- Zpět / Znovu (the steps as the editor rebases them) with a collaborator typing next to it
+for (const ids of [[1, 2], [2, 1]]) for (const del of [false, true]) {
+  const [a, b] = team(2, [B('a', 'Petr sedí.')], ids);
+  if (del) {
+    a.note(3, 'n', 'Pozn');
+    sync(a, b);
+  }
+  const s0 = a.snap();
+  if (del) a.unnote('n');
+  else a.note(3, 'n', 'Pozn');
+  const s1 = a.snap();
+  const step = (from: Doc, to: Doc) => {
+    const now = a.snap();
+    const r = rebaseStep(from.blocks, to.blocks, now.blocks);
+    const m = r && rebaseMarks(from, to, now, r);
+    if (r && m) a.load({ blocks: r, marks: m });
+    return !!(r && m);
+  };
+  const type = (ch: string) => {
+    const at = 4;
+    b.edit(at, at, ch);
+    sync(a, b);
+  };
+  type('X');
+  b.edit(3, 3, 'Y');
+  const seen: string[] = [];
+  const look = () => (sync(a, b), seen.push(a.show() === b.show() ? a.show() : 'různé'));
+  const u = step(s1, s0);
+  look();
+  type('Z');
+  const r = step(s0, s1);
+  look();
+  const [on, off] = [(t: string) => t.replace('r', 'r[n:Pozn]'), (t: string) => t];
+  eq(`U ${ids} ${del ? 'deletion' : 'insertion'}: Zpět, then Znovu, a collaborator typing around it`, [u, r, ...seen], [true, true, (del ? on : off)('PetYrX sedí.'), (del ? off : on)(seen[1].replace('[n:Pozn]', ''))]);
+}
+
+// ---- formatting: what was cancelled or recoloured doesn't come back
+for (const ids of [[1, 2], [2, 1]]) {
+  const [a, b] = team(2, [B('a', 'slovo dál')], ids);
+  a.set([{ s: 0, e: 5, k: 'highlight', c: 'yellow' }]);
+  a.set([{ s: 0, e: 5, k: 'highlight', c: 'green' }]);
+  sync(a, b);
+  const plain = (c: Copy, ch: string) => {
+    const b0 = c.at();
+    const l = shift(c.spans(), b0.text, `slovo${ch}${b0.text.slice(5)}`, { highlight: false }, 6);
+    b0.text = `slovo${ch}${b0.text.slice(5)}`;
+    c.set(l);
+  };
+  plain(a, 'A');
+  plain(b, 'B');
+  b.set([]);
+  sync(a, b);
+  eq(`H1 ${ids}: a recoloured highlight cancelled while both type after it – none left`, [a.fmt('highlight'), b.fmt('highlight')], [[], []]);
+}
+{
+  // The user's cancelling reaches the text although a collaborator changed both ends meanwhile (not read here yet).
+  const [a, b] = team(2, [B('a', 'jedna dva tři')]);
+  a.set([{ s: 6, e: 9, k: 'bold' }]);
+  sync(a, b);
+  b.edit(0, 0, 'X');
+  b.edit(14, 14, 'Y');
+  Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc), NET);
+  a.set([]);
+  a.read();
+  eq('H2 cancelled over a collaborator’s unread edits: cancelled', [a.at().text, a.fmt('bold')], ['Xjedna dva třiY', []]);
+}
+
+// ---- random orders
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+/** Every character typed is unique, so it says itself where it is. */
+const run = (seed: number, people: number, structure: boolean): string | null => {
+  const R = rng(seed);
+  const int = (n: number) => Math.floor(R() * n);
+  let next = 0x4e00;
+  const word = (n: number) => String.fromCharCode(...Array.from({ length: n }, () => next++));
+  const ids = [1, 2, 3].sort(() => R() - 0.5);
+  const all = team(people, [B('a', word(8)), B('b', word(6))], ids);
+  const deleted = new Set<string>(); // characters
+  const typed = new Set([...all[0].blocks.map((b) => b.text).join('')]);
+  const killed = new Set<string>(); // footnotes
+  const home = new Map<string, string>(); // footnote -> its character
+  const away = new Set<number>(); // offline
+  const log: string[] = [];
+  let n = 0;
+  const steps = 14 + int(16);
+  for (let i = 0; i < steps; i++) {
+    const w = int(people);
+    const c = all[w];
+    const b = c.blocks[int(c.blocks.length)];
+    const len = b.text.length;
+    const mine = c.spans(b.id).filter((m) => m.k === 'footnote');
+    const op = R();
+    if (op < 0.34) {
+      // Typing: before, right after and anywhere around footnotes.
+      const near = mine[int(mine.length || 1)];
+      const at = near && R() < 0.7 ? near.s + int(3) : int(len + 1);
+      const t = word(1 + int(2));
+      for (const ch of t) typed.add(ch);
+      log.push(`${w} píše ${b.id}@${Math.min(at, len)} ${t}`);
+      c.edit(Math.min(at, len), Math.min(at, len), t, b.id);
+    } else if (op < 0.44 && len > 2) {
+      const from = int(len - 1);
+      const to = Math.min(len, from + 1 + int(3));
+      for (const ch of b.text.slice(from, to)) deleted.add(ch);
+      for (const m of mine) if (m.s >= from && m.s < to) killed.add(m.n!.id);
+      log.push(`${w} maže ${b.id} ${b.text.slice(from, to)}`);
+      c.edit(from, to, R() < 0.3 ? ((t) => (typed.add(t), t))(word(1)) : '', b.id);
+    } else if (op < 0.6 && len) {
+      const at = int(len);
+      if (mine.some((m) => m.s === at)) continue;
+      const id = `n${n++}`;
+      home.set(id, b.text[at]);
+      log.push(`${w} +${id} za ${b.text[at]}`);
+      c.note(at, id, `t${i}`, b.id);
+    } else if (op < 0.68 && mine.length) {
+      const m = mine[int(mine.length)];
+      log.push(`${w} text ${m.n!.id}`);
+      c.retext(m.n!.id, `t${i}`);
+    } else if (op < 0.76 && mine.length) {
+      const m = mine[int(mine.length)];
+      log.push(`${w} -${m.n!.id}`);
+      killed.add(m.n!.id);
+      c.unnote(m.n!.id);
+    } else if (op < 0.8) {
+      if (away.has(w)) away.delete(w);
+      else away.add(w);
+      log.push(`${w} ${away.has(w) ? 'offline' : 'online'}`);
+    } else if (op < 0.85 && structure) {
+      const j = c.blocks.indexOf(b);
+      if (j > 0 && R() < 0.5) {
+        log.push(`${w} spojí ${b.id}`);
+        c.join(b.id);
+      } else if (len > 2) {
+        const at = 1 + int(len - 1);
+        log.push(`${w} dělí ${b.id}@${at}`);
+        c.split(b.id, at, `s${i}`);
+      }
+    } else {
+      const v = (w + 1 + int(people - 1)) % people;
+      if (away.has(w) || away.has(v)) continue;
+      log.push(`${w} -> ${v}`);
+      give(c, all[v]);
+    }
+  }
+  // Settled pair by pair, in a random order.
+  for (let i = 0; i < 4; i++) for (const x of [...all].sort(() => R() - 0.5)) for (const y of [...all].sort(() => R() - 0.5)) if (x !== y) give(x, y);
+  const bad = (why: string) => `seed ${seed} (${people}): ${why} | ${all.map((x) => x.show()).join(' || ')} | ${log.join('; ')}`;
+  const shown = all.map((x) => x.show());
+  if (shown.some((s) => s !== shown[0])) return bad('kopie se liší');
+  const c = all[0];
+  const text = c.blocks.map((b) => b.text).join('');
+  // (A split or a join copies text: what a collaborator did to the old copy meanwhile is #577's.)
+  if (!structure) for (const ch of typed) if (text.includes(ch) === deleted.has(ch)) return bad(`znak ${ch}: ${deleted.has(ch) ? 'vrátil se' : 'chybí'}`);
+  const seen = new Map<string, string>();
+  for (const b of c.blocks) for (const m of c.spans(b.id)) {
+    if (m.k !== 'footnote') continue;
+    if (seen.has(m.n!.id)) return bad(`${m.n!.id} dvakrát`);
+    seen.set(m.n!.id, b.text[m.s]);
+  }
+  const holds = new Map<string, number>();
+  for (const [id, ch] of home) if (!killed.has(id)) holds.set(ch, (holds.get(ch) ?? 0) + 1);
+  for (const [id, ch] of home) {
+    if (killed.has(id)) {
+      if (seen.has(id)) return bad(`smazaná ${id} se vrátila`);
+      continue;
+    }
+    if (!seen.has(id)) {
+      if (!structure) return bad(`${id} se ztratila`);
+      continue;
+    }
+    // At its character – unless a collaborator deleted that one meanwhile, or put another footnote there.
+    if (text.includes(ch) && holds.get(ch) === 1 && seen.get(id) !== ch) {
+      const squatter = [...seen].find(([o, at]) => o !== id && at === ch && home.get(o) !== ch);
+      if (!squatter) return bad(`${id} je u ${seen.get(id)}, ne u ${ch}`);
+    }
+  }
+  return null;
+};
+for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, true, 250], [3, true, 250]] as const) {
+  const errs: string[] = [];
+  for (let s = 1; s <= runs; s++) {
+    const e = run(s * 7919 + people * 31 + Number(structure), people, structure);
+    if (e) errs.push(e);
+  }
+  eq(`R ${people} people${structure ? ', splits and joins too' : ''}: ${runs} random orders`, [errs.length, errs.sort((x, y) => x.length - y.length)[0] ?? ''], [0, '']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 if (fails) process.exit(1);

@@ -5,7 +5,7 @@
 // bottom of the page, FDX says they are left out).
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
-import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
+import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans, placeNotes } from '../src/cloud/textfmt';
 import { merge3 } from '../src/local/merge';
 import { clearMarks, cleanFootNote, cleanTextMarks, flatMarks, formatAt, fromRuns, FOOTNOTE_MAX, groupMarks, mergeSpans, shift, sliceSpans, joinSpans, spansKey, tidy, toRuns, typingFormat, type Span } from '../src/textmarks';
 import { blockHeights, blockLines, footnoteLines, footnoteReserve, paginate, pageRules, runtimeMinutes } from '../src/paginate';
@@ -96,10 +96,11 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
 
 // ---- the shared document
 {
-  eq('Y1 attributes and back', [fmtAttrs({ fn: { id: 'n', text: 't' } }), attrsFormat({ fn: { id: 'n', text: 't' } }), attrsFormat({ fn: { id: 'a b', text: 't' } }), attrsFormat({ fn: 'x' })], [{ fn: { id: 'n', text: 't' } }, { fn: { id: 'n', text: 't' } }, {}, {}]);
+  eq('Y1 attributes of a format (without the footnote: it has records, #596) and an old document’s back', [fmtAttrs({ fn: { id: 'n', text: 't' } }), attrsFormat({ fn: { id: 'n', text: 't' } }), attrsFormat({ fn: { id: 'a b', text: 't' } }), attrsFormat({ fn: 'x' })], [{}, { fn: { id: 'n', text: 't' } }, {}, {}]);
   const d = new Y.Doc();
   const yt = newText('Petr sedí.', [bold(0, 4), fn(3, 'n', 'Pozn.')]);
   d.getArray('x').push([yt]);
+  placeNotes(yt, [fn(3, 'n', 'Pozn.')]);
   eq('Y2 a new shared text with a footnote', readSpans(yt), [bold(0, 4), fn(3, 'n', 'Pozn.')]);
   pushFormat(yt, [bold(0, 4), fn(3, 'n', 'Pozn.')], [bold(0, 4), fn(3, 'n', 'Jiná.')], 'Petr sedí.');
   eq('Y3 its text changed', readSpans(yt), [bold(0, 4), fn(3, 'n', 'Jiná.')]);
@@ -116,10 +117,11 @@ const marksOf = (p: Project) => Object.fromEntries([...groupMarks(p.textMarks)])
   pushFormat(z, [bold(4, 7), fn(3, 'X', 't')], [bold(4, 7)], 'Petrabc sedí.');
   eq('Y10 … removed: from every character that had it (it never comes back)', [readSpans(z), (z.toDelta() as { attributes?: Record<string, unknown> }[]).some((o) => o.attributes?.fn)], [[bold(4, 7)], false]);
   // A collaborator changed both ends of the element meanwhile (their change spans the footnote's character).
-  const w = newText('XPetr sedí.Y', [fn(4, 'n', 'a')]);
+  const w = newText('XPetr sedí.Y');
   d.getArray('x').push([w]);
-  pushFormat(w, [fn(3, 'n', 'a')], [fn(3, 'n', 'b')], 'Petr sedí.');
-  eq('Y11 its text edited even so: written where the shared text has it', readSpans(w), [fn(4, 'n', 'b')]);
+  w.format(4, 1, { fn: { id: 'w', text: 'a' } });
+  pushFormat(w, [fn(3, 'w', 'a')], [fn(3, 'w', 'b')], 'Petr sedí.');
+  eq('Y11 its text edited even so: written where the shared text has it', readSpans(w), [fn(4, 'w', 'b')]);
 
   const p = proj([B('a', 'Petr sedí.')]);
   const a = new SyncEngine();
