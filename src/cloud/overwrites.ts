@@ -143,7 +143,7 @@ export function conflictRecord(c: Candidate, at: string): [string, string] {
 
 /** A kept version (`anc:<uid>:<pid>:<id>` on the device). */
 export interface AncestorRow {
-  /** `<client>:<clock>` of the version; `c<client>` = a client this device wrote as; `d<version>` = deleted here. */
+  /** `<client>:<clock>` of the version; `c<client>` = a client this device wrote as; `d<version>` = deleted here; `s…`, `t…`: `kept`. */
   id: string;
   /** The item (`<collection>/<item>`). */
   k?: string;
@@ -177,6 +177,8 @@ export class Ancestors {
   private mine = new Set<string>();
   /** Versions this device deleted itself. */
   private removed = new Set<string>();
+  /** What `paragraphs.ts` keeps: `t<paragraph>` this device's last text of it, `s<…>` a paragraph whose text went. */
+  private extra = new Map<string, AncestorRow>();
   private chars = 0;
   /** The device's rows could not be read: who wrote what is not known (every replaced version counts). */
   unknown = false;
@@ -190,6 +192,7 @@ export class Ancestors {
       if (r.id.startsWith('c')) this.mine.add(r.id.slice(1));
       else if (r.t < Date.now() - ANC_DAYS * 86_400_000) old.push(r.id);
       else if (r.id.startsWith('d')) this.removed.add(r.id.slice(1));
+      else if (/^[st]/.test(r.id)) this.extra.set(r.id, r);
       else if (!this.rows.has(r.id)) this.add(r);
     }
     if (old.length) this.store?.del(old);
@@ -275,6 +278,25 @@ export class Ancestors {
     const old = [...this.removed].slice(0, ANC_MAX / 10);
     for (const x of old) this.removed.delete(x);
     this.store?.del(old.map((x) => `d${x}`));
+  }
+  kept(prefix: string): [string, unknown][] {
+    return [...this.extra].filter(([id]) => id.startsWith(prefix)).map(([id, r]) => [id, r.v]);
+  }
+  keptAt(id: string): unknown {
+    return this.extra.get(id)?.v;
+  }
+  keepAt(id: string, v: unknown) {
+    const r: AncestorRow = { id, v, t: Date.now() };
+    this.extra.delete(id); // (the last written last)
+    this.extra.set(id, r);
+    this.store?.put([r]);
+    if (this.extra.size <= ANC_MAX) return;
+    const old = [...this.extra.keys()].filter((x) => x.startsWith('t')).slice(0, ANC_MAX / 10);
+    for (const x of old) this.extra.delete(x);
+    this.store?.del(old);
+  }
+  dropAt(id: string) {
+    if (this.extra.delete(id)) this.store?.del([id]);
   }
   /** Whether this device deleted the item at the version `id` (else its return may be the deletion taken back). */
   deletedHere(id: string): boolean {
@@ -1234,8 +1256,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   const hooks: ConcurrentHooks & { ancestors: Ancestors } = {
     ancestors: anc,
-    lost: paras.lost,
-    gone: paras.gone,
+    paras,
     peek: () => new Map([...settle().records].map(([id, { rec }]) => [id, rec])),
     settle: () => {
       readKeys();

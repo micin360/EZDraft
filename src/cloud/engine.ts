@@ -18,6 +18,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
+import type { Gone, watchParagraphs } from './paragraphs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
@@ -69,10 +70,8 @@ export interface ConcurrentHooks {
   clash(m: Y.Map<unknown>, id: string, field: string, local: string, there: string): () => void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
-  /** An edit (`base` -> `text`) of a script paragraph that is gone from the document (#577, D-200). */
-  lost(id: string, type: string, scene: string, base: string, text: string, joined?: string): void;
-  /** Called before a paragraph is deleted (moved) here, or its text swapped for an alternate: what this side knew of it. */
-  gone(m: Y.Map<unknown>, id: string, about?: { scene?: string; joined?: string; swap?: boolean }): void;
+  /** Paragraphs of the script deleted, moved or written over by one who had not seen an edit of them (#577, D-200). */
+  paras: ReturnType<typeof watchParagraphs>;
   /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
   silentEdit(col: string, was: string, now: string): boolean;
   /** Whether a collaborator moved the part deleted here to another whole (a strip to another day) that is there. */
@@ -1093,8 +1092,10 @@ export class SyncEngine {
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) {
-        this.concurrent?.gone(arr.get(i), blockId(arr.get(i)));
+        const copy = arr.get(i) as Y.Map<unknown>;
+        const g = this.concurrent?.paras.gone(copy, blockId(copy));
         arr.delete(i, 1);
+        if (g) this.concurrent!.paras.placed(g, first.get(blockId(copy))?.get('text'));
       }
     }, LOCAL_ORIGIN);
   }
@@ -1137,7 +1138,11 @@ export class SyncEngine {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
       const order = dom.map((b) => b.id).join('\n');
-      if (order !== this.shadowOrder) this.pushStructure(dom, marks);
+      const paras = this.concurrent?.paras;
+      const since = tr.beforeState.get(this.doc.clientID) ?? 0;
+      // An edit of a paragraph moved elsewhere, not merged there yet (#577): first, so this one continues it.
+      if (paras?.waits()) paras.settle();
+      const joins = order !== this.shadowOrder ? this.pushStructure(dom, marks) : [];
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
         const id = blockId(m);
@@ -1151,9 +1156,14 @@ export class SyncEngine {
         if (!m) {
           // Written into a paragraph a collaborator deleted, not read yet (#577): never dropped without a word.
           const had = this.shadowText.get(b.id);
-          if (this.concurrent && had !== undefined && had !== b.text) {
-            this.concurrent.lost(b.id, b.type, scene, had, b.text);
+          if (paras && had !== undefined && had !== b.text) {
+            paras.lost(b.id, b.type, scene, had, b.text);
             this.shadowText.set(b.id, b.text);
+          }
+          const meta = this.shadowMeta.get(b.id);
+          if (paras && meta !== undefined && b.synopsis && meta.split('\u0000')[1] !== b.synopsis) {
+            paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+            this.shadowMeta.set(b.id, metaOf(b));
           }
           continue;
         }
@@ -1189,9 +1199,16 @@ export class SyncEngine {
           this.edited = true;
           const yt = m.get('text');
           if (yt instanceof Y.Text) {
-            // An alternate taken into the script: the text of the paragraph is put away as another one (#577).
-            if (this.concurrent && this.isAlternate(b.id, b.text)) this.concurrent.gone(m, b.id, { scene, swap: true });
+            // An alternate taken into the script (its text put away as another one), or a text cleared or written over
+            // whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
+            const thrown = !paras ? 0 : this.isAlternate(b.id, b.text) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
+            if (thrown) {
+              const there = yt.toString();
+              paras!.gone(m, b.id, thrown);
+              if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
+            }
             applyLocalEdit(yt, shadow, b.text, spans);
+            if (thrown) paras!.back(b.id, yt);
             this.shadowText.set(b.id, yt.toString());
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
@@ -1202,6 +1219,7 @@ export class SyncEngine {
         }
         if (spans) this.pushFmt(b, m.get('text'), spans);
       }
+      for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
       if (fresh.length) this.writeScriptImages(fresh, undefined, true);
       if (tr.changed.size) {
@@ -1239,17 +1257,12 @@ export class SyncEngine {
     if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text)) this.edited = true;
   }
 
-  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+  /** The paragraphs joined to a neighbour (its id) are returned. */
+  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>): [Gone, string][] {
+    const joins: [Gone, string][] = [];
+    const paras = this.concurrent?.paras;
     const arr = this.blocks;
     const domIds = new Set(dom.map((b) => b.id));
-    /** The heading of the scene the element at `i` is in. */
-    const sceneAt = (i: number): string => {
-      for (let j = i; j >= 0; j--) {
-        const m: unknown = arr.get(j);
-        if (m instanceof Y.Map && m.get('type') === 'scene') return mapText(m as Y.Map<unknown>);
-      }
-      return '';
-    };
     /**
      * The elements before the deletions, with the nearest one that stays on either side – looked up once: a whole script
      * may be deleted in one step.
@@ -1285,15 +1298,18 @@ export class SyncEngine {
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
       if (!id || domIds.has(id) || !this.shadowIds.has(id)) continue;
-      if (this.concurrent) {
-        const m = arr.get(i);
+      if (paras) {
+        const m = arr.get(i) as Y.Map<unknown>;
         const had = this.shadowText.get(id);
         const there = mapText(m);
         const scene = near().scenes[i];
-        const joined = had === undefined ? undefined : joinedTo(i, had);
-        this.concurrent.gone(m, id, { scene, joined });
-        // A collaborator's edit of it not read yet (#577): told, or merged where the paragraph went.
-        if (had !== undefined && had !== there) this.concurrent.lost(id, String(m.get('type') ?? ''), scene, had, there, joined);
+        const to = had === undefined ? undefined : joinedTo(i, had);
+        const g = paras.gone(m, id);
+        if (g && to) joins.push([g, to]);
+        // A collaborator's edit of it not read yet (#577): told.
+        if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
+        const synopsis = String(m.get('synopsis') ?? '');
+        if (synopsis !== (this.shadowMeta.get(id)?.split('\u0000')[1] ?? synopsis)) paras.dropped(m, id, String(m.get('type') ?? ''), scene, synopsis, 'synopsis');
       }
       arr.delete(i, 1);
     }
@@ -1312,6 +1328,7 @@ export class SyncEngine {
         const spans = marks?.get(b.id);
         arr.insert(prev + 1, [blockToMap(b, spans)]);
         idx = prev + 1;
+        paras?.back(b.id, arr.get(idx).get('text'));
         this.shadowText.set(b.id, b.text);
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])] });
       } else if (idx <= prev) {
@@ -1319,18 +1336,20 @@ export class SyncEngine {
         const cur = mapToBlock(old);
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'));
-        this.concurrent?.gone(old, b.id, { scene: sceneAt(idx) });
+        const g = paras?.gone(old, b.id);
         arr.delete(idx, 1);
         prev--;
         // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
         // is written by pushBlocks after this.
         arr.insert(prev + 1, [blockToMap(cur, curSpans)]);
         idx = prev + 1;
+        if (g) paras!.placed(g, arr.get(idx).get('text'));
       }
       prev = idx;
     }
     this.shadowIds = new Set(dom.map((b) => b.id));
     this.shadowOrder = dom.map((b) => b.id).join('\n');
+    return joins;
   }
 
   /**
@@ -1952,6 +1971,14 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/** Whether nearly nothing of `was` stays in `now`: a new text, not an edit of the old one. */
+function writtenOver(was: string, now: string): boolean {
+  if (!was.trim()) return false;
+  const L = textDiff(was, now);
+  const stays = L.p + was.length - L.oldEnd;
+  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length);
+}
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the
