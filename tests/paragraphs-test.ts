@@ -309,7 +309,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
-    change(a.e, (p) => p.blocks.push(p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => p.blocks.unshift(p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
@@ -791,7 +791,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   values('a synopsis there and back × moved', [syn('Dnes'), syn('Včera')], [sceneDown], s1, ['Včera', []], syn('Včera'));
   values('a synopsis × cleared there and moved', [syn('Ráno')], [(p) => delete blk(p, 's1').synopsis, sceneDown], s1, ['Ráno', []], syn('Včera'));
   values('a synopsis in steps × another one, then moved', [syn('R'), syn('Ráno')], [syn('Večer'), sceneDown], (p) => [blk(p, 's1').synopsis, recs(p)], ['Večer', [['value', 's1', 'synopsis', 'Ráno']]], syn('Včera'));
-  const img = (size: 25 | 50 | 75) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { src: 'a'.repeat(64), w: 100, h: 40, size }));
+  const img = (size: 25 | 50 | 75) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { src: `1.${'a'.repeat(32)}`, w: 100, h: 40, size }));
   values('a picture made wider in steps × moved', [img(50), img(75)], [down], (p) => blk(p, 'a1').img?.size, 75, img(25));
   values('a picture × its size changed there and moved', [syn('Ráno')], [img(50), down], (p) => blk(p, 'a1').img?.size, 50, img(25));
   // The writer's device is gone: another one tells after a while – once, also when the writer comes back.
