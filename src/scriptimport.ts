@@ -16,7 +16,7 @@ import { parseFountain } from './fountain';
 import { layoutToScript, looksLaidOut, textLines, type LayoutScript } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
-import { partErrText } from './lazypart';
+import { webErrText } from './neterror';
 import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, STANDARD_GEOMETRY, type StoredFormat, type TitleMeta } from './types';
 import { ZipError } from './unzip';
 import { decodeText } from './textdecode';
@@ -318,7 +318,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
     const name = (e as { name?: string } | null)?.name;
     if (name === 'PasswordException') throw new ImportError('PDF je chráněné heslem – odemkněte ho v jiném programu a importujte znovu.');
     if (name === 'InvalidPDFException') throw new ImportError('Soubor PDF je poškozený nebo to není PDF.');
-    throw new ImportError(`Soubor se nepodařilo přečíst: ${partErrText(e) ?? (e instanceof Error ? e.message : String(e))}`);
+    throw new ImportError(`Soubor se nepodařilo přečíst: ${webErrText(e) ?? (e instanceof Error ? e.message : String(e))}`);
   }
 }
 

@@ -124,7 +124,7 @@ for (const [ca, cb] of [
         eq(n, [p.blocks.map((x) => x.id), blk(p, 'a1').text, recs(p)], [['s1', 'a2', 'a3', 'a1', 's2', 'b1'], 'Petr rychle vstane z postele.', []]));
       run('the one passed by edited × moved down', (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]), (p, n) =>
         eq(n, [p.blocks.map((x) => x.id), blk(p, 'a2').text, recs(p)], [['s1', 'a2', 'a3', 'a1', 's2', 'b1'], 'Jde pomalu k oknu.', []]));
-      run('words taken away × moved', (p) => (blk(p, 'a2').text = 'Jde.'), (p) => p.blocks.splice(1, 2, p.blocks[2], p.blocks[1]), (p, n) => eq(n, [blk(p, 'a2').text, recs(p)], ['Jde.', []]));
+      run('words taken away × moved', (p) => (blk(p, 'a2').text = 'Jde.'), (p) => p.blocks.unshift(...p.blocks.splice(2, 1)), (p, n) => eq(n, [blk(p, 'a2').text, recs(p)], ['Jde.', []]));
       run('edited × moved and edited elsewhere in it', (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'), (p) => {
         blk(p, 'a1').text = 'Petr vstane z postele a jde.';
         p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]);
@@ -319,7 +319,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
-    change(a.e, (p) => p.blocks.unshift(p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
@@ -334,6 +334,42 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('dual, colour and synopsis × moved'), [blk(p, 'a1').dual, blk(p, 'a1').color ?? '', ['Večer', 'Poledne'].every((v) => blk(p, 's1').synopsis === v || (p.mergeConflicts ?? []).some((c) => c.kept === v || c.other === v)), all(a.e) === all(b.e)], [1, '', true, true]);
+  }
+  // The other one had a first version of the synopsis; two more of the same writer, joined into one by the time it is read.
+  for (const inOne of [false, true]) {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 's1').synopsis = 'Ve'));
+    converge(a.e, b.e);
+    change(b.e, (p) => (blk(p, 's1').synopsis = 'Zde'));
+    a.out.length = 0;
+    change(a.e, (p) => (blk(p, 's1').synopsis = 'Večer'));
+    change(a.e, (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1]));
+    if (inOne) send(a.e, b.e);
+    else for (const u of a.out) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+    b.e.read(base());
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const kept = [blk(p, 's1').synopsis, ...(p.mergeConflicts ?? []).flatMap((c) => [c.kept, c.other])];
+    eq(n(`synopsis over an older version × changed and moved${inOne ? ', in one update' : ''}`), [['Zde', 'Večer'].filter((v) => !kept.includes(v)), all(a.e) === all(b.e)], [[], true]);
+  }
+  // A word written into the end of a split paragraph and put into the new one; the splitter, who still has it in the
+  // first part, moves that part.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr vstane z velké postele.'));
+    change(a.e, (p) => {
+      blk(p, 'a1').text = 'Petr';
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: 'vstane z postele.' });
+    });
+    const split = Y.encodeStateAsUpdate(a.e.doc);
+    send(b.e, a.e);
+    a.e.read(base());
+    Y.applyUpdate(b.e.doc, split, REMOTE_ORIGIN);
+    b.e.read(base());
+    change(a.e, down);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a word in the end × split, the first part moved'), [texts(p).join('|').split('velké').length - 1, all(a.e) === all(b.e)], [1, true]);
   }
   // Only words taken away from a deleted paragraph: nothing to keep.
   {
@@ -675,6 +711,21 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('a plot line × deleted, taken back: it is there, the record gone'), [blk(p, 's2').color, recs(p), all(a.e) === all(b.e)], ['a', [], true]);
+  }
+  // Said once, and only where it was set.
+  for (const unread of [false, true]) {
+    const { a, b } = pair(ca, cb);
+    const said = (d: Dev) => d.e.concurrent!.paras.notCarried();
+    const p = clone(b.e.read(base()));
+    blk(p, 's2').color = 'a';
+    if (!unread) push(b.e, p);
+    change(a.e, (q) => ((blk(q, 'a3').text += blk(q, 's2').text), drop(q, 's2')));
+    send(a.e, b.e);
+    if (unread) push(b.e, p);
+    b.e.read(base());
+    const first = said(b);
+    converge(a.e, b.e);
+    eq(n(`a plot line not carried over${unread ? ', set over an unread join' : ''}: said once where it was set`), [first, said(b), said(a)], [['color'], [], []]);
   }
   // A synopsis written into a scene whose deletion is not read yet; a collaborator's one deleted unread.
   {
@@ -2277,7 +2328,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     c.e.read(base());
     change(a.e, (p) => stash(p, 'a2'));
     send(a.e, c.e);
-    c.e.read(base());
+    eq(n('a clearing put into the stash by a third one'), c.e.read(base()).stash?.paras.map((x) => x.text), ['']);
     set(b.e, T);
     converge(a.e, b.e, c.e);
     const p = b.e.read(base());
@@ -2293,19 +2344,19 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, (p) => (blk(p, 'a2').text = 'Usne.'));
     send(a.e, b.e);
     b.e.read(base());
-    change(a.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(a.e, (p) => void p.blocks.unshift(...p.blocks.splice(2, 1)));
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], ['Usne.Venku prší.', true]);
+    eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], [ca < cb ? 'Venku prší.Usne.' : 'Usne.Venku prší.', true]);
   }
   // Split and joined again, then written over or a word of it deleted: what was taken away never comes back.
   const back2 = (e: SyncEngine) => splitJoin(e, 3, 'n1');
   const zpet = (e: SyncEngine) => (set(e, ''), set(e, T));
   for (const [name, first, then, there] of [
     ['split, joined, written over × stashed', back2, 'Usne.', (p: Project) => stash(p, 'a2')],
-    ['split, joined, written over × moved', back2, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
-    ['cleared, taken back, written over × moved', zpet, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
-    ['split, joined, a word deleted × moved', back2, 'Jde k.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
+    ['split, joined, written over × moved', back2, 'Usne.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
+    ['cleared, taken back, written over × moved', zpet, 'Usne.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
+    ['split, joined, a word deleted × moved', back2, 'Jde k.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
     ['split, joined, a word deleted × stashed', back2, 'Jde k.', (p: Project) => stash(p, 'a2')],
   ] as const) {
     const { a, b } = pair(ca, cb);
@@ -2320,7 +2371,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const [name, f] of [['split, joined', back2], ['cleared, taken back', zpet]] as const) {
     const { a, b } = pair(ca, cb);
     f(a.e);
-    change(b.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(b.e, (p) => void p.blocks.unshift(...p.blocks.splice(2, 1)));
     change(b.e, (p) => stash(p, 'a2'));
     converge(a.e, b.e);
     const p = a.e.read(base());
@@ -2400,6 +2451,25 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     return ['a1', 'n1', 'n2'].map((id) => blk(p, id).text);
   });
   eq(n('an edit by a third one × split by two'), ends, [['Petr', 'vstane z velké.', ''], ['Petr', 'vstane z velké.', '']]);
+}
+// Which paragraphs a move writes anew: as few as can be; of two neighbours that changed places the one now below (#580).
+{
+  const row = (name: string, order: string[], anew: string[]) => {
+    const e = dev(1).e;
+    e.seed(base());
+    e.read(base());
+    const item = (id: string) => e.blocks.toArray().find((x) => x.get('id') === id)!._item!.id.clock;
+    const was = new Map(order.map((id) => [id, item(id)]));
+    change(e, (p) => (p.blocks = order.map((id) => blk(p, id))));
+    eq(`moved: ${name}`, [e.read(base()).blocks.map((b) => b.id), order.filter((id) => item(id) !== was.get(id))], [order, anew]);
+  };
+  row('neighbours change places', ['s1', 'a2', 'a1', 'a3', 's2', 'b1'], ['a1']);
+  row('the last two change places', ['s1', 'a1', 'a2', 'a3', 'b1', 's2'], ['s2']);
+  row('the first two change places', ['a1', 's1', 'a2', 'a3', 's2', 'b1'], ['s1']);
+  row('one down over two', ['s1', 'a2', 'a3', 'a1', 's2', 'b1'], ['a1']);
+  row('one up over two', ['s1', 'a3', 'a1', 'a2', 's2', 'b1'], ['a3']);
+  row('two and two change places', ['s1', 'a3', 's2', 'a1', 'a2', 'b1'], ['a1', 'a2']);
+  row('a scene over a longer one', ['s2', 'b1', 's1', 'a1', 'a2', 'a3'], ['s2', 'b1']);
 }
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {

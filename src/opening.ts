@@ -17,6 +17,7 @@ import { BackupData, Taken, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
 import { isForbidden, type AccessGate } from './local/access';
+import { inBrackets } from './neterror';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -487,7 +488,7 @@ export interface LeaveHost {
 }
 
 export const unsavedSwitchQuestion = (error: string | null) =>
-  `Poslední změny se nepodařilo uložit${error ? ` (${error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
+  `Poslední změny se nepodařilo uložit${error ? ` (${inBrackets(error)})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
 
 /**
  * Saves the open project and leaves its live session before another project is opened. False = stay
@@ -526,6 +527,8 @@ export interface OpenerHost {
    * was left for nothing (nothing happens when it is still joined).
    */
   rejoin?(): void;
+  /** Another project is opened while the restore of the start still waits for a question (#629). */
+  startLeft?(): void;
   setDirty(d: boolean): void;
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
@@ -595,12 +598,22 @@ export class ProjectOpener {
         return { r: 'stale', note: null };
       }
       // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
-      const access = await this.backupAccess(taken.data, true);
-      if (access === 'none' || this.h.attempts.generation !== gen) {
+      // (It may wait for a question of another window – #629: a project opened meanwhile is backed up at once.)
+      const t = taken;
+      const off = this.h.attempts.onNext(() => {
+        t.abandon();
+        release();
+        this.h.startLeft?.();
+      });
+      const overtaken = () => this.h.attempts.generation !== gen;
+      const access = await this.backupAccess(taken.data, true, () => !overtaken()).finally(off);
+      if (access === 'none' || overtaken()) {
         taken.abandon();
         // Told once the Hub is shown: why the last project did not open (G4 C8).
-        return access === 'none' ? { r: false, note: this.accessKept() } : { r: 'stale', note: null };
+        return overtaken() ? { r: 'stale', note: null } : { r: false, note: this.accessKept() };
       }
+      // From here on it doesn't wait for the next start: a project the app can't live through is not opened at every one.
+      taken.opening?.();
       // Without (working) Web Locks the single key is this window's backup: its first write would replace
       // changes that aren't in the file – the backup is opened unsaved instead (#66).
       const onDiffers = this.h.backups.supported === false ? 'unsaved' : 'file';
@@ -658,11 +671,11 @@ export class ProjectOpener {
    * and the backup holds unsaved work: opened unsaved; 'none' = not confirmed, nothing unsaved: not opened.
    */
 
-  private async backupAccess(data: BackupData, auto: boolean): Promise<'ok' | 'denied' | 'none'> {
+  private async backupAccess(data: BackupData, auto: boolean, still?: () => boolean): Promise<'ok' | 'denied' | 'none'> {
     const l = data.loc as Location | undefined;
     if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
     const { join } = await import('@tauri-apps/api/path');
-    const a = await this.h.access.file(await join(l.dir, l.file), { auto }).catch(() => ({ kind: 'cancel' }) as const);
+    const a = await this.h.access.file(await join(l.dir, l.file), { auto, still }).catch(() => ({ kind: 'cancel' }) as const);
     if (a.kind === 'same') return 'ok';
     return data.pending || data.dirty ? 'denied' : 'none';
   }

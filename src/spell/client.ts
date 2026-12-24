@@ -2,6 +2,7 @@
  * The app's side of the spelling worker (#303): starts it on the first request (never at start-up), keeps
  * the verdict of every word asked about (a word is sent once per language) and answers suggestions.
  */
+import { netErrText } from '../neterror';
 import type { SpellRequest, SpellResponse } from './protocol';
 
 /** The checker: off (nothing asked yet), loading the dictionary, ready, or failed (fall back to the system). */
@@ -72,7 +73,7 @@ export class SpellClient {
 
   private fail(message: string) {
     this.state = 'failed';
-    this.error = message;
+    this.error = netErrText(message) ?? message;
     this.worker?.terminate();
     this.worker = null;
     for (const f of this.waiting.values()) f({ type: 'failed', message });

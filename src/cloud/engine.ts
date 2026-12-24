@@ -269,21 +269,26 @@ const WORD = { wst: 's', wtask: 't' } as const;
  */
 export type PrevOrder = ReadonlyMap<string, number>;
 
-/** Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n). */
+/**
+ * Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n).
+ * Of runs of the same length the one that comes first in the new order: of two neighbours that changed places the one
+ * now below has moved (#580 – merging a branch counts on it).
+ */
 function inOrder(at: readonly number[]): Set<number> {
   const tails: number[] = [];
   const link = new Array<number>(at.length).fill(-1);
-  at.forEach((x, i) => {
-    if (x < 0) return;
+  for (let i = at.length - 1; i >= 0; i--) {
+    const x = at[i];
+    if (x < 0) continue;
     let [lo, hi] = [0, tails.length];
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (at[tails[mid]] < x) lo = mid + 1;
+      if (at[tails[mid]] > x) lo = mid + 1;
       else hi = mid;
     }
     if (lo > 0) link[i] = tails[lo - 1];
     tails[lo] = i;
-  });
+  }
   const out = new Set<number>();
   for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = link[i]) out.add(i);
   return out;
@@ -1241,8 +1246,11 @@ export class SyncEngine {
             this.shadowText.set(b.id, b.text);
           }
           const meta = this.shadowMeta.get(b.id);
-          if (paras && meta !== undefined && b.synopsis && meta.split('\u0000')[1] !== b.synopsis) {
-            paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+          if (paras && meta !== undefined && meta !== metaOf(b)) {
+            const [, synopsis, color, dual] = meta.split('\u0000');
+            if (b.synopsis && synopsis !== b.synopsis) paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+            if (b.color && color !== b.color) paras.droppedSetting(null, b.id, b.type, scene, b.text, 'color', b.color);
+            if (b.dual === 1 && dual !== '1') paras.droppedSetting(null, b.id, b.type, scene, b.text, 'dual', '1');
             this.shadowMeta.set(b.id, metaOf(b));
           }
           const fmt = this.shadowFmt.get(b.id);
@@ -1475,6 +1483,10 @@ export class SyncEngine {
         if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
         const synopsis = String(m.get('synopsis') ?? '');
         if (synopsis !== (this.shadowMeta.get(id)?.split('\u0000')[1] ?? synopsis)) paras.dropped(m, id, String(m.get('type') ?? ''), scene, synopsis, 'synopsis');
+        const [, , color, dual] = this.shadowMeta.get(id)?.split('\u0000') ?? [];
+        const [c, d] = [String(m.get('color') ?? ''), m.get('dual') === 1 ? '1' : ''];
+        if (color !== undefined && c !== color) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'color', c);
+        if (dual !== undefined && d !== dual) paras.droppedSetting(m, id, String(m.get('type') ?? ''), scene, there, 'dual', d);
       }
       for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
       arr.delete(i, 1);

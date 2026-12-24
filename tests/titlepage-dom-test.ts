@@ -7,6 +7,8 @@ const { getScenes } = await import('../src/scenes');
 const { newProject } = await import('../src/types');
 const { TitlePageView } = await import('../src/titlepageview');
 const { applyMetaStep, metaStep } = await import('../src/titlepage');
+const { parseFdx, toFdx } = await import('../src/fdx');
+const { parseFountain, toFountain } = await import('../src/fountain');
 type Block = import('../src/types').Block;
 type MetaValues = import('../src/titlepage').MetaValues;
 
@@ -189,6 +191,93 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   await settle();
   const u = saved as unknown as { next: MetaValues; size: 'a4' | 'letter' };
   eq('saved untouched: nothing sent, no step', [Object.keys(u.next).length, metaStep(q, u.next, u.size)], [0, null]);
+}
+
+// ---- #637: more lines in the author, the source and any other field: shown, kept, saved, exported
+{
+  const q = newProject([B('a', 'scene', 'INT. A')]);
+  const lines = { title: 'Film', author: 'Jana Nováková\nPetr Svoboda', source: 'Podle románu\nEvy Malé', contact: 'Praha\n123' };
+  q.meta = { ...q.meta, ...parseFdx(toFdx({ ...q.meta, ...lines }, q.blocks)).meta };
+  eq('#637: the import brings the lines', [q.meta.author, q.meta.source], [lines.author, lines.source]);
+  const dlg = document.createElement('dialog');
+  document.body.append(dlg);
+  let sent: MetaValues[] = [];
+  let locked: string | null = null;
+  const view = new TitlePageView(dlg, {
+    project: () => q,
+    locked: () => locked,
+    save: (next, size) => {
+      sent.push(next);
+      const s = metaStep(q, next, size);
+      return !s || applyMetaStep(q, s, 'redo') === 'applied';
+    },
+    revName: () => '',
+    pages: () => 1,
+  });
+  const field = (name: string) => dlg.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`)!;
+  const type = (name: string, v: string) => {
+    field(name).value = v;
+    field(name).dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const key = (name: string, init: KeyboardEventInit) => {
+    const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    field(name).dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  const kind = (name: string) => [field(name).tagName, Number((field(name) as HTMLTextAreaElement).rows)]; // happy-dom: a string
+  view.open('title');
+  eq('#637: every author on their line in the field, as high as its lines', [field('author').value, kind('author'), field('source').value, kind('source')], [lines.author, ['TEXTAREA', 2], lines.source, ['TEXTAREA', 2]]);
+  eq('#637: …and in the preview', [dlg.querySelector('.tpv-paper .tp-author')?.textContent, dlg.querySelector('.tpv-paper .tp-source')?.textContent], [lines.author, lines.source]);
+  eq('#637: the preview and the print keep the lines of every field', ['title', 'subtitle', 'credit', 'author', 'source', 'right'].filter((c) => !new RegExp(`\\.tp-${c}(?:,\\s*\\.tp-source)? \\{[^}]*white-space: pre-wrap`).test(css)), []);
+  type('title', 'Film 2');
+  q.meta = { ...q.meta, contact: 'Od kolegy' };
+  eq('#637: Enter saves from the author too', [key('author', { key: 'Enter' }), dlg.open], [true, false]);
+  eq('#637: only the edited field sent, the lines and the colleague’s change stay', [sent, q.meta.title, q.meta.author, q.meta.source, q.meta.contact], [[{ title: 'Film 2' }], 'Film 2', lines.author, lines.source, 'Od kolegy']);
+  view.open('title');
+  eq('#637: Shift+Enter and Enter of a word being composed are left to the field', [key('author', { key: 'Enter', shiftKey: true }), key('author', { key: 'Enter', isComposing: true }), key('author', { key: 'a' }), dlg.open], [false, false, false, true]);
+  type('author', `${lines.author}\nIvo Velký`);
+  eq('#637: a line added – the field grows', kind('author'), ['TEXTAREA', 3]);
+  sent = [];
+  dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  eq('#637: the edited author saved with its lines', [sent, dlg.open], [[{ author: 'Jana Nováková\nPetr Svoboda\nIvo Velký' }], false]);
+  eq('#637: …and exported', [parseFdx(toFdx(q.meta, q.blocks)).meta.author, parseFountain(toFountain(q.meta, q.blocks)).meta.author], [q.meta.author, q.meta.author]);
+
+  // One line: one line high; the other fields are as before, unless more lines came into them (Fountain).
+  Object.assign(q.meta, { author: 'Eva', source: '', title: 'Film' });
+  view.open('title');
+  eq('#637: one line high with one line or none', [kind('author'), kind('source')], [['TEXTAREA', 1], ['TEXTAREA', 1]]);
+  type('author', Array.from({ length: 30 }, (_, i) => `A ${i}`).join('\n'));
+  eq('#637: a long list scrolls', kind('author'), ['TEXTAREA', 8]);
+  eq('#637: the other fields stay one-line inputs', ['title', 'subtitle', 'credit', 'draftDate'].map((n) => field(n).tagName), Array(4).fill('INPUT'));
+  dlg.close();
+  Object.assign(q.meta, parseFountain('Title:\n    Film\n    o lese\nCredit:\n    Napsal\n    a kreslil\nDraft date:\n    1. 2. 2026\n    verze 2\n\nINT. A').meta, { subtitle: 'Drama\nz hor' });
+  view.open('title');
+  eq('#637: more lines in any other field shown too', ['title', 'subtitle', 'credit', 'draftDate'].map((n) => [field(n).value, ...kind(n)]), [['Film\no lese', 'TEXTAREA', 2], ['Drama\nz hor', 'TEXTAREA', 2], ['Napsal\na kreslil', 'TEXTAREA', 2], ['1. 2. 2026\nverze 2', 'TEXTAREA', 2]]);
+  eq('#637: …in its label, in the same order', [...dlg.querySelectorAll('#tpv-panel-title > label')].slice(0, 6).map((l) => l.querySelector('input, textarea')?.getAttribute('name')), ['title', 'subtitle', 'credit', 'author', 'source', 'draftDate']);
+  sent = [];
+  eq('#637: saved untouched – nothing sent', [key('title', { key: 'Enter' }), sent], [true, [{}]]);
+  view.open('title');
+  eq('#637: opened with the title of more lines focused, Enter in a contact stays a new line', [document.activeElement === field('title'), key('contact', { key: 'Enter' }), dlg.open], [true, false, true]);
+  type('title', 'Film\no horách');
+  eq('#637: a title of more lines edited – the preview', dlg.querySelector('.tpv-paper .tp-title')?.textContent, 'Film\no horách');
+  sent = [];
+  key('title', { key: 'Enter' });
+  eq('#637: …and saved', sent, [{ title: 'Film\no horách' }]);
+  const odd = 'Eva\r\nIvo\u200B';
+  Object.assign(q.meta, { title: 'Film', author: odd });
+  sent = [];
+  view.open('title');
+  type('subtitle', 'Drama');
+  key('author', { key: 'Enter' });
+  eq('#637: an untouched author stays to the letter', [sent, q.meta.author === odd], [[{ subtitle: 'Drama' }], true]);
+  view.open('title');
+  eq('#637: one line again – an input again', [field('title').tagName, field('title').value], ['INPUT', 'Film']);
+  dlg.close();
+  sent = [];
+  locked = 'Jen pro čtení';
+  view.open('title');
+  eq('#637: read-only – Enter saves nothing and adds no line', [key('author', { key: 'Enter' }), sent, dlg.open], [true, [], true]);
+  dlg.close();
 }
 
 // ---- #345: another paper with locked pages is asked first (the host's save a Promise of the answer)

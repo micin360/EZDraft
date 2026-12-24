@@ -460,6 +460,12 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
 }
 
 
+/** The same in a project shared live (#624): said on the device where the colour / dual mark was set. */
+export function notCarriedNotice(what: readonly ('color' | 'dual')[]): string {
+  const name = what.includes('color') && what.includes('dual') ? 'barvu nebo dvojitý dialog' : what.includes('dual') ? 'dvojitý dialog' : 'barvu';
+  return `Změnili jste ${name} u řádku, který ale kolega mezitím spojil s jiným řádkem nebo smazal – změna se nepřenesla, najdete ji v seznamu konfliktů.`;
+}
+
 /** A part's revision marks on one side: the marks of the elements its text comes from (#32). */
 function partMarks(p: Project, src: Src[], id: string): BlockRevision | undefined {
   const m: [number, number, string][] = [];

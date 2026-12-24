@@ -185,6 +185,38 @@ const MD = `# Anotace
   eq('„Aktualizovat“ keeps fields the file lacks, takes what it has', [researchOf(p).refs[0].id, researchOf(p).refs[0].accessed, researchOf(p).refs[0].lang, researchOf(p).refs[0].publisher], [id, '2026-01-02', 'cs', 'Academia']);
   eq('imported again: no note twice (with or without a quotation)', researchOf(p).notes.length, notes);
   eq('a braced accent is a name, not an institution', bibtexNames('{\\v{C}}apek, Karel'), [{ family: 'Čapek', given: 'Karel' }]);
+  // #615: „Last, Suffix, First“ – the suffix after the first name, the same from all three formats.
+  const king = { family: 'King', given: 'Martin Luther Jr.' };
+  const berg = { family: 'van der Berg', given: 'Anna Jr.' };
+  eq('BibTeX: a suffix between the surname and the first name', bibtexNames('King, Jr., Martin Luther and van der Berg, Anna'), [king, { family: 'van der Berg', given: 'Anna' }]);
+  eq('… a particle, a suffix in braces', bibtexNames('van der Berg, Jr., Anna and King, {Jr.}, Martin Luther'), [berg, king]);
+  eq('… an empty part', bibtexNames('King, , Martin and King, Jr., and King, Martin, and King, ,'), [{ family: 'King', given: 'Martin' }, { family: 'King', given: 'Jr.' }, { family: 'King', given: 'Martin' }, { family: 'King' }]);
+  eq('… the suffix in braces with the surname', bibtexNames('{King, Jr.}, Martin Luther and Martin Luther {King, Jr.}'), [king, king]);
+  eq('… the suffix last, as RIS has it', bibtexNames('King, Martin Luther, Jr. and Gates, William Henry, III and Novák, Jan, CSc. and Malá, Olga, Ph.D.'), [king, { family: 'Gates', given: 'William Henry III' }, { family: 'Novák', given: 'Jan CSc.' }, { family: 'Malá', given: 'Olga Ph.D.' }]);
+  eq('… an initial is no suffix', bibtexNames('Smith, Jr., V. and Novák, Ing., V.'), [{ family: 'Smith', given: 'V. Jr.' }, { family: 'Novák', given: 'V. Ing.' }]);
+  eq('… a thin space is no comma', bibtexNames('Rowling, J.\\,K.'), [{ family: 'Rowling', given: 'J. K.' }]);
+  eq('… a surname of more words in braces, an accent in braces', bibtexNames('Ren{\\\'e} {van der Berg} and Karel {\\v C}apek and {\\v C}apek, Karel'), [{ family: 'van der Berg', given: 'René' }, { family: 'Čapek', given: 'Karel' }, { family: 'Čapek', given: 'Karel' }]);
+  {
+    const novak = { family: 'Novák', given: 'Jan' };
+    const all = [novak, novak, king, berg];
+    const bib = parseImport('@book{k1,\n title = {T},\n author = {Jan Novák and Novák, Jan and King, Jr., Martin Luther and van der Berg, Jr., Anna},\n editor = {Jan Novák and Novák, Jan and King, Jr., Martin Luther and van der Berg, Jr., Anna}\n}', 'bibtex').refs[0].ref;
+    const risNames = (tag: string) => ['Novák, Jan', 'Novák, Jan', 'King, Martin Luther, Jr.', 'van der Berg, Anna, Jr.'].map((x) => `${tag}  - ${x}\n`).join('');
+    const ris = parseImport(`TY  - BOOK\nTI  - T\n${risNames('AU')}${risNames('ED')}ER  - \n`, 'ris').refs[0].ref;
+    const cslN = [novak, novak, { family: 'King', given: 'Martin Luther', suffix: 'Jr.' }, { family: 'Berg', 'non-dropping-particle': 'van der', given: 'Anna', suffix: 'Jr.' }];
+    const csl = parseCslJson(JSON.stringify([{ type: 'book', title: 'T', author: cslN, editor: cslN }])).refs[0].ref;
+    eq('the three forms of a name: the same authors and editors from BibTeX, RIS and CSL-JSON', [bib, ris, csl].map((r) => [r.authors, r.editors]), [[all, all], [all, all], [all, all]]);
+    // Imported before the fix: the same source, its name put right.
+    const p = newProject();
+    const src = '@book{king1963,\n title = {Strength to Love},\n author = {King, Jr., Martin Luther},\n year = 1963\n}';
+    applyImport(p, parseImport(src, 'bibtex'));
+    researchOf(p).refs[0].authors = [{ family: 'King', given: 'Jr. Martin Luther' }];
+    const sum = applyImport(p, parseImport(src, 'bibtex'), 'update');
+    eq('… imported again: the wrong order put right, no second source', [sum.added, sum.updated, researchOf(p).refs.map((r) => r.authors)], [0, 1, [[king]]]);
+    delete researchOf(p).refs[0].key;
+    researchOf(p).refs[0].authors = [{ family: 'King', given: 'Jr. Martin Luther' }];
+    applyImport(p, parseImport(src, 'bibtex'), 'update');
+    eq('… found by its title, year and surname too', researchOf(p).refs.map((r) => r.authors), [[king]]);
+  }
   eq('an institution in braces', bibtexNames('{Česká televize}'), [{ literal: 'Česká televize' }]);
 }
 

@@ -87,10 +87,15 @@ export class RoleChangedError extends Error {
   }
 }
 
+const COPY_STAYS = ' Vaše místní kopie zůstává v zařízení.';
 /** No access through the link any more (the owner or a Správce switched it off). */
-export const NO_ACCESS_LINK = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul. Vaše místní kopie zůstává v zařízení.';
+export const NO_ACCESS_LINK = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul.' + COPY_STAYS;
 /** No access among the people any more (#560): removed (or left), or sharing ended – never said to be the link. */
-export const NO_ACCESS_PEOPLE = 'K projektu teď nemáte přístup – vlastník (nebo správce) vás odebral z lidí projektu, nebo sdílení ukončil. Vaše místní kopie zůstává v zařízení.';
+export const NO_ACCESS_PEOPLE = 'K projektu teď nemáte přístup – vlastník (nebo správce) vás odebral z lidí projektu, nebo sdílení ukončil.' + COPY_STAYS;
+/** Never opened in this device (#616): nobody knows whether it ever could be. */
+export const NO_ACCESS_NEVER = 'K tomuto projektu nemáte přístup – odkaz je vypnutý nebo neplatný a mezi lidmi projektu nejste. Požádejte vlastníka o pozvánku, nebo ať sdílení odkazem zapne.';
+/** Why it couldn't be opened, as it is in this device: `known` = opened here before, `copy` = its local copy is here. */
+export const noAccessHere = (msg: string, known: boolean, copy: boolean): string => (copy ? msg : msg === NO_ACCESS_PEOPLE && !known ? NO_ACCESS_NEVER : msg.replace(COPY_STAYS, ''));
 /** Removed and invited again (#560): the project opens once the new invitation is accepted. */
 export const NO_ACCESS_INVITED = 'K projektu teď nemáte přístup – čeká na vás nová pozvánka. Přijměte ji v Projektech v části „Pozvánky“, pak projekt otevřete znovu.';
 

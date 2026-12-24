@@ -12,11 +12,12 @@ import { driveToken } from './auth';
 import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
+import { fromDrive } from '../neterror';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const FIELDS = 'id,name,modifiedTime,appProperties,parents,version';
+const FIELDS = 'id,name,modifiedTime,appProperties,parents,version,headRevisionId';
 export const PROJECT_EXT = '.aidraft.json';
 
 /**
@@ -48,6 +49,48 @@ export interface DriveFile {
   parents?: string[];
   /** Drive's monotonically increasing file version (changes with every write). */
   version?: string;
+  /** The revision holding the file's content (a rename or another change of metadata keeps it). */
+  headRevisionId?: string;
+}
+
+/** Where a file on Drive is (#641, D-230): its version, the revision of its content, and what its last writers marked on it. */
+export interface DriveState {
+  version: string;
+  rev?: string;
+  props: Record<string, string>;
+}
+/** As driveFileVersion (one request, the same refusal above the cap), with the marks (D-230). */
+export async function driveFileState(id: string): Promise<DriveState> {
+  const r = await gfetch(`${API}/files/${id}?fields=version,size,headRevisionId,appProperties`, {}, json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> }>);
+  if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
+  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), props: r.appProperties ?? {} };
+}
+
+/** An earlier content of a file Drive keeps (about 30 days, at most 100). */
+export interface DriveRevision {
+  id: string;
+  size?: string;
+  modifiedTime?: string;
+}
+/** The file's revisions. Their order says nothing about the order of writes (seen on the real Drive, D-230). */
+export async function driveRevisions(id: string): Promise<DriveRevision[]> {
+  const out: DriveRevision[] = [];
+  let page = '';
+  for (let i = 0; i < 10; i++) {
+    const r = await gfetch(
+      `${API}/files/${encodeURIComponent(id)}/revisions?pageSize=1000&fields=nextPageToken,revisions(id,size,modifiedTime)${page ? `&pageToken=${q(page)}` : ''}`,
+      {},
+      json<{ revisions?: DriveRevision[]; nextPageToken?: string }>,
+    );
+    if (Array.isArray(r.revisions)) out.push(...r.revisions.filter((x) => typeof x?.id === 'string'));
+    if (!r.nextPageToken) break;
+    page = r.nextPageToken;
+  }
+  return out;
+}
+/** A revision's content (never past the cap, as every content read). */
+export function readDriveRevision(id: string, rev: string): Promise<string> {
+  return gfetch(`${API}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(rev)}?alt=media`, {}, boundedText(DRIVE_READ_MAX), READ_MS, { idleMs: READ_IDLE_MS });
 }
 
 /**
@@ -163,7 +206,7 @@ async function gfetch<T>(url: string, init: RequestInit, read: Read<T>, ms = MET
     return await Promise.race([req, late]);
   } catch (e) {
     // The HTTP plugin rejects an aborted request with Error('Request cancelled'), not AbortError.
-    throw timedOut ? new DriveTimeout(timedOut) : e;
+    throw timedOut ? new DriveTimeout(timedOut) : fromDrive(e);
   } finally {
     clearTimeout(timer);
   }
@@ -604,19 +647,28 @@ async function createOnce(name: string, content: string, tag: string | undefined
   return { file, folderId, name: fileTitle(file.name) };
 }
 
-/** Overwrites the content (name stays). */
-export async function updateDriveProject(id: string, content: string): Promise<DriveFile> {
+/**
+ * Overwrites the content (name stays). `props`: marks set by the same request (D-230; null = removed,
+ * the ones not named stay) – Drive applies them together with the content, a resumable upload when it is finished.
+ */
+export async function updateDriveProject(id: string, content: string, props?: Record<string, string | null>): Promise<DriveFile> {
   const n = utf8Bytes(content);
   // Above the cap nothing is sent (#192): the file on Drive stays as it was, readable by every device.
   if (n > DRIVE_READ_MAX) throw new DriveTooLarge(true);
-  const simple = () =>
-    gfetch(
+  const meta = props ? { appProperties: props } : {};
+  const simple = () => {
+    if (props) {
+      const m = multipart(meta, content);
+      return gfetch(`${UPLOAD}/files/${id}?uploadType=multipart&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
+    }
+    return gfetch(
       `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content },
       json<DriveFile>,
       uploadMs(n),
     );
-  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', {}, content, simple) : simple();
+  };
+  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', meta, content, simple) : simple();
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {

@@ -26,7 +26,7 @@ import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -46,6 +46,7 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
@@ -119,7 +120,7 @@ import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } fro
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
-import { merge3, sameContent, takeLaterBranchLink } from './local/merge';
+import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -133,8 +134,8 @@ import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
-import { afterRestore, endOfStart, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
-import { beginStart, decided, endStart } from './startcover';
+import { afterRestore, endOfStart, frontWatcher, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
+import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -483,7 +484,7 @@ const board = new Board($('#board-view'), {
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
     };
     // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
-    const items = beatBoard.lineDeleteMenu(lane.id);
+    const items = beatBoard.lineDeleteMenu(lane.id, () => {}); // refused: `done` says it, once
     if (!items) return done(beatBoard.deleteLine(lane.id));
     const r = anchor.getBoundingClientRect();
     showContextMenu(
@@ -569,6 +570,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
   entities: () => state.project.bible.entities,
   cites: () => textCiteHost,
+  conflicts: () => state.project.mergeConflicts,
   workUi: () => workApp?.ui,
   lost: lostEdit,
   change: () => {
@@ -2049,7 +2051,7 @@ function goToConflict(c: MergeConflict) {
   if (!pl) return;
   if (pl.col === 'blocks') {
     // (A deleted paragraph: only the record has its text – nowhere to go, the view stays.)
-    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice(`Tenhle odstavec už ve scénáři není.${c.kind === 'deleted' ? ' Text úpravy je v seznamu konfliktů.' : ''}`, 0);
+    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice(`Tenhle odstavec už ve scénáři není.${isLineChange(c) ? ' Nepřenesená změna je v seznamu konfliktů.' : c.kind === 'deleted' ? ' Text úpravy je v seznamu konfliktů.' : ''}`, 0);
     showView('editor');
     const b = editor.getBlocks().find((x) => x.id === pl.item);
     if (!b) return;
@@ -2314,6 +2316,7 @@ const access: AccessGate | null =
           const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru', filters });
           return typeof r === 'string' ? r : null;
         },
+        turn: inTurn, // the whole of it, with picking the file
       })
     : null;
 
@@ -2509,16 +2512,8 @@ function renderLockBanner() {
           ? store.lockNote === 'lost' && store.lostCopy === 'failed' && store.pending
             ? 'Druhé okno se zavřelo. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
             : 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
-          : store.lockNote === 'handed'
-            ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
-            : store.lockNote === 'lost'
-              ? store.lostCopy === 'copy'
-                ? isTauri()
-                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou uložené jako samostatný projekt (Dokumenty › AIDraft).'
-                  : 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů.'
-                : store.lostCopy === 'failed'
-                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
-                  : 'Úpravy převzalo jiné okno. Tady projekt můžete jen číst.'
+          : store.lockNote === 'handed' || store.lockNote === 'lost'
+            ? takenText(store.lockNote, store.lostCopy, isTauri())
             : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
   btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' || store.lockNote === 'lost' ? 'Převzít zpět' : 'Převzít úpravy';
   btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
@@ -2615,6 +2610,7 @@ const cloud = new CloudController({
     applyRemoteProject(p, live);
     keepTyped(typed);
   },
+  notCarried: (what) => showNotice(notCarriedNotice(what), 1),
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
     applyReadOnly();
@@ -2675,8 +2671,8 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
-  mayCloseShared: async (uid, stored) => {
-    if (!(await bibleView.confirmLeave())) return false;
+  mayCloseShared: async (uid, stored, seen) => {
+    if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
     if (await stored()) return true;
     finishEditing(); // what is judged is what will be closed
@@ -2742,7 +2738,7 @@ syncQueue.subscribe((s) => {
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
-          `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
+          waitingText(s, [cloud.info?.pid, state.project.share?.pid, store.loc.kind === 'drive' ? store.loc.fileId : null])
         : // Versions going to Drive (#184): said apart from the project's changes.
           s.versions
           ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
@@ -2862,7 +2858,8 @@ const hub = new ProjectsHub({
   openDrive: (f) => openFromDrive(f),
   openShared: async (pid) => {
     if (scriptImport.busy) return void notify(IMPORT_BUSY); // #536
-    if (!(await beforeSwitch())) return;
+    const uid = cloud.user?.uid;
+    if (!(await beforeSwitch()) || cloud.user?.uid !== uid) return; // chosen by another account (D-215)
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
     // Its shared content shown now: the script status remembered for its card (#566).
@@ -3424,6 +3421,7 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p) => loadProject(p),
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
+  startLeft: () => startOver(true),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
     if (!store.readOnly) void cloud.reconnect();
@@ -3883,7 +3881,7 @@ const versionsDialog = new VersionsDialog({
   copies: (proj) => driveCopiesOf(currentAccount(), proj),
   driveList: (proj) =>
     driveListing(driveFileOf(proj)).catch((e: unknown) =>
-      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst (${errMsg(e)}).` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst: ${errMsg(e)}` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
@@ -5884,12 +5882,26 @@ if (window.visualViewport) {
 }
 window.addEventListener('beforeunload', (e) => {
   // Also a project on Drive whose last save failed ("⚠ Neuloženo").
-  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();
+  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error) || cloud.signingOut) && !isTauri()) e.preventDefault();
 });
+
+// The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
+if (desktopWindows) {
+  const cameInFront = frontWatcher({ held: heldUntilShown, hasFocus: () => document.hasFocus(), note: (at) => backups.inFront(at) });
+  window.addEventListener('focus', cameInFront);
+  // The first window has the focus from its beginning.
+  setTimeout(cameInFront);
+}
 
 if (isTauri()) {
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
     getCurrentWindow().onCloseRequested(async (e) => {
+      // „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225).
+      if (cloud.signingOut) {
+        e.preventDefault();
+        closeRefused();
+        return;
+      }
       // Unsaved edits of a Bible entry: save or discard.
       if (!(await bibleView.confirmLeave())) {
         e.preventDefault();
@@ -5945,6 +5957,7 @@ const collabTest = new URLSearchParams(location.search).has('collab');
 let startLate = false;
 beginStart({
   desktop: desktopWindows,
+  locks: desktopWindows ? lockApiFrom(window) : null,
   late: () => {
     if (collabTest) return;
     startLate = true;
@@ -5964,6 +5977,8 @@ void (async () => {
     } catch {
       /* the sprint never stops the start */
     }
+    // (Also the one for a file the app was started with, opened beside a restored project – #629.)
+    if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
@@ -5990,16 +6005,18 @@ void (async () => {
   }
   decided();
   if (end.uncover) endStart();
-  // The other windows the last run ended with (#369, the first window of a start): each in a new window.
+  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
+  if (next.open) await openLaunched(next.open, end.newWindow);
+  // The other windows the last run ended with (#369, the first window of a start): each in a new window, behind this
+  // one – and only after what the file asked (#629).
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
     const room = reopenRoom(end.newWindow);
     void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
-  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
-  if (next.open) await openLaunched(next.open, end.newWindow);
 })().finally(() => {
   endStart();
+  startOver();
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();
