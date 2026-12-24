@@ -1389,6 +1389,49 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     eq(n('… written over again: told again'), [blk(p, 'a2').text, recs(p).map((r) => r[3]), same(a, b)], ['Usne.', ['Jde pomalu k oknu.'], true]);
   }
+  // Emptied (written over), deleted, taken back step by step, each read: told all the time, at last merged.
+  for (const now of ['', 'Usne.']) {
+    const { a, b } = pair(ca, cb);
+    const step = (f: (p: Project) => void) => {
+      change(a.e, f);
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      return [places(p, 'pomalu').length, same(a, b)];
+    };
+    const text = (t: string) => (p: Project) => void (blk(p, 'a2').text = t);
+    const put = (p: Project) => void p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: now });
+    change(b.e, slowly);
+    const seen = [step(text(now)), step((p) => drop(p, 'a2')), step(put), step((p) => drop(p, 'a2')), step(put), step(text('Jde k oknu.')), step(text(now)), step(text('Jde k oknu.'))];
+    eq(n(`${now ? 'written over' : 'emptied'}, deleted, taken back, again and again: always there once`), seen, seen.map(() => [1, true]));
+    const p = a.e.read(base());
+    eq(n('… at last merged'), [blk(p, 'a2').text, recs(p)], ['Jde pomalu k oknu.', []]);
+  }
+  // Told, deleted by the user: never told again.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, slowly);
+    change(a.e, (p) => (blk(p, 'a2').text = ''));
+    converge(a.e, b.e);
+    change(a.e, (p) => void deleteConflicts(p, p.mergeConflicts!.map((c) => c.id)));
+    converge(a.e, b.e);
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('a record the user deleted stays deleted'), [recs(a.e.read(base())), same(a, b)], [[], true]);
+  }
+  // Pushed twice before the read: a collaborator's word stays.
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (blk(q, 'a1').text = 'Petr vstane z velké postele.'));
+    send(b.e, a.e);
+    for (const t of ['Petr r vstane z postele.', 'Petr ry vstane z postele.', 'Petr rychle vstane z postele.']) {
+      blk(p, 'a1').text = t;
+      push(a.e, p);
+      push(a.e, p);
+    }
+    converge(a.e, b.e);
+    eq(n('typed on beside an unread word'), [blk(a.e.read(base()), 'a1').text, recs(a.e.read(base())), same(a, b)], ['Petr rychle vstane z velké postele.', [], true]);
+  }
   // The last text of the one who wrote it, also when it was words taken away.
   for (const [how, away] of [['deleted', (p: Project) => drop(p, 'a2')], ['written over', (p: Project) => void (blk(p, 'a2').text = 'Usne.')]] as const) {
     const { a, b } = pair(ca, cb);
@@ -1442,6 +1485,53 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     const text = how === 'moved' ? blk(p, 'a2').text : p.stash?.paras?.[0].text;
     eq(n(`edited and ${how} × written over`), [text, recs(p).map((r) => r[3]), same(a, b)], ['Usne.', ['Jde pomalu k oknu.'], true]);
+  }
+  // … also what was typed after the move, and joined to a neighbour.
+  for (const [how, steps, exp, told] of [
+    ['moved, then edited', [(p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1)), slowly], 'Usne.', 'Jde pomalu k oknu.'],
+    ['edited, moved, edited', [slowly, (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1)), (p: Project) => void (blk(p, 'a2').text = 'Jde pomalu k oknu a zpět.')], 'Usne.', 'Jde pomalu k oknu a zpět.'],
+    ['edited and joined', [slowly, (p: Project) => ((blk(p, 'a1').text += ` ${blk(p, 'a2').text}`), drop(p, 'a2'))], 'Petr vstane z postele. Usne.', 'Petr vstane z postele. Jde pomalu k oknu.'],
+    ['only moved', [(p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))], 'Usne.', null],
+  ] as [string, ((p: Project) => void)[], string, string | null][]) {
+    const { a, b } = pair(ca, cb);
+    for (const f of steps) change(b.e, f);
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(`${how} × written over`), [p.blocks.find((x) => x.text.includes('Usne'))?.text, recs(p).map((r) => r[3]), p.blocks.some((x) => x.text.includes('pomalu')), same(a, b)], [exp, told === null ? [] : [told], false, true]);
+  }
+  // Taken back, then put into the stash; a footnote of a line written over and put into the stash.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, slowly);
+    a.out.length = 0;
+    for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = 'Jde k oknu.'), (p: Project) => stash(p, 'a2')]) change(a.e, f);
+    deliver(a, b, 'queued');
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('taken back, then put into the stash'), [p.stash?.paras?.map((x) => x.text), recs(p), same(a, b)], [['Jde pomalu k oknu.'], [], true]);
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    write(b.e, { a2: [note(2)] });
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    change(a.e, (p) => stash(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('only a footnote × written over and put into the stash'), [places(a.e.read(base()), 'dvora'), same(a, b)], [['deleted footnote n1 text'], true]);
+  }
+  // Tab to a parenthetical while a collaborator's edit is not read yet; back, with a space after the bracket.
+  for (const [was, now, theirs, exp] of [['Jde k oknu.', '(Jde k oknu.)', 'Jde pomalu k oknu.', '(Jde pomalu k oknu.)'], ['(tiše) ', 'tiše', '(velmi tiše) ', 'velmi tiše ']] as const) {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 'a2').text = was));
+    converge(a.e, b.e);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (blk(q, 'a2').text = theirs));
+    send(b.e, a.e);
+    blk(p, 'a2').text = now;
+    push(a.e, p);
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n(`the brackets of „${now}“ over an unread edit`), [blk(q, 'a2').text.trim(), recs(q), same(a, b)], [exp.trim(), [], true]);
   }
   // Put into the stash's text by a third device already: nothing for the one who wrote it to tell.
   {

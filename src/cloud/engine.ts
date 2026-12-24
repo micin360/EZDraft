@@ -1313,7 +1313,8 @@ export class SyncEngine {
               if (wrapped && chars && yt.toString() !== b.text) chars.r = undefined;
             }
             this.moveChars(b, yt, shadow, p);
-            this.shadowText.set(b.id, yt.toString());
+            // (What the project here has: a collaborator's words not read yet are never taken for deleted by the next edit.)
+            this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));
@@ -2161,10 +2162,9 @@ function splitOff(was: string, dom: readonly Block[], i: number, added: Readonly
  * done, null = another edit. Written as two edits, the words between them stay the same ones.
  */
 function bracketed(was: string, now: string): string | null {
-  const bare = (s: string) => s.replace(/^\(/, '').replace(/\)$/, '');
-  if (!bare(was).trim() || bare(was) !== bare(now)) return null;
-  const mid = (now.startsWith('(') ? '(' : '') + was.replace(/^\(/, '');
-  return mid === was || mid === now ? null : mid;
+  if (was.trim() && now === `(${was})`) return `(${was}`;
+  const inside = /^\s*\(([\s\S]*)\)\s*$/.exec(was)?.[1];
+  return inside?.trim() && inside === now ? was.slice(was.indexOf('(') + 1) : null;
 }
 
 /** Whether nearly nothing of `was` stays in `now`: a new text, not an edit of the old one. */

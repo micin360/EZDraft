@@ -22,7 +22,7 @@ import { OMITTED } from '../scenes';
 import { CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
-import { conflictRecord } from './overwrites';
+import { conflictRecord, MERGED_MAP } from './overwrites';
 import { carryNote, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
 import { attrsFormat } from './textfmt';
 
@@ -1070,7 +1070,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const settleOne = (key: string, s: Shot, live: ReadonlyMap<string, Y.Map<unknown>>): boolean => {
     const conflicts = doc.getMap<string>('conflicts');
     let wrote = false;
-    const set = (recs: [string, string][]) => {
+    // (One withdrawn because the paragraph was back, not by the user: told again under another id – the same one on every
+    // device, as the records of `overwrites`.)
+    const idNow = (id: string): string => {
+      for (let n = 0; n < 50 && doc.getMap('cgone').has(id) && doc.getMap(MERGED_MAP).has(`x:${id}`); n++) id = conflictId([id, 'again']);
+      return id;
+    };
+    const set = (list: [string, string][]) => {
+      const recs = list.map(([id, rec]): [string, string] => [idNow(id), rec]);
       const fresh = recs.filter(([id]) => !conflicts.has(id) && !doc.getMap('cgone').has(id));
       if (!fresh.length) return;
       engine.addRecords(new Map(fresh));
@@ -1081,6 +1088,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!conflicts.has(id)) continue;
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
+        doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
         wrote = true;
       }
     };
@@ -1138,17 +1146,30 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // The other way round: written over here, moved there with an edit not seen here. The new text goes there, all of the
     // other one into the list.
     const dest = e?.n && !thrown ? paraOf(spot(...idAt(e.n, 0)!)?.yt) : null;
-    const over = e && m && !thrown && (dest ? str(dest.get('id')) === s.id : doc.getMap('sblk').has(s.id)) ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
+    const over = e && m && !thrown && (dest || doc.getMap('sblk').has(s.id)) ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
     const theirs: number[] = [];
+    /** All of the text there, also what was typed into it after the move (joined to a neighbour: only its part). */
+    let whole: [number, number][] = [];
+    let was = '';
     if (over.length) {
       let n = 0;
       for (const [c, from, len] of e!.r) for (let k = from; k < from + len; k++, n++) if (over.every((x) => unread(x, c, k)) && !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)) theirs.push(n);
       m!.cut = [...new Set([...m!.cut, ...theirs])].sort((a, b) => a - b);
+      const at = (p: number) => alive(...idAt(e!.n!, p)!);
+      if (dest && str(dest.get('id')) === s.id) {
+        const yt = dest.get('text') as Y.Text;
+        const old = [...Array(n).keys()].flatMap((p) => (theirs.includes(p) || at(p)?.yt !== yt ? [] : [keyOf(Y.createID(at(p)!.c, at(p)!.k))]));
+        // (Its old text still stands there: nobody put the new one in yet.)
+        if (old.length) {
+          whole = idsOf(yt).flatMap(([c, from, len]) => Array.from({ length: len }, (_, i): [number, number] => [c, from + i]));
+          if (whole.length > old.length) was = yt.toString();
+        }
+      } else if (dest && theirs.some(at)) was = String(dest.get('text') ?? '');
     }
     /** `was` = the text with the edit there, before the new one took its place. */
-    const tellOver = (col: string, was: string, now: string) => {
-      if (!theirs.length || was === now) return;
-      const [, rec] = conflictRecord({ kind: 'value', place: { col, item: s.id, field: 'text' }, kept: now, other: was }, new Date().toISOString());
+    const tellOver = (col: string, item: string, was: string, now: string) => {
+      if (was === now) return;
+      const [, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: now, other: was }, new Date().toISOString());
       set([[conflictId(['over', s.m, valueHash(was)]), rec]]);
     };
     // A footnote written into it is no text of the paragraph. (`others`: someone else's edit only – their device has the
@@ -1162,7 +1183,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
       return [[id, stableStringify(rec)]];
     };
-    for (const x of e && !home?.text ? newNotes(s, e) : []) {
+    for (const x of e && !(home?.col === 'blocks' && home.text) ? newNotes(s, e) : []) {
       if (!noteNow(doc, x.key, x.text)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
@@ -1231,10 +1252,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
 
     // In the script: where its characters are now.
-    const was = dest && theirs.some((p) => alive(...idAt(e!.n!, p)!)) ? String(dest?.get('text') ?? '') : '';
     if (m && e && apply(s, e, m)) {
       wrote = true;
-      if (was && dest) tellOver('blocks', was, String(dest.get('text') ?? ''));
+      if (whole.length) erase(whole);
+      if (was && dest) tellOver('blocks', str(dest.get('id')), was, String(dest.get('text') ?? ''));
       const left = carry(s, e);
       if (!live.has(s.id)) set(left.flatMap(noteRecord)); // (else they stand in the paragraph)
       clear(true);
@@ -1280,7 +1301,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         set(c.left.flatMap(noteRecord));
         // (Which words are in it now: whoever wrote them needs not tell them.)
         for (const list of m.put.values()) for (const p of list) pd().set(inText(p), '{}');
-        if (theirs.length) tellOver(col, was, c.text);
+        if (theirs.length) tellOver(col, item, was, c.text);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;
@@ -1311,6 +1332,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const x = thrown ? null : obj(doc.getMap<string>('sblk').get(s.id));
     if (x) {
       if (!into('sblk', s.id, x)) return wait();
+      drop(s.told);
+      return end();
+    }
+    // (Taken back and then put into the stash.)
+    if (away && e && valueHash(str(away.text)) === e.h) {
+      if (!into('sblk', s.id, away)) return wait();
       drop(s.told);
       return end();
     }
@@ -1355,7 +1382,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
       const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
-      const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key) : [[conflictId([id, key, valueHash(text)]), rec]];
+      const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, key, valueHash(text)])), rec]];
       drop((s.told ?? []).filter((x) => !recs.some(([y]) => x === y)));
       set([...recs, ...notes]);
       anc.keepAt(key, { ...s, text, told: recs.map(([x]) => x) });
@@ -1367,7 +1394,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (e && !thrown) recs.push(...synopsis());
     recs.push(...notes);
     if (!recs.length) return end();
-    const ids = recs.map(([id]) => id);
+    const ids = recs.map(([id]) => idNow(id));
     drop((s.told ?? []).filter((id) => !ids.includes(id)));
     set(recs);
     anc.keepAt(key, { ...s, text, told: ids });
