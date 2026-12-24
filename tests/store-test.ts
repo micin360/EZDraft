@@ -5347,7 +5347,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const r = await asking;
     failWrites.delete(path);
     eq('#581 S5: hand-over refused – still held', [r.ok, A.st.lockState], [false, 'own']);
-    eq('#581 S5: … given up with the save that succeeds', [await A.st.save(), shareOf(path), A.st.lockState, editLock(path)], [true, null, 'none', null]);
+    const saved = await A.st.save();
+    await until('B, waiting for the lock, let it go', () => editLock(path) === null); // told it is free: holds it for a moment only
+    eq('#581 S5: … given up with the save that succeeds', [saved, shareOf(path), A.st.lockState, editLock(path)], [true, null, 'none', null]);
   }
   // The file got a new version while this window waited for the lock: read again
   {
