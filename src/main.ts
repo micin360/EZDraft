@@ -26,7 +26,7 @@ import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, isLineChange, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -121,7 +121,7 @@ import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } fro
 import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly, locKeyOf } from './store';
 import { MenuItem } from './contextmenu';
 import { createDriveProject, DriveFile, DriveGone, readDriveContent, rootFolderId, trashDriveProject } from './cloud/drive';
-import { merge3, sameContent, takeLaterBranchLink } from './local/merge';
+import { merge3, notCarriedNotice, sameContent, takeLaterBranchLink } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { BreakdownMode } from './breakdownmarks';
@@ -2051,7 +2051,7 @@ function goToConflict(c: MergeConflict) {
   if (!pl) return;
   if (pl.col === 'blocks') {
     // (A deleted paragraph: only the record has its text – nowhere to go, the view stays.)
-    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice(`Tenhle odstavec už ve scénáři není.${c.kind === 'deleted' ? ' Text úpravy je v seznamu konfliktů.' : ''}`, 0);
+    if (!currentProject().blocks.some((x) => x.id === pl.item)) return showNotice(`Tenhle odstavec už ve scénáři není.${isLineChange(c) ? ' Nepřenesená změna je v seznamu konfliktů.' : c.kind === 'deleted' ? ' Text úpravy je v seznamu konfliktů.' : ''}`, 0);
     showView('editor');
     const b = editor.getBlocks().find((x) => x.id === pl.item);
     if (!b) return;
@@ -2609,6 +2609,7 @@ const cloud = new CloudController({
     applyRemoteProject(p, live);
     keepTyped(typed);
   },
+  notCarried: (what) => showNotice(notCarriedNotice(what), 1),
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
     applyReadOnly();

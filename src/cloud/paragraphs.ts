@@ -21,12 +21,12 @@
  */
 import * as Y from 'yjs';
 import { versionHash } from '../alts';
-import { conflictId, deletedRecord, valueHash } from '../conflicts';
+import { conflictId, deletedRecord, lineLabel, valueHash } from '../conflicts';
 import { cleanSpans, fromRuns, shiftMany, spansRecord, tidy, toRuns, type Format, type Run, type Span } from '../textmarks';
 import { OMITTED } from '../scenes';
 import { clipText, wellFormed } from '../shorttext';
 import { textDiff } from '../textdiff';
-import { type Alt, ALT_TEXT_MAX, CONFLICT_LIMITS } from '../types';
+import { type Alt, ALT_TEXT_MAX, type Block, CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
@@ -55,6 +55,9 @@ const COPIES = 200_000;
 const BACK = 'l:';
 /** The values of a paragraph beside its text. */
 const KEYS = ['type', 'synopsis', 'color', 'dual', 'img'] as const;
+/** Values of a line that are told when the line is gone (#624). */
+const SETTINGS = ['color', 'dual'] as const;
+export type Setting = (typeof SETTINGS)[number];
 type Key = (typeof KEYS)[number];
 
 /** Characters by their ids: client, clock, how many. */
@@ -774,7 +777,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
    * Alternates taken in where the paragraph had been moved, joined or deleted before – that text never came here, the one
    * who took it in may not be back for long: the alternate is there again. `seen` = the entries as read last.
    */
-  const missed = (seen: ReadonlyMap<string, string>): boolean => {
+  const giveBack = (seen: ReadonlyMap<string, string>): boolean => {
     const alts = doc.getMap<string>('alt');
     const gone = [...seen].filter(([k]) => k.startsWith('alt/') && !alts.has(k.slice(4))).map(([, raw]) => obj(raw));
     readAll();
@@ -1702,6 +1705,32 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     engine.addRecords(new Map(tell(id, type, scene, field, text, m?._item ? keyOf(m._item.id) : [...(byId.get(id) ?? [])].join())));
   };
 
+  /**
+   * The record of a plot line / dual mark set on a line that is no more (#624) – in words and with the value as a
+   * merge of files has it (D-218); `text` = the line's text, `by` = which deletion.
+   */
+  const setting = (id: string, type: string, scene: string, text: string, field: Setting, v: string, by: string): [string, string] => {
+    const value = field === 'dual' ? 'ano' : v;
+    const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'blocks', item: id, field }, null, value, `${by}:${valueHash(value)}`);
+    const head = type !== 'scene' && scene ? [{ id: '', type: 'scene', text: scene } as Block] : [];
+    return [rid, stableStringify({ ...rec, kept: lineLabel([...head, { id, type, text } as Block], id, field) })];
+  };
+  /** Set by this device's user and not carried over: told on the screen, once (`notCarried`). */
+  const missed = new Map<string, { id: string; field: Setting }>();
+  const miss = (id: string, field: Setting) => void missed.set(`${field}|${id}`, { id, field });
+  /** One set over a deletion not read yet (`m` = null: by this user), or a collaborator's one not read yet deleted here. */
+  const droppedSetting = (m: Y.Map<unknown> | null, id: string, type: string, scene: string, text: string, field: Setting, v: string) => {
+    if (!v || (field === 'dual' && type !== 'character')) return;
+    readAll();
+    if (!m) miss(id, field);
+    engine.addRecords(new Map([setting(id, type, scene, text, field, v, m?._item ? keyOf(m._item.id) : [...(byId.get(id) ?? [])].join())]));
+  };
+  const notCarried = (): { id: string; field: Setting }[] => {
+    const list = [...missed.values()];
+    missed.clear();
+    return list;
+  };
+
   /** Footnotes of a paragraph that is no more, which its deletion or whoever wrote them did not know: told by this device. */
   const droppedNotes = (id: string, list: readonly { id: string; text: string }[]) => {
     readAll();
@@ -2078,6 +2107,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const v = e && !thrown ? newValue(s, e, 'synopsis') : null;
       return v?.now.trim() ? tell(s.id, s.type, s.scene, 'synopsis', v.now, s.m) : [];
     };
+    /** … and its plot line and dual mark (#624); one only taken away needs no word. */
+    const settings = (): [string, string][] => {
+      const out: [string, string][] = [];
+      for (const k of e && !thrown ? SETTINGS : []) {
+        const v = newValue(s, e!, k);
+        // (Put where the paragraph had gone, and that one deleted by someone who saw it: told to nobody.)
+        if (!v?.now || (k === 'dual' && s.type !== 'character') || isDone(`w:${s.m}|${k}|${v.id}`, k, false)) continue;
+        if (!s.told && anc.isMine(v.id)) miss(s.id, k);
+        out.push(setting(s.id, s.type, s.scene, text, k, v.now, s.m));
+      }
+      return out;
+    };
 
     /** … into the paragraph in the stash (`x`). */
     const stashed = (x: Record<string, unknown>, next: Record<string, unknown>, asIs: boolean) =>
@@ -2099,7 +2140,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (stableStringify(next) !== stableStringify(x)) doc.getMap<string>('sblk').set(s.id, stableStringify(next));
         drop(s.told);
       } else {
-        const recs = synopsis();
+        const recs = [...synopsis(), ...settings()];
         set(recs);
         drop((s.told ?? []).filter((id) => !recs.some(([y]) => idNow(y) === id)));
       }
@@ -2122,7 +2163,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       clear(true, true);
       const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
       if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to), to);
-      else set(synopsis());
+      else set([...synopsis(), ...settings()]);
       drop(s.told);
       return end();
     }
@@ -2291,7 +2332,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Deleted: it stays deleted, what was written here is in the list.
     const recs = own || (thrown && s.told && written.length) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
     if (!s.told && others) return wait();
-    if (e && !thrown) recs.push(...synopsis());
+    if (e && !thrown) recs.push(...synopsis(), ...settings());
     recs.push(...notes);
     if (!recs.length) return end();
     const ids = recs.map(([id]) => idNow(id));
@@ -2309,5 +2350,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, missed, said };
+  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedSetting, notCarried, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, giveBack, said };
 }

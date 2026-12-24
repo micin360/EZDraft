@@ -252,6 +252,22 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         }, ...(how === 'moved and switched' ? [take('v1')] : [])]);
         const where = how === 'moved and switched' ? blk(out.p).synopsis : how === 'put into the stash' ? (JSON.parse(String(out.a.e.doc.getMap('sblk').get('a2'))) as { synopsis?: string }).synopsis : recs(out.p).map((r) => r[4])[0];
         eq(n(`a synopsis and a switch, ${how} by the other one: nothing lost`), [where, alts(out.p).includes(V[1])], ['Ráno', true]);
+        // A plot line set with the switch (#624): where the paragraph went, else a record and a word to who set it – once.
+        for (const after of [false, true]) {
+          const set = (p: Project) => void (blk(p).color = 'red');
+          const c = two([alt('v0', V[1], 0), alt('v1', V[2], 1)], after ? [take('v0'), set] : [set, take('v0')], [(p) => {
+            if (how === 'moved and switched') return void p.blocks.unshift(...p.blocks.splice(2, 1));
+            const x = p.blocks.splice(2, 1)[0];
+            if (how === 'joined up') blk(p, 'a1').text += x.text;
+            if (how === 'put into the stash') p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0 }] } as never;
+          }, ...(how === 'moved and switched' ? [take('v1')] : [])]);
+          const kept = how === 'moved and switched' ? blk(c.p).color : how === 'put into the stash' ? (JSON.parse(String(c.a.e.doc.getMap('sblk').get('a2'))) as { color?: string }).color : 'gone';
+          const [told, other] = [c.a, c.b].map((d) => d.e.concurrent!.paras.notCarried().map((x) => `${x.id} ${x.field}`));
+          const gone = how === 'deleted' || how === 'joined up';
+          eq(n(`a plot line and a switch${after ? ' before it' : ''}, ${how} by the other one`), [kept, recs(c.p).map((r) => r[3]), told, other, alts(c.p).filter((t) => t === V[1]).length], [gone ? 'gone' : 'red', gone ? ['color'] : [], gone ? ['a2 color'] : [], [], 1]);
+          settle(c.a, c.b);
+          eq(n(`… ${how}${after ? ', set after' : ''}: once`), [recs(read(c.a)).length, c.a.e.concurrent!.paras.notCarried(), all(c.a) === all(c.b)], [gone ? 1 : 0, [], true]);
+        }
       }
       {
         // Its version saved among the alternates before, and edited or discarded there by the other one at the same time.

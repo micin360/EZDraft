@@ -709,6 +709,11 @@ export class CollabSession {
     if (this.ready && this.canWrite) this.engine.pushData(p, keepCanvas);
   }
 
+  /** Plot lines / dual marks set here whose line a collaborator joined or deleted meanwhile (#624); each told once. */
+  notCarried() {
+    return this.engine.concurrent?.paras.notCarried() ?? [];
+  }
+
   /** The last read took images the shared document lacks from the local project: a push writes them back (D-084). */
   needsPush(): boolean {
     return this.canWrite && this.engine.hasRepairs();
