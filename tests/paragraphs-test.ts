@@ -2039,6 +2039,31 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
     eq(n('written over × joined with the next one, joined and split'), [now.includes('prší'), now.includes('Usne.'), all(a.e) === all(b.e)], [true, true, true]);
   }
+  // Written over here; there the next one joined to it, split, joined again and all of it to the one before.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => {
+      blk(p, 'a2').text += 'Venku prší.';
+      drop(p, 'a3');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a2').text = 'Jde ';
+      p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: 'k oknu.Venku prší.' });
+    });
+    change(b.e, (p) => {
+      blk(p, 'a2').text = 'Jde k oknu.Venku prší.';
+      drop(p, 'n1');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a1').text += 'Jde k oknu.Venku prší.';
+      drop(p, 'a2');
+    });
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
+    eq(n('written over × joined, split, joined again and joined to the one before'), [now.includes('prší'), now.includes('Usne.'), all(a.e) === all(b.e)], [true, true, true]);
+  }
   // Cleared by both, both know it, taken back by both at once.
   {
     const { a, b } = pair(ca, cb);
@@ -2083,6 +2108,23 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const q = a.e.read(base());
     eq(n('a footnote in the other end'), [q.textMarks?.map((m) => m.note?.text), all(a.e) === all(b.e)], [['Dubové.'], true]);
+  }
+  // Split and joined again, a footnote written on a character of the end; the other one splits it: it stays on it.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 5, 'n1');
+    const p = clone(a.e.read(base()));
+    const at = T.length - 2;
+    p.textMarks = [{ blockId: 'a2', start: at, end: at + 1, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+    a.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
+    a.e.pushData(p);
+    change(b.e, (x) => {
+      blk(x, 'a2').text = T.slice(0, 3);
+      x.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(3) });
+    });
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', T[T.length - 2]]], true]);
   }
   // Written, deleted there by a third one: in whatever order the two splits come.
   const ends = ([[0, 1], [1, 0]] as const).map((order) => {
