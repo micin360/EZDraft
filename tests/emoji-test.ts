@@ -280,5 +280,5 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
   eq('P6 slices of formatting stay as they were', sliceSpans([{ s: 0, e: 4, k: 'bold' }], 1, 3), [{ s: 0, e: 2, k: 'bold' }]);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll emoji tests passed');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 if (fails) process.exit(1);
