@@ -38,12 +38,13 @@ import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
-import { nameOfAccount, setAccountSource } from './accountkeys';
+import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
 import { authorTag, noteAccount } from './identity';
 import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
+import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -1193,7 +1194,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
-  locKey: () => locKeyOf(store.loc),
+  locKey: () => (store.accountLocked ? null : locKeyOf(store.loc)), // (another account's Drive project: not this one's)
   sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
@@ -2714,7 +2715,8 @@ const cloud = new CloudController({
 syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
 // Background sync status (outbox + connection) in the status bar.
-setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : null));
+// The sign-in still being restored (a network that does not answer – #606): the account that stayed signed in.
+setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : wasSignedIn() ? lastAccount() : null));
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".

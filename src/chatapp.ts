@@ -5,7 +5,7 @@
  * editor's history for the project option, opening places); everything else is here.
  */
 import type { StepSide } from './editor';
-import { getAuthor, giveAuthor } from './identity';
+import { authorSlot, getAuthor, giveAuthor } from './identity';
 import { registerCommands } from './commands';
 import type { MenuItem } from './contextmenu';
 import { notifyKeys, type ProjectIds } from './projectkey';
@@ -18,7 +18,7 @@ import { ChatView, CHAT_KEYS } from './chatview';
 import { badgeCount, baseline, isUnread, kindText, notificationsOf, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
 import { firestoreBackend, NOTIFY_PREFIX, NotifyStore, OPENED_KEY } from './cloud/notifysync';
-import { personKey } from './accountkeys';
+import { personKey, readOwn, writeOwn } from './accountkeys';
 import { onAccountChange } from './local/db';
 import {
   DAILY_KEY,
@@ -81,26 +81,14 @@ export const UNDO_SKIPPED = 'Zprávu mezitím změnil kolega (nebo ji z historie
 
 function readJson(k: string): unknown {
   try {
-    const raw = localStorage.getItem(k);
+    const raw = readOwn(k);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
   }
 }
-function readRaw(k: string): string | null {
-  try {
-    return localStorage.getItem(k);
-  } catch {
-    return null;
-  }
-}
-function writeJson(k: string, v: unknown): void {
-  try {
-    localStorage.setItem(k, JSON.stringify(v));
-  } catch {
-    /* storage unavailable: applies until the app closes */
-  }
-}
+/** Storage full or unavailable: applies until the app closes. */
+const writeJson = (k: string, v: unknown): boolean => writeOwn(k, JSON.stringify(v));
 
 export class ChatApp {
   readonly chat: ChatView;
@@ -228,9 +216,11 @@ export class ChatApp {
   private async ensureMe(): Promise<WorkPerson | null> {
     const me = this.me();
     if (me) return me;
+    const who = authorSlot();
     const n = await this.host.prompt('Vaše jméno (uvidí ho tým u zpráv)', 'Jméno', '', 'Použít');
     if (!n) return null;
-    if (!giveAuthor(n)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+    if (who !== authorSlot()) return this.ensureMe(); // another account signed in while asked: its own name
+    if (!giveAuthor(n, who)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
     return this.me();
   }
 
@@ -549,7 +539,7 @@ export class ChatApp {
       to,
       now: this.snap(),
       ...(prev ? { prev } : {}),
-      ...(mine ? { mine: { daily: this.daily, sprints: parseHistory(readRaw(personKey(HISTORY_KEY))) } } : {}),
+      ...(mine ? { mine: { daily: this.daily, sprints: parseHistory(readOwn(personKey(HISTORY_KEY))) } } : {}),
       project: p,
     });
   }

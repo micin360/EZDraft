@@ -70,6 +70,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   const form = el('form', 'thread-form');
   form.dataset.together = form.dataset.key = 'thread-form'; // the name, the text and the button (livefield.ts)
   let nameInput: HTMLInputElement | null = null;
+  const who = authorSlot(); // whose name is asked for
   if (!getAuthor()) {
     nameInput = el('input', 'thread-name');
     nameInput.placeholder = 'Vaše jméno (uvidí ho tým)';
@@ -90,10 +91,10 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
     const d = drafts.get(key);
     if (d) {
       ta.value = d.text;
-      if (nameInput && d.who === authorSlot()) nameInput.value = d.name;
+      if (nameInput && d.who === who) nameInput.value = d.name;
     }
     const keep = () => {
-      const now = { text: ta.value, name: nameInput?.value ?? '', who: authorSlot() };
+      const now = { text: ta.value, name: nameInput?.value ?? '', who };
       if (now.text || now.name) drafts.set(key, now);
       else drafts.delete(key);
     };
@@ -104,14 +105,15 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   const submit = () => {
     const text = stripInvisible(ta.value).trim(); // D-120: line breaks kept
     if (!text) return ta.focus();
-    if (nameInput) {
-      if (!nameInput.value.trim() && !getAuthor()) return nameInput.focus();
-      giveAuthor(nameInput.value);
-    } else if (!getAuthor()) {
+    if (!getAuthor() && (!nameInput || who !== authorSlot())) {
       // Another account signed in since it was drawn, without a name: asked now, the text stays.
       renderThread(host, opts);
       host.querySelector<HTMLTextAreaElement>('.thread-input')!.value = ta.value;
       return host.querySelector<HTMLInputElement>('.thread-name')?.focus();
+    }
+    if (nameInput) {
+      if (!nameInput.value.trim() && !getAuthor()) return nameInput.focus();
+      giveAuthor(nameInput.value, who);
     }
     if (key) drafts.delete(key);
     opts.comments.push({ id: uid(), author: getAuthor(), text, created: nowIso() });

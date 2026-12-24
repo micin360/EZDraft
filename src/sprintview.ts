@@ -52,7 +52,7 @@ import {
   type SprintGoal,
   type SprintRecord,
 } from './sprint';
-import { personKey } from './accountkeys';
+import { keyOf, personKey, personSlot } from './accountkeys';
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 import { pluralForm } from './workspacestatus';
@@ -154,8 +154,8 @@ export class SprintView {
   private now: () => number;
   /** This window (#488): its sprint is stored under its own key, never another window's. */
   private readonly owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  /** Where the running sprint's record goes: the history of the person who began it. */
-  private sprintOf = personKey(HISTORY_KEY);
+  /** Whose history and last sprint are shown. */
+  private person = personKey(HISTORY_KEY);
   private readonly ownKey = `${ACTIVE_KEY}:${this.owner}`;
   private readonly freeKey = `${ACTIVE_KEY}:free:${this.owner}`;
   /** A sprint held here without its project (#532): the window that opens its project takes it from here. */
@@ -288,9 +288,10 @@ export class SprintView {
     return parseHistory(readKey(personKey(HISTORY_KEY)));
   }
 
-  /** Another account is signed in: its history. A sprint running goes to whoever was here when it began. */
+  /** Another account is signed in: its history. A sprint running goes to whoever began it (`who`). */
   accountChanged() {
-    if (!this.active) this.sprintOf = personKey(HISTORY_KEY);
+    if (this.person !== personKey(HISTORY_KEY)) this.result = null;
+    this.person = personKey(HISTORY_KEY);
     this.history = this.ownHistory();
     this.render();
   }
@@ -463,8 +464,7 @@ export class SprintView {
       this.measuring = null;
     }
     const now = this.now();
-    this.sprintOf = personKey(HISTORY_KEY);
-    this.active = startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+    this.active = { ...startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`), who: personSlot() };
     this.result = null;
     writeKey(GOAL_KEY, JSON.stringify(goal));
     this.store();
@@ -551,10 +551,11 @@ export class SprintView {
         return;
       }
       const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
-      const list = addRecord(parseHistory(readKey(this.sprintOf)), r);
-      const ok = writeKey(this.sprintOf, JSON.stringify(list));
-      this.history = this.sprintOf === personKey(HISTORY_KEY) ? list : this.ownHistory();
-      this.sprintOf = personKey(HISTORY_KEY);
+      const mine = personKey(HISTORY_KEY);
+      const key = this.active.who === undefined ? mine : keyOf(HISTORY_KEY, this.active.who);
+      const list = addRecord(parseHistory(readKey(key)), r);
+      const ok = writeKey(key, JSON.stringify(list));
+      this.history = key === mine ? list : this.ownHistory();
       this.active = null;
       writeKey(this.myKey, null);
       this.foreign = false;

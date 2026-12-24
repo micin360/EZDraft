@@ -10,7 +10,7 @@
  */
 import { NoteTag, Project, ScriptNote, uid } from './types';
 import type { ScriptEditor } from './editor';
-import { formatDate, getAuthor, giveAuthor, nowIso } from './identity';
+import { authorSlot, formatDate, getAuthor, giveAuthor, nowIso } from './identity';
 import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
 import { notify } from './fileio';
@@ -504,6 +504,7 @@ export class ScriptNotes {
     q.textContent = quote || '(celý řádek)';
     text.value = note?.text ?? '';
     author.value = getAuthor();
+    let who = authorSlot(); // whose name is asked for
     authorRow.hidden = !!getAuthor() || !!note;
 
     const tagsEl = d.querySelector<HTMLElement>('.sn-dlg-tags')!;
@@ -527,14 +528,15 @@ export class ScriptNotes {
     form.onsubmit = (e) => {
       const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
       if (submitter?.value !== 'save') return;
-      if (!authorRow.hidden && author.value.trim()) giveAuthor(author.value);
-      else if (authorRow.hidden && !note && !getAuthor()) {
+      if (!note && !getAuthor() && (authorRow.hidden || who !== authorSlot())) {
         // Another account signed in since it was opened, without a name: asked now.
         e.preventDefault();
         author.value = '';
         authorRow.hidden = false;
+        who = authorSlot();
         return author.focus();
       }
+      if (!authorRow.hidden && author.value.trim()) giveAuthor(author.value, who);
       if (note) {
         const now = this.noteNow(note.id);
         if (now) {

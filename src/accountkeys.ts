@@ -52,6 +52,12 @@ export function setAccountSource(fn: () => Account | null) {
   if (last && !readOwn(FIRST_KEY)) writeOwn(FIRST_KEY, last);
 }
 
+/** The account signed in here last (its name is not known), null = none was. */
+export const lastAccount = (): Account | null => {
+  const uid = readOwn(LAST_KEY);
+  return uid ? { uid, name: '' } : null;
+};
+
 /** The account signed in now, null = none. */
 export function signedIn(): Account | null {
   const a = source();
@@ -67,11 +73,10 @@ export function personSlot(): string {
   return !who || !readOwn(FIRST_KEY) || isFirst(who) ? '' : who;
 }
 
-/** The person's own key of `base`. */
-export function personKey(base: string): string {
-  const who = personSlot();
-  return who ? `${base}:${who}` : base;
-}
+/** The key of `base` of a person (`personSlot`). */
+export const keyOf = (base: string, who: string): string => (who ? `${base}:${who}` : base);
+/** … of the person now. */
+export const personKey = (base: string): string => keyOf(base, personSlot());
 
 /**
  * The name an account brings: without one the app shows its e-mail or „Uživatel“ (`toUser`) – never a signature

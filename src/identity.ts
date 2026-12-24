@@ -19,18 +19,24 @@ export function getAuthor(): string {
   return stripInvisible(getSetting('author'));
 }
 
-/** Whose name `getAuthor` gives: the account's uid, '' = the device's (compared only – to know it changed). */
-export const authorSlot = (): string => signedIn()?.uid ?? '';
+/** Whose name `getAuthor` gives: the account's uid, '' = the device's (also the first account's until another one comes). */
+export function authorSlot(): string {
+  const a = signedIn();
+  return a && (!isFirst(a.uid) || readOwn(ownKey(a.uid)) !== null) ? a.uid : '';
+}
 
 /**
  * An account was signed in: when it is not the first one here, the first one's name is its own from now on (the
- * device's may be changed by anyone signed out).
+ * device's may be changed by anyone signed out). The name its account brings is kept too: it is known at the next
+ * start before the sign-in is restored.
  */
 export function noteAccount() {
   const a = signedIn();
   const first = readOwn(FIRST_KEY);
-  if (!a || !first || a.uid === first || readOwn(ownKey(first)) !== null) return;
-  writeOwn(ownKey(first), getSetting('author'));
+  if (!a || !first || a.uid === first) return;
+  if (readOwn(ownKey(first)) === null) writeOwn(ownKey(first), getSetting('author'));
+  const name = nameTag(a.name);
+  if (name && readOwn(ownKey(a.uid)) === null) writeOwn(ownKey(a.uid), name);
 }
 
 /** A name as it goes on records (conflicts, K5): no invisible characters (D-120), trimmed, at most 100 characters; none -> undefined. */
@@ -47,13 +53,15 @@ export function authorTag(): string | undefined {
 /** false = not stored on this device (applies until the app closes). */
 export function setAuthor(name: string): boolean {
   const n = stripInvisible(name).trim();
-  const a = signedIn();
-  if (a && (!isFirst(a.uid) || readOwn(ownKey(a.uid)) !== null)) return writeOwn(ownKey(a.uid), n);
-  return setSetting('author', n);
+  const who = authorSlot();
+  return who ? writeOwn(ownKey(who), n) : setSetting('author', n);
 }
 
-/** The name given when none was known – not over one known meanwhile (another account signed in while asked). */
-export const giveAuthor = (name: string): boolean => !!getAuthor() || setAuthor(name);
+/**
+ * The name given when none was known; `who` = whose it was asked for (`authorSlot` then). Another account signed in
+ * meanwhile: never its name – it has one, or is asked itself.
+ */
+export const giveAuthor = (name: string, who: string): boolean => !!getAuthor() || who !== authorSlot() || setAuthor(name);
 
 export const nowIso = () => new Date().toISOString();
 
