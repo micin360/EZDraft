@@ -20,7 +20,7 @@
 }
 .ctx-item {
   min-height: var(--ctl-h);
-  padding: 0 10px;
+  padding: 4px 10px;
   border: 0;
   border-radius: var(--r-1);
   background: none;

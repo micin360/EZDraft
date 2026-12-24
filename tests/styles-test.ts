@@ -144,6 +144,15 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   );
 }
 
+// ---- a workspace never goes over the status bar (#583): its height is 100 % of its frame, a padding counts into it
+{
+  const surface = (sel: string) => styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1 && r.path[0] === sel)).map((r) => declMap(r.body)).reduce((all, d) => new Map([...all, ...d]), new Map<string, string>());
+  for (const sel of ['.translation', '#export-view', '#board-view']) {
+    const d = surface(sel);
+    eq(`${sel}: padded and border-box`, [d.has('padding'), d.get('box-sizing')], [true, 'border-box']);
+  }
+}
+
 // ---- nothing the build targets (chrome105 / safari15) would drop
 {
   // :has() (Safari 15.4+) and color-mix() (Chrome 111+, Safari 16.2+) were in use before the redesign;

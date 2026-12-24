@@ -6,6 +6,8 @@
 }
 .translation {
   background: var(--bg-app);
+  /* the padding counts into the height: 100% – else the list goes over the status bar (#583) */
+  box-sizing: border-box;
   padding: 0 16px 32px;
 }
 .tr-lang-label {

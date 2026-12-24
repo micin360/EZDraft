@@ -134,9 +134,11 @@ export class NotifyView {
     if (!this.anchor) return;
     const r = this.anchor.getBoundingClientRect();
     const w = this.el.offsetWidth;
-    const left = Math.min(r.right - w, window.innerWidth - w - 8);
+    // The bell hidden meanwhile (the bars tucked away in Režim soustředění): the panel stays where it is, inside the window.
+    const shown = r.width > 0;
+    const left = Math.min(shown ? r.right - w : parseFloat(this.el.style.left) || 0, window.innerWidth - w - 8);
     this.el.style.left = `${Math.max(8, Math.round(left))}px`;
-    this.el.style.top = `${Math.round(r.bottom + 4)}px`;
+    if (shown) this.el.style.top = `${Math.round(r.bottom + 4)}px`;
   }
 
   close(focusBack = true) {

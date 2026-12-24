@@ -4,6 +4,7 @@
 // přečtené“ with „Vrátit“, the mute and a click that opens the place.
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
+import { declMap, readStyle, rules } from './css-util';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ChatView } = await import('../src/chatview');
 const { NotifyView } = await import('../src/notifyview');
@@ -165,8 +166,9 @@ eq('the mute set', mute, 'mine');
   const w0 = window.innerWidth;
   let right = 0;
   let width = 382;
-  Object.defineProperty(pop, 'offsetWidth', { configurable: true, get: () => width });
+  Object.defineProperty(pop, 'offsetWidth', { configurable: true, get: () => (pop.hidden ? 0 : width) });
   bell.getBoundingClientRect = () => ({ left: right - 32, right, top: 6, bottom: 38, width: 32, height: 32, x: right - 32, y: 6 }) as DOMRect;
+  const boxOf = bell.getBoundingClientRect;
   const at = (win: number, bellRight: number, w: number) => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: win });
     right = bellRight;
@@ -187,7 +189,20 @@ eq('the mute set', mute, 'mine');
   at(1280, 1278, 382);
   window.dispatchEvent(new Event('resize'));
   eq('a bell at the right edge: 8 px stay free', place(), ['890px', '42px']);
+  // The bell hidden (display: none – an empty box): the panel keeps its place, moved only into the window.
+  bell.getBoundingClientRect = () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }) as DOMRect;
+  at(1100, 0, 382);
+  window.dispatchEvent(new Event('resize'));
+  eq('the bell hidden: never thrown to the corner', place(), ['710px', '42px']);
+  at(1280, 0, 382);
+  window.dispatchEvent(new Event('resize'));
+  eq('… and stays where it is in a window made wider', place(), ['710px', '42px']);
+  bell.getBoundingClientRect = boxOf;
   at(w0, 1000, 382);
+}
+{
+  const decl = (sel: string) => declMap(rules(readStyle('chat.css')).find((r) => r.path.join(' ') === sel)?.body ?? '');
+  eq('the widths with the borders fit a narrow window (#582): 8 px free around the centre, the chat to the edges', [decl('.notify-pop').get('width'), decl('.chat-panel').get('width')], ['min(380px, calc(100vw - 18px))', 'min(380px, calc(100vw - 1px))']);
 }
 rows()[0].click();
 eq('a click opens the place and closes the centre', [opened, pop.hidden], [['c:m1'], true]);

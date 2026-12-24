@@ -456,6 +456,8 @@ body.sidebar-hidden #sidebar {
   min-height: 0;
 }
 #export-view {
+  /* as #translation-view: never over the status bar (#583) */
+  box-sizing: border-box;
   padding: 24px 16px;
 }
 .export-wrap {
