@@ -240,6 +240,8 @@
 /* People of a shared project (D-183). */
 .people {
   display: grid;
+  /* Never wider than the dialog, whatever is in it (a long project name in the select). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 14px;
   padding-top: 12px;

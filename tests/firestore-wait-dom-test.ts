@@ -16,7 +16,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 const real = globalThis.setTimeout;
-const fast = ((f: () => void, ms = 0, ...a: unknown[]) => real(f, ms >= 1_000 ? ms / 100 : ms, ...a)) as typeof setTimeout;
+const fast = ((f: () => void, ms = 0, ...a: unknown[]) => real(f, ms >= 200 ? ms / 100 : ms, ...a)) as typeof setTimeout;
 const alerts: string[] = [];
 for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
   t.setTimeout = fast;
