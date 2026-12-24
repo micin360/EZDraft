@@ -142,7 +142,7 @@ eq('B2 … stays signed in', log, ['signin nova@example.com kapr-lampa-17', 'in 
   eq('A6 another account signed in, a new one created: done, the first stays', [await outcome(signUpEmail('nova@example.com', 'kapr-lampa-17', '')), log, current], [['ok', undefined], ['create nova@example.com kapr-lampa-17', 'verify-mail lang=cs'], B]);
   setup({ signIn: async () => ({ user: user(false) }) });
   current = B;
-  eq('D5 … the link again: done, the first stays', [await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), log, current], [['ok', undefined], ['signin nova@example.com kapr-lampa-17', 'verify-mail lang=cs'], B]);
+  eq('D5 … the link again: done, the first stays', [await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), log, current], [['ok', true], ['signin nova@example.com kapr-lampa-17', 'verify-mail lang=cs'], B]);
   {
     // A sign-in given up answers while the same address is being created anew.
     let answer: () => void = () => undefined;
@@ -182,10 +182,10 @@ eq('C2 no connection: told', await outcome(resetPassword('nova@example.com')), [
 
 // --- Poslat odkaz znovu ---
 setup({ signIn: async () => ({ user: user(false) }) });
-eq('D1 unverified: the link again', await outcome(resendVerification('Nova@example.com', 'kapr-lampa-17')), ['ok', undefined]);
+eq('D1 unverified: the link again', await outcome(resendVerification('Nova@example.com', 'kapr-lampa-17')), ['ok', true]);
 eq('D1 … never signed in for it', log, ['signin nova@example.com kapr-lampa-17', 'verify-mail lang=cs']);
 setup();
-eq('D2 verified meanwhile: nothing sent', await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), ['ok', undefined]);
+eq('D2 verified meanwhile: nothing sent', await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), ['ok', false]);
 eq('D2 … still nobody signed in', log, ['signin nova@example.com kapr-lampa-17']);
 setup({ signIn: async () => ({ user: user(false) }), verifyMail: () => Promise.reject(err('auth/too-many-requests')) });
 eq('D3 link refused (too many): told', await outcome(resendVerification('nova@example.com', 'kapr-lampa-17')), ['error', 'auth/too-many-requests']);

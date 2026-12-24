@@ -38,6 +38,8 @@ let offline = false;
 let tell: (u: User | null) => void = () => undefined;
 /** Google's window: open until this ends. */
 let popup: Promise<void> | null = null;
+/** … closed by the user, the answer coming after this. */
+let givenUp: Promise<void> | null = null;
 const signsIn = async (u: User) => {
   await during();
   await becomes(u);
@@ -79,6 +81,13 @@ Object.assign(authApi, {
     { credentialFromResult: () => ({ accessToken: 'google' }) },
   ),
   signInWithPopup: async () => {
+    if (givenUp) {
+      // Closed by the user: a failure at once, its answer comes later all the same.
+      const answered = givenUp;
+      givenUp = null;
+      void answered.then(() => signsIn(user('a', true, 'google.com'))).catch(() => undefined);
+      throw Object.assign(new Error('closed'), { code: 'auth/popup-closed-by-user' });
+    }
     await popup;
     return signsIn(user('a', true, 'google.com'));
   },
@@ -254,6 +263,30 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   popup = null;
   await wait(1400);
   eq('… Google finished then: the account signed in meanwhile stays, said', [...who(), alerts.length], ['u-c', 'u-c', ['in u-c'], 1]);
+}
+{
+  // Google's window closed (told as failed), its answer comes after another account signed in.
+  await begin();
+  let answer: () => void = () => undefined;
+  givenUp = new Promise((r) => (answer = r));
+  button('Pokračovat přes Google').click();
+  await wait();
+  const told = alerts.length;
+  elsewhere(B);
+  answer();
+  await wait(1400);
+  eq('Google answered after it had failed: the other account stays', [told, ...who()], [1, 'u-b', 'u-b', []]);
+}
+{
+  // A message stopped the window while the sign-in was being judged: Firebase stood still too.
+  await begin();
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  const till = Date.now() + 1900;
+  while (Date.now() < till);
+  setTimeout(() => elsewhere(B), 800);
+  await idle();
+  eq('the window stopped while signing in: waited again, the other account stays', [title(), said('acc-who'), ...who()], ['Přihlásit se', REPLACES, 'u-b', 'u-b', []]);
 }
 {
   // Given up while the server answers.

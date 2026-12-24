@@ -16,8 +16,8 @@ export interface AccountCalls {
   /** Always the same answer (never tells whether the address has an account); the account works after the link. */
   signUpEmail(email: string, password: string, name: string): Promise<void>;
   resetPassword(email: string): Promise<void>;
-  /** The verification link again (only with the account's password). */
-  resendVerification(email: string, password: string): Promise<void>;
+  /** The verification link again (only with the account's password); false = verified already, nothing sent. */
+  resendVerification(email: string, password: string): Promise<boolean>;
   /** `uid`: the account the dialog was opened for. */
   changePassword(current: string, next: string, uid: string): Promise<void>;
   strength(password: string, inputs: string[]): Promise<Strength>;
@@ -272,12 +272,11 @@ function offerResend(err: LiveLine, calls: AccountCalls, email: string, password
   again.addEventListener('click', async () => {
     again.disabled = true;
     try {
-      await calls.resendVerification(email, password());
-      done(`Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`);
+      const sent = await calls.resendVerification(email, password());
+      done(!sent ? 'E-mail už je ověřený. Přihlaste se.' : `Odkaz jsme poslali znovu na ${email}. Zkontrolujte i složku se spamem, otevřete ho a pak se přihlaste.`);
     } catch (e) {
       // The answer may have been lost after the link was sent.
-      if (codeOf(e) === 'auth/network-request-failed') done('Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.');
-      else err.textContent = authErrorText(e);
+      done(codeOf(e) === 'auth/network-request-failed' ? 'Server neodpověděl, takže nevíme, jestli odkaz odešel. Zkontrolujte e-mail. Když nepřijde, zkuste se přihlásit znovu a nechte si ho poslat.' : authErrorText(e));
     }
   });
   err.el.append(' ', again);

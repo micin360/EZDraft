@@ -123,13 +123,15 @@ export async function resetPassword(email: string): Promise<void> {
 
 /**
  * The verification link again – only for whoever knows the password (the account is never signed in for it; an
- * account verified meanwhile gets nothing and simply signs in).
+ * account verified meanwhile gets nothing and simply signs in: false).
  */
-export async function resendVerification(email: string, password: string): Promise<void> {
+export async function resendVerification(email: string, password: string): Promise<boolean> {
   const fb = await auth();
   const address = normEmail(email);
   const user = await apart(fb, address, () => fb.A.signInWithEmailAndPassword(fb.auth, address, password));
-  if (!user.emailVerified) await fb.A.sendEmailVerification(user);
+  if (user.emailVerified) return false;
+  await fb.A.sendEmailVerification(user);
+  return true;
 }
 
 /**

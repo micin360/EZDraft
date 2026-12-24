@@ -298,14 +298,29 @@ export const signedInBy = async (u: FbUser): Promise<string | null> => (await u.
  * to sign in (null = nobody) – another one stays. The same account signed in meanwhile (another window) is no conflict.
  */
 export function replacing(fb: Fb, was: string | null): (u: FbUser) => Promise<void> {
-  const from = Date.now();
   return async (u) => {
-    await new Promise((r) => setTimeout(r, Math.max(0, from + ACCOUNT_SEEN_MS - Date.now())));
+    for (let i = 0; i < 3; i++) {
+      const from = Date.now();
+      await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
+      if (Date.now() - from < 1.5 * ACCOUNT_SEEN_MS) break; // longer = the window stood still (a message), Firebase too
+    }
     await fb.auth.authStateReady(); // the account kept in the browser is known
     const now = fb.auth.currentUser;
     // (One whose e-mail isn't verified is signed in for nobody – see watchUser.)
     if (now?.emailVerified && now.uid !== was && now.uid !== u.uid) throw new OtherAccountError({ uid: now.uid, email: now.email ?? '' });
   };
+}
+
+/** Google sign-ins going on. */
+let googleRuns = 0;
+let lateRefused = false;
+/** Google's answer that came after its window was given up (Firebase told of a failure already) signs nobody in (D-232). */
+function refuseLate(fb: Fb) {
+  if (lateRefused) return;
+  lateRefused = true;
+  fb.A.beforeAuthStateChanged(fb.auth, async (u) => {
+    if (u && !googleRuns && (await signedInBy(u)) === 'google.com') throw new Error('late');
+  });
 }
 
 /**
@@ -322,7 +337,12 @@ export async function signIn(was: string | null, same = false): Promise<CloudUse
     if (same && fb.auth.currentUser?.uid !== was) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
     // Stored only once signed in, with the account: a failed sign-in never leaves another account's
     // tokens behind; an earlier refresh token only when it is the same account's (G4 Z2).
-    cred = await signingIn(fb, may, () => fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken)));
+    googleRuns++;
+    try {
+      cred = await signingIn(fb, may, () => fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken)));
+    } finally {
+      googleRuns--;
+    }
     const prev = loadTokens();
     const uid = cred.user.uid;
     saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === uid ? prev.refresh : undefined), uid });
@@ -330,7 +350,13 @@ export async function signIn(was: string | null, same = false): Promise<CloudUse
     const provider = new fb.A.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
     provider.setCustomParameters({ prompt: 'select_account' });
-    cred = await signingIn(fb, may, () => fb.A.signInWithPopup(fb.auth, provider));
+    refuseLate(fb);
+    googleRuns++;
+    try {
+      cred = await signingIn(fb, may, () => fb.A.signInWithPopup(fb.auth, provider));
+    } finally {
+      googleRuns--;
+    }
     const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
     if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: cred.user.uid });
   }

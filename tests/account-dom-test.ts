@@ -49,7 +49,7 @@ const calls = {
   },
   signUpEmail: async (e: string, p: string, n: string) => void log.push(`signup ${e} ${p} ${n}`),
   resetPassword: async (e: string) => void log.push(`reset ${e}`),
-  resendVerification: async (e: string, p: string) => void log.push(`resend ${e} ${p}`),
+  resendVerification: async (e: string, p: string) => (log.push(`resend ${e} ${p}`), true),
   changePassword: async (c: string, n: string) => {
     log.push(`change ${c} ${n}`);
     if (c !== 'stare-heslo') throw { code: 'auth/wrong-password' };
@@ -162,6 +162,13 @@ eq('unverified: the link sent again (with the typed password), said', [log.at(-1
   const lost = await away();
   calls.resendVerification = works;
   eq('… the dialog closed meanwhile: said all the same, both ways', [lost?.startsWith('said Server neodpověděl'), (await away())?.startsWith('said Odkaz jsme poslali znovu')], [true, true]);
+  calls.resendVerification = async () => {
+    throw { code: 'auth/too-many-requests' };
+  };
+  eq('… refused by the server: said too', await away(), 'said Příliš mnoho pokusů. Počkejte chvíli a zkuste to znovu.');
+  calls.resendVerification = async () => false;
+  eq('… verified meanwhile: nothing was sent, said so', await away(), 'said E-mail už je ověřený. Přihlaste se.');
+  calls.resendVerification = works;
   const creates = calls.signUpEmail;
   calls.signUpEmail = async () => {
     throw { code: 'auth/network-request-failed' };
