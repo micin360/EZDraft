@@ -14,7 +14,7 @@ Zkušební build má vlastní identifikátor `org.aidraft.app.test`, název „A
 | Jedna spuštěná instance (D-161) | zámek podle identifikátoru | vlastní, obě aplikace běží vedle sebe |
 | Instalace (jen instalátorem) | `AIDraft` | `AIDraft Test` (vlastní složka, nabídka Start a odinstalace) |
 
-Společné zůstávají **soubory projektů na disku**: zkušební build otevře a uloží cokoli ve Dokumentech, na Ploše a ve Stažených. Pro testy používej zvláštní složku (např. `Dokumenty\EZDraft-test`) a do skutečných projektů zkušebním buildem nezasahuj. Klíčenku Windows aplikace nepoužívá.
+Společné zůstávají **soubory projektů na disku**: zkušební build otevře a uloží cokoli ve Dokumentech, na Ploše a ve Stažených. Pro testy používej zvláštní složku (např. `Dokumenty\EZDraft-test`) a do skutečných projektů zkušebním buildem nezasahuj. Tajné údaje (např. klíč Zotera) ukládá aplikace do Správce pověření Windows, každý profil pod svým identifikátorem.
 
 ## Spuštění buildu
 
@@ -54,11 +54,11 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
 Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 ```
 
-Proměnná platí pro první spuštěnou instanci (další spuštění jen otevře okno v ní) a port musí být volný.
+Proměnná platí pro první spuštěnou instanci (další spuštění jen otevře okno v ní) a port musí být volný. Aplikace spuštěná jako správce proměnnou ignoruje.
 
 ## Úklid
 
-Data zkušebního buildu jsou jen v `%LOCALAPPDATA%\org.aidraft.app.test` a `%APPDATA%\org.aidraft.app.test`; smazáním těchto dvou složek se zkušební build vrátí do počátečního stavu. Složky `org.aidraft.app` (bez `.test`) patří běžné aplikaci, ty nemaž.
+Data zkušebního buildu jsou jen v `%LOCALAPPDATA%\org.aidraft.app.test` a `%APPDATA%\org.aidraft.app.test`; smazáním těchto dvou složek se zkušební build vrátí do počátečního stavu (až na údaje uložené ve Správci pověření Windows pod `org.aidraft.app.test`). Složky `org.aidraft.app` (bez `.test`) patří běžné aplikaci, ty nemaž.
 
 ## Běžná verze (`profile=release`)
 
@@ -81,6 +81,6 @@ Použij jen jeden z instalátorů. MSI spuštěné po instalaci z NSIS převezme
 
 Otisky po stažení ověříš příkazem `Get-FileHash <soubor>`.
 
-Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na okno s úvodní stránkou a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
+Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na okno s úvodní stránkou, stránku ještě jednou načte (start nesmí uváznout ani skončit chybou) a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
 
 Pozor: běžná verze pracuje se stejnými daty (`org.aidraft.app`) jako nainstalovaná aplikace. Na ruční testy používej zkušební build.

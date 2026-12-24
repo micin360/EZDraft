@@ -26,6 +26,7 @@ Ruční běh `desktop.yml` má vstupy:
 
 - `cloud=true` – hodnoty se vezmou z **proměnných repozitáře** `vars.VITE_FIREBASE_*` a `vars.VITE_GOOGLE_DESKTOP_CLIENT_ID` a z **tajného údaje** `secrets.VITE_GOOGLE_DESKTOP_CLIENT_SECRET` (jen v kroku Build). V repozitáři nic není. Push do `desktop/**` cloud nikdy nemá.
 - `profile=test2` – druhý zkušební profil (`org.aidraft.app.test2`, „AIDraft Test 2“, `aidraft-test2://`) pro druhého uživatele na stejném PC (oddíl 4). Výchozí `test` = `org.aidraft.app.test`.
+- `profile=release` – běžná verze aplikace, vždy bez cloudu (s `cloud=true` běh hned skončí chybou), viz `desktop-build.md`.
 
 S `cloud=true` artefakt navíc obsahuje `web\` (webová aplikace se stejným projektem Firebase, bez desktopového klienta) a `auth\` (stránka pro odkazy z e-mailů k nasazení na Firebase Hosting). Krok „Check the cloud configuration“ jen hlásí, co chybí (hodnoty nevypisuje): bez Firebase běh skončí chybou, klient pro desktop jen napůl také, bez klienta vůbec jen varuje.
 

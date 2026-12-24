@@ -39,7 +39,7 @@ on:
 permissions:
   contents: read
 
-# A newer build of the same code (and kind) cancels the older one; a release build always finishes.
+# A newer build of the same code (and kind) cancels the older one; a release build that runs always finishes.
 concurrency:
   group: desktop-${{ inputs.ref || github.ref }}-${{ inputs.cloud && 'cloud' || 'local' }}-${{ inputs.profile || 'test' }}
   cancel-in-progress: ${{ inputs.profile != 'release' }}
@@ -301,12 +301,42 @@ jobs:
               return path.join(dir, found[0]);
             };
             const answers = (port) => fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
-            /** Whether the process has a window on the screen (the app shows it itself, once the page is ready). */
-            const windowShown = (pid) => /^[1-9]/.test(spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${pid}).MainWindowHandle`], { encoding: 'utf8' }).stdout?.trim() ?? '');
+            /** The app's window on the screen („1280x760“), '' = none. Its helper windows count as visible too: they are
+                tool windows or tiny (the app's smallest size is 760 × 480), so MainWindowHandle would say nothing. */
+            const WINDOW = `Add-Type -TypeDefinition @'
+            using System; using System.Runtime.InteropServices;
+            public static class Win {
+              delegate bool Each(IntPtr h, IntPtr l);
+              public struct Rect { public int L, T, R, B; }
+              [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr l);
+              [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+              [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+              [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+              public static string Of(uint pid) {
+                string found = "";
+                EnumWindows((h, l) => {
+                  uint p; Rect r;
+                  GetWindowThreadProcessId(h, out p);
+                  if (p != pid || !IsWindowVisible(h) || (GetWindowLong(h, -20) & 0x80) != 0 || !GetWindowRect(h, out r)) return true;
+                  if (r.R - r.L < 700 || r.B - r.T < 450) return true;
+                  found = (r.R - r.L) + "x" + (r.B - r.T);
+                  return false;
+                }, IntPtr.Zero);
+                return found;
+              }
+            }
+            '@
+            [Win]::Of(`;
+            const windowShown = (pid) => {
+              const r = spawnSync('powershell', ['-NoProfile', '-EncodedCommand', Buffer.from(`${WINDOW}${pid})`, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 60_000 });
+              if (r.status !== 0) console.log(r.stderr);
+              return /\d+x\d+/.exec(r.stdout ?? '')?.[0] ?? '';
+            };
             /** What the machine says when a start fails: WebView2's processes, the app's window, the whole screen. */
             const explain = (name, pid) => {
               const ps = (cmd) => spawnSync('powershell', ['-NoProfile', '-Command', cmd], { encoding: 'utf8', timeout: 60_000 });
-              console.log(`okno: ${windowShown(pid)}`);
+              console.log(`okno: ${windowShown(pid) || 'žádné'}`);
               console.log(ps("Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | ForEach-Object { $_.CommandLine }").stdout);
               const r = ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${path.join(out, `${name}-plocha.png`)}')`);
               if (r.stderr) console.log(r.stderr);
@@ -343,10 +373,22 @@ jobs:
                   await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
                 }
                 if (!fs.existsSync(path.join(out, `${name}.png`))) throw new Error(`${name}: snímek se nepovedl`);
-                let shown = false;
+                // A start that hangs or fails ends on the same page (after 12 s, src/startcover.ts): the second one, with
+                // everything loaded already, must be quick and without an error, and the app's own commands answer.
+                const errors = [];
+                page.on('pageerror', (e) => errors.push(e.message));
+                const from = Date.now();
+                await page.reload({ timeout: 30_000 });
+                await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 30_000 });
+                const took = Date.now() - from;
+                await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
+                await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('library_list'));
+                if (errors.length) throw new Error(`${name}: chyba stránky při startu: ${errors[0]}`);
+                if (took > 10_000) throw new Error(`${name}: start se zasekl (${took} ms)`);
+                let shown = '';
                 for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
                 if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
-                say(`${name}: okno a úvodní stránka se ukázaly (${await page.title()}, ${page.url()})`);
+                say(`${name}: okno (${shown}) a úvodní stránka se ukázaly, druhý start ${took} ms (${await page.title()}, ${page.url()})`);
               } catch (e) {
                 explain(name, app.pid);
                 throw e;
