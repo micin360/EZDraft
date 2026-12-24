@@ -589,11 +589,15 @@ const check = (name: string, got: unknown, exp: unknown) => {
     unavailable.add(made()!); // the live copy can't be opened here now
     C.type('Napsáno v C.');
     await on;
+    const seen = [D.st.lockState, D.st.readOnly];
+    await until(() => D.st.lockState === 'elsewhere');
     if (ended) {
       await C.st.saveCurrent();
       C.close();
-    } else await until(() => D.st.lockState === 'elsewhere');
+    }
+    const before = [D.st.lockState, D.st.readOnly, told.length];
     await D.take();
+    console.log('DBG', ended, seen, before, D.st.lockState, D.st.readOnly, told.slice(-3), JSON.parse(files.get(path2)!).share, D.w.shown.share);
     D.type('Napsáno v D.');
     await D.st.saveCurrent();
     D.type('Dál v D.');
