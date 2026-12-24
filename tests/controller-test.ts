@@ -6,6 +6,7 @@ let recordCopies = false;
 import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
 import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
@@ -733,6 +734,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 {
   const pid = 'pE2';
   const S = seeded(sharedProject());
+  watchOverwrites(S, [REMOTE_ORIGIN], { put: () => undefined, del: () => undefined }); // (a deletion says what it knew)
   await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();

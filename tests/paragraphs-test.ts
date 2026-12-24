@@ -712,6 +712,79 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     eq(n('a plot line × deleted, taken back: it is there, the record gone'), [blk(p, 's2').color, recs(p), all(a.e) === all(b.e)], ['a', [], true]);
   }
+  // The same with a dual mark; one on a line that is no cue is nothing anybody sees.
+  for (const type of ['character', 'action'] as const) {
+    const told = type === 'character' ? [['deleted', 'a2', 'dual', 'ano']] : [];
+    for (const how of ['offline', 'over an unread deletion', 'deleted unread'] as const) {
+      const { a, b } = pair(ca, cb);
+      change(a.e, (p) => (blk(p, 'a2').type = type));
+      converge(a.e, b.e);
+      const [pa, pb] = [a, b].map((x) => clone(x.e.read(base())));
+      blk(pb, 'a2').dual = 1;
+      drop(pa, 'a2');
+      if (how !== 'over an unread deletion') push(b.e, pb);
+      if (how === 'deleted unread') send(b.e, a.e);
+      push(a.e, pa);
+      if (how === 'over an unread deletion') {
+        send(a.e, b.e);
+        push(b.e, pb);
+      }
+      converge(a.e, b.e);
+      eq(n(`a dual mark, ${type}, ${how}`), [recs(a.e.read(base())), all(a.e) === all(b.e)], [told, true]);
+    }
+  }
+  // Taken away by a collaborator, deleted before that is read: no record.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 's2').color = 'a'));
+    converge(a.e, b.e);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => delete blk(q, 's2').color);
+    send(b.e, a.e);
+    drop(p, 's2');
+    push(a.e, p);
+    converge(a.e, b.e);
+    eq(n('deleted over a plot line taken away unread: no record'), recs(a.e.read(base())), []);
+  }
+  // Put where the scene had been moved, seen there and deleted: a third one who had it before the move tells nothing.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 's2').color = 'a'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => void p.blocks.unshift(...p.blocks.splice(4, 2)));
+    send(a.e, b.e);
+    b.e.read(base());
+    send(b.e, a.e);
+    const there = blk(a.e.read(base()), 's2').color;
+    change(a.e, (p) => drop(p, 's2'));
+    converge(a.e, b.e, c.e);
+    eq(n('a plot line moved along, seen, deleted: no record'), [there, recs(a.e.read(base())), all(a.e) === all(c.e)], ['a', [], true]);
+  }
+  // Only whoever set it is told: neither one who had it nor one who deleted it unread.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    const p = clone(a.e.read(base()));
+    c.e.read(base());
+    change(b.e, (q) => (blk(q, 's2').color = 'a'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (q) => drop(q, 's2'));
+    send(a.e, c.e);
+    c.e.read(base());
+    const d = pair(ca, cb);
+    change(d.b.e, (q) => (blk(q, 's2').color = 'a'));
+    send(d.b.e, d.a.e);
+    drop(p, 's2');
+    push(d.a.e, p);
+    d.a.e.read(base());
+    eq(n('a plot line not carried over: said to nobody else'), [recs(c.e.read(base())).length, c.e.concurrent!.paras.notCarried(), recs(d.a.e.read(base())).length, d.a.e.concurrent!.paras.notCarried()], [1, [], 1, []]);
+  }
   // Said once, and only where it was set.
   for (const unread of [false, true]) {
     const { a, b } = pair(ca, cb);
@@ -722,8 +795,11 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (q) => ((blk(q, 'a3').text += blk(q, 's2').text), drop(q, 's2')));
     send(a.e, b.e);
     if (unread) push(b.e, p);
-    b.e.read(base());
+    else b.e.read(base());
     const first = said(b);
+    if (unread) push(b.e, p);
+    first.push(...said(b));
+    b.e.read(base());
     converge(a.e, b.e);
     eq(n(`a plot line not carried over${unread ? ', set over an unread join' : ''}: said once where it was set`), [first, said(b), said(a)], [[{ id: 's2', field: 'color' }], [], []]);
   }
