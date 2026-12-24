@@ -1043,6 +1043,15 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
     type(desc, 'Mizí od B');
     await leave(desc);
     eq('Rozpočet: the description of a deleted item', kept(), [['budget', 'description', 'Mizí od B']]);
+    fresh();
+    p.budget.items.push({ ...newItem('crew', { unit: 'day', rate: 1, quantity: 1, description: 'Mizí' }), id: 'GC' });
+    v.refresh();
+    const rate = [...root.querySelectorAll<HTMLInputElement>('[data-row="GC"] .budget-num')][1];
+    rate.focus();
+    remote((q) => (q.budget.items = q.budget.items.filter((i) => i.id !== 'GC')), () => v.refresh());
+    for (const n of ['1', '12', '125']) type(rate, n);
+    await leave(rate);
+    eq('… its rate once, as it was left', kept(), [['budget', 'rate', '125']]);
     root.remove();
     fresh();
     const r2 = div();
@@ -1072,7 +1081,10 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
       type(desc, 'popis od B');
       if (!inside) desc.blur();
       remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
-      if (inside) v.save();
+      if (inside) {
+        v.save();
+        eq('Bible: … kept before the window may close', kept().length, 1);
+      }
       await settle();
       eq(`Bible: the description of a deleted entry (${inside ? 'saved after' : 'drawn again'})`, [kept(), v.isDirty()], [[['bible', 'description', 'popis od B']], false]);
       root.remove();

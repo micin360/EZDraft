@@ -15,6 +15,9 @@ export interface ThreadOptions {
   draftKey?: string;
 }
 
+/** The items comments are being written to (`draftKey`). */
+export const draftKeys = (): string[] => [...drafts.keys()];
+
 /**
  * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, for
  * „Konflikty sloučení“ (#572).

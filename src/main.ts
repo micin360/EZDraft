@@ -94,7 +94,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts, goneDrafts } from './thread';
+import { clearDrafts, draftKeys, goneDrafts } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -734,6 +734,7 @@ function lostEdit(...a: Parameters<LostEdit>) {
       change: () => {
         setDirty(true);
         scheduleAutosave();
+        conflictPanel.refresh();
       },
       readOnly: isReadOnly,
       say: (t) => showNotice(t, 0),
@@ -742,13 +743,25 @@ function lostEdit(...a: Parameters<LostEdit>) {
   );
 }
 
-/** After collaborators' changes: comments being written to a card or a note that is gone. */
+/** The cards and notes (`draftKey`) with a comment being written that a collaborator deleted – never those deleted here. */
+const remoteGone = new Set<string>();
+const draftItem = (key: string) => ({ col: key.startsWith('beat:') ? 'beats' : 'notes', id: key.slice(key.indexOf(':') + 1) });
+const draftItemThere = (key: string) => {
+  const { col, id } = draftItem(key);
+  return (col === 'beats' ? state.project.beatBoard.beats : state.project.notes).some((x) => x.id === id);
+};
+
+/** Comments being written to a card or a note a collaborator deleted; one still written in waits for its field to be left. */
 function keepGoneDrafts() {
-  const p = state.project;
-  const col = (key: string) => (key.startsWith('beat:') ? 'beats' : 'notes');
-  const id = (key: string) => key.slice(key.indexOf(':') + 1);
-  for (const d of goneDrafts((key) => (col(key) === 'beats' ? p.beatBoard.beats : p.notes).some((x) => x.id === id(key)))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
+  if (isReadOnly()) return; // they wait
+  const col = (key: string) => draftItem(key).col;
+  const id = (key: string) => draftItem(key).id;
+  for (const d of goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
 }
+
+document.addEventListener('focusout', (e) => {
+  if (remoteGone.size && e.target instanceof Element && e.target.closest('.thread-form')) setTimeout(keepGoneDrafts, 0);
+});
 
 /** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
 function refusedLate() {
@@ -3003,6 +3016,7 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
+  const drafted = draftKeys().filter(draftItemThere);
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
@@ -3088,7 +3102,8 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
-  setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
+  for (const key of drafted) if (!draftItemThere(key)) remoteGone.add(key);
+  if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
@@ -3464,6 +3479,7 @@ function loadProject(p: Project) {
   altsView.load();
   stashView.load();
   clearDrafts();
+  remoteGone.clear();
   state.localEdit = false;
   setDirty(false);
   refresh();

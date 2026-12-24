@@ -306,8 +306,10 @@ export class BudgetView {
     return sec;
   }
 
-  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void, now: () => number | undefined): HTMLInputElement {
+  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void, now: () => number | undefined, was: [col: string, item: { id: string }, field: string]): HTMLInputElement {
     const inp = h('input', 'bible-input budget-num');
+    // Its item deleted meanwhile: what was typed is not lost (#571) – once, when the field is left.
+    inp.addEventListener('change', () => this.host.lost?.(...was, inp.value));
     inp.inputMode = 'decimal';
     inp.value = formatNumber(value);
     inp.disabled = ro;
@@ -367,7 +369,7 @@ export class BudgetView {
       }, () => {
         const e = this.host.project().bible.entities.find((x) => x.id === a.entityId);
         return e && (e.dayRate ?? 0);
-      }),
+      }, ['bible', { id: a.entityId, name: l.description } as { id: string }, 'dayRate']),
     );
     const total = h('td', 'c-sum');
     total.dataset.total = l.id;
@@ -439,11 +441,10 @@ export class BudgetView {
     const qtyTd = h('td', 'c-qty');
     const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
       if (this.editItem(l.id, (x) => (x.quantity = n))) this.changed();
-      else this.host.lost?.('budget', it, 'quantity', String(n));
     }, () => {
       const x = now();
       return x?.perShootDay ? shootingDayCount(this.host.project()) : x?.quantity;
-    });
+    }, ['budget', it, 'quantity']);
     qtyTd.append(qty);
     if (it.unit === 'day') {
       const lab = h('label', 'budget-perday');
@@ -471,8 +472,7 @@ export class BudgetView {
     rateTd.append(
       this.numInput(it.rate, 'Sazba', ro, (n) => {
         if (this.editItem(l.id, (x) => (x.rate = n))) this.changed();
-        else this.host.lost?.('budget', it, 'rate', String(n));
-      }, () => now()?.rate),
+      }, () => now()?.rate, ['budget', it, 'rate']),
     );
     const total = h('td', 'c-sum');
     total.dataset.total = l.id;

@@ -246,16 +246,18 @@ export class BibleView {
     return d ? this.bible.entities.find((x) => x.id === d.id) : undefined;
   }
 
-  /** The entry being edited was deleted meanwhile: its edited texts are not lost (#571). True = there were some. */
-  private keepGoneDraft(): boolean {
+  /** The entry being edited was deleted meanwhile: its edited texts are not lost (#571). True = there were some.
+   *  `now`: saved by the user (the window may be closing); else once the change that deleted it is applied whole. */
+  private keepGoneDraft(now = false): boolean {
     const [d, o, p] = [this.draft, this.orig, this.host.project()];
     if (!d || !o || this.draftOf !== p || this.entityOf(d) || !this.isDirty()) return false;
     this.draft = this.orig = null;
     const edited = (['name', 'category', 'description', 'aliases', 'dayRate'] as const).filter((f) => !sameField(d, o, f));
-    // After the change that deleted it is applied whole.
-    setTimeout(() => {
+    const keep = () => {
       if (this.host.project() === p) for (const f of edited) this.host.lost?.('bible', o, f, d[f]);
-    }, 0);
+    };
+    if (now) keep();
+    else setTimeout(keep, 0);
     return true;
   }
 
@@ -264,7 +266,7 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
-    if (this.keepGoneDraft()) return this.render();
+    if (this.keepGoneDraft(true)) return this.render();
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
     const name = stripInvisible(d.name).trim();

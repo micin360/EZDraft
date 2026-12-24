@@ -295,6 +295,9 @@ export class ShotView {
     const same = list.filter((s) => s.sceneId === sceneId);
     const k = same.findIndex((s) => s.id === id);
     const next = same[k + 1] ?? same[k - 1];
+    // What is being typed is saved first: a field taken away with its shot is no text into a deleted one (#571).
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && this.root.contains(a)) a.blur();
     this.edit((p) => deleteShot(p, id));
     this.host.say(`Záběr ${nums.get(id) ?? ''} smazán. Vrátíte ho přes Zpět (Ctrl+Z).`);
     this.render();
