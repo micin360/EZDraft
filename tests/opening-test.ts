@@ -1444,10 +1444,14 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const txt = ['INT. A - DEN', '', 'Akce.', '                    PETR', '          Ahoj.', '                    JANA', '          Čau.'].join('\n');
   await I.opener.openChosen(async () => ({ path: null, name: 'scenar.txt', content: txt }));
   eq('#301 Otevřít… .txt laid out: elements by indentation', I.w.shown.blocks.map((b) => b.type), ['scene', 'action', 'character', 'dialogue', 'character', 'dialogue']);
+  await I.opener.openChosen(async () => ({ path: null, name: 'cisla.txt', content: txt.replace('INT. A - DEN', '7  INT. A - DEN  7') + '\n\nINT. B - DEN' }));
+  eq('#604 Otevřít… .txt: some scenes without a number, told', [Object.values(I.w.shown.sceneLock.numbers), I.w.notes.some((n) => n.startsWith('Číslo v souboru nemá 1 z 2 scén'))], [['7'], true]);
   await I.opener.openChosen(async () => ({ path: null, name: 'film.fountain', content: 'INT. A - DEN\n\nAkce [[ověřit]] tady.\n' }));
   eq('#301 Otevřít… .fountain: the note as a ScriptNote, the text without it', [I.w.shown.blocks[1].text, I.w.shown.notes.map((n) => [n.text, n.draft])], ['Akce tady.', [['ověřit', 'Import ze souboru']]]);
   await I.opener.openChosen(async () => ({ path: null, name: 'rev.fdx', content: '<FinalDraft><Content><Paragraph Type="Action"><Text>A </Text><Text RevisionID="1">b</Text></Paragraph></Content></FinalDraft>' }));
   eq('#301 Otevřít… .fdx: revision marks', [I.w.shown.revisions.list.length, Object.values(I.w.shown.revisions.marks)[0]?.m.map((m) => [m[0], m[1]])], [1, [[2, 3]]]);
+  await I.opener.openChosen(async () => ({ path: null, name: 'pozn.fdx', content: '<FinalDraft><Content><Paragraph Type="Action"><Text>Ona </Text><ScriptNote Name="Tempo" Color="#FFFF00000000"><Paragraph><Text>zrychlit</Text></Paragraph></ScriptNote><Text>jde.</Text></Paragraph></Content></FinalDraft>' }));
+  eq('#601 Otevřít… .fdx: the ScriptNote at its element, the text without it, its colour said', [I.w.shown.blocks[0].text, I.w.shown.notes.map((n) => [n.text, n.quote, n.draft]), I.w.notes.some((n) => n.includes('vlastní barvu'))], ['Ona jde.', [['Tempo\nzrychlit', 'Ona jde.', 'Import ze souboru']], true]);
   const shown = I.w.shown;
   const opens = I.w.afterOpens;
   await I.opener.openImport(async () => null, async () => ({ project: proj('X', 'x'), name: 'X', note: null }));
