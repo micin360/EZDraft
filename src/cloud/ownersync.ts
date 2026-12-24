@@ -8,7 +8,7 @@
  *   Drive save, an upload). A file that differs from it came from elsewhere (another device, a backup).
  */
 import { hash53 } from '../conflicts';
-import { linesBeforeJoin, normalizeProject, type Block, type Project } from '../types';
+import { linesBeforeJoin, type Block, type Project } from '../types';
 import { groupMarks, spansKey, tidy } from '../textmarks';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasCollection } from './engine';
 import { imageKey } from '../scriptimages';
@@ -64,18 +64,13 @@ export function decideOwnerOf(
 }
 
 /**
- * As decideOwnerOf, also over `opened` – the content the file had when this window started to open the shared
- * copy: when that is the shared state, only what was typed here since differs (e.g. right after editing was taken
- * over from another window, D-203) and goes to the shared project – never into a conflict copy.
+ * As decideOwnerOf, also over `loaded` – the work print of the project as it was loaded into this window: when
+ * that is the shared state, only what was typed here since differs (e.g. right after editing was taken over from
+ * another window, D-203) and goes to the shared project – never into a conflict copy.
  */
-export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], opened: string | null): OwnerDecision {
+export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], loaded: string | null): OwnerDecision {
   const d = decideOwnerOf(file, shared, keep, prints);
-  if (d !== 'copy' || !opened) return d;
-  try {
-    return workPrint(normalizeProject(JSON.parse(opened)), { keep, shared }) === workPrint(shared) ? 'replay' : d;
-  } catch {
-    return d; // not a project any more: nothing to tell by
-  }
+  return d === 'copy' && loaded && loaded === workPrint(shared) ? 'replay' : d;
 }
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {

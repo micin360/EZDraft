@@ -356,6 +356,9 @@ export class CloudController {
     syncQueue.subscribe(() => this.countUnsent());
   }
 
+  /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
+  private loadedPrint: string | null = null;
+
   /** Openings running (`openCloud`). */
   private openings = 0;
 
@@ -1063,8 +1066,6 @@ export class CloudController {
     const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     this.pendingShared = null;
     if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
-    // The file as it is now: what is typed until the shared state is shown is told apart from it (D-203).
-    const openedFile = own ? this.host.currentFile() : null;
     let s: CollabSession | null = null;
     let dropCopy = false;
     let copied = false;
@@ -1112,7 +1113,7 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), opened: openedFile && openedFile.loc === loc ? openedFile.content : null };
+      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint };
       if (persisted) {
         // Instant, works offline.
         s.markReady();
@@ -1142,7 +1143,7 @@ export class CloudController {
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d0 = decideOpened(file, server, keepCanvas, prints, prints.opened);
+          const d0 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
           // A newer app writes it (#140): a copy once per content of the file (never saved from the session).
           const memo = this.docTooNew ? `newercopy:${pid}` : null;
           const filePrint = memo ? workPrint(file) : '';
@@ -1254,6 +1255,7 @@ export class CloudController {
       void this.leave();
     }
     const pid = p.share?.pid;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? workPrint(p) : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -1368,13 +1370,13 @@ export class CloudController {
   private async reconcileOwner(
     s: CollabSession,
     keepCanvas: ReadonlySet<CanvasCollection>,
-    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { opened: string | null },
+    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null },
     live: () => boolean,
     uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
     const file = this.host.project();
     const shared = s.peek(file);
-    const d0 = decideOpened(file, shared, keepCanvas, prints, prints.opened);
+    const d0 = decideOpened(file, shared, keepCanvas, prints, prints.loaded);
     // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy,
     // once per content of the file (it is not saved from the session: the next opening finds it the same).
     const memo = this.docTooNew && this.info?.pid ? `newercopy:${this.info.pid}` : null;
