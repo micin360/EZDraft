@@ -502,11 +502,11 @@ eq('W7 frontOrder: nothing known', frontOrder([], {}, {}), []);
   await E.closing();
   locks.crash('e');
   const F = win('f');
+  eq('W7 … another one restored in it since: that one', [titleOf(te?.data), titleOf((await F.start())?.data), await F.lastRunOthers(3)], ['Z', 'A', []]);
   // Closed while it waited for its question, another one works on: it stays closed.
   const G = win('g');
   await G.start({ abandoned: false });
   await G.write({ ...bk('G'), at: (at += 1000) });
-  eq('W7 … another one restored in it since: that one', [titleOf(te?.data), titleOf((await F.start())?.data), await F.lastRunOthers(3)], ['Z', 'A', []]);
   await F.closing();
   locks.crash('f');
   at += 60_000;
