@@ -40,6 +40,7 @@ import { followProject, syncActive } from './livefield';
 import { marksOf } from './stash';
 import { scriptLang } from './scriptlang';
 import { setSpellLang } from './spell/system';
+import { typingTarget } from './focusreturn';
 
 export interface AltsHost {
   editor: ScriptEditor;
@@ -161,8 +162,10 @@ export class AltsView {
     this.renderMarks();
     if (!this.isOpen) return;
     // Typing into an alternate: its field stays as it is (only an alternate that is gone ends it).
-    const editing = (document.activeElement as HTMLElement | null)?.dataset?.focus?.startsWith('edit:');
-    if (editing && this.panel.contains(document.activeElement)) return syncActive(this.panel);
+    // The palette open over the field counts as typing there (src/focusreturn.ts, #535).
+    const a = typingTarget();
+    const editing = (a as HTMLElement | null)?.dataset?.focus?.startsWith('edit:');
+    if (editing && a && this.panel.contains(a)) return syncActive(this.panel);
     this.render();
   }
 

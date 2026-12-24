@@ -14,6 +14,7 @@ import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { openNotes } from './report';
@@ -152,7 +153,7 @@ export class ScriptNotes {
     // The tags as they are now (#572) – not under a field being written in (it goes to its tag by id).
     if (this.tagDlg.open) {
       const rows = this.tagDlg.querySelector('.sn-tag-rows')!;
-      if (rows.contains(document.activeElement)) syncActive(rows);
+      if (rows.contains(typingTarget())) syncActive(rows);
       else this.renderTagRows();
     }
     this.host.count(p.notes.filter((n) => !n.resolved).length);

@@ -280,7 +280,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     e instanceof RoleChangedError ? `role:${e.role}` : e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? `noAccess:${e.message}` : String(e);
   const watch = async (pid: string, canWrite = true) => {
     const got: string[] = [];
-    const members: string[] = [];
+    const members: (string | null)[] = [];
     const t = new FirestoreTransport(pid, userB, canWrite, 'uOwner');
     await t.start({ update() {}, peers() {}, status() {}, access: (e) => void got.push(what(e)), member: (m) => void members.push(m) }, () => new Uint8Array());
     await wait(10);
@@ -303,9 +303,21 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     // Made a Správce (the same role to the rules as an editor): told as the place among the people, no read.
     await F.updateDoc(team('p559a'), { roles: { [b]: 'admin', 'c@example.com': 'editor' } });
     await wait(20);
-    eq('#560 4: the place among the people is told as it changes (Čtenář, then Správce)', members, ['viewer', 'admin']);
+    eq('#560 4: the place among the people is told as it changes (when connected, then Čtenář, then Správce)', members, ['editor', 'viewer', 'admin']);
     await t.stop();
     eq('#559 a: stopped – no listener left', docListening(), listening);
+  }
+
+  // #588: the link gave „Upravovat“ when connecting and was switched off since; then the person is made a Čtenář –
+  // reported, never hidden by the link as it was.
+  shared('p588a');
+  store.set('projects/p588a', { ...store.get('projects/p588a')!, link: 'edit', visitors: ['u1'] });
+  {
+    const { t, got } = await watch('p588a');
+    await F.updateDoc(F.doc(db, 'projects', 'p588a'), { link: 'off' });
+    await F.updateDoc(team('p588a'), { roles: { [b]: 'viewer' } });
+    eq('#588: a new role is not hidden by the link as it was when connecting', await until(() => got.length > 0, 1_000) && got, ['role:viewer']);
+    await t.stop();
   }
 
   // b) Removed: no access now, said as the people (never „the link was switched off“, #560).
@@ -511,6 +523,41 @@ const y = Y.encodeStateAsUpdate(other, sv2);
       eq('#566 3: a refused listener, then a refused write in a quiet period – checked fully, told', await until(() => q.got.length > 0, 3_000) && q.got, [`noAccess:${NO_ACCESS_LINK}`]);
       await w.t.stop();
       await q.t.stop();
+    }
+    // #566 b: the link switched off and on again within the moment – the listeners ended, the access is unchanged:
+    // the session is asked to connect again (here done as the session does: stop, start), so a later change is
+    // heard at once again; asked at most 3 times per 10 minutes.
+    visit('p566g');
+    {
+      const got: string[] = [];
+      let asked = 0;
+      const t = new FirestoreTransport('p566g', userB, false, 'uOwner');
+      const handlers: TransportHandlers = {
+        update() {},
+        peers() {},
+        status() {},
+        access: (e) => void got.push(what(e)),
+        reconnect: () => {
+          asked++;
+          void t.stop().then(() => t.start(handlers, () => new Uint8Array()));
+        },
+      };
+      await t.start(handlers, () => new Uint8Array());
+      await wait(10);
+      await F.updateDoc(project('p566g'), { link: 'off' });
+      await F.updateDoc(project('p566g'), { link: 'view' });
+      await until(() => asked > 0 && docListening() - listening === 1, 8_000);
+      await wait(50);
+      eq('#566 b: off and on again – nothing told, a reconnection asked once, listening again', [got, asked, docListening() - listening], [[], 1, 1]);
+      await F.updateDoc(project('p566g'), { link: 'edit' });
+      eq('#566 b: … a later change is heard at once', await until(() => got.length > 0, 1_000) && got, ['role:editor']);
+      await t.stop();
+      eq('#566 b: stopped – no listener left', docListening(), listening);
+      const r = t as unknown as { reconnects: number[]; dead: boolean; askReconnect(h: TransportHandlers): void };
+      r.reconnects = [Date.now(), Date.now(), Date.now()];
+      r.dead = true;
+      r.askReconnect(handlers);
+      eq('#566 b: the fourth within 10 minutes – not asked', asked, 1);
     }
     // The project deleted while the link still lets it be read: told at once.
     visit('p566d');

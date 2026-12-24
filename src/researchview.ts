@@ -75,6 +75,7 @@ import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberN
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
+import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { followProject, movedCaret, syncActive } from './livefield';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
@@ -101,6 +102,8 @@ export interface ResearchViewHost {
   openBeat?(beatId: string): void;
   /** Which project this is on the device (what the workspace remembers there – D-176); none = nothing kept. */
   projectKey?(): string | null;
+  /** The project is shared, also a colleague's (that one has no `share` of its own – #591): others' notes are never rewritten. */
+  shared?(): boolean;
   /** Shows the Rešerše workspace (the README's „Otevřít v Rešerši“). */
   showWorkspace?(): void | Promise<void>;
   /** The project's pictures by address (#352 part B – one map with the script's, D-177). */
@@ -305,7 +308,9 @@ export class ResearchView {
    * „+ Poznámka“ right after typing a title only finished the title – #486); drawn after the click instead.
    */
   private fieldLeft() {
-    const a = document.activeElement;
+    // The focus in the command palette counts as in the field it comes back to (src/focusreturn.ts, #535): the
+    // field is never drawn again meanwhile – drawn once it is left.
+    const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) return;
     this.history.seal();
     if (!this.pending) return;
@@ -348,6 +353,10 @@ export class ResearchView {
   }
   /** The device memory of this project is read (README and visits wait for it). */
   private memoReady = false;
+
+  private shared(): boolean {
+    return !!this.host.project().share || !!this.host.shared?.();
+  }
 
   private memoKey(): string | null {
     return this.host.projectKey?.() ?? null;
@@ -507,7 +516,7 @@ export class ResearchView {
     this.edit((p) => {
       made = addFromTemplate(p, seed);
       // The README template makes the project's README – when it has none yet (one step).
-      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, !!p.share);
+      if (made && 'id' in seed && seed.id === 'readme' && !readmeNote(p)) setReadme(p, made.id, true, this.shared());
     });
     if (!made) return;
     const n: ResearchNote = made;
@@ -596,7 +605,7 @@ export class ResearchView {
   }
 
   private setReadmeOf(id: string, on: boolean) {
-    this.edit((p) => setReadme(p, id, on, !!p.share));
+    this.edit((p) => setReadme(p, id, on, this.shared()));
     if (on) this.host.say('Poznámka je README projektu – otevře se každému, kdo projekt otevře, když je nová nebo změněná.');
     this.render();
   }
@@ -655,7 +664,8 @@ export class ResearchView {
   refresh() {
     this.checkReadme();
     if (!this.visible) return;
-    const a = document.activeElement;
+    // Typing (or the palette open over the field, #535): drawn once the field is left.
+    const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
       syncActive(this.root);
@@ -675,7 +685,8 @@ export class ResearchView {
     for (const w of this.root.querySelectorAll<HTMLElement>('[data-note]')) {
       const ed = editorOf(w.querySelector('[data-field="text"]'));
       const n = noteById(this.host.project(), w.dataset.note!);
-      if (!ed || !n || (ed.el.contains(active) && this.typedText)) continue;
+      // Under the open palette the text with the caret waits for the focus to come back (its place is kept, #535).
+      if (!ed || !n || (ed.el.contains(active) && (this.typedText || !ed.el.contains(document.activeElement)))) continue;
       const fm = n.fm ?? [];
       if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) {
         const [was, s, e] = [ed.value, ed.selectionStart, ed.selectionEnd];
@@ -1498,6 +1509,7 @@ export class ResearchView {
     text.el.addEventListener('focus', () => {
       this.lastEd = { ed: text, id };
       this.typedText = false;
+      setTimeout(() => this.visible && text.el === document.activeElement && this.syncTexts(text.el), 0);
     });
     if (!ro) this.paintTools(tools, text, id);
     this.wireText(text, id);
@@ -1646,7 +1658,7 @@ export class ResearchView {
     const now = r ? noteById(this.host.project(), r.id) : undefined;
     if (!r || !now || now.tpl || now.title === r.from) return;
     const p = this.host.project();
-    if (p.share) {
+    if (this.shared()) {
       // A shared project (D-176): other notes are never rewritten – the note keeps its former title.
       const old = fold(r.from.trim());
       const linking = researchOf(p).notes.filter((x) => x.id !== r.id && textLinks(x.text).some((l) => fold(l.name.trim()) === old)).length;

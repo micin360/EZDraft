@@ -12,6 +12,7 @@ import { notify, saveTextFile } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
@@ -59,7 +60,7 @@ export class BudgetView {
     root.classList.add('budget');
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+        if (this.pending && !this.root.contains(typingTarget())) this.render();
       }, 0),
     );
   }
@@ -76,7 +77,8 @@ export class BudgetView {
   /** Data changed elsewhere (schedule, Bible, sync). Typing in the table is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    if (this.root.contains(document.activeElement)) {
+    // (Also with the command palette open over a field, #535.)
+    if (this.root.contains(typingTarget())) {
       this.pending = true;
       syncActive(this.root);
       this.syncPerDay();
@@ -95,7 +97,7 @@ export class BudgetView {
       const qty = row?.querySelector<HTMLInputElement>('.budget-num');
       if (!box || !qty || box.checked === !!it.perShootDay) continue;
       box.checked = !!it.perShootDay;
-      if (qty === document.activeElement) continue; // being written in
+      if (qty === typingTarget()) continue; // being written in
       qty.disabled = ro || box.checked;
       qty.value = formatNumber(box.checked ? shootingDayCount(this.host.project()) : it.quantity);
     }

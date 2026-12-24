@@ -92,6 +92,19 @@ host2.querySelector<HTMLElement>('.scene-item')!.dispatchEvent(new MouseEvent('c
 eq('no plot lines: no submenu', items(), ['Přejít na scénu', 'Ukázat v▸', 'Smazat scénu']);
 closeContextMenu();
 
+// A viewer's project (#575): the changes are offered as unavailable.
+{
+  const h3 = document.createElement('div');
+  document.body.append(h3);
+  const s3 = new Sidebar(h3, { select: () => {}, move: () => {}, remove: () => {}, insert: () => {}, plotLine: () => {}, readOnly: () => true });
+  s3.update(scenes, lines, 0);
+  h3.querySelector<HTMLElement>('.scene-item')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+  const off = [...document.querySelectorAll<HTMLButtonElement>('.ctx-menu .ctx-item')].filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map((x) => x.textContent!.replace('▸', ''));
+  eq('read-only: the scene can\'t be deleted nor given a line', off, ['Dějová linka', 'Smazat scénu']);
+  closeContextMenu();
+  h3.remove();
+}
+
 // An omitted scene (#355, D-173): marked in the list, the others not.
 {
   const om = getScenes([...blocks, { id: 's4', type: 'scene', text: 'OMITTED' }]);

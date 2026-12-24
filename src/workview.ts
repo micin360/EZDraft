@@ -5,7 +5,9 @@
  * host records it, as the colours' – D-147); a text is committed when its field is left or Enter is pressed.
  */
 import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
+import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
+import { keepWith, redrawAround } from './livefield';
 import type { Project } from './types';
 import {
   addStatus,
@@ -204,14 +206,12 @@ export class WorkView {
     const me = this.host.ui.me();
     const sig = JSON.stringify([w, this.tab, this.filter, me, this.host.locked()]);
     if (!force && sig === this.shown) return;
-    // A text being written is never interrupted by a collaborator's change: drawn after it. A field only focused
-    // (the dialog opens in „Nový úkol“) doesn't stop the drawing – its text, focus and caret are put back (#572).
-    const active = document.activeElement as HTMLElement | null;
+    // A text being written is never interrupted by a collaborator's change: its field stays, all around it is
+    // drawn again. A field only focused is drawn too – its text, focus and caret are put back (#572).
+    // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
+    const active = typingTarget() as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
-    if (!force && field && this.writing(field)) {
-      field.addEventListener('blur', () => this.refresh(), { once: true });
-      return;
-    }
+    const stays = !force && field && (this.writing(field) || field.dataset.key === 'new-task') ? field : null;
     const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();
@@ -273,6 +273,21 @@ export class WorkView {
     panel.setAttribute('role', 'tabpanel');
     if (this.tab === 'tasks') this.renderTasks(panel, w, ro);
     else this.renderStatuses(panel, w, ro);
+    if (stays) {
+      const fresh = h('div');
+      fresh.append(head, tabs, panel);
+      if (redrawAround(this.body, fresh, stays)) {
+        // Left as it was drawn first (typed and put back): nothing is saved, the project's text shows.
+        if (this.writing(stays)) stays.addEventListener('blur', () => stays.isConnected && !this.writing(stays) && this.refresh(true), { once: true });
+        return;
+      }
+      // Its task is gone or filtered out: drawn once the field is left.
+      if (this.writing(stays)) {
+        this.shown = '';
+        stays.addEventListener('blur', () => this.refresh(), { once: true });
+        return;
+      }
+    }
     this.body.replaceChildren(head, tabs, panel);
     if (!focusKey) return;
     this.focus(focusKey);
@@ -319,6 +334,7 @@ export class WorkView {
     });
     addBtn.addEventListener('click', doAdd);
     add.append(input, addBtn);
+    keepWith(input, addBtn);
 
     const seg = h('div', 'bb-seg wk-filter');
     seg.setAttribute('role', 'group');

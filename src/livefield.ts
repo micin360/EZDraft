@@ -1,3 +1,5 @@
+import { typingTarget } from './focusreturn';
+
 /**
  * Fields of a view whose redraw waits while the focus is inside it (#572): a collaborator's edit is in the
  * project, but the fields still show the text of the last render. Entering such a field brings it up to the
@@ -75,6 +77,56 @@ export function followProject(el: LiveField, now: () => string | undefined, afte
 
 /** An edit from elsewhere arrived and the redraw waits: the field with the focus, not typed in yet, shows it. */
 export function syncActive(root: Element): void {
-  const a = document.activeElement;
+  const a = typingTarget(); // also the field the open palette gives the focus back to (#535)
   if (a && root.contains(a)) standing.get(a)?.();
+}
+
+/** What works with a field beside it (its „Přidat“, its citations): stays with the field when all else is drawn again. */
+const kits = new WeakMap<Element, Element[]>();
+export function keepWith(field: Element, ...els: Element[]): void {
+  kits.set(field, els);
+}
+
+/** How a field is found again in the new drawing: its key, else its kind and its label. */
+const signOf = (el: Element): string => {
+  const d = (el as HTMLElement).dataset ?? {};
+  return [el.tagName, d.key ?? d.tagKey ?? '', (el as HTMLInputElement).type ?? '', el.getAttribute('aria-label') ?? '', el.getAttribute('placeholder') ?? '', el.closest('label')?.querySelector('span')?.textContent ?? ''].join('|');
+};
+
+/**
+ * Everything in `root` drawn again as `fresh` has it, except `field`, which stays in the page untouched – its text,
+ * caret and an open list or an unfinished composition with it (#572: a text being written never keeps what is
+ * around it out of date). false = the new drawing has no such field: nothing done.
+ */
+export function redrawAround(root: Element, fresh: Element, field: Element): boolean {
+  const sign = signOf(field);
+  const same = (r: Element) => [...r.querySelectorAll(field.tagName)].filter((x) => signOf(x) === sign);
+  const [was, now] = [same(root), same(fresh)];
+  const twin = was.length === now.length ? now[was.indexOf(field)] : undefined;
+  if (!twin) return false;
+  const path = (el: Element, top: Element) => {
+    const out: Element[] = [];
+    for (let x: Element | null = el; x && x !== top; x = x.parentElement) out.unshift(x);
+    return out;
+  };
+  const [keep, next] = [path(field, root), path(twin, fresh)];
+  if (keep.length !== next.length || keep.some((x, i) => x.tagName !== next[i].tagName)) return false;
+  // What works with the kept field is its own, not the twin's.
+  const [mine, theirs] = [kits.get(field) ?? [], kits.get(twin) ?? []];
+  theirs.forEach((x, i) => mine[i] && fresh.contains(x) && x.replaceWith(mine[i]));
+  let parent = root;
+  keep.forEach((stay, i) => {
+    const model = next[i];
+    const beside = [...(model.parentNode?.childNodes ?? [])];
+    const at = beside.indexOf(model);
+    for (const x of [...parent.childNodes]) if (x !== stay) x.remove();
+    stay.before(...beside.slice(0, at));
+    stay.after(...beside.slice(at + 1));
+    if (stay !== field) {
+      for (const n of stay.getAttributeNames()) if (!model.hasAttribute(n)) stay.removeAttribute(n);
+      for (const n of model.getAttributeNames()) if (stay.getAttribute(n) !== model.getAttribute(n)) stay.setAttribute(n, model.getAttribute(n)!);
+    }
+    parent = stay;
+  });
+  return true;
 }

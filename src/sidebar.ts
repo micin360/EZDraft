@@ -10,6 +10,8 @@ export interface SidebarEvents {
   /** Moves scene `id` next to scene `targetId`: behind it (`after`) or in front (ids, never places – #575). */
   move(id: string, targetId: string, after: boolean): void;
   remove(id: string): void;
+  /** The project can only be read now: the menu's changes are offered as unavailable. */
+  readOnly?(): boolean;
   /** Inserts a new scene in front of scene `beforeId` (null = at the end). */
   insert(beforeId: string | null): void;
   /**
@@ -143,6 +145,7 @@ export class Sidebar {
   }
 
   private openMenu(s: SceneInfo, x: number, y: number) {
+    const ro = this.ev.readOnly?.() ?? false;
     const items: MenuItem[] = [{ label: 'Přejít na scénu', action: () => this.ev.select(s.id) }, ...revealMenu({ kind: 'scene', id: s.id }, ['editor', currentView()])];
     // The scene's plot line where the Nástěnka isn't shown (Editor, Beat Board; #195). A line that is
     // gone counts as none.
@@ -151,6 +154,7 @@ export class Sidebar {
       const cur = this.plot.some((p) => p.id === s.color) ? s.color : undefined;
       items.push({
         label: 'Dějová linka',
+        disabled: ro,
         submenu: [
           ...this.plot.map((p): MenuItem => ({ label: `${p.id === cur ? '✓ ' : ''}${p.name || 'Dějová linka'}`, action: () => p.id !== cur && set(s.id, p.id) })),
           { separator: true, label: '' },
@@ -158,10 +162,10 @@ export class Sidebar {
         ],
       });
     }
-    items.push(...(this.ev.lineFix?.(s.id) ?? []));
+    items.push(...(this.ev.lineFix?.(s.id) ?? []).map((i) => (ro && !i.separator ? { ...i, disabled: true } : i)));
     items.push(...(this.ev.workMenus?.(s.id) ?? []));
     items.push(...(this.ev.stashMenu?.(s.id) ?? []));
-    items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.id) });
+    items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, disabled: ro, action: () => this.ev.remove(s.id) });
     showContextMenu(x, y, items);
   }
 

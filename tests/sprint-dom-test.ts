@@ -731,12 +731,12 @@ v.init();
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
-  eq('#522: the history\'s „Projekt“ is the project\'s name (as in the status bar), not the title page\'s title', /function sprintNumbers\([\s\S]*?return \{ key: sprintKey\(p\), title: projectName\(\) \|\| p\.meta\.title,/.test(main), true);
-  eq('#532: the numbers say where the project is kept (the same after a restart)', /function sprintNumbers\([\s\S]*?title: projectName\(\) \|\| p\.meta\.title, \.\.\.\(store\.locKey \? \{ place: store\.locKey \} : \{\}\), \.\.\.\(writer\.showingSample \? \{ sample: true \} : \{\}\),/.test(main), true);
+  eq('#522: the history\'s „Projekt“ is the project\'s name (as in the status bar), not the title page\'s title', /function sprintNumbers\([\s\S]*?const place = placeKey\(openIds\(\)\);[^\n]*\n  return \{ key: sprintKey\(p\), title: projectName\(\) \|\| p\.meta\.title,/.test(main), true);
+  eq('#532: the numbers say where the project is kept (the same after a restart)', /function sprintNumbers\([\s\S]*?title: projectName\(\) \|\| p\.meta\.title, \.\.\.\(place \? \{ place \} : \{\}\), \.\.\.\(writer\.showingSample \? \{ sample: true \} : \{\}\),/.test(main), true);
   eq('#532: a sprint\'s message waits while the app starts and on the start page, shown when it is left', [
     /say: \(t, stay\) => sprintSay\(t, !!stay\),/.test(main),
     /function sprintSay\(text: string, stay: boolean\) \{\n  if \(sprintStarting \|\| document\.body\.classList\.contains\('hub-open'\)\) sprintPending = \{ text, stay \};\n  else showNotice\(/.test(main),
-    /hidden: \(\) => sprintSayPending\(\),/.test(main),
+    /hidden: \(\) => \{\n    sprintSayPending\(\);/.test(main),
     /\}\)\(\)\.finally\(\(\) => \{\n[^\n]*\n  sprintStarting = false;\n  if \(!hub\.visible\) sprintSayPending\(\);\n\}\);/.test(main),
     /document\.body\.classList\.remove\('hub-open'\);\n    this\.host\.hidden\?\.\(\);/.test(readProjectFile('src/hub.ts')),
   ], [true, true, true, true, true]);

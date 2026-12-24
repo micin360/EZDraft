@@ -6,6 +6,7 @@
 import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
@@ -82,7 +83,7 @@ export class RevisionsView {
 
   /** A name being written (its text is saved when the field is left). */
   private writing(): boolean {
-    const a = document.activeElement;
+    const a = typingTarget();
     return a instanceof HTMLInputElement && a.type === 'text' && this.dlg.contains(a);
   }
 

@@ -313,6 +313,7 @@ const div = () => document.body.appendChild(document.createElement('div'));
   type(t2, 'U2 od B');
   remote((q) => void deleteTask(q.work!, u1), () => v.refresh());
   eq('Úkoly: a task\'s text being written is not taken away', t2.isConnected, true);
+  eq('… all around it is drawn at once: the deleted task gone, the counts (#572)', [f(`done-${u1}`), f('tab-tasks').textContent, v.dlg.querySelector('.wk-count')!.textContent, t2.value, document.activeElement === t2], [null, 'Úkoly (3 otevřené)', '3 úkoly', 'U2 od B', true]);
   await leave(t2);
   eq('… and goes to its task', p.work!.tasks.map((t) => t.text), ['rozepsaný', 'U3', 'U2 od B']);
   // „Přidat“ pressed while another task's text is written: both are saved (the blur sends the browser's change).
@@ -327,10 +328,27 @@ const div = () => document.body.appendChild(document.createElement('div'));
   t3.focus();
   type(t3, 'U3 x');
   remote((q) => void editTask(q.work!, u2, { done: true }), () => v.refresh());
+  eq('… and at once around it', [f(`done-${u2}`).checked, t3.isConnected, t3.value], [true, true, 'U3 x']);
   t3.value = 'U3 od B'; // written back: no change event, only the blur
   t3.blur();
   await settle();
   eq('Úkoly: what waited is drawn once the field is left', f(`done-${u2}`).checked, true);
+  // The empty „Nový úkol“ with the caret in it: a colleague's new task, the same field; „Přidat“ still works with it.
+  const nt = f('new-task');
+  nt.focus();
+  remote((q) => void addTask(q.work!, { text: 'Úkol kolegy', by: 'A' }), () => v.refresh());
+  eq('Úkoly: a colleague\'s new task shows under the caret in „Nový úkol“', [f(`text-${id('Úkol kolegy')}`)?.value, f('new-task') === nt, document.activeElement === nt], ['Úkol kolegy', true, true]);
+  type(nt, 'po změně');
+  [...v.dlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Přidat')!.click();
+  eq('… and „Přidat“ adds what is written there', [p.work!.tasks.filter((t) => t.text === 'po změně').length, f('new-task').value], [1, '']);
+  // The task being written in is deleted meanwhile: the field stays until it is left.
+  const gone = f(`text-${u3}`);
+  gone.focus();
+  type(gone, 'U3 y');
+  remote((q) => void deleteTask(q.work!, u3), () => v.refresh());
+  eq('Úkoly: the text of a deleted task is not taken away while written', [gone.isConnected, gone.value], [true, 'U3 y']);
+  await leave(gone);
+  eq('… drawn after it', f(`text-${u3}`), null);
   v.dlg.close();
 }
 
@@ -757,6 +775,19 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   const area = f<HTMLTextAreaElement>('.bb-area');
   swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
   eq('Beat Board: a text stood in follows once left and entered', area.value, 'Popis A + B');
+  // All around the field is as the project has it: the line, the type, the length – the field is the same one.
+  area.setSelectionRange(3, 3);
+  swap((q) => {
+    const x = q.beatBoard.beats.find((y) => y.id === id)!;
+    x.length = 5;
+    x.color = '#112233';
+    q.beatBoard.canvas.types = { ...q.beatBoard.canvas.types, [id]: 'note' };
+  });
+  const lens = () => host.querySelectorAll<HTMLInputElement>('.bb-inspector .bb-time input');
+  eq('Beat Board: all around the field written in is drawn again (#572)', [lens()[1].value, f('.bb-type[aria-pressed="true"]').textContent, f('.bb-area') === area, document.activeElement === area, area.selectionStart], ['5', 'Poznámka', true, true, 3]);
+  type(area, 'Popis A + B');
+  eq('… and what is written there goes on into the card', b().text, 'Popis A + B');
+  swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.length = 7));
   const len = host.querySelectorAll<HTMLInputElement>('.bb-inspector .bb-time input')[1];
   len.focus();
   await enter(f<HTMLInputElement>('.bb-title-input'));
@@ -769,6 +800,69 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   swap((q) => (q.beatBoard.acts[0].name = 'Akt A'));
   await enter(f<HTMLInputElement>('.bb-title-input'));
   eq('… an act\'s name', p.beatBoard.acts[0].name, 'Akt A + B');
+  host.remove();
+}
+
+// ---- redrawAround: the field stays, all else is the new drawing's; what works with it stays with it
+{
+  const { keepWith, redrawAround } = await import('../src/livefield');
+  const { captureFocus, releaseFocus } = await import('../src/focusreturn');
+  const mk = (n: string, extra = false) => {
+    const r = document.createElement('div');
+    r.innerHTML = `<h3>${n}</h3>${extra ? '<p>nový</p>' : ''}<div class="row ${n}"><label><span>Název</span><input type="text"></label><button>Přidat</button><i>${n}</i></div><footer>${n}</footer>`;
+    keepWith(r.querySelector('input')!, r.querySelector('button')!);
+    return r;
+  };
+  const live = document.body.appendChild(mk('a'));
+  const [inp, add] = [live.querySelector('input')!, live.querySelector('button')!];
+  inp.focus();
+  inp.value = 'psáno';
+  eq('redrawAround: drawn', redrawAround(live, mk('b', true), inp), true);
+  eq('… all but the field and what works with it', [live.innerHTML.replace(/<input[^>]*>/, '<input>'), live.querySelector('input') === inp, inp.value, live.querySelector('button') === add, document.activeElement === inp], ['<h3>b</h3><p>nový</p><div class="row b"><label><span>Název</span><input></label><button>Přidat</button><i>b</i></div><footer>b</footer>', true, 'psáno', true, true]);
+  const none = document.createElement('div');
+  none.innerHTML = '<p>nic</p>';
+  eq('… a drawing without the field: nothing done', [redrawAround(live, none, inp), live.querySelector('h3')!.textContent], [false, 'b']);
+  // The open palette holds the field: the tables wait as while it is written in.
+  const { BudgetView } = await import('../src/budgetview');
+  const root = div();
+  const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {} });
+  p.budget.items.push({ ...newItem('crew', { unit: 'day', rate: 1, quantity: 1, description: 'Paleta' }), id: 'RP' });
+  v.setVisible(true);
+  const desc = root.querySelector<HTMLInputElement>('[data-row="RP"] .budget-desc')!;
+  desc.focus();
+  captureFocus();
+  const dlg = document.body.appendChild(document.createElement('dialog'));
+  dlg.setAttribute('open', '');
+  const search = dlg.appendChild(document.createElement('input'));
+  search.focus();
+  await settle();
+  remote((q) => (q.budget.items.find((x) => x.id === 'RP')!.rate = 7), () => v.refresh());
+  await settle();
+  eq('Rozpočet: with the palette open over a field the field stays', desc.isConnected, true);
+  releaseFocus();
+  dlg.remove();
+  root.remove();
+}
+
+// ---- Beat Board: Zpět of a sequence a colleague was assigned to meanwhile says why it stays (#377 point 9)
+{
+  const { BeatBoard } = await import('../src/beatboard');
+  const { setBoardMark } = await import('../src/work');
+  const host = div();
+  const board = new BeatBoard(host, { change, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, div());
+  delete p.beatBoard.canvas.seq;
+  board.load(p.beatBoard);
+  board.setVisible(true);
+  await settle();
+  const inner = board as unknown as { record(): void; changed(): void };
+  inner.record();
+  p.beatBoard.canvas.seq = { qz: { a: p.beatBoard.acts[0].id, s: 0, l: 5 } };
+  inner.changed();
+  board.beforeExternal();
+  remote((q) => void setBoardMark(q.beatBoard, 'q:qz', { a: { n: 'Kolega' } }), () => board.refreshExternal());
+  board.undo();
+  const note = host.querySelector<HTMLElement>('.bb-notice');
+  eq('Beat Board: Zpět leaves a sequence a colleague changed, and says so', [!!p.beatBoard.canvas.seq?.qz, note?.hidden, note?.textContent], [true, false, 'Tuto změnu mezitím upravil kolega – zůstala beze změny.']);
   host.remove();
 }
 

@@ -70,6 +70,7 @@ import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { moveConsent } from './mt';
 import { TranslationView, fillTextLangs } from './translationview';
 import { translatedProject, TR_KEYS } from './translation';
 import { CiteMarks, CITE_KEY } from './citeview';
@@ -105,7 +106,8 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { cleanPageLock, metaWithPid, newPid, projectPid, STANDARD_GEOMETRY } from './types';
+import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
+import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -137,6 +139,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
+import { captureFocus, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -274,6 +277,10 @@ const scriptImageUi: ScriptImages = new ScriptImages({
 let workApp: WorkApp | undefined;
 /** Chat, notifications, progress reports and writing reminders (#357, D-182). */
 let chatApp: ChatApp | undefined;
+/** What the open project is known by (#591, projectkey.ts): every key of what is kept per project is made from it. */
+const openIds = () => projectIds(state.project, store.locKey, cloud.guestPidShown);
+/** The colleague's shared project the last refresh knew of. */
+let guestSeen: string | null = null;
 
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
@@ -339,6 +346,7 @@ const sidebar = new Sidebar($('#sidebar'), {
   },
   move: (id, target, after) => moveSceneBy(id, target, after),
   remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
   insert: (beforeId) => insertSceneBefore(beforeId),
   stashMenu: (sid) => stashSceneMenu(sid),
   beatsOf: (sid) => {
@@ -391,6 +399,7 @@ function setSceneLine(id: string, color: string | undefined): boolean {
 
 const board = new Board($('#board-view'), {
   remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
   insert: (beforeId) => insertSceneBefore(beforeId),
   open: (id) => {
     openSceneEnd(id);
@@ -782,7 +791,7 @@ const researchView = new ResearchView($('#research-view'), {
   scenes: () => state.scenes,
   change: () => researchChanged(),
   readOnly: isReadOnly,
-  skipped: () => showNotice(researchSkippedMsg(!!state.project.share, 'research'), 0),
+  skipped: () => showNotice(researchSkippedMsg(!!openIds().share, 'research'), 0),
   say: (t) => showNotice(t, 0),
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   openEntity: (id) => {
@@ -796,7 +805,8 @@ const researchView = new ResearchView($('#research-view'), {
     if (at) editor.selectRange(c.blockId, at.start, at.end);
   },
   // Visited notes and the README read are kept per project on the device (D-176).
-  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => memoKey(openIds()),
+  shared: () => !!openIds().share,
   showWorkspace: () => switchWorkspace('research'),
   // Pictures in notes (#352 part B): the project's pictures, one map with the script's (D-177).
   images: () => state.project.scriptImages,
@@ -828,7 +838,7 @@ const translationView = new TranslationView($('#translation-view'), {
     cmdExport();
   },
   // The consent to machine translation is kept per project on the device (D-196).
-  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => consentKey(openIds()),
 }, $('#ctx-translation'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -854,7 +864,7 @@ function citeStep(f: (p: Project) => boolean): boolean {
   if (!step) return false;
   const run = (dir: 'undo' | 'redo') => {
     // Changed meanwhile: by a colleague only in a shared project – else by Rešerše (#486).
-    if (!applyResearchStep(state.project, step, dir)) showNotice(researchSkippedMsg(!!state.project.share, 'script'), 0);
+    if (!applyResearchStep(state.project, step, dir)) showNotice(researchSkippedMsg(!!openIds().share, 'script'), 0);
     else researchChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
@@ -1013,7 +1023,7 @@ const branchView: BranchView = new BranchView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
-  keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
+  keepVersion: async (name) => ['added', 'same'].includes((await keepVersion('named', 'merge', name)).kind),
   // This window's own change (as a version chosen in the conflict panel): the script one step of Zpět.
   applyMerged: (merged, side) =>
     applyFromPanel(
@@ -1108,6 +1118,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
+  sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
     showView('beats');
@@ -1142,7 +1153,7 @@ chatApp = new ChatApp({
   recordSide: (side) => editor.recordSide(side),
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
-  locKey: () => locKeyOf(store.loc),
+  ids: () => openIds(),
   openNote: (id) => void switchWorkspace('editor').then(() => scriptNotes.reveal(id)),
   openCard: (id) => {
     showView('beats');
@@ -1359,10 +1370,11 @@ const tableRead = new TableReadView({
   blockEl: (id) => editor.blockEl(id),
   // A shared project without an id uses its share id: no write of `f/meta` (one value in a live session –
   // a collaborator's title edit at the same moment must never be lost to it).
-  projectKey: () => projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => voicesKey(openIds()),
   ensureProjectKey: () => {
-    const have = projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null);
-    if (have || isReadOnly()) return have;
+    const have = voicesKey(openIds());
+    // Never written into a colleague's project (#591): its key is the shared id.
+    if (have || cloud.isGuest || isReadOnly()) return have;
     const pid = newPid();
     // An invisible change of the metadata: saved and shared as usual, no step of Zpět / Znovu.
     state.project.meta = metaWithPid(state.project.meta, pid);
@@ -1394,7 +1406,8 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(store.locKey ? { place: store.locKey } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
+  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2056,6 +2069,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.branches = p.branches; // a branch's name (D-179)
     pr.season = p.season; // a season / an episode (D-180)
     pr.episode = p.episode;
+    if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages }; // a branch's pictures (#580)
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation
@@ -2251,8 +2265,10 @@ const store: ProjectStore = new ProjectStore({
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
   afterHandOver: (): Promise<void> => cloud.leave(),
+  editingBack: () => cloud.reconnectIdle(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
+    if (cloud.endingSharing) return 'V druhém okně se právě ukončuje sdílení projektu – chvíli počkejte.';
     refresh(); // what was typed into the project before it is saved
     return null;
   },
@@ -2443,15 +2459,16 @@ function flashLockBanner() {
 
 /** „Převzít úpravy“ / „Pokračovat v úpravách“: the other window saves, then the project is loaded here again. */
 async function cmdTakeOver() {
-  if (takingOver || store.loc.kind !== 'drive') return;
-  const fileId = store.loc.fileId;
+  const loc = store.loc;
+  const key = store.editKey;
+  if (takingOver || !key || loc.kind === 'memory') return;
   const name = store.name;
   takingOver = true;
   applyReadOnly();
   try {
     let r = await store.takeOver();
     // A window that doesn't answer (frozen, asleep): taken over only when the user confirms it (#53).
-    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.loc.kind === 'drive' && store.loc.fileId === fileId) {
+    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.editKey === key) {
       const force = await ask(
         store.forceAware
           ? 'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.'
@@ -2459,7 +2476,7 @@ async function cmdTakeOver() {
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
-      if (store.loc.kind !== 'drive' || store.loc.fileId !== fileId) return;
+      if (store.editKey !== key) return;
       r = await store.forceTakeOver();
     }
     if (!r.ok) {
@@ -2468,7 +2485,7 @@ async function cmdTakeOver() {
     }
     // What the other window saved is loaded (never this window's older content). Until it is, the
     // project stays read-only ('taking'); not loaded = the lock given up again.
-    const msg = await opener.reloadTakenOver(fileId, name);
+    const msg = await opener.reloadTakenOver(loc.kind === 'drive' ? loc.fileId : loc, name);
     if (msg) void notify(msg);
   } finally {
     takingOver = false;
@@ -2512,19 +2529,35 @@ const cloud = new CloudController({
     cloudReadOnly = ro;
     applyReadOnly();
   },
-  stateChanged: () => updateTitle(),
+  stateChanged: () => {
+    updateTitle();
+    chatApp?.keyChanged();
+    // A colleague's project known only now: the sprint gets its place (#591).
+    if (guestSeen !== cloud.guestPidShown) {
+      guestSeen = cloud.guestPidShown;
+      scheduleRefresh();
+    }
+  },
   setShare: (share) => {
+    chatApp?.keyChanged(); // the key until now, also right after opening (its state goes along)
     if (share) state.project.share = share;
     else delete state.project.share;
+    chatApp?.keyChanged();
     setDirty(true);
+    if (!share) void store.unshared();
   },
   openHub: () => hub.show(),
   // Without a file, an own shared project lives in the window's backup (F6b): writing it is its save (#31).
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  refresh: () => refresh(),
+  claimShared: () => store.claimShared(),
+  holdsShared: () => store.holdsShared,
+  unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -2670,11 +2703,15 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
-  hidden: () => sprintSayPending(),
+  hidden: () => {
+    sprintSayPending();
+    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+  },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
@@ -2695,6 +2732,8 @@ const hub = new ProjectsHub({
     if (!(await beforeSwitch())) return;
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
+    // Its shared content shown now: the script status remembered for its card (#566).
+    if (cloud.guestPidShown) workApp?.remember();
   },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {
@@ -4003,6 +4042,9 @@ async function cmdRename() {
       void moveVersions(fromKey, toKey);
       moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
     }
+    // … the consent to machine translation and the notifications' state (#591): nothing is left for a new project there.
+    moveConsent(fromKey, state.project === renamed ? toKey : null);
+    chatApp?.moved(fromKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // Shared by this account: its shared title follows (#566).
@@ -4375,7 +4417,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
 
 const SIDES_KEY = 'aidraft.sides';
 /** The sides choice is remembered per project on this device (by its location; an unsaved one shares one). */
-const sidesProject = () => store.locKey ?? 'memory';
+const sidesProject = () => placeKey(openIds()) ?? 'memory';
 const sidesState: { pick: SidesPick; chars: SidesCharacter[]; scenes: SceneInfo[] } = { pick: { characters: [], added: [], removed: [] }, chars: [], scenes: [] };
 
 function readSidesRaw(): string | null {
@@ -5269,8 +5311,11 @@ for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]
 const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 let palette: CommandPalette | null = null;
 let paletteLoading: Promise<CommandPalette> | null = null;
-/** Where the focus goes back when the palette closes: the caret in the script, else the focused element. */
-let paletteReturn: { range: Range | null; el: HTMLElement | null } = { range: null, el: null };
+/**
+ * Where the focus goes back when the palette closes: the caret in the script, else the focused element with its
+ * caret / selection (#535 – an Odkladiště item or a note's text got its caret at the start by focus() alone).
+ */
+let paletteReturn: { range: Range | null; el: FocusReturn | null } = { range: null, el: null };
 function loadPalette(): Promise<CommandPalette> {
   paletteLoading ??= import('./palette')
     .then(
@@ -5284,13 +5329,15 @@ function loadPalette(): Promise<CommandPalette> {
           const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const sel = window.getSelection();
           const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
-          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el };
+          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el: captureFocus() };
         },
         closed: () => {
           const { range, el } = paletteReturn;
           paletteReturn = { range: null, el: null };
-          if (range && scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreSelection(range);
-          else if (el?.isConnected && el !== document.body) el.focus();
+          if (range && scriptOnScreen(layoutOf(state.view, state.split))) {
+            releaseFocus();
+            editor.restoreSelection(range);
+          } else restoreFocus(el);
         },
         failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
       })),

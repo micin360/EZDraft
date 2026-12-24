@@ -3,7 +3,8 @@
 // as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, otherChanges, planMerge, type Choice, type MergePlan } from '../src/branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, partBase, planAgain, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
+import { readFileSync } from 'node:fs';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -314,6 +315,421 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('no marker; the branch’s words kept (script or alternate)', [noMarkers(out), all.includes('Prosím')], [true, true]);
 }
 
+// ---- #580: what a choice does, and whether the project has it after the merge
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 'd1', 'Je tu vůbec někdo? Haló, ozvěte se.');
+  set(br, 'd1', 'Je tu snad někdo? Haló, ozvěte se.');
+  br.blocks = br.blocks.filter((x) => x.id !== 'a3');
+  const pl = plan(b0, main, br);
+  const missing = (c: Record<string, Choice>, change: (p: Project) => void = () => undefined) => {
+    const ch = new Map(Object.entries(c));
+    const merged = applyMerge(pl, ch, 1000, () => 'alt-new');
+    const now = clone(merged);
+    change(now);
+    return notMerged(pl, ch, merged, now).map((x) => x.key);
+  };
+  const cf = pl.items[0];
+  eq('#580: outcomes of a conflict', (['both', 'main', 'branch'] as Choice[]).map((c) => outcomeOf(cf, c)), ['alt', 'main', 'script']);
+  eq('#580: a paragraph the branch deleted has no alternate', outcomeOf({ ...cf, conflict: 'branchDeleted' }, 'both'), 'main');
+  eq('#580: …nor a whole without a text of the branch to keep', outcomeOf({ ...cf, parts: { main: [], branch: [], alts: [] } }, 'both'), 'main');
+  eq('#580: accepted / rejected', [outcomeOf(pl.items[1], 'accept'), outcomeOf(pl.items[1], 'reject')], ['script', 'main']);
+  eq('#580: merged as chosen – nothing missing', [missing({}), missing({ 'conflict:d1': 'branch' }), missing({ 'conflict:d1': 'main', 'del:a3': 'reject' })], [[], [], []]);
+  eq('#580: only spaces differ – nothing missing', missing({ 'conflict:d1': 'branch' }, (p) => set(p, 'd1', 'Je tu snad  někdo?\u00a0Haló, ozvěte se. ')), []);
+  eq('#580: the script without the chosen text', missing({ 'conflict:d1': 'branch' }, (p) => set(p, 'd1', text(main, 'd1')!)), ['conflict:d1']);
+  eq('#580: another type', missing({ 'conflict:d1': 'branch' }, (p) => void (p.blocks.find((x) => x.id === 'd1')!.type = 'action')), ['conflict:d1']);
+  eq('#580: the alternate missing', missing({}, (p) => void (p.alts = [])), ['conflict:d1']);
+  eq('#580: a deleted paragraph still there', missing({}, (p) => void p.blocks.push(B('a3', 'action', 'Prší.'))), ['del:a3']);
+  eq('#580: an alternate keeps the branch\'s formatting and footnotes', (() => {
+    const fb = clone(br);
+    fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }, { blockId: 'd1', start: 4, end: 5, kind: 'footnote', note: { id: 'n1', text: 'Pozn.' } }];
+    return applyMerge(plan(b0, main, fb), new Map(), 1000, () => 'alt-new').alts?.[0]?.fm;
+  })(), [{ s: 0, e: 2, k: 'bold' }, { s: 4, e: 5, k: 'footnote', n: { id: 'n1', text: 'Pozn.' } }]);
+  {
+    const mv = clone(b0);
+    mv.blocks.push(mv.blocks.splice(1, 1)[0]);
+    const pm = plan(b0, clone(b0), mv);
+    const merged = applyMerge(pm, new Map());
+    eq('#580: a move – at its place, and not', [pm.items.map((x) => x.kind), notMerged(pm, new Map(), merged, clone(merged)).length, notMerged(pm, new Map(), merged, b0).length], [['move'], 0, 1]);
+    const pics = [clone(b0), clone(b0)];
+    pics.forEach((p, i) => p.blocks.push({ id: 'i1', type: 'image', text: '', img: { src: i ? 's:bbb' : 's:aaa', w: 10, h: 10 } }));
+    eq('#580: a picture changed in the branch is listed', kinds(plan(pics[0], clone(pics[0]), pics[1])), ['chg:i1']);
+  }
+  {
+    // The plan made again after a change of the main version: the same decision, also over a change / a conflict.
+    const b1 = clone(b0);
+    set(b1, 'd1', 'Je tu snad někdo? Haló, ozvěte se.');
+    const chg = plan(b0, clone(b0), b1);
+    const con = plan(b0, main, b1);
+    const kept = (pl: MergePlan, k: string, c: Choice) => [...keptChoices(pl, new Map([[k, c]]))];
+    eq('#580: choices kept over a plan made again', [kept(con, 'conflict:d1', 'branch'), kept(con, 'chg:d1', 'reject'), kept(con, 'chg:d1', 'accept'), kept(chg, 'conflict:d1', 'main'), kept(chg, 'conflict:d1', 'both'), kept(chg, 'chg:d1', 'reject')], [
+      [['conflict:d1', 'branch']],
+      [['conflict:d1', 'main']],
+      [],
+      [['chg:d1', 'reject']],
+      [['chg:d1', 'reject']],
+      [['chg:d1', 'reject']],
+    ]);
+  }
+  {
+    const fb = clone(b0);
+    fb.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'bold' }];
+    eq('#580: formatting alone is named (no paragraph changed)', [plan(b0, clone(b0), fb).items, plan(b0, clone(b0), fb).other], [[], ['Formátování a poznámky pod čarou']]);
+    eq('#580: …not when that paragraph is decided in the preview', otherChanges(b0, fb, new Set(['a1'])), []);
+    set(fb, 'a1', 'Petr jde.');
+    eq('#580: …of a changed paragraph it is not', otherChanges(b0, fb), []);
+    fb.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+    eq('#580: alternates of the branch are named', otherChanges(b0, fb), ['Alternativy odstavců']);
+    // A revision mark of an unchanged paragraph: the branch's (merged already), a changed one's the base's.
+    const rb = clone(b0);
+    set(rb, 'a1', 'Petr jde.');
+    rb.revisions.marks = { a1: { set: 1 }, s1: { set: 1 } } as unknown as typeof rb.revisions.marks;
+    eq('#580: revision marks of the next base', Object.keys(partBase(b0, rb).revisions.marks), ['s1']);
+    const rm = clone(b0);
+    rm.revisions.marks = { s2: { set: 1 } } as unknown as typeof rm.revisions.marks;
+    eq('#580: …one the branch cleared is gone', Object.keys(partBase(rm, rb).revisions.marks), ['s1']);
+    const nb = clone(b0);
+    nb.textMarks = [{ blockId: 'a3', start: 0, end: 2, kind: 'bold' }];
+    const wholeItem = { parts: { main: [], branch: [B('a3', 'action', 'Prší.')], alts: [] } } as unknown as MergePlan['items'][number];
+    eq('#580: the formatting of a paragraph decided whole is offered again', [partBase(b0, nb).textMarks?.length, partBase(b0, nb, [wholeItem]).textMarks?.length ?? 0], [1, 0]);
+    // The base after a merge that left the script out: only the script is offered again.
+    const next = partBase(b0, fb);
+    eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);
+  }
+  {
+    // The branch took an alternate into its script; refused, the main version keeps it as an alternate.
+    const b1 = clone(b0);
+    b1.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+    const sw = clone(b1);
+    set(sw, 'a1', 'Jinak.');
+    sw.alts = [{ id: 'x2', b: 'a1', type: 'action', text: text(b1, 'a1')!, at: 2, o: 0 }];
+    const pa = plan(b1, clone(b1), sw);
+    const altIds = (c: Choice) => (pick(pa, { 'chg:a1': c }).alts ?? []).map((x) => x.id).sort();
+    eq('#580: an alternate taken into the branch\'s script – accepted, refused', [altIds('accept'), altIds('reject')], [['x2'], ['x1', 'x2']]);
+    const gone = clone(b1);
+    gone.blocks = gone.blocks.filter((x) => x.id !== 'a1');
+    const pg = plan(b1, gone, sw);
+    eq('#580: …the paragraph deleted in the main version: its alternate stays', [kinds(pg), pick(pg, { 'conflict:a1': 'main' }).alts?.some((x) => x.id === 'x1')], [['conflict/mainDeleted:a1'], true]);
+    // The merge undone (its alternates went back with the script): nothing asked about them, the main text not lost.
+    const un = planAgain(b1, clone(b1), sw, 'V', 'undone', false);
+    eq('#580: undone – alternates merge with the script, no question', [un.ask, (applyMerge(un.plan, new Map()).alts ?? []).map((x) => x.id)], [[], ['x2']]);
+    const sb = clone(sw);
+    sb.meta.title = 'Jiný název';
+    const un2 = planAgain(b1, clone(b1), sb, 'V', 'undone', false);
+    eq('#580: …also when other parts are left out', [un2.ask, (applyMerge(un2.plan, new Map()).alts ?? []).map((x) => x.id), un2.plan.result.meta.title === b1.meta.title], [['Titulní strana a údaje projektu'], ['x2'], true]);
+    // The branch's first alternate, the merge undone, the other parts left out: it still comes with the script.
+    const fa = clone(b0);
+    fa.alts = [{ id: 'x9', b: 'a1', type: 'action', text: 'Nová.', at: 1, o: 0 }];
+    fa.meta.title = 'Jiný název';
+    eq('#580: undone – the branch\'s first alternate comes', planAgain(b0, { ...clone(b0), alts: [] }, fa, 'V', 'undone', false).plan.result.alts?.map((x) => x.id), ['x9']);
+    eq('#580: not written – alternates are asked about too', planAgain(b1, clone(b1), sw, 'V', 'unwritten', false).ask, ['Alternativy odstavců']);
+  }
+  {
+    // The chat stays with its project; every part the preview names is taken over by the app (main.ts can't be loaded here).
+    const cb = clone(b0);
+    cb.chat = [{ id: 'c1', at: 1, by: 'A', text: 'Ahoj' }] as unknown as Project['chat'];
+    const pc = plan(b0, clone(b0), cb);
+    eq('#580: a branch\'s chat is not merged and not named', [pc.other, pc.result.chat ?? []], [[], []]);
+    const cm = clone(b0);
+    cm.chat = [{ id: 'c2', at: 2, by: 'B', text: 'Tady.' }] as unknown as Project['chat'];
+    eq('#580: …the main version\'s chat stays as it is', plan(b0, clone(cm), cb).result.chat, cm.chat);
+    const src = readFileSync('src/main.ts', 'utf8');
+    const from = src.indexOf('function applyFromPanel(');
+    const body = src.slice(from, src.indexOf('\nfunction ', from + 10));
+    const named = ['meta', 'bible', 'notes', 'noteTags', 'schedule', 'budget', 'shots', 'shotOpts', 'research', 'work', 'stash', 'translations', 'scriptColors', 'pageSize', 'revisions', 'sceneLock', 'season', 'episode', 'alts'];
+    eq('#580: the parts taken over from a merge', named.filter((k) => !body.includes(`pr.${k} = p.${k};`)), []);
+    eq('#580: …and the Beat Board, the page layout, the locked pages, the pictures', ['applySharedBoard(pr.beatBoard, p.beatBoard)', 'cleanPageLayout(p.pageLayout)', 'cleanPageLock(p.pageLock)', '...p.scriptImages'].filter((k) => !body.includes(k)), []);
+  }
+  {
+    // Split in the main version, deleted in the branch: one choice for both parts.
+    const m2 = clone(b0);
+    m2.blocks.splice(m2.blocks.findIndex((x) => x.id === 'd1'), 1, B('d1', 'dialogue', 'Je tu někdo?'), B('d9', 'dialogue', 'Haló, ozvěte se.'));
+    const b2 = clone(b0);
+    b2.blocks = b2.blocks.filter((x) => x.id !== 'd1');
+    const ps = plan(b0, m2, b2);
+    const all = (c: Choice) => new Map(ps.items.map((x) => [x.key, x.kind === 'conflict' ? c : ('accept' as Choice)]));
+    eq('#580: split in main, deleted in the branch – „Hlavní verze“ keeps both parts', applyMerge(ps, all('main')).blocks, m2.blocks);
+    eq('#580: …the default too', applyMerge(ps, new Map()).blocks, m2.blocks);
+    eq('#580: …„Z větve“ deletes both', ids(applyMerge(ps, all('branch'))).filter((x) => x.startsWith('d')), []);
+    // Changed in the main version, split and changed in the branch: refused = the main version's text, once.
+    const long0 = clone(b0);
+    set(long0, 'a1', 'Petr vejde do pokoje. Petr jde domů.');
+    const m3 = clone(long0);
+    set(m3, 'a1', 'Petr vejde do pokoje. Petr jde ven.');
+    const b3 = clone(long0);
+    b3.blocks.splice(1, 1, B('a1', 'action', 'Petr vejde do pokoje.'), B('a9', 'action', 'Petr jde spát.'));
+    const pp = plan(long0, m3, b3);
+    const refuse = new Map(pp.items.map((x) => [x.key, (x.kind === 'conflict' ? 'main' : 'reject') as Choice]));
+    eq('#580: split in the branch with a conflict, all refused – the main version\'s script', applyMerge(pp, refuse).blocks, m3.blocks);
+    // A table of its own: what each version did with „Anna přijde.“ „Karel odejde.“ (one paragraph or two) × the choice.
+    // Whole paragraphs of one version in the script, never a word twice or lost; the branch's changes as alternates.
+    const one = (t: string) => [B('v1', 'action', t)];
+    const two = (a: string, b: string) => [B('v1', 'action', a), B('v2', 'action', b)];
+    const bases: Record<string, Block[]> = { jeden: one('Anna přijde. Karel odejde.'), dva: two('Anna přijde.', 'Karel odejde.') };
+    const makes = (w: string): Record<string, Block[]> => ({
+      'beze změny, jeden': one('Anna přijde. Karel odejde.'),
+      'beze změny, dva': two('Anna přijde.', 'Karel odejde.'),
+      'první, jeden': one(`Anna ${w}. Karel odejde.`),
+      'první, dva': two(`Anna ${w}.`, 'Karel odejde.'),
+      'druhá, jeden': one(`Anna přijde. Karel ${w}.`),
+      'druhá, dva': two('Anna přijde.', `Karel ${w}.`),
+      'obě, dva': two(`Anna ${w}.`, `Karel ${w}.`),
+      smazáno: [],
+    });
+    const wrap = (l: Block[]) => {
+      const p = clone(b0);
+      p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4)];
+      return normalizeProject(p);
+    };
+    const words = (l: Block[]) => l.map((x) => x.text).join(' ').replace(/\s+/g, ' ').trim();
+    const wrong: string[] = [];
+    let rows = 0;
+    for (const [bn, bb] of Object.entries(bases))
+      for (const [mn, mb] of Object.entries(makes('zpívá')))
+        for (const [vn0, vb] of Object.entries(makes('tančí')))
+        for (const deco of ['', 'nový před', 'nový mezi', 'soused na konec', 'celé na konec', 'poznámka pod čarou']) {
+          // The first paragraph after the heading is the neighbour before.
+          const near = (l: Block[]) => wrap([B('w', 'action', 'Soused.'), ...l]);
+          const [pb, pm, pv] = [near(bb), near(mb), near(vb)];
+          const vn = `${vn0}${deco ? ` + ${deco}` : ''}`;
+          const at = pv.blocks.findIndex((x) => x.id === 'v1');
+          if (deco && at < 0) continue;
+          if (deco === 'nový před') pv.blocks.splice(at, 0, B('nV', 'action', 'Nový z větve.'));
+          if (deco === 'nový mezi') pv.blocks.splice(at + 1, 0, B('nV', 'action', 'Nový z větve.'));
+          if (deco === 'soused na konec') pv.blocks.push(...pv.blocks.splice(1, 1));
+          if (deco === 'celé na konec') pv.blocks.push(...pv.blocks.splice(at, vb.length));
+          if (deco === 'poznámka pod čarou') pv.textMarks = [{ blockId: 'v1', start: 3, end: 4, kind: 'footnote', note: { id: 'fn1', text: 'Pozn.' } }];
+          const p = plan(pb, pm, pv);
+          for (const how of ['main', 'both', 'branch'] as const) {
+            rows++;
+            const ch = new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? how : how === 'main' ? 'reject' : 'accept'] as [string, Choice]));
+            const r = applyMerge(p, ch, 1000);
+            const mine = r.blocks.filter((x) => /^v/.test(x.id));
+            const got = words(mine);
+            const all = `${got} ${(r.alts ?? []).map((x) => x.text).join(' ')}`;
+            const row = `${bn} × hlavní ${mn} × větev ${vn} × ${how}`;
+            const bad = (why: string) => wrong.push(`${row}: ${why} – „${got}“, alternativy ${JSON.stringify((r.alts ?? []).map((x) => x.text))}, položky ${kinds(p).join(' ')}`);
+            for (const name of ['Anna', 'Karel']) if (got.split(name).length > 2) bad(`dvakrát ${name}`);
+            if (findMarkers(got).length) bad('značka ve scénáři');
+            if (how === 'main' && JSON.stringify(r.blocks) !== JSON.stringify(pm.blocks) && p.items.length) bad('odmítnuto, a není to hlavní verze');
+            // What the main version wrote stays unless the branch's version was chosen in a conflict.
+            const conflict = p.items.some((x) => x.kind === 'conflict');
+            if (!(how === 'branch' && conflict) && words(mb).includes('zpívá') && !(how === 'branch' && vb.length === 0) && (got.match(/zpívá/g) ?? []).length !== (words(mb).match(/zpívá/g) ?? []).length) bad('chybí změna hlavní verze');
+            // What the branch wrote is in the script, an alternate, or was refused.
+            if (how !== 'main' && (all.match(/tančí/g) ?? []).length < (words(vb).match(/tančí/g) ?? []).length) bad('chybí změna větve');
+            if (how === 'branch' && p.items[0]?.parts && p.items.length === 1 && vb.length && got !== words(vb)) bad('zvolena větev, a není to její text');
+            // Nobody deleted it and it is not there.
+            if (mb.length && vb.length) for (const name of ['Anna', 'Karel']) if (!got.includes(name)) bad(`chybí ${name}`);
+            if (notMerged(p, ch, r, r).length) bad('falešný poplach');
+            const order = r.blocks.map((x) => x.id).join(' ');
+            // A whole taken from the branch and nothing new or moved in the main version: the branch's order.
+            if (how === 'branch' && p.items.some((x) => x.parts) && mb.length && vb.length && order !== pv.blocks.map((x) => x.id).join(' ')) bad(`pořadí ${order}`);
+            // The branch's new paragraph stays before the paragraph it was written before.
+            if (deco === 'nový před' && how === 'both' && mb.length && !order.includes('nV v1')) bad(`pořadí ${order}`);
+            // A footnote is in the script or with an alternate (else named among the parts merged by themselves).
+            if (deco === 'poznámka pod čarou' && how !== 'main' && mb.length && !JSON.stringify([r.textMarks ?? [], r.alts ?? []]).includes('fn1')) bad('chybí poznámka pod čarou');
+            // „Only as an alternate“ is said only when there is one.
+            for (const x of p.items) if (outcomeOf(x, usedChoices(p, ch).get(x.key)!) === 'alt' && !(r.alts ?? []).length) bad('ohlášená alternativa není');
+          }
+        }
+    eq(`#580: split / joined paragraphs, ${rows} rows`, wrong, []);
+    {
+      // Joined in the branch, the joined one moved in the main version: never twice.
+      const [pb, pm, pv] = [wrap(bases.dva), wrap(bases.dva), wrap(bases.jeden)];
+      pm.blocks.push(...pm.blocks.splice(2, 1));
+      const p = plan(pb, pm, pv);
+      const count = (c: Choice) => words(applyMerge(p, new Map(p.items.map((x) => [x.key, c]))).blocks).split('Karel').length - 1;
+      eq('#580: joined in the branch, moved in main – once with every choice', [kinds(p), count('both'), count('main'), count('branch')], [['conflict/both:v1'], 1, 1, 1]);
+    }
+    {
+      // Three paragraphs, joined in one version, moved and changed in the other; every combination of choices:
+      // what nobody deleted is in the script exactly once.
+      const names = ['Anna', 'Karel', 'Petr'];
+      const bad: string[] = [];
+      let n = 0;
+      for (const type of ['action', 'dialogue'] as const) {
+        const src = () => [B('v1', 'action', 'Anna přijde.'), B('v2', type, 'Karel odejde.'), B('v3', 'action', 'Petr mlčí.')];
+        const put = (l: Block[], end: Block[] = []) => {
+          const p = clone(b0);
+          p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4), ...clone(end)];
+          return normalizeProject(p);
+        };
+        const joinsOf: Record<string, (w: string) => Block[]> = {
+          'vše do v1': (w) => [B('v1', 'action', `Anna ${w || 'přijde'}. Karel odejde. Petr mlčí.`)],
+          'v2 do v1': (w) => [B('v1', 'action', `Anna ${w || 'přijde'}. Karel odejde.`), src()[2]],
+          'v3 do v2': (w) => [src()[0], B('v2', type, `Karel ${w || 'odejde'}. Petr mlčí.`)],
+        };
+        for (const [jn, make] of Object.entries(joinsOf))
+          for (const jw of ['', 'zpívá'])
+            for (const moved of [[], ['v1'], ['v2'], ['v3'], ['v2', 'v3']])
+              for (const edit of ['', 'v1', 'v2', 'v3'])
+                for (const side of ['větev', 'hlavní']) {
+                  const other = src().map((x) => (x.id === edit ? { ...x, text: x.text.replace(/ \S+\.$/, ' tančí.') } : x));
+                  const o = put(other.filter((x) => !moved.includes(x.id)), other.filter((x) => moved.includes(x.id)));
+                  const j = put(make(jw));
+                  const p = side === 'větev' ? plan(put(src()), o, j) : plan(put(src()), j, o);
+                  let combos: Record<string, Choice>[] = [{}];
+                  for (const it of p.items) combos = combos.flatMap((c) => choicesOf(it).map((x) => ({ ...c, [it.key]: x })));
+                  for (const c of combos) {
+                    n++;
+                    const got = words(pick(p, c).blocks);
+                    const wrong1 = names.filter((x) => got.split(x).length !== 2);
+                    if (wrong1.length) bad.push(`${type} ${jn} ${jw} (${side}), druhá přesun ${moved.join('+')} úprava ${edit}, ${JSON.stringify(c)}: ${wrong1.join(' ')} – „${got}“`);
+                  }
+                }
+      }
+      eq(`#580: three paragraphs, ${n} combinations – each once (${bad.length} wrong)`, bad.filter((_, i) => i % Math.ceil(bad.length / 25) === 0), []);
+    }
+    {
+      // Text moved over a paragraph's edge into a new paragraph (another type, elsewhere, joined with the next one,
+      // cut and pasted), the other version moved, changed or did the same: each once with every combination of choices.
+      const src = () => [B('v1', 'action', 'Anna přijde. Karel odejde.'), B('v3', 'action', 'Petr tady mlčí.')];
+      const put = (l: Block[], end: Block[] = []) => {
+        const p = clone(b0);
+        p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4), ...clone(end)];
+        return normalizeProject(p);
+      };
+      const makes: Record<string, (n: string) => Project> = {
+        'jiný typ': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
+        'část na konec': (n) => put([B('v1', 'action', 'Anna přijde.'), src()[1]], [B(n, 'action', 'Karel odejde.')]),
+        'do nového s dalším': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'do dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'do dalšího, zbytek upraven': () => put([B('v1', 'action', 'Anna rychle přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'jiný typ, zbytek upraven': (n) => put([B('v1', 'action', 'Anna rychle přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
+        'na konec dalšího, zbytek upraven': () => put([B('v1', 'action', 'Anna rychle přijde.'), B('v3', 'action', 'Petr tady mlčí. Karel odejde.')]),
+        'na konec dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Petr tady mlčí. Karel odejde.')]),
+        'celý do dalšího': () => put([B('v3', 'action', 'Anna přijde. Karel odejde. Petr tady mlčí.')]),
+        'vyjmuto a vloženo': (n) => put([src()[0]], [B(n, 'action', 'Petr tady mlčí.')]),
+      };
+      const others: Record<string, Project> = {};
+      for (const moved of [[], ['v1'], ['v3']])
+        for (const edit of ['', 'v1', 'v3']) {
+          const l = src().map((x) => (x.id === edit ? { ...x, text: x.text.replace(/ \S+\.$/, ' tančí.') } : x));
+          others[`přesun ${moved.join('+')} úprava ${edit}`] = put(l.filter((x) => !moved.includes(x.id)), l.filter((x) => moved.includes(x.id)));
+        }
+      others['úprava začátku v1'] = put([B('v1', 'action', 'Anna pomalu přijde. Karel odejde.'), src()[1]]);
+      others['nové slovo v1'] = put([B('v1', 'action', 'Anna přijde brzy. Karel odejde.'), src()[1]]);
+      for (const [k, f] of Object.entries(makes)) others[`také ${k}`] = f('nO');
+      const bad: string[] = [];
+      let n = 0;
+      for (const [mn, f] of Object.entries(makes))
+        for (const [on, o] of Object.entries(others))
+          for (const side of ['větev', 'hlavní']) {
+            const [pm, pv] = side === 'větev' ? [o, f('nX')] : [f('nX'), o];
+            const p = plan(put(src()), pm, pv);
+            let combos: Record<string, Choice>[] = [{}];
+            for (const it of p.items) combos = combos.flatMap((c) => choicesOf(it).map((x) => ({ ...c, [it.key]: x })));
+            {
+              // The same merge again, its base not moved: nothing new.
+              const r1 = pick(p, {});
+              const p2 = plan(put(src()), r1, pv);
+              const r2 = pick(p2, {});
+              const alt = (x: Project) => (x.alts ?? []).map((a) => `${a.b}:${a.text}`).sort().join('|');
+              if (words(r1.blocks) !== words(r2.blocks) || alt(r1) !== alt(r2) || (!p.items.some((x) => x.kind === 'conflict') && p2.items.length)) bad.push(`${mn} (${side}), druhá ${on}: podruhé ${kinds(p2).join(' ')} – „${words(r1.blocks)}“ → „${words(r2.blocks)}“, ${alt(r1)} → ${alt(r2)}`);
+            }
+            for (const c of combos) {
+              n++;
+              const r = pick(p, c);
+              const got = words(r.blocks);
+              const say = (why: string) => bad.push(`${mn} (${side}), druhá ${on}, ${JSON.stringify(c)}: ${why} – „${got}“`);
+              const w1 = ['Anna', 'Karel', 'Petr'].filter((x) => got.split(x).length !== 2);
+              if (w1.length) say(w1.join(' '));
+              if (Object.values(c).every((x) => x === 'main' || x === 'reject') && ids(r).join(' ') !== ids(pm).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
+              // Parts beside each other in the branch stay so.
+              const [ob, or] = [ids(pv), ids(r)];
+              if (side === 'větev' && p.items.some((x) => x.parts && c[x.key] === 'branch') && ob.includes('nX') && ob[ob.indexOf('nX') - 1] === 'v1' && or[or.indexOf('nX') - 1] !== 'v1') say(`roztrženo ${or.join(' ')}`);
+              const one = p.items.length === 1 && p.items[0].parts && c[p.items[0].key] === 'branch';
+              if (one && on.startsWith('přesun  ') && side === 'větev' && ids(r).join(' ') !== ids(pv).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
+            }
+          }
+      eq(`#580: text moved into a new paragraph, ${n} combinations (${bad.length} wrong)`, bad.filter((_, i) => i % Math.ceil(bad.length / 25) === 0), []);
+    }
+    {
+      // A name mentioned in the paragraph before is not joined into it: deleted with its line.
+      const cu = () => {
+        const p = clone(b0);
+        p.blocks = [p.blocks[0], B('a1', 'action', 'Dveře se otevřou.'), B('c1', 'character', 'PETR'), B('d1', 'dialogue', 'Ahoj.'), ...p.blocks.slice(4)];
+        return normalizeProject(p);
+      };
+      const [pm, pv] = [cu(), cu()];
+      set(pm, 'a1', 'Dveře se zavřou.');
+      set(pv, 'a1', 'Dveře se otevřou a vejde PETR.');
+      pv.blocks = pv.blocks.filter((x) => x.id !== 'c1' && x.id !== 'd1');
+      eq('#580: a name deleted with its line', ids(pick(plan(cu(), pm, pv), {})).slice(0, 3), ['s1', 'a1', 'a2']);
+      // The paragraph kept against its deletion stays where it was, not after a neighbour the branch moved away.
+      const [km, kv] = [clone(b0), clone(b0)];
+      set(km, 'a2', 'Nikdo se neozve.');
+      kv.blocks = kv.blocks.filter((x) => x.id !== 'a2');
+      kv.blocks.push(...kv.blocks.splice(kv.blocks.findIndex((x) => x.id === 'd1'), 1));
+      eq('#580: kept in its place, the neighbour moved away', ids(pick(plan(b0, km, kv), {})), ['s1', 'a1', 'c1', 'a2', 's2', 'a3', 'd1']);
+    }
+    {
+      // New paragraphs that only repeat a name, a heading, a mark or a word are not a part of the changed one.
+      const mk = (l: Block[], end: Block[] = []) => {
+        const p = clone(b0);
+        p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4), ...clone(end)];
+        return normalizeProject(p);
+      };
+      const cue = (id: string, t: string) => B(id, 'character', t);
+      const act = (id: string, t: string) => B(id, 'action', t);
+      const hello = B('e1', 'dialogue', 'Ahoj.');
+      const scene2 = [B('n1', 'character', 'PETR'), B('m1', 'dialogue', 'Jsem doma.')];
+      const alone: [string, Project, Project, Project, string[]][] = [
+        ['jméno', mk([cue('k1', 'PETR'), hello]), mk([cue('k1', 'KAREL'), hello], scene2), mk([cue('k1', 'PETR (V.O.)'), hello]), ['n1', 'm1']],
+        ['jméno smazané v hlavní', mk([cue('k1', 'PETR'), hello]), mk([]), mk([cue('k1', 'KAREL'), hello], scene2), ['n1', 'm1']],
+        ['vykřičník', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?')], [act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
+        ['vykřičník vedle', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?'), act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
+        ['krátká replika', mk([act('k1', 'Anna přijde. Ne.')]), mk([act('k1', 'Anna přijde.')], [act('n1', 'Ne.')]), mk([act('k1', 'Anna přijde. Nikdy.')]), ['n1']],
+        ['slovo', mk([act('k1', 'Ale Petr nejde.')]), mk([act('k1', 'Petr nejde.')], [act('n1', 'Ale co.')]), mk([act('k1', 'Jenže Petr nejde.')]), ['n1']],
+        ['obrat', mk([act('k1', 'Po chvíli Petr odejde.')]), mk([]), mk([act('k1', 'Petr odejde.')], [act('n1', 'Po chvíli přijde Karel.')]), ['n1']],
+        ['nadpis', mk([B('k1', 'scene', 'INT. KUCHYŇ – DEN'), hello]), mk([B('k1', 'scene', 'INT. KUCHYŇ – NOC'), hello]), mk([hello], [B('n1', 'scene', 'INT. KUCHYŇ – DEN'), act('m1', 'Jiná scéna.')]), ['n1', 'm1']],
+      ];
+      const lost = alone.flatMap(([name, pb, pm, pv, stay]) => {
+        const p = plan(pb, pm, pv);
+        return (['both', 'main', 'branch'] as Choice[])
+          .filter((c) => {
+            const r = applyMerge(p, new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? c : 'accept'] as [string, Choice])));
+            return p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
+          })
+          .map((c) => `${name} ${c}: ${kinds(p).join(' ')}`);
+      });
+      eq('#580: a repeated name, heading, mark or word is no part of the changed paragraph', lost, []);
+      // The same split in both versions already (merged before): no conflict.
+      const one1 = mk([act('v1', 'Anna přijde. Karel odejde.')]);
+      const sp = mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Karel odejde.')]);
+      eq('#580: the same split merged before – nothing to decide', kinds(plan(one1, clone(sp), clone(sp))), []);
+      // Enter before a text the paragraph has twice, the main version unchanged: no conflict.
+      const wait = mk([act('v1', 'Počkej! Kam jdeš? Počkej!')]);
+      const cut = mk([act('v1', 'Počkej! Kam jdeš?'), act('nn', 'Počkej!')]);
+      eq('#580: a repeated text cut out', [plan(wait, clone(wait), cut), plan(wait, clone(cut), cut)].map((p) => [p.items.filter((x) => x.kind === 'conflict').length, words(p.result.blocks.slice(1, -3))]), [[0, 'Počkej! Kam jdeš? Počkej!'], [0, 'Počkej! Kam jdeš? Počkej!']]);
+      // Three sentences, each version cut elsewhere: every one once, nothing to decide twice.
+      const tri = (l: string[]) => mk(l.map((x, i) => act(i ? `v1${l.length}${x.length}` : 'v1', x)));
+      const pt = plan(tri(['Anna přijde domů. Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů.', 'Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů. Karel odejde.', 'Petr tady mlčí.']));
+      eq('#580: cut at two places', [pt.items.filter((x) => x.kind === 'conflict').length, words(pt.result.blocks.slice(1, -3))], [0, 'Anna přijde domů. Karel odejde. Petr tady mlčí.']);
+      // A whole scene moved by the branch, a paragraph of it kept against its deletion: stays in its scene.
+      const w0 = mk([]);
+      w0.blocks = [B('s1', 'scene', 'INT. BYT – NOC'), act('a1', 'Petr vejde.'), act('a2', 'Nikdo neodpovídá.'), B('s2', 'scene', 'EXT. ULICE – DEN'), act('b1', 'Prší.'), act('b2', 'Fouká.'), act('b3', 'Mrzne.')];
+      const [wm, wv] = [clone(w0), clone(w0)];
+      set(wm, 'a2', 'Nikdo se neozve.');
+      wv.blocks = [...wv.blocks.slice(3), ...wv.blocks.slice(0, 2)];
+      eq('#580: kept in its scene, moved whole', ids(pick(plan(w0, wm, wv), {})), ['s2', 'b1', 'b2', 'b3', 's1', 'a1', 'a2']);
+      // A short text cut out right beside its place is a part of the paragraph.
+      const ps = plan(mk([act('v1', 'Anna přijde. Ne.')]), mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Ne.')]), mk([act('v1', 'Anna přijde. Nikdy.')]));
+      eq('#580: a short text cut out beside', [kinds(ps), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
+    }
+    // The place: where the main version has the paragraph – after its own new one before it.
+    {
+      const pm = wrap([B('nM', 'action', 'Nový z hlavní.'), ...two('Anna zpívá.', 'Karel odejde.')]);
+      const p = plan(wrap(bases.jeden), pm, wrap(one('Anna tančí. Karel odejde.')));
+      const r = applyMerge(p, new Map(p.items.map((x) => [x.key, 'branch' as Choice])));
+      eq('#580: the branch\'s paragraph at the place of the main version\'s', [kinds(p), ids(r).slice(0, 4), text(r, 'v1')], [['conflict/both:v1'], ['s1', 'nM', 'v1', 'a2'], 'Anna tančí. Karel odejde.']);
+    }
+  }
+  eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
+}
+
 // ---- a paragraph split / joined in the branch: its changes decided together (never text twice or lost)
 {
   const b0 = base();
@@ -325,6 +741,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('…all accepted: the branch’s', pick(pl, {}).blocks, br.blocks);
   eq('…only the new part rejected: the whole paragraph back, once', pick(pl, { 'add:d9': 'reject' }).blocks, b0.blocks);
   eq('…only the shortened part rejected: the same', pick(pl, { 'chg:d1': 'reject' }).blocks, b0.blocks);
+  eq('#580: the choice used is one for the whole group', [...usedChoices(pl, new Map<string, Choice>([['add:d9', 'reject']]))], [['chg:d1', 'reject'], ['add:d9', 'reject']]);
+
+  eq('#580: …also after the plan is made again', [...keptChoices(pl, new Map<string, Choice>([['add:d9', 'reject'], ['chg:d1', 'accept']]))], [['chg:d1', 'reject'], ['add:d9', 'reject']]);
 
   const bj = clone(b0);
   set(bj, 'd1', 'Je tu někdo? Haló, ozvěte se. Nikdo neodpovídá.');

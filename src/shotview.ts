@@ -34,6 +34,7 @@ import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
@@ -153,7 +154,7 @@ export class ShotView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        const a = document.activeElement;
+        const a = typingTarget(); // the palette open over a field: still in it (#535)
         if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
           this.history.seal();
           if (this.pending) this.render();
@@ -181,7 +182,7 @@ export class ShotView {
   /** Data changed elsewhere (the script, sync). Typing in a field is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    const a = document.activeElement;
+    const a = typingTarget();
     // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
     if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
       this.pending = true;

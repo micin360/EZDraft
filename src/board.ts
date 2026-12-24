@@ -33,6 +33,8 @@ export interface BoardEvents {
   /** A line's menu items beyond the legend's own (where else to show it, #193); none = no menu. */
   lineMenu?(id: string): MenuItem[];
   remove(id: string): void;
+  /** The project can only be read now: deleting is offered as unavailable. */
+  readOnly?(): boolean;
 }
 
 /** Beat board – one index card per scene with synopsis and plot-line colour tags. */
@@ -231,7 +233,7 @@ export class Board {
       { label: 'Otevřít v editoru', action: () => this.ev.open(s.id) },
       ...revealMenu({ kind: 'scene', id: s.id }, ['board', 'editor']),
       { separator: true, label: '' },
-      { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.id) },
+      { label: 'Smazat scénu', danger: true, disabled: this.ev.readOnly?.() ?? false, action: () => this.ev.remove(s.id) },
     ]);
   }
 

@@ -13,6 +13,7 @@ import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, remov
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 
@@ -215,7 +216,7 @@ export class BibleView {
     this.renderCategories();
     this.renderSuggestions();
     this.renderList();
-    if (!this.detailEl.contains(document.activeElement) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+    if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
     else syncActive(this.detailEl);
   }
 

@@ -214,6 +214,7 @@ async function wroteFile(content: string) {
 /** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
 let mayOpenOwn = true;
 let shareBlocked: string | null = null;
+let hubShown = false;
 /** host.canvasLockChanged calls (D-090 (4)). */
 let lockCalls = 0;
 const host = {
@@ -300,6 +301,7 @@ const host = {
   },
   mayOpenOwn: () => mayOpenOwn,
   shareBlocked: () => shareBlocked,
+  hubShown: () => hubShown,
   canvasLockChanged: () => void lockCalls++,
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
@@ -3504,7 +3506,59 @@ for (const role of ['owner', 'editor'] as const) {
     await until(() => !readOnly);
     eq('#559 access back: editable again, said', [readOnly, s.noAccess, s.isConnected, alerts.some((a) => a.includes('se vrátil'))], [false, '', true, true]);
     eq('#559 … the status shows editing again', statusEl().textContent.includes('úpravy · synchronizováno'), true);
+    // #566 b: the transport's listeners ended, the access unchanged – the session connects again by itself (stop,
+    // start), nothing said, still editable.
+    {
+      const before = t.starts;
+      alerts.length = 0;
+      t.h!.reconnect!();
+      await until(() => t.starts > before && s.isConnected);
+      eq('#566 b: asked to listen again – connected again, nothing said, editable', [t.starts - before, s.isConnected, readOnly, alerts.length], [1, true, false, 0]);
+    }
+    // #566: lost while the Projects page is over the project – no message now (the status and read-only still
+    // follow); said when the user goes back to it („Pokračovat“), once; never after the project was left.
+    hubShown = true;
+    alerts.length = 0;
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    await until(() => readOnly);
+    await wait(20);
+    eq('#566: lost with the Projects page shown – read-only, no message yet', [readOnly, alerts.length], [true, 0]);
+    hubShown = false;
+    ctrl.projectShown();
+    ctrl.projectShown();
+    await wait(20);
+    eq('#566: back to the project – said once', alerts.filter((a) => a.includes('je teď jen pro čtení')).length, 1);
+    hubShown = true;
+    alerts.length = 0;
+    t.refuse = null;
+    connectivity.report(false);
+    connectivity.report(true);
+    await until(() => !readOnly);
+    alerts.length = 0;
+    // Lost and back again while the Projects page is shown: neither said (the loss was never seen).
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    await until(() => readOnly);
+    t.refuse = null;
+    connectivity.report(false);
+    connectivity.report(true);
+    await until(() => !readOnly);
+    await wait(20);
+    hubShown = false;
+    ctrl.projectShown();
+    await wait(20);
+    eq('#566: lost and back while the Projects page was shown – nothing said, not even on return', alerts.filter((a) => a.includes('je teď jen pro čtení') || a.includes('se vrátil')), []);
+    hubShown = true;
+    t.refuse = new NoAccessError(NO_ACCESS_PEOPLE);
+    t.h!.access!(new NoAccessError(NO_ACCESS_PEOPLE));
+    await until(() => readOnly);
     await ctrl.leave();
+    hubShown = false;
+    ctrl.projectShown();
+    await wait(20);
+    eq('#566: the project left meanwhile (another opened) – never said', alerts.filter((a) => a.includes('je teď jen pro čtení')).length, 0);
+    t.refuse = null;
     connectivity.report(false);
   }
 

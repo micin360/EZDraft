@@ -454,6 +454,30 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   eq('L11 a later reader: everything from the snapshot, the error still shown', [val(R2.doc, 's150'), R2.st.some((s) => s.startsWith('error'))], [150, true]);
   await R2.t.stop();
 }
+// L11b (#566 b). The same transport connected again (the session's reconnection): a document it could not read at
+// the first connection is still never deleted by the compaction the second one makes.
+{
+  project('pL11b');
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 161; i++) author.getMap('m').set(`s${i}`, i);
+  us.slice(0, 100).forEach((u, i) => store.set(`projects/pL11b/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  store.set('projects/pL11b/updates/zz-junk', { u: bytes(new Uint8Array([255, 255, 255, 255, 1, 2, 3])), by: 'u2', client: 'x', at: 1 });
+  const doc = new Y.Doc();
+  const h: TransportHandlers = { update: (u) => Y.applyUpdate(doc, u), peers() {}, status() {} };
+  const t = new FirestoreTransport('pL11b', user, true);
+  await t.start(h, () => Y.encodeStateAsUpdate(doc));
+  await wait(100);
+  eq('L11b first connection: 101 documents – no compaction', [store.get('projects/pL11b')!.stateVersion, keys('pL11b', 'updates').length], ['', 101]);
+  // More came meanwhile (over 150 now); the same transport connects again.
+  us.slice(100).forEach((u, i) => store.set(`projects/pL11b/updates/p${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: 100 + i }));
+  await t.stop();
+  await t.start(h, () => Y.encodeStateAsUpdate(doc));
+  eq('L11b connected again: compacted, the unreadable document kept', await until(() => store.get('projects/pL11b')!.stateVersion !== '' && keys('pL11b', 'updates').length === 1), true);
+  eq('L11b … the one kept is the unreadable one', keys('pL11b', 'updates'), ['projects/pL11b/updates/zz-junk']);
+  await t.stop();
+}
 
 // L12. Writing the compaction's snapshot fails halfway: none of its chunks stays, nothing is deleted.
 {

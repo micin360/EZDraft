@@ -178,7 +178,7 @@ export interface SessionEvents {
    */
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
-  member?(m: 'admin' | 'editor' | 'viewer'): void;
+  member?(m: 'admin' | 'editor' | 'viewer' | null): void;
 }
 
 export class CollabSession {
@@ -418,6 +418,7 @@ export class CollabSession {
           serverRole = r;
         },
         access: (e) => void this.accessChanged(e),
+        reconnect: () => void this.listenAgain(),
         member: (m) => {
           if (!this.stopped) this.ev.member?.(m);
         },
@@ -497,6 +498,15 @@ export class CollabSession {
    * and the local copy stays; tried again after half a minute (the end of sharing finishes in steps), then
    * rarely. Reported while still connecting: handled once connected (start).
    */
+  /** The transport's listeners ended, the access unchanged (#566 b): connected again (as after a lost connection). */
+  async listenAgain() {
+    if (this.stopped || !this.connected) return;
+    this.connected = false;
+    await this.transport.stop().catch(() => undefined);
+    if (this.stopped) return;
+    void this.connectInBackground();
+  }
+
   private async accessChanged(e: Error) {
     if (this.stopped) return;
     if (!this.connected) {

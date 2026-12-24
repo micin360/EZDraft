@@ -20,7 +20,8 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
-import { followProject, syncActive } from './livefield';
+import { typingTarget } from './focusreturn';
+import { followProject, keepWith, redrawAround, syncActive } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -537,7 +538,7 @@ export class BeatBoard {
       this.renderMain();
       // The pace in the inspector follows the script too (the script beside the Beat Board), but never
       // while the user types in it.
-      if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+      this.refreshInspector();
     }
   }
 
@@ -593,8 +594,7 @@ export class BeatBoard {
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
-    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
-    else syncActive(this.inspector);
+    this.refreshInspector();
   }
 
   setSplit(on: boolean) {
@@ -612,7 +612,7 @@ export class BeatBoard {
     if (!this.visible || this.busy()) return;
     this.renderToolbar();
     this.renderMain();
-    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+    this.refreshInspector();
   }
 
   beforeExternal() {
@@ -3002,6 +3002,44 @@ export class BeatBoard {
     }, 0);
   }
 
+  /**
+   * The inspector after a change from elsewhere (#572): drawn again, except the field with the focus – what is
+   * written there stays, the rest around it (status, assignment, tags …) is as the project has it.
+   */
+  private refreshInspector() {
+    const a = typingTarget();
+    if (!a || !this.insBody.contains(a)) {
+      if (!a || !this.inspector.contains(a)) this.renderInspector();
+      return;
+    }
+    // Its item is gone: what is written there stays on the screen (#571).
+    if (!this.selected()) return;
+    const field = a.closest<HTMLElement>('input, textarea, select');
+    if (field) syncActive(this.inspector);
+    const live = this.insBody;
+    const scroll = live.scrollTop;
+    this.insBody = h('div', live.className);
+    try {
+      this.renderInspector();
+      const fresh = this.insBody;
+      if (field) redrawAround(live, fresh, field);
+      else {
+        // A button: drawn again too, the focus goes to the same one.
+        const like = (r: Element) => [...r.querySelectorAll<HTMLElement>('button, a, [tabindex]')];
+        const key = (x: HTMLElement) => `${x.dataset.tagKey ?? ''}|${x.dataset.tagKey ? '' : `${x.className}|${x.getAttribute('aria-label') ?? x.textContent}`}`;
+        const old = like(live).filter((x) => key(x) === key(a as HTMLElement));
+        const to = like(fresh).filter((x) => key(x) === key(a as HTMLElement))[old.indexOf(a as HTMLElement)];
+        if (to) {
+          live.replaceChildren(...fresh.childNodes);
+          to.focus({ preventScroll: true });
+        }
+      }
+    } finally {
+      this.insBody = live;
+    }
+    live.scrollTop = scroll;
+  }
+
   private renderInspector() {
     this.paceCache = null;
     const item = this.selected();
@@ -3173,6 +3211,7 @@ export class BeatBoard {
         const bar = h('div', 'tcite-bar');
         bar.append(add);
         parts.push(bar, cf.row);
+        keepWith(desc, bar, cf.row);
       } else parts.push(cf.row);
     }
 

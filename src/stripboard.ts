@@ -27,6 +27,7 @@ import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
+import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
@@ -103,7 +104,7 @@ export class Stripboard {
     // Re-render postponed while someone typed in a field of the board.
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+        if (this.pending && !this.root.contains(typingTarget())) this.render();
       }, 0),
     );
   }
@@ -137,7 +138,7 @@ export class Stripboard {
   /** Script / data changed elsewhere. */
   refresh() {
     if (!this.visible) return;
-    if (this.dnd.isDragging() || this.root.contains(document.activeElement)) {
+    if (this.dnd.isDragging() || this.root.contains(typingTarget())) {
       this.pending = true;
       syncActive(this.root);
       return;
