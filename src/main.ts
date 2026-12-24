@@ -138,8 +138,9 @@ import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startO
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
-import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep } from './opening';
+import { bigBackups } from './local/bigbackup';
+import { type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
+import { BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -1914,7 +1915,8 @@ np('#notice-backup-open').addEventListener('click', async () => {
 np('#notice-backup-download').addEventListener('click', async () => {
   const b = notices.shown?.backup;
   if (!b) return;
-  const r = backupFile(b.id);
+  const now = backupFile(b.id);
+  const r = now instanceof Promise ? await now : now;
   const say = (m: string, urgent = false) => {
     if (notices.shown?.backup === b) noticeSay(m, urgent);
   };
@@ -3397,6 +3399,8 @@ const backups = new WindowBackups({
     delete p.share;
     return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: true })) !== null;
   },
+  // A project too big for localStorage (#652).
+  big: bigBackups(),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3412,7 +3416,7 @@ const writer: BackupWriter = new BackupWriter({
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
-  quotaFull: () => showUrgent('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).'),
+  quotaFull: (what) => showUrgent(unkeptMessage(what), true),
   attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
@@ -3498,10 +3502,15 @@ async function downloadBackup(id: string): Promise<Prepared | string> {
   return backupFile(id);
 }
 
-/** A backup's project as a file (read right away: a download from the message bar happens in the click). */
-function backupFile(id: string): Prepared | string {
+/** A backup's project as a file (read right away: a download from the message bar happens in the click – a big one's content is read first). */
+function backupFile(id: string): Prepared | string | Promise<Prepared | string> {
   const data = backups.read(id);
+  if (typeof data?.big === 'string') return backups.readFull(id).then((d) => fileOfBackup(id, d));
+  return fileOfBackup(id, data);
+}
+function fileOfBackup(id: string, data: BackupData | null): Prepared | string {
   if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
+  if (!data.project) return data.missing === 'unread' ? contentMissing('unread') : data.missing ? contentMissing('gone') : 'Záloha obsahuje jen umístění projektu – otevřete ho tlačítkem Obnovit.';
   return projectFile(JSON.stringify(data.project, null, 2), `${describeBackup(id, data).title || 'Bez názvu'} (záloha)`);
 }
 

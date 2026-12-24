@@ -13,7 +13,7 @@ import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type 
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
-import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, TRY_AGAIN, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
 import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
 import { within } from './libraries';
@@ -785,6 +785,29 @@ export class ProjectsHub {
     this.renderLists();
   }
 
+  /** The project this window's start could not open (#656): „Pokračovat“ is this one, unless another is open. */
+  private againBackup(): BackupInfo | null {
+    return this.host.current() ? null : (this.backups.find((b) => b.unopened) ?? null);
+  }
+  /** The backups of the section – all but the one in „Pokračovat“. */
+  private listedBackups(): BackupInfo[] {
+    const again = this.againBackup();
+    return this.backups.filter((b) => b !== again);
+  }
+  /** „Pokračovat“ of a project that could not be opened: drawn, drawn again or gone. */
+  private paintAgain() {
+    const top = this.body.querySelector<HTMLElement>('.hub-top');
+    const old = top?.querySelector<HTMLElement>('.hub-again') ?? null;
+    const b = this.againBackup();
+    const card = b && this.backupCard(b, true);
+    const act = old?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
+    if (card && old) {
+      old.replaceWith(card);
+      if (act) card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
+    } else if (card) top?.prepend(card);
+    else old?.remove();
+  }
+
   /** The scripts' statuses this account saw here. */
   private statuses() {
     return statusesOf(getSetting('hubStatus'), personSlot());
@@ -846,8 +869,9 @@ export class ProjectsHub {
     const showNetwork = this.filter === 'all' || this.filter === 'network';
     const showCloud = this.filter === 'all' || this.filter === 'cloud';
 
+    this.paintAgain();
     // Unsaved backups of windows that ended (D-073): first, never filtered by the search or the tabs – data first.
-    if (this.backups.length) out.push(this.backupSection());
+    if (this.listedBackups().length) out.push(this.backupSection());
     // Kept when a colleague's sharing ended (#60): next to the backups, never filtered either.
     if (this.rescued.length) out.push(this.rescuedSection());
     // Changes waiting for a damaged Drive file and the discarded ones (#78): data first, never filtered.
@@ -1053,18 +1077,21 @@ export class ProjectsHub {
   private backupSection(): HTMLElement {
     const sec = h('section', 'hub-section hub-recovery');
     sec.setAttribute('aria-labelledby', 'hub-recovery-h');
-    const head = h('h2', '', 'Neuložené zálohy z jiných oken');
+    const list = this.listedBackups();
+    // Also a saved project that could not be opened (#656), while another one is open.
+    const head = h('h2', '', list.some((b) => b.unopened && !b.unsaved) ? 'Projekty k obnovení' : 'Neuložené zálohy z jiných oken');
     head.id = 'hub-recovery-h';
     sec.append(head, h('p', 'muted small hub-recovery-lead', 'Zálohy po zavřených nebo spadlých oknech. Zálohu můžete obnovit, stáhnout jako soubor, nebo zahodit.'));
     const grid = h('div', 'hub-grid');
-    grid.append(...this.backups.map((b) => this.backupCard(b)));
+    grid.append(...list.map((b) => this.backupCard(b)));
     sec.append(grid);
     return sec;
   }
 
-  private backupCard(b: BackupInfo): HTMLElement {
+  /** `again`: as „Pokračovat“ (#656). */
+  private backupCard(b: BackupInfo, again = false): HTMLElement {
     const title = b.title || 'Bez názvu';
-    const card = h('article', 'hub-card hub-backup');
+    const card = h('article', again ? 'hub-card hub-backup hub-again' : 'hub-card hub-backup');
     const tid = `bk-${b.id}`;
     card.setAttribute('aria-labelledby', tid);
     const body = h('div', 'hub-backup-body');
@@ -1079,6 +1106,7 @@ export class ProjectsHub {
       meta.append(when, ' · ');
     }
     meta.append(where);
+    if (again) body.append(h('span', 'hub-kicker', 'Pokračovat'));
     body.append(t, meta);
     // Its file is open in a running window (as read when drawn; read again when the window comes back):
     // „Obnovit“ stays – it works once that window is closed, otherwise it says why. „Zahodit“ looks disabled
@@ -1090,6 +1118,7 @@ export class ProjectsHub {
     if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
     // A file's backup with changes not yet in it (#66) – not „unsaved“ like a project without a file.
     if (b.unsaved) badges.append(h('span', 'hub-badge', b.locKey ? 'Změny mimo soubor' : 'Neuloženo'));
+    if (b.unopened) badges.append(h('span', 'hub-badge', 'Nepodařilo se otevřít'));
     if (badges.childElementCount) body.append(badges);
     // The old single key: written without a lock, whether its window still runs can't be told (#103).
     let legacy: HTMLElement | null = null;
@@ -1127,7 +1156,7 @@ export class ProjectsHub {
       card.append(p);
     }
     const actions = h('div', 'hub-backup-actions');
-    const restore = btn('btn primary', 'Obnovit', `Obnovit zálohu: ${title}`);
+    const restore = b.unopened ? btn('btn primary', TRY_AGAIN, `${TRY_AGAIN}: ${title}`) : btn('btn primary', 'Obnovit', `Obnovit zálohu: ${title}`);
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
     const described = [hint?.id, legacy?.id].filter(Boolean).join(' ');
@@ -1147,7 +1176,8 @@ export class ProjectsHub {
     );
     this.arm(card, download, () => this.host.downloadBackup(b.id));
     discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
-    actions.append(restore, download, discard);
+    // Only what the backup has (#652): nothing to download from a place, nothing to lose of a saved project.
+    actions.append(restore, ...(b.place ? [] : [download]), ...(b.unopened && !b.unsaved && b.locKey ? [] : [discard]));
     card.append(actions);
     return card;
   }
@@ -1760,18 +1790,26 @@ export class ProjectsHub {
       const sec = this.body.querySelector<HTMLElement>('#hub-recovery-h')?.closest('section') ?? null;
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       // The section appears / goes away: not while the focus is elsewhere in the lists (it would move).
-      if (!sec !== !next.length && active && lists?.contains(active) && !sec?.contains(active)) return;
-      const card = sec && active ? active.closest<HTMLElement>('.hub-backup') : null;
+      const before = this.backups;
+      this.backups = next;
+      const listed = this.listedBackups();
+      if (!sec !== !listed.length && active && lists?.contains(active) && !sec?.contains(active)) {
+        this.backups = before;
+        return;
+      }
+      const top = this.body.querySelector<HTMLElement>('.hub-again');
+      const inCards = !!active && !!(sec?.contains(active) || top?.contains(active));
+      const card = inCards ? active!.closest<HTMLElement>('.hub-backup') : null;
       const keepId = card?.getAttribute('aria-labelledby')?.replace(/^bk-/, '') ?? null;
       const keepAct = active?.dataset.act ?? 'restore';
-      const ids = this.backups.map((x) => x.id);
-      this.backups = next;
+      const ids = before.map((x) => x.id);
       // „Changed lately“ said earlier: no longer true once the card isn't recent (#103).
       for (const b of next) if (!b.recent && this.backupMsg.get(b.id) === DISCARD_MSG.recent) this.backupMsg.delete(b.id);
-      if (sec && next.length) sec.replaceWith(this.backupSection());
+      this.paintAgain();
+      if (sec && listed.length) sec.replaceWith(this.backupSection());
       else if (sec) sec.remove();
-      else if (next.length) lists?.prepend(this.backupSection());
-      if (sec && active && sec.contains(active)) {
+      else if (listed.length) lists?.prepend(this.backupSection());
+      if (inCards) {
         if (keepId) this.focusBackup(keepId, keepAct, ids);
         else (this.body.querySelector<HTMLElement>('.hub-recovery .btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
       }
