@@ -986,9 +986,11 @@ async function deliverDriveRound(
     }
     return { done: true, upload: base!.content!, queued: [] };
   }
-  // Drive has exactly this content under this device's own marks (an upload whose answer never came, #654): done, not sent again.
-  if (marked && !unrecorded && !queued.length && upload === content && at.info && !at.info.raw && !at.info.plus && at.content === upload && at.version === pos.version && pos.marks!.head?.h === at.info.h) {
-    if (await putBase(fileId, a, at, push(), { key: verifyPrefix(a.uid) + fileId, content: at.info.h })) await deleteDocs(driveSentKey(a.uid, fileId));
+  // Drive has exactly this content (an upload whose answer never came, #654) and its marks name everything this
+  // work contains: done, not sent again.
+  const onDrive = marked && !!at.info && !at.info.raw && pos.marks!.head?.h === at.info.h && at.version === pos.version ? at.info : null;
+  if (onDrive && !unrecorded && !queued.length && upload === content && at.content === upload && Object.entries(have).every(([x, y]) => covers(onDrive.seen, x, y.n, y.h))) {
+    if (await putBase(fileId, a, at, push(), { key: verifyPrefix(a.uid) + fileId, content: onDrive.h })) await deleteDocs(driveSentKey(a.uid, fileId));
     await recordWrote(`drive:${fileId}`, upload);
     if (notes.length) {
       await deleteDocs(`cnote:drive:${fileId}`);

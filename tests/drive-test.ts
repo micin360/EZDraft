@@ -378,8 +378,8 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     done?: boolean;
   }
   const said: string[] = [];
-  let sessions: Map<string, S>;
-  let made: Map<string, { rev: number; content: string; props: Record<string, string | null> }>;
+  let sessions = new Map<string, S>();
+  let made = new Map<string, { rev: number; content: string; props: Record<string, string | null> }>();
   let begun = 0;
   let sent: string[] = [];
   /** Bytes taken of the next parts before the connection is cut. */
@@ -414,14 +414,14 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     const u = new URL(url);
     const h = (init.headers ?? {}) as Record<string, string>;
     const file = /\/files\/([^/]+)$/.exec(u.pathname)?.[1];
-    if (u.searchParams.get('uploadType') === 'resumable') {
+    const sid = u.searchParams.get('upload_id');
+    if (!sid && u.searchParams.get('uploadType') === 'resumable') {
       const meta = JSON.parse(init.body as string) as S['meta'];
       if (file && !made.has(file)) return json({ error: { message: 'not found' } }, 404);
-      const sid = `SECRET${++begun}`;
-      sessions.set(sid, { meta: { ...meta, id: file ?? meta.id }, got: new Uint8Array(0) });
-      return new Response(null, { status: 200, headers: { Location: `${u.origin}${u.pathname}?uploadType=resumable&upload_id=${sid}` } });
+      const made1 = `SECRET${++begun}`;
+      sessions.set(made1, { meta: { ...meta, id: file ?? meta.id }, got: new Uint8Array(0) });
+      return new Response(null, { status: 200, headers: { Location: `${u.origin}${u.pathname}?uploadType=resumable&upload_id=${made1}` } });
     }
-    const sid = u.searchParams.get('upload_id');
     if (sid && init.method === 'PUT') {
       const s = sessions.get(sid);
       const range = h['Content-Range'];

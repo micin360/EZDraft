@@ -220,7 +220,7 @@ export class FakeDrive {
       const from = range ? Number(/^bytes (\d+)-/.exec(range)?.[1]) : 0;
       this.parts.push(String(from));
       if (from > s.got.length) return err(400, 'badRequest', 'a gap in the upload');
-      const sent = init.body instanceof Uint8Array ? init.body : new TextEncoder().encode(body);
+      const sent: Uint8Array = init.body instanceof Uint8Array ? init.body : new TextEncoder().encode(body);
       const cut = this.cuts.shift();
       const part = cut === undefined ? sent : sent.slice(0, cut);
       const got = new Uint8Array(from + part.length);
