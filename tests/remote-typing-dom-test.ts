@@ -341,6 +341,16 @@ const div = () => document.body.appendChild(document.createElement('div'));
   type(nt, 'po změně');
   [...v.dlg.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Přidat')!.click();
   eq('… and „Přidat“ adds what is written there', [p.work!.tasks.filter((t) => t.text === 'po změně').length, f('new-task').value], [1, '']);
+  // Typed and put back, the colleague renamed it meanwhile: their text once the field is left.
+  const back = f(`text-${u3}`);
+  const had = back.value;
+  back.focus();
+  type(back, `${had}!`);
+  remote((q) => void editTask(q.work!, u3, { text: 'U3 od A' }), () => v.refresh());
+  type(back, had);
+  back.blur();
+  await settle();
+  eq('Úkoly: typed and put back – the colleague\'s text', f(`text-${u3}`).value, 'U3 od A');
   // The task being written in is deleted meanwhile: the field stays until it is left.
   const gone = f(`text-${u3}`);
   gone.focus();
@@ -775,6 +785,10 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   const area = f<HTMLTextAreaElement>('.bb-area');
   swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
   eq('Beat Board: a text stood in follows once left and entered', area.value, 'Popis A + B');
+  swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A2'));
+  const stood = [area.value];
+  swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
+  eq('Beat Board: a text only stood in follows at once', [...stood, area.value], ['Popis A2', 'Popis A + B']);
   // All around the field is as the project has it: the line, the type, the length – the field is the same one.
   area.setSelectionRange(3, 3);
   swap((q) => {
@@ -822,6 +836,9 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   const none = document.createElement('div');
   none.innerHTML = '<p>nic</p>';
   eq('… a drawing without the field: nothing done', [redrawAround(live, none, inp), live.querySelector('h3')!.textContent], [false, 'b']);
+  const two = mk('c');
+  two.append(mk('d'));
+  eq('… nor when it can\'t be told which one it is', [redrawAround(live, two, inp), live.querySelector('h3')!.textContent], [false, 'b']);
   // The open palette holds the field: the tables wait as while it is written in.
   const { BudgetView } = await import('../src/budgetview');
   const root = div();
@@ -838,7 +855,8 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   await settle();
   remote((q) => (q.budget.items.find((x) => x.id === 'RP')!.rate = 7), () => v.refresh());
   await settle();
-  eq('Rozpočet: with the palette open over a field the field stays', desc.isConnected, true);
+  remote((q) => (q.budget.items.find((x) => x.id === 'RP')!.description = 'Paleta od A'), () => v.refresh());
+  eq('Rozpočet: with the palette open over a field the field stays and follows', [desc.isConnected, desc.value], [true, 'Paleta od A']);
   releaseFocus();
   dlg.remove();
   root.remove();
