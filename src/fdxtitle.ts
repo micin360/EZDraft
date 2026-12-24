@@ -25,8 +25,7 @@ export const FDX_TITLE_LINES = linesPerPage('letter') - 2;
 /** One field: its lines after `space` empty ones (none before the first field of its block). */
 type Field = [align: TitleRow['align'], text: string | undefined, space: number];
 
-function block(fields: Field[], blanks: boolean): TitleRow[] {
-  const out: TitleRow[] = [];
+function block(fields: Field[], blanks: boolean, out: TitleRow[] = []): TitleRow[] {
   for (const [align, text, space] of fields) {
     const lines = (text ?? '').trim().split('\n').map((l) => l.trim());
     if (!lines[0]) continue;
@@ -39,17 +38,20 @@ const height = (rows: TitleRow[]) => rows.reduce((n, r) => n + textLines(r.text,
 
 /** The paragraphs of the title page from the top. What is too long for the page loses empty lines, never text. */
 export function fdxTitleRows(m: TitleMeta): TitleRow[] {
+  const empty = (n: number): TitleRow[] => Array.from({ length: Math.max(0, n) }, () => ({ align: 'Left', text: '' }));
   const rows = (blanks: boolean) => {
-    // The spaces of titlepage.css; the right contact and the date above the left one (side by side they would be
-    // one paragraph with a tab and read back as one text).
-    const top = block([['Center', m.title, 0], ['Center', m.subtitle, 1], ['Center', m.credit, 4], ['Center', m.author, 1], ['Center', m.source, 1]], blanks);
+    // The spaces of titlepage.css (a missing title keeps its line – „Bez názvu“ when printed); the right
+    // contact and the date above the left one (side by side they would be one paragraph with a tab and read back as
+    // one text).
+    const top = block([['Center', m.title, 0], ['Center', m.subtitle, 1], ['Center', m.credit, 4], ['Center', m.author, 1], ['Center', m.source, 1]], blanks, !m.title?.trim() && blanks ? empty(1) : []);
     const bottom = block([['Right', m.contactR, 0], ['Right', m.draftDate, 1], ['Left', m.contact, 1]], blanks);
-    return { top, bottom, free: FDX_TITLE_LINES - height(top) - height(bottom) };
+    // Room above the title: at least one line stays between the two blocks.
+    const gap = bottom.length ? 1 : 0;
+    return { top, bottom, gap, free: FDX_TITLE_LINES - height(top) - height(bottom) - gap };
   };
   let r = rows(true);
-  if (r.free < 1) r = rows(false);
-  const empty = (n: number): TitleRow[] => Array.from({ length: Math.max(0, n) }, () => ({ align: 'Left', text: '' }));
-  // At least one line between the two blocks; the title goes up only when the rest would not fit.
-  const above = Math.max(0, Math.min(FDX_TITLE_TOP, r.free - 1));
-  return [...empty(above), ...r.top, ...(r.bottom.length ? empty(Math.max(1, r.free - above)) : []), ...r.bottom];
+  if (r.free < 0) r = rows(false);
+  // The title goes up only when the rest would not fit.
+  const above = Math.max(0, Math.min(FDX_TITLE_TOP, r.free));
+  return [...empty(above), ...r.top, ...(r.bottom.length ? empty(r.gap + Math.max(0, r.free - above)) : []), ...r.bottom];
 }
