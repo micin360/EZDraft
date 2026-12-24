@@ -148,20 +148,6 @@ export class BibleView {
     bar?: HTMLElement,
   ) {
     root.classList.add('bible');
-    this.left = new LeftBehind({
-      root,
-      items: () => (this.detailEl.querySelector('.bible-detail-head') ? [this.detailEl] : []),
-      list: () => this.listEl.querySelectorAll<HTMLElement>('.bible-item'),
-      key: (x) => `entity:${(x === this.detailEl ? this.selected : x.dataset.id) ?? ''}`,
-      there: (_kind, id) => this.bible.entities.some((e) => e.id === id),
-      project: () => this.host.project(),
-      draw: () => {
-        if (!this.listEl.contains(document.activeElement)) this.renderList(); // (else the focus would be lost)
-        this.renderDetail();
-      },
-      drawsAround: true,
-      home: () => focusView(root, 'Bible'),
-    });
     this.tabsEl = h('div', 'bible-tabs');
     this.tabsEl.setAttribute('role', 'tablist');
     const tools = h('div', 'bible-tools');
@@ -189,6 +175,20 @@ export class BibleView {
     this.listEl = h('div', 'bible-list');
     this.listEl.setAttribute('role', 'list');
     this.detailEl = h('div', 'bible-detail');
+    this.left = new LeftBehind({
+      root: this.detailEl,
+      items: () => (this.detailEl.querySelector('.bible-detail-head') ? [this.detailEl] : []),
+      list: () => this.listEl.querySelectorAll<HTMLElement>('.bible-item'),
+      key: (x) => `entity:${(x === this.detailEl ? this.selected : x.dataset.id) ?? ''}`,
+      there: (_kind, id) => this.bible.entities.some((e) => e.id === id),
+      project: () => this.host.project(),
+      draw: () => {
+        if (!this.listEl.contains(document.activeElement)) this.renderList(); // (else the focus would be lost)
+        this.renderDetail();
+      },
+      drawsAround: true,
+      home: () => focusView(root, 'Bible'),
+    });
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;

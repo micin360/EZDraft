@@ -9,7 +9,7 @@ import type { Project } from './types';
  * what is no more. Then the item goes, the focus moves to its neighbour (or to the view itself) and it is said once.
  */
 export interface LeftBehindOptions {
-  /** Where the items are drawn. */
+  /** Where the items are drawn; while the focus is in it, the view waits with its drawing. */
   root: HTMLElement;
   /** The items drawn now (one whole panel with the chosen item is an item too). */
   items(): Iterable<HTMLElement>;
@@ -127,12 +127,17 @@ export class LeftBehind {
    */
   mark(): boolean {
     if (this.quiet) return false;
+    // The focus elsewhere: the view draws itself, nothing is left behind (a panel would stay the same element).
+    const a = typingTarget();
+    if (!a || !this.o.root.contains(a)) {
+      this.gone.clear();
+      return false;
+    }
     for (const [el, g] of this.gone) if (!el.isConnected || this.o.key(el) !== g.key || this.there(g.key)) this.gone.delete(el);
     const all = [...this.o.items()];
     for (const el of all) if (!this.gone.has(el) && !this.there(this.o.key(el))) this.gone.set(el, { key: this.o.key(el), near: this.around(el, all) });
-    const a = typingTarget();
     const from = this.itemOf(a);
-    if (!a || !from || a !== document.activeElement || (this.o.writing ? this.o.writing(a) : a.matches(FIELD))) return false;
+    if (!from || a !== document.activeElement || (this.o.writing ? this.o.writing(a) : a.matches(FIELD))) return false;
     return this.leave(from, null, true);
   }
 

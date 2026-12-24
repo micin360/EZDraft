@@ -99,6 +99,7 @@ interface Surface {
 async function check(s: Surface) {
   p.mergeConflicts = [];
   told.length = 0;
+  await wait(SAY_REPEAT); // (what the section before said is out)
   let n = saidCount();
   {
     const [a, b] = s.fields(0);
@@ -426,6 +427,24 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     list(ids[3]).click();
     await settle();
     eq('… another entry clicked: shown without a question, the text kept', [q$<HTMLInputElement>(root, '.bible-detail input[name="name"]')?.value, !!document.querySelector('dialog[open]'), kept()], ['Dana', false, [['bible', 'description', 'psáno do smazané']]]);
+  }
+  // The open entry deleted with the caret elsewhere, another one opened and left: nothing is said about it.
+  {
+    const e = newEntity('character', 'Filip');
+    p.bible.entities.push(e);
+    await v.focus(e.id);
+    await settle();
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    list(ids[3]).focus();
+    remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
+    list(ids[3]).click();
+    await settle();
+    const [a, b] = fields();
+    a.focus();
+    b.focus();
+    await settle();
+    eq('… deleted with the caret elsewhere: nothing said later', [document.activeElement === b, await saidSince(n)], [true, 0]);
   }
   // Nothing written, another entry clicked: said too.
   {
