@@ -27,6 +27,7 @@ import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NO_ACCESS_INVITED, NO_ACCESS_PEOPLE, NoAccessError, Peer, PresenceInfo, readPresence, RoleChangedError, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
+import { ACCESS_LOST, firestoreErrText } from './firestoreerrors';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -72,6 +73,10 @@ const RECHECK_RETRY_MS = 60_000;
  *  long after – ending sharing switches the link off and deletes the team first and the project right after,
  *  and then the end is told, not a switched-off link or a removal (#566 3). */
 const LINK_OFF_SETTLE_MS = 5_000;
+/** Reconnections asked because a listener ended while the access stayed (#566 b): at most this many … */
+const RECONNECTS_MAX = 3;
+/** … per this long. */
+const RECONNECTS_MS = 10 * 60_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
 
@@ -388,7 +393,8 @@ export async function deleteCloudProject(pid: string) {
       if (errCode(e) !== 'not-found') throw e;
     });
     // The waiting invitations (D-191): their rules ask the project and the team who may remove them.
-    const team = await readTeam(pid);
+    // From the server (#588): a team as this device remembers it could miss who waits, or say there is none.
+    const team = await readTeam(pid, true);
     // No team any more (an earlier run removed it) and the link off: nobody has access already.
     if (!Object.keys(team).length) accessEnded = true;
     const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
@@ -417,9 +423,113 @@ export async function deleteCloudProject(pid: string) {
   }
 }
 
-export async function setLinkAccess(pid: string, link: LinkAccess) {
-  const { db, F } = await firebase();
-  await F.updateDoc(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
+/** How long the server may take to confirm the link's change. */
+const LINK_WRITE_MS = 20_000;
+/** The number of the last choice made in this window per project: an older one is never written after it. */
+const linkChoice = new Map<string, number>();
+
+/**
+ * A choice of what the link allows, numbered when it is made (#588); the returned function writes it and resolves
+ * only once the SERVER has it. A transaction, never the device's write queue: offline it fails (said) instead of
+ * waiting unseen and being sent some time later. Never written over something newer: a newer choice of this
+ * window replaces it (resolves to false – that one says how it ended), one given up after the time limit isn't tried
+ * again, and the link is only switched on (or changed) if the server still has one of `expected` – what the user
+ * saw. Somebody else's „Nikdo“ in between stays. „Nikdo“ itself is always written. +1 read.
+ */
+export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly LinkAccess[]) => Promise<boolean> {
+  const n = (linkChoice.get(pid) ?? 0) + 1;
+  linkChoice.set(pid, n);
+  const replaced = () => linkChoice.get(pid) !== n;
+  return async (expected) => {
+    let over = false;
+    try {
+      const { db, F } = await firebase();
+      const ref = F.doc(db, 'projects', pid);
+      // Run again by the SDK when the project changed before the commit: everything is asked anew.
+      const done = F.runTransaction(db, async (tx) => {
+        const p = await tx.get(ref);
+        if (over || replaced()) throw new Error('Volbu odkazu nahradila novější.');
+        if (!p.exists()) throw new SharedGoneError();
+        const now = linkOf(p.data()?.link);
+        if (link !== 'off' && expected && now !== link && !expected.includes(now)) throw new Error('Mezitím ho změnil někdo jiný – podívejte se, co je zvolené teď.');
+        tx.update(ref, { link, updatedAt: F.serverTimestamp() });
+        return true;
+      });
+      if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('Server změnu včas nepotvrdil – ověřte v dialogu Sdílení, jak je odkaz nastavený.');
+      return true;
+    } catch (e) {
+      over = true;
+      if (!replaced()) throw e;
+      return false;
+    }
+  };
+}
+
+/** Anything else than the two known values gives nobody access (the rules). */
+const linkOf = (v: unknown): LinkAccess => (v === 'view' || v === 'edit' ? v : 'off');
+
+/** Sets what the link allows, whatever it was (chooseLink). */
+export const setLinkAccess = (pid: string, link: LinkAccess): Promise<boolean> => chooseLink(pid, link)();
+
+/** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */
+export type SharingUnread = 'offline' | 'denied' | 'gone' | 'error';
+
+/**
+ * The link and the people of a shared project as the server has them, now and after every change (#588) – while
+ * the sharing dialog is open. Only what the server confirmed is told, never the device's memory. Returns the
+ * stop. Reads: one per document when it starts, one per change of it (the project document changes with every
+ * delivery of edits too). `link` missing: only the people are followed.
+ */
+export function watchSharing(
+  pid: string,
+  h: { link?(now: LinkAccess): void; team(now: Record<string, unknown>): void; unread(part: 'link' | 'team', why: SharingUnread): void },
+): () => void {
+  let stopped = false;
+  const unsubs: (() => void)[] = [];
+  const follow = (F: Awaited<ReturnType<typeof firebase>>['F'], ref: import('firebase/firestore').DocumentReference, part: 'link' | 'team', tell: (d: Record<string, unknown> | null) => void) => {
+    let answered = false;
+    unsubs.push(
+      F.onSnapshot(
+        ref,
+        // Metadata too: the server confirming what the device remembers is a change of the metadata only.
+        { includeMetadataChanges: true },
+        (snap) => {
+          if (stopped) return;
+          if (snap.metadata.fromCache) {
+            // Before the first answer it is just still loading; after it, the connection is lost.
+            if (answered) h.unread(part, 'offline');
+            return;
+          }
+          answered = true;
+          tell(snap.exists() ? ((snap.data() ?? {}) as Record<string, unknown>) : null);
+        },
+        (e) => {
+          if (!stopped) h.unread(part, errCode(e) === 'permission-denied' ? 'denied' : 'error');
+        },
+      ),
+    );
+  };
+  void firebase().then(
+    ({ db, F }) => {
+      if (stopped) return;
+      if (h.link) {
+        follow(F, F.doc(db, 'projects', pid), 'link', (d) => {
+          if (!d) h.unread('link', 'gone');
+          else h.link!(linkOf(d.link));
+        });
+      }
+      follow(F, F.doc(db, 'teams', pid), 'team', (d) => h.team(d ?? {}));
+    },
+    () => {
+      if (stopped) return;
+      if (h.link) h.unread('link', 'error');
+      h.unread('team', 'error');
+    },
+  );
+  return () => {
+    stopped = true;
+    for (const u of unsubs) u();
+  };
 }
 
 /**
@@ -599,6 +709,7 @@ export class FirestoreTransport implements Transport {
   ) {}
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
+    this.dead = false;
     try {
       await this.connect(h, currentState);
     } catch (e) {
@@ -638,7 +749,11 @@ export class FirestoreTransport implements Transport {
     h.role?.(roleNow);
     this.h = h;
     this.role = roleNow;
-    this.member = memberRole(team, this.user);
+    // Made a Správce or no longer one while not connected (#566 b), or since the share info this device
+    // remembers (opened offline, #588): always told – also that the account is not among the people any more.
+    const member = memberRole(team, this.user);
+    if (roleNow !== 'owner') h.member?.(member);
+    this.member = member;
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -667,7 +782,7 @@ export class FirestoreTransport implements Transport {
     // 2. incremental updates and the parts of large ones (the first snapshots deliver all existing ones)
     /** One document that can't be applied never stops the others nor the connection (#61). */
     /** Update documents that could not be applied: a compaction never deletes them (G4). */
-    const unreadableIds = new Set<string>();
+    const unreadableIds = this.unreadableIds;
     const apply = (u: unknown, docId?: string): boolean => {
       try {
         h.update((u as import('firebase/firestore').Bytes).toUint8Array());
@@ -715,10 +830,11 @@ export class FirestoreTransport implements Transport {
         }
       };
       const onErr = (first: () => boolean) => (err: Error) => {
-        h.status('error', err.message);
-        if (first()) reject(err);
+        h.status('error', errCode(err) === 'permission-denied' ? ACCESS_LOST : (firestoreErrText(err) ?? err.message));
+        if (first()) return reject(err);
+        this.dead = true; // the listener has ended (#566 b: started again when the access is unchanged)
         // Refused while connected: the access may have changed (#559) – checked a moment later (#566 3).
-        else if (errCode(err) === 'permission-denied') this.settle();
+        if (errCode(err) === 'permission-denied') this.settle();
       };
       this.unsubs.push(
         F.onSnapshot(
@@ -789,7 +905,7 @@ export class FirestoreTransport implements Transport {
           peers.push(x);
         }
         h.peers(peers);
-      }),
+      }, () => void (this.dead = true)),
     );
     // 4. the account's place among the people (#559): a changed role, a removal or the end of sharing is seen
     // at once, not only at the next opening. Only an accepted person (the team is theirs to read); one read
@@ -807,15 +923,19 @@ export class FirestoreTransport implements Transport {
             const t = (snap.data() ?? {}) as Record<string, unknown>;
             // Made a Správce or no longer one (the same role to the rules): only the menu changes, no read.
             const m = memberRole(t, this.user);
-            if (m && m !== this.member) {
+            const changed = !!m && m !== this.member;
+            if (changed) {
               this.member = m;
               h.member?.(m);
             }
-            if (roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) this.checkNow();
+            // The link as it was when connecting (`pd`) may be changed since: a new place among the people that
+            // alone gives another role is always checked (#588).
+            if ((changed && roleOf({ owner: pd.owner, ...t }, this.user) !== this.role) || roleOf({ owner: pd.owner, link: pd.link, visitors: pd.visitors, ...t }, this.user) !== this.role) this.checkNow();
           },
           // Denied (removed, the team deleted when sharing ended): the listener has ended – checked why, a moment later.
           () => {
             this.teamLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -839,6 +959,7 @@ export class FirestoreTransport implements Transport {
           // Denied (the link switched off – or the sharing is ending): the listener has ended – checked a moment later.
           () => {
             this.projLive = false;
+            this.dead = true;
             this.settle();
           },
         ),
@@ -860,6 +981,11 @@ export class FirestoreTransport implements Transport {
   private projLive = false;
   private settleTimer = 0;
   private settleWrite = false;
+  /** A listener of this connection ended (refused, failed): started again when a check finds the access unchanged. */
+  private dead = false;
+  private reconnects: number[] = [];
+  /** Update documents that could not be applied – kept over reconnections: a compaction never deletes them (G4). */
+  private unreadableIds = new Set<string>();
   private checking = false;
   /** A reason to check came while one was running: checked once more after it. */
   private again = false;
@@ -897,6 +1023,16 @@ export class FirestoreTransport implements Transport {
     void this.recheck();
   }
 
+  /** At most RECONNECTS_MAX times per RECONNECTS_MS (a listener refused for good never costs reads in a loop). */
+  private askReconnect(h: TransportHandlers) {
+    const now = Date.now();
+    this.reconnects = this.reconnects.filter((t) => now - t < RECONNECTS_MS);
+    if (this.reconnects.length >= RECONNECTS_MAX || !h.reconnect) return;
+    this.reconnects.push(now);
+    this.dead = false;
+    h.reconnect();
+  }
+
   private async recheck(write = false) {
     const h = this.h;
     if (!h || (write && Date.now() - this.quietAt < RECHECK_QUIET_MS)) return;
@@ -915,9 +1051,13 @@ export class FirestoreTransport implements Transport {
       this.checking = false;
     }
     if (this.h !== h) return;
-    if (e === null) this.quietAt = Date.now();
-    else if (e === undefined) {
-      if (!this.teamLive && !this.projLive && !this.retryTimer)
+    if (e === null) {
+      this.quietAt = Date.now();
+      // The access unchanged, but a listener ended meanwhile (the link switched off and on again, #566 b): the
+      // session connects again (its own stop and start) – without the listeners nothing more would be heard.
+      if (this.dead) this.askReconnect(h);
+    } else if (e === undefined) {
+      if ((this.dead || (!this.teamLive && !this.projLive)) && !this.retryTimer)
         this.retryTimer = window.setTimeout(() => {
           this.retryTimer = 0;
           if (this.h === h) void this.recheck();

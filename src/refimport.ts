@@ -8,7 +8,7 @@
  * with „Zahrnout poznámky“ they are RIS `N1` / BibTeX `annote` fields; each highlighted quotation becomes a
  * research note of its own (quote, page, comment).
  */
-import { cleanReference, cleanResearchNote, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference } from './types';
+import { cleanReference, cleanResearchNote, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference, type ResearchNote } from './types';
 import { cleanShortText } from './shorttext';
 import { ensureResearch, fold, newNote, newRef } from './research';
 
@@ -83,7 +83,7 @@ export function htmlToText(html: string): string {
         const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
         return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : '';
       }
-      return ENTITIES[e.toLowerCase()] ?? m;
+      return (Object.prototype.hasOwnProperty.call(ENTITIES, e.toLowerCase()) ? ENTITIES[e.toLowerCase()] : m);
     })
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
@@ -145,6 +145,12 @@ export function pageOf(cite: string): string | undefined {
   return m ? m[1].replace(/\s*[-–]\s*/, '–') : undefined;
 }
 
+/** A whole date (with a time) in brackets, as Zotero writes under a note's heading – not „(1984)“ nor „(1914-1918)“. */
+const DATE = String.raw`\(\d{1,4}[./-]\s?\d{1,2}[./-]\s?\d{1,4}(?:[\s,][\d\s.:,/-]*(?:[AP]M)?)?\)`;
+const DATE_RE = new RegExp(`^${DATE}$`, 'i');
+/** Only the heading itself: a sentence starting with „Poznámky“ is a note. */
+const HEADING_RE = new RegExp(String.raw`^(?:extracted annotations|annotations|anotace|poznámky|notes)\s*(?::\s*)?(?:${DATE})?$`, 'i');
+
 /**
  * Quotations in a note's text: every paragraph in quotation marks (with an optional citation in brackets
  * and a comment after it) is one; the other paragraphs together are one note without a quotation. A note's
@@ -155,7 +161,7 @@ export function parseNoteText(text: string): ImportedQuote[] {
   const rest: string[] = [];
   for (const raw of text.split(/\n\s*\n|\n/)) {
     const para = raw.trim();
-    if (!para || /^(annotations|anotace|poznámky|notes)\b.*$/i.test(para) || /^\(\d[\d. :/-]*\)$/.test(para)) continue;
+    if (!para || HEADING_RE.test(para) || DATE_RE.test(para)) continue;
     const m = quoteOf(para);
     if (m && m.quote.trim()) {
       const q: ImportedQuote = { quote: m.quote.trim() };
@@ -194,16 +200,22 @@ const CSL_TYPES: Record<string, string> = {
 
 const sv = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
 
+/** A value some programs write as a list (`"ISBN": ["…"]`): its first text that is not empty. */
+const one = (v: unknown): string => (Array.isArray(v) ? v.map(sv).find((x) => x.trim()) ?? '' : sv(v));
+
+/** Names of CSL-JSON; also one name without its list and a name as a plain text („Novák, Jan“). */
 function cslNames(v: unknown): RefName[] {
-  if (!Array.isArray(v)) return [];
-  return v
+  return (Array.isArray(v) ? v : [v])
     .map((n): RefName | null => {
+      if (typeof n === 'string') return textName(n);
       if (!n || typeof n !== 'object') return null;
       const o = n as Record<string, unknown>;
       const family = [sv(o['non-dropping-particle']), sv(o.family)].filter(Boolean).join(' ');
       const out: RefName = {};
       if (family) out.family = family;
-      if (sv(o.given)) out.given = sv(o.given);
+      // „Jean de“ La Fontaine, „Martin Luther Jr.“ King – a source has no fields of their own for these.
+      const given = [sv(o.given), sv(o['dropping-particle']), sv(o.suffix)].filter(Boolean).join(' ');
+      if (given) out.given = given;
       if (sv(o.literal)) out.literal = sv(o.literal);
       return out.family || out.given || out.literal ? out : null;
     })
@@ -212,9 +224,12 @@ function cslNames(v: unknown): RefName[] {
 
 /** A CSL date as text: the year of `issued`, or a full date (YYYY-MM-DD) of `accessed`. */
 function cslDate(v: unknown, full: boolean): string {
-  if (!v || typeof v !== 'object') return sv(v);
+  if (Array.isArray(v)) return v.length ? cslDate(v[0], full) : '';
+  if (!v || typeof v !== 'object') return full ? sv(v) : /\d{4}/.exec(sv(v))?.[0] ?? sv(v);
   const o = v as Record<string, unknown>;
-  const parts = Array.isArray(o['date-parts']) && Array.isArray(o['date-parts'][0]) ? (o['date-parts'][0] as unknown[]).map(sv) : [];
+  const dp = o['date-parts'];
+  // [[2020, 5]], also without the outer list.
+  const parts = Array.isArray(dp) ? ((Array.isArray(dp[0]) ? dp[0] : dp) as unknown[]).map(sv) : sv(dp) ? [sv(dp)] : [];
   if (parts.length && parts[0]) {
     if (!full) return parts[0];
     return parts.map((x, i) => (i ? x.padStart(2, '0') : x)).join('-');
@@ -229,9 +244,9 @@ function cslDate(v: unknown, full: boolean): string {
  */
 export function cslToRef(o: Record<string, unknown>): Omit<Reference, 'id'> | null {
   const ref: Omit<Reference, 'id'> = {
-    type: CSL_TYPES[sv(o.type)] ?? 'other',
-    title: sv(o.title),
-    authors: cslNames(o.author ?? o.director ?? o.interviewer),
+    type: CSL_TYPES[one(o.type)] ?? 'other',
+    title: one(o.title),
+    authors: [o.author, o.director, o.interviewer].map(cslNames).find((x) => x.length) ?? [],
   };
   const eds = cslNames(o.editor);
   if (eds.length) ref.editors = eds;
@@ -240,20 +255,20 @@ export function cslToRef(o: Record<string, unknown>): Omit<Reference, 'id'> | nu
   };
   // Only a real citation key: a bare CSL `id` („1“, „ITEM-1“ from Mendeley / EndNote) would make unrelated
   // sources of two libraries „the same“ and an update overwrite one with the other.
-  set('key', sv(o['citation-key']));
+  set('key', one(o['citation-key']));
   set('year', cslDate(o.issued, false));
-  set('container', sv(o['container-title']));
-  set('publisher', sv(o.publisher));
-  set('place', sv(o['publisher-place']) || sv(o['event-place']));
-  set('edition', sv(o.edition));
-  set('volume', sv(o.volume));
-  set('issue', sv(o.issue));
-  set('pages', sv(o.page).replace(/\s*-+\s*/g, '–'));
-  set('doi', sv(o.DOI));
-  set('url', sv(o.URL));
-  set('isbn', sv(o.ISBN));
+  set('container', one(o['container-title']));
+  set('publisher', one(o.publisher));
+  set('place', one(o['publisher-place']) || one(o['event-place']));
+  set('edition', one(o.edition));
+  set('volume', one(o.volume));
+  set('issue', one(o.issue));
+  set('pages', one(o.page).replace(/\s*-+\s*/g, '–'));
+  set('doi', one(o.DOI));
+  set('url', one(o.URL));
+  set('isbn', one(o.ISBN));
   set('accessed', cslDate(o.accessed, true));
-  set('lang', sv(o.language));
+  set('lang', one(o.language));
   return ref.title || ref.authors.length ? ref : null;
 }
 
@@ -277,8 +292,9 @@ export function parseCslJson(text: string): ParsedImport {
       out.errors.push(`Záznam ${i + 1}: chybí název i autor.`);
       return;
     }
-    const note = sv((it as Record<string, unknown>).note);
-    out.refs.push({ ref, quotes: note ? parseNoteText(/<[a-z][\s\S]*>/i.test(note) ? htmlToText(note) : note) : [] });
+    const { note, annote } = it as Record<string, unknown>;
+    const notes = [note, annote].flat().map(sv).filter((x) => x.trim());
+    out.refs.push({ ref, quotes: notes.flatMap((x) => parseNoteText(/<[a-z][\s\S]*>/i.test(x) ? htmlToText(x) : x)) });
   });
   return out;
 }
@@ -445,7 +461,8 @@ export function parseBibtex(text: string): ParsedImport {
       const keyM = /^\s*([^,\s]*)\s*,/.exec(text.slice(i, i + 500));
       if (!keyM) throw new Error('chybí klíč');
       i += keyM[0].length;
-      const f = new Map<string, string>();
+      // Every value of a field: Zotero writes each note of a source as an `annote` of its own (#590).
+      const f = new Map<string, string[]>();
       for (;;) {
         while (i < text.length && /[\s,]/.test(text[i])) i++;
         if (i >= text.length || text[i] === '}' || text[i] === ')') {
@@ -455,20 +472,38 @@ export function parseBibtex(text: string): ParsedImport {
         const fm = /^([\w:.-]+)\s*=\s*/.exec(text.slice(i, i + 200));
         if (!fm) throw new Error('nečitelné pole');
         const val = bibValue(text, i + fm[0].length, strings);
-        f.set(fm[1].toLowerCase(), val.v);
+        const name = fm[1].toLowerCase();
+        const values = f.get(name);
+        if (values) values.push(val.v);
+        else f.set(name, [val.v]);
         i = val.end;
       }
       re.lastIndex = i;
-      const get = (...names: string[]) => {
-        for (const x of names) {
-          const v = f.get(x);
-          if (v !== undefined && v.trim()) return latexToText(v);
+      /** A field of one value: its first value that is not empty. */
+      const first = (field: string) => f.get(field)?.find((x) => latexToText(x)) ?? '';
+      const get = (...fields: string[]) => {
+        for (const x of fields) {
+          const v = first(x);
+          if (v) return latexToText(v);
         }
         return '';
       };
+      // Names of a field written more than once: all of them, one repeated in a later field once.
+      const names = (field: string) => {
+        const out: RefName[] = [];
+        const had = new Set<string>();
+        for (const v of f.get(field) ?? []) {
+          const more = bibtexNames(v).filter((x) => !had.has(JSON.stringify(x)));
+          for (const x of more) {
+            had.add(JSON.stringify(x));
+            out.push(x);
+          }
+        }
+        return out;
+      };
       const type = BIB_TYPES[kind] ?? (kind === 'misc' && f.has('url') ? 'webpage' : 'other');
-      const ref: Omit<Reference, 'id'> = { type, title: get('title'), authors: f.get('author') ? bibtexNames(f.get('author')!) : [] };
-      const eds = f.get('editor') ? bibtexNames(f.get('editor')!) : [];
+      const ref: Omit<Reference, 'id'> = { type, title: get('title'), authors: names('author') };
+      const eds = names('editor');
       if (eds.length) ref.editors = eds;
       const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors' | 'zotero'>, v: string) => {
         if (v) ref[k] = v;
@@ -483,12 +518,12 @@ export function parseBibtex(text: string): ParsedImport {
       set('issue', get('number', 'issue'));
       set('pages', get('pages'));
       set('doi', get('doi'));
-      set('url', (f.get('url') ?? '').trim());
+      set('url', first('url').trim());
       set('isbn', get('isbn'));
       set('accessed', get('urldate'));
       set('lang', get('language', 'langid'));
       if (!ref.title && !ref.authors.length) throw new Error('chybí název i autor');
-      const notes = [f.get('annote'), f.get('annotation'), f.get('note')].filter((x): x is string => !!x && !!x.trim());
+      const notes = ['annote', 'annotation', 'note'].flatMap((x) => f.get(x) ?? []).filter((x) => x.trim());
       const quotes = notes.flatMap((x) => parseNoteText(/<[a-z][\s\S]*>/i.test(x) ? htmlToText(x) : latexToText(x.replace(/\n\s*\n/g, '\u0000')).replace(/\u0000/g, '\n\n')));
       out.refs.push({ ref, quotes });
     } catch (e) {
@@ -527,11 +562,12 @@ const RIS_TYPES: Record<string, string> = {
   PCOMM: 'interview',
 };
 
-function risName(s: string): RefName | null {
+/** A name as text: „Surname, First name(, Jr.)“, else as it is. */
+function textName(s: string): RefName | null {
   const t = s.trim();
   if (!t) return null;
   const parts = t.split(',').map((x) => x.trim());
-  if (parts.length >= 2 && parts[0]) return { family: parts[0], ...(parts[1] ? { given: parts[1] } : {}) };
+  if (parts.length >= 2 && parts[0]) return { family: parts[0], ...(parts.slice(1).join(' ').trim() ? { given: parts.slice(1).join(' ').trim() } : {}) };
   return { literal: t };
 }
 
@@ -545,7 +581,7 @@ export function parseRis(text: string): ParsedImport {
     n++;
     const g = (...tags: string[]) => {
       for (const t of tags) {
-        const v = cur!.get(t)?.[0]?.trim();
+        const v = cur!.get(t)?.find((x) => x.trim())?.trim();
         if (v) return v;
       }
       return '';
@@ -555,9 +591,9 @@ export function parseRis(text: string): ParsedImport {
     const ref: Omit<Reference, 'id'> = {
       type: RIS_TYPES[ty] ?? 'other',
       title: g('TI', 'T1', 'CT', 'BT'),
-      authors: all('AU', 'A1').map(risName).filter((x): x is RefName => !!x),
+      authors: all('AU', 'A1').map(textName).filter((x): x is RefName => !!x),
     };
-    const eds = all('A2', 'ED', 'A3').map(risName).filter((x): x is RefName => !!x);
+    const eds = all('A2', 'ED', 'A3').map(textName).filter((x): x is RefName => !!x);
     if (eds.length && ref.type !== 'article-journal') ref.editors = eds;
     const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors' | 'zotero'>, v: string) => {
       if (v) ref[k] = v;
@@ -572,7 +608,7 @@ export function parseRis(text: string): ParsedImport {
     set('issue', g('IS'));
     const sp = g('SP');
     const ep = g('EP');
-    set('pages', (sp && ep && sp !== ep ? `${sp}–${ep}` : sp).replace(/\s*-+\s*/g, '–'));
+    set('pages', (sp && ep && sp !== ep ? `${sp}–${ep}` : sp || ep).replace(/\s*-+\s*/g, '–'));
     set('doi', g('DO'));
     set('url', g('UR', 'L2'));
     set('isbn', g('SN'));
@@ -671,21 +707,54 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
   const sum: ImportSummary = { added: 0, updated: 0, skipped: 0, quotes: 0, errors: [...parsed.errors] };
   let full = false;
   const addQuotes = (refId: string | undefined, quotes: ImportedQuote[]) => {
+    // Written as they would be (cleaned, cut to the limits), so that a long one is found again too.
+    const seen = new Set<string>();
+    const news: ResearchNote[] = [];
     for (const q of quotes) {
+      const quote = q.quote.trim();
+      if (!quote && !q.text) continue;
+      const title = cleanShortText(quote || q.text || '', 80);
+      const n = cleanResearchNote(newNote({ title, text: q.text ?? '', ...(refId ? { ref: refId } : {}), ...(quote ? { quote } : {}), ...(q.page ? { page: q.page } : {}) }, now));
+      const id = n && JSON.stringify([n.quote ?? '', n.quote ? n.page ?? '' : '', n.text.trim()]);
+      if (!n || !id || seen.has(id)) continue;
+      seen.add(id);
+      news.push(n);
+    }
+    // Imported again: a quotation – or a note without one – the source has already is skipped. Each is one note
+    // of the project: the same page and comment first, then the page, then the words alone (a page changed
+    // here) – so the same words on two pages are two quotations.
+    const had = new Set<ResearchNote>();
+    const claimed = new Set<string>();
+    const same: ((x: ResearchNote, n: ResearchNote) => boolean)[] = [
+      (x, n) => (n.quote ? x.quote === n.quote && x.page === n.page && x.text.trim() === n.text.trim() : !x.quote && x.text.trim() === n.text.trim()),
+      (x, n) => !!n.quote && x.quote === n.quote && x.page === n.page,
+      (x, n) => !!n.quote && x.quote === n.quote,
+    ];
+    const mine = r.notes.filter((x) => x.ref === refId);
+    for (const is of same) {
+      for (const n of news) {
+        const x = had.has(n) ? undefined : mine.find((y) => !claimed.has(y.id) && is(y, n));
+        if (!x) continue;
+        claimed.add(x.id);
+        had.add(n);
+      }
+    }
+    for (const n of news) {
+      if (had.has(n)) continue;
       if (r.notes.length >= RESEARCH_NOTES_MAX) {
         full = true;
         return;
       }
-      const quote = q.quote.trim();
-      if (!quote && !q.text) continue;
-      // Imported again (the same file): a quotation – or a note without one – the source has already is skipped.
-      if (quote ? r.notes.some((n) => n.ref === refId && n.quote === quote) : r.notes.some((n) => n.ref === refId && !n.quote && n.text === (q.text ?? '').trim())) continue;
-      const title = cleanShortText(quote || q.text || '', 80);
-      const n = cleanResearchNote(newNote({ title, text: q.text ?? '', ...(refId ? { ref: refId } : {}), ...(quote ? { quote } : {}), ...(q.page ? { page: q.page } : {}) }, now));
-      if (!n) continue;
       r.notes.push(n);
       sum.quotes++;
     }
+  };
+  /** The quotations of each source together – a file may have a source in more entries. */
+  const byRef = new Map<string | undefined, ImportedQuote[]>();
+  const collect = (id: string | undefined, quotes: ImportedQuote[]) => {
+    const list = byRef.get(id);
+    if (list) for (const q of quotes) list.push(q);
+    else byRef.set(id, [...quotes]);
   };
   for (const item of parsed.refs) {
     const dup = findDuplicate(r.refs, item.ref);
@@ -714,9 +783,10 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
       sum.added++;
       id = x.id;
     }
-    addQuotes(id, item.quotes);
+    collect(id, item.quotes);
   }
-  for (const q of parsed.quotes) addQuotes(refForCite(r.refs, q.cite), [q]);
+  for (const q of parsed.quotes) collect(refForCite(r.refs, q.cite), [q]);
+  for (const [id, list] of byRef) addQuotes(id, list);
   if (full) sum.errors.push('Rešerše je plná (nejvýš 5000 zdrojů a 5000 poznámek) – zbytek souboru se nenačetl.');
   return sum;
 }

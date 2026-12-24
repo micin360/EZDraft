@@ -63,6 +63,19 @@ export function decideOwnerOf(
   return decideOwner({ file: f, fileOwn: own, shared: workPrintBefore(shared) ?? workPrint(shared), ...prints });
 }
 
+/**
+ * As decideOwnerOf, also over `loaded` – the work print of the project as it was loaded into this window, or as
+ * its live copy was made or left here: when that is the shared state, only what was typed here since differs (e.g. right after editing was taken over from
+ * another window, D-203) and goes to the shared project – never into a conflict copy.
+ */
+export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], loaded: string | null): OwnerDecision {
+  const d = decideOwnerOf(file, shared, keep, prints);
+  if (d !== 'copy' || !loaded) return d;
+  // What was loaded is what this device wrote and the shared copy has not changed since: typed on as well.
+  const onWritten = () => decideOwner({ file: workPrint(file, { keep, shared }), fileOwn: loaded, shared: workPrint(shared), ...prints }) === 'replay';
+  return loaded === workPrint(shared) || onWritten() ? 'replay' : d;
+}
+
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
   // A dual dialogue's mark (#350), formatting (#353) and an image paragraph's picture (#359, D-177) only when
   // there is some: the prints of projects without them stay as stored.

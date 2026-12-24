@@ -10,6 +10,7 @@ const { newProject } = await import('../src/types');
 const { altsFor } = await import('../src/alts');
 const { getScenes } = await import('../src/scenes');
 const { findMatches, replaceEdits, DEFAULT_FIND_OPTIONS } = await import('../src/findreplace');
+const { captureFocus, restoreFocus } = await import('../src/focusreturn');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -192,6 +193,26 @@ eq('typed into a gone alternate: a new one with the text, said', [alts('d1'), sa
 type('Moje rozepsaná verze, dopsaná.');
 eq('…typing on goes into that one (no more new ones)', alts('d1'), ['Moje rozepsaná verze, dopsaná.']);
 field().dispatchEvent(new Event('blur'));
+
+// ---- #535: the command palette over an alternate (its focus held): a change meanwhile never draws the field again
+{
+  view.render();
+  const f = field();
+  f.focus();
+  const held = captureFocus();
+  const pal = document.createElement('dialog');
+  const palInput = document.createElement('input');
+  pal.append(palInput);
+  document.body.append(pal);
+  pal.setAttribute('open', '');
+  palInput.focus();
+  view.refresh(); // a collaborator's change, a resized window
+  eq('#535 a change while the palette is open: the alternate\'s field kept (not drawn again)', f.isConnected, true);
+  pal.removeAttribute('open');
+  eq('… the focus back in it', [restoreFocus(held), document.activeElement === f], [true, true]);
+  pal.remove();
+  f.blur();
+}
 
 // ---- another project while typing: nothing of it gets into the other project's history
 view.render();

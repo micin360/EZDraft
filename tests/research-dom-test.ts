@@ -7,6 +7,7 @@ const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { addRef, addCite, addNote, researchOf } = await import('../src/research');
 const { editorOf } = await import('../src/noteeditor');
+const { captureFocus, restoreFocus } = await import('../src/focusreturn');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -294,6 +295,39 @@ eq('search filters the notes (also by text and quote)', items().sort(), ['Citát
   eq('a change while typing: not drawn while the mouse is pressed, drawn after the release', [during, items().includes('Od kolegy')], [false, true]);
   researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra.id);
   await blur();
+  view.refresh();
+  // #535: the command palette opened while typing (a change came meanwhile) – the field is not drawn again while
+  // the focus is in the palette (it comes back to this very field with its caret); drawn once the field is left.
+  root.querySelector<HTMLElement>('.rs-item')!.click();
+  const typed = field('title');
+  typed.focus();
+  const extra2 = addNote(p, { title: 'Ještě od kolegy' });
+  view.refresh();
+  const pal = document.createElement('dialog');
+  pal.className = 'palette';
+  const palInput = document.createElement('input');
+  pal.append(palInput);
+  document.body.append(pal);
+  // As the app's palette: the focus captured (main.ts opened), the palette focused.
+  const held = captureFocus();
+  pal.setAttribute('open', '');
+  palInput.focus();
+  root.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  await settle();
+  await new Promise((r) => setTimeout(r, 10));
+  eq('#535 the focus in the command palette: the field is kept (not drawn again)', [typed.isConnected, items().includes('Ještě od kolegy')], [true, false]);
+  // A collaborator's change while the palette is open: still not drawn (it waits, never lost).
+  const extra3 = addNote(p, { title: 'Během palety' });
+  view.refresh();
+  eq('#535 … a change while the palette is open: the field kept, the change waits', [typed.isConnected, items().includes('Během palety')], [true, false]);
+  pal.removeAttribute('open');
+  restoreFocus(held);
+  eq('… the focus back in the same field', document.activeElement === typed, true);
+  await blur();
+  await new Promise((r) => setTimeout(r, 10));
+  eq('… the field left: both changes drawn', [items().includes('Ještě od kolegy'), items().includes('Během palety')], [true, true]);
+  researchOf(p).notes = researchOf(p).notes.filter((n) => n.id !== extra2.id && n.id !== extra3.id);
+  pal.remove();
   view.refresh();
 }
 

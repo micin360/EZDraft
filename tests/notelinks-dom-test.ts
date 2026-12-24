@@ -28,6 +28,7 @@ const hana = addNote(p, { title: 'Hana', kind: 'character' });
 const said: string[] = [];
 const opened: string[] = [];
 let changes = 0;
+let sharedNow = false;
 const root = document.createElement('div');
 const bar = document.createElement('div');
 document.body.append(bar, root);
@@ -44,6 +45,7 @@ const view = new ResearchView(
     openEntity: (id) => opened.push(`ent:${id}`),
     openCite: (c) => opened.push(`cite:${c.id}`),
     projectKey: () => MEMO,
+    shared: () => sharedNow,
     showWorkspace: () => undefined,
   },
   bar,
@@ -187,9 +189,11 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   eq('the backlinks show the note linking in its text', [...left()!.querySelectorAll('.rs-backlinks button')].map((b) => b.textContent), ['Kronika']);
 }
 
-// ---- a shared project: renaming never rewrites other notes; the former title keeps the link (D-176)
-{
-  p.share = { pid: 'test-pid', owner: 'test' };
+// ---- a shared project: renaming never rewrites other notes; the former title keeps the link (D-176) – for its
+// owner and for a guest (whose project has no `share`, #591)
+for (const guest of [false, true]) {
+  if (guest) sharedNow = true;
+  else p.share = { pid: 'test-pid', owner: 'test' };
   open(dopis.id);
   const before = noteText(kronika.id);
   const st = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
@@ -206,6 +210,7 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   view.undo();
   eq('…one Zpět: the title and no former title', [researchOf(p).notes.find((n) => n.id === dopis.id)!.title, researchOf(p).notes.find((n) => n.id === dopis.id)!.aka], ['Dopis', undefined]);
   delete p.share;
+  sharedNow = false;
 }
 
 // ---- templates
