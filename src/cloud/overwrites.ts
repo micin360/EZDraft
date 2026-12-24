@@ -832,6 +832,19 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         }
       }
     };
+    /** Whether an edit merged into an item keeps it from a deletion of it no more: deleted knowingly, or silent. */
+    const leftOut = (map: Y.Map<unknown>, col: string, key: string, x: string): boolean => {
+      const item = `${col}/${key}`;
+      // (A deletion taken back counts no more.)
+      const dels = marksOf('g', item).filter((g) => !takenBack(item, g.v[0]));
+      if (closure(dels.flatMap((g) => g.v)).set.has(x)) return true;
+      const v = parse(anc.get(x));
+      if (v === undefined || marksOf('b', item).some((m) => m.v[0] === x)) return false;
+      return dels.some((g) => {
+        const base = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key, where: { col, item: key, json: true } }, [x], g.v[0])?.value);
+        return base !== undefined && !editedFields(col, key, base, v).length && !movedPart(col, base, v);
+      });
+    };
     for (const r of pending.values()) {
       const { type, key, where } = r;
       const cur = type._map.get(key);
@@ -919,16 +932,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const shown = valueOf(cur);
       if (shown === undefined) continue;
       let value: unknown = shown;
-      /** What a device discarded by deleting the item after its own edit: known, never taken over from it. */
-      const own = itemOf(where);
-      const thrown = own ? closure(marksOf('g', own).filter((g) => !takenBack(own, g.v[0])).flatMap((g) => g.v)).set : new Set<string>();
-      let cast = false;
       for (const id of others) {
-        if (thrown.has(id)) {
-          got.push(id);
-          cast = true;
-          continue;
-        }
         const other = r.others.get(id);
         const base = baseOf(r, got, id);
         const m = inWhole(where, base ? mergeVersions(where, base.value, value, other) : null, value, other);
@@ -974,7 +978,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         fresh = true;
       }
       // A new version also when only a record is new: what is written over it has seen the conflict, what is not has not.
-      if (value !== shown || cast || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1), item: itemOf(where) });
+      if (value !== shown || (fresh && got.length > 1)) out.writes.push({ map, key, value, holds: got.slice(1), item: itemOf(where) });
       else {
         const rest = got.slice(1).filter((id) => r.others.get(id) !== shown);
         // An item with a record: the shown version's writer has not seen the conflict – a version of its own says so.
@@ -1057,7 +1061,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       // It stays: with what went with it at the deletion here. A mere move is deleted again.
       if (!here) continue;
-      if (undone || edits.size || movedPart(col, b, now)) out.parts.add(over);
+      // (Another edit merged into it, its value only in a record: told as an edit of the deleted item.)
+      const more = !undone && !edits.size && editsIn(`${col}/${item}`, tips).filter((x) => x !== curId && x !== over && !leftOut(map, col, item, x));
+      if (more && more.length) tellRest({ place: { col, item, field: '' } }, `${over} ${over}`);
+      if (undone || edits.size || movedPart(col, b, now) || (more && more.length)) out.parts.add(over);
       else {
         if (w) out.writes.splice(out.writes.indexOf(w), 1);
         out.deletes.push({ map, key: item, over, item: `${col}/${item}` });
@@ -1161,17 +1168,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const tip = map.has(key) ? versionId(map, key) : null;
         const mine = tip && marksOf('a', item).find((m) => m.v[0] === tip && m.v[1] !== 'p');
         if (!tip || !mine || out.writes.some((w) => w.map === map && w.key === key) || out.deletes.some((d) => d.map === map && d.key === key)) continue;
-        // (A deletion taken back counts no more.)
-        const dels = marksOf('g', item).filter((g) => !takenBack(item, g.v[0]));
-        const gone = closure(dels.flatMap((g) => g.v)).set;
-        const silent = (x: string): boolean => {
-          const v = parse(anc.get(x));
-          return v !== undefined && dels.some((g) => {
-            const base = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key, where: { col, item: key, json: true } }, [x], g.v[0])?.value);
-            return base !== undefined && !editedFields(col, key, base, v).length && !movedPart(col, base, v);
-          });
-        };
-        if (gone.size && mine.v.slice(1).every((x) => gone.has(x) || (!marksOf('b', item).some((m) => m.v[0] === x) && silent(x)))) out.deletes.push({ map, key, over: tip, item });
+        if (mine.v.slice(1).every((x) => leftOut(map, col, key, x))) out.deletes.push({ map, key, over: tip, item });
       }
     }
     return out;

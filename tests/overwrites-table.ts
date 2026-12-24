@@ -292,7 +292,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
   }
   const twice = new Set<string>();
   for (const r of recs) {
-    const k = `${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field}`;
+    const k = `${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field}${did.length > 2 ? ` ${r.kept} | ${r.other}` : ''}`;
     if (twice.has(k)) bad.push(`${k} told twice`);
     twice.add(k);
   }
