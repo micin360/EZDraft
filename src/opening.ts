@@ -7,7 +7,7 @@ import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
 import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
-import { applyImported, IMPORT_MAX_BYTES, ImportError, type ImportSource } from './scriptimport';
+import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSource } from './scriptimport';
 import { IMPORT_BUSY } from './importbusy';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy } from './local/devicecopies';
@@ -1201,7 +1201,7 @@ export class ProjectOpener {
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks; // formatting (#353)
       if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // the file's format template (#356)
-      applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
+      applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: parsed.scriptNotes ?? [] }); // revision marks (#301), ScriptNotes (#601)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
     }
@@ -1220,7 +1220,7 @@ export class ProjectOpener {
       const p = newProject(r.blocks.length ? r.blocks : undefined);
       p.meta = { ...p.meta, ...r.meta };
       if (r.sceneLock) p.sceneLock = r.sceneLock;
-      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: null };
+      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name: sanitizeName(r.meta.title || projectNameFromFile(f.name)), note: [r.numbersNote, ...pageNotes(r)].filter(Boolean).join(' ') || null };
     }
     const { meta, blocks, notes, textMarks } = parseFountain(f.content, { notes: true });
     const p = newProject(blocks);

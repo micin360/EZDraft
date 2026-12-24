@@ -1,5 +1,5 @@
 import { Block, lineMap, PlotLine, sceneKey, SceneLock, StoryLane } from './types';
-import { stripInvisible } from './shorttext';
+import { stripInvisible, clipText } from './shorttext';
 
 /**
  * Scene heading prefixes. Besides the film standard (INT., EXT., INT./EXT., I/E, EST) AIDraft knows
@@ -85,7 +85,13 @@ function incLetters(s: string): string {
 /** Label for a new scene inserted after `prev` ("5" -> "5A", "5A" -> "5B", "A1" -> "B1"). */
 function labelAfter(prev: string, used: Set<string>): string {
   const m = LETTERS.exec(prev);
-  if (!m) return labelBefore('1', used);
+  if (!m) {
+    // A number of another form ("12.1", "12-15"): its own letters after it ("12.1A").
+    const [, base, letters] = /^(.*?)([A-Z]*)$/.exec(prev)!;
+    let s = incLetters(letters);
+    while (used.has(base + s)) s = incLetters(s);
+    return base + s;
+  }
   const [, pre, n, suf] = m;
   let cand: string;
   if (pre && !suf) {
@@ -223,7 +229,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
         const n = characterName(b.text);
         if (n && !cur.characters.includes(n)) cur.characters.push(n);
       } else if (b.type === 'action' && !cur.preview && b.text.trim()) {
-        cur.preview = stripInvisible(b.text).trim().slice(0, 180);
+        cur.preview = clipText(stripInvisible(b.text).trim(), 180);
       }
     }
   }

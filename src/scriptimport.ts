@@ -8,10 +8,12 @@
  * is never changed. Elements map to the six types EZDraft has (#10 / #297 add more: `layoutimport.ts`,
  * `docx.ts` and `fdx.ts` have one place each to extend).
  */
+import { clipText, wellFormed } from './shorttext';
+import { inPair } from './textdiff';
 import { readDocx } from './docx';
-import { FdxError, importNote, looksLikeFdx, parseFdx } from './fdx';
+import { FdxError, importNote, looksLikeFdx, parseFdx, type ImportedNote } from './fdx';
 import { parseFountain } from './fountain';
-import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
+import { layoutToScript, looksLaidOut, textLines, type LayoutScript } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
 import { partErrText } from './lazypart';
@@ -77,8 +79,8 @@ export interface ImportResult {
   modes: boolean;
   /** Revision sets marked in an FDX (#301), else null. */
   revisions: RevisionState | null;
-  /** Fountain notes `[[ ]]` with their element (#301). */
-  scriptNotes: { blockId: string; text: string }[];
+  /** Fountain notes `[[ ]]` (#301) and the ScriptNotes of an FDX (#601) with their element. */
+  scriptNotes: ImportedNote[];
   /** Formatting of the text (#353, D-175): FDX runs, Fountain emphasis, a Word document's runs. */
   textMarks?: TextMark[];
   /** The format template an FDX's element settings are exactly (#356, D-178); none = a film. */
@@ -233,13 +235,22 @@ export function countTypes(blocks: Block[]): Record<ElementType, number> {
 
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
+/** Lines of the pages left out of the script: numbers and (MORE) / CONTINUED, then headers with their wording. */
+export const pageNotes = (r: LayoutScript): string[] => {
+  const n = r.dropped - r.headers;
+  return [
+    ...(n ? [`${plural(n, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`] : []),
+    ...(r.headersNote ? [r.headersNote] : []),
+  ];
+};
+
 /**
  * Reads a script file. `mode` applies to plain text and Word documents without screenplay styles.
  * Throws ImportError with a message for the user (nothing is opened then).
  */
 export async function parseImport(src: ImportSource, mode: TextMode = 'auto', deps: ImportDeps = {}): Promise<ImportResult> {
   const format = importFormat(src.name, src.bytes);
-  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${src.name.slice(-120)}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
+  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${wellFormed(src.name.slice(-120))}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
   if (!format) throw new ImportError('Tento soubor nejde importovat jako scénář. Podporované formáty: Final Draft (.fdx), Fountain, prostý text (.txt), Markdown (.md), Word (.docx) a PDF.');
   const max = IMPORT_MAX_BYTES[format];
   if (src.bytes.byteLength > max) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(max / (1024 * 1024))} MB).`);
@@ -257,14 +268,15 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const p = parseFdx(decodeText(src.bytes));
       const note = importNote(p);
       if (note) notes.push(note);
-      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [], ...(p.format ? { template: p.format } : {}) };
+      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: p.scriptNotes ?? [], ...(p.format ? { template: p.format } : {}) };
     }
     if (format === 'pdf') {
       if (!deps.pdfPages) throw new ImportError('PDF tu teď nejde načíst.');
       const pages = await deps.pdfPages(src.bytes);
       const r = layoutToScript(pdfLines(pages));
+      if (r.numbersNote) notes.push(r.numbersNote);
       if (!r.blocks.length) throw new ImportError('V PDF není žádný text – je to nejspíš sken (obrázky stránek). Text ze skenu import nerozpozná.');
-      if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`);
+      notes.push(...pageNotes(r));
       return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout: true, modes: false, revisions: null, scriptNotes: [] };
     }
     if (format === 'docx') {
@@ -272,6 +284,8 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const layout = mode === 'layout' || (mode === 'auto' && d.laidOut);
       if (layout) {
         const r = layoutToScript(d.lines);
+        if (r.numbersNote) notes.push(r.numbersNote);
+        notes.push(...pageNotes(r));
         return { format, meta: r.meta, ...finishMarked(r.blocks, undefined, d.runs), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
       // Word's own formatting only (D-175): asterisks in its text stay text.
@@ -289,7 +303,8 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const layout = mode === 'layout' || (mode === 'auto' && looksLaidOut(lines));
       if (layout) {
         const r = layoutToScript(lines);
-        if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky vynechán', 'řádky stránek vynechány', 'řádků stránek vynecháno')} (čísla stran, MORE, CONTINUED).`);
+        if (r.numbersNote) notes.push(r.numbersNote);
+        notes.push(...pageNotes(r));
         return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
     }
@@ -318,10 +333,11 @@ export interface ImportPick {
 
 /**
  * Revisions and notes of an import added to a new project (before it is validated): revision marks as the
- * file had them, notes as ScriptNotes on their whole element (quote = its start), signed with the writer's
- * name, draft „Import ze souboru“, no tag.
+ * file had them, notes as ScriptNotes on their whole element (quote = its start) or on the part the file marks,
+ * signed with the note's author, else the writer's name, draft „Import ze souboru“; the tag and the time of an
+ * FDX's note (#601), else no tag and now.
  */
-export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: { blockId: string; text: string }[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
+export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: ImportedNote[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
   if (pick.revisions && extra.revisions) p.revisions = extra.revisions;
   // Notes left out: the working notes too (Fountain [[ ]] alone on a line, #341, D-165) – never the whole script.
   if (!pick.notes && p.blocks.some((b) => b.type === 'note')) {
@@ -335,8 +351,13 @@ export function applyImported(p: Project, extra: { revisions: RevisionState | nu
       .filter((n) => text.has(n.blockId))
       .map((n): ScriptNote => {
         const t = text.get(n.blockId)!;
-        const end = Math.min(t.length, 500);
-        return { id: uid(), blockId: n.blockId, start: 0, end, quote: t.slice(0, end), tag: '', text: n.text, author: author || 'Import', created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
+        // Whole characters only (#614): a part that begins or ends inside an emoji takes all of it.
+        const from = Math.min(n.start ?? 0, t.length);
+        const start = inPair(t, from) ? from - 1 : from;
+        const to = Math.min(n.end ?? t.length, t.length);
+        // The start of a long element; a part the file marks as a whole (up to a page of text).
+        const quote = clipText(t.slice(start, inPair(t, to) ? to + 1 : to), n.end === undefined ? 500 : 3000);
+        return { id: uid(), blockId: n.blockId, start, end: start + quote.length, quote, tag: n.tag ?? '', text: n.text, author: n.author || author || 'Import', created: n.created ?? created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
       });
   }
 }
