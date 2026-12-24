@@ -1452,7 +1452,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, slowly);
     send(b.e, c.e);
     c.e.read(base());
-    change(a.e, (p) => ((blk(p, 'a2').text = 'Jde k oknu a stojí.'), stash(p, 'a2')));
+    change(a.e, (p) => (blk(p, 'a2').text = 'Jde k oknu a stojí.'));
+    change(a.e, (p) => stash(p, 'a2'));
     converge(a.e, c.e);
     converge(a.e, b.e, c.e);
     const p = a.e.read(base());

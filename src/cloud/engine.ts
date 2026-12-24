@@ -1302,8 +1302,8 @@ export class SyncEngine {
               const unseen = this.concurrent && there !== shadow ? this.unseenChars(b.id, yt, shadow) : [];
               if (wrapped) applyLocalEdit(yt, shadow, wrapped, spans);
               p = applyLocalEdit(yt, wrapped ?? shadow, b.text, spans);
-              // (A line cleared and its text put back: the paragraph has it again.)
-              if (paras && !shadow.trim() && b.text) paras.back(b.id, yt);
+              // (The text it had before it was cleared or written over put back.)
+              paras?.back(b.id, yt);
               // A collaborator's words not read here yet, taken away with the ones around them: told.
               if (unseen.length) {
                 const now = new Set(charIds(charRuns(yt)).map(charKey));

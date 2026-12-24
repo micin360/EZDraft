@@ -857,6 +857,25 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** (Not known who wrote what: told rather than lost – by every such device the same record.) */
   const isOwn = (client: number) => anc.unknown || anc.isMine(`${client}:0`);
 
+  /** (Thrown away more than once since the last read: one edit, one place for it.) */
+  const isKept = (s: Shot, e: Entry): boolean => {
+    const loose = s.run.filter((p) => unread(e, p.c, p.k + p.s.length - 1));
+    const same = (o: Shot) => stableStringify([o.run, o.x]) === stableStringify([s.run, s.x]);
+    return shots().some(([k, o]) => k.startsWith(`s${s.m}|`) && !o.told && (loose.length > 0 || same(o)) && loose.every((p) => o.run.some((q) => q.c === p.c && q.k <= p.k && q.k + q.s.length >= p.k + p.s.length)));
+  };
+  /** A paragraph that went after its text was thrown away, both heard of at once: two shots, as if one after the other. */
+  const takeApart = () => {
+    for (const [key, s] of shots()) {
+      if (key.includes('|') || s.over !== undefined || s.told) continue;
+      const before = [...(byMap.get(s.m) ?? [])].filter((k) => known.get(k)!.e!.a && clockOf(k) >= (s.sv[Number(k.split('|')[1])] ?? 0)).sort((a, b) => clockOf(a) - clockOf(b));
+      for (const k of before) {
+        const e = known.get(k)!.e!;
+        if (!anc.keptAt(`s${s.m}|${k}`) && has(s, e) && !isKept(s, e)) anc.keepAt(`s${s.m}|${k}`, s);
+      }
+      const run = notThrown(s);
+      if (total(run.map((p) => [p.c, p.k, p.s.length])) < total(s.run.map((p) => [p.c, p.k, p.s.length]))) anc.keepAt(key, { ...s, run });
+    }
+  };
   /**
    * What of the paragraph `s` is no part of a text thrown away before it went (not read in between): that edit has a
    * shot of its own, it never goes into the new text.
@@ -911,7 +930,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const m = it instanceof Y.Item && it.parent === (engine.blocks as unknown) && it.content instanceof Y.ContentType ? it.content.type : null;
       if (!(m instanceof Y.Map)) return;
       const s = shoot(m as Y.Map<unknown>, tr);
-      if (s) s.run = notThrown(s);
       const list = s ? newTo(s) : [];
       if (s && (!list.length || list.some((e) => has(s, e)))) keep(`s${s.m}`, s);
     });
@@ -935,11 +953,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const s = m instanceof Y.Map && m.parent === engine.blocks ? ((anc.keptAt(`sP${mapOf(key)}`) as Shot | undefined) ?? shoot(m as Y.Map<unknown>, tr)) : null;
       if (!s) continue;
       if (!has(s, e)) continue;
-      const loose = s.run.filter((p) => unread(e, p.c, p.k + p.s.length - 1));
-      const same = (o: Shot) => stableStringify([o.run, o.x]) === stableStringify([s.run, s.x]);
-      // (Thrown away more than once since the last read: one edit, one place for it.)
-      const had = shots().some(([k, o]) => k.startsWith(`s${s.m}|`) && !o.told && (loose.length > 0 || same(o)) && loose.every((p) => o.run.some((q) => q.c === p.c && q.k <= p.k && q.k + q.s.length >= p.k + p.s.length)));
-      if (!had) keep(`s${s.m}|${key}`, s);
+      if (!isKept(s, e)) keep(`s${s.m}|${key}`, s);
     }
     if (!waiting) for (const [key] of anc.kept('sP')) anc.dropAt(key);
   };
@@ -1044,6 +1058,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       if (erase([...twice.values()].map((x) => x.at))) wrote = true;
     }
+    takeApart();
     const all = shots();
     if (!all.length) return wrote;
     const live = new Map<string, Y.Map<unknown>>();
@@ -1079,8 +1094,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const it = mc < 0 ? null : itemAt(mc, mk);
     const there = !!it && !it.deleted;
     const thrown = key.includes('|');
-    const after = s.over === undefined ? newTo(s) : entriesOf(s.m);
-    const list = after.filter((e) => (thrown ? e.a : true) && has(s, e));
+    const after = s.over === undefined ? newTo(s).filter((e) => !!e.a === thrown) : entriesOf(s.m);
+    const list = after.filter((e) => (!thrown || e.a) && has(s, e));
     if (!list.length && s.over === undefined) {
       if (after.length) return end();
       // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
@@ -1118,7 +1133,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // Thrown away: where the paragraph is now with its new text (it may have moved on since).
     const on = thrown && !there ? live.get(s.id) : undefined;
     const away = thrown && !there && !on ? obj(doc.getMap<string>('sblk').get(s.id)) : null;
-    const home = !thrown ? null : there ? { col: 'blocks', text: textOf(mc, mk) } : on ? { col: 'blocks', text: String(on.get('text') ?? '') } : away ? { col: 'sblk', text: str(away.text) } : null;
+    const homeText = () => (there ? textOf(mc, mk) : on ? String(on.get('text') ?? '') : str(away?.text));
+    const home = thrown && (there || on || away) ? { col: away ? 'sblk' : 'blocks', text: homeText() } : null;
     // The other way round: written over here, moved there with an edit not seen here. The new text goes there, all of the
     // other one into the list.
     const dest = e?.n && !thrown ? paraOf(spot(...idAt(e.n, 0)!)?.yt) : null;
@@ -1325,7 +1341,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (home) {
       // Cleared or written over: the paragraph has the other text, this one is in the list.
-      if (s.told) return wrote;
+      // (Told as deleted, and it is there – in the stash, written a moment later: told as what it is.)
+      if (s.told && !s.told.some((id) => obj(conflicts.get(id))?.kind === 'deleted')) return wrote;
       if (others) return wait();
       if (!own && !notes.length) {
         clear(true); // (typed again as it was: its letters are no part of the new text)
@@ -1337,8 +1354,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         return end();
       }
       // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
-      const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: home.text, other: text }, new Date().toISOString());
+      const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
       const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key) : [[conflictId([id, key, valueHash(text)]), rec]];
+      drop((s.told ?? []).filter((x) => !recs.some(([y]) => x === y)));
       set([...recs, ...notes]);
       anc.keepAt(key, { ...s, text, told: recs.map(([x]) => x) });
       return wrote;
