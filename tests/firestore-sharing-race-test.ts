@@ -147,6 +147,7 @@ const { localLockKey, lockName, ProjectLocks } = await import('../src/local/proj
 const { ProjectStore } = await import('../src/store');
 const { OpenAttempts, ProjectOpener } = await import('../src/opening');
 const { CloudController } = await import('../src/cloud/controller');
+const { merge3, sameContent } = await import('../src/local/merge');
 const { SyncEngine } = await import('../src/cloud/engine');
 
 // ------------------------------------------------------------------ a window of the app (as src/main.ts wires it)
@@ -154,33 +155,52 @@ const lh = new FakeLockHub();
 const lb = new FakeBusHub();
 type Host = ConstructorParameters<typeof CloudController>[0];
 function openWindow(id: string) {
-  const w = { shown: newProject(), closed: false, copies: 0, taking: false };
+  const w = { shown: newProject(), editor: [] as Project['blocks'], closed: false, copies: 0, taking: false };
+  let refreshing: ReturnType<typeof setTimeout> | undefined;
+  /** main.ts refresh: the editor's text goes into the project 200 ms after the last key. */
+  const refresh = () => {
+    clearTimeout(refreshing);
+    w.shown.blocks = w.editor;
+  };
+  /** main.ts currentProject: a snapshot with the editor's text. */
+  const current = (): Project => ({ ...w.shown, blocks: w.editor });
   /** main.ts applyRemoteProject: the open project changes in place, its share stays. */
   const inPlace = (p: Project) => {
     const share = w.shown.share;
     Object.assign(w.shown, p);
+    w.editor = w.shown.blocks;
     if (share) w.shown.share = share;
     else delete w.shown.share;
   };
   const st: InstanceType<typeof ProjectStore> = new ProjectStore(
     {
-      project: () => w.shown,
+      project: current,
       changed() {},
       setRev: (rev) => void (w.shown.rev = rev),
-      applyMerged: (_s, m) => inPlace(m),
+      applyMerged: (snapshot, m) => {
+        const cur = current();
+        const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, m);
+        inPlace(res ? res.project : m);
+        return res?.report;
+      },
       mergeNotice() {},
       fileWritten: (loc, content) => cloud?.noteFile(loc, content),
       lockChanged() {},
       afterHandOver: () => cloud.leave(),
-      editingBack: () => void cloud.reconnect(),
-      prepareHandOver: () => (cloud.endingSharing ? 'ukončuje se sdílení' : null),
+      editingBack: () => cloud.reconnectIdle(),
+      prepareHandOver: () => {
+        if (cloud.endingSharing) return 'ukončuje se sdílení';
+        refresh();
+        return null;
+      },
       saveConflictCopy: async () => (w.copies++, { name: 'kopie', content: '' }),
     },
     undefined,
     { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs: 1500, readyMs: 10_000, acquireMs: 5000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 5000 },
   );
   const cloud: InstanceType<typeof CloudController> = new CloudController({
-    editor: { getBlocks: () => w.shown.blocks, selectionInfo: () => null },
+    refresh,
+    editor: { getBlocks: () => w.editor, selectionInfo: () => null },
     paperWrap: fakeEl(),
     project: () => w.shown,
     loadShared() {},
@@ -217,6 +237,8 @@ function openWindow(id: string) {
     load: (p) => {
       cloud.noteLoaded(p);
       w.shown = p;
+      w.editor = p.blocks;
+      clearTimeout(refreshing);
     },
     afterOpen: () => {
       if (!st.readOnly) void cloud.reconnect();
@@ -237,7 +259,9 @@ function openWindow(id: string) {
     /** Typed into the script – only where the window may edit (as the app). True = typed. */
     type(text: string) {
       if (w.closed || st.readOnly) return false;
-      w.shown.blocks = [...w.shown.blocks, { id: `t${++clock}`, type: 'action', text }];
+      w.editor = [...w.editor, { id: `t${++clock}`, type: 'action', text }];
+      clearTimeout(refreshing);
+      refreshing = setTimeout(refresh, 200);
       cloud.localEdit();
       cloud.changed();
       st.changed();
@@ -404,10 +428,15 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   const start = (e: Event, nth: number) => (doing.add(`${nth + 1}. ${e}`), act(e, nth).finally(() => doing.delete(`${nth + 1}. ${e}`)));
   const running = [start(first, 0)];
   if (first !== 'close') type(A, 'Napsáno v A během.');
+  // … and both go on typing, faster than the project follows the editor, until both events are done
+  let keys = 0;
+  const typing = setInterval(() => (keys++, type(A, `Píše A ${keys}.`), type(B, `Píše B ${keys}.`)), 70);
   await wait(delay);
   running.push(start(second, 1));
   type(B, 'Napsáno v B během.');
   await Promise.race([Promise.all(running), wait(8000)]);
+  await wait(150);
+  clearInterval(typing);
   if (doing.size) bad.add(`neskončilo: ${[...doing].join(', ')}`);
 
   if (delay % 60) for (const x of wins) if (!x.w.closed && !x.st.readOnly) void x.st.saveCurrent(); // else by the autosave
@@ -436,6 +465,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   }, 6000);
   const got = end();
   if (got !== 'free' && A.w.copies + B.w.copies) bad.add(`text jen v konfliktní kopii (A ${A.w.copies}, B ${B.w.copies})`);
+  if (got === 'none' && !A.w.closed && first !== 'take' && second !== 'take' && A.st.readOnly) bad.add('A jen pro čtení, i když sdílení skončilo');
   if (got === '?') bad.add(`stav: soubor ${content().share ? 'sdílený' : 'nesdílený'}, zámek ${holder(fileNow()) ?? '–'}, A ${A.w.closed ? 'zavřené' : `${A.st.lockState}${A.live() ? ' živě' : ''}${A.st.pending ? ' neuloženo' : ''}`}, B ${B.st.lockState}${B.live() ? ' živě' : ''}${B.st.pending ? ' neuloženo' : ''}`);
 
   // Whoever may edit goes on typing; what was typed is in the file and in the live copy once
@@ -446,7 +476,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   const pid = content().share?.pid;
   const once = (where: string, q: () => Project) => {
     // (What a closed window typed right before its end may be missing – never doubled.)
-    const wrong = () => ['Základ.', ...typed].filter((t) => (A.w.closed && t.includes(' A ') ? times(q(), t) > 1 : times(q(), t) !== 1));
+    const wrong = () => ['Základ.', ...typed].filter((t) => (A.w.closed && / A( |$)/.test(t) ? times(q(), t) > 1 : times(q(), t) !== 1));
     return until(`text jednou: ${where}`, () => !wrong().length, 5000).then(() => {
       for (const t of wrong()) bad.add(`${where}: ${times(q(), t)}× „${t}“`);
     });
@@ -502,6 +532,48 @@ for (const group of [TABLE.filter((r) => r[0] === 'net'), TABLE.filter((r) => r[
 together = null;
 
 let fails = 0;
+const check = (name: string, got: unknown, exp: unknown) => {
+  const ok = JSON.stringify(got) === JSON.stringify(exp);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} #581 ${name}${ok ? '' : `\n     got ${JSON.stringify(got)}\n     exp ${JSON.stringify(exp)}`}`);
+};
+{
+  // The sharing turned on and ended in turns by both windows: an unshared file stays editable in both (D-074)
+  const id = ++seq;
+  const p = newProject([{ id: `x${id}`, type: 'action', text: 'Základ.' }]);
+  const path = pathOf(`Stridave ${id}`);
+  files.set(path, JSON.stringify(p));
+  mtimes.set(path, ++clock);
+  const [A, B] = [openWindow(`A${id}`), openWindow(`B${id}`)];
+  await A.opener.openPath(path);
+  await B.opener.openPath(path);
+  const until = async (cond: () => boolean) => {
+    for (const end = Date.now() + 8000; !cond() && Date.now() < end; ) await wait(5);
+  };
+  const end = (x: Win) => (x.cloud as unknown as { stopSharing(): Promise<void> }).stopSharing();
+  const states: unknown[] = [];
+  for (const [x, y] of [[A, B], [B, A]]) {
+    await x.cloud.startSharing();
+    await until(() => x.live() && y.st.lockState === 'elsewhere');
+    // „Sdílet“ once more, its live copy being opened again: no second one
+    const pid = x.w.shown.share?.pid;
+    await x.cloud.leave();
+    const opening = x.cloud.reconnect();
+    await x.cloud.startSharing();
+    await opening;
+    await x.cloud.leave();
+    await x.cloud.startSharing();
+    states.push([x.w.shown.share?.pid === pid, x.live()]);
+    await end(x);
+    await until(() => y.st.lockState === 'free');
+    await y.take();
+    await wait(150);
+    states.push([x.st.readOnly, y.st.readOnly]);
+  }
+  check('shared and ended by both windows in turns – one live copy, then both edit again', [states, [...cloudDocs.values()].filter((d) => d.title === `Stridave ${id}`).length], [[[true, true], [false, false], [true, true], [false, false]], 0]);
+  A.close();
+  B.close();
+}
 for (const [a, b, ends, why] of TABLE) {
   const r = results.get(keyOf(a, b))!;
   const ok = !r.bad.length && r.n === (withNet([a, b, ends, why]) ? NET_DELAYS : DELAYS).length;

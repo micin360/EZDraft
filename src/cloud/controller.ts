@@ -104,6 +104,8 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
+  /** What is typed in the editor goes into `project()` now (it follows 200 ms after the last key). */
+  refresh?(): void;
   /** Before the open project becomes shared (D-203): only this window edits it from now on. False = another one shares it. */
   claimShared?(): Promise<boolean>;
   /** The lock `claimShared` took is still this window's (D-203). Missing = true. */
@@ -358,6 +360,11 @@ export class CloudController {
 
   /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
   private loadedPrint: string | null = null;
+
+  /** Its own live copy again, unless something is being opened already. */
+  reconnectIdle() {
+    if (!this.openings) void this.reconnect();
+  }
 
   /** Openings running (`openCloud`). */
   private openings = 0;
@@ -1139,11 +1146,19 @@ export class CloudController {
         this.setStatus('online');
         this.checkWriteLevel(s);
         if (own) {
+          this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
           const file = this.host.project();
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d0 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
+          const d1 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
+          // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
+          const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
+          if (typedOn) {
+            s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+            s.pushData(file, keepCanvas);
+          }
+          const d0 = typedOn ? 'same' : d1;
           // A newer app writes it (#140): a copy once per content of the file (never saved from the session).
           const memo = this.docTooNew ? `newercopy:${pid}` : null;
           const filePrint = memo ? workPrint(file) : '';
@@ -1374,6 +1389,7 @@ export class CloudController {
     live: () => boolean,
     uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
+    this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
     const file = this.host.project();
     const shared = s.peek(file);
     const d0 = decideOpened(file, shared, keepCanvas, prints, prints.loaded);
@@ -1567,6 +1583,14 @@ export class CloudController {
     if (this.info && !this.info.local) return this.openShare();
     if (this.sharingStarts === this.loads) return void notify('Sdílení se právě zapíná – chvíli počkejte.');
     if (this.sharingEnds === this.loads) return void notify('Sdílení se právě ukončuje – chvíli počkejte.');
+    // Shared already, its live copy only isn't open (being opened, the network failed): opened, never a second one.
+    const share = this.host.project().share;
+    if (share && share.owner === this.user.uid) {
+      if (this.openings) return void notify('Sdílený projekt se právě otevírá – chvíli počkejte.');
+      await this.reconnect();
+      if (this.info && !this.info.local) this.openShare();
+      return;
+    }
     // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
     // (Only a missing network counts: a server's failure reported before may be over.)
     if (!connectivity.browser) return void notify('Zapnout sdílení jde jen s připojením k internetu.');
@@ -1586,8 +1610,11 @@ export class CloudController {
       }
       claimed = true;
       if (!mine() || this.user !== user) return;
+      this.host.refresh?.(); // the last keys typed
       const eng = new SyncEngine();
       eng.seed(p);
+      // What is typed until the live copy is open is told apart by it (never a conflict copy).
+      const seeded = workPrint(eng.read(p));
       // The project's name (as in the window title and on the Projects page), not the title page's (#566).
       const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
       const pid = await createCloudProject(user, title, Y.encodeStateAsUpdate(eng.doc));
@@ -1602,6 +1629,7 @@ export class CloudController {
         return;
       }
       shared = true;
+      this.loadedPrint = seeded;
       this.host.setShare({ pid, owner: user.uid });
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {

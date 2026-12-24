@@ -1674,11 +1674,13 @@ export class ProjectStore {
   private async sharedElsewhere(key: string, sure: boolean) {
     const loc = this.loc;
     if (loc.kind !== 'local') return;
+    // Used once: a sharing that ended says nothing about the next lock.
+    if (this.saidShared.delete(key)) sure = true;
     if (this.joining?.loc === loc) {
       this.joining.sure ||= sure;
       return;
     }
-    const join = (this.joining = { loc, sure: sure || this.saidShared.has(key) });
+    const join = (this.joining = { loc, sure });
     const here = () => this.loc === loc && !this.localEdit;
     try {
       while (this.host.prepareHandOver?.()) {
@@ -1730,7 +1732,8 @@ export class ProjectStore {
     this.localEdit = next;
     if (this.endKey === old) this.endKey = next;
     this.locks.release(old);
-    if (!ok) this.watchLock();
+    // Another window holds the new path: editing is gone (what isn't saved is kept as a copy, the live session ends).
+    if (!ok) return void this.lockLost(next);
     this.lockChanged();
   }
 
@@ -3819,6 +3822,7 @@ export class ProjectStore {
       if (still && !still()) throw new StaleOpen();
       // The caller decides on the content before anything is bound (#66: a backup opened unsaved instead).
       if (accept && !accept(content)) throw new Declined();
+      this.saidShared.delete(key); // decided by the lock and the file read now
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file), sharedKey);
       // Read again: a newer app's version found before is decided by what is shown now (#128).
       this.newerAt.delete(`local:${dir}/${file}`);

@@ -2248,7 +2248,7 @@ const store: ProjectStore = new ProjectStore({
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
   afterHandOver: (): Promise<void> => cloud.leave(),
-  editingBack: () => void cloud.reconnect(),
+  editingBack: () => cloud.reconnectIdle(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
     if (cloud.endingSharing) return 'V druhém okně se právě ukončuje sdílení projektu – chvíli počkejte.';
@@ -2524,6 +2524,7 @@ const cloud = new CloudController({
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  refresh: () => refresh(),
   claimShared: () => store.claimShared(),
   holdsShared: () => store.holdsShared,
   unclaimShared: () => void store.unshared(),
