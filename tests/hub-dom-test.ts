@@ -671,6 +671,15 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   ready();
   await settle();
   eq('#672 drawn while the file is prepared: it goes on, the link comes with the focus', [busy, still, !!link(), document.activeElement === link()], [true, true, true, true]);
+  // … and the focus is in the search by then.
+  timers.runHeld();
+  button()!.click();
+  const search = () => document.querySelector<HTMLInputElement>('.hub-search')!;
+  search().focus();
+  hub['renderLists']();
+  ready();
+  await settle();
+  eq('#672 the file ready while the user types elsewhere: the link comes, the focus stays', [!!link(), document.activeElement === search()], [true, true]);
   host.readDeviceCopy = read;
   // „Zahodit“ asked and taken back: the same card; another content of the copy: a link of its own.
   main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
@@ -678,6 +687,18 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   card(old)!.querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
   await settle(30);
   eq('#672 „Zahodit“, „Zpět“: the link is there', !!link(), true);
+  const l0 = link();
+  main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  hub['renderLists'](); // (searching)
+  eq('#672 drawn again with „Zahodit“ asked: the question is over, the link is there', [link() === l0, !!card(old)!.querySelector('.hub-backup-confirm')], [true, false]);
+  main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  timers.runHeld(); // the link expires behind the question
+  card(old)!.querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
+  eq('#672 expired behind the question: „Zpět“ shows the button, never a dead link', [link(), !!button()], [null, true]);
+  for (let i = 0; i < 5; i++) hub['renderLists']();
+  eq('#672 the cards drawn before are let go', hub['downloads'].length, 1);
+  button()!.click();
+  await settle();
   kept = [{ ...old, updatedAt: 8 }];
   await hub['reload']();
   await settle(30);
@@ -721,6 +742,12 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
     const back = c().querySelector('a[download]') === l;
     hub['renderLists']();
     eq('#672 „Zahodit“ asked in „Pokračovat“ while all is read again, „Zpět“: the link is there and stays', [!!l, asked, back, c().querySelector('a[download]') === l], [true, true, true, true]);
+    // Its content changed: the card of now, never the earlier file; the focus stays in it.
+    (l as HTMLElement).focus();
+    backups = backups.map((b, j) => (j ? b : { ...b, at: AT + 60_000 }));
+    await hub['reload']();
+    await settle(30);
+    eq('#672 „Pokračovat“ with another content: its own button, the focus in the card', [c().querySelector('a[download]'), !!c().querySelector('[data-act="download"]'), (document.activeElement as HTMLElement).dataset.act], [null, true, 'restore']);
   }
   host.downloadBackup = wasDownload;
   host.backups = async () => [];

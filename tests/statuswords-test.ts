@@ -64,9 +64,9 @@ eq('this one and another', say(2, [at('here'), at('b', 'Film')]), '⏸ 2 změny 
     '⏸ 2 změny v jiných projektech čekají – odešlou se, až se projekty otevřou',
   ]);
   eq('#672 more reasons: only what the user can do something about, with its own count', [say(3, [at('here', null, 'merge'), at('a', 'Film', 'project', 2)], undefined, true), say(2, [at('here'), at('a', 'Film')], undefined, true), say(2, [at('here', null, 'soon'), at('a', 'Film', 'merge')], undefined, true)], [
-    '⏸ 2 změny v jiném projektu „Film“ čekají – odešlou se, až ho otevřete s právem úprav',
-    '⏸ 1 změna v jiném projektu „Film“ čeká – odešle se, až ho otevřete s právem úprav',
-    '⏸ 1 změna v jiném projektu „Film“ čeká – slučují se změny z jiného zařízení, odešle se za chvíli',
+    '⏸ 2 změny v jiném projektu „Film“ čekají – odešlou se, až ho otevřete s právem úprav (celkem čekají 3)',
+    '⏸ 1 změna v jiném projektu „Film“ čeká – odešle se, až ho otevřete s právem úprav (celkem čekají 2)',
+    '⏸ 1 změna v jiném projektu „Film“ čeká – slučují se změny z jiného zařízení, odešle se za chvíli (celkem čekají 2)',
   ]);
 }
 

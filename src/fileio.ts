@@ -228,14 +228,16 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
       const a = downloadAnchor(r.name, blob, `Uložit soubor (${sizeLabel(blob.size)})`, `Uložit soubor ${safeFileName(r.name)} (${sizeLabel(blob.size)})`);
       // Looks like the button it replaces (one main action per card).
       a.className = btn.className || 'btn';
+      // (Something else used meanwhile keeps the focus.)
+      const f = document.activeElement;
+      const free = !f || f === document.body || f === btn;
       btn.replaceWith(a);
       link = a;
-      a.focus();
+      if (free) a.focus();
       say('Soubor je připravený. Klikněte na Uložit soubor.');
       // The link stops working when its file is released: the button comes back, said once.
       window.setTimeout(() => {
         link = null;
-        if (!a.isConnected) return;
         const had = document.activeElement === a;
         a.replaceWith(btn);
         if (had) btn.focus();

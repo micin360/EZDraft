@@ -445,7 +445,12 @@ export class CloudController {
       return;
     }
     // Nobody signed in at the start: Firebase isn't loaded until another window signs in (#672).
-    if (cloudConfig) onSignedInElsewhere(() => void this.watch(false, true));
+    if (cloudConfig) {
+      let told = false;
+      const follow = () => void (told && wasSignedIn() && this.watch(false, true));
+      onSignedInElsewhere(() => ((told = true), follow()));
+      connectivity.onChange((on) => on && follow()); // (Firebase couldn't be loaded then)
+    }
     if (cloudConfig && wasSignedIn()) await this.watch(true);
     // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
     else claimLegacy(null);

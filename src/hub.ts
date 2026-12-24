@@ -791,7 +791,7 @@ export class ProjectsHub {
     const was = this.body.querySelector<HTMLElement>('.hub-again');
     const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const link = this.focusedDownload();
-    this.downloads = this.downloads.filter((d) => d.dl.held() || d.say.isConnected);
+    this.asked = !this.backupBusy && was?.querySelector('.hub-backup-confirm') ? was : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
@@ -799,13 +799,15 @@ export class ProjectsHub {
       again?.setSelectionRange(...caret);
     }
     this.renderLists();
+    const { asked } = this;
+    this.asked = null;
     const now = this.body.querySelector<HTMLElement>('.hub-again');
     if (link?.isConnected) link.focus(); // (in the new „Pokračovat“ too: it took it over)
     if (!was || !now || was.getAttribute('aria-labelledby') !== now.getAttribute('aria-labelledby')) return;
-    if (this.cardInUse(was)) {
+    if (asked) {
       now.replaceWith(was);
       at?.focus();
-    } else if (at && at !== link) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary'))?.focus();
+    } else if (at && !link?.isConnected) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary'))?.focus();
   }
 
   /** Something goes on in the card that a new one would end: a question open, a file being prepared or ready to be saved. */
@@ -1107,6 +1109,7 @@ export class ProjectsHub {
     }
 
     lists.replaceChildren(...out);
+    this.downloads = this.downloads.filter((d) => d.dl.held() || d.say.isConnected || this.asked?.contains(d.say));
     if (link?.isConnected) link.focus();
   }
 
@@ -1447,6 +1450,8 @@ export class ProjectsHub {
 
   /** The cards' downloads (`arm`): the content of each and the line that tells of it. */
   private downloads: { key: string; dl: ArmedDownload; say: HTMLElement }[] = [];
+  /** „Pokračovat“ with a question open, put back after the page is drawn: its download stays in it. */
+  private asked: HTMLElement | null = null;
 
   /**
    * „Stáhnout“ in two steps (Safari allows a download only in the click itself): the file is prepared, then saved by a
@@ -1456,7 +1461,7 @@ export class ProjectsHub {
   private arm(card: HTMLElement, key: string, b: HTMLButtonElement, prepare: () => Promise<Prepared | string>): HTMLElement {
     for (const d of this.downloads) {
       const held = d.key === key ? d.dl.held() : null;
-      if (!held?.closest('.hub-backup')) continue; // (behind a question open in its card it stays there: „Zpět“ shows it again)
+      if (!held || this.asked?.contains(d.say)) continue;
       card.append(d.say);
       return held;
     }

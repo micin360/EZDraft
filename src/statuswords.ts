@@ -25,7 +25,9 @@ export function waitingText(s: Pick<QueueStatus, 'waiting' | 'waitingFor'>, open
   const others = said.filter((w) => !open.includes(w.key));
   const more = others.length > 1 || (others.length > 0 && others.length < said.length);
   const when = `${pluralForm(n, 'odešle se', 'odešlou se', 'odešle se')}${tail(why, n, !others.length, more)}`;
-  const what = why === 'window' ? tail(why, n, !others.length, more) : why === 'merge' ? `slučují se změny z jiného zařízení, ${when}` : when;
+  // The others wait for something else.
+  const all = n < s.waiting ? ` (celkem ${pluralForm(s.waiting, 'čeká', 'čekají', 'čeká')} ${s.waiting})` : '';
+  const what = `${why === 'window' ? tail(why, n, !others.length, more) : why === 'merge' ? `slučují se změny z jiného zařízení, ${when}` : when}${all}`;
   if (!others.length) return `⏸ ${count} ${wait} – ${what}`;
   if (others.length < said.length) return `⏸ ${count} ${wait} v tomto a v jiném projektu – ${what}`;
   if (more) return `⏸ ${count} v jiných projektech ${wait} – ${what}`;
