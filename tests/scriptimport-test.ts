@@ -226,7 +226,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
     [['character', 'OLGA NOVÁKOVÁ'], ['dialogue', 'Tady. Pojď.'], ['character', 'PETR NOVÁČEK'], ['dialogue', 'Konečně! Už jdu.']],
   ]);
   eq('a long left name over the start of the right column', read(line(676, [25, "VYŠETŘOVATEL NOVÁK (CONT'D)"], [55, 'PETR']), line(664, [18, 'Kde jste byl?'], [48, 'Doma.']), line(652, [18, 'Sám?'])), [['character', "VYŠETŘOVATEL NOVÁK (CONT'D)"], ['dialogue', 'Kde jste byl? Sám?'], ['character', 'PETR'], ['dialogue', 'Doma.']]);
-  eq('a title page of two columns is no dual dialogue', (() => { const r = layoutToScript(pdfLines([page([...line(500, [35, 'TICHÝ MLÝN']), ...line(400, [22, 'SCÉNÁŘ'], [52, 'REŽIE']), ...line(388, [20, 'Jan Novák'], [50, 'Petr Svoboda'])]), page([...line(700, [15, 'INT. MLÝN - DEN']), ...full])])); return [r.blocks[0].text, r.blocks.some((b) => b.dual || b.type === 'character')]; })(), ['INT. MLÝN - DEN', false]);
+  eq('a title page of two columns is no dual dialogue', (() => { const r = layoutToScript(pdfLines([page([...line(500, [37.5, 'TICHÝ MLÝN']), ...line(400, [22, 'SCÉNÁŘ'], [52, 'REŽIE']), ...line(388, [20, 'Jan Novák'], [50, 'Petr Svoboda'])]), page([...line(700, [15, 'INT. MLÝN - DEN']), ...full])])); return [r.blocks[0].text, r.blocks.some((b) => b.dual || b.type === 'character')]; })(), ['INT. MLÝN - DEN', false]);
   {
     // Hostile: a page of nothing but names, a piece of nothing but brackets.
     const t0 = cpuMs();
