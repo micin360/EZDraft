@@ -712,6 +712,31 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const there = sides.map(parse).find((x) => x && wholeOf(where.col, x)) as Record<string, unknown> | undefined;
       return there ? { ...m, value: stableStringify({ ...(v as object), [w.field]: there[w.field] }) } : m;
     };
+    /** A record withdrawn, the item there for another edit made without knowing the deletion: that one told instead. */
+    const tellRest = (rec: RecordLike, about: string) => {
+      const p = rec.place!;
+      const item = `${p.col}/${p.item}`;
+      const d = about.split(' ')[1];
+      const map = doc.getMap<unknown>(p.col);
+      const tip = map.has(p.item) ? versionId(map, p.item) : null;
+      if (!tip || !isVersion(item, d) || takenBack(item, d)) return;
+      const where: Where = { col: p.col, item: p.item, json: true };
+      const known = discarded(item);
+      const w = out.writes.find((x) => x.map === map && x.key === p.item);
+      for (const x of editsIn(item, [tip, ...(w?.holds ?? [])])) {
+        if (known.has(x) || marksOf('b', item).some((m) => m.v[0] === x)) continue;
+        const value = x === tip ? map.get(p.item) : anc.get(x);
+        const was = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key: p.item, where }, [d], x)?.value);
+        const now = parse(value);
+        if (was === undefined || now === undefined) continue;
+        for (const [id, next] of toldEdits(p.col, p.item, was, now, x, at)) {
+          const field = placeField(next);
+          const origin = originOf(where, x, field, value);
+          if (recordsAt(p.col, p.item).some(([y, had]) => had.kind === 'deleted' && had.place?.field === field && !out.gone.has(y) && aboutOf(y, item)[0] === origin)) continue;
+          out.records.set(id, { rec: next, about: `${origin} ${d} ${item}` });
+        }
+      }
+    };
     for (const r of pending.values()) {
       const { type, key, where } = r;
       const cur = type._map.get(key);
@@ -956,7 +981,10 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     if (marked) {
       for (const [id, raw] of recs.entries()) {
         const about: unknown = mv().get(`t:${id}`);
-        if (typeof about === 'string' && !goneMap.has(id) && !resolved.has(id) && reasonGone(parse(raw) as RecordLike, about)) out.gone.add(id);
+        if (typeof about === 'string' && !goneMap.has(id) && !resolved.has(id) && reasonGone(parse(raw) as RecordLike, about)) {
+          out.gone.add(id);
+          tellRest(parse(raw) as RecordLike, about);
+        }
       }
       // … and an item a merge brought back, all its edits deleted by their devices meanwhile.
       readKeys();
