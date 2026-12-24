@@ -202,7 +202,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('header, then the script stops the search', f(...many((n) => [`Mlýn ${n + 2}.`, 'Olga jde.', `Mlýn ${n + 2}.`, 'a', 'b', 'c', 'd', 'e'])), [[], ...Array(5).fill([0])]); // page 1 without a heading = a title page
   eq('a cue on top of every page stays', f(...many(() => ["OLGA (CONT'D)", 'Ano.', 'x', 'y', 'z'])), Array(6).fill([]));
   eq('a repeated line without a gap after it stays', pageFurniture(many(() => ['OLGA', 'Ano.', 'x', 'y', 'z']).map((p) => p.map((text) => ({ text, gap: false })))).every((s) => !s.size), true);
-  eq('a heading on top of every page stays', f(...many((n) => [`${n} INT. MLÝN - DEN ${n}`, 'x', 'y'])), Array(6).fill([]));
+  eq('a heading on top of every page stays', f(...many((n) => [`${n} INT. MLÝN - DEN ${n}`, `x${'qwerty'[n]}`, `y${'qwerty'[n]}`])), Array(6).fill([]));
   eq('one page number: a number under it is the script', f(['INT. MLÝN'], ['2.', '12.', 'x', 'y', 'z', 'u', '7.'], ['3.', 'x', 'y', 'z', '3']), [[], [0], [0, 4]]);
   eq('a number at both edges of every page: both go', f(['INT. MLÝN'], ...many((n) => [`${n + 2}.`, 'x', 'y', 'z', `${n + 12}`])).slice(1), Array(6).fill([0, 4]));
   // Never the script's own: cues with a number, parts, transitions.
@@ -221,6 +221,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a year on top stays, the page number below goes', rows((n) => [...(n === 3 ? ['1989'] : n === 4 ? ['12.'] : []), 'INT. MLÝN', ...w(n), `${n + 1}`]), Array.from({ length: 8 }, (_, n) => [n === 3 || n === 4 ? 7 : 6]));
   eq('an extract without a heading on page 1: its revision header goes', f(['5 CONTINUED: PINK REVISIONS 2.', 'OLGA', 'Ano.'], ['x']), [[0], []]);
   eq('white and revised pages have one header', rows((n) => [n < 7 ? `"MLÝN" ${n + 2}.` : `"MLÝN" 8/26/98 (SALMON) ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a header beside „5 CONTINUED:“ on one page is the same header', rows((n) => [`${n === 5 ? '5 CONTINUED: (2) ' : ''}Starý mlýn ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
   eq('a header of two lines, one of a date and a number', [rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n), `${n + 1}`], [2]), rows((n) => [`8/26/98 ${n + 1}.`, 'INT. MLÝN', ...w(n)])], [Array(8).fill([0, 1, 8]), Array(8).fill([0])]);
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
 }
