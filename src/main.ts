@@ -38,11 +38,13 @@ import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
-import { authorTag } from './identity';
-import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
+import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
+import { authorTag, noteAccount } from './identity';
+import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
+import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -1199,7 +1201,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
-  locKey: () => locKeyOf(store.loc),
+  locKey: () => (store.accountLocked ? null : locKeyOf(store.loc)), // (another account's Drive project: not this one's)
   sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
@@ -2711,6 +2713,9 @@ const cloud = new CloudController({
 // Versions of Drive projects on the owner's Drive (#184, D-125): one window at a time per version (never two files).
 syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
+// The sign-in still being restored (a network that does not answer – #606): the account that stayed signed in.
+setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : wasSignedIn() ? lastAccount() : null));
+
 // Background sync status (outbox + connection) in the status bar.
 const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
@@ -3761,7 +3766,11 @@ window.setTimeout(() => {
   void pruneAll();
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
+cloud.subscribe(() => settingsAccountChanged()); // also „nobody“ answered for a sign-in being restored (#606)
 onAccountChange(() => {
+  noteAccount(); // each account its own name, sprints and settings of them (#606)
+  settingsAccountChanged();
+  sprintView.accountChanged();
   versionsDialog.refresh();
   scriptCheck.refresh(true); // the hidden findings belong to the account (D-123)
 });

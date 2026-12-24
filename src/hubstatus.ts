@@ -60,6 +60,22 @@ export function withHubStatus(map: Record<string, HubStatus>, key: string, s: Hu
   return out;
 }
 
+/**
+ * The key of a project's status as an account sees it (#606): files of this device are everyone's; a shared or Drive
+ * project's belongs to whoever opened it (`who` = `personSlot`, '' = the keys as before).
+ */
+export const statusKey = (who: string, key: string): string => (who && !key.startsWith('local:') ? `${who}|${key}` : key);
+
+/** The statuses `who` may see, by the projects' plain keys. */
+export function statusesOf(map: Record<string, HubStatus>, who: string): Record<string, HubStatus> {
+  const out: Record<string, HubStatus> = {};
+  for (const [k, s] of Object.entries(map)) {
+    if (k.startsWith('local:') || (!who && /^(drive|share):/.test(k))) out[k] = s;
+    else if (who && k.startsWith(`${who}|`)) out[k.slice(who.length + 1)] = s;
+  }
+  return out;
+}
+
 /** The distinct status names remembered (for the Hub's filter), sorted. */
 export function hubStatusNames(map: Record<string, HubStatus>): string[] {
   return [...new Set(Object.values(map).map((s) => s.n))].sort((a, b) => a.localeCompare(b, 'cs'));

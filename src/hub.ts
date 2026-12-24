@@ -32,7 +32,8 @@ import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { getSetting } from './settings';
-import { hubStatusNames } from './hubstatus';
+import { personSlot } from './accountkeys';
+import { hubStatusNames, statusesOf } from './hubstatus';
 
 export interface HubHost {
   cloud: CloudController;
@@ -737,7 +738,7 @@ export class ProjectsHub {
     open.addEventListener('click', () => void this.host.openFile());
     tools.append(search, open);
     // The script's status as this device last saw it (#348, D-174): only when some project has one.
-    const names = hubStatusNames(getSetting('hubStatus'));
+    const names = hubStatusNames(this.statuses());
     if (this.statusQ && !names.includes(this.statusQ)) this.statusQ = '';
     if (names.length) {
       const st = h('select', 'hub-input hub-status-filter');
@@ -770,15 +771,20 @@ export class ProjectsHub {
     this.renderLists();
   }
 
+  /** The scripts' statuses this account saw here. */
+  private statuses() {
+    return statusesOf(getSetting('hubStatus'), personSlot());
+  }
+
   private matches(s: string, key?: string | null): boolean {
     const q = this.query.trim().toLocaleLowerCase('cs');
-    if (this.statusQ && (!key || getSetting('hubStatus')[key]?.n !== this.statusQ)) return false;
+    if (this.statusQ && (!key || this.statuses()[key]?.n !== this.statusQ)) return false;
     return !q || s.toLocaleLowerCase('cs').includes(q);
   }
 
   /** The script's status at a project (#348, D-174), as this device remembers it; null = none. */
   private statusBadge(key: string | null | undefined): HTMLElement | null {
-    const map = getSetting('hubStatus');
+    const map = this.statuses();
     const st = key && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
     if (!st) return null;
     const b = h('span', 'hub-badge hub-status');
