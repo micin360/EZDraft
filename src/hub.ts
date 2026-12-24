@@ -162,8 +162,15 @@ export class ProjectsHub {
   private invites: Invitation[] = [];
   /** Messages shown above the invitations until the lists are drawn again (D-191). */
   private inviteMsg = '';
+  /** The accounts an answer to an invitation is being sent for (D-215: another account's never holds this one's). */
+  private answering = new Set<string | null>();
+  private get account(): string | null {
+    return this.host.cloud.user?.uid ?? null;
+  }
   /** An invitation is being answered (its buttons are disabled). */
-  private inviteBusy = false;
+  private get inviteBusy(): boolean {
+    return this.answering.has(this.account);
+  }
   /** Invitations answered (or found invalid) during this visit: never shown again by a late list (#560). */
   private answered = new Set<string>();
   /** When the invitations were last read because the window came back (#560: at most every 30 s). */
@@ -430,7 +437,8 @@ export class ProjectsHub {
     // A control without a name would lose the focus, a question open in a card its answer: drawn once it is left.
     this.redrawDue = this.pressed || (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
     // Said at once whatever keeps the lists; it stays while they do – and nothing moves under a press.
-    if (!this.pressed && (!this.redrawDue || this.cloudUnread())) this.paintNote();
+    // „Načítám…“ never stays once it is over.
+    if (!this.pressed && (!this.redrawDue || this.cloudUnread() || this.noteLoading)) this.paintNote();
     if (this.redrawDue) return false;
     // More of them may have the same name („Další akce“): the one in the same place.
     const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label && !e.closest('[hidden]'));
@@ -457,10 +465,16 @@ export class ProjectsHub {
     return this.noteEl.box;
   }
 
+  /** The note says „Načítám…“. */
+  private noteLoading = false;
+
   private paintNote() {
     if (!this.noteEl) return;
     const { box, text, again } = this.noteEl;
     const why = this.cloudUnread();
+    this.noteLoading = !!why && this.retrying;
+    // The focus never stays on what disappears: to the question open in a card, if there is one.
+    if (!why && box.contains(document.activeElement)) this.body.querySelector<HTMLElement>('.hub-lists .hub-backup-confirm button')?.focus();
     box.hidden = !why;
     if (!why) return;
     const { shared, invites } = this.cloudWhy;
@@ -1818,19 +1832,23 @@ export class ProjectsHub {
   /** „Přijmout“ / „Odmítnout“ (D-191): one at a time; the lists are read again (the project moves over). */
   private async answerInvite(v: Invitation, answer: 'joined' | 'declined') {
     if (this.inviteBusy) return;
-    this.inviteBusy = true;
+    const uid = this.account;
+    this.answering.add(uid);
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-invite .btn'))) b.disabled = true;
     let done = true;
+    let msg: string;
     try {
       await this.host.cloud.answerInvite(v.pid, answer);
-      this.inviteMsg = answer === 'joined' ? `Projekt „${v.title}“ je mezi sdílenými (Sdíleno se mnou).` : `Pozvánka do „${v.title}“ je odmítnutá.`;
+      msg = answer === 'joined' ? `Projekt „${v.title}“ je mezi sdílenými (Sdíleno se mnou).` : `Pozvánka do „${v.title}“ je odmítnutá.`;
     } catch (e) {
       // InviteGoneError (firestore.ts – not loaded here): its own message says why.
       done = e instanceof Error && e.name === 'InviteGoneError';
-      this.inviteMsg = done || (e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
+      msg = done || (e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Pozvánku se nepodařilo ${answer === 'joined' ? 'přijmout' : 'odmítnout'}: ${errMsg(e)}`;
     } finally {
-      this.inviteBusy = false;
+      this.answering.delete(uid);
     }
+    if (this.account !== uid) return; // another account now: nothing of it is shown or changed
+    this.inviteMsg = msg;
     // Answered (or no longer valid): its card goes at once (#560) – the other lists follow when read again.
     if (done) {
       this.answered.add(v.pid);
@@ -1846,19 +1864,22 @@ export class ProjectsHub {
 
   /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */
   private leaveMenu(card: HTMLElement, p: CloudProjectInfo) {
+    const uid = this.account;
+    const mine = () => this.account === uid;
     const leave = async () => {
+      if (!mine()) return;
       const unsent = await this.host.cloud.unsentFor(p.id).catch(() => 0);
       const warn = unsent ? '\n\nMáte u něj úpravy, které se kolegům ještě neodeslaly – po opuštění se už neodešlou (zůstanou jen v tomto zařízení). Počkejte s opuštěním, až budete připojení a úpravy se odešlou.' : '';
-      if (!(await ask(`Opustit projekt „${iso(cleanShortText(p.title, 120) || 'Bez názvu')}“? Zmizí vám ze seznamu a otevřít ho půjde jen s novou pozvánkou (nebo odkazem, je-li zapnutý).${warn}`, { ok: 'Opustit', cancel: 'Zrušit' }))) return;
+      if (!mine() || !(await ask(`Opustit projekt „${iso(cleanShortText(p.title, 120) || 'Bez názvu')}“? Zmizí vám ze seznamu a otevřít ho půjde jen s novou pozvánkou (nebo odkazem, je-li zapnutý).${warn}`, { ok: 'Opustit', cancel: 'Zrušit' })) || !mine()) return;
       try {
         await this.host.cloud.leaveShared(p.id);
       } catch (e) {
-        void notify((e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Projekt se nepodařilo opustit.\n${errMsg(e)}`);
+        if (mine()) void notify((e as Error | null)?.name === 'UnconfirmedError' ? (e as Error).message : `Projekt se nepodařilo opustit.\n${errMsg(e)}`);
       }
-      if (this.visible) void this.reload();
+      if (this.visible && mine()) void this.reload();
     };
     const items = () => [
-      { label: 'Otevřít', action: () => card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
+      { label: 'Otevřít', action: () => mine() && card.querySelector<HTMLButtonElement>('.hub-open')?.click() },
       { label: 'Opustit projekt…', danger: true, action: () => void leave() },
     ];
     const more = btn('hub-more', '⋯', `Další akce – ${p.title}`);
