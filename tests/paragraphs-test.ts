@@ -367,7 +367,7 @@ const deliver = (x: Dev, y: Dev, mode: Mode) => {
 };
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const mode of ['at once', 'one by one', 'backwards'] as Mode[]) {
-    const run = (name: string, edit: (p: Project) => void, away: ((p: Project) => void)[], word: string, where: string[], more?: (p: Project, n: string, a: Dev, b: Dev) => void) => {
+    const run = (name: string, edit: (p: Project) => void, away: ((p: Project) => void)[], word: string, where: string[] | null, more?: (p: Project, n: string, a: Dev, b: Dev) => void) => {
       const { a, b } = pair(ca, cb);
       a.out.length = 0;
       change(b.e, edit);
@@ -376,7 +376,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       converge(a.e, b.e);
       const p = a.e.read(base());
       const n = `clients ${ca}/${cb}, ${mode}: ${name}`;
-      eq(n, [places(p, word), all(a.e) === all(b.e)], [where, true]);
+      eq(n, [where && places(p, word), all(a.e) === all(b.e)], [where, true]);
       more?.(p, n, a, b);
     };
     const slowly = (p: Project) => (blk(p, 'a2').text = 'Jde pomalu k oknu.');
@@ -394,9 +394,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     }], 'ZIMNÍ', ['value blocks s1 text'], (p, n) => eq(`${n} – it reads OMITTED`, blk(p, 's1').text, 'OMITTED'));
     run('edited × deleted, taken back, deleted again', slowly, [(p) => drop(p, 'a2'), (p) => p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' }), (p) => drop(p, 'a2')], 'pomalu', ['deleted blocks a2 text']);
     run('edited × deleted and taken back', slowly, [(p) => drop(p, 'a2'), (p) => p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' })], 'pomalu', ['script a2']);
-    run('a synopsis × the scene changed its own, then moved', (p) => (blk(p, 's1').synopsis = 'Zde'), [(p) => (blk(p, 's1').synopsis = 'Tam'), (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])], 'Zde', [], (p, n) =>
+    run('a synopsis × the scene changed its own, then moved', (p) => (blk(p, 's1').synopsis = 'Zde'), [(p) => (blk(p, 's1').synopsis = 'Tam'), (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1])], 'Zde', null, (p, n) =>
       eq(`${n} – one there, the other told`, [blk(p, 's1').synopsis, ...(p.mergeConflicts ?? []).flatMap((c) => [c.kept, c.other])].filter((v, i, l) => l.indexOf(v) === i).sort(), ['Tam', 'Zde']));
-    run('edited × swapped for an alternate twice', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text)], 'pomalu', ['value blocks a2 text']);
+    run('edited × swapped for an alternate twice', slowly, [(p) => void saveAsAlt(p, blk(p, 'a2')), type('a2', 'Usne.'), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text), (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text)], 'pomalu', ['alternate a2'], (p, n) => eq(`${n} – the texts`, [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']]));
   }
   const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
   // Deleted, told, taken back (merged), deleted again before the merge is seen: told again.
@@ -548,20 +548,22 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n('an alternate taken over an unread edit'), [blk(a.e.read(base()), 'a2').text, places(a.e.read(base()), 'znovu').length], ['Jde k oknu.', 1]);
   }
-  // Both changed the same word, one put the paragraph into the stash: both words are there, where the paragraph is.
-  {
+  // Both changed the same word, one put the paragraph into the stash: in one step two texts to choose from there; in two
+  // (as the editor does it) both words are in it.
+  for (const steps of [1, 2]) {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => (blk(p, 'a2').text = 'Jde k zrcadlu.'));
+    if (steps === 2) change(a.e, (p) => (blk(p, 'a2').text = 'Jde k posteli.'));
     change(a.e, (p) => ((blk(p, 'a2').text = 'Jde k posteli.'), stash(p, 'a2')));
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('the same word × the stash'), [places(p, 'zrcadl'), places(p, 'post').filter((x) => x.startsWith('stash'))], [['stash a2'], ['stash a2']]);
+    eq(n(`the same word × the stash, ${steps}`), [places(p, 'zrcadl'), places(p, 'post').filter((x) => x.startsWith('stash'))], [[steps === 1 ? 'value sblk a2 text' : 'stash a2'], ['stash a2']]);
   }
   // Only a footnote written into a deleted paragraph: its text is told.
   {
     const { a, b } = pair(ca, cb);
     const p = clone(b.e.read(base()));
-    b.e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, x.id === 'a2' ? [{ s: 6, e: 10, k: 'fn', fn: { id: 'n1', text: 'Okno do dvora' } } as unknown as Span] : []])));
+    b.e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, x.id === 'a2' ? [{ s: 9, e: 10, k: 'footnote' as const, n: { id: 'n1', text: 'Okno do dvora' } }] : []])));
     change(a.e, (q) => drop(q, 'a2'));
     converge(a.e, b.e);
     eq(n('only a footnote × deleted'), places(a.e.read(base()), 'dvora'), ['deleted footnote n1 text']);

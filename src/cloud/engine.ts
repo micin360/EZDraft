@@ -1207,8 +1207,13 @@ export class SyncEngine {
               paras!.gone(m, b.id, thrown);
               if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
             }
-            applyLocalEdit(yt, shadow, b.text, spans);
-            if (thrown) paras!.back(b.id, yt);
+            if (thrown) {
+              // (All of it, also a letter both have: no character of the old text stands in the new one.)
+              yt.delete(0, yt.length);
+              if (spans) insertRuns(yt, 0, b.text, spans);
+              else if (b.text) yt.insert(0, b.text);
+              paras!.back(b.id, yt);
+            } else applyLocalEdit(yt, shadow, b.text, spans);
             this.shadowText.set(b.id, yt.toString());
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.

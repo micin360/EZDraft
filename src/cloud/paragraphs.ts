@@ -305,10 +305,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!g?.text || !(yt instanceof Y.Text)) return;
     const text = yt.toString();
     const ids = idsOf(yt);
-    for (let at = text.indexOf(g.text); at >= 0; at = text.indexOf(g.text, at + 1)) {
-      const [first, last] = [idAt(ids, at), idAt(ids, at + g.text.length - 1)];
-      if (first?.[0] === doc.clientID && first[1] >= since && last?.[0] === doc.clientID && last[1] >= since) return placed(g, yt, at);
+    // (A letter at its edge may be one that was there: the place with the most characters just written.)
+    let best = -1;
+    let most = 0;
+    for (let at = text.indexOf(g.text), n = 0; at >= 0 && n < 100; at = text.indexOf(g.text, at + 1), n++) {
+      let fresh = 0;
+      for (let i = at; i < at + g.text.length; i++) {
+        const x = idAt(ids, i);
+        if (x?.[0] === doc.clientID && x[1] >= since) fresh++;
+      }
+      if (fresh > most) [best, most] = [at, fresh];
     }
+    if (best >= 0) placed(g, yt, best);
   };
   /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again). */
   const back = (id: string, yt: unknown) => {
