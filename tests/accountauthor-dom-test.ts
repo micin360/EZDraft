@@ -55,6 +55,7 @@ const start = () => setAccountSource(() => (user ? { uid: user.uid, name: nameOf
 const signIn = (u: User | null) => {
   user = u;
   setCurrentAccount(u?.uid ?? null);
+  if (u) localStorage.setItem('aidraft.notify.uid', u.uid); // (cloud/notifysync.ts – the last account)
   noteAccount();
   settingsAccountChanged();
   changes();
@@ -262,6 +263,13 @@ signIn(B);
   signIn(B);
   type(140);
   eq('signed out after A: still A’s', [words(DAILY_KEY), words(`${DAILY_KEY}:uB`)], [[35], [5]]);
+  signIn(null);
+  type(147);
+  signIn(A);
+  eq('signed out after B: still B’s', [words(DAILY_KEY), words(`${DAILY_KEY}:uB`), personSlot()], [[35], [12], '']);
+  signIn(B);
+  signIn(null);
+  eq('… whose keys apply', personSlot(), 'uB');
 }
 
 // ---- the sprints, per person
