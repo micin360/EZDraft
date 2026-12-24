@@ -49,7 +49,7 @@ export interface MergeItem {
    * version and in the branch (`main` / `branch` = their texts together), and those the branch changed (`alts`: what
    * „Obojí“ keeps as alternates).
    */
-  parts?: { main: Block[]; branch: Block[]; alts: Block[] };
+  parts?: { main: Block[]; branch: Block[]; alts: Block[]; away?: boolean };
 }
 
 export interface MergePlan {
@@ -190,17 +190,40 @@ function lis(seq: readonly number[]): Set<number> {
   return out;
 }
 
-/** Inserts `b` after the nearest paragraph before it in `order` (ids) that `out` has; none = at the start. */
+/** Inserts `b` after the nearest paragraph before it in `order` (ids) that `out` has in that order; none = at the start. */
 function insertAfterPrev(out: Block[], order: readonly string[], b: Block): void {
-  const at = order.indexOf(b.id);
-  for (let i = at - 1; i >= 0; i--) {
-    const j = out.findIndex((x) => x.id === order[i]);
-    if (j >= 0) {
-      out.splice(j + 1, 0, b);
+  const at = new Map(out.map((x, i) => [x.id, i]));
+  // Never after one that moved away: the text would go with it.
+  const common = order.flatMap((id) => (id !== b.id && at.has(id) ? [at.get(id)!] : []));
+  const kept = lis(common);
+  const before = order.slice(0, order.indexOf(b.id)).filter((id) => at.has(id)).length;
+  for (let k = before - 1; k >= 0; k--)
+    if (kept.has(k)) {
+      out.splice(common[k] + 1, 0, b);
       return;
     }
-  }
   out.unshift(b);
+}
+
+/** `text` (both with single spaces) has `part`; a short one only as whole words („Ne“ is not in „Nevím“). */
+function hasText(text: string, part: string): boolean {
+  if (part.length >= 8) return text.includes(part);
+  const letter = (c: string | undefined) => !!c && /[\p{L}\p{N}]/u.test(c);
+  for (let i = part ? text.indexOf(part) : -1; i >= 0; i = text.indexOf(part, i + 1)) {
+    const end = i + part.length;
+    if (!(letter(part[0]) && letter(text[i - 1])) && !(letter(part[part.length - 1]) && letter(text[end]))) return true;
+  }
+  return false;
+}
+
+/** The nearest paragraph before `id` in `own` (in its order) that `other` has too. */
+function prevIn(own: ReadonlyMap<string, Block>, id: string, other: ReadonlyMap<string, Block>): string | undefined {
+  let prev: string | undefined;
+  for (const x of own.keys()) {
+    if (x === id) return prev;
+    if (other.has(x)) prev = x;
+  }
+  return undefined;
 }
 
 /**
@@ -281,17 +304,44 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const wholes: { ids: string[]; item: Omit<MergeItem, 'key' | 'scene' | 'sceneId'> }[] = [];
   const inWhole = new Set<string>();
   const joined = (l: readonly Block[]): Block | undefined => (l.length ? { ...l[0], text: l.map((x) => x.text).join('\n') } : undefined);
-  // Joined in one version: a paragraph it lacks whose text is in the nearest one before it that it kept. The merge has
-  // no region for it when the other version moved a part (or the types differ), the same thing (text twice or lost).
+  // Text one version moved over a paragraph's edge: joined into the nearest paragraph before that it kept, cut out or
+  // pasted into a new one. The merge has no region for it when the types differ or a part moved, the same thing (text
+  // twice or lost).
   const flat0 = (t: string | undefined) => (t ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
   const joins: string[][] = [];
-  for (const own of [Br, M])
+  const news = [new Set<string>(), new Set<string>()];
+  const baseText = b0.blocks.map((x) => flat0(x.text));
+  [Br, M].forEach((own, side) => {
+    const text = new Map([...own].map(([id, x]) => [id, flat0(x.text)]));
+    const added = [...own.values()].filter((x) => !inBase.has(x.id) && text.get(x.id));
+    const pair = (n: Block, id: string) => {
+      joins.push([n.id, id]);
+      news[side].add(n.id);
+    };
     b0.blocks.forEach((x, i) => {
-      const gone = flat0(x.text);
-      if (own.has(x.id) || !gone) return;
-      const into = b0.blocks.slice(0, i).reverse().find((y) => own.has(y.id));
-      if (into && flat0(own.get(into.id)!.text).includes(gone) && !flat0(into.text).includes(gone)) joins.push([into.id, x.id]);
+      const was = baseText[i];
+      if (!was) return;
+      const cur = text.get(x.id);
+      if (cur !== undefined) {
+        // Cut out: a new paragraph with what this one lost.
+        if (cur === was) return;
+        const rest = was.startsWith(cur) ? was.slice(cur.length).trim() : was.endsWith(cur) ? was.slice(0, was.length - cur.length).trim() : '';
+        for (const n of added) if ((hasText(was, text.get(n.id)!) && !hasText(cur, text.get(n.id)!)) || (rest && hasText(text.get(n.id)!, rest))) pair(n, x.id);
+        return;
+      }
+      // A name deleted with its line is not joined into a paragraph that mentions it.
+      const next = b0.blocks[i + 1];
+      const cue = x.type === 'character' || x.type === 'parenthetical';
+      const k = b0.blocks.slice(0, i).findLastIndex((y) => own.has(y.id));
+      const into = k >= 0 ? text.get(b0.blocks[k].id)! : '';
+      if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) joins.push([b0.blocks[k].id, x.id]);
+      else if (!cue) {
+        // Cut and pasted as a new one: a short text only beside its place.
+        const n = added.find((y) => hasText(text.get(y.id)!, was) && (was.split(' ').length > 2 || prevIn(own, y.id, inBase) === b0.blocks[k]?.id));
+        if (n) pair(n, x.id);
+      }
     });
+  });
   // Those with a paragraph in common are one.
   const sets: Set<string>[] = [];
   for (const own of [...rp.regions.map((r) => [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])])]), ...rp.deleted.map((d) => [d.k, ...d.ids]), ...joins]) {
@@ -305,7 +355,9 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const spansB = groupMarks(b0.textMarks);
   const spansV = groupMarks(branch.textMarks);
   for (const ids of sets) {
-    if (![...ids].some((id) => conflicts.has(id))) continue;
+    // Also a text each version put into a new paragraph of its own: it would be there twice.
+    const twice = news.every((s) => merged.blocks.some((x) => s.has(x.id) && ids.has(x.id)));
+    if (!twice && ![...ids].some((id) => conflicts.has(id))) continue;
     const mains = main.blocks.filter((x) => ids.has(x.id)).map(clone);
     const merged0 = new Map(merged.blocks.map((x) => [x.id, x]));
     // The branch's paragraphs: their text and type, the rest (synopsis, colour …) as merged.
@@ -313,7 +365,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     if (!mains.length && !theirs.length) continue;
     // What the branch changed: a text, a type, or only the formatting and footnotes.
     const sameAs = (x: Block, o: Block | undefined) => !!o && o.text === x.text && o.type === x.type;
-    const alts = theirs.filter((x) => x.text.trim() && (!sameSpans(spansV.get(x.id), spansB.get(x.id)) || !(sameAs(x, M.get(x.id)) || sameAs(x, inBase.get(x.id)))));
+    const alts = theirs.filter((x) => x.text.trim() && (!sameSpans(spansV.get(x.id), spansB.get(x.id)) || !(mains.some((m) => sameAs(x, m)) || sameAs(x, inBase.get(x.id)))));
     // In the places the merge gave the parts (never behind the paragraph before, which may have moved).
     const own0 = new Map(mains.map((x) => [x.id, x]));
     merged.blocks = merged.blocks.filter((x) => !ids.has(x.id) || own0.has(x.id)).map((x) => (own0.has(x.id) ? clone(own0.get(x.id)!) : x));
@@ -325,8 +377,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       if (main.revisions.marks[id]) merged.revisions.marks[id] = clone(main.revisions.marks[id]);
       else delete merged.revisions.marks[id];
     }
+    // The branch's text is elsewhere than the paragraph was: „Z větve“ puts it there, not in the main version's place.
+    const first = b0.blocks.find((x) => ids.has(x.id));
+    const out = (own: ReadonlyMap<string, Block>) => new Map([...own].filter(([id]) => !ids.has(id)));
+    const away = !!first && !!theirs.length && prevIn(Br, theirs[0].id, out(inBase)) !== prevIn(inBase, first.id, out(Br));
     const conflict: ConflictKind = !mains.length ? 'mainDeleted' : !theirs.length ? 'branchDeleted' : 'both';
-    wholes.push({ ids: [...ids], item: { id: (mains[0] ?? theirs[0]).id, kind: 'conflict', conflict, main: joined(mains), branch: joined(theirs), parts: { main: mains, branch: theirs, alts } } });
+    wholes.push({ ids: [...ids], item: { id: (mains[0] ?? theirs[0]).id, kind: 'conflict', conflict, main: joined(mains), branch: joined(theirs), parts: { main: mains, branch: theirs, alts, ...(away ? { away } : {}) } } });
   }
   const handled = new Set<string>();
   for (const c of report.found) {
@@ -483,7 +539,7 @@ export function planAgain(base: Project, main: Project, branch: Project, name: s
   const back = stale === 'undone';
   const ask = stale && plan.other.length ? otherChanges(plan.main, plan.result).filter((x) => !back || (x !== MARKS_PART && x !== ALTS_PART)) : [];
   if (!ask.length || again) return { plan, ask };
-  const from = partBase(base, branch);
+  const from = partBase(base, branch, plan.items);
   if (back) {
     if (base.alts) from.alts = clone(base.alts);
     else delete from.alts;
@@ -642,7 +698,7 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
           const at = mains.length ? out.findIndex((x) => x.id === mains[0].id) : -1;
           theirs.forEach((b, i) => {
             if (out.some((x) => x.id === b.id)) replace(b);
-            else if (i === 0 && at >= 0) out.splice(at, 0, clone(b));
+            else if (i === 0 && at >= 0 && !it.parts!.away) out.splice(at, 0, clone(b));
             else insertAfterPrev(out, branchOrder, clone(b));
             setMarks(b.id, plan.branch);
           });

@@ -582,6 +582,70 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       }
       eq(`#580: three paragraphs, ${n} combinations – each once (${bad.length} wrong)`, bad.filter((_, i) => i % Math.ceil(bad.length / 25) === 0), []);
     }
+    {
+      // Text moved over a paragraph's edge into a new paragraph (another type, elsewhere, joined with the next one,
+      // cut and pasted), the other version moved, changed or did the same: each once with every combination of choices.
+      const src = () => [B('v1', 'action', 'Anna přijde. Karel odejde.'), B('v3', 'action', 'Petr tady mlčí.')];
+      const put = (l: Block[], end: Block[] = []) => {
+        const p = clone(b0);
+        p.blocks = [p.blocks[0], ...clone(l), ...p.blocks.slice(4), ...clone(end)];
+        return normalizeProject(p);
+      };
+      const makes: Record<string, (n: string) => Project> = {
+        'jiný typ': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
+        'část na konec': (n) => put([B('v1', 'action', 'Anna přijde.'), src()[1]], [B(n, 'action', 'Karel odejde.')]),
+        'do nového s dalším': (n) => put([B('v1', 'action', 'Anna přijde.'), B(n, 'action', 'Karel odejde. Petr tady mlčí.')]),
+        'vyjmuto a vloženo': (n) => put([src()[0]], [B(n, 'action', 'Petr tady mlčí.')]),
+      };
+      const others: Record<string, Project> = {};
+      for (const moved of [[], ['v1'], ['v3']])
+        for (const edit of ['', 'v1', 'v3']) {
+          const l = src().map((x) => (x.id === edit ? { ...x, text: x.text.replace(/ \S+\.$/, ' tančí.') } : x));
+          others[`přesun ${moved.join('+')} úprava ${edit}`] = put(l.filter((x) => !moved.includes(x.id)), l.filter((x) => moved.includes(x.id)));
+        }
+      for (const [k, f] of Object.entries(makes)) others[`také ${k}`] = f('nO');
+      const bad: string[] = [];
+      let n = 0;
+      for (const [mn, f] of Object.entries(makes))
+        for (const [on, o] of Object.entries(others))
+          for (const side of ['větev', 'hlavní']) {
+            const [pm, pv] = side === 'větev' ? [o, f('nX')] : [f('nX'), o];
+            const p = plan(put(src()), pm, pv);
+            let combos: Record<string, Choice>[] = [{}];
+            for (const it of p.items) combos = combos.flatMap((c) => choicesOf(it).map((x) => ({ ...c, [it.key]: x })));
+            for (const c of combos) {
+              n++;
+              const r = pick(p, c);
+              const got = words(r.blocks);
+              const say = (why: string) => bad.push(`${mn} (${side}), druhá ${on}, ${JSON.stringify(c)}: ${why} – „${got}“`);
+              const w1 = ['Anna', 'Karel', 'Petr'].filter((x) => got.split(x).length !== 2);
+              if (w1.length) say(w1.join(' '));
+              if (Object.values(c).every((x) => x === 'main' || x === 'reject') && ids(r).join(' ') !== ids(pm).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
+              const one = p.items.length === 1 && p.items[0].parts && c[p.items[0].key] === 'branch';
+              if (one && on.startsWith('přesun  ') && side === 'větev' && ids(r).join(' ') !== ids(pv).join(' ')) say(`pořadí ${ids(r).join(' ')}`);
+            }
+          }
+      eq(`#580: text moved into a new paragraph, ${n} combinations (${bad.length} wrong)`, bad.filter((_, i) => i % Math.ceil(bad.length / 25) === 0), []);
+    }
+    {
+      // A name mentioned in the paragraph before is not joined into it: deleted with its line.
+      const cu = () => {
+        const p = clone(b0);
+        p.blocks = [p.blocks[0], B('a1', 'action', 'Dveře se otevřou.'), B('c1', 'character', 'PETR'), B('d1', 'dialogue', 'Ahoj.'), ...p.blocks.slice(4)];
+        return normalizeProject(p);
+      };
+      const [pm, pv] = [cu(), cu()];
+      set(pm, 'a1', 'Dveře se zavřou.');
+      set(pv, 'a1', 'Dveře se otevřou a vejde PETR.');
+      pv.blocks = pv.blocks.filter((x) => x.id !== 'c1' && x.id !== 'd1');
+      eq('#580: a name deleted with its line', ids(pick(plan(cu(), pm, pv), {})).slice(0, 3), ['s1', 'a1', 'a2']);
+      // The paragraph kept against its deletion stays where it was, not after a neighbour the branch moved away.
+      const [km, kv] = [clone(b0), clone(b0)];
+      set(km, 'a2', 'Nikdo se neozve.');
+      kv.blocks = kv.blocks.filter((x) => x.id !== 'a2');
+      kv.blocks.push(...kv.blocks.splice(kv.blocks.findIndex((x) => x.id === 'd1'), 1));
+      eq('#580: kept in its place, the neighbour moved away', ids(pick(plan(b0, km, kv), {})), ['s1', 'a1', 'c1', 'a2', 's2', 'a3', 'd1']);
+    }
     // The place: where the main version has the paragraph – after its own new one before it.
     {
       const pm = wrap([B('nM', 'action', 'Nový z hlavní.'), ...two('Anna zpívá.', 'Karel odejde.')]);
