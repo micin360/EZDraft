@@ -218,7 +218,7 @@ export class Ancestors {
     const gone: string[] = [];
     // Down to nine tenths, so a full store is not trimmed at every edit.
     const over = () => this.rows.size > ANC_MAX * 0.9 || this.chars > ANC_CHARS * 0.9;
-    for (const pass of ['typing', 'own', 'any'] as const) // (a series is one edit, whoever wrote it) {
+    for (const pass of ['typing', 'own', 'any'] as const) { // (a series is one edit, whoever wrote it)
       const last = new Map<string, number>();
       for (const [id, r] of this.rows) {
         if (!over()) break;
