@@ -12,7 +12,7 @@
  * state is the device's only; it is merged when it can be. The device's marks belong to one account
  * (ACCOUNT_KEY): another account signing in on the same device starts from its own marks, never the previous one's.
  */
-import { cleanState, mergeStates, sameSync, syncable, syncPart, type NotifyState, type ProjState } from '../notify';
+import { cleanState, mergeProj, mergeStates, sameSync, syncable, syncPart, type NotifyState, type ProjState } from '../notify';
 
 export const STATE_KEY = 'aidraft.notify.state';
 /** Notifications opened one by one on this device (never synchronised – only the read marks are). */
@@ -108,6 +108,30 @@ export class NotifyStore {
   ensure(key: string, s: ProjState) {
     if (this.state[key]) return;
     this.state = { ...this.state, [key]: s };
+    this.storeLocal();
+  }
+
+  /**
+   * The state kept under another key of the same project goes to `to` (it was shared, it got an id, its file
+   * moved – #591); `from` keeps its own. `same`: it was that project's state until now – merged; else only a
+   * project without a real state yet takes it.
+   */
+  carry(from: string, to: string, same: boolean) {
+    const a = this.state[from];
+    const b = this.state[to];
+    if (!a || from === to || (!same && b && (b.t > 0 || a.t === 0))) return;
+    const next = same ? mergeProj(b, a)! : a;
+    if (b && next.r === b.r && next.m === b.m && next.t === b.t) return;
+    if (next.t > 0) return this.set(to, next);
+    this.state = { ...this.state, [to]: next };
+    this.storeLocal();
+  }
+
+  /** Forgets a key of this device's file (nothing is there any more). */
+  drop(key: string) {
+    if (!this.state[key]) return;
+    const { [key]: _gone, ...rest } = this.state;
+    this.state = rest;
     this.storeLocal();
   }
 

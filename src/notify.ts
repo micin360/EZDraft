@@ -116,7 +116,7 @@ const MUTES: readonly MuteLevel[] = ['all', 'mine', 'none'];
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const okTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= MAX_TIME;
 const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']);
-/** A key of a project: `p:` its own id, `s:` a shared project, `d:` a Drive file, `l:` a file on this device. */
+/** A key of a project (notifyKeys, projectkey.ts): `s:` a shared project, `p:` its own id, `d:` a Drive file, `l:` a file on this device. */
 const KEY_RE = /^[psdl]:.{1,600}$/s;
 
 /** A stored or downloaded state (anything may be there): the valid entries, at most STATE_MAX (the newest changes). */
@@ -167,15 +167,6 @@ export function sameSync(a: NotifyState, b: NotifyState): boolean {
   const kx = Object.keys(x);
   if (kx.length !== Object.keys(y).length) return false;
   return kx.every((k) => y[k] && y[k].r === x[k].r && y[k].m === x[k].m && y[k].t === x[k].t);
-}
-
-/** The key of a project: its own id (D-163), else the shared one, else where it is (a Drive file / this device's file); null = unsaved. */
-export function projectKey(p: Pick<Project, 'meta' | 'share'>, pid: string | null, loc: string | null): string | null {
-  if (pid) return `p:${pid}`;
-  if (p.share?.pid) return `s:${p.share.pid}`;
-  if (loc?.startsWith('drive:')) return `d:${loc.slice(6)}`;
-  if (loc) return `l:${loc}`;
-  return null;
 }
 
 /** Unread: after the read mark and not opened one by one on this device. */

@@ -32,6 +32,7 @@ let project: Project = newProject([
 ]);
 const said: string[] = [];
 let readOnly = false;
+let mtKey = 'local:test-project';
 let changes = 0;
 const root = document.createElement('div');
 const bar = document.createElement('div');
@@ -49,7 +50,7 @@ const view = new TranslationView(
     sourceLang: () => 'cs',
     openBlock: () => {},
     exportTranslation: () => {},
-    projectKey: () => 'local:test-project',
+    projectKey: () => mtKey,
   },
   bar,
 );
@@ -175,6 +176,23 @@ g.__TAURI_INTERNALS__ = {
   await settle(50);
   await p;
   eq('Smazat klíč: out of the keychain', keychain.has('translate'), false);
+}
+
+// ---- the project saved or shared while waiting (another key, #591): still the same one, the answer used
+{
+  keychain.set('translate', FAKE_KEY);
+  let release = () => {};
+  hold = new Promise<void>((r) => (release = r));
+  const run = view.machineTranslate('a2');
+  await settle(50);
+  await submit();
+  mtKey = 'share:S1';
+  release();
+  hold = null;
+  await run;
+  eq('the key changed meanwhile: not „another project“', /jiný projekt/.test(last()), false);
+  mtKey = 'local:test-project';
+  view.undo();
 }
 
 // ---- another project while waiting: the answer dropped
