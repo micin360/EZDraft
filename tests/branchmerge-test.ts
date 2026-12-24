@@ -417,7 +417,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const fa = clone(b0);
     fa.alts = [{ id: 'x9', b: 'a1', type: 'action', text: 'Nová.', at: 1, o: 0 }];
     fa.meta.title = 'Jiný název';
-    eq('#580: undone – the branch\'s first alternate comes', planAgain(b0, clone(b0), fa, 'V', 'undone', false).plan.result.alts?.map((x) => x.id), ['x9']);
+    eq('#580: undone – the branch\'s first alternate comes', planAgain(b0, { ...clone(b0), alts: [] }, fa, 'V', 'undone', false).plan.result.alts?.map((x) => x.id), ['x9']);
     eq('#580: not written – alternates are asked about too', planAgain(b1, clone(b1), sw, 'V', 'unwritten', false).ask, ['Alternativy odstavců']);
   }
   {
@@ -482,8 +482,19 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     let rows = 0;
     for (const [bn, bb] of Object.entries(bases))
       for (const [mn, mb] of Object.entries(makes('zpívá')))
-        for (const [vn, vb] of Object.entries(makes('tančí'))) {
-          const [pb, pm, pv] = [wrap(bb), wrap(mb), wrap(vb)];
+        for (const [vn0, vb] of Object.entries(makes('tančí')))
+        for (const deco of ['', 'nový před', 'nový mezi', 'soused na konec', 'celé na konec', 'poznámka pod čarou']) {
+          // The first paragraph after the heading is the neighbour before.
+          const near = (l: Block[]) => wrap([B('w', 'action', 'Soused.'), ...l]);
+          const [pb, pm, pv] = [near(bb), near(mb), near(vb)];
+          const vn = `${vn0}${deco ? ` + ${deco}` : ''}`;
+          const at = pv.blocks.findIndex((x) => x.id === 'v1');
+          if (deco && at < 0) continue;
+          if (deco === 'nový před') pv.blocks.splice(at, 0, B('nV', 'action', 'Nový z větve.'));
+          if (deco === 'nový mezi') pv.blocks.splice(at + 1, 0, B('nV', 'action', 'Nový z větve.'));
+          if (deco === 'soused na konec') pv.blocks.push(...pv.blocks.splice(1, 1));
+          if (deco === 'celé na konec') pv.blocks.push(...pv.blocks.splice(at, vb.length));
+          if (deco === 'poznámka pod čarou') pv.textMarks = [{ blockId: 'v1', start: 3, end: 4, kind: 'footnote', note: { id: 'fn1', text: 'Pozn.' } }];
           const p = plan(pb, pm, pv);
           for (const how of ['main', 'both', 'branch'] as const) {
             rows++;
@@ -506,9 +517,33 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
             // Nobody deleted it and it is not there.
             if (mb.length && vb.length) for (const name of ['Anna', 'Karel']) if (!got.includes(name)) bad(`chybí ${name}`);
             if (notMerged(p, ch, r, r).length) bad('falešný poplach');
+            const order = r.blocks.map((x) => x.id).join(' ');
+            // A whole taken from the branch and nothing new or moved in the main version: the branch's order.
+            if (how === 'branch' && p.items.some((x) => x.parts) && mb.length && vb.length && order !== pv.blocks.map((x) => x.id).join(' ')) bad(`pořadí ${order}`);
+            // The branch's new paragraph stays before the paragraph it was written before.
+            if (deco === 'nový před' && how === 'both' && mb.length && !order.includes('nV v1')) bad(`pořadí ${order}`);
+            // A footnote is in the script or with an alternate (else named among the parts merged by themselves).
+            if (deco === 'poznámka pod čarou' && how !== 'main' && mb.length && !JSON.stringify([r.textMarks ?? [], r.alts ?? []]).includes('fn1')) bad('chybí poznámka pod čarou');
+            // „Only as an alternate“ is said only when there is one.
+            for (const x of p.items) if (outcomeOf(x, usedChoices(p, ch).get(x.key)!) === 'alt' && !(r.alts ?? []).length) bad('ohlášená alternativa není');
           }
         }
     eq(`#580: split / joined paragraphs, ${rows} rows`, wrong, []);
+    {
+      // Joined in the branch, the joined one moved in the main version: never twice.
+      const [pb, pm, pv] = [wrap(bases.dva), wrap(bases.dva), wrap(bases.jeden)];
+      pm.blocks.push(...pm.blocks.splice(2, 1));
+      const p = plan(pb, pm, pv);
+      const count = (c: Choice) => words(applyMerge(p, new Map(p.items.map((x) => [x.key, c]))).blocks).split('Karel').length - 1;
+      eq('#580: joined in the branch, moved in main – once with every choice', [kinds(p), count('both'), count('main'), count('branch')], [['conflict/both:v1'], 1, 1, 1]);
+    }
+    // The place: where the main version has the paragraph – after its own new one before it.
+    {
+      const pm = wrap([B('nM', 'action', 'Nový z hlavní.'), ...two('Anna zpívá.', 'Karel odejde.')]);
+      const p = plan(wrap(bases.jeden), pm, wrap(one('Anna tančí. Karel odejde.')));
+      const r = applyMerge(p, new Map(p.items.map((x) => [x.key, 'branch' as Choice])));
+      eq('#580: the branch\'s paragraph at the place of the main version\'s', [kinds(p), ids(r).slice(0, 4), text(r, 'v1')], [['conflict/both:v1'], ['s1', 'nM', 'v1', 'a2'], 'Anna tančí. Karel odejde.']);
+    }
   }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }

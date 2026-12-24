@@ -136,10 +136,11 @@ const MARKS_PART = 'Formátování a poznámky pod čarou';
 const ALTS_PART = 'Alternativy odstavců';
 
 /** The parts the branch changed since its base (the text of the script is the preview's own). */
-export function otherChanges(base: Project, branch: Project): string[] {
+export function otherChanges(base: Project, branch: Project, decided: ReadonlySet<string> = new Set()): string[] {
   const out = PARTS.filter(([, f]) => JSON.stringify(f(base)) !== JSON.stringify(f(branch))).map(([label]) => label);
   // Merged without a line in the preview: said too, never „nothing new“ (#580).
   const same = sameParagraphs(base, branch);
+  for (const id of decided) same.delete(id);
   if (keptMarks(base, same) !== keptMarks(branch, same)) out.push(MARKS_PART);
   if (JSON.stringify(base.alts ?? []) !== JSON.stringify(branch.alts ?? [])) out.push(ALTS_PART);
   return out;
@@ -278,17 +279,36 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const wholes: { ids: string[]; item: Omit<MergeItem, 'key' | 'scene' | 'sceneId'> }[] = [];
   const inWhole = new Set<string>();
   const joined = (l: readonly Block[]): Block | undefined => (l.length ? { ...l[0], text: l.map((x) => x.text).join('\n') } : undefined);
-  for (const own of [...rp.regions.map((r) => [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])])]), ...rp.deleted.map((d) => [d.k, ...d.ids])]) {
+  // Joined in the branch, the joined one moved in the main version: no region of the merge, the same thing (text twice).
+  const flat0 = (t: string | undefined) => (t ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const joins: string[][] = [];
+  for (const [id, kind] of conflicts) {
+    const gone = flat0(inBase.get(id)?.text);
+    if (kind !== 'branchDeleted' || !gone) continue;
+    for (let k = b0.blocks.findIndex((x) => x.id === id) - 1; k >= 0; k--) {
+      const pid = b0.blocks[k].id;
+      if (!Br.has(pid)) continue;
+      if (M.has(pid) && flat0(Br.get(pid)!.text).includes(gone) && !flat0(b0.blocks[k].text).includes(gone)) joins.push([pid, id]);
+      break;
+    }
+  }
+  const spansB = groupMarks(b0.textMarks);
+  const spansV = groupMarks(branch.textMarks);
+  for (const own of [...rp.regions.map((r) => [r.k, ...r.absorbed, ...r.segs.flatMap((x) => [x.id, ...(x.drop ? [x.drop] : [])])]), ...rp.deleted.map((d) => [d.k, ...d.ids]), ...joins]) {
     const ids = new Set(own);
-    if (![...ids].some((id) => conflicts.has(id))) continue;
+    if (own.some((id) => inWhole.has(id)) || ![...ids].some((id) => conflicts.has(id))) continue;
     const mains = main.blocks.filter((x) => ids.has(x.id)).map(clone);
     const merged0 = new Map(merged.blocks.map((x) => [x.id, x]));
     // The branch's paragraphs: their text and type, the rest (synopsis, colour …) as merged.
     const theirs = branch.blocks.filter((x) => ids.has(x.id)).map((x) => ({ ...clone(M.has(x.id) ? (merged0.get(x.id) ?? x) : x), id: x.id, text: x.text, type: x.type }));
     if (!mains.length && !theirs.length) continue;
-    const alts = theirs.filter((x) => x.text.trim() && x.text !== M.get(x.id)?.text && !(inBase.get(x.id)?.text === x.text && inBase.get(x.id)?.type === x.type));
-    merged.blocks = merged.blocks.filter((x) => !ids.has(x.id));
-    for (const m of mains) insertAfterPrev(merged.blocks, mainOrder, clone(m));
+    // What the branch changed: a text, a type, or only the formatting and footnotes.
+    const sameAs = (x: Block, o: Block | undefined) => !!o && o.text === x.text && o.type === x.type;
+    const alts = theirs.filter((x) => x.text.trim() && (!sameSpans(spansV.get(x.id), spansB.get(x.id)) || !(sameAs(x, M.get(x.id)) || sameAs(x, inBase.get(x.id)))));
+    // In the places the merge gave the parts (never behind the paragraph before, which may have moved).
+    const own0 = new Map(mains.map((x) => [x.id, x]));
+    merged.blocks = merged.blocks.filter((x) => !ids.has(x.id) || own0.has(x.id)).map((x) => (own0.has(x.id) ? clone(own0.get(x.id)!) : x));
+    for (const m of mains) if (!merged.blocks.some((x) => x.id === m.id)) insertAfterPrev(merged.blocks, mainOrder, clone(m));
     for (const id of ids) {
       inWhole.add(id);
       conflicts.delete(id);
@@ -366,16 +386,17 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     push(w.item, at ?? posAfter(branchOrder, w.item.id), at === undefined ? w.item.branch : undefined, at === undefined ? branchOrder.indexOf(w.item.id) : 0);
   }
   // Moves: paragraphs both have, out of the main version's order (the longest common order stays).
-  const common = main.blocks.filter((m) => RI.has(m.id) && !inWhole.has(m.id) && conflicts.get(m.id) !== 'branchDeleted');
+  const common = main.blocks.filter((m) => RI.has(m.id) && conflicts.get(m.id) !== 'branchDeleted' && !(inWhole.has(m.id) && !Br.has(m.id)));
+  const isCon = (id: string) => conflicts.has(id) || inWhole.has(id);
   // A paragraph in conflict last: of two that changed places it is the moved one – decided with its own choice (#580).
-  const free = common.map((m, k) => ({ k, at: RI.get(m.id)!, con: conflicts.has(m.id) }));
+  const free = common.map((m, k) => ({ k, at: RI.get(m.id)!, con: isCon(m.id) }));
   const plain0 = free.filter((x) => !x.con);
   const long = lis(plain0.map((x) => x.at));
   const keep = new Set(plain0.filter((_, i) => long.has(i)).map((x) => x.k));
   for (const x of free) if (x.con && free.every((y) => !keep.has(y.k) || y.k < x.k === y.at < x.at)) keep.add(x.k);
   common.forEach((m, k) => {
     if (keep.has(k)) return;
-    const con = conflicts.has(m.id) && items.find((x) => x.id === m.id && x.kind === 'conflict');
+    const con = isCon(m.id) && items.find((x) => x.kind === 'conflict' && (x.id === m.id || !!x.parts?.main.some((y) => y.id === m.id)));
     if (con) con.moved = true;
     else push({ id: m.id, kind: 'move', main: m, branch: R[RI.get(m.id)!] }, RI.get(m.id)!);
   });
@@ -420,7 +441,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   return {
     result: merged,
     items: items.map(({ pos: _pos, ord: _ord, ...it }) => it),
-    other: otherChanges(base, branch),
+    other: otherChanges(base, branch, inWhole),
     otherConflicts: found.length,
     report,
     main,
@@ -494,7 +515,7 @@ export type Outcome = 'script' | 'alt' | 'main';
 export function outcomeOf(it: MergeItem, c: Choice): Outcome {
   if (c === 'accept' || c === 'branch') return 'script';
   // „Obojí“ of a paragraph the branch deleted has no text of the branch: the main version's stays.
-  return c === 'both' && it.conflict !== 'branchDeleted' ? 'alt' : 'main';
+  return c === 'both' && it.conflict !== 'branchDeleted' && !(it.parts && !it.parts.alts.length) ? 'alt' : 'main';
 }
 
 /** The paragraph an alternate of a part goes to: its own when the main version has it, else the first of the whole. */
@@ -603,13 +624,22 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
         const { main: mains, branch: theirs } = it.parts;
         if (c === 'branch') {
           const at = mains.length ? out.findIndex((x) => x.id === mains[0].id) : -1;
-          for (const m of mains) remove(m.id);
           theirs.forEach((b, i) => {
-            if (i === 0 && at >= 0) out.splice(at, 0, clone(b));
+            if (out.some((x) => x.id === b.id)) replace(b);
+            else if (i === 0 && at >= 0) out.splice(at, 0, clone(b));
             else insertAfterPrev(out, branchOrder, clone(b));
             setMarks(b.id, plan.branch);
           });
-        } else if (c === 'both') for (const b of it.parts.alts) alt(b, altPlace(it, b));
+          for (const m of mains) if (!theirs.some((b) => b.id === m.id)) remove(m.id);
+          continue;
+        }
+        if (c === 'both') for (const b of it.parts.alts) alt(b, altPlace(it, b));
+        // The branch moved it: the main version's place.
+        if (it.moved)
+          for (const m of mains) {
+            remove(m.id);
+            insertMain.push(m);
+          }
         continue;
       }
       // The branch deleted it: „branch“ deletes it here too („both“ / „main“ keep the main version's).

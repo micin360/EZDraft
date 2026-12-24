@@ -178,6 +178,7 @@ export function outcomeText(it: MergeItem, c: Choice): string {
     if (theirs.length) out.push(`Podle větve bude i: ${theirs.join(', ')}.`);
     if (own.length) out.push(`Podle hlavní verze bude i: ${own.join(', ')}.`);
   }
+  if (it.parts && it.moved) out.push(`Místo ve scénáři bude podle ${how === 'script' ? 'větve' : 'hlavní verze'}.`);
   return out.join(' ');
 }
 
