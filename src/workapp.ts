@@ -264,7 +264,7 @@ export class WorkApp {
       off
         ? [{ label: this.locked() ?? '', disabled: true }]
         : statusItems(this.ui, m?.s, (c) => this.editStatusMark('p', c, 'Stav scénáře')),
-      { opener: anchor },
+      { opener: anchor, label: 'Stav' },
     );
   }
 }

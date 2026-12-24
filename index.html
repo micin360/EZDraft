@@ -91,7 +91,7 @@
         </div>
       </header>
 
-      <div id="lock-banner" class="notice notice-info lock-banner" role="status" aria-live="polite" hidden>
+      <div id="lock-banner" class="notice notice-info lock-banner" role="group" aria-label="Stav projektu" hidden>
         <span class="lock-icon icon-slot" aria-hidden="true" data-icon="lock"></span>
         <span id="lock-text" class="notice-text"></span>
         <button id="lock-take" class="btn primary" type="button"></button>
@@ -155,7 +155,7 @@
         <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
       </div>
 
-      <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+      <div id="notice" class="notice" role="group" aria-label="Hlášení" hidden>
         <span id="notice-text" class="notice-text"></span>
         <button id="notice-download" class="btn primary" type="button" hidden>Stáhnout kopii</button>
         <button id="notice-backup-open" class="btn primary" type="button" hidden>Otevřít zálohu</button>
@@ -175,7 +175,7 @@
         <button type="button" id="st-sprint" class="st st-sprint" data-tool="stSprint" aria-keyshortcuts="Control+Shift+G" title="Psací sprint (Ctrl+Shift+G)"><span class="st-sprint-text">Sprint</span></button>
         <span class="st" data-tool="stScript"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
         <span class="st" data-tool="stScript"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
-        <button type="button" id="st-work" class="st st-work" hidden></button>
+        <button type="button" id="st-work" class="st st-work" aria-haspopup="menu" aria-expanded="false" hidden></button>
         <button type="button" id="st-branch" class="st st-branch" data-action="branches" hidden></button>
         <span class="st" data-tool="stWorkspace" id="st-workspace" hidden></span>
         <span class="hint" data-tool="hint">Tab = typ · Enter = další · Ctrl/⌘+1–9, 0 = typ prvku · Alt+1–9, 0 = pracoviště</span>
@@ -229,7 +229,7 @@
             </select>
           </label>
         </div>
-        <p class="export-pages-error" id="export-pages-error" role="alert" hidden></p>
+        <p class="export-pages-error" id="export-pages-error" hidden></p>
         <p class="muted export-paper-note" data-formats="pdf" hidden></p>
         <p class="muted export-stash-note" hidden></p>
         <label class="export-watermark" data-formats="pdf">Vodoznak <input name="watermark" class="bible-input" placeholder="např. KONCEPT nebo jméno příjemce" autocomplete="off" maxlength="60" /></label>

@@ -4,6 +4,7 @@
  * colour; automatic until set). Every change is one step of the editor's Zpět / Znovu (the host records
  * it); a colour picked several times while its picker is open is one step.
  */
+import { showNote } from './announce';
 import { openColorPop } from './colorpop';
 import { shortcutLetter } from './keys';
 import { HEADING_FIELDS, type Block, type HeadingField, type Project } from './types';
@@ -89,7 +90,6 @@ export class ScriptColorsView {
     const t = h('h2', '', title);
     t.id = `${id}-title`;
     const lock = h('p', 'colors-lock');
-    lock.setAttribute('role', 'status');
     lock.hidden = true;
     const body = h('div', 'colors-body');
     const actions = h('div', 'dlg-actions');
@@ -148,8 +148,7 @@ export class ScriptColorsView {
   private showLock(d: HTMLDialogElement) {
     const why = this.host.locked();
     const p = d.querySelector<HTMLElement>('.colors-lock')!;
-    p.hidden = !why;
-    p.textContent = why ?? '';
+    showNote(p, why);
   }
 
   private record(s: ColorStep | null): boolean {

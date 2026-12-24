@@ -589,6 +589,18 @@ body.sidebar-hidden #sidebar {
   unicode-bidi: isolate;
 }
 
+/* What the app says to screen readers (announce.ts, #598): in the page all the time, never seen */
+.sr-say {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 /* Pages in the status bar (#281, D-148): a button opening „Cílový počet stran“; the target beside them */
 .st-pages {
   display: inline-flex;

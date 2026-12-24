@@ -1,9 +1,10 @@
 /**
  * Small bars above the status bar for the app itself (D-184): an update being downloaded or ready, errors
  * since the last start. Apart from the project's notices (#notice): they never replace or wait for them.
- * The message is a polite live region (said when it changes); the progress and its figure are not, so a
+ * The message is said to screen readers when it changes (#598); the progress and its figure are not, so a
  * download isn't read out at every percent.
  */
+import { announce } from './announce';
 
 export interface BarAction {
   label: string;
@@ -15,6 +16,8 @@ export interface BarSpec {
   text: string;
   /** 0–100, or null for a download of unknown size; undefined = no progress bar. */
   progress?: number | null;
+  /** The answer to the user's own click: said also when it reads the same as before. */
+  again?: boolean;
   /** Shown next to the progress (e.g. „45 %“), not read out. */
   detail?: string;
   actions?: BarAction[];
@@ -29,8 +32,6 @@ interface Bar {
   detail: HTMLElement;
   actions: HTMLElement;
   keys: string;
-  /** The message to show (a new bar's is set a frame later – always the latest). */
-  want: string;
   onClose?: () => void;
 }
 
@@ -51,8 +52,6 @@ function make(id: string): Bar {
   el.dataset.bar = id;
   const text = document.createElement('span');
   text.className = 'shell-bar-text';
-  text.setAttribute('role', 'status');
-  text.setAttribute('aria-live', 'polite');
   const progress = document.createElement('progress');
   progress.className = 'shell-bar-progress';
   progress.max = 100;
@@ -68,7 +67,7 @@ function make(id: string): Bar {
   close.textContent = '✕';
   close.title = 'Skrýt';
   close.setAttribute('aria-label', 'Skrýt');
-  const bar: Bar = { el, text, progress, detail, actions, keys: '', want: '' };
+  const bar: Bar = { el, text, progress, detail, actions, keys: '' };
   close.addEventListener('click', () => {
     hideBar(id);
     bar.onClose?.();
@@ -81,13 +80,12 @@ function make(id: string): Bar {
 
 /** Shows the bar `id`, or updates it in place (only what changed). */
 export function showBar(id: string, spec: BarSpec): void {
-  const fresh = !bars.has(id);
   const bar = bars.get(id) ?? make(id);
   bar.onClose = spec.onClose;
-  // A new bar's message is set after the bar is in the page, so it is announced.
-  bar.want = spec.text;
-  if (fresh) requestAnimationFrame(() => (bar.text.textContent = bar.want));
-  else if (bar.text.textContent !== spec.text && bar.text.textContent !== '') bar.text.textContent = spec.text;
+  if (spec.again || bar.text.textContent !== spec.text) {
+    bar.text.textContent = spec.text;
+    announce(spec.text);
+  }
   bar.progress.hidden = spec.progress === undefined;
   if (spec.progress === null) bar.progress.removeAttribute('value');
   else if (spec.progress !== undefined) bar.progress.value = spec.progress;
