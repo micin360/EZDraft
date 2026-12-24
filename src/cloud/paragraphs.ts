@@ -1,0 +1,1671 @@
+/**
+ * A paragraph of the script edited on one device and deleted or moved on another before it saw the edit (#577, D-200).
+ * The script is a shared text: characters written at once merge. But a paragraph that is deleted takes the characters
+ * nobody had seen with it, and a move (in the script, to the stash, joined to its neighbour) is a deletion and a copy
+ * made without them; an alternate taken into the script, or a text cleared or written over whole, throws the text away
+ * in the same way.
+ *
+ * - **The one who throws the text away says what it knew** (map `pd` of the document, in the same transaction): the ids
+ *   of its characters, how far it had seen every writer – and the ids of the same characters in the place they went to.
+ *   Only numbers: no text of the project is kept there.
+ * - **A device that has more** keeps the paragraph as it was here before (`Shot`, stored on the device: it may be
+ *   restarted, and the document may say what was known only later). On the engine's next read it puts what the other one
+ *   had not seen where the characters are now – between the same ones as before, exactly as the shared text would.
+ *   Several devices may do so at once: a mark says which characters were put in, the copies of the higher client go.
+ * - **A paragraph really deleted stays deleted**; the device that wrote into it puts its last text into the conflict
+ *   list. If the paragraph comes back (Zpět, the stash written a moment later), the record gives way to the edit.
+ */
+import * as Y from 'yjs';
+import { conflictId, deletedRecord, valueHash } from '../conflicts';
+import { cleanSpans, fromRuns, spansRecord, tidy, toRuns, type Format, type Run, type Span } from '../textmarks';
+import { OMITTED } from '../scenes';
+import { clipText, wellFormed } from '../shorttext';
+import { textDiff } from '../textdiff';
+import { CONFLICT_LIMITS } from '../types';
+import { stableStringify, type SyncEngine } from './engine';
+import type { Ancestors } from './overwrites';
+import { conflictRecord, MERGED_MAP } from './overwrites';
+import { carryNote, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
+import { attrsFormat } from './textfmt';
+
+/** The document's map of what the deletions of paragraphs knew. */
+export const GONE_PARAS = 'pd';
+/** Kept at most: entries, characters of them all (numbers and ids), days. The oldest go first. */
+const KEEP = { n: 4_000, chars: 1_500_000, days: 90 };
+/** One entry, one mark: characters read at most; pieces of a text written at most. */
+const RAW = 200_000;
+/** Of the entries let go of, how far their writers had seen is kept for this many more. */
+const STUBS = 4_000;
+const PIECES = 5_000;
+const DAY_MS = 86_400_000;
+/** How long an alternate may come after the text it was taken for. */
+const ALT_MS = 15_000;
+/** How long a deletion without a word of what it knew is waited for while the document waits for an update. */
+const WAIT_MS = DAY_MS;
+/** After this time another device tells what its writer's one has not. */
+const LATE_MS = 60_000;
+/** Characters the marks speak of, read at most. */
+const COPIES = 200_000;
+/** The values of a paragraph beside its text. */
+const KEYS = ['type', 'synopsis', 'color', 'dual', 'img'] as const;
+type Key = (typeof KEYS)[number];
+
+/** Characters by their ids: client, clock, how many. */
+type Ids = [number, number, number][];
+
+/** What the one who threw a text away knew (stored as JSON). Key: `<the paragraph's map>|<client>|<clock>`. */
+interface Entry {
+  /** The paragraph's id and the minute (UTC). */
+  i: string;
+  d: number;
+  /** Its characters and a hash of the text. */
+  r: Ids;
+  h: string;
+  /** How far the writers of the paragraph were seen: client -> its next clock. */
+  k: Record<string, number>;
+  /** The versions of its other values. */
+  v: Partial<Record<Key, string>>;
+  /** The same characters where they are now (a move, a join, a deletion taken back). */
+  n?: Ids;
+  /** The paragraph stays, its text went: 1 = into an alternate, 2 = cleared or written over. */
+  a?: 1 | 2;
+  /** (Never written: made up here for one let go of – only how far its writer had seen is known.) */
+  u?: true;
+}
+
+/** Characters as they were here: ids, text, attributes with the version that set each. */
+interface Piece {
+  c: number;
+  k: number;
+  s: string;
+  f?: Record<string, [value: unknown, client: number, clock: number]>;
+}
+/** A paragraph as this device had it when its text went. */
+interface Shot {
+  /** Its map (`<client>:<clock>`). */
+  m: string;
+  id: string;
+  type: string;
+  scene: string;
+  run: Piece[];
+  /** What this device had: client -> its next clock. */
+  sv: Record<string, number>;
+  /** Its footnotes (#596). */
+  fn?: NoteAt[];
+  /** Characters taken away from it here (seen as deleted): client, clock, how many. */
+  x?: Ids;
+  /** Its other values: now ('' and `del` = cleared), its versions from the newest one; `apart` = the ones it was written without. */
+  v: Partial<Record<Key, { now: string; del?: true; ch: Version[]; apart?: number[] }>>;
+  at: number;
+  /** Told already: the record's ids. */
+  told?: string[];
+  /** Written here into a paragraph gone from the document: what it was, and its text now. */
+  over?: string;
+  text?: string;
+  /** Something was written there, not only taken away. */
+  ins?: boolean;
+}
+/** One version of a value (several joined into one: from–to); null = its value is not known any more. */
+type Version = [client: number, from: number, to: number, value: string | null];
+/** This device's last text of a paragraph and how far it wrote into it. */
+interface Own {
+  t: string;
+  w: Record<string, number>;
+}
+/** A split of a paragraph, a text taken back: which of its characters went on, and where. */
+interface Split {
+  key: string;
+  went: Map<string, [number, number]>;
+}
+/** What a deletion just written knew, to say where the characters went (`placed`). */
+export interface Gone {
+  key: string;
+  text: string;
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
+const obj = (raw: unknown): Record<string, unknown> | null => {
+  try {
+    const x: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
+    return x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isIds = (v: unknown): v is Ids => Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 3 && p.every(count) && p[2] > 0);
+const total = (r: Ids) => r.reduce((n, p) => n + p[2], 0);
+/** The longest paragraph an entry is believed about. */
+const LONGEST = 1_000_000;
+/** An entry from the document (another device's word): null = not a valid one. */
+function entryOf(raw: unknown): Entry | null {
+  const x = str(raw).length <= RAW ? obj(raw) : null;
+  if (!x || typeof x.i !== 'string' || !x.i || !count(x.d) || typeof x.h !== 'string' || !isIds(x.r) || total(x.r) > LONGEST) return null;
+  const k = x.k && typeof x.k === 'object' && !Array.isArray(x.k) ? Object.entries(x.k) : null;
+  if (!k || !k.every(([, v]) => count(v))) return null;
+  const v: Entry['v'] = {};
+  if (x.v && typeof x.v === 'object') for (const key of KEYS) if (typeof (x.v as Record<string, unknown>)[key] === 'string') v[key] = (x.v as Record<string, string>)[key];
+  const n = isIds(x.n) && x.n.length > 0 && total(x.n) === total(x.r) ? x.n : undefined;
+  return { i: x.i, d: x.d, h: x.h, r: x.r, k: Object.fromEntries(k) as Record<string, number>, v, ...(n ? { n } : {}), ...(x.a === 1 || x.a === 2 ? { a: x.a } : {}) };
+}
+
+/** The place of a character among `ids`, -1 = not there. */
+const placeIn = (ids: Ids, client: number, clock: number): number => {
+  let at = 0;
+  for (const [c, from, len] of ids) {
+    if (c === client && clock >= from && clock < from + len) return at + clock - from;
+    at += len;
+  }
+  return -1;
+};
+const idAt = (ids: Ids, p: number): [number, number] | null => {
+  for (const [c, from, len] of ids) {
+    if (p < len) return [c, from + p];
+    p -= len;
+  }
+  return null;
+};
+/** One by one. */
+const each = (ids: Ids): [number, number][] => ids.flatMap(([c, from, len]) => Array.from({ length: len }, (_, i): [number, number] => [c, from + i]));
+const addId = (ids: Ids, client: number, clock: number, len: number) => {
+  const last = ids[ids.length - 1];
+  if (last && last[0] === client && last[1] + last[2] === clock) last[2] += len;
+  else ids.push([client, clock, len]);
+};
+
+/** Numbers in order as runs: from, how many. */
+const runsOf = (list: Iterable<number>): [number, number][] => {
+  const out: [number, number][] = [];
+  for (const i of [...new Set(list)].sort((a, b) => a - b)) {
+    const last = out[out.length - 1];
+    if (last && last[0] + last[1] === i) last[1]++;
+    else out.push([i, 1]);
+  }
+  return out;
+};
+const within = (ids: Ids, c: number, k: number) => ids.some(([x, from, len]) => x === c && k >= from && k < from + len);
+
+const keyOf = (id: Y.ID) => `${id.client}:${id.clock}`;
+const verOf = (it: Y.Item) => `${it.id.client}:${it.id.clock + it.length - 1}`;
+const lastOf = (it: Y.Item | null | undefined): unknown => {
+  if (!it || it.content instanceof Y.ContentDeleted) return undefined;
+  const c = it.content.getContent();
+  return c[c.length - 1];
+};
+const plain = (yt: Y.Text) => yt as unknown as Y.AbstractType<unknown>;
+const itemsOf = (yt: Y.Text): Y.Item[] => {
+  const out: Y.Item[] = [];
+  for (let it = plain(yt)._start; it; it = it.right) out.push(it);
+  return out;
+};
+/** The visible characters of a shared text. */
+const idsOf = (yt: Y.Text): Ids => {
+  const out: Ids = [];
+  for (const it of itemsOf(yt)) if (!it.deleted && it.content instanceof Y.ContentString) addId(out, it.id.client, it.id.clock, it.length);
+  return out;
+};
+const formats = (text: string, spans: readonly Span[]): Format[] => toRuns(text, spans).flatMap((r) => Array.from({ length: r.t.length }, () => r.f));
+
+/** What of a paragraph as it was here goes where the other one's characters are (by their place in `e.r`; -1 = first). */
+interface Merge {
+  put: Map<number, { c: number; k: number; s: string; a: Record<string, unknown> }[]>;
+  cut: number[];
+  /** Characters written here again for ones of `e.r` (split and joined back): which. */
+  same: Map<string, number>;
+  /** The ones `apply` wrote where the others are now. */
+  done: Set<string>;
+  fmt: Map<number, Record<string, unknown>>;
+}
+
+export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: readonly unknown[]) {
+  const doc = engine.doc;
+  const pd = () => doc.getMap<string>(GONE_PARAS);
+
+  // ---------------------------------------------------------------- the entries
+
+  /** The entries read, by key, by the map of their paragraph and by its id. */
+  const known = new Map<string, { raw: unknown; e: Entry | null }>();
+  const byMap = new Map<string, Set<string>>();
+  const byId = new Map<string, Set<string>>();
+  let chars = 0;
+  /** Characters put in arrived, or anything a shot waits for. */
+  let marked = true;
+  /** Characters put in (`copies`), as read last; null = to be read again. */
+  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string>; into: Map<string, string> } | null = null;
+  const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
+  const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
+  /** Of every writer: where its characters are in the entries (null = to be read again). */
+  let index: Map<number, [from: number, to: number, key: string][]> | null = null;
+  /** By paragraph's map: its splits and texts taken back (`splitsOf`). */
+  const splits = new Map<string, Split[]>();
+  /** The paragraphs with more of them than one, not looked at yet. */
+  const crossed = new Set<string>();
+  /** The ones some of whose characters are still to come. */
+  const partial = new Set<string>();
+  const learn = (key: string) => {
+    if (key.startsWith('w:')) {
+      marked = true;
+      marks = null;
+      return;
+    }
+    if (key.startsWith('z:')) return;
+    const had = known.get(key);
+    const raw: unknown = pd().get(key);
+    if (had && had.raw === raw) return;
+    index = null;
+    splits.delete(mapOf(key));
+    if (had) {
+      chars -= str(had.raw).length;
+      known.delete(key);
+      byMap.get(mapOf(key))?.delete(key);
+      if (had.e) byId.get(had.e.i)?.delete(key);
+    }
+    if (raw === undefined) return;
+    const e = /^\d{1,16}:\d{1,16}\|\d{1,16}\|\d{1,16}$/.test(key) ? entryOf(raw) : null;
+    known.set(key, { raw, e });
+    chars += str(raw).length;
+    if (!e) return;
+    byMap.set(mapOf(key), (byMap.get(mapOf(key)) ?? new Set()).add(key));
+    byId.set(e.i, (byId.get(e.i) ?? new Set()).add(key));
+    if (e.a && e.n && byMap.get(mapOf(key))!.size > 1) {
+      crossed.add(mapOf(key));
+      marked = true;
+    }
+  };
+  let read = false;
+  const readAll = () => {
+    if (read) return;
+    read = true;
+    for (const key of pd().keys()) learn(key);
+  };
+  pd().observe((ev) => {
+    if (read) for (const key of ev.keysChanged) learn(key);
+  });
+  const entriesOf = (map: string): Entry[] => {
+    readAll();
+    return [...(byMap.get(map) ?? [])].map((key) => known.get(key)!.e!).filter(Boolean);
+  };
+  /**
+   * The paragraph `m` split, or cleared and put back, by more people at once: each of them took the same characters
+   * elsewhere. They stay in one place only – the same one on every device, whatever came first: the first of these (it
+   * took the most of the text, then by its key).
+   */
+  const splitsOf = (m: string): Split[] => {
+    readAll();
+    const had = splits.get(m);
+    if (had) return had;
+    const out: Split[] = [];
+    let size = 0;
+    let whole = true;
+    for (const key of [...(byMap.get(m) ?? [])].sort()) {
+      const e = known.get(key)!.e!;
+      if (!e.a || !e.n) continue;
+      // (Another device's word: only of characters there are – looked at again when they come –, and not endlessly many.)
+      if ([...e.r, ...e.n].some(([c, from, len]) => from + len > Y.getState(doc.store, c))) {
+        whole = false;
+        continue;
+      }
+      if ((size += total(e.r)) > RAW) continue;
+      // (Only what the writer of the entry put in itself: nobody has the text of others taken away by it.)
+      const by = pd()._map.get(key)?.id.client;
+      const [r, n] = [each(e.r), each(e.n)];
+      const went = new Map<string, [number, number]>();
+      r.forEach(([c, k], p) => n[p][0] === by && (n[p][0] !== c || n[p][1] !== k) && went.set(`${c}:${k}`, n[p]));
+      if (went.size) out.push({ key, went });
+    }
+    out.sort((x, y) => y.went.size - x.went.size || (x.key < y.key ? -1 : 1));
+    splits.set(m, out);
+    if (!whole) partial.add(m);
+    return out;
+  };
+  /** Where a character of the paragraph was taken to, the place it stays in first. */
+  const placesOf = (list: Split[], id: string): [number, number][] => list.filter((x) => x.went.has(id)).map((x) => x.went.get(id)!);
+  /** The entries (written since `s` was as it is) about its paragraph: what it knew of an earlier one is in its text. */
+  const newTo = (s: Shot): Entry[] => {
+    readAll();
+    return [...(byMap.get(s.m) ?? [])].filter((key) => clockOf(key) >= (s.sv[Number(key.split('|')[1])] ?? 0)).map((key) => known.get(key)!.e!);
+  };
+  /** The deletions of the paragraph the character was in (the document may not know its place any more). */
+  const goneWith = (client: number, clock: number): Entry[] => {
+    readAll();
+    if (!index) {
+      index = new Map();
+      for (const [key, { e }] of known) if (e && !e.a) for (const [c, from, len] of e.r) index.set(c, [...(index.get(c) ?? []), [from, from + len, key]]);
+    }
+    return (index.get(client) ?? []).filter(([from, to]) => clock >= from && clock < to).map(([, , key]) => known.get(key)!.e!);
+  };
+  const seenTo = (raw: unknown): Entry['k'] | null => {
+    const x = str(raw).length <= RAW ? obj(raw) : null;
+    return x && Object.entries(x).every(([c, k]) => /^\d{1,16}$/.test(c) && count(k)) ? (x as Entry['k']) : null;
+  };
+  const stubOf = (raw: unknown): { d: number; k: Entry['k'] } | null => {
+    const x = str(raw).length <= RAW ? obj(raw) : null;
+    const k = x && seenTo(JSON.stringify(x.k));
+    return x && k && count(x.d) ? { d: x.d, k } : null;
+  };
+  /** What the entry of the paragraph `m` let go of knew – of the oldest ones all together; null = none was. */
+  const evicted = (m: string): Entry['k'] | null => {
+    let out: Entry['k'] | null = null;
+    const all = [...pd().entries()];
+    for (const [key, raw] of all) {
+      const k = key.startsWith(`z:${m}|`) ? stubOf(raw)?.k : null;
+      // (Thrown away more than once: whoever had seen the least.)
+      if (k) out = out ? Object.fromEntries(Object.entries<number>(out).filter(([c]) => k[c]).map(([c, n]) => [c, Math.min(n, k[c])])) : k;
+    }
+    if (out) return out;
+    for (const [key, raw] of all) {
+      const k = key.startsWith('z:') && !key.includes('|') ? seenTo(raw) : null;
+      if (k) for (const [c, n] of Object.entries(k)) (out ??= {})[c] = Math.max(out?.[c] ?? 0, n);
+    }
+    return out;
+  };
+  const put = (key: string, e: Entry) => {
+    pd().set(key, stableStringify(e));
+    learn(key);
+  };
+  const trim = () => {
+    if (known.size <= KEEP.n * 1.1 && chars <= KEEP.chars * 1.1) return;
+    const now = Math.floor(Date.now() / 60_000);
+    // (A clock ahead of this one is no reason to stay longer. Within a minute: one device's entries by its clock.)
+    const when = (x: { e: Entry | null }) => Math.min(x.e?.d ?? 0, now);
+    const list = [...known].sort(([a, x], [b, y]) => when(y) - when(x) || clockOf(b) - clockOf(a));
+    const saw: Entry['k'] = {};
+    let [n, sum] = [0, 0];
+    for (const [key, x] of list) {
+      const size = str(x.raw).length;
+      if (x.e && n < KEEP.n && sum + size <= KEEP.chars && when(x) >= now - KEEP.days * 1440) {
+        n++;
+        sum += size;
+        continue;
+      }
+      if (x.e) pd().set(`z:${key}`, stableStringify({ d: when(x), k: x.e.k }));
+      pd().delete(key);
+      learn(key);
+    }
+    // How far the writers of those let go of had seen: enough to tell an edit they did not know from one they did. Of
+    // the oldest ones only together.
+    const stubs = [...pd().entries()].flatMap<{ key: string; d: number; k: Entry['k'] }>(([key, raw]) => (key.startsWith('z:') && key.includes('|') ? [{ key, ...(stubOf(raw) ?? { d: 0, k: {} }) }] : []));
+    if (stubs.length > STUBS * 1.1) {
+      for (const x of stubs.sort((a, b) => Math.min(b.d, now) - Math.min(a.d, now) || clockOf(b.key) - clockOf(a.key)).slice(STUBS)) {
+        for (const [c, k] of Object.entries(x.k)) saw[c] = Math.max(saw[c] ?? 0, k);
+        pd().delete(x.key);
+      }
+    }
+    if (!Object.keys(saw).length) return tidyMarks();
+    const z = `z:${doc.clientID}`;
+    for (const [c, k] of Object.entries(seenTo(pd().get(z)) ?? {})) saw[c] = Math.max(saw[c] ?? 0, k);
+    pd().set(z, stableStringify(saw));
+    tidyMarks();
+  };
+  /** (The marks of a paragraph go with its last entry.) */
+  const tidyMarks = () => {
+    for (const key of [...pd().keys()]) if (key.startsWith('w:') && !byMap.get(key.slice(2, key.indexOf('|')))?.size) pd().delete(key);
+  };
+
+  // ---------------------------------------------------------------- the one who throws a text away
+
+  /**
+   * Called in the transaction, before the paragraph `m` is deleted; `a`: before its text goes (1 = for an alternate,
+   * 2 = cleared, written over whole). Where the characters go is said afterwards (`placed`).
+   */
+  const gone = (m: Y.Map<unknown>, id: string, a?: 1 | 2): Gone | null => {
+    const yt = m.get('text');
+    if (!m._item || !(yt instanceof Y.Text) || !id) return null;
+    readAll();
+    const k: Entry['k'] = {};
+    const saw = (client: number) => (k[client] ??= Y.getState(doc.store, client));
+    for (const it of itemsOf(yt)) saw(it.id.client);
+    const v: Entry['v'] = {};
+    for (const [key, last] of m._map) {
+      for (let it: Y.Item | null = last; it; it = it.left) saw(it.id.client);
+      if (!last.deleted && (KEYS as readonly string[]).includes(key)) v[key as Key] = verOf(last);
+    }
+    // (Its footnotes are records of their own: which versions of them were seen.)
+    const r0 = idsOf(yt);
+    for (const n of notesAt(doc, ([c, at]) => within(r0, c, at))) for (const by of noteWriters(doc, n.key)) saw(by);
+    const text = yt.toString();
+    const key = `${keyOf(m._item.id)}|${doc.clientID}|${Y.getState(doc.store, doc.clientID)}`;
+    const r = r0;
+    // (A text in too many pieces: only what was known, not where they went.)
+    put(key, { i: id, d: Math.floor(Date.now() / 60_000), r: r.length > PIECES ? [] : r, h: valueHash(text), k, v, ...(a ? { a } : {}) });
+    trim();
+    return { key, text };
+  };
+  /** Where the text of `g` is now: `yt` holds it (from `from`, else as its whole text). */
+  const placed = (g: Gone | null, yt: unknown, from = 0) => {
+    const e = g && known.get(g.key)?.e;
+    if (!e || !g.text || !(yt instanceof Y.Text) || yt.toString().slice(from, from + g.text.length) !== g.text) return;
+    const n: Ids = [];
+    let at = 0;
+    for (const [c, k, len] of idsOf(yt)) {
+      const [s, x] = [Math.max(from, at), Math.min(from + g.text.length, at + len)];
+      if (x > s) addId(n, c, k + s - at, x - s);
+      at += len;
+    }
+    if (total(n) === total(e.r)) put(g.key, { ...e, n });
+  };
+  /** Joined to a neighbour: its text is a part of `yt` now, written in this transaction. */
+  const joined = (g: Gone | null, yt: unknown, since: number) => {
+    if (!g?.text || !(yt instanceof Y.Text)) return;
+    const text = yt.toString();
+    const ids = idsOf(yt);
+    // (A letter at its edge may be one that was there: the place with the most characters just written.)
+    let best = -1;
+    let most = 0;
+    for (let at = text.indexOf(g.text), n = 0; at >= 0 && n < 100; at = text.indexOf(g.text, at + 1), n++) {
+      let fresh = 0;
+      for (let i = at; i < at + g.text.length; i++) {
+        const x = idAt(ids, i);
+        if (x?.[0] === doc.clientID && x[1] >= since) fresh++;
+      }
+      if (fresh > most) [best, most] = [at, fresh];
+    }
+    if (best >= 0) placed(g, yt, best);
+  };
+  /** Called before the paragraph `m` is split: its text from `at` is the end of `yt` now. */
+  const split = (m: Y.Map<unknown>, id: string, at: number, yt: unknown) => {
+    const g = yt instanceof Y.Text ? gone(m, id, 2) : null;
+    const e = g && known.get(g.key)?.e;
+    if (!g || !e) return;
+    const there = idsOf(yt as Y.Text);
+    const from = total(there) - (g.text.length - at);
+    const n: Ids = [];
+    for (let i = 0; i < g.text.length; i++) {
+      const x = i < at ? idAt(e.r, i) : idAt(there, from + i - at);
+      if (!x) return;
+      addId(n, x[0], x[1], 1);
+    }
+    if (total(n) === total(e.r)) put(g.key, { ...e, n });
+  };
+  /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again). */
+  const back = (id: string, yt: unknown) => {
+    readAll();
+    if (!byId.get(id)?.size || !(yt instanceof Y.Text)) return;
+    const text = yt.toString();
+    const h = valueHash(text);
+    for (const key of [...byId.get(id)!].sort((a, b) => clockOf(b) - clockOf(a))) {
+      const e = known.get(key)?.e;
+      // (Joined to a neighbour and taken back at once: the characters are still there now – not in this paragraph.)
+      const to = e?.n && spot(...idAt(e.n, 0)!)?.yt;
+      if (!e || e.h !== h || total(e.r) !== text.length || (to && str(paraOf(to)?.get('id')) === id)) continue;
+      // (Cleared by two people: each of them says it of their own.)
+      const r = JSON.stringify(e.r);
+      const own = [...byId.get(id)!].find((x) => x.split('|')[1] === String(doc.clientID) && known.get(x)?.e?.h === h && !known.get(x)!.e!.n && JSON.stringify(known.get(x)!.e!.r) === r);
+      placed({ key: own ?? key, text }, yt);
+      return;
+    }
+  };
+
+  // ---------------------------------------------------------------- where a character is now
+
+  const itemAt = (client: number, clock: number): Y.Item | null => {
+    try {
+      const x: Y.AbstractStruct = Y.getItem(doc.store, Y.createID(client, clock));
+      return x instanceof Y.Item ? x : null;
+    } catch {
+      return null;
+    }
+  };
+  /** The character itself ('' = not known any more). */
+  const charAt = (client: number, clock: number): string => {
+    const it = itemAt(client, clock);
+    return it && it.content instanceof Y.ContentString ? it.content.str[clock - it.id.clock] ?? '' : '';
+  };
+  /** The paragraph's map a shared text is the text of. */
+  const paraOf = (yt: unknown): Y.Map<unknown> | null => {
+    const m = yt instanceof Y.Text && yt._item?.parentSub === 'text' ? yt._item.parent : null;
+    return m instanceof Y.Map && m.parent === engine.blocks ? (m as Y.Map<unknown>) : null;
+  };
+  /** The text of the paragraph whose map is at `client:clock`. */
+  const textOf = (client: number, clock: number): string => {
+    const c = itemAt(client, clock)?.content;
+    const m = c instanceof Y.ContentType ? c.type : null;
+    return m instanceof Y.Map ? String((m as Y.Map<unknown>).get('text') ?? '') : '';
+  };
+  /** The shared text a character is in now, followed through the moves of its paragraph; null = nowhere. */
+  const spot = (client: number, clock: number): { yt: Y.Text; c: number; k: number } | null => {
+    for (let n = 0; n < 100; n++) {
+      const it = itemAt(client, clock);
+      const m = paraOf(it?.parent);
+      if (it && !m && it.parent instanceof Y.AbstractType && !it.deleted) return null; // (no text of the script)
+      // (A character deleted alone keeps its place; one thrown away with the whole text went with it.)
+      if (it && m && !it.deleted && !m._item!.deleted) return { yt: it.parent as Y.Text, c: client, k: clock };
+      const went = m ? entriesOf(keyOf(m._item!.id)).filter((e) => placeIn(e.r, client, clock) >= 0) : goneWith(client, clock);
+      // (A split leaves a part where it was. Taken to several places at once: to one where it still is.)
+      const ranked = m ? placesOf(splitsOf(keyOf(m._item!.id)), `${client}:${clock}`) : [];
+      const on = ranked.length ? ranked : went.flatMap((e) => (e.n ? [idAt(e.n, placeIn(e.r, client, clock))!] : [])).filter(([c, k]) => c !== client || k !== clock);
+      if (!on.length) return !it || !m || went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
+      const stays = (x: Y.Item | null) => !!x && !x.deleted && !paraOf(x.parent)?._item?.deleted;
+      [client, clock] = on.find(([c, k]) => stays(itemAt(c, k))) ?? on[0];
+    }
+    return null;
+  };
+
+  // ---------------------------------------------------------------- the device that has more
+
+  /** (`sP…` = kept only until what the document waits for comes.) */
+  const shots = (): [string, Shot][] => (anc.kept('s') as [string, Shot][]).filter(([key]) => !key.startsWith('sP'));
+  const ownOf = (id: string) => anc.keptAt(`t${id}`) as Own | undefined;
+  const unread = (e: Entry | undefined, c: number, k: number) => !e || k >= (e.k[c] ?? 0);
+
+  /** The paragraph `m` as it was before `tr`. */
+  const shoot = (m: Y.Map<unknown>, tr: Y.Transaction): Shot | null => {
+    const had = (it: Y.Item) => it.id.clock < (tr.beforeState.get(it.id.client) ?? 0);
+    const visible = (it: Y.Item) => had(it) && (!it.deleted || Y.isDeleted(tr.deleteSet, it.id));
+    const shown = (map: Y.Map<unknown>, key: string): Y.Item | null => {
+      for (let it: Y.Item | null = map._map.get(key) ?? null; it; it = it.left) if (visible(it)) return it;
+      return null;
+    };
+    const textItem = shown(m, 'text');
+    const yt = lastOf(textItem);
+    const id = str(lastOf(shown(m, 'id')));
+    if (!m._item || !id || !(yt instanceof Y.Text)) return null;
+    const run: Piece[] = [];
+    const active: NonNullable<Piece['f']> = {};
+    const old: NoteAt[] = [];
+    for (const it of itemsOf(yt)) {
+      if (!visible(it)) continue;
+      if (it.content instanceof Y.ContentFormat) {
+        const { key, value } = it.content as unknown as { key: string; value: unknown };
+        if (key === FN_ATTR) {
+          // (Its records say where it is; one of a document from before them has its text here.)
+          const v = value as { id?: unknown; text?: unknown } | null;
+          if (v && typeof v.id === 'string' && typeof v.text === 'string') old.push({ key: v.id, c: [0, -1], text: v.text, by: [it.id.client, it.id.clock] });
+          continue;
+        }
+        if (value === null) delete active[key];
+        else active[key] = [value, it.id.client, it.id.clock];
+      } else if (it.content instanceof Y.ContentString) {
+        for (const n of old) if (n.c[1] < 0) n.c = [it.id.client, it.id.clock];
+        run.push({ c: it.id.client, k: it.id.clock, s: it.content.str, ...(Object.keys(active).length ? { f: { ...active } } : {}) });
+      }
+    }
+    const x: Ids = [];
+    for (const it of itemsOf(yt)) if (had(it) && !visible(it)) addId(x, it.id.client, it.id.clock, it.length);
+    const here = (c: number, k: number) => run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length);
+    const fn = notesAt(doc, ([c, k]) => here(c, k), visible);
+    for (const n of old) if (n.c[1] >= 0 && !fn.some((x) => x.key === n.key)) fn.push(n);
+    const v: Shot['v'] = {};
+    for (const key of KEYS) {
+      const it = shown(m, key);
+      const ch: Version[] = [];
+      for (let y: Y.Item | null = it ?? m._map.get(key) ?? null; y && ch.length < 200; y = y.left) {
+        if (!had(y)) continue;
+        const value = lastOf(y) ?? anc.get(verOf(y));
+        ch.push([y.id.client, y.id.clock, y.id.clock + y.length - 1, value === undefined ? null : str(value)]);
+      }
+      // (Each one says which it was written over: a collaborator's one written at the same time is none of those.)
+      // (Up to which one, too: later versions of the same writer may have been joined to it since.)
+      const over = new Map<string, number>();
+      for (let y = it, to = y ? y.id.clock + y.length - 1 : 0; y && over.size < 200; ) {
+        over.set(`${y.id.client}:${y.id.clock}`, to);
+        const o: Y.ID | null = y.origin;
+        [y, to] = [o && itemAt(o.client, o.clock), o?.clock ?? 0];
+      }
+      const apart = it ? ch.flatMap(([c, k, to], i) => ((over.get(`${c}:${k}`) ?? -1) >= to ? [] : [i])) : [];
+      if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch, ...(apart.length ? { apart } : {}) } : { now: '', del: true, ch };
+    }
+    let scene = '';
+    for (let it: Y.Item | null = m._item.left; it && !scene; it = it.left) {
+      const x = visible(it) && it.content instanceof Y.ContentType ? it.content.type : null;
+      if (!(x instanceof Y.Map) || lastOf(shown(x as Y.Map<unknown>, 'type')) !== 'scene') continue;
+      const t = lastOf(shown(x as Y.Map<unknown>, 'text'));
+      if (t instanceof Y.Text) scene = clipText(itemsOf(t).filter((y) => visible(y) && y.content instanceof Y.ContentString).map((y) => (y.content as Y.ContentString).str).join(''), 80) || ' ';
+    }
+    const sv: Shot['sv'] = {};
+    for (const [client, clock] of tr.beforeState) sv[client] = clock;
+    return { m: keyOf(m._item.id), id, type: v.type?.now ?? '', scene: scene.trim(), run, ...(fn.length ? { fn } : {}), ...(x.length ? { x } : {}), sv, v, at: Date.now() };
+  };
+
+  /** Whether `s` has anything `e` did not know. */
+  const has = (s: Shot, e: Entry): boolean => {
+    if (s.over !== undefined) return true;
+    if (s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1) || Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)))) return true;
+    // (Only what was taken away here: characters of elsewhere an entry speaks of are none of this paragraph's.)
+    if ((s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) return true;
+    // (Of a text thrown away: its footnotes stay in the paragraph, if anything is written there – and if it does not go on.)
+    if (newNotes(s, e).length) return true;
+    return !e.a && KEYS.some((key) => !!newValue(s, e, key));
+  };
+  const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
+  /**
+   * A value written (cleared) here the deletion had not seen: `base` = the last version both had (null = its value is
+   * not known), `free` = the other one has not changed it since; `apart` = this one was written
+   * without knowing it (or after the two were merged: what a merge holds is not asked here – told once more rather than lost).
+   */
+  const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean; apart?: boolean } | null => {
+    const v = s.v[key];
+    if (!v?.ch.length) return null;
+    const [at, k] = (e.v[key] ?? ':').split(':').map((x) => (x ? Number(x) : -1));
+    const holds = (y: Version | undefined) => !!y && y[0] === at && k >= y[1] && k <= y[2];
+    const id = `${v.ch[0][0]}:${v.ch[0][2]}`;
+    if (v.del) {
+      const was = v.ch.find(holds);
+      return was ? { now: '', id, base: was[3], free: true } : null;
+    }
+    if (!unread(e, v.ch[0][0], v.ch[0][2])) return null;
+    const seen = v.ch.find(([c, from]) => !unread(e, c, from));
+    const base = seen ? seen[3] : '';
+    return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0), apart: !!seen && !!v.apart?.includes(v.ch.indexOf(seen)) };
+  };
+
+  /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries (but one) say: the ends. */
+  const trails = (m: string, but: Entry, c: number, k: number): [number, number][] => {
+    const on = (list: Entry[], x: number, y: number) => list.flatMap((e) => (e.n && placeIn(e.r, x, y) >= 0 ? [idAt(e.n, placeIn(e.r, x, y))!] : [])).filter(([a, b]) => a !== x || b !== y);
+    return on([...entriesOf(m), ...goneWith(c, k)].filter((e) => e !== but), c, k).map((from) => {
+      let at = from;
+      for (let n = 0; n < 100; n++) {
+        const to = on([...goneWith(...at), ...entriesOf(m)].filter((e) => e !== but), ...at)[0];
+        if (!to) break;
+        at = to;
+      }
+      return at;
+    });
+  };
+  const mergeOf = (s: Shot, e: Entry): Merge => {
+    const out: Merge = { put: new Map(), cut: [], same: new Map(), done: new Set(), fmt: new Map() };
+    // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
+    // Taken to a place that is gone without a word: not known to be deleted, never cut out. (Taken away from here
+    // after they were back: deleted.)
+    const { same } = out;
+    const stay = new Set<number>();
+    // (In the stash or nowhere: put into a text that has them all.)
+    const inScript = !!s.x && !!e.n && each(e.r).some((_, p) => !!spot(...nowAt(s.m, e, p)));
+    for (const [c, from, len] of s.x ?? []) {
+      for (let k = from; k < from + len; k++) {
+        const p = placeIn(e.r, c, k);
+        const to = p < 0 ? [] : trails(s.m, e, c, k);
+        // (Neither here any more, its paragraph is gone, nor there: written like any other, it would be lost.)
+        const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length) && (!inScript || !!alive(a, b) || !!alive(...nowAt(s.m, e, p))));
+        for (const x of here) same.set(x.join(':'), p);
+        if (here.length || (to.length && to.every((x) => !within(s.x!, ...x) && !spot(...x) && !goneWith(...x).length))) stay.add(p);
+      }
+    }
+    let at = -1;
+    for (const p of s.run) {
+      for (let j = 0; j < p.s.length; j++) {
+        const own = placeIn(e.r, p.c, p.k + j);
+        const place = own >= 0 ? own : same.get(`${p.c}:${p.k + j}`) ?? -1;
+        if (place >= 0) {
+          at = place;
+          const f = Object.entries(p.f ?? {}).filter(([, [, c, k]]) => unread(e, c, k));
+          if (f.length) out.fmt.set(place, Object.fromEntries(f.map(([key, [value]]) => [key, value])));
+        } else if (unread(e, p.c, p.k + j)) {
+          const list = out.put.get(at) ?? [];
+          const last = list[list.length - 1];
+          if (last && j > 0 && last.c === p.c && last.k + last.s.length === p.k + j) last.s += p.s[j];
+          else list.push({ c: p.c, k: p.k + j, s: p.s[j], a: Object.fromEntries(Object.entries(p.f ?? {}).map(([key, [value]]) => [key, value])) });
+          out.put.set(at, list);
+        }
+      }
+    }
+    // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
+    // (Nor a copy put in elsewhere again from here: of the two places it is in `settle` chooses – cut out in one of
+    // them, taken for the second copy in the other one, it would be nowhere. A character written here is no copy:
+    // `settle` does not know its place, it is cut out.)
+    const { root, list, again } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>(), again: new Set<string>() };
+    const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
+    // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
+    const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
+    const went = new Set(before.flatMap((x) => [...x.went.keys()]));
+    // (With it the space at the split: it stood between the two parts, here they are together.)
+    for (const x of before) {
+      const r = each(known.get(x.key)!.e!.r);
+      for (let i = r.findIndex((y) => x.went.has(y.join(':'))) - 1; i >= 0; i--) {
+        const p = placeIn(e.r, ...r[i]);
+        const at = p < 0 ? null : alive(...nowAt(s.m, e, p));
+        if (!at || charAt(at.c, at.k).trim()) break;
+        went.add(r[i].join(':'));
+      }
+    }
+    const first = (c: number, k: number) => went.has(`${c}:${k}`);
+    let n = 0;
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && root(`${c}:${k}`) !== `${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    return out;
+  };
+
+  /**
+   * Characters put in from elsewhere: of the first source (`root`, `<client>:<clock>`; a copy may be put in again
+   * after another move) -> where each copy of it is.
+   */
+  const copies = () => {
+    if (marks) return marks;
+    const from = new Map<string, string>();
+    const put: [string, [number, number]][] = [];
+    const into = new Map<string, string>();
+    for (const [key, raw] of pd().entries()) {
+      if (!key.startsWith('w:') || put.length > COPIES) continue;
+      // (Only what the mark's own writer put in, only characters there are.)
+      const by = pd()._map.get(key)?.id.client;
+      const mark = str(raw).length <= RAW ? obj(raw) : null;
+      const list = mark?.w;
+      if (!Array.isArray(list) || by === undefined) continue;
+      for (const x of list as unknown[]) {
+        if (!Array.isArray(x) || x.length !== 4 || !x.every(count)) continue;
+        const [c, k, len, to] = x as number[];
+        if (k + len > Y.getState(doc.store, c) || to + len > Y.getState(doc.store, by) || put.length + len > COPIES) continue;
+        for (let i = 0; i < len; i++) {
+          const copy = `${by}:${to + i}`;
+          if (from.has(copy)) continue;
+          from.set(copy, `${c}:${k + i}`);
+          into.set(copy, str(mark!.m));
+          put.push([copy, [by, to + i]]);
+        }
+      }
+    }
+    const root = (key: string) => {
+      for (let n = 0, up = from.get(key); up !== undefined && n < 100; n++, up = from.get(key)) key = up;
+      return key;
+    };
+    const list = new Map<string, [number, number][]>();
+    for (const [copy, at] of put) {
+      const src = root(copy);
+      const had = list.get(src);
+      if (had) had.push(at);
+      else list.set(src, [at]);
+    }
+    return (marks = { root, list, again: new Set(from.values()), into });
+  };
+  /** Where a character is if it is still in the script. */
+  const alive = (client: number, clock: number) => {
+    const x = spot(client, clock);
+    const it = x && itemAt(x.c, x.k);
+    return it && !it.deleted ? x : null;
+  };
+
+  /** Where the character at `p` of `e` (an entry of the paragraph `m`) is now: of several places the one it stays in. */
+  const nowAt = (m: string, e: Entry, p: number): [number, number] => {
+    const at = idAt(e.r, p)!;
+    const list = e.a ? placesOf(splitsOf(m), at.join(':')) : [];
+    return list.find((x) => alive(...x)) ?? list[0] ?? idAt(e.n!, p)!;
+  };
+
+  /** Whether the paragraph `m` the character was put into was thrown away by someone who had seen it gone. */
+  const takenAway = (c: number, k: number, m: string) => entriesOf(m).some((e) => e.r.length > 0 && !unread(e, c, k) && placeIn(e.r, c, k) < 0);
+  /** Put in by another device already: there, or taken away again by someone who saw it. */
+  const had = (e: Entry, c: number, k: number): boolean => {
+    const { root, list, again, into } = copies();
+    // (One put in elsewhere again was taken away by that; of several at once only the first one stays – `twice`: that
+    // the others are gone says nothing.)
+    const last = (list.get(root(`${c}:${k}`)) ?? []).filter(([a, b]) => !again.has(`${a}:${b}`)).sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    const other = ([a, b]: [number, number]) => !(a === c && b === k);
+    const first = last[0];
+    return last.some((x) => other(x) && (!unread(e, ...x) || !!alive(...x))) || (!!first && other(first) && (!!spot(...first) || goneWith(...first).some((x) => !x.n) || takenAway(...first, into.get(first.join(':')) ?? '')));
+  };
+
+  /** Where in the visible text of `yt` the characters are: the index of each (of a deleted one, where it was). */
+  const indexes = (yt: Y.Text): ((c: number, k: number) => { at: number; there: boolean } | null) => {
+    const list: { c: number; k: number; len: number; at: number; there: boolean }[] = [];
+    let at = 0;
+    for (const it of itemsOf(yt)) {
+      if (!it.countable && !(it.content instanceof Y.ContentDeleted)) continue;
+      list.push({ c: it.id.client, k: it.id.clock, len: it.length, at, there: !it.deleted });
+      if (!it.deleted) at += it.length;
+    }
+    return (c, k) => {
+      const x = list.find((y) => y.c === c && k >= y.k && k < y.k + y.len);
+      return x ? { at: x.there ? x.at + k - x.k : x.at, there: x.there } : null;
+    };
+  };
+  /** Deletes the characters still there (`ids`), wherever their paragraph went. */
+  const erase = (ids: readonly [number, number][]): boolean => {
+    const by = new Map<Y.Text, number[]>();
+    const index = new Map<Y.Text, ReturnType<typeof indexes>>();
+    for (const [c, k] of ids) {
+      const x = spot(c, k);
+      if (!x) continue;
+      if (!index.has(x.yt)) index.set(x.yt, indexes(x.yt));
+      const i = index.get(x.yt)!(x.c, x.k);
+      if (i?.there) by.set(x.yt, [...(by.get(x.yt) ?? []), i.at]);
+    }
+    // (Whole runs: an emoji is two characters, taken apart it would be broken.)
+    for (const [yt, list] of by) for (const [from, len] of runsOf(list).reverse()) yt.delete(from, len);
+    return by.size > 0;
+  };
+
+  /** Puts `m` where the characters of `e` are now (it had none: into `empty`); false = they are nowhere in the script. */
+  const apply = (s: Shot, e: Entry, m: Merge, empty?: Y.Text): boolean => {
+    const len = total(e.r);
+    const now = (p: number) => {
+      return p >= 0 && p < len ? spot(...nowAt(s.m, e, p)) : null;
+    };
+    if (empty ? len || empty.length : !e.n || !len) return false;
+    interface Op {
+      yt: Y.Text;
+      at: number;
+      len: number;
+      p: number;
+      put?: { c: number; k: number; s: string; a: Record<string, unknown> };
+      fmt?: Record<string, unknown>;
+    }
+    const ops: Op[] = [];
+    const index = new Map<Y.Text, ReturnType<typeof indexes>>();
+    const find = (p: number) => {
+      const x = now(p);
+      if (!x) return null;
+      if (!index.has(x.yt)) index.set(x.yt, indexes(x.yt));
+      const i = index.get(x.yt)!(x.c, x.k);
+      return i && { yt: x.yt, ...i };
+    };
+    const stood = (p: number) => !empty && nowAt(s.m, e, p).join() === idAt(e.r, p)!.join();
+    const standsIn = (yt: Y.Text, c: number, k: number) => {
+      const it = itemAt(c, k);
+      return !!it && !it.deleted && it.parent === (yt as unknown);
+    };
+    for (const [p, list] of m.put) {
+      let to: { yt: Y.Text; at: number } | null = empty ? { yt: empty, at: 0 } : null;
+      let by = -1;
+      for (let q = p; q >= 0 && !to; q--) {
+        const x = find(q);
+        if (x) [to, by] = [{ yt: x.yt, at: x.at + (x.there ? 1 : 0) }, q];
+      }
+      for (let q = Math.max(0, p + 1); q < len && !to; q++) {
+        const x = find(q);
+        if (x) [to, by] = [{ yt: x.yt, at: x.at }, q];
+      }
+      if (!to) return false;
+      // (Next to a character that stays where it was: what was written there is in its place already, never written again
+      // – someone may be taking it on just now.)
+      if (by >= 0 && stood(by)) {
+        for (const x of list) for (let i = 0; i < x.s.length; i++) if (standsIn(to.yt, x.c, x.k + i)) m.same.set(`${x.c}:${x.k + i}`, by);
+      }
+      list.forEach((x, n) => {
+        let from = 0;
+        for (let i = 0; i <= x.s.length; i++) {
+          if (i < x.s.length && !m.same.has(`${x.c}:${x.k + i}`) && !had(e, x.c, x.k + i)) continue;
+          if (i > from) ops.push({ ...to!, len: 0, p: p + n / (list.length + 1), put: { ...x, k: x.k + from, s: x.s.slice(from, i) } });
+          from = i + 1;
+        }
+      });
+    }
+    // (What goes on in the text goes on in one step: an emoji is two characters, taken apart it would be broken.)
+    const more = (list: Iterable<[number, Record<string, unknown> | undefined]>) => {
+      const by = new Map<string, { yt: Y.Text; fmt?: Record<string, unknown>; at: Map<number, number> }>();
+      for (const [p, fmt] of list) {
+        const x = find(p);
+        if (!x?.there) continue;
+        const key = `${keyOf(x.yt._item!.id)} ${fmt ? stableStringify(fmt) : ''}`;
+        const o = by.get(key) ?? { yt: x.yt, fmt, at: new Map<number, number>() };
+        by.set(key, o);
+        o.at.set(x.at, p);
+      }
+      for (const o of by.values()) {
+        for (const [from, n] of runsOf(o.at.keys())) {
+          // (Something is put in between: taken away around it.)
+          const stops = o.fmt ? [] : ops.filter((x) => x.put && x.yt === o.yt && x.at > from && x.at < from + n).map((x) => x.at);
+          let at = from;
+          for (const to of [...new Set(stops)].sort((a, b) => a - b).concat(from + n)) {
+            ops.push({ yt: o.yt, at, len: to - at, p: o.at.get(at)!, ...(o.fmt ? { fmt: o.fmt } : {}) });
+            at = to;
+          }
+        }
+      }
+    };
+    more(m.cut.map((p) => [p, undefined]));
+    more(m.fmt);
+    if (!empty && !m.put.size && !ops.length && !now(0) && !now(len - 1)) return false;
+    // The formatting first (it moves nothing), then from the end – the places before stay as they are.
+    for (const o of ops) if (o.fmt) o.yt.format(o.at, o.len, o.fmt);
+    const w = new Map<Y.Text, [number, number, number, number][]>();
+    for (const o of ops.filter((x) => !x.fmt).sort((a, b) => b.at - a.at || b.p - a.p)) {
+      if (!o.put) {
+        o.yt.delete(o.at, o.len);
+        continue;
+      }
+      const before = Y.getState(doc.store, doc.clientID);
+      o.yt.insert(o.at, o.put.s, o.put.a);
+      for (let k = before; k < Y.getState(doc.store, doc.clientID); ) {
+        const it = itemAt(doc.clientID, k);
+        if (!it) break;
+        if (it.content instanceof Y.ContentString) {
+          w.set(o.yt, [...(w.get(o.yt) ?? []), [o.put.c, o.put.k, o.put.s.length, k]]);
+          for (let i = 0; i < o.put.s.length; i++) m.done.add(`${o.put.c}:${o.put.k + i}`);
+          break;
+        }
+        k = it.id.clock + it.length;
+      }
+    }
+    for (const [yt, list] of w) {
+      pd().set(`w:${s.m}|${doc.clientID}|${list[0][3]}`, JSON.stringify({ w: list, m: keyOf(paraOf(yt)!._item!.id) }));
+      marks = null;
+    }
+    return true;
+  };
+  /** The other one's characters (their places in `e.r`) around the one of a footnote, the nearest first: that one was deleted. */
+  const around = (s: Shot, e: Entry, n: NoteAt): number[] => {
+    const all: [number, number][] = s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j): [number, number] => [p.c, p.k + j]));
+    const i = all.findIndex(([c, k]) => c === n.c[0] && k === n.c[1]);
+    if (i < 0) return [];
+    return all.map(([c, k], j) => ({ at: placeIn(e.r, c, k), d: j <= i ? i - j : j - i + all.length })).filter((x) => x.at >= 0).sort((a, b) => a.d - b.d).map((x) => x.at);
+  };
+  /** The footnotes written there stand after the same characters again (where `apply` left them). */
+  const carry = (s: Shot, e: Entry, m?: Merge): NoteAt[] => {
+    const left: NoteAt[] = [];
+    for (const n of newNotes(s, e)) {
+      if (m?.same.has(n.c.join(':'))) continue; // (it stays where it is)
+      const p = placeIn(e.r, ...n.c);
+      const { root, list } = copies();
+      const at: [number, number][] = p >= 0 && e.n ? [nowAt(s.m, e, p)] : list.get(root(`${n.c[0]}:${n.c[1]}`)) ?? [];
+      const to = at.map((c) => alive(...c)).find(Boolean) ?? (e.n ? around(s, e, n).map((q) => alive(...nowAt(s.m, e, q))).find(Boolean) : null);
+      if (to) carryNote(doc, n.key, n.c, to.yt, [to.c, to.k], n.text);
+      else left.push(n);
+    }
+    return left; // (nothing of the paragraph is left)
+  };
+  /** The same into a text kept as a value (a stash paragraph, an alternate): `text` is still the one that went. */
+  const compose = (text: string, spans: readonly Span[], m: Merge, notes: NoteAt[] = [], r: Ids = [], by: (n: NoteAt) => number[] = () => []): { text: string; spans: Span[]; left: NoteAt[] } => {
+    const f = formats(text, spans);
+    const runs: Run[] = [];
+    /** Where in the new text each of the footnotes is. */
+    const at = new Map<NoteAt, number>();
+    const len = () => runs.reduce((n, x) => n + x.t.length, 0);
+    const add = (p: number) => {
+      for (const x of m.put.get(p) ?? []) {
+        for (const n of notes) if (n.c[0] === x.c && n.c[1] >= x.k && n.c[1] < x.k + x.s.length) at.set(n, len() + n.c[1] - x.k);
+        runs.push({ t: x.s, f: attrsFormat(x.a) });
+      }
+    };
+    const cut = new Set(m.cut);
+    add(-1);
+    const index: number[] = [];
+    for (let p = 0; p < text.length; p++) {
+      index.push(len());
+      for (const n of notes) if (placeIn(r, ...n.c) === p) at.set(n, len());
+      if (!cut.has(p)) runs.push({ t: text[p], f: m.fmt.has(p) ? { ...f[p], ...attrsFormat(m.fmt.get(p)) } : f[p] });
+      add(p);
+    }
+    const now = runs.map((r) => r.t).join('');
+    const out = tidy(fromRuns(runs), now.length);
+    // The footnotes: one already there gets its text, another one its character – or the nearest free one.
+    const free = (i: number) => i >= 0 && i < now.length && !/[\s\ud800-\udbff]/.test(now[i]) && !out.some((x) => x.k === 'footnote' && x.s === i);
+    const left: NoteAt[] = [];
+    for (const n of notes) {
+      if (!at.has(n)) for (const p of by(n).slice(0, 1)) at.set(n, index[p]);
+      const fn = noteNow(doc, n.key, n.text);
+      const has = fn && out.findIndex((x) => x.k === 'footnote' && x.n?.id === fn.id);
+      if (!fn) continue;
+      if (typeof has === 'number' && has >= 0) {
+        out[has] = { ...out[has], n: fn };
+        continue;
+      }
+      let [i, j] = [at.get(n) ?? 0, at.get(n) ?? 0];
+      if (/[\ud800-\udbff]/.test(now[i] ?? '')) i = j = i + 1;
+      while (i >= 0 && !free(i)) i--;
+      while (j < now.length && !free(j)) j++;
+      const to = i >= 0 ? i : j;
+      if (to < now.length) out.push({ s: to, e: to + 1, k: 'footnote', n: fn });
+      else left.push(n);
+    }
+    return { left, text: now, spans: tidy(out, now.length) };
+  };
+
+  /** (Not known who wrote what: told rather than lost – by every such device the same record.) */
+  const isOwn = (client: number) => anc.unknown || anc.isMine(`${client}:0`);
+
+  /** (Thrown away more than once since the last read: one edit, one place for it.) */
+  const isKept = (s: Shot, e: Entry): boolean => {
+    const loose = s.run.filter((p) => unread(e, p.c, p.k + p.s.length - 1));
+    const same = (o: Shot) => stableStringify([o.run, o.x]) === stableStringify([s.run, s.x]);
+    return shots().some(([k, o]) => k.startsWith(`s${s.m}|`) && !o.told && (loose.length > 0 || same(o)) && loose.every((p) => o.run.some((q) => q.c === p.c && q.k <= p.k && q.k + q.s.length >= p.k + p.s.length)));
+  };
+  /** A paragraph that went after its text was thrown away, both heard of at once: two shots, as if one after the other. */
+  const takeApart = () => {
+    for (const [key, s] of shots()) {
+      if (key.includes('|') || s.over !== undefined || s.told) continue;
+      const before = [...(byMap.get(s.m) ?? [])].filter((k) => known.get(k)!.e!.a && clockOf(k) >= (s.sv[Number(k.split('|')[1])] ?? 0)).sort((a, b) => clockOf(a) - clockOf(b));
+      for (const k of before) {
+        const e = known.get(k)!.e!;
+        if (!anc.keptAt(`s${s.m}|${k}`) && has(s, e) && !isKept(s, e)) anc.keepAt(`s${s.m}|${k}`, s);
+      }
+      const run = notThrown(s);
+      if (total(run.map((p) => [p.c, p.k, p.s.length])) < total(s.run.map((p) => [p.c, p.k, p.s.length]))) anc.keepAt(key, { ...s, run });
+    }
+  };
+  /**
+   * What of the paragraph `s` is no part of a text thrown away before it went (not read in between): that edit has a
+   * shot of its own, it never goes into the new text.
+   */
+  const notThrown = (s: Shot): Piece[] => {
+    readAll();
+    const before = shots().flatMap(([key, o]) => {
+      const e = key.startsWith(`s${s.m}|`) ? known.get(key.slice(s.m.length + 2))?.e : null;
+      return e ? [{ e, run: o.run }] : [];
+    });
+    if (!before.length) return s.run;
+    const isIn = (c: number, k: number) => before.some(({ e, run }) => unread(e, c, k) && run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length));
+    return s.run.flatMap((p) => {
+      const parts: Piece[] = [];
+      for (let j = 0; j < p.s.length; j++) {
+        if (isIn(p.c, p.k + j)) continue;
+        const last = parts[parts.length - 1];
+        if (last && last.k + last.s.length === p.k + j) last.s += p.s[j];
+        else parts.push({ ...p, k: p.k + j, s: p.s[j] });
+      }
+      return parts;
+    });
+  };
+
+  const look = (tr: Y.Transaction) => {
+    if (!tr.local) {
+      marks = null; // (a mark may speak of characters that came only now – and so may a split)
+      for (const m of partial) {
+        splits.delete(m);
+        crossed.add(m);
+        marked = true;
+      }
+      partial.clear();
+    }
+    if (tr.local) {
+      // This device's text of a paragraph, as a whole: a record about it tells no loose pieces. (Also what it merged: a
+      // deletion that has not seen that has not seen the edit. Words only taken away change it too.)
+      const from = tr.beforeState.get(doc.clientID) ?? 0;
+      for (const [type] of tr.changed) {
+        const yt: unknown = type;
+        const m = paraOf(yt);
+        if (!m || !(yt instanceof Y.Text) || m._item!.deleted || m._item!.id.clock >= (tr.beforeState.get(m._item!.id.client) ?? 0)) continue;
+        let last = -1;
+        for (const it of itemsOf(yt)) if (!it.deleted && it.id.client === doc.clientID && it.id.clock + it.length > from && it.content instanceof Y.ContentString) last = Math.max(last, it.id.clock + it.length - 1);
+        const id = str(m.get('id'));
+        const own = ownOf(id);
+        if (last >= 0 && id) anc.keepAt(`t${id}`, { t: yt.toString(), w: { ...own?.w, [doc.clientID]: last } });
+        else if (own && own.t !== yt.toString()) anc.keepAt(`t${id}`, { ...own, t: yt.toString() });
+      }
+      return;
+    }
+    if (!origins.includes(tr.origin) || ![...tr.beforeState.values()].some((n) => n > 0)) return;
+    if (shots().length) marked = true;
+    const keep = (key: string, s: Shot | null) => {
+      if (s && !anc.keptAt(key)) anc.keepAt(key, s);
+      marked = true;
+    };
+    // Paragraphs deleted: kept, unless the deletion says it knew everything.
+    Y.iterateDeletedStructs(tr, tr.deleteSet, (it) => {
+      const m = it instanceof Y.Item && it.parent === (engine.blocks as unknown) && it.content instanceof Y.ContentType ? it.content.type : null;
+      if (!(m instanceof Y.Map)) return;
+      const s = shoot(m as Y.Map<unknown>, tr);
+      const list = s ? newTo(s) : [];
+      if (s && (!list.length || list.some((e) => has(s, e)))) keep(`s${s.m}`, s);
+    });
+    // Characters go at once, what says why may still be on its way (updates come in any order): as it was before.
+    const waiting = doc.store.pendingStructs !== null;
+    if (waiting) {
+      for (const [type] of tr.changed) {
+        const yt: unknown = type;
+        const m = paraOf(yt);
+        if (!m || !(yt instanceof Y.Text) || m._item!.deleted || anc.keptAt(`sP${keyOf(m._item!.id)}`)) continue;
+        if (itemsOf(yt).some((x) => x.deleted && Y.isDeleted(tr.deleteSet, x.id))) keep(`sP${keyOf(m._item!.id)}`, shoot(m, tr));
+      }
+    }
+    // Texts thrown away, their paragraph there.
+    for (const key of tr.changed.get(pd() as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
+      const e = key === null ? null : known.get(key)?.e ?? (readAll(), known.get(key)?.e);
+      if (!key || !e?.a) continue;
+      const [c, k] = mapOf(key).split(':').map(Number);
+      const it = itemAt(c, k);
+      const m = it && !it.deleted && it.content instanceof Y.ContentType ? it.content.type : null;
+      const s = m instanceof Y.Map && m.parent === engine.blocks ? ((anc.keptAt(`sP${mapOf(key)}`) as Shot | undefined) ?? shoot(m as Y.Map<unknown>, tr)) : null;
+      if (!s) continue;
+      if (!has(s, e)) continue;
+      if (!isKept(s, e)) keep(`s${s.m}|${key}`, s);
+    }
+    if (!waiting) for (const [key] of anc.kept('sP')) anc.dropAt(key);
+  };
+
+  // ---------------------------------------------------------------- written here meanwhile
+
+  /**
+   * Written here (`base` -> `text`) into a paragraph gone from the document (its deletion not read yet).
+   */
+  const lost = (id: string, type: string, scene: string, base: string, text: string) => {
+    const key = `sL${id}`;
+    const had = anc.keptAt(key) as Shot | undefined;
+    const over = had?.over !== undefined && had.text === base ? had.over : base;
+    readAll();
+    // As the deletion knew it: the characters are known, so the edit goes where they went.
+    const at = [...(byId.get(id) ?? [])].sort((a, b) => clockOf(b) - clockOf(a)).find((k) => known.get(k)!.e!.h === valueHash(over) && total(known.get(k)!.e!.r) === over.length);
+    const e = at === undefined ? undefined : known.get(at)!.e!;
+    const s: Shot = { m: at === undefined ? 'L' : mapOf(at), id, type, scene, run: [], sv: {}, v: {}, at: Date.now(), over, text, ...(had?.told ? { told: had.told } : {}) };
+    {
+      const { p, oldEnd, newEnd } = textDiff(over, text);
+      let n = 0;
+      const ins = text.slice(p, newEnd);
+      s.ins = ins.trim() !== '';
+      const x: Ids = [];
+      const typed = () => ins && s.run.push({ c: doc.clientID, k: 2 ** 40 + (Date.now() % 2 ** 40), s: ins });
+      for (const [c, from, len] of e?.r ?? []) {
+        for (let i = 0; i < len; i++, n++) {
+          if (n === p) typed();
+          if (n < p || n >= oldEnd) {
+            // (Whole pieces: never half of an emoji alone.)
+            const last = s.run[s.run.length - 1];
+            if (last && last.c === c && last.k + last.s.length === from + i) last.s += over[n];
+            else s.run.push({ c, k: from + i, s: over[n] });
+          } else addId(x, c, from + i, 1);
+        }
+        s.sv[c] = Math.max(s.sv[c] ?? 0, from + len);
+      }
+      if (n === p) typed();
+      if (x.length) s.x = x;
+    }
+    anc.keepAt(key, s);
+    marked = true;
+  };
+  /** A collaborator's text (synopsis), not read yet, of the paragraph `m` deleted here: told by this device. */
+  const dropped = (m: Y.Map<unknown> | null, id: string, type: string, scene: string, text: string, field: 'text' | 'synopsis' = 'text') => {
+    if (!text.trim()) return;
+    readAll();
+    // (No map: written here into one whose deletion is not read yet.)
+    engine.addRecords(new Map(tell(id, type, scene, field, text, m?._item ? keyOf(m._item.id) : [...(byId.get(id) ?? [])].join())));
+  };
+
+  /** Footnotes of a paragraph that is no more, which its deletion or whoever wrote them did not know: told by this device. */
+  const droppedNotes = (id: string, list: readonly { id: string; text: string }[]) => {
+    readAll();
+    const by = [...(byId.get(id) ?? [])].map(mapOf).sort().pop() ?? '';
+    engine.addRecords(new Map(list.map((n) => {
+      const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, by);
+      return [rid, stableStringify(rec)] as [string, string];
+    })));
+  };
+
+  // ---------------------------------------------------------------- on the next read
+
+  /** The records of a text written into a deleted paragraph (a long one in several parts); `by` = which deletion. */
+  const tell = (id: string, type: string, scene: string, field: string, text: string, by: string): [string, string][] => {
+    const at = new Date().toISOString();
+    const parts: string[] = [];
+    for (let from = 0; from < text.length; from += parts[parts.length - 1].length) parts.push(clipText(text.slice(from), CONFLICT_LIMITS.value));
+    const n = parts.length;
+    return parts.map((part, i): [string, string] => {
+      const { id: rid, state: _s, ...rec } = deletedRecord({ col: 'blocks', item: id, field }, { type, scene }, part, `${by}:${valueHash(text)}${n > 1 ? `:${i}` : ''}`, at);
+      if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
+      return [rid, stableStringify(rec)];
+    });
+  };
+
+  /** Inside a transaction of the engine; true = something written. */
+  const settle = (): boolean => {
+    if (!marked) return false;
+    marked = false;
+    let wrote = false;
+    readAll();
+    // The same characters put in by two devices: those of the lowest client stay.
+    const twice = new Map<string, { at: [number, number]; stays: [number, number] }>();
+    for (const list of copies().list.values()) {
+      if (list.length < 2) continue;
+      // (Only those still there, each place once: a copy moved on is the same one.)
+      const at = new Map<string, [number, number]>();
+      for (const [c, k] of [...list].sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+        const x = alive(c, k);
+        if (x && !at.has(`${x.c}:${x.k}`)) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
+      }
+      const [stays, ...rest] = at.values();
+      for (const x of rest) twice.set(x.join(':'), { at: x, stays });
+    }
+    // The same characters taken elsewhere by two people at once (`splitsOf`): they stay in the first place
+    // where they still are. (Only a second one goes, never the last: who deleted the first is not known.)
+    for (const m of crossed) {
+      const list = splitsOf(m);
+      if (list.length < 2) continue;
+      for (const id of new Set(list.slice(1).flatMap((x) => [...x.went.keys()]))) {
+        const to = placesOf(list, id);
+        if (to.length < 2) continue;
+        const at = new Map<string, [number, number]>();
+        for (const c of to) {
+          const x = alive(...c);
+          if (x) at.set(`${x.c}:${x.k}`, [x.c, x.k]);
+        }
+        const [stays, ...rest] = at.values();
+        for (const x of rest) twice.set(x.join(':'), { at: x, stays });
+      }
+    }
+    crossed.clear();
+    if (twice.size) {
+      // (A footnote on one that goes stands on the one that stays.)
+      for (const n of notesAt(doc, (c) => twice.has(c.join(':')))) {
+        const to = spot(...twice.get(n.c.join(':'))!.stays);
+        if (to) carryNote(doc, n.key, n.c, to.yt, [to.c, to.k], n.text);
+      }
+      if (erase([...twice.values()].map((x) => x.at))) wrote = true;
+    }
+    takeApart();
+    const all = shots();
+    if (!all.length) return wrote;
+    const live = new Map<string, Y.Map<unknown>>();
+    for (const m of engine.blocks.toArray()) if (m instanceof Y.Map && str(m.get('id')) && !live.has(str(m.get('id')))) live.set(str(m.get('id')), m as Y.Map<unknown>);
+    for (const [key, s] of all) if (settleOne(key, s, live)) wrote = true;
+    return wrote;
+  };
+
+  const settleOne = (key: string, s: Shot, live: ReadonlyMap<string, Y.Map<unknown>>): boolean => {
+    const conflicts = doc.getMap<string>('conflicts');
+    let wrote = false;
+    // (One withdrawn because the paragraph was back, not by the user: told again under another id – the same one on every
+    // device, as the records of `overwrites`.)
+    const idNow = (id: string): string => {
+      for (let n = 0; n < 50 && doc.getMap('cgone').has(id) && doc.getMap(MERGED_MAP).has(`x:${id}`); n++) id = conflictId([id, 'again']);
+      return id;
+    };
+    const set = (list: [string, string][]) => {
+      const recs = list.map(([id, rec]): [string, string] => [idNow(id), rec]);
+      const fresh = recs.filter(([id]) => !conflicts.has(id) && !doc.getMap('cgone').has(id));
+      if (!fresh.length) return;
+      engine.addRecords(new Map(fresh));
+      wrote = true;
+    };
+    const drop = (ids: readonly string[] = []) => {
+      for (const id of ids) {
+        if (!conflicts.has(id)) continue;
+        conflicts.delete(id);
+        doc.getMap<string>('cgone').set(id, '{}');
+        doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
+        wrote = true;
+      }
+    };
+    const end = () => {
+      anc.dropAt(key);
+      return wrote;
+    };
+    /** A record of the text of a deleted paragraph. */
+    const isDeleted = (raw: unknown): boolean => {
+      const x = obj(raw);
+      return x?.kind === 'deleted' && (x.place as { col?: unknown } | undefined)?.col === 'blocks';
+    };
+    // Resolved or deleted by the user: decided.
+    if (s.told?.some((id) => doc.getMap('cres').has(id) || !conflicts.has(id))) return end();
+    const [mc, mk] = s.m === 'L' ? [-1, -1] : s.m.split(':').map(Number);
+    const it = mc < 0 ? null : itemAt(mc, mk);
+    const there = !!it && !it.deleted;
+    const thrown = key.includes('|');
+    const after = s.over === undefined ? newTo(s).filter((e) => !!e.a === thrown) : entriesOf(s.m);
+    const list = after.filter((e) => (!thrown || e.a) && has(s, e));
+    if (!list.length && s.over === undefined) {
+      if (after.length) return end();
+      // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
+      const [waiting, k] = [doc.store.pendingStructs !== null, evicted(s.m)];
+      if (waiting && Date.now() - s.at < WAIT_MS) return wrote;
+      const gone: Entry = { i: s.id, d: 0, r: [], h: '', k: k ?? {}, v: {}, u: true, ...(thrown ? { a: 2 as const } : {}) };
+      if ((!waiting && !k) || !has(s, gone)) return end();
+      list.push(gone);
+    }
+    // Which of them threw away the text the edit is in: the one with the characters around it.
+    const near = (e: Entry): boolean => s.run.some((p, i) => unread(e, p.c, p.k) && [s.run[i - 1], s.run[i + 1]].some((x) => x && [0, x.s.length - 1].some((j) => placeIn(e.r, x.c, x.k + j) >= 0)))
+      || s.run.some((p) => Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)) && placeIn(e.r, p.c, p.k) >= 0)
+      || (s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len));
+    const lives = (e: Entry) => !!e.n && !!spot(...idAt(e.n, 0)!);
+    const e = list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
+    // (What someone else wrote is told by their device; not heard of from it for a while, by this one.)
+    const late = Date.now() - s.at > LATE_MS;
+    const may = (client: number) => late || isOwn(client);
+    const written = s.run.filter((p) => p.s.trim() && (s.over !== undefined ? p.k >= 2 ** 40 : unread(e, p.c, p.k + p.s.length - 1)));
+    const mine = ownOf(s.id);
+    const text = s.text ?? (mine && Object.entries(mine.w).some(([c, k]) => unread(e, Number(c), k)) && written.every((p) => mine.t.includes(p.s.trim())) ? mine.t : s.run.map((p) => p.s).join(''));
+    const heard = () => !s.told && [...conflicts.values()].some((raw) => {
+      const x = obj(raw);
+      return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
+    });
+    // (The text the other one had, typed again; or put in by another device already: nothing to tell.)
+    // (Of a split or a text taken back that stands nowhere any more: it is here only.)
+    const nowhere = !!e?.a && !!e.n && !each(e.r).some((_, p) => alive(...nowAt(s.m, e, p)));
+    const same = !!e && !s.told && ((!nowhere && valueHash(text) === e.h && valueHash(s.run.map((p) => p.s).join('')) === e.h)
+      || (s.over === undefined && written.length > 0 && written.every((p) => Array.from(p.s).length > 0 && [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || had(e, p.c, p.k + j)))));
+    const own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
+    const wait = () => {
+      marked = true;
+      return wrote;
+    };
+    const m = e && mergeOf(s, e);
+    // Thrown away: where the paragraph is now with its new text (it may have moved on since).
+    const on = thrown && !there ? live.get(s.id) : undefined;
+    const away = thrown && !there && !on ? obj(doc.getMap<string>('sblk').get(s.id)) : null;
+    const homeText = () => (there ? textOf(mc, mk) : on ? String(on.get('text') ?? '') : wellFormed(str(away?.text)));
+    const home = thrown && (there || on || away) ? { col: away ? 'sblk' : 'blocks', text: homeText() } : null;
+    const asItWas = !!away && !!e && valueHash(wellFormed(str(away.text))) === e.h;
+    /** Whether anything is written there beside the edit itself (its letters go from there, `clear`). */
+    const hasText = (): boolean => {
+      const c = there ? it.content : null;
+      const yt = c instanceof Y.ContentType && c.type instanceof Y.Map ? (c.type as Y.Map<unknown>).get('text') : null;
+      if (!(yt instanceof Y.Text)) return !!home?.text;
+      return idsOf(yt).some(([c, from, len]) => Array.from({ length: len }, (_, i) => from + i).some((k) => !unread(e, c, k) || !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)));
+    };
+    // The other way round: written over here, moved there with an edit not seen here. The new text goes there, all of the
+    // other one into the list.
+    const over = e && m && !thrown ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
+    const stands = (p: number) => (e?.n ? alive(...idAt(e.n, p)!) : null);
+    const first = over.length && e?.n ? [...Array(total(e.n)).keys()].find(stands) : undefined;
+    const dest = first === undefined ? null : paraOf(stands(first)!.yt);
+    if (over.length && !dest && !doc.getMap('sblk').has(s.id)) over.length = 0;
+    const theirs: number[] = [];
+    /** All of the text there, also what was typed into it after the move (joined to a neighbour: its part, from its first to its last character). */
+    let whole: [number, number][] = [];
+    let was = '';
+    if (over.length) {
+      let n = 0;
+      for (const [c, from, len] of e!.r) for (let k = from; k < from + len; k++, n++) if (over.every((x) => unread(x, c, k)) && !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)) theirs.push(n);
+      // (What a split took on from there stays: only the text the new one takes the place of is told.)
+      if (dest) theirs.splice(0, theirs.length, ...theirs.filter((p) => stands(p)?.yt === dest.get('text')));
+      if (dest) {
+        const yt = dest.get('text') as Y.Text;
+        const added = new Set(theirs);
+        const there = [...Array(n).keys()].map((p) => ({ p, x: stands(p) })).filter(({ x }) => x?.yt === yt);
+        // (Joined to it by the other one and read here after it was written over: no part of the old text, it stays.)
+        const kept = new Set(there.filter(({ p }) => within(s.run.map((x): Ids[number] => [x.c, x.k, x.s.length]), ...idAt(e!.r, p)!)).map(({ x }) => `${x!.c}:${x!.k}`));
+        const old = there.filter(({ p, x }) => !added.has(p) && !kept.has(`${x!.c}:${x!.k}`));
+        // (Its old text still stands there: nobody put the new one in yet.)
+        if (old.length) {
+          whole = idsOf(yt).flatMap(([c, from, len]) => Array.from({ length: len }, (_, i): [number, number] => [c, from + i]));
+          if (str(dest.get('id')) !== s.id) {
+            const part = new Set(there.map(({ x }) => `${x!.c}:${x!.k}`));
+            const isPart = whole.map((c) => part.has(c.join(':')));
+            whole = whole.slice(isPart.indexOf(true), isPart.lastIndexOf(true) + 1);
+          }
+          whole = whole.filter((c) => !kept.has(c.join(':')));
+          if (whole.length > old.length) was = yt.toString();
+        } else {
+          // (Put in with an earlier edit of it, a split: the rest there took nobody's place.)
+          theirs.length = 0;
+        }
+      }
+      m!.cut = [...new Set([...m!.cut, ...theirs])].sort((a, b) => a - b);
+    }
+    /** `was` = the text with the edit there, before the new one took its place. */
+    const tellOver = (col: string, item: string, was: string, now: string) => {
+      if (was === now) return;
+      const [, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: now, other: was }, new Date().toISOString());
+      set([[conflictId(['over', s.m, valueHash(was)]), rec]]);
+    };
+    // A footnote written into it is no text of the paragraph. (`others`: someone else's edit only – their device has the
+    // time to tell it.)
+    const notes: [string, string][] = [];
+    /** Of which footnote each of the records is. */
+    const noteOf = new Map<string, { id: string; text: string }>();
+    let others = !same && !own && !late && s.over === undefined && written.length > 0;
+    // (Of a text thrown away: the footnote stays in the paragraph, at the nearest place – unless nothing is written there.)
+    const noteRecord = (x: NoteAt): [string, string][] => {
+      const n = noteNow(doc, x.key, x.text);
+      if (!n) return [];
+      const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
+      return [[id, stableStringify(rec)]];
+    };
+    // (In the stash: it stands there already with this text, or the shot of the paragraph's going puts it there.)
+    const inStash = (x: Record<string, unknown>, n: { id: string; text: string } | null | undefined) => !!n && cleanSpans(x.fm, str(x.text).length).some((y) => y.k === 'footnote' && y.n?.id === n.id && y.n.text === n.text);
+    const goesOn = (x: NoteAt) => {
+      const o = anc.keptAt(`s${s.m}`) as Shot | undefined;
+      return !!o && !o.told && !!o.fn?.some((y) => y.key === x.key);
+    };
+    const untold = !e || (home && !away && hasText()) || asItWas ? [] : newNotes(s, e).filter((x) => !away || !(inStash(away, noteNow(doc, x.key, x.text)) || goesOn(x)));
+    for (const x of untold) {
+      const now = noteNow(doc, x.key, x.text);
+      if (!now) continue;
+      // (Who wrote what is not known there: the footnote, or only its text.)
+      if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
+        others ||= !own;
+        continue;
+      }
+      for (const r of noteRecord(x)) {
+        notes.push(r);
+        noteOf.set(r[0], now);
+      }
+    }
+    /** What was put elsewhere (told) goes from the text it was written into, if that one is there. */
+    const clear = (all: boolean, applied = false) => {
+      if (!home) return;
+      const ids: [number, number][] = [];
+      // (One written here again for a character the other one had was put nowhere: it stays, or `settle` takes it.)
+      // (Of a text written over there the other one has none: they go too.)
+      const stands = (c: number, k: number) => !e?.n || !m?.same.has(`${c}:${k}`);
+      // (Put in here before, by another device now also where the others are: which of the two stays is for `settle` to
+      // say – this one may have been moved on, and there the other one is the second copy. The other one gone already
+      // and nothing written by `apply` (`applied`): it was that choice that took it, this one is the last.)
+      const { root, list } = copies();
+      const chosen = (c: number, k: number) => {
+        const key = `${c}:${k}`;
+        if (root(key) === key || m?.done.has(key)) return true;
+        const at = alive(c, k);
+        if (!at) return true;
+        if (!(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return !applied;
+        marked = true;
+        return false;
+      };
+      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j) && chosen(p.c, p.k + j)) ids.push([p.c, p.k + j]);
+      if (erase(ids)) wrote = true;
+    };
+    const taken = e && (!thrown || asItWas) ? newNotes(s, e) : [];
+    const merges = !!m && (m.put.size > 0 || m.cut.length > 0 || m.fmt.size > 0 || taken.length > 0);
+
+    /** The value was written (`done`), and the paragraph it went into is there – or whoever threw that one away knew it. */
+    const isDone = (done: string, k: Key, del: boolean): boolean => {
+      if (!pd().has(done)) return false;
+      const x = obj(pd().get(done));
+      const [m, at] = [str(x?.m), str(x?.at).split(':').map(Number)];
+      if (!/^\d{1,16}:\d{1,16}$/.test(m)) return true;
+      const [c, n] = m.split(':').map(Number);
+      const it = itemAt(c, n);
+      if (it && !it.deleted) return true;
+      return entriesOf(m).some((e) => !unread(e, at[0], at[1]) && (!del || e.v[k] !== str(x?.at)));
+    };
+    /** The other values, into the copy `cur` / `write` show (none: a deleted paragraph – its synopsis is told). */
+    const values = (place: { col: string; item: string }, cur: (k: Key) => string, write: (k: Key, v: string) => void, fresh: (k: Key) => boolean, y?: Y.Map<unknown>) => {
+      if (!e || thrown) return;
+      for (const k of KEYS) {
+        const v = newValue(s, e, k);
+        // (Written there by another device already: whatever it is now, someone saw it.)
+        const done = `w:${s.m}|${k}|${v?.id}${v?.now ? '' : '|del'}`;
+        if (!v || isDone(done, k, !v.now)) continue;
+        const now = cur(k);
+        if (now === v.now) continue;
+        // (An earlier version of the same edit, put there by another device: no change of the other one's.)
+        const last = y?._map.get(k);
+        const earlier = s.v[k]!.ch.some(([c, , to, value]) => {
+          const mark = obj(pd().get(`w:${s.m}|${k}|${c}:${to}`));
+          return !!mark && (last && mark.at ? mark.at === verOf(last) : value === now);
+        });
+        // (Both written at once, both heard of only now: the two to choose from – unless they are in the list already.)
+        const chosen = !v.apart || [...conflicts.values()].some((raw) => {
+          const x = obj(raw);
+          const at = x?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
+          return x?.kind === 'value' && at?.col === 'blocks' && at.item === s.id && at.field === k && [x.kept, x.other].includes(now) && [x.kept, x.other].includes(v.now);
+        });
+        // Not changed by the other one – neither before the move nor since; or nothing is there.
+        if (!now || (v.free && chosen && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
+          write(k, v.now);
+          const put = y?._map.get(k);
+          pd().set(done, put && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(put) }) : '{}');
+          wrote = true;
+        } else if (k !== 'dual' && k !== 'img') {
+          const [id, rec] = conflictRecord({ kind: 'value', place: { ...place, field: k }, kept: now, other: v.now }, new Date().toISOString());
+          set([[conflictId([id, v.id]), rec]]);
+          pd().set(done, '{}');
+        }
+      }
+    };
+
+    /** A value of the paragraph's map as it came with the move, not written since. */
+    const moved = (y: Y.Map<unknown>) => (k: Key) => !y._map.get(k)?.left;
+    /** The synopsis written into a paragraph that is no more (joined, deleted). */
+    const synopsis = (): [string, string][] => {
+      const v = e && !thrown ? newValue(s, e, 'synopsis') : null;
+      return v?.now.trim() ? tell(s.id, s.type, s.scene, 'synopsis', v.now, s.m) : [];
+    };
+
+    // In the script: where its characters are now.
+    if (m && e && apply(s, e, m)) {
+      wrote = true;
+      if (whole.length) erase(whole);
+      if (was && dest) tellOver('blocks', str(dest.get('id')), was, String(dest.get('text') ?? ''));
+      const left = carry(s, e, m);
+      if (!live.has(s.id)) set(left.flatMap(noteRecord)); // (else they stand in the paragraph)
+      clear(true, true);
+      const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
+      if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to), to);
+      else set(synopsis());
+      drop(s.told);
+      return end();
+    }
+    // The paragraph is there again (another way than its characters say): as it was, or the two texts to choose from.
+    const copy = thrown || there ? undefined : live.get(s.id);
+    const yt = copy?.get('text');
+    if (copy && yt instanceof Y.Text) {
+      if (e && m && valueHash(yt.toString()) === e.h && yt.length === total(e.r)) {
+        const to = e.r.length ? { ...e, n: idsOf(yt) } : e;
+        apply(s, to, m, e.r.length ? undefined : yt);
+        carry(s, to);
+        wrote = true;
+      } else if (others && yt.toString() !== text) return wait();
+      else if (yt.toString() !== text) {
+        if (notes.length && !yt.length) set(notes); // (else it stands in the paragraph)
+        if (own) {
+          const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: s.id, field: 'text' }, kept: yt.toString(), other: text }, new Date().toISOString());
+          set([[conflictId([id, s.m]), rec]]);
+        }
+      }
+      values({ col: 'blocks', item: s.id }, (k) => str(copy.get(k)), (k, v) => (v ? copy.set(k, k === 'dual' ? 1 : v) : copy.delete(k)), moved(copy), copy);
+      drop(s.told);
+      return end();
+    }
+    const IN_TEXT = `w:${s.m}|text|`;
+    /** Whether all that was written there was put into a text kept as a value by another device (a mark: its last character, how many). */
+    const isPut = (): boolean => {
+      const ranges: Ids = [];
+      for (const [k, raw] of written.length ? pd().entries() : []) {
+        const n = k.startsWith(IN_TEXT) ? obj(raw)?.n : null;
+        const [c, last] = k.slice(IN_TEXT.length).split(':').map(Number);
+        if (count(n) && count(c) && count(last) && n > 0 && n <= last + 1) ranges.push([c, last + 1 - n, n]);
+      }
+      return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || within(ranges, p.c, p.k + j)));
+    };
+    /** A text kept as a value: merged in, or the two to choose from. */
+    const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>): boolean => {
+      const [T, F] = col === 'stash' ? ['heading', 'hfm'] : ['text', 'fm'];
+      // (As the script held it: a value may have half of an emoji, from a file – #614.)
+      const was = wellFormed(str(x[T]));
+      const asIs = !!e && valueHash(was) === e.h && was.length === total(e.r);
+      if (!asIs && others && was !== text) return false;
+      const next: Record<string, unknown> = { ...x };
+      if (m && merges && asIs) {
+        const c = compose(was, cleanSpans(x[F], was.length), m, taken, e!.r, (n) => around(s, e!, n));
+        // (They stand in the stash now: deleted there, they never come back with the paragraph.)
+        for (const n of taken) if (!c.left.includes(n)) leaveNote(doc, n.key.split('~')[0]);
+        set(c.left.flatMap(noteRecord));
+        // (Which words are in it now: whoever wrote them needs not tell them.)
+        for (const list of m.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length }));
+        if (theirs.length) tellOver(col, item, was, c.text);
+        const fm = spansRecord(c.spans, c.text.length);
+        next[T] = c.text;
+        if (fm) next[F] = fm;
+        else delete next[F];
+      } else if (!asIs) {
+        const rest = notes.filter(([id]) => col !== 'sblk' || !inStash(x, noteOf.get(id)));
+        if (rest.length) set(rest);
+        // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
+        const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
+        if (was !== text && (own || again) && !isPut()) {
+          const [id, rec] = conflictRecord({ kind: 'value', place: { col, item, field: 'text' }, kept: was, other: text }, new Date().toISOString());
+          set([[conflictId([id, s.m]), rec]]);
+        }
+      }
+      if (col === 'sblk') {
+        values(
+          { col, item },
+          (k) => (k === 'img' ? (x.img ? stableStringify(x.img) : '') : str(x[k])),
+          (k, v) => {
+            if (!v) delete next[k];
+            else next[k] = k === 'dual' ? 1 : k === 'img' ? obj(v) : v;
+          },
+          () => asIs,
+        );
+      }
+      if (stableStringify(next) === stableStringify(x)) return true;
+      doc.getMap<string>(col).set(item, stableStringify(next));
+      wrote = true;
+      return true;
+    };
+    const x = thrown ? null : obj(doc.getMap<string>('sblk').get(s.id));
+    if (x) {
+      if (!into('sblk', s.id, x)) return wait();
+      drop(s.told);
+      return end();
+    }
+    // (Taken back and then put into the stash.)
+    if (asItWas) {
+      if (!into('sblk', s.id, away)) return wait();
+      drop(s.told);
+      return end();
+    }
+    // (Another device put the edit in there already.)
+    if (away && !s.told && isPut()) {
+      set(notes);
+      return end();
+    }
+    // (Kept as an alternate before it was written over: the edit belongs there too.)
+    if (thrown && e) {
+      for (const [id, raw] of doc.getMap<string>('alt').entries()) {
+        const a = obj(raw);
+        if (a?.b !== s.id || (valueHash(wellFormed(str(a.text))) !== e.h && wellFormed(str(a.text)) !== text)) continue;
+        if (!into('alt', id, a)) return wait();
+        clear(true);
+        drop(s.told);
+        return end();
+      }
+      // A heading of a scene left out waits with its content in the stash.
+      const left = there && str(textOf(mc, mk)).trim().toUpperCase() === OMITTED;
+      for (const [id, raw] of left ? doc.getMap<string>('stash').entries() : []) {
+        const x = obj(raw);
+        if (x?.omit !== s.id || (valueHash(wellFormed(str(x.heading))) !== e.h && wellFormed(str(x.heading)) !== text)) continue;
+        if (!into('stash', id, x)) return wait();
+        clear(true);
+        drop(s.told);
+        return end();
+      }
+      if ((e.a === 1 || left) && home && Date.now() - s.at < ALT_MS) {
+        marked = true; // (the alternate comes right after the text)
+        return wrote;
+      }
+    }
+    if (home) {
+      // Cleared or written over: the paragraph has the other text, this one is in the list.
+      // (Told as deleted, and it is there – in the stash, written a moment later: told as what it is.)
+      if (s.told && !s.told.some((id) => isDeleted(conflicts.get(id)))) return wrote;
+      if (others) return wait();
+      if (!own && !notes.length) {
+        clear(true); // (typed again as it was: its letters are no part of the new text)
+        return end();
+      }
+      clear(written.every((p) => text.includes(p.s.trim())));
+      const noted = notes.map(([id]) => idNow(id));
+      if (!own) {
+        set(notes);
+        anc.keepAt(key, { ...s, told: noted });
+        return wrote;
+      }
+      // (Named by which time it was thrown away: taken back, merged and thrown away again it is told again.)
+      const [id, rec] = conflictRecord({ kind: 'value', place: { col: home.col, item: s.id, field: 'text' }, kept: homeText(), other: text }, new Date().toISOString());
+      const recs: [string, string][] = text.length > CONFLICT_LIMITS.value ? tell(s.id, s.type, s.scene, 'text', text, key).map(([id, x]): [string, string] => [idNow(id), x]) : [[idNow(conflictId([id, key, valueHash(text)])), rec]];
+      drop((s.told ?? []).filter((x) => !noted.includes(x) && !recs.some(([y]) => x === y)));
+      set([...recs, ...notes]);
+      anc.keepAt(key, { ...s, text, told: [...recs.map(([x]) => x), ...noted] });
+      return wrote;
+    }
+    // Deleted: it stays deleted, what was written here is in the list.
+    const recs = own || (thrown && s.told && written.length) ? tell(s.id, s.type, s.scene, 'text', text, s.m) : [];
+    if (!s.told && others) return wait();
+    if (e && !thrown) recs.push(...synopsis());
+    recs.push(...notes);
+    if (!recs.length) return end();
+    const ids = recs.map(([id]) => idNow(id));
+    drop((s.told ?? []).filter((id) => !ids.includes(id)));
+    set(recs);
+    anc.keepAt(key, { ...s, text, told: ids });
+    return wrote;
+  };
+
+  doc.on('afterTransaction', (tr: Y.Transaction) => {
+    try {
+      look(tr);
+    } catch (e) {
+      // Never in the way of applying the other device's edits.
+      console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
+    }
+  });
+  return { settle, waits: () => marked && shots().length > 0, lost, dropped, droppedNotes, gone, placed, split, joined, back };
+}

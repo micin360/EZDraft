@@ -17,6 +17,7 @@
  * NOBODY and go to the first one. Only what no account has is common to the device (STATE_KEY): files of this
  * device (`l:`) and the baselines (since when the device knows a project – where a new account's reading starts).
  */
+import { writes } from './writes';
 import { cleanState, mergeProj, mergeStates, sameSync, syncable, syncPart, type NotifyState, type ProjState } from '../notify';
 
 /** The start of all keys here. */
@@ -502,7 +503,7 @@ export function firestoreBackend(user: () => { uid: string } | null): NotifyBack
       let t: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<void>((_, no) => (t = setTimeout(() => no(Object.assign(new Error('timeout'), { code: 'unavailable' })), 30_000)));
       try {
-        await Promise.race([F.setDoc(F.doc(db, 'notifyState', uid), { p }), late]);
+        await Promise.race([writes.follow(F.setDoc(F.doc(db, 'notifyState', uid), { p })), late]);
       } finally {
         clearTimeout(t);
       }

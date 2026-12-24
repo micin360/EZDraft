@@ -275,6 +275,10 @@ body.hub-open #app {
   color: inherit;
   opacity: 0.85;
 }
+/* „Pokračovat“ of a project that could not be opened (#656). */
+.hub-again .hub-kicker {
+  color: inherit;
+}
 .hub-backup-body {
   display: grid;
   gap: 4px;

@@ -27,6 +27,7 @@ import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NO_ACCESS_INVITED, NO_ACCESS_PEOPLE, NoAccessError, Peer, PresenceInfo, readPresence, RoleChangedError, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
+import { writes } from './writes';
 import { ACCESS_LOST, AccountChangedError, firestoreErrText } from './firestoreerrors';
 import { abandon, abandoned, goneFromServer } from './abandoned';
 import { answered, askLists, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
@@ -87,6 +88,18 @@ const CONTENT_WAIT_MS = 120_000;
 const LEFT_OVER_MS = 2_000;
 const COMPACT_AFTER = 150;
 const PRESENCE_TTL = 45_000;
+/** The own announcement is written again this often while somebody else is here … */
+const PRESENCE_BEAT_MS = 15_000;
+/** … and this often alone (well within the TTL: whoever comes sees who is here). */
+const PRESENCE_ALONE_MS = 30_000;
+/** A new position is written at most this often (D-233). */
+const PRESENCE_GAP_MS = 1_000;
+/** A position waits this long for the text typed with it (the queue sends it after 150 ms) and goes with it. */
+const PRESENCE_GRACE_MS = 250;
+/** The project's `updatedAt` (the order of the lists only) goes with the text at most this often (#649). */
+const TOUCH_MS = 10_000;
+/** Monotonic: a corrected clock never stops the announcements. */
+const ticks = () => performance.now();
 
 const tsToMs = (v: unknown): number =>
   v && typeof (v as { toMillis?: () => number }).toMillis === 'function' ? (v as { toMillis: () => number }).toMillis() : Number(v) || 0;
@@ -220,7 +233,7 @@ async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
   for (const c of snapshotCommits(F, db, pid, version, state)) {
     const batch = F.writeBatch(db);
     for (const d of c.docs) batch.set(d.ref, d.data);
-    await batch.commit();
+    await writes.follow(batch.commit(), c.bytes);
   }
 }
 
@@ -462,7 +475,7 @@ export async function joinCloudProject(user: CloudUser, pid: string, confirm?: (
     // The owner's verified e-mail shown to link holders (D-191): written once, or after the address changed.
     const email = verifiedEmail(user);
     // Not waited for: offline the write would wait for the connection (persistent cache) and hold the opening.
-    if (email && info.ownerEmail !== email) void F.updateDoc(ref, { ownerEmail: email }).catch(() => undefined);
+    if (email && info.ownerEmail !== email) void writes.follow(F.updateDoc(ref, { ownerEmail: email })).catch(() => undefined);
   } else if (!info.member && !visited) {
     // Only the link: asked first (D-191) – the rules give the content only after this account added itself.
     if (!info.ownerEmail) throw new NoAccessError('Projekt z odkazu teď otevřít nejde: chybí ověřený e-mail jeho vlastníka. Požádejte vlastníka, aby projekt jednou otevřel v aktuální verzi EZDraftu.');
@@ -816,7 +829,7 @@ export class NotManagerError extends Error {
 /**
  * The shared title (D-183, #660) – by the owner or a Správce as the server has them now, and only over one of `from`,
  * the names `user` knew of: another one given meanwhile stays (TitleTakenError). The team is touched too: those who
- * listen to it (the project document changes with every delivery of edits) read the new title.
+ * listen to it (the project document changes while people write) read the new title.
  */
 export async function renameCloudProject(pid: string, title: string, from: readonly string[], user: CloudUser): Promise<void> {
   const { db, F } = await firebase();
@@ -860,11 +873,28 @@ export class FirestoreTransport implements Transport {
   private presenceTimer = 0;
   private heartbeat = 0;
   private me: PresenceInfo | null = null;
+  /** What was last written of the presence (without its time), and when. */
+  private sent = '';
+  private sentAt = -Infinity;
+  /** A position not written yet waits since (0 = none). */
+  private newSince = 0;
+  /** A presence write of its own is on its way: the next one, with the newest position, only after it (#649). */
+  private presenceBusy = false;
+  /** Text commits on their way, and when the last one ended: a position never goes before a text, only with it. */
+  private texts = 0;
+  private textAt = -Infinity;
+  /** The server refused a text with the presence in it, but took it without. */
+  private noCarry = false;
+  /** The page may be closing: nothing written within a second of taking the presence away. */
+  private leftAt = -Infinity;
+  /** The others' presence as last read: `at` by their clock, `seen` when it last changed here (their clock may be wrong). */
+  private others = new Map<string, { peer: Peer; seen: number }>();
+  private shown = '';
+  private touchedAt = -Infinity;
   /** Documents already applied or sent by this transport – one set per collection: an id in one never
    *  skips a document of the other (a part named like an update must not hide it from a compaction). */
   private seenUpdates = new Set<string>();
   private seenParts = new Set<string>();
-  private lastPresenceWrite = 0;
   /** Parts of large updates read so far (D-083). */
   private asm = new PartAssembler();
   /** A document could not be applied: shown as an error; compaction keeps it (a newer version may read it). */
@@ -874,9 +904,7 @@ export class FirestoreTransport implements Transport {
    * next one waits for it first rather than queueing another copy of megabytes (#61) – as long as its
    * own size allows (a small write after a large one waits for the large one's time, not its own).
    */
-  private inflight: { done: Promise<boolean>; ms: number; quota: boolean } | null = null;
-  /** This transport is writing a compaction's snapshot (writes queue behind it – not a refusal). */
-  private compacting = false;
+  private inflight: { done: Promise<boolean>; ms: number; quotaAt: number } | null = null;
 
   constructor(
     private pid: string,
@@ -905,6 +933,9 @@ export class FirestoreTransport implements Transport {
 
   private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
     const { db, F } = await firebase();
+    // What an earlier run left unsent goes first (#649).
+    if (writes.of(this.user.uid)) writes.before(F.waitForPendingWrites(db));
+    this.noCarry = false;
     // From the server: the project may have been deleted (sharing ended) while we were away.
     const asked = Date.now();
     let proj;
@@ -1078,15 +1109,17 @@ export class FirestoreTransport implements Transport {
     // 3. presence
     this.unsubs.push(
       F.onSnapshot(F.collection(db, 'projects', this.pid, 'presence'), (snap) => {
-        const now = Date.now();
-        const peers: Peer[] = [];
+        const next = new Map<string, { peer: Peer; seen: number }>();
         for (const d of snap.docs) {
           if (d.id === clientId) continue;
-          const x = readPresence(d.id, d.data());
-          if (!x || now - x.at > PRESENCE_TTL) continue;
-          peers.push(x);
+          const peer = readPresence(d.id, d.data());
+          if (!peer) continue;
+          const was = this.others.get(d.id);
+          next.set(d.id, { peer, seen: !was ? -Infinity : was.peer.at !== peer.at ? ticks() : was.seen });
         }
-        h.peers(peers);
+        this.others = next;
+        this.tellPeers(h);
+        this.planPresence(); // the first one here: the position goes now
       }, () => void (this.dead = true)),
     );
     // Renamed (#660): the team is written with the title, so whoever listens to it reads the project once. `updatedAt`
@@ -1173,7 +1206,13 @@ export class FirestoreTransport implements Transport {
         ),
       );
     }
-    this.heartbeat = window.setInterval(() => this.me && void this.writePresence(), 15_000);
+    // Somebody whose app ended without a word is gone after the TTL, even when nothing else changes here.
+    this.heartbeat = window.setInterval(() => {
+      if (this.herePeers().map((p) => p.id).join() !== this.shown) this.tellPeers(h);
+      // Now, not by another timer: a hidden window gets one a minute.
+      if (this.presenceIn() <= 0 && this.graceLeft() <= 0 && !this.texts) void this.writePresence();
+      else this.planPresence();
+    }, PRESENCE_BEAT_MS);
     window.addEventListener('beforeunload', this.onUnload);
   }
 
@@ -1332,48 +1371,83 @@ export class FirestoreTransport implements Transport {
       // adding another copy (its outcome does not matter here – a retry has its own ids).
       if (this.inflight) {
         const f = this.inflight;
-        const ok = await raceTimeout(f.done.then(() => true), f.ms);
-        if (!ok) {
+        const end = await this.confirmation(f.done, f.ms, f.quotaAt === writes.settled ? 'sure' : 'unsure');
+        if (end === 'account') throw new AccountChangedError();
+        if (end !== 'ok') {
           // Still the write the server would not take: still the quota, never "offline" (G4b C8).
-          if (f.quota) throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
+          if (end === 'quota') {
+            f.quotaAt = writes.settled;
+            throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
+          }
           throw new Error('network timeout – an earlier write is still being sent');
         }
         this.inflight = null;
         // It arrived after all: its items were acknowledged then, and these may repeat them.
         if (await f.done) throw new EarlierWriteArrived();
       }
-      const batch = F.writeBatch(db);
-      for (const d of c.docs) {
-        (d.kind === 'update' ? this.seenUpdates : this.seenParts).add(d.id);
-        if (d.kind === 'update') {
-          batch.set(F.doc(db, 'projects', this.pid, 'updates', d.id), {
-            u: F.Bytes.fromUint8Array(d.u),
-            by: this.user.uid,
-            client: clientId,
-            at: F.serverTimestamp(),
-          });
-        } else {
-          batch.set(F.doc(db, 'projects', this.pid, 'state', d.id), {
-            y: 'part',
-            group: d.group,
-            part: d.part,
-            parts: d.parts,
-            len: d.len,
-            data: F.Bytes.fromUint8Array(d.data),
-            by: this.user.uid,
-            client: clientId,
-            at: F.serverTimestamp(),
-          });
+      for (const d of c.docs) (d.kind === 'update' ? this.seenUpdates : this.seenParts).add(d.id);
+      const touch = ticks() - this.touchedAt >= TOUCH_MS;
+      const send = (me: ReturnType<FirestoreTransport['takePresence']> | null) => {
+        const batch = F.writeBatch(db);
+        for (const d of c.docs) {
+          if (d.kind === 'update') {
+            batch.set(F.doc(db, 'projects', this.pid, 'updates', d.id), {
+              u: F.Bytes.fromUint8Array(d.u),
+              by: this.user.uid,
+              client: clientId,
+              at: F.serverTimestamp(),
+            });
+          } else {
+            batch.set(F.doc(db, 'projects', this.pid, 'state', d.id), {
+              y: 'part',
+              group: d.group,
+              part: d.part,
+              parts: d.parts,
+              len: d.len,
+              data: F.Bytes.fromUint8Array(d.data),
+              by: this.user.uid,
+              client: clientId,
+              at: F.serverTimestamp(),
+            });
+          }
         }
-      }
-      batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
-      const commit = batch.commit();
-      const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes)).catch((e: unknown) => {
+        if (touch) batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
+        if (me) batch.set(F.doc(db, 'projects', this.pid, 'presence', clientId), me);
+        return writes.follow(batch.commit(), c.bytes);
+      };
+      // Something of this app still on its way goes before this commit: its waiting says nothing about the limit yet.
+      const behind = writes.pending > 0;
+      const me = !this.noCarry && this.presenceIn() <= 0 ? this.takePresence() : null;
+      const commit = !me
+        ? send(null)
+        : send(me).catch((e: unknown) => {
+            // The text never depends on the presence: refused together, it goes alone.
+            if (errCode(e) !== 'permission-denied') throw e;
+            return send(null).then((r) => {
+              this.noCarry = true;
+              this.sent = '';
+              return r;
+            });
+          });
+      this.texts++;
+      clearTimeout(this.presenceTimer);
+      const ended = (ok: boolean) => {
+        this.texts--;
+        if (!ok) this.sent = ''; // (a position that went with it is written again)
+        this.textAt = ticks();
+        if (ok && touch) this.touchedAt = this.textAt;
+        this.planPresence();
+      };
+      commit.then(
+        () => ended(true),
+        () => ended(false),
+      );
+      const end = await this.confirmation(commit, commitTimeoutMs(c.bytes), behind || c.bytes > STALL_PROBE_BYTES ? 'unsure' : 'sure').catch((e: unknown) => {
         // Refused: the account's access may have changed since it connected (#559) – checked, reported once.
         if (errCode(e) === 'permission-denied') this.settle(true);
         throw e;
       });
-      if (!ok) {
+      if (end !== 'ok') {
         // Confirmed later (a slow link): its items are acknowledged then, never sent again (G4 C1).
         // Only items wholly in this commit: one spread over several may have lost its earlier parts
         // meanwhile (a compaction took the group for abandoned) – it is sent again (G4b C4).
@@ -1385,17 +1459,52 @@ export class FirestoreTransport implements Transport {
           },
           () => false,
         );
-        this.inflight = { done, ms: commitTimeoutMs(c.bytes), quota: false };
-        // A small write the server leaves unconfirmed while it answers a read: it is refusing writes
-        // (the daily quota, retried by the SDK in silence) – not "offline" (D-083, G4). Not while this
-        // transport writes a snapshot or after a large commit of this batch (they go first: G4b C8).
-        if (c.bytes <= STALL_PROBE_BYTES && !this.compacting && !plan.slice(0, k).some((x) => x.bytes > STALL_PROBE_BYTES) && (await this.serverAnswers())) {
-          this.inflight.quota = true;
-          throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
-        }
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes), quotaAt: end === 'quota' ? writes.settled : -1 };
+        if (end === 'account') throw new AccountChangedError();
+        if (end === 'quota') throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         throw new Error('network timeout – server did not confirm the write');
       }
       if (c.completes.length) await onCommitted?.(c.completes);
+    }
+  }
+
+  /**
+   * Waits until the server confirms `write` (a refused one rejects). As long as it confirms any write of this app the
+   * line moves: it is waited for further, however slow. Nothing confirmed for the whole `ms`:
+   *  - 'quota' = it is refusing writes (the daily limit, repeated by the SDK in silence – D-083, G4), as it answers a
+   *    read meanwhile. Not while a large write (a snapshot, an image) may still be going, and `unsure` (a large one
+   *    itself, other writes before it, the connection may have just come back) only after one more such wait (#649);
+   *  - 'timeout' = no connection;
+   *  - 'account' = another account is signed in: the SDK never tells how this one's write ended.
+   */
+  private async confirmation(write: Promise<unknown>, ms: number, now: 'sure' | 'unsure'): Promise<'ok' | 'quota' | 'timeout' | 'account'> {
+    const { auth } = await firebase();
+    let slept = false;
+    for (;;) {
+      const was = writes.settled;
+      const from = ticks();
+      if (await raceTimeout(write.then(() => true), ms)) return 'ok';
+      if (auth.currentUser?.uid !== this.user.uid) return 'account';
+      // The device slept: the connection is only coming back. (Once – never because a hidden window's timers are late.)
+      if (!slept && ticks() - from > ms + 5_000) {
+        slept = true;
+        writes.resumed();
+      }
+      if (writes.resumedAt >= from) now = 'unsure'; // the connection came back during this wait
+      if (writes.settled === was) {
+        if (!(await this.serverAnswers())) {
+          writes.resumed(); // nothing goes now: a large write needs its time again
+          return 'timeout';
+        }
+        const moving = writes.large || (now !== 'unsure' && (await writes.movingElsewhere(ms)));
+        // (Settled while asking – also this write, refused: found out at once in the next turn.)
+        if (writes.settled === was && !moving) {
+          if (now !== 'unsure') return 'quota';
+          now = 'sure';
+          continue;
+        }
+      }
+      now = 'unsure';
     }
   }
 
@@ -1405,22 +1514,80 @@ export class FirestoreTransport implements Transport {
       const { db, F } = await firebase();
       return (await raceTimeout(F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(() => true), 20_000)) === true;
     } catch (e) {
-      return errCode(e) === 'resource-exhausted';
+      return ['resource-exhausted', 'permission-denied'].includes(String(errCode(e))); // (refused is an answer too)
     }
   }
 
   presence(p: PresenceInfo) {
     this.me = p;
-    const wait = Math.max(0, 300 - (Date.now() - this.lastPresenceWrite));
+    if (!this.newSince && JSON.stringify(p) !== this.sent) this.newSince = ticks();
+    this.planPresence();
+  }
+
+  /** The others here, by the time they wrote. */
+  private herePeers(): Peer[] {
+    const now = Date.now();
+    return [...this.others.values()].map((o) => o.peer).filter((p) => now - p.at <= PRESENCE_TTL);
+  }
+
+  private tellPeers(h: TransportHandlers) {
+    const peers = this.herePeers();
+    this.shown = peers.map((p) => p.id).join();
+    h.peers(peers);
+  }
+
+  /** Somebody else is here – also one whose clock is wrong, once their presence changes. */
+  private near(): boolean {
+    return this.herePeers().length > 0 || [...this.others.values()].some((o) => ticks() - o.seen <= PRESENCE_TTL);
+  }
+
+  /** In how many ms the presence is to be written (≤ 0 = now): alone only the announcement, never the positions. */
+  private presenceIn(): number {
+    if (!this.me || this.presenceBusy) return Infinity;
+    const near = this.near();
+    let at = this.sentAt + (near ? PRESENCE_BEAT_MS : PRESENCE_ALONE_MS);
+    if (near && JSON.stringify(this.me) !== this.sent) at = Math.min(at, this.sentAt + PRESENCE_GAP_MS);
+    return Math.max(at, this.leftAt + PRESENCE_GAP_MS) - ticks();
+  }
+
+  /** The presence as it is written now. */
+  private takePresence() {
+    const me = this.me!;
+    this.sent = JSON.stringify(me);
+    this.sentAt = ticks();
+    this.newSince = 0;
+    return { ...me, at: Date.now() };
+  }
+
+  /**
+   * One write on its way at most, and never before a text: while a text is on its way nothing is written (the next
+   * text takes the presence with it, or it is planned again when the text ends).
+   */
+  private planPresence() {
     clearTimeout(this.presenceTimer);
-    this.presenceTimer = window.setTimeout(() => void this.writePresence(), wait);
+    const due = this.presenceIn();
+    if (this.texts || due === Infinity) return;
+    this.presenceTimer = window.setTimeout(() => void this.writePresence(), Math.max(0, due, this.graceLeft()));
+  }
+
+  /** How long a position still waits for its text. */
+  private graceLeft(): number {
+    return PRESENCE_GRACE_MS + Math.max(this.newSince || -Infinity, this.noCarry ? -Infinity : this.textAt) - ticks();
   }
 
   private async writePresence() {
-    if (!this.me) return;
-    this.lastPresenceWrite = Date.now();
-    const { db, F } = await firebase();
-    await F.setDoc(F.doc(db, 'projects', this.pid, 'presence', clientId), { ...this.me, at: Date.now() }).catch(() => undefined);
+    if (this.presenceIn() > 0) return this.planPresence(); // (the colleague left meanwhile, a timer a bit early)
+    this.presenceBusy = true;
+    try {
+      const { db, F } = await firebase();
+      // Stopped, or a text went meanwhile: nothing may come after the presence was taken away, nor before the text.
+      if (this.me && !this.texts) await writes.follow(F.setDoc(F.doc(db, 'projects', this.pid, 'presence', clientId), this.takePresence()));
+    } catch {
+      this.sentAt = ticks(); // tried again with the next position or announcement
+    } finally {
+      this.presenceBusy = false;
+      this.planPresence();
+    }
   }
 
   /**
@@ -1430,7 +1597,6 @@ export class FirestoreTransport implements Transport {
    * are deleted and nothing else is touched.
    */
   private async compact(state: Uint8Array, ids: string[], groups: string[][], base: string) {
-    this.compacting = true;
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
@@ -1439,7 +1605,7 @@ export class FirestoreTransport implements Transport {
         for (const part of deleteBatches(mine.map((d) => d.ref), [])) {
           const batch = F.writeBatch(db);
           for (const r of part) batch.delete(r);
-          await batch.commit();
+          await writes.follow(batch.commit());
         }
       };
       try {
@@ -1465,7 +1631,7 @@ export class FirestoreTransport implements Transport {
       for (const del of deleteBatches(upd, parts)) {
         const batch = F.writeBatch(db);
         for (const r of del) batch.delete(r);
-        await batch.commit();
+        await writes.follow(batch.commit());
       }
       // Only the chunks of the snapshot this one replaced: any other may be another writer's, still being
       // written or already current (its transaction decides) – never decided by the clocks (G4 C3).
@@ -1473,22 +1639,25 @@ export class FirestoreTransport implements Transport {
       if (old.length) {
         const batch = F.writeBatch(db);
         for (const d of old.slice(0, 400)) batch.delete(d.ref);
-        await batch.commit();
+        await writes.follow(batch.commit());
       }
     } catch {
       /* another writer may be compacting at the same time – harmless */
-    } finally {
-      this.compacting = false;
     }
   }
 
   private onUnload = () => {
+    // The page may stay (the closing cancelled): announced again a second later.
+    this.sentAt = -Infinity;
+    this.leftAt = ticks();
+    this.planPresence();
     void this.removePresence();
   };
 
   private async removePresence() {
     const { db, F } = await firebase();
-    await F.deleteDoc(F.doc(db, 'projects', this.pid, 'presence', clientId)).catch(() => undefined);
+    // After every write sent before it, so the presence never comes back.
+    await writes.follow(F.deleteDoc(F.doc(db, 'projects', this.pid, 'presence', clientId))).catch(() => undefined);
   }
 
   async stop() {
@@ -1503,6 +1672,11 @@ export class FirestoreTransport implements Transport {
     this.unsubs = [];
     clearInterval(this.heartbeat);
     clearTimeout(this.presenceTimer);
+    this.me = null; // nothing is written any more, until the next connection
+    this.sent = '';
+    this.sentAt = -Infinity;
+    this.newSince = 0;
+    this.others.clear();
     window.removeEventListener('beforeunload', this.onUnload);
     // Not waited for longer (#597): without the server's answer the project could never be left.
     await raceTimeout(this.removePresence(), LEFT_OVER_MS);

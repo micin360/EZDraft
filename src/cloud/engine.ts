@@ -18,18 +18,19 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
+import type { Gone, watchParagraphs } from './paragraphs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
 import { keptNoteImages, notePictures } from '../notedoc';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { type Alt, Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
-import { soundBlock } from '../shorttext';
+import { soundBlock, wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, charKey, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -71,6 +72,8 @@ export interface ConcurrentHooks {
   clash(m: Y.Map<unknown>, id: string, field: string, local: string, there: string): () => void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
+  /** Paragraphs of the script deleted, moved or written over by one who had not seen an edit of them (#577, D-200). */
+  paras: ReturnType<typeof watchParagraphs>;
   /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
   silentEdit(col: string, was: string, now: string): boolean;
   /** Whether a collaborator moved the part deleted here to another whole (a strip to another day) that is there. */
@@ -265,6 +268,31 @@ const WORD = { wst: 's', wtask: 't' } as const;
  * place apart (`pord/<col>:<id>`) and the old place in the record (`<col>/<id>`).
  */
 export type PrevOrder = ReadonlyMap<string, number>;
+
+/**
+ * Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n).
+ * Of runs of the same length the one that comes first in the new order: of two neighbours that changed places the one
+ * now below has moved (#580 – merging a branch counts on it).
+ */
+function inOrder(at: readonly number[]): Set<number> {
+  const tails: number[] = [];
+  const link = new Array<number>(at.length).fill(-1);
+  for (let i = at.length - 1; i >= 0; i--) {
+    const x = at[i];
+    if (x < 0) continue;
+    let [lo, hi] = [0, tails.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at[tails[mid]] > x) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) link[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const out = new Set<number>();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = link[i]) out.add(i);
+  return out;
+}
 
 /**
  * Places (`o`) for a list in its order that keep every place they can from `prev` (D-149): the longest run of
@@ -1080,7 +1108,20 @@ export class SyncEngine {
     const renew: Y.Map<unknown>[] = [];
     let index: NoteIndex | undefined;
     const unite: { yt: Y.Text; copy: Span[] }[] = [];
+    const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
+    // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
+    const copyValues = (id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>) => {
+      for (const key of ['synopsis', 'type', 'color', 'dual'] as const) {
+        const [k, c] = [kept.get(key), m.get(key)];
+        if (c === undefined || c === k) continue;
+        if (k === undefined) values.push(() => kept.get(key) === undefined && void kept.set(key, c));
+        else if (typeof k === 'string' && typeof c === 'string') {
+          const place = { col: 'blocks', item: id, field: key };
+          records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));
+        }
+      }
+    };
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
@@ -1096,6 +1137,7 @@ export class SyncEngine {
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
       else if (a === b) {
         dup.push(i);
+        copyValues(id, kept, m as Y.Map<unknown>);
         const kt = kept.get('text');
         index ??= noteIndex(this.doc);
         const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
@@ -1103,6 +1145,7 @@ export class SyncEngine {
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
+        copyValues(id, kept, m as Y.Map<unknown>);
         const place = { col: 'blocks', item: id, field: 'text' };
         records.set(valueConflictId('value', place, a, b), stableStringify({ kind: 'value', place, kept: a, other: b, at: new Date().toISOString() }));
       }
@@ -1110,12 +1153,19 @@ export class SyncEngine {
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
+      for (const f of values) f();
       for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
       for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
-      for (const i of dup.reverse()) arr.delete(i, 1);
+      for (const i of dup.reverse()) {
+        const copy = arr.get(i) as Y.Map<unknown>;
+        const id = blockId(copy); // (read before it goes)
+        const g = this.concurrent?.paras.gone(copy, id);
+        arr.delete(i, 1);
+        if (g) this.concurrent!.paras.placed(g, first.get(id)?.get('text'));
+      }
     }, LOCAL_ORIGIN);
   }
 
@@ -1149,9 +1199,9 @@ export class SyncEngine {
 
   /**
    * Pushes local script edits (call synchronously on every editor change). `marks`: the formatting of the elements
-   * (#353) – without it the formatting in the document is left as it is.
+   * (#353) – without it the formatting in the document is left as it is. `alts`: the project's alternates now (#577).
    */
-  pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+  pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
     // Half of an emoji standing alone goes as the others would get it – and is remembered so: else it would look like
     // a collaborator's change with every next edit (#614).
     dom = dom.map(soundBlock);
@@ -1164,20 +1214,51 @@ export class SyncEngine {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
       const order = dom.map((b) => b.id).join('\n');
+      const paras = this.concurrent?.paras;
+      const since = tr.beforeState.get(this.doc.clientID) ?? 0;
+      // An edit of a paragraph moved elsewhere, not merged there yet (#577): first, so this one continues it.
+      // (Never in the way of writing: a value nobody expected ends only the merging.)
+      try {
+        if (paras?.waits()) paras.settle();
+      } catch (e) {
+        console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
+      }
       if (this.orphans && (order !== this.shadowOrder || dom.some((b) => this.shadowText.get(b.id) !== b.text))) {
         settleOrphans(this.doc);
         this.orphans = false;
       }
-      if (order !== this.shadowOrder) this.pushStructure(dom, marks, ctx);
+      const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks, ctx) : { joins: [], added: new Set<string>() };
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
         const id = blockId(m);
         if (id) byId.set(id, m as Y.Map<unknown>);
       }
       const clashes: (() => void)[] = [];
+      let scene = '';
       for (const b of dom) {
+        if (b.type === 'scene') scene = b.text;
         const m = byId.get(b.id);
-        if (!m) continue;
+        if (!m) {
+          // Written into a paragraph a collaborator deleted, not read yet (#577): never dropped without a word.
+          const had = this.shadowText.get(b.id);
+          if (paras && had !== undefined && had !== b.text) {
+            paras.lost(b.id, b.type, scene, had, b.text);
+            this.shadowText.set(b.id, b.text);
+          }
+          const meta = this.shadowMeta.get(b.id);
+          if (paras && meta !== undefined && b.synopsis && meta.split('\u0000')[1] !== b.synopsis) {
+            paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
+            this.shadowMeta.set(b.id, metaOf(b));
+          }
+          const fmt = this.shadowFmt.get(b.id);
+          const now = paras && fmt ? marks?.get(b.id) : undefined;
+          if (now) {
+            const added = now.filter((x) => x.k === 'footnote' && x.n?.text && !fmt!.s.some((y) => y.n?.id === x.n!.id && y.n.text === x.n!.text)).map((x) => x.n!);
+            if (added.length) paras!.droppedNotes(b.id, added);
+            this.shadowFmt.set(b.id, { ...fmt!, s: [...now] });
+          }
+          continue;
+        }
         // Only what the user changed since the last sync (#249): a collaborator's type / synopsis / colour
         // not shown here yet is never written back (as the text, `applyLocalEdit`).
         const was = this.shadowMeta.get(b.id)?.split('\u0000');
@@ -1210,9 +1291,44 @@ export class SyncEngine {
           this.edited = true;
           const yt = m.get('text');
           if (yt instanceof Y.Text) {
-            const p = applyLocalEdit(yt, shadow, b.text, spans);
+            // An alternate taken into the script (its text put away as another one), or a text cleared or written over
+            // whole: what a collaborator writes into the old one meanwhile is no part of the new one (#577).
+            const cut = paras && yt.toString() === shadow ? splitOff(shadow, dom, dom.indexOf(b), added) : null;
+            if (cut) paras!.split(m, b.id, cut.at, byId.get(cut.id)?.get('text'));
+            const wrapped = bracketed(shadow, b.text);
+            const thrown = !paras || cut || wrapped ? 0 : this.isAlternate(b.id, b.text, alts) ? 1 : writtenOver(shadow, b.text) ? 2 : 0;
+            if (thrown) {
+              const there = yt.toString();
+              paras!.gone(m, b.id, thrown);
+              if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
+            }
+            let p = 0;
+            if (thrown) {
+              // (All of it, also a letter both have: no character of the old text stands in the new one.)
+              convertNotes(yt);
+              yt.delete(0, yt.length);
+              if (spans) insertRuns(yt, 0, b.text, spans);
+              else if (b.text) yt.insert(0, b.text);
+              // (Its footnotes stand on the new letters.)
+              placeNotes(yt, spans, ctx);
+              paras!.back(b.id, yt);
+            } else {
+              const there = yt.toString();
+              const unseen = this.concurrent && there !== shadow ? this.unseenChars(b.id, yt, shadow) : [];
+              if (wrapped) applyLocalEdit(yt, shadow, wrapped, spans);
+              p = applyLocalEdit(yt, wrapped ?? shadow, b.text, spans);
+              // (The text it had before it was cleared or written over put back.)
+              paras?.back(b.id, yt);
+              // A collaborator's words not read here yet, taken away with the ones around them: told.
+              if (unseen.length) {
+                const now = new Set(charIds(charRuns(yt)).map(charKey));
+                if (unseen.some((c) => !now.has(c))) clashes.push(this.concurrent!.clash(m, b.id, 'text', yt.toString(), there));
+              }
+              const chars = this.shadowFmt.get(b.id);
+              if (wrapped && chars && yt.toString() !== b.text) chars.r = undefined;
+            }
             this.moveChars(b, yt, shadow, p);
-            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#614).
+            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#577, #614).
             this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
@@ -1224,6 +1340,7 @@ export class SyncEngine {
         }
         if (spans) this.pushFmt(b, m.get('text'), spans, ctx);
       }
+      for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
       if (fresh.length) this.writeScriptImages(fresh, undefined, true);
       if (tr.changed.size) {
@@ -1248,6 +1365,15 @@ export class SyncEngine {
     this.shadowNotes = now;
   }
 
+  /** The characters of the shared text the project here has not read yet (`shadow` = what it has). */
+  private unseenChars(id: string, yt: Y.Text, shadow: string): string[] {
+    const was = this.shadowFmt.get(id);
+    const there = yt.toString();
+    const R = textDiff(shadow, there);
+    const read = was?.r && was.t === shadow ? new Set(charIds(was.r).map(charKey)) : null;
+    return charIds(charRuns(yt)).map(charKey).filter((c, i) => there[i].trim() !== '' && (read ? !read.has(c) : i >= R.p && i < R.newEnd));
+  }
+
   /** The ids of an element's characters after its text was edited here (`p` = where the shared text got what was typed). */
   private moveChars(b: Block, yt: Y.Text, shadow: string, p: number) {
     const was = this.shadowFmt.get(b.id);
@@ -1259,6 +1385,22 @@ export class SyncEngine {
       const typed = charIds(charRuns(yt)).slice(p, p + d.newEnd - d.p);
       was.r = [...old.slice(0, d.p), ...typed, ...old.slice(d.oldEnd)].map(([c, k]): CharRun => [c, k, 1]);
     } else was.r = undefined;
+  }
+
+  /** Whether the document has `text` as an alternate of the paragraph. */
+  private isAlternate(id: string, text: string, alts?: () => readonly Alt[] | undefined): boolean {
+    for (const [key, raw] of this.map('alt').entries()) {
+      if (typeof raw !== 'string' || !raw.includes(JSON.stringify(id))) continue;
+      try {
+        const a = JSON.parse(raw) as { b?: unknown; text?: unknown };
+        // (Taken into the script it is no alternate any more: else only the same text typed again.)
+        // (`text` as the script holds it: half of an emoji an alternate from a file has is „\ufffd“ there, #614.)
+        if (a.b === id && typeof a.text === 'string' && wellFormed(a.text) === text) return !alts?.()?.some((x) => x.id === key);
+      } catch {
+        /* unreadable: none */
+      }
+    }
+    return false;
   }
 
   /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
@@ -1279,26 +1421,78 @@ export class SyncEngine {
     return ids?.length === text.length ? ids : undefined;
   }
 
-  private pushStructure(dom: Block[], marks: ReadonlyMap<string, readonly Span[]> | undefined, ctx: NoteContext) {
+  /** The paragraphs joined to a neighbour (its id) and the new ones are returned. */
+  private pushStructure(dom: Block[], marks: ReadonlyMap<string, readonly Span[]> | undefined, ctx: NoteContext): { joins: [Gone, string][]; added: Set<string> } {
+    const joins: [Gone, string][] = [];
+    const added = new Set<string>();
+    const paras = this.concurrent?.paras;
     const arr = this.blocks;
     const domIds = new Set(dom.map((b) => b.id));
+    /**
+     * The elements before the deletions, with the nearest one that stays on either side – looked up once: a whole script
+     * may be deleted in one step.
+     */
+    let around: { prev: string[]; next: string[]; texts: Map<string, string>; scenes: string[] } | null = null;
+    const near = () => {
+      if (around) return around;
+      const list = arr.toArray();
+      const stays = list.map((m) => (domIds.has(blockId(m)) ? blockId(m) : ''));
+      const [prev, next, scenes] = [[] as string[], [] as string[], [] as string[]];
+      for (let j = 0, last = '', scene = ''; j < list.length; j++) {
+        prev.push(last);
+        if (stays[j]) last = stays[j];
+        if (list[j] instanceof Y.Map && list[j].get('type') === 'scene') scene = mapText(list[j]);
+        scenes.push(scene);
+      }
+      for (let j = list.length - 1, last = ''; j >= 0; j--) {
+        next[j] = last;
+        if (stays[j]) last = stays[j];
+      }
+      return (around = { prev, next, scenes, texts: new Map(dom.map((b) => [b.id, b.text])) });
+    };
+    /** The neighbour that took the text of the element at `i` over (joined by Backspace / Delete). */
+    const joinedTo = (i: number, text: string): string | undefined => {
+      if (!text.trim()) return undefined;
+      for (const id of [near().prev[i], near().next[i]]) {
+        const now = id && near().texts.get(id);
+        if (now && now.includes(text) && !(this.shadowText.get(id) ?? '').includes(text)) return id;
+      }
+      return undefined;
+    };
     convertAll(this.doc);
     let index: NoteIndex | undefined;
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
       if (!id || domIds.has(id) || !this.shadowIds.has(id)) continue;
+      if (paras) {
+        const m = arr.get(i) as Y.Map<unknown>;
+        const had = this.shadowText.get(id);
+        const there = mapText(m);
+        const scene = near().scenes[i];
+        const to = had === undefined ? undefined : joinedTo(i, had);
+        const seen = new Map((this.shadowFmt.get(id)?.s ?? []).flatMap((x) => (x.k === 'footnote' && x.n ? [[x.n.id, x.n.text] as const] : [])));
+        const unseen = readSpans(m.get('text'), (index ??= noteIndex(this.doc))).flatMap((x) => (x.k === 'footnote' && x.n?.text && seen.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id) ? [x.n] : []));
+        const g = paras.gone(m, id);
+        if (g && to) joins.push([g, to]);
+        if (unseen.length) paras.droppedNotes(id, unseen);
+        // A collaborator's edit of it not read yet (#577): told.
+        if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
+        const synopsis = String(m.get('synopsis') ?? '');
+        if (synopsis !== (this.shadowMeta.get(id)?.split('\u0000')[1] ?? synopsis)) paras.dropped(m, id, String(m.get('type') ?? ''), scene, synopsis, 'synopsis');
+      }
       for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
       arr.delete(i, 1);
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
-    const indexOf = (id: string) => {
-      for (let i = 0; i < arr.length; i++) if (blockId(arr.get(i)) === id) return i;
-      return -1;
-    };
+    // (`ids` = the document's elements as they are being changed: looked up without going through the document.)
+    const ids = arr.toArray().map(blockId);
+    const first = new Map<string, number>();
+    ids.forEach((id, i) => !first.has(id) && first.set(id, i));
+    const stays = inOrder(dom.map((b) => first.get(b.id) ?? -1));
     let prev = -1;
-    for (const b of dom) {
-      let idx = indexOf(b.id);
+    for (const [n, b] of dom.entries()) {
+      let idx = ids[prev + 1] === b.id ? prev + 1 : ids.indexOf(b.id);
       // Sent before and gone from the document: a collaborator deleted it (not shown here yet) – never
       // brought back (#249). An element this user brings back (Zpět) was deleted by them: not in the shadow.
       if (idx === -1 && this.shadowIds.has(b.id)) continue;
@@ -1306,33 +1500,42 @@ export class SyncEngine {
         const spans = marks?.get(b.id);
         arr.insert(prev + 1, [blockToMap(b, spans)]);
         idx = prev + 1;
+        ids.splice(idx, 0, b.id);
+        added.add(b.id);
         const yt = arr.get(idx).get('text');
         placeNotes(yt, spans, ctx);
         if (spans?.some((m) => m.k === 'footnote')) index = undefined; // they stand here now
+        paras?.back(b.id, yt);
         this.shadowText.set(b.id, b.text);
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])], r: yt instanceof Y.Text ? charRuns(yt) : undefined });
-      } else if (idx <= prev) {
+      } else if (!stays.has(n) || idx <= prev) {
+        // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
         const cur = mapToBlock(old);
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
+        const g = paras?.gone(old, b.id);
         arr.delete(idx, 1);
-        prev--;
+        ids.splice(idx, 1);
+        if (idx <= prev) prev--;
         // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
         // is written by pushBlocks after this.
         arr.insert(prev + 1, [blockToMap(cur, curSpans)]);
         idx = prev + 1;
+        ids.splice(idx, 0, b.id);
         const yt = arr.get(idx).get('text');
         // Its footnotes as the document has them: only their characters are new.
         placeNotes(yt, curSpans, { known: notesOf(new Map([[b.id, curSpans]])) });
         if (curSpans.some((m) => m.k === 'footnote')) index = undefined;
         const had = this.shadowFmt.get(b.id);
         if (had) had.r = yt instanceof Y.Text && cur.text === had.t ? charRuns(yt) : undefined;
+        if (g) paras!.placed(g, yt);
       }
       prev = idx;
     }
     this.shadowIds = new Set(dom.map((b) => b.id));
     this.shadowOrder = dom.map((b) => b.id).join('\n');
+    return { joins, added };
   }
 
   /**
@@ -1954,6 +2157,42 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/**
+ * The paragraph `dom[i]` (`was` in the document) split: the end of its text is the end of one of the new paragraphs right
+ * after it. `at` = where that end starts.
+ */
+function splitOff(was: string, dom: readonly Block[], i: number, added: ReadonlySet<string>): { id: string; at: number } | null {
+  const now = dom[i].text;
+  const { p } = textDiff(was, now); // (never inside an emoji: its place goes into `pd`, #614)
+  let q = p;
+  while (q < was.length && !was[q].trim()) q++;
+  // (The space at the split: with the end, or gone.)
+  for (const at of new Set([p, q])) {
+    const end = was.slice(at);
+    if (!end.trim() || now.endsWith(end)) continue;
+    for (let j = i + 1; j < dom.length && added.has(dom[j].id); j++) if (dom[j].text.endsWith(end)) return { id: dom[j].id, at };
+  }
+  return null;
+}
+
+/**
+ * Only the brackets around the text put there or taken away (Tab to a parenthetical and back): the text with the first one
+ * done, null = another edit. Written as two edits, the words between them stay the same ones.
+ */
+function bracketed(was: string, now: string): string | null {
+  if (was.trim() && now === `(${was})`) return `(${was}`;
+  const inside = /^\s*\(([\s\S]*)\)\s*$/.exec(was)?.[1];
+  return inside?.trim() && inside === now ? was.slice(was.indexOf('(') + 1) : null;
+}
+
+/** Whether nearly nothing of `was` stays in `now`: a new text, not an edit of the old one. */
+function writtenOver(was: string, now: string): boolean {
+  if (!was.trim()) return false;
+  const L = textDiff(was, now);
+  const stays = L.p + was.length - L.oldEnd;
+  return stays === 0 || (was.length >= 8 && stays * 5 <= was.length);
+}
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

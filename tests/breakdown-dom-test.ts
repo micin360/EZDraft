@@ -40,6 +40,8 @@ const original = text();
 let ro = false;
 const said: string[] = [];
 let panelOpen = false;
+/** The scene with the caret. */
+let cur = 0;
 // The step as the app records it (main.ts bdStep): a side-only step of the script's history.
 const step = (f: (q: Project) => boolean) => {
   if (ro) return false;
@@ -70,7 +72,7 @@ const exported: unknown[] = [];
 const bd = new SceneBreakdown(panel, {
   project: () => p,
   scenes,
-  currentScene: () => 0,
+  currentScene: () => cur,
   step,
   openInBible: () => {},
   showPanel: (o) => {
@@ -237,6 +239,69 @@ eq('merged into the first: the other name an alias', [p.bible.entities.filter((e
 // The sheet
 [...panel.querySelectorAll<HTMLButtonElement>('.bd-export button')].forEach((b) => b.click());
 eq('the sheet: PDF and CSV of the scene and of the script', exported, [['pdf', 's1'], ['csv', 's1'], ['pdf', null], ['csv', null]]);
+// #653: a change with a button of the panel focused (Zpět of the script's text, a collaborator) is shown at once.
+{
+  const btnOf = (label: string) => [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === label)!;
+  const heading = () => panel.querySelector('.bd-title strong')?.textContent;
+  const was = heading();
+  const set = (text: string) => {
+    ed.applyExternal(ed.getBlocks().map((b) => (b.id === 's1' ? { ...b, text } : b)));
+    bd.refresh();
+  };
+  btnOf('Navrhnout značky ve scéně').focus();
+  set('EXT. DVŮR - NOC');
+  eq('#653 the breakdown: drawn under a focused button, the focus on the same one', [heading(), document.activeElement?.textContent], ['EXT. DVŮR - NOC', 'Navrhnout značky ve scéně']);
+  // Its item gone: the panel.
+  const auto = p.bible.entities.find((e) => e.name === 'Auto')!;
+  p.bible.links.push({ sceneId: 's1', entityId: auto.id } as never);
+  bd.refresh(true);
+  panel.querySelector<HTMLButtonElement>('[aria-label="Odebrat Auto ze scény"]')!.focus();
+  p.bible.links = p.bible.links.filter((l) => l.entityId !== auto.id);
+  bd.refresh();
+  eq('#653 … the button gone: the focus on the panel', [panel.querySelector('[aria-label="Odebrat Auto ze scény"]'), document.activeElement === panel], [null, true]);
+  // A name being written: never.
+  const input = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  input.focus();
+  input.value = 'Rozeps';
+  set('EXT. LES - NOC');
+  eq('#653 … a name being written: not drawn', [input.isConnected, input.value, document.activeElement === input, heading()], [true, 'Rozeps', true, 'EXT. DVŮR - NOC']);
+  // Left into a button of the panel: drawn, the name written stays; the place in the panel too.
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  panel.querySelector('.bd-body')!.scrollTop = 40;
+  btnOf('Přidat').focus();
+  await settle();
+  const again = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  eq('#653 … left: drawn, the name written stays', [heading(), again === input, again.value, document.activeElement?.textContent], ['EXT. LES - NOC', false, 'Rozeps', 'Přidat']);
+  eq('… scrolled where it was', panel.querySelector('.bd-body')!.scrollTop, 40);
+  cur = -1;
+  bd.refresh();
+  cur = 0;
+  bd.refresh();
+  eq('… back in the scene: the name is there', panel.querySelector<HTMLInputElement>('.bd-add input')!.value, 'Rozeps');
+  const blocksWas = ed.getBlocks();
+  ed.applyExternal([{ id: 's0', type: 'scene', text: 'INT. PŮDA' }, ...blocksWas]);
+  bd.refresh();
+  eq('#653 … another scene: never its name', panel.querySelector<HTMLInputElement>('.bd-add input')!.value, '');
+  ed.applyExternal(blocksWas);
+  bd.refresh();
+  btnOf('Přidat').focus();
+  const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+  btnOf('Přidat').dispatchEvent(held);
+  eq('#653 … a held Enter presses no other button', held.defaultPrevented, true);
+  const again2 = panel.querySelector<HTMLInputElement>('.bd-add input')!;
+  again2.value = '';
+  again2.dispatchEvent(new Event('input', { bubbles: true }));
+  // Its own „×“: the focus stays in the panel (Esc closes it).
+  p.bible.links.push({ sceneId: 's1', entityId: auto.id } as never);
+  bd.refresh(true);
+  const x = panel.querySelector<HTMLButtonElement>('[aria-label="Odebrat Auto ze scény"]')!;
+  x.focus();
+  x.click();
+  eq('#653 „×“ of an item: gone, the focus on the panel', [panel.querySelector('[aria-label="Odebrat Auto ze scény"]'), document.activeElement === panel], [null, true]);
+  (document.activeElement as HTMLElement).blur();
+  set(was!);
+  eq('(as before)', heading(), was);
+}
 // Read-only: no mode, no buttons that change
 ro = true;
 mode.set(true);
