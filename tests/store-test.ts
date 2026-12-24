@@ -5071,8 +5071,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const { OpenAttempts, ProjectOpener } = await import('../src/opening');
   const lh = new FakeLockHub();
   const lb = new FakeBusHub();
-  const make = (id: string) => {
-    const w = { shown: newProject(), live: false, copies: [] as string[], states: [] as string[], dirty: false, notes: [] as string[], copyOk: true };
+  const make = (id: string, ackMs = 10_000) => {
+    const w = { shown: newProject(), live: false, copies: [] as string[], states: [] as string[], back: 0, dirty: false, notes: [] as string[], bible: false };
     const st: InstanceType<typeof ProjectStore> = new ProjectStore(
       {
         project: () => w.shown,
@@ -5081,15 +5081,16 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
         applyMerged: (_s, m) => void (w.shown = { ...m, ...(w.shown.share ? { share: w.shown.share } : {}) }),
         mergeNotice() {},
         lockChanged: () => void w.states.push(st?.lockState ?? 'none'),
+        editingBack: () => void w.back++,
         afterHandOver: async () => void (w.live = false),
+        prepareHandOver: () => (w.bible ? 'rozepsaná položka Bible' : null),
         saveConflictCopy: async (p) => {
-          if (!w.copyOk) return { error: 'plný disk' };
           w.copies.push(p.blocks.map((b) => b.text).join('|'));
           return { name: 'kopie', content: JSON.stringify(p) };
         },
       },
       undefined,
-      { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs: 100, readyMs: 3000, acquireMs: 1000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 2000 },
+      { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs, readyMs: 10_000, acquireMs: 5000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 2000 },
     );
     const attempts = new OpenAttempts({ project: () => w.shown, store: st });
     const opener = new ProjectOpener({
@@ -5232,6 +5233,71 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await until('B offered', () => B.st.lockState === 'free');
     eq('#581 S5: sharing ended – the file says so, no lock', [shareOf(path), A.st.lockState, editLock(path)], [null, 'none', null]);
     eq('#581 S5: the other window continues without a lock', [await B.take(), B.st.lockState, B.st.readOnly, shows(B, 'Dál A.')], [null, 'none', false, 1]);
+    await wait(80); // the lock B held for a moment is told to A and settles
+    eq('#581 S5: … and the first window stays editable (not shared any more)', [A.st.lockState, A.st.readOnly], ['none', false]);
+    A.type('Po sdílení A.');
+    B.type('Po sdílení B.');
+    eq('#581 S5: both edit and merge again', [await A.st.save(), await B.st.save(), n(files.get(path), 'Po sdílení A.'), n(files.get(path), 'Po sdílení B.')], [true, true, 1, 1]);
+  }
+  // Sharing ended, but the file can't be saved at that moment: the lock goes with the later save
+  {
+    const path = file('Konec');
+    const A = make('SAk');
+    await A.opener.openPath(path);
+    failWrites.add(path);
+    await A.share(false);
+    const held = editLock(path);
+    failWrites.delete(path);
+    eq('#581 S5: not saved – still locked; saved later – free', [held, await A.st.save(), shareOf(path), A.st.lockState, editLock(path) ?? null], ['SAk', true, null, 'none', null]);
+  }
+  // A Bible entry being edited in the other window: waited for, never dropped
+  {
+    const path = file('Bible', false);
+    const [A, B] = [make('SAb'), make('SBb')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.w.bible = true;
+    await A.st.claimShared();
+    await A.share(true);
+    await A.st.save();
+    eq('#581 S4: a Bible entry edited in B – B stays editable (not live)', [B.st.readOnly, B.w.live], [false, false]);
+    B.type('Položka Bible.');
+    B.w.bible = false;
+    await until('B read-only after the entry', () => B.st.lockState === 'elsewhere');
+    eq('#581 S4: … then read-only, the entry in the file, still shared', [n(files.get(path), 'Položka Bible.'), shareOf(path)], [1, 'pLok']);
+  }
+  // Sharing turned on: what the other window typed is in this one before the shared copy is made
+  {
+    const path = file('Predtim', false);
+    const [A, B] = [make('SAp'), make('SBp')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.type('Před sdílením B.');
+    eq('#581 S4: claimed – A already shows what B typed', [await A.st.claimShared(), shows(A, 'Před sdílením B.')], [true, 1]);
+  }
+  // The file got a new version while this window waited for the lock: read again
+  {
+    const path = file('Znovu');
+    const B = make('SBz');
+    const key = localLockKey(path, '');
+    let free!: () => void;
+    void lh.client('SHz').request(lockName.edit(key), {}, () => new Promise<void>((r) => (free = r)));
+    await wait(0);
+    const opening = B.opener.openPath(path);
+    await until('B waits for the lock', () => lh.waiters(lockName.edit(key)) === 1);
+    const p = JSON.parse(files.get(path)!) as Project;
+    p.blocks.push({ id: 'zn1', type: 'action', text: 'Poslední uložení držitele.' });
+    writeFile(path, JSON.stringify(p));
+    free();
+    await opening;
+    eq('#581 S1: opened with what the last holder saved', [B.st.lockState, shows(B, 'Poslední uložení držitele.')], ['own', 1]);
+    // The device's storage stops working: the file is still saved
+    const get = db.docs.get;
+    (db.docs as unknown as { get: unknown }).get = () => Promise.reject(new Error('úložiště nejde číst'));
+    B.type('Bez úložiště.');
+    const ok = await B.st.save();
+    (db.docs as unknown as { get: unknown }).get = get;
+    eq('#581 S7: unreadable device storage never stops saving the file', [ok, n(files.get(path), 'Bez úložiště.')], [true, 1]);
   }
   // A save of a window that didn't hear of the sharing (merged or equal content) never takes it out of the file
   {
@@ -5285,7 +5351,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // S7: a window that doesn't answer: taken over by force – its later save never reaches the file
   {
     const path = file('Vynucene');
-    const [A, B] = [make('SA8'), make('SB8')];
+    const [A, B] = [make('SA8'), make('SB8', 100)];
     await A.opener.openPath(path);
     await B.opener.openPath(path);
     lb.mute('SA8');
@@ -5312,7 +5378,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     A.st.set({ kind: 'local', dir: `${ROOT}/Druhy`, file: 'Druhy.aidraft.json' }, 'Druhy');
     A.st.restoreAfterFailedOpen(snap, false);
     await until('A back', () => A.st.lockState === 'own');
-    eq('#581 S8: back in the previous project with its lock', [editLock(path), A.st.readOnly], ['SA9', false]);
+    eq('#581 S8: back in the previous project with its lock', [editLock(path), A.st.readOnly, A.w.back], ['SA9', false, 1]);
   }
 
   // main.ts can't run here: its wiring by its source

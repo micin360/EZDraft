@@ -707,12 +707,6 @@ export class ProjectOpener {
     }
     try {
       const p = normalizeProject(data.project);
-      // A shared local file edited in another window (D-203), its file not readable now: unsaved work of the backup
-      // is never bound to it read-only (taking editing over would replace it) – opened unsaved, as a copy.
-      if (loc.kind === 'local' && !detached && p.share && (data.pending || data.dirty) && (await store.editedElsewhere(loc))) {
-        if (!o.still()) return res('stale');
-        detached = 'differs';
-      }
       // #66: a copy of its own shared project, never its sharing (like „Pracovat s kopií“) – what it holds is
       // shown, never sent into the shared project or replaced by it.
       // A backup another window may still write (#66): the same – a copy.
@@ -745,6 +739,18 @@ export class ProjectOpener {
         // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
         if (!o.still()) return res('stale', true);
         if (mine) store.changed();
+        else if (loc.kind === 'local' && (data.pending || data.dirty)) {
+          // A shared local file edited in another window (D-203), not readable now: unsaved work never stays bound
+          // to it read-only (taking editing over would replace it) – opened unsaved, as a copy.
+          detached = 'differs';
+          delete p.share;
+          this.h.load(p);
+          store.set({ kind: 'memory' }, name);
+          o.done = true;
+          this.h.setPendingShared(null);
+          this.h.setDirty(true);
+          return res(true, true);
+        }
       } else if (!copy) this.h.writer.continueFrom(data);
       o.done = true;
       this.h.setPendingShared(copy ? null : (data.guestPid ?? null));

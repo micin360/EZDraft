@@ -1533,23 +1533,31 @@ export class CloudController {
       const p = this.host.project();
       const loads = this.loads;
       const req = this.requests;
+      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
+      const user = this.user;
+      // Only this window edits it from now on, with what the others saved last (D-203) – before the copy is made of it.
+      if (!((await this.host.claimShared?.()) ?? true)) {
+        if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
+        return;
+      }
+      if (!mine() || this.user !== user) return void this.host.unclaimShared?.();
       const eng = new SyncEngine();
       eng.seed(p);
       // The project's name (as in the window title and on the Projects page), not the title page's (#566).
       const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
-      const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
+      const pid = await createCloudProject(user, title, Y.encodeStateAsUpdate(eng.doc)).catch((e) => {
+        this.host.unclaimShared?.();
+        throw e;
+      });
       eng.doc.destroy();
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
-      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
-      const claimed = mine() && (await (this.host.claimShared?.() ?? true));
-      if (!claimed || !mine()) {
-        if (claimed) this.host.unclaimShared?.();
+      if (!mine()) {
+        this.host.unclaimShared?.();
         await deleteCloudProject(pid).catch(() => undefined);
-        if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
         return;
       }
-      this.host.setShare({ pid, owner: this.user.uid });
+      this.host.setShare({ pid, owner: user.uid });
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);

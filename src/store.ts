@@ -101,6 +101,8 @@ export interface StoreHost {
   fileWritten?(loc: string, content: string): void;
   /** Editing went to another window: end what belongs to the editing window (its live session) before it may start (D-071). */
   afterHandOver?(): Promise<void>;
+  /** The lock of the project returned to after a failed opening is this window's again: its live copy may be joined. */
+  editingBack?(): void;
   /** The project lock changed (D-071): read-only, editing again, taken over by another window … */
   lockChanged?(): void;
   /**
@@ -192,6 +194,11 @@ export async function readScriptText(path: string): Promise<string> {
 }
 
 /** Where the open project is bound and the state of its saving – taken before opening another one. */
+/** A Bible entry edited while another window starts sharing the file: looked again after this long (D-203). */
+const JOIN_RETRY_MS = 1000;
+/** Turning sharing on: how long the other windows with the file have to save what was typed there (D-203). */
+const JOIN_WAIT_MS = 400;
+
 /** Another window forced editing of a shared local file away (#53, D-203): nothing is written. */
 class LockGone extends Error {
   constructor(readonly key: string) {
@@ -1541,7 +1548,7 @@ export class ProjectStore {
     this.locks?.setHandOver(
       (key) => this.handOver(key),
       (key) => this.handedOver(key),
-      (key) => this.lockTaken(key),
+      (key, shared) => this.lockTaken(key, shared),
     );
     // Forced take-over (#53): the lock generation lives in the device's storage, checked by every write.
     this.locks?.setGenStore(
@@ -1598,51 +1605,96 @@ export class ProjectStore {
     const loc = this.loc;
     if (!this.locks || loc.kind !== 'local' || this.localEdit) return !this.readOnly;
     const k = localLockKey(loc.dir, loc.file);
-    const ok = await this.locks.acquire(k, 300);
+    const ok = await this.locks.acquire(k, 300, true);
     if (this.loc !== loc || this.localEdit) {
       if (ok && this.editKey !== k) this.locks.release(k);
       return false;
     }
     if (!ok) return false;
     this.localEdit = k;
+    this.endKey = null;
     this.loadedOwn = true; // what is shown is this window's own work, as saved until now
     this.lockFree = false;
     this.lockNote = 'opened';
     this.lockChanged();
-    return true;
+    // What the other windows save now is merged here before the shared copy is made of the project.
+    await new Promise((r) => setTimeout(r, JOIN_WAIT_MS));
+    const still = () => this.loc === loc && this.localEdit === k;
+    if (still()) await this.saveCurrent(still);
+    return still() && this.lockState === 'own';
   }
 
   /** Sharing ended here (D-203): once the file says so too, a local file may be edited in every window again (D-074). */
   async unshared(): Promise<void> {
     const k = this.localEdit;
-    const still = () => this.localEdit === k && this.lockState === 'own' && !this.host.project().share;
-    if (!k || !still() || !(await this.saveCurrent(still)) || !still()) return;
+    if (!k || this.host.project().share) return;
+    this.endKey = k; // not saved now: given up after the save that succeeds later
+    await this.saveCurrent(() => this.endKey === k && this.localEdit === k && !this.host.project().share);
+  }
+
+  /** The lock to give up once the file is saved without the sharing (`unshared`). */
+  private endKey: string | null = null;
+  private endShared() {
+    const k = this.endKey;
+    if (!k || this.localEdit !== k || this.lockState !== 'own' || this.host.project().share) return;
+    this.endKey = null;
     this.localEdit = null;
     this.loadedOwn = false;
     this.locks?.release(k);
     this.lockChanged();
   }
 
+  /** The location `sharedElsewhere` runs for, and whether the other window said it is sharing the project. */
+  private joining: { loc: Location; sure: boolean } | null = null;
+
   /**
-   * Another window shares the local file open here, not shared until now (D-203): what was typed is saved into the
-   * file first (that window merges it), then read-only. Not saved = kept as a copy, as after a forced take-over.
+   * Another window took the lock of the local file open here, not shared until now (D-203). When it shares the
+   * project (`sure`: it said so; else the file says it): what was typed is saved into the file first (that window
+   * merges it), then read-only. Not saved = kept as a copy, as after a forced take-over. A Bible entry being
+   * edited is waited for – until then this window saves into the file only (it isn't live), nothing comes twice.
    */
-  private async sharedElsewhere(key: string) {
+  private async sharedElsewhere(key: string, sure: boolean) {
     const loc = this.loc;
-    const here = () => this.loc === loc && !this.localEdit;
-    this.host.prepareHandOver?.();
-    const ok = await this.flush(here).catch(() => false);
-    if (!here()) return;
-    this.localEdit = key;
-    if (!ok || this.pending) {
-      this.loadedOwn = true;
-      return this.lockLost(key);
+    if (loc.kind !== 'local') return;
+    if (this.joining?.loc === loc) {
+      this.joining.sure ||= sure;
+      return;
     }
-    this.loadedOwn = false;
-    this.lockFree = false;
-    this.lockNote = 'opened';
-    this.watchLock();
-    this.lockChanged();
+    const join = (this.joining = { loc, sure });
+    const here = () => this.loc === loc && !this.localEdit;
+    try {
+      while (this.host.prepareHandOver?.()) {
+        await new Promise((r) => setTimeout(r, JOIN_RETRY_MS));
+        if (!here()) return;
+      }
+      if (!join.sure && !(await this.fileShared(loc))) return;
+      if (!(await this.editedElsewhere(loc)) || !here()) return;
+      const ok = await this.flush(here).catch(() => false);
+      if (!here()) return;
+      this.localEdit = key;
+      if (!ok || this.pending) {
+        this.loadedOwn = true;
+        return await this.lockLost(key);
+      }
+      this.loadedOwn = false;
+      this.lockFree = false;
+      this.lockNote = 'opened';
+      this.watchLock();
+      this.lockChanged();
+      if (this.host.project().share) await this.host.afterHandOver?.().catch(() => undefined);
+    } finally {
+      if (this.joining === join) this.joining = null;
+    }
+  }
+
+  /** The local file holds a shared project; not readable = yes (the lock held elsewhere decides). */
+  private async fileShared(loc: Location & { kind: 'local' }): Promise<boolean> {
+    try {
+      const { join } = await import('@tauri-apps/api/path');
+      return !!tryParse(await this.peekLocal(await join(loc.dir, loc.file)))?.share;
+    } catch {
+      return true;
+    }
   }
 
   /** The open local file was renamed to `l` in this window: its lock follows (never without one in between). */
@@ -1656,6 +1708,7 @@ export class ProjectStore {
       return;
     }
     this.localEdit = next;
+    if (this.endKey === old) this.endKey = next;
     this.locks.release(old);
     if (!ok) this.watchLock();
     this.lockChanged();
@@ -1772,9 +1825,9 @@ export class ProjectStore {
   }
 
   /** Another window took the project's lock: nobody's offer to continue holds any more (D-071). */
-  private lockTaken(key: string) {
+  private lockTaken(key: string, shared = false) {
     // The local file open here is shared by another window from now on (D-203).
-    if (this.loc.kind === 'local' && !this.localEdit && localLockKey(this.loc.dir, this.loc.file) === key) return void this.sharedElsewhere(key);
+    if (this.loc.kind === 'local' && !this.localEdit && localLockKey(this.loc.dir, this.loc.file) === key) return void this.sharedElsewhere(key, shared);
     if (this.editKey !== key || !this.lockFree || this.locks?.holds(key)) return;
     this.lockFree = false;
     this.watchLock();
@@ -1783,7 +1836,11 @@ export class ProjectStore {
 
   /** Takes the lock of the open project when free (a backup bound to it at start-up). True = may write. */
   async claimLock(): Promise<boolean> {
-    if (this.locks && this.loc.kind === 'local' && !this.localEdit && this.host.project().share) this.localEdit = localLockKey(this.loc.dir, this.loc.file);
+    const l = this.loc;
+    if (this.locks && l.kind === 'local' && !this.localEdit && (this.host.project().share || (await this.editedElsewhere(l)))) {
+      if (this.loc !== l) return false;
+      this.localEdit = localLockKey(l.dir, l.file);
+    }
     const k = this.editKey;
     if (!this.locks || !k) return true;
     const ok = await this.locks.acquire(k, 300);
@@ -2058,6 +2115,11 @@ export class ProjectStore {
     }
     this.loc = to;
     this.localEdit = to.kind === 'local' ? back : null;
+    // Shared by another window while the other project was being opened (D-203).
+    if (to.kind === 'local' && !back)
+      void this.editedElsewhere(to).then((yes) => {
+        if (yes && this.loc === to && !this.localEdit) void this.sharedElsewhere(localLockKey(to.dir, to.file), false);
+      });
     this.name = moved?.name ?? s.name;
     this.driveAccount = s.driveAccount ?? null;
     this.savedAt = s.savedAt;
@@ -2076,6 +2138,7 @@ export class ProjectStore {
       if (s.ownLock) {
         void this.claimLock().then((ok) => {
           if (ok && s.pending && this.loc === s.loc) this.changed();
+          if (ok) this.host.editingBack?.(); // its live copy again
         });
       } else {
         this.watchLock();
@@ -2202,6 +2265,7 @@ export class ProjectStore {
           this.savedAt = Date.now();
           this.error = null;
           this.storageRetries = 0;
+          if (loc.kind === 'local' && this.endKey && !p.share) this.endShared();
         }
         return true;
       } catch (e) {
@@ -2848,7 +2912,11 @@ export class ProjectStore {
     const key = `base:${lk}`;
     const content = await this.localIo(dir, file, async () => {
       // Checked under the file's short lock: a window that took editing over reads the file under it, after this write.
-      if (edit && !(await this.genKept(edit))) throw new LockGone(edit);
+      const mayWrite = async () => {
+        // Unreadable storage never stops saving the file (as D-071: checked only as before).
+        if (edit && !(await this.genKept(edit).catch(() => true))) throw new LockGone(edit);
+      };
+      await mayWrite();
       if (fresh) {
         // A new project file (createLocal): no base of an earlier file here counts; one already there
         // (another window / app instance created it meanwhile) is never overwritten.
@@ -2882,6 +2950,7 @@ export class ProjectStore {
         // against: as if none – a file there is then never overwritten unseen (#27).
         const base = known && this.validBase(known.content) ? known : null;
         // Found in the file by an earlier save of this window (it doesn't show it, D-203).
+        const own = toWrite;
         if (base && this.locks && !edit) toWrite = this.withFileShare(toWrite, base.content, '', null);
         // What this window or device last read there was a newer app's (#128): never written over – also
         // when the file looks unchanged since.
@@ -2931,7 +3000,8 @@ export class ProjectStore {
             // Written by a newer app meanwhile (#128): never merged or written over.
             if (tooNewJson(disk)) throw new NewerVersion();
             // Shared by another window since (#581): this window's save never takes the sharing out of the file.
-            toWrite = this.withFileShare(toWrite, disk, base.content, edit);
+            // (What the file says now counts, not the last version of it: the sharing may have ended.)
+            toWrite = this.withFileShare(own, disk, base.content, edit);
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
             // A file that isn't a project (damaged, #27) is never merged: the command reports it.
             // A branch's base moved meanwhile (#507) counts as a difference: merged in, never written over.
@@ -2999,6 +3069,7 @@ export class ProjectStore {
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
         const text = JSON.stringify(toWrite);
+        await mayWrite(); // a window frozen meanwhile
         const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
         if (version === null) {
           raced = true;
@@ -3581,7 +3652,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'local', dir: u.dir, file }, u.name, key);
-    this.loadedOwn = own;
+    this.loadedOwn = own && this.locks!.holds(key!);
     this.newerAt.delete(`local:${u.dir}/${file}`);
     this.host.setRev(p.rev);
     this.lockChanged();
@@ -3732,7 +3803,7 @@ export class ProjectStore {
       if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
       this.fileOpened(content);
       if (sharedKey) {
-        this.loadedOwn = own;
+        this.loadedOwn = own && L!.holds(sharedKey);
         if (own) this.lockFree = false;
         this.lockChanged();
       }
@@ -4213,7 +4284,7 @@ export class ProjectStore {
     if (await exists(await join(loc.dir, loc.file)).catch(() => true)) return;
     if (this.loc !== loc) return; // another project opened meanwhile
     const from = `local:${loc.dir}/${loc.file}`;
-    const next: Location = { kind: 'local', dir: to.dir, file: to.file };
+    const next: Location & { kind: 'local' } = { kind: 'local', dir: to.dir, file: to.file };
     const mine = this.bases.get(from);
     this.bases.delete(from);
     if (mine) this.bases.set(`local:${to.dir}/${to.file}`, mine);
@@ -4225,9 +4296,9 @@ export class ProjectStore {
     this.name = to.name;
     // The lock watched here is the new path's too (D-203).
     const was = this.localEdit;
-    if (was && was !== localLockKey(to.dir, to.file)) {
+    if (was && this.locks?.holds(was)) void this.moveEditLock(next);
+    else if (was && was !== localLockKey(to.dir, to.file)) {
       this.locks?.stopWatch(was);
-      this.locks?.release(was);
       this.localEdit = localLockKey(to.dir, to.file);
       this.loadedOwn = false;
       this.lockFree = false;

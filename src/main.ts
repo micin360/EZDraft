@@ -2247,6 +2247,7 @@ const store: ProjectStore = new ProjectStore({
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
   afterHandOver: (): Promise<void> => cloud.leave(),
+  editingBack: () => void cloud.reconnect(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
     refresh(); // what was typed into the project before it is saved
