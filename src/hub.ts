@@ -774,9 +774,9 @@ export class ProjectsHub {
       sec.classList.add('hub-invites');
       if (this.inviteMsg) {
         const note = h('p', 'small hub-invite-msg', this.inviteMsg);
-        note.setAttribute('role', 'status');
-        note.tabIndex = -1;
-        sec.querySelector('h2')?.after(note);
+        const head = sec.querySelector('h2')!;
+        head.tabIndex = -1;
+        head.after(note);
       }
       out.push(sec);
     }
@@ -1275,7 +1275,7 @@ export class ProjectsHub {
 
   /** The cards' messages for screen readers: each one once – the cards are drawn anew at every change (#598). */
   private sayMsgs() {
-    for (const [id, m] of this.backupMsg) if (this.msgSaid.get(id) !== m) announce(m, { urgent: true });
+    for (const [id, m] of this.backupMsg) if (this.msgSaid.get(id) !== m) announce(m);
     this.msgSaid = new Map(this.backupMsg);
   }
 
@@ -1646,11 +1646,13 @@ export class ProjectsHub {
       this.invites = this.invites.filter((x) => x.pid !== v.pid);
     }
     if (this.visible) {
+      // Said here, once – the lists are drawn twice; the focus waits at the heading above it (#598).
+      announce(this.inviteMsg);
       this.renderLists();
-      this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+      this.body.querySelector<HTMLElement>('.hub-invites h2')?.focus();
       await this.reload();
     }
-    this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+    this.body.querySelector<HTMLElement>('.hub-invites h2')?.focus();
   }
 
   /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */

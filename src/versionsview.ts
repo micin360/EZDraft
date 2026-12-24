@@ -490,8 +490,11 @@ export class VersionsDialog {
     if (rowKey({ file: f }) !== this.selected) return;
     this.detail.querySelector('.ver-asis')?.remove();
     const box = h('div', 'ver-asis ver-warn');
-    box.append(h('p', '', 'Soubor na Google Disku se liší od verze, která se tam uložila (byl změněn nebo poškozen). Aplikace ho neotevře ani neporovná; můžete si ho stáhnout tak, jak je.'));
+    const why = h('p', '', 'Soubor na Google Disku se liší od verze, která se tam uložila (byl změněn nebo poškozen). Aplikace ho neotevře ani neporovná; můžete si ho stáhnout tak, jak je.');
+    why.id = 'ver-asis-why';
+    box.append(why);
     const asIs = button('Stáhnout tak, jak je');
+    asIs.setAttribute('aria-describedby', why.id); // the focus comes to it: the whole reason is read
     armDownload(
       asIs,
       async () => ({ name: `${cleanShortText(`${this.host.title() || 'Projekt'} – ${versionLabel(f)} (neověřeno)`, 120)}.json`, content: text, filter: { name: 'Soubor JSON', extensions: ['json'] } }),

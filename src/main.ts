@@ -53,7 +53,7 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { announce, startAnnouncer } from './announce';
+import { announce, OnceSaid, startAnnouncer } from './announce';
 import { blockNativeMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
@@ -161,8 +161,8 @@ captureErrors();
 // Before anything can be said: the regions screen readers listen to (#598, D-211).
 startAnnouncer();
 if (isTauri()) blockNativeMenu();
-/** The save error said last to screen readers (updateTitle). */
-let saveErrorSaid = '';
+/** The save error for screen readers (updateTitle). */
+const saveError = new OnceSaid({ urgent: true });
 initTheme();
 applyIcons();
 
@@ -1051,7 +1051,7 @@ const branchView: BranchView = new BranchView({
     updateBranchStatus();
   },
   author: () => authorTag() ?? '',
-  say: (t) => showNotice(t, 0),
+  say: (t, urgent) => (urgent ? showUrgent(t) : showNotice(t, 0)),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
 });
@@ -1347,7 +1347,7 @@ const sprintView = new SprintView(
   {
     flush: () => refresh(),
     // A newer sprint message replaces an older one, shown or waiting (#491: never a stale one later).
-    say: (t, stay) => sprintSay(t, !!stay),
+    say: (t, stay, urgent) => sprintSay(t, !!stay, !!urgent),
     save: async (name, text) => {
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -1868,16 +1868,16 @@ function noticeSay(text: string, urgent = false) {
  * A sprint's message while the app starts or on the start page (a window after a restart begins there – #532)
  * waits until the project is shown: the message bar is under the page, and a project opened would drop it unseen.
  */
-let sprintPending: { text: string; stay: boolean } | null = null;
+let sprintPending: { text: string; stay: boolean; urgent: boolean } | null = null;
 let sprintStarting = true;
-function sprintSay(text: string, stay: boolean) {
-  if (sprintStarting || document.body.classList.contains('hub-open')) sprintPending = { text, stay };
-  else showNotice(text, 0, 0, undefined, undefined, stay, false, 'sprint');
+function sprintSay(text: string, stay: boolean, urgent = false) {
+  if (sprintStarting || document.body.classList.contains('hub-open')) sprintPending = { text, stay, urgent };
+  else showNotice(text, 0, 0, undefined, undefined, stay, false, 'sprint', urgent);
 }
 function sprintSayPending() {
   const p = sprintPending;
   sprintPending = null;
-  if (p) sprintSay(p.text, p.stay);
+  if (p) sprintSay(p.text, p.stay, p.urgent);
 }
 /** The window no longer holds its sprint (#555): its messages – waiting or shown – are no longer true. */
 function sprintUnsay() {
@@ -2584,7 +2584,7 @@ const cloud = new CloudController({
 syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
 // Background sync status (outbox + connection) in the status bar.
-let refusedSaid = '';
+const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
@@ -2612,8 +2612,8 @@ syncQueue.subscribe((s) => {
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
   const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
   // Refused for good: said once, until all is sent (#598).
-  if (refused && refused !== refusedSaid) announce(refused.replace(/^⚠ /, ''), { urgent: true });
-  if (refused || (s.online && !s.pending)) refusedSaid = refused;
+  if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
+  else if (s.online && !s.pending) refusedSaid.reset();
   if (el.dataset.sig !== sig) {
     el.dataset.sig = sig;
     el.textContent = text;
@@ -2927,8 +2927,9 @@ function updateTitle() {
   st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
   st.hidden = !st.textContent;
   // „⚠ Neuloženo“ in the status bar: said once, until the project is saved (each retry fails the same, #598).
-  if (store.error && !cloud.isGuest && store.error !== saveErrorSaid) announce(`Neuloženo: ${store.error}`, { urgent: true });
-  if (store.error || !store.pending) saveErrorSaid = store.error || '';
+  if (store.error) {
+    if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
+  } else if (!store.pending) saveError.reset();
 }
 
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */

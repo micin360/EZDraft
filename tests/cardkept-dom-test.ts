@@ -21,7 +21,7 @@ const { swapKeeping } = await import('../src/keepel');
 const { closeContextMenu } = await import('../src/contextmenu');
 const { DEFAULT_PLOTLINES, newProject } = await import('../src/types');
 const { newBeat } = await import('../src/story');
-const { addStatus, ensureWork, setBoardMark } = await import('../src/work');
+const { addStatus, addTask, ensureWork, setBoardMark } = await import('../src/work');
 const { cardKey } = await import('../src/workdata');
 
 let fails = 0;
@@ -124,7 +124,8 @@ eq('… every lane and card drawn once, each card where it belongs', [host.query
   board['data'].lanes.length,
   [[B.id, 'lane1'], [A.id, 'lane2'], [C.id, 'lane2']],
 ]);
-eq('H: the value – the same element, the result said', [await kept('h'), live().startsWith('Hodnota příběhu:')], [same, true]);
+const nameH = el(A.id).getAttribute('aria-label');
+eq('H: the value – the same element, the result said, the name not changed under the focus', [await kept('h'), live().startsWith('Hodnota příběhu:'), el(A.id).getAttribute('aria-label') === nameH], [same, true, true]);
 key('ArrowRight');
 await settle();
 eq('→ to the next card: the name of the one left is current again', [document.activeElement === el(C.id), el(A.id).getAttribute('aria-label')!.includes('linka B-linka'), el(A.id).getAttribute('aria-label')!.includes('2,5–6,5 min')], [true, true, true]);
@@ -165,7 +166,7 @@ for (const story of [false, true]) {
   const o0 = list();
   const k = o0.indexOf(B.id) > 0 ? 'ArrowUp' : 'ArrowDown';
   eq(`acts${story ? ' by the story' : ''}: Alt+${k} – the same element, the focus never left it`, await kept(k, { altKey: true }), same);
-  eq('… at its new place, the result said', [list().indexOf(B.id) !== o0.indexOf(B.id), list().length, live().includes('Zrada')], [true, o0.length, true]);
+  eq('… at its new place, the result said', [list().indexOf(B.id) !== o0.indexOf(B.id), list().length, live().startsWith(story ? `V ději: ${list().indexOf(B.id) + 1}. z ` : 'Zrada: ')], [true, o0.length, true]);
 }
 board['setOrder']('script');
 await go(B.id);
@@ -192,6 +193,22 @@ eq('acts: Alt+→ to the next act – the same element', [await kept('ArrowRight
   }
 }
 
+// ------------------------------------------------------------------ the dialog „Úkoly a stavy“
+{
+  addTask(ensureWork(p), 'Ověřit rok');
+  app.open();
+  await settle();
+  const dlg = document.querySelector<HTMLElement>('#dlg-work')!;
+  const names = ['script-status', 'script-assign'].map((k) => dlg.querySelector(`[data-key="${k}"]`)?.getAttribute('aria-label'));
+  const who = dlg.querySelector<HTMLButtonElement>('[data-key^="who-"]')!;
+  eq('the dialog\'s buttons say what they are', [...names, who.getAttribute('aria-label')], ['Stav: Bez stavu', 'Přiřazeno: Nikomu', 'Přiřazeno: Nikomu']);
+  who.click();
+  await settle();
+  eq('… their menu is named', document.querySelector('.ctx-group')?.getAttribute('aria-label'), 'Přiřazeno');
+  closeContextMenu();
+  (dlg as HTMLDialogElement).close();
+}
+
 // ------------------------------------------------------------------ the scenes of the panel
 {
   const blocks: Block[] = [
@@ -207,6 +224,10 @@ eq('acts: Alt+→ to the next act – the same element', [await kept('ArrowRight
   await settle();
   const mains = [...sh.querySelectorAll<HTMLElement>('.scene-main')];
   eq('a scene\'s name: its parts apart (never „DENANNA“)', mains.map((m) => m.getAttribute('aria-label')), ['INT. BYT - DEN, ANNA, Anna čeká.', 'EXT. LES - NOC']);
+  const omitted = getScenes(blocks).map((s) => ({ ...s, omitted: true }));
+  sb.update(omitted, DEFAULT_PLOTLINES.map((x) => ({ ...x })), 0);
+  await settle();
+  eq('an omitted scene says so', sh.querySelector('.scene-main')!.getAttribute('aria-label'), 'INT. BYT - DEN, vypuštěno, v odkladišti, ANNA, Anna čeká.');
   eq('… it starts with the visible heading (WCAG 2.5.3)', mains.every((m) => m.getAttribute('aria-label')!.startsWith(m.querySelector('.heading')!.textContent!)), true);
 }
 

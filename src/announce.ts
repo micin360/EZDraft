@@ -98,18 +98,43 @@ export function showNote(el: HTMLElement, text: string | null, o: { urgent?: boo
 }
 
 /**
- * A line only for screen readers that is always in its place (the Beat Board's, the canvas's). The same words
+ * A state that is told again and again (a save that keeps failing): said once, until it is over (#598).
+ */
+export class OnceSaid {
+  private last = '';
+
+  constructor(private readonly o: { urgent?: boolean } = {}) {}
+
+  /** `state` = what is wrong now ('' = nothing known, keeps what was said); `text` = how it is said. */
+  tell(state: string, text = state) {
+    if (!state || state === this.last) return;
+    this.last = state;
+    announce(text, this.o);
+  }
+
+  /** It is over (or said another way: `state`): the same one next time is said anew. */
+  reset(state = '') {
+    this.last = state;
+  }
+}
+
+/**
+ * A line that is always in its place (the Beat Board's and the canvas's for screen readers, errors of a form). The same words
  * again change nothing in the page, so nothing would be read: emptied first, then set.
  */
 export class LiveLine {
   readonly el: HTMLElement;
   private want = '';
+  /** The words said last, also when the line was emptied since. */
+  private last = '';
   private timer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(cls: string) {
-    this.el = document.createElement('div');
+  /** `alert`: a visible line for errors (read at once), else a polite one only for screen readers. */
+  constructor(cls: string, alert = false) {
+    this.el = document.createElement(alert ? 'p' : 'div');
     this.el.className = cls;
-    this.el.setAttribute('aria-live', 'polite');
+    if (alert) this.el.setAttribute('role', 'alert');
+    else this.el.setAttribute('aria-live', 'polite');
   }
 
   /** What was said last (named as the element's property it stands for). */
@@ -118,10 +143,12 @@ export class LiveLine {
   }
 
   set textContent(text: string) {
-    const again = !!text && text === this.want;
+    const again = !!text && text === this.last;
+    if (text) this.last = text;
     clearTimeout(this.timer);
     this.want = text;
     this.el.textContent = again ? '' : text;
-    if (again) this.timer = setTimeout(() => (this.el.textContent = this.want), SAY_DELAY);
+    // Before what was added to the line meanwhile (a button of the sign-in's error).
+    if (again) this.timer = setTimeout(() => this.el.prepend(this.want), SAY_DELAY);
   }
 }

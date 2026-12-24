@@ -10,7 +10,7 @@
  * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
  * changed. One SVG layer under the cards draws the causal links of stage 2 (D-111).
  */
-import { LiveLine } from './announce';
+import { announce, LiveLine } from './announce';
 import { shortcutLetter } from './keys';
 import { Beat, BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
@@ -1399,7 +1399,7 @@ export class CanvasView {
       return;
     }
     // Locked: said too (the bar is no live region: one that appears with its text is not read).
-    if (!was) this.say(lock.text);
+    if (!was) announce(lock.text);
     this.lockEl.replaceChildren(h('span', 'cv-lock-text', lock.text));
     if (lock.action) {
       const { label, run } = lock.action;

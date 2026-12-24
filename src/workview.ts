@@ -4,7 +4,7 @@
  * project's own statuses (name + colour, order). Every change is one step of the editor's Zpět / Znovu (the
  * host records it, as the colours' – D-147); a text is committed when its field is left or Enter is pressed.
  */
-import { showNote } from './announce';
+import { announce, showNote } from './announce';
 import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { shortcutLetter } from './keys';
 import type { Project } from './types';
@@ -307,6 +307,7 @@ export class WorkView {
         this.filter = f.id;
         this.render(true);
         this.focus(`filter-${f.id}`);
+        announce(this.body.querySelector('.wk-count')?.textContent ?? '');
       });
       seg.append(b);
     }

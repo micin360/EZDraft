@@ -78,7 +78,8 @@ export interface SprintHost {
   /** Takes typing not yet tracked into the project – `update` is called with the numbers. */
   flush(): void;
   /** A short message (the app's message bar); `stay` = until closed (the summary of a sprint). */
-  say(msg: string, stay?: boolean): void;
+  /** `urgent`: work or its record would be lost. */
+  say(msg: string, stay?: boolean, urgent?: boolean): void;
   /** Saves a text file (the CSV of the history). */
   save(name: string, text: string): Promise<void>;
   /** Asks before something is deleted; true = go on. */
@@ -179,7 +180,7 @@ export class SprintView {
       <form method="dialog" class="sp-form">
         <h2 id="sp-title">Psací sprint</h2>
         <p class="sp-now"></p>
-        <p class="sp-live" role="status" aria-live="polite"></p>
+        <p class="sp-live"></p>
         <div class="sp-run">
           <button type="button" class="btn primary" data-act="pause"></button>
           <button type="button" class="btn" data-act="stop">Ukončit sprint</button>
@@ -608,7 +609,7 @@ export class SprintView {
     }
     this.seenStored = this.active.seen;
     const ok = writeKey(this.myKey, JSON.stringify(this.record(this.active)));
-    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.');
+    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.', false, true);
     this.storeFailed = !ok;
   }
 
@@ -701,8 +702,10 @@ export class SprintView {
     const n = kind === 'time' ? parseMinutes(input.value) : parseWords(input.value);
     if (n === null) {
       input.setAttribute('aria-invalid', 'true');
-      input.focus();
-      return this.err(kind === 'time' ? `Zadejte celý počet minut od 1 do ${MINUTES_MAX}.` : `Zadejte celý počet slov od 1 do ${WORDS_MAX.toLocaleString('cs-CZ')}.`);
+      // Coming to the field, its description says why; already in it, nothing would.
+      const there = document.activeElement === input;
+      this.err(kind === 'time' ? `Zadejte celý počet minut od 1 do ${MINUTES_MAX}.` : `Zadejte celý počet slov od 1 do ${WORDS_MAX.toLocaleString('cs-CZ')}.`, there);
+      return input.focus();
     }
     this.start(kind === 'time' ? { kind: 'time', minutes: n } : { kind: 'words', words: n });
   }
@@ -781,7 +784,7 @@ export class SprintView {
     if (!this.dlg.open) return;
     const a = this.active;
     this.renderNow();
-    // Said to a screen reader on a change of the state only (the clock ticks in .sp-now, not announced).
+    // Not a live region: every change of the state is said by host.say (once, #598).
     const live = this.dlg.querySelector<HTMLElement>('.sp-live')!;
     const state = a ? (a.pausedAt !== null ? 'Sprint je pozastavený.' : 'Sprint běží.') : this.result ? `Sprint skončil – ${summaryText(this.result)}.` : '';
     if (live.textContent !== state) live.textContent = state;
@@ -810,11 +813,11 @@ export class SprintView {
     this.q('clear').disabled = !this.history.length;
   }
 
-  private err(msg: string) {
+  private err(msg: string, say = false) {
     const e = this.dlg.querySelector<HTMLElement>('.sp-err')!;
     e.textContent = msg;
     e.hidden = !msg;
-    announce(msg, { urgent: true });
+    if (say) announce(msg);
     if (!msg) for (const n of ['minutes', 'words'] as const) this.field(n).removeAttribute('aria-invalid');
   }
 

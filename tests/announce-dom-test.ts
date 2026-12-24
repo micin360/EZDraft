@@ -5,8 +5,8 @@
 import { settle } from './dom-setup';
 import { readdirSync } from 'node:fs';
 import { readProjectFile } from './css-util';
-const { announce, LiveLine, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
-const { blockNativeMenu, hasTextMenu } = await import('../src/nativemenu');
+const { announce, LiveLine, OnceSaid, SAY_DELAY, SAY_REPEAT, showNote, startAnnouncer } = await import('../src/announce');
+const { blockNativeMenu, hasTextMenu, onSelection } = await import('../src/nativemenu');
 const { Board } = await import('../src/board');
 const { showContextMenu } = await import('../src/contextmenu');
 
@@ -51,6 +51,37 @@ announce('  ');
 await said();
 eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
 
+// A held key: every repeat starts the while anew – said once, not every 0.7 s.
+{
+  const n = () => lines(polite).filter((t) => t === 'Držená klávesa.').length;
+  for (let i = 0; i < 4; i++) {
+    announce('Držená klávesa.');
+    await wait(SAY_REPEAT * 0.6);
+  }
+  await said();
+  eq('a held key: once', n(), 1);
+}
+// A state that goes on (a save failing at every try): once, and anew after it was over.
+{
+  const o = new OnceSaid({ urgent: true });
+  const n = (t: string) => lines(assertive).filter((x) => x === t).length;
+  o.tell('disk plný', 'Neuloženo: disk plný');
+  await wait(SAY_REPEAT + 50);
+  o.tell('disk plný', 'Neuloženo: disk plný');
+  o.tell('');
+  o.tell('disk plný', 'Neuloženo: disk plný');
+  await said();
+  eq('a failing state: urgent, once', n('Neuloženo: disk plný'), 1);
+  o.reset();
+  o.tell('disk plný', 'Neuloženo: disk plný');
+  await said();
+  eq('… over and back: said again', n('Neuloženo: disk plný'), 2);
+  o.reset('jiná');
+  o.tell('jiná');
+  await said();
+  eq('… one said another way (a dialog): not again', n('jiná'), 0);
+}
+
 // ---- a modal dialog: its own regions, the message there and only there
 {
   const dlg = document.createElement('dialog');
@@ -75,6 +106,25 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   await said();
   eq('the dialog closed right after the message: said in the page, once', [lines(polite).filter((t) => t === 'Po zavření.').length, lines(regions(dlg)[0]).includes('Po zavření.')], [1, false]);
   dlg.remove();
+}
+
+// Two dialogs: the top one; and one opened just after the message takes it along.
+{
+  const [d1, d2] = [document.createElement('dialog'), document.createElement('dialog')];
+  document.body.append(d1, d2);
+  d1.showModal();
+  await settle();
+  announce('Pod druhým.');
+  d2.showModal();
+  await said();
+  eq('a dialog opened right after the message: said in it, once', [lines(regions(d2)[0]), lines(regions(d1)[0])], [['Pod druhým.'], []]);
+  d2.close();
+  announce('Zpět v prvním.');
+  await said();
+  eq('the top one closed: in the one under it', lines(regions(d1)[0]), ['Zpět v prvním.']);
+  d1.close();
+  d1.remove();
+  d2.remove();
 }
 
 // ---- right after a menu closed (its item says it)
@@ -128,6 +178,20 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   l.el.remove();
 }
 
+{
+  const l = new LiveLine('acc-error', true);
+  document.body.append(l.el);
+  l.textContent = 'Napište heslo.';
+  l.textContent = '';
+  l.textContent = 'Napište heslo.';
+  const button = document.createElement('button');
+  l.el.append(button);
+  const emptied = l.el.textContent;
+  await said();
+  eq('a form\'s error, the same after being emptied: emptied, then set; a button added meanwhile stays', [l.el.getAttribute('role'), emptied, l.el.textContent, l.el.lastChild === button], ['alert', '', 'Napište heslo.', true]);
+  l.el.remove();
+}
+
 // ---- a bar of the app: Nástěnka
 {
   const host = document.createElement('div');
@@ -139,6 +203,38 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   await said();
   eq('… shown and said once', [bar.hidden, lines(polite).filter((t) => t === 'Linka smazána.').length], [false, 1]);
   host.remove();
+}
+
+// ---- the bars of the app itself (an update)
+{
+  const { hideBar, showBar } = await import('../src/shellbar');
+  const n = (t: string) => lines(polite).filter((x) => x === t).length;
+  showBar('t', { text: 'Stahuje se verze 9.', progress: 1 });
+  showBar('t', { text: 'Stahuje se verze 9.', progress: 60 });
+  await said();
+  eq('an update bar: its message once, never every percent', n('Stahuje se verze 9.'), 1);
+  await wait(SAY_REPEAT);
+  showBar('t', { text: 'Nešlo to.', again: true });
+  await wait(SAY_REPEAT + 50);
+  showBar('t', { text: 'Nešlo to.', again: true });
+  await said();
+  eq('… the answer to a click: said each time', n('Nešlo to.'), 2);
+  hideBar('t');
+}
+
+// ---- every place with a message says it (a view losing its call would only show it)
+{
+  const calls: [string, RegExp][] = [
+    ['src/altsview.ts', /announce\(this\.panel/], ['src/beatboard.ts', /this\.notice\.textContent = text;\n    announce\(text\)/], ['src/branchview.ts', /announce\(text\)/],
+    ['src/canvasview.ts', /announce\(lock\.text\)/], ['src/chatapp.ts', /announce\(text\)/], ['src/chatview.ts', /showNote\(this\.lock, blocked\)/],
+    ['src/cloud/controller.ts', /errorSaid\.tell\(this\.statusMsg/], ['src/cloud/peopleview.ts', /announce\(undo\./], ['src/conflictview.ts', /announce\(text\)/],
+    ['src/crashlogview.ts', /announce\(t\)/], ['src/exportdialog.ts', /announce\(msg, \{ urgent: true \}\)/], ['src/hub.ts', /!== m\) announce\(m\)/], ['src/importbusy.ts', /announce\(text\)/],
+    ['src/libraryview.ts', /announce\(text\)/], ['src/pagetargetview.ts', /announce\(this\.err/], ['src/scriptcheckview.ts', /announce\(this\.flash\)/], ['src/scriptcolorsview.ts', /showNote\(p, why\)/],
+    ['src/seasonview.ts', /announce\(text\)/], ['src/settingsview.ts', /announce\(BAR_TEXT\)/], ['src/sprintview.ts', /if \(say\) announce\(msg\)/], ['src/titlepageview.ts', /showNote\(this\.lockNote, locked\)/],
+    ['src/versionsview.ts', /announce\(text\)/], ['src/workview.ts', /showNote\(this\.lock, why\)/],
+    ['src/main.ts', /if \(fresh\) announce\(text, \{ urgent \}\)/], ['src/main.ts', /saveError\.tell\(store\.error, `Neuloženo: /], ['src/main.ts', /refusedSaid\.tell\(refused/],
+  ];
+  eq('every place with a message says it', calls.filter(([f, r]) => !r.test(readProjectFile(f))).map(([f]) => f), []);
 }
 
 // ---- no message in the app is a live region hidden until its text comes
@@ -177,6 +273,8 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   blockNativeMenu();
   eq('on: never outside text, also with Shift', [open('p'), open('b'), open('c'), open('p', true)], [false, false, false, false]);
   eq('on: in text it stays (Shift + right click: spelling, D-129)', [open('t'), open('s'), open('s', true)], [true, true, true]);
+  const sel = (text: string, collapsed = false) => ({ isCollapsed: collapsed, rangeCount: 1, toString: () => text, getRangeAt: () => ({ getClientRects: () => [{ left: 10, right: 50, top: 10, bottom: 30 }] }) }) as unknown as Selection;
+  eq('selected text (also only to read): the menu with „Kopírovat“ on it, not beside it', [onSelection(20, 20, sel('text')), onSelection(60, 20, sel('text')), onSelection(20, 40, sel('text')), onSelection(20, 20, sel('', true)), onSelection(20, 20, null)], [true, false, false, false, false]);
   const own: boolean[] = [];
   at('p').addEventListener('contextmenu', (e) => own.push(e.defaultPrevented));
   open('p');

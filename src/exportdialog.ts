@@ -153,7 +153,8 @@ export function createExportDialog(deps: ExportDialogDeps) {
     pagesInput.setCustomValidity(msg);
     pagesError.textContent = msg;
     pagesError.hidden = !msg;
-    announce(msg, { urgent: true });
+    // The focus comes to the field, whose description says it; already in it (Enter), nothing would (#598).
+    if (document.activeElement === pagesInput) announce(msg, { urgent: true });
     if (msg) pagesInput.setAttribute('aria-invalid', 'true');
     else pagesInput.removeAttribute('aria-invalid');
   }

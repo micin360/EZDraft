@@ -16,6 +16,8 @@ export interface BarSpec {
   text: string;
   /** 0–100, or null for a download of unknown size; undefined = no progress bar. */
   progress?: number | null;
+  /** The answer to the user's own click: said also when it reads the same as before. */
+  again?: boolean;
   /** Shown next to the progress (e.g. „45 %“), not read out. */
   detail?: string;
   actions?: BarAction[];
@@ -80,7 +82,7 @@ function make(id: string): Bar {
 export function showBar(id: string, spec: BarSpec): void {
   const bar = bars.get(id) ?? make(id);
   bar.onClose = spec.onClose;
-  if (bar.text.textContent !== spec.text) {
+  if (spec.again || bar.text.textContent !== spec.text) {
     bar.text.textContent = spec.text;
     announce(spec.text);
   }

@@ -334,7 +334,7 @@ v.init();
   // Stopped in the dialog: the focus goes to „Zavřít“; the screen reader hears the state, not the clock
   r.v.open();
   const live = r.v.dlg.querySelector<HTMLElement>('.sp-live')!;
-  eq('the clock is not a live region; the state is', [r.v.dlg.querySelector('.sp-now')!.hasAttribute('aria-live'), live.getAttribute('role'), text(live)], [false, 'status', 'Sprint je pozastavený.']);
+  eq('neither the clock nor the state is a live region: the state is said by host.say (once, #598)', [r.v.dlg.querySelector('.sp-now')!.hasAttribute('aria-live'), live.getAttribute('role'), text(live)], [false, null, 'Sprint je pozastavený.']);
   r.v.stop();
   eq('stopped: the focus on „Zavřít“, the summary said', [(document.activeElement as HTMLButtonElement).value, text(live).startsWith('Sprint skončil')], ['close', true]);
   r.v.dlg.close();

@@ -54,6 +54,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const timers = holdLongTimers(5000);
+/** The kinds of the regions a message was said in, one for each time (announce.ts; not removed – long timers are held). */
+const saidLines = (text: string) => [...document.querySelectorAll<HTMLElement>('[data-say] > div')].filter((x) => x.textContent === text).map((x) => x.parentElement!.dataset.say);
 const AT = Date.parse('2026-12-01T10:00:00.000Z');
 const copy: DeviceCopy = { kind: 'project', title: 'Film', at: AT, size: 2048, owners: null, key: 'ccopy:~:local:abc', updatedAt: 7 };
 const image: DeviceCopy = { kind: 'image', title: 'Film', at: AT, size: 70, owners: null, key: 'cimg:mcImg:h1', updatedAt: 9 };
@@ -177,6 +179,8 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
   eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
+  await settle(400);
+  eq('… said once to screen readers, politely (#598)', saidLines('Kopie je otevřená jako neuložený projekt.'), ['polite']);
   eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('.hub-error')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
 }
 
@@ -386,6 +390,8 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await hub.show(); // a new visit (the invitation sent again)
   btns()[0].click();
   await settle(30);
+  await settle(400);
+  eq('#598 the answer said once, the focus at the heading above it', [saidLines('Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).'), document.activeElement === document.querySelector('.hub-invites h2')], [['polite'], true]);
   eq('D-191 Hub: accepted – the card gone, said', [answered.at(-1), card(), document.querySelector('.hub-invite-msg')?.textContent], ['pInv1:joined', null, 'Projekt „Smlouva“ je mezi sdílenými (Sdíleno se mnou).']);
   waiting = [{ pid: 'pInv2', title: 'Druhý', from: 'ota@example.com', at: AT }];
   c.online = false;

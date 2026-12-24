@@ -98,7 +98,8 @@ export interface BranchHost {
   recordSide(side: StepSideLike): void;
   changed(): void;
   author(): string;
-  say(text: string): void;
+  /** `urgent`: work not saved. */
+  say(text: string, urgent?: boolean): void;
   prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   confirm(message: string, ok: string): Promise<boolean>;
 }
@@ -286,7 +287,7 @@ export class BranchView {
       this.el.close();
       const r = await this.host.openAsNew(branch, branchFileName(this.host.name(), clean), near);
       if (!r) return; // the user kept the main version open: the record stays (the branch can be made again)
-      if ('error' in r) return this.host.say(`Větev „${clean}“ je otevřená, ale zatím neuložená: ${r.error} Uložte ji přes Soubor › Uložit jako.`);
+      if ('error' in r) return this.host.say(`Větev „${clean}“ je otevřená, ale zatím neuložená: ${r.error} Uložte ji přes Soubor › Uložit jako.`, true);
       await rememberPlaces(rec.id, { branch: r.key });
       this.host.say(`Větev „${clean}“ je vytvořená a otevřená. Do hlavní verze ji vrátíte přes Soubor › Větve › Sloučit do hlavní verze…`);
     } finally {

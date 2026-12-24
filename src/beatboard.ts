@@ -1586,6 +1586,16 @@ export class BeatBoard {
   /** Two fingers on the timeline scale its time axis (D-089); the base is taken when the pinch starts. */
   private pinchBase = 1;
   private attachTimelinePinch() {
+    // Ctrl + wheel. On the host: the scroller may stay from a drawing in the other order (swapView).
+    this.timelineHost.addEventListener(
+      'wheel',
+      (e) => {
+        if ((!e.ctrlKey && !e.metaKey) || this.byStory || !this.scroll) return;
+        e.preventDefault();
+        this.zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - this.scroll.getBoundingClientRect().left);
+      },
+      { passive: false },
+    );
     attachPinch(this.timelineHost, {
       get: () => {
         this.pinchBase = this.zoom();
@@ -1622,16 +1632,6 @@ export class BeatBoard {
     const ro = this.readOnly;
 
     let sc = h('div', 'tl-scroll');
-    sc.addEventListener(
-      'wheel',
-      (e) => {
-        if (!e.ctrlKey && !e.metaKey) return;
-        e.preventDefault();
-        const r = sc.getBoundingClientRect();
-        this.zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left);
-      },
-      { passive: false },
-    );
     const canvas = h('div', 'tl-canvas');
     canvas.style.width = `${HEAD_W + width}px`;
     const ranges = actRanges(this.data);

@@ -197,7 +197,7 @@ export class PageTargetView {
     if (!Number.isInteger(n) || n < 1 || n > TARGET_MAX) {
       this.err.textContent = `Zadejte celé číslo od 1 do ${TARGET_MAX}.`;
       this.err.hidden = false;
-      announce(this.err.textContent, { urgent: true });
+      announce(this.err.textContent);
       this.input.setAttribute('aria-invalid', 'true');
       return;
     }
@@ -206,6 +206,7 @@ export class PageTargetView {
 
   private setTarget(n: number | null) {
     this.err.hidden = true;
+    this.err.textContent = ''; // still the field's description
     this.input.removeAttribute('aria-invalid');
     const s = targetStep(this.host.project(), n);
     settled(s ? this.host.step(s) : true, (ok) => {

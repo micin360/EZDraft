@@ -268,9 +268,11 @@ export class CommandPalette {
     const prev = this.list.querySelector('[aria-selected="true"]');
     prev?.setAttribute('aria-selected', 'false');
     this.active = i;
-    const li = this.list.children[i] as HTMLElement | undefined;
+    // Rows no longer found may still be in the list (render): never one of them.
+    const li = this.rows[i] ? (this.list.children[i] as HTMLElement | undefined) : undefined;
     if (!li) {
       this.input.removeAttribute('aria-activedescendant');
+      this.input.removeAttribute('aria-description');
       return;
     }
     li.setAttribute('aria-selected', 'true');
