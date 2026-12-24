@@ -11,6 +11,9 @@ export const GONE_PARAS = 'pd';
 /** The alternate a lost switch becomes again: the same one on every device. */
 export const restoredId = (key: string) => conflictId(['alternate', key]).replace(/^mc/, 'av');
 
+/** The alternate the text a switch met where its paragraph was moved to becomes, when the one it was put away as is not there (#619). */
+export const metId = (key: string) => restoredId(`${key}|t`);
+
 /** What an alternate was put away from: the shared text (its id) and the hash of the words (none: a lost switch's own). */
 export interface PutFrom {
   o: string;
@@ -23,7 +26,7 @@ export interface PutFrom {
 export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string, c: boolean])[]): Map<string, PutFrom[]> => {
   const out = new Map<string, PutFrom[]>();
   for (const [key, p, o, h, c] of list) {
-    if (!out.has(restoredId(key))) out.set(restoredId(key), []);
+    for (const own of [restoredId(key), metId(key)]) if (!out.has(own)) out.set(own, []);
     if (p) out.set(p, [...(out.get(p) ?? []), { o: o ?? '', h, c }]);
   }
   return out;

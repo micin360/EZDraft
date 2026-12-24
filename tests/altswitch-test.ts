@@ -535,6 +535,19 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const r = read(b);
     eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
   }
+  for (const who of ['the one who moved it', 'the one who switched']) {
+    // The version put away is still in the script where the paragraph was moved to: thrown away there it is no lost text.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    const drop = (p: Project) => (p.alts = p.alts!.filter((x) => x.text !== O));
+    if (who === 'the one who switched') change(a, drop);
+    send(a, b);
+    if (who === 'the one who moved it') change(b, drop);
+    settle(a, b);
+    const r = read(b);
+    eq(n(`moved, the version put away thrown away by ${who}`), [blk(r).text, alts(r).sort(), recs(r), all(a) === all(b)], [V[0], (who === 'the one who switched' ? [V[1]] : [O, V[1]]).sort(), [], true]);
+  }
   for (const thrown of [false, true]) {
     // Deleted before the switch came, its version thrown away there or not: who switched is told only of one that is there.
     const [a, b] = start(seedOf(abc()), ca, cb);

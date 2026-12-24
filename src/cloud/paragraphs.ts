@@ -31,7 +31,7 @@ import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
-import { GONE_PARAS, idsPut, type PutFrom, restoredId } from './putalts';
+import { GONE_PARAS, idsPut, metId, type PutFrom, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
 
 export { GONE_PARAS };
@@ -913,9 +913,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const notes = newNotes(s, x);
     const [text, type, all] = [yt.toString(), str(to.get('type')) || 'action', readSpans(yt)];
     return (by) => {
-      if (!m.put.size && !m.cut.length && !m.fmt.size && !notes.length) return;
       const alts = doc.getMap<string>('alt');
       const p = x.s?.p;
+      // (Thrown away by a collaborator who had that version in the script: from there it goes among the alternates now.)
+      const thrown = !!p && !alts.has(p) && engine.sawAlt(p);
+      if (!thrown && !m.put.size && !m.cut.length && !m.fmt.size && !notes.length) return;
       const a = p ? obj(alts.get(p)) : null;
       const was = wellFormed(str(a?.text));
       if (p && a?.b === id && valueHash(was) === x.h && was.length === total(x.r)) {
@@ -931,10 +933,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           return;
         }
       }
-      if (!m.put.size && !notes.length) return;
+      if (!thrown && !m.put.size && !notes.length) return;
       // (That alternate was taken in again since, or edited: one of its own.)
       const fm = spansRecord(all, text.length);
-      const own = restoredId(by);
+      const own = metId(by);
       if (text.length > ALT_TEXT_MAX) engine.addRecords(new Map(tell(id, type, there.scene, 'text', text, by)));
       else if (text.trim()) alts.set(own, stableStringify({ id: own, b: id, type, text, at: Date.now(), o: x.s?.o ?? 0, ...(fm ? { fm } : {}) }));
     };
