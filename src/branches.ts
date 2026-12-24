@@ -108,15 +108,15 @@ export function setBranchState(p: Project, id: string, state: BranchState, now =
 /**
  * A merge recorded for a branch – also one the main version did not know (a file chosen by hand, another project's
  * list): its record. `whole` false (#580: some of the branch's text is only an alternate, or nothing of it was taken):
- * no merge time – the next merge starts from the same base and offers it again – and archived by hand it is
- * „archived“, never „merged“.
+ * archived by hand it is „archived“, never „merged“. `timed` false: no merge time – the next merge starts from the
+ * same base.
  */
-export function recordMergedBranch(p: Project, link: { id: string; name: string; at: number }, archive: boolean, now = Date.now(), whole = true): BranchStep | null {
+export function recordMergedBranch(p: Project, link: { id: string; name: string; at: number }, archive: boolean, now = Date.now(), whole = true, timed = whole): BranchStep | null {
   const state: BranchState | null = archive ? (whole ? 'merged' : 'archived') : null;
   const known = findBranch(p, link.id);
-  if (known) return setBranchState(p, link.id, state ?? known.state, now, whole);
+  if (known) return setBranchState(p, link.id, state ?? known.state, now, timed);
   if (branchesOf(p).length >= BRANCHES_MAX) return null;
-  const record: BranchRecord = { id: link.id, name: cleanBranchName(link.name) || 'Větev', at: link.at || now, state: state ?? 'active', st: now, ...(whole ? { m: now } : {}) };
+  const record: BranchRecord = { id: link.id, name: cleanBranchName(link.name) || 'Větev', at: link.at || now, state: state ?? 'active', st: now, ...(timed ? { m: now } : {}) };
   ensureBranches(p).push(record);
   return { id: link.id, after: json(record) };
 }

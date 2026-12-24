@@ -28,7 +28,7 @@ import {
   setBranchState,
   type BranchStep,
 } from './branches';
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, planMerge, usedChoices, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planMerge, usedChoices, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { errText } from './local/access';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
@@ -204,7 +204,7 @@ export class BranchView {
   private plan: MergePlan | null = null;
   private choices = new Map<string, Choice>();
   /** What the preview merges: the branch's record id, its name, its link (for a branch not in the list). */
-  private source: { project: Project; name: string; key?: string } | null = null;
+  private source: { project: Project; name: string; key?: string; base: Project } | null = null;
   private archive!: HTMLInputElement;
   /** The user set the archiving themselves: it no longer follows the choices. */
   private archiveSet = false;
@@ -463,7 +463,7 @@ export class BranchView {
       return this.tell(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
-    this.source = { project: branch, name: link.name, key };
+    this.source = { project: branch, name: link.name, key, base };
     this.plan = plan;
     this.choices = new Map();
     this.archiveSet = false;
@@ -546,10 +546,10 @@ export class BranchView {
     return n;
   }
 
-  /** Something of the branch is taken and none of its chosen text ends only as an alternate. */
+  /** Something of the branch's script (when it changed; else of its other parts) is taken and none of its chosen text ends only as an alternate. */
   private whole(): boolean {
     const n = this.counts();
-    return !n.alt && (n.script > 0 || this.plan!.other.length > 0);
+    return !n.alt && (this.plan!.items.length ? n.script > 0 : this.plan!.other.length > 0);
   }
 
   /**
@@ -561,7 +561,7 @@ export class BranchView {
     const n = this.counts();
     const whole = this.whole();
     if (!this.archiveSet) this.archive.checked = whole;
-    const why = whole ? '' : n.alt ? ' Část textu větve ve scénáři nebude, proto větev zůstane mezi aktivními, dokud archivaci nezaškrtnete.' : ' Z větve se nic nepřevezme, proto zůstane mezi aktivními, dokud archivaci nezaškrtnete.';
+    const why = whole ? '' : n.alt ? ' Část textu větve ve scénáři nebude, proto se větev nearchivuje, dokud archivaci nezaškrtnete.' : ' Do scénáře se z větve nic nepřevezme, proto se nearchivuje, dokud archivaci nezaškrtnete.';
     this.totals.textContent = `${plan.items.length ? `Po sloučení: ${countsText(n)}.` : ''}${this.archive.checked ? '' : why}`.trim();
   }
 
@@ -669,16 +669,16 @@ export class BranchView {
   }
 
   /**
-   * The branch file's base moved to the branch as merged (`at` = the merge, the main version's record has it).
+   * The branch file's base moved to `as` – the branch as merged (`at` = the merge, the main version's record has it).
    * Never over a file changed since it was read; why it stayed (said to the user), or null = moved.
    */
-  private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
+  private async moveBase(src: NonNullable<BranchView['source']>, at: number, as: Project): Promise<string | null> {
     const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
     if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
     if (sameFile(src.key, this.host.locKey())) return stays('soubor větve je otevřený v tomto okně');
     // Open in another window (#507): that window would save its own link over the moved base unseen.
     if (await this.host.openElsewhere?.(src.key).catch(() => null)) return stays('soubor větve je otevřený v jiném okně, a tak se nepřepsal');
-    const next = await nextBase(src.project);
+    const next = await nextBase(as);
     if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
     let r: 'written' | 'changed' | 'left' | 'raced';
     try {
@@ -711,6 +711,7 @@ export class BranchView {
     }
     try {
       this.plan = planMerge(base, this.host.project(), src.project, src.name, { by: this.host.author() });
+      src.base = base;
     } catch (e) {
       this.host.say(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
       return;
@@ -757,10 +758,11 @@ export class BranchView {
       const merged = applyMerge(plan, this.choices);
       const link = src.project.branch!;
       const at = Date.now();
-      // Only a merge that took the branch's chosen text into the script is recorded with its time and moves the
-      // base: else the next merge would offer nothing and archive the branch (#580).
+      // The base moves to the branch only by a merge that took its chosen text into the script: else the next merge
+      // would offer nothing and archive the branch (#580). Its other parts are merged by every merge: they move.
       const whole = this.whole();
-      const step: BranchStep = recordMergedBranch(merged, link, this.archive.checked, at, whole) ?? { id: link.id };
+      const moves = whole || plan.other.length > 0;
+      const step: BranchStep = recordMergedBranch(merged, link, this.archive.checked, at, whole, moves) ?? { id: link.id };
       // The record's step is taken against the main version before the merge.
       const prev = before.branches?.find((x) => x.id === link.id);
       step.before = prev ? JSON.stringify(prev) : undefined;
@@ -796,7 +798,7 @@ export class BranchView {
       }
       // Only now, the merge done: the branch's base moves to the branch as merged (the next merge offers
       // only what changed since).
-      const moved = whole ? await this.moveBase(src, at) : null;
+      const moved = moves ? await this.moveBase(src, at, whole ? src.project : partBase(src.base, src.project)) : null;
       this.host.say(mergedText(src.name, plan, n, archived, moved, orphans));
     } finally {
       this.busy = false;

@@ -110,9 +110,43 @@ const PARTS: [string, (p: Project) => unknown][] = [
   ['Revize a čísla scén', (p) => [{ ...p.revisions, marks: undefined }, p.sceneLock]],
 ];
 
-/** The parts the branch changed since its base (the script and its alternates are the preview's own). */
+/** The formatting and footnotes of the paragraphs the branch left as they were (a changed one's are in the preview). */
+function keptMarks(p: Project, same: ReadonlySet<string>): string {
+  const by = groupMarks(p.textMarks);
+  return JSON.stringify([...same].map((id) => spansRecord(by.get(id), Infinity) ?? null));
+}
+
+/** The ids of the paragraphs the branch did not change. */
+function sameParagraphs(base: Project, branch: Project): Set<string> {
+  const own = new Map(branch.blocks.map((b) => [b.id, b]));
+  return new Set(base.blocks.filter((b) => own.has(b.id) && sameBlock(b, own.get(b.id)!)).map((b) => b.id));
+}
+
+/** The parts the branch changed since its base (the text of the script is the preview's own). */
 export function otherChanges(base: Project, branch: Project): string[] {
-  return PARTS.filter(([, f]) => JSON.stringify(f(base)) !== JSON.stringify(f(branch))).map(([label]) => label);
+  const out = PARTS.filter(([, f]) => JSON.stringify(f(base)) !== JSON.stringify(f(branch))).map(([label]) => label);
+  // Merged without a line in the preview: said too, never „nothing new“ (#580).
+  const same = sameParagraphs(base, branch);
+  if (keptMarks(base, same) !== keptMarks(branch, same)) out.push('Formátování a poznámky pod čarou');
+  if (JSON.stringify(base.alts ?? []) !== JSON.stringify(branch.alts ?? [])) out.push('Alternativy odstavců');
+  return out;
+}
+
+/**
+ * The base of the next merge after one that left some of the branch's script out (#580): the branch as merged with
+ * the script of the earlier base – the script's changes are offered again, the other parts (merged already) not:
+ * what the main version deleted or changed in them since then never comes back unseen.
+ */
+export function partBase(base: Project, branch: Project): Project {
+  const p = clone(branch);
+  const same = sameParagraphs(base, branch);
+  p.blocks = clone(base.blocks);
+  const marks = [...(base.textMarks ?? []).filter((m) => !same.has(m.blockId)), ...(branch.textMarks ?? []).filter((m) => same.has(m.blockId))];
+  if (marks.length) p.textMarks = clone(marks);
+  else delete p.textMarks;
+  p.revisions.marks = clone(base.revisions.marks);
+  if (base.scriptImages) p.scriptImages = { ...p.scriptImages, ...base.scriptImages };
+  return p;
 }
 
 /** The longest increasing subsequence's members (indexes into `seq`). */
@@ -340,7 +374,8 @@ export function keptChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap
     if (own) out.set(it.key, own);
     // „Přijmout“ of a change is no choice of a conflict: the main version's text was not known then.
     else if (it.kind === 'conflict' && ['chg', 'add', 'del'].some((k) => choices.get(`${k}:${it.id}`) === 'reject')) out.set(it.key, 'main');
-    else if (was === 'main') out.set(it.key, 'reject');
+    // „Obojí“ keeps the main version's text in the script as „Hlavní verze“ does.
+    else if (was === 'main' || was === 'both') out.set(it.key, 'reject');
   }
   // The parts of one paragraph always with one choice – the one shown is the one used.
   for (const [k, c] of usedChoices(plan, out)) if (c === 'reject') out.set(k, c);

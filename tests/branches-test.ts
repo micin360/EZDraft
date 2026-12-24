@@ -100,6 +100,9 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   recordMergedBranch(q, { id: 'b3', name: 'Novější', at: 2000 }, true, 8500, false);
   eq('#580: …archived by hand: archived, the earlier merge time stays', [q.branches!.find((x) => x.id === 'b3')!.state, q.branches!.find((x) => x.id === 'b3')!.m], ['archived', 7000]);
   recordMergedBranch(q, { id: 'by', name: 'Cizí', at: 20 }, false, 8600, false);
+  const t = clone(p);
+  recordMergedBranch(t, { id: 'b3', name: 'Novější', at: 2000 }, true, 8700, false, true);
+  eq('#580: …its other parts merged: the merge time too, still „archived“', [t.branches!.find((x) => x.id === 'b3')!.state, t.branches!.find((x) => x.id === 'b3')!.m], ['archived', 8700]);
   eq('#580: …a branch not known: active, no merge time', q.branches!.find((x) => x.id === 'by'), { id: 'by', name: 'Cizí', at: 20, state: 'active', st: 8600 });
   // #507: the first merge of a branch, then its record through the shared document (fields sorted, the id last).
   const first = recordMergedBranch(p, { id: 'b1', name: 'Varianta konce', at: 1000 }, true, 9000);

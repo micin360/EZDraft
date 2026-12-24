@@ -258,6 +258,29 @@ for (const how of [null, 'throw'] as const) {
   await mergeNow();
   eq('#580: …and is done', [findBranch(main, 'c4')?.state, /Větev je archivovaná/.test(said.at(-1) ?? '')], ['archived', true]);
 
+  // The other parts merge by themselves: a merge that leaves the script out never merges them twice (what the main
+  // version deleted since then does not come back), the script is offered again.
+  {
+    const k = await run('c11', (b) => (edited(b), void (b.bible = [...b.bible, { ...clone(newProject([]).bible[0] ?? {}), id: 'bb1', kind: 'character', name: 'HANA' } as unknown as Project['bible'][number]])));
+    const has = () => main.bible.some((x) => x.id === 'bb1');
+    eq('#580: other parts and a conflict – not archived by itself', [box().checked, offered()], [false, ['conflict:t1']]);
+    await mergeNow();
+    eq('#580: …the Bible merged, the base moved with the script left as it was', [has(), findBranch(main, 'c11')?.state, (JSON.parse(files.get(k)!) as Project).branch?.mt === findBranch(main, 'c11')?.m, /Ostatní části projektu jsou sloučené/.test(said.at(-1) ?? '')], [true, 'active', true, true]);
+    main.bible = main.bible.filter((x) => x.id !== 'bb1');
+    await settle(5);
+    await view.mergeRecord(findBranch(main, 'c11')!);
+    await settle();
+    eq('#580: …merged again: only the script offered', [offered(), /se ve větvi nezměnily/.test(doc.querySelector('.merge-dialog .mrg-other')!.textContent ?? '')], [['conflict:t1'], true]);
+    pickRadio('branch');
+    await mergeNow();
+    eq('#580: …the item deleted meanwhile stays deleted, the text is in, archived', [has(), main.blocks[1].text, findBranch(main, 'c11')?.state], [false, 'Třetí ve větvi.', 'merged']);
+    // Everything of the script refused: not archived either, though the other parts are merged.
+    await run('c12', (b) => (edited(b), void (b.meta.title = 'Jiný název')));
+    pickRadio('main');
+    eq('#580: only the other parts taken – not archived by itself', box().checked, false);
+    doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
+  }
+
   // One of the changes taken, the other an alternate.
   await run('c5', (b) => (edited(b), void (b.blocks[2].text = 'Čtvrtý ve větvi.')));
   eq('#580: a change and a conflict – sum, not archived', [totals().startsWith('Po sloučení: změny z větve ve scénáři: 1, jen jako alternativa: 1.'), box().checked, out('t2')], [true, false, 'Ve scénáři bude: „Čtvrtý ve větvi.“']);

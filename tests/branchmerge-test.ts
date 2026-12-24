@@ -3,7 +3,7 @@
 // as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, partBase, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -367,9 +367,21 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       [['conflict:d1', 'main']],
       [],
       [['chg:d1', 'reject']],
-      [],
+      [['chg:d1', 'reject']],
       [['chg:d1', 'reject']],
     ]);
+  }
+  {
+    const fb = clone(b0);
+    fb.textMarks = [{ blockId: 'a1', start: 0, end: 4, kind: 'bold' }];
+    eq('#580: formatting alone is named (no paragraph changed)', [plan(b0, clone(b0), fb).items, plan(b0, clone(b0), fb).other], [[], ['Formátování a poznámky pod čarou']]);
+    set(fb, 'a1', 'Petr jde.');
+    eq('#580: …of a changed paragraph it is not', otherChanges(b0, fb), []);
+    fb.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Jinak.', at: 1, o: 0 }];
+    eq('#580: alternates of the branch are named', otherChanges(b0, fb), ['Alternativy odstavců']);
+    // The base after a merge that left the script out: only the script is offered again.
+    const next = partBase(b0, fb);
+    eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);
   }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }
