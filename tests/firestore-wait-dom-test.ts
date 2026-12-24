@@ -1098,8 +1098,9 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     h.watching = true;
     auth.uid = ME.uid;
     auth.email = ME.email;
-    await go(h.accountHost().signedIn(ME));
-    await secs(3);
+    const signing = h.accountHost().signedIn(ME);
+    sign(ME);
+    await go(signing);
     sign(ME);
     await secs(3);
     ctrl.openCloud = real;
@@ -1172,6 +1173,9 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     off([]);
     await go(ctrl.openCloud(LINKED));
     eq('… also a copy kept by an earlier version', alerts.splice(0), [FAILED + NO_ACCESS_PEOPLE]);
+    await go(db.docs.delete(`y:${LINKED}`));
+    await go(ctrl.openCloud(LINKED));
+    eq('… opened here before, its copy gone: the removal, no copy promised', alerts.splice(0), [FAILED + NO_ACCESS_PEOPLE.replace(/ Vaše místní kopie.*/, '')]);
     await go(ctrl.leave());
   }
   {
