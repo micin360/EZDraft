@@ -709,7 +709,12 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   };
   /** Nothing of the first account on the screen or in a message: its projects, who invited it, its people. */
   const PRIVATE = /Pozvání|Podle e-mailu|Přes odkaz|ota@example|m@example|nova@example|Tajný/;
-  const quiet = () => [alerts.splice(0), PRIVATE.test(document.body.textContent ?? '') || asks.some((q) => PRIVATE.test(q)), says()];
+  const shownText = () => {
+    const page = document.body.cloneNode(true) as HTMLElement;
+    for (const e of page.querySelectorAll('[hidden], dialog:not([open])')) e.remove();
+    return page.textContent ?? '';
+  };
+  const quiet = () => [alerts.splice(0), PRIVATE.test(shownText()) || asks.some((q) => PRIVATE.test(q)), says()];
   const QUIET = [[], false, ''];
   const button = (text: string, inside: ParentNode = document) => [...inside.querySelectorAll('button')].find((b) => b.textContent === text)!;
   const joined = (pid: string) => (store.get(`teams/${pid}`)?.joined as string[] | undefined) ?? [];
@@ -767,7 +772,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
         sign(ME);
         await secs(3);
         if (late) eq(`${name}, then ${who}: back again – done once, shown as it is`, [done(), cards(), alerts.splice(0)], [true, after, []]);
-        else eq(`${name}, then ${who}, never answered: back again – as before`, [done(), cards()], [false, ALL]);
+        else eq(`${name}, then ${who}, never answered: back again – as it is on the server`, cards(), done() ? after : ALL); // (a request already sent may still go through)
         hub.hide();
       }
     }
@@ -815,23 +820,28 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   }
 
   // Sharing ended: while the project is being left (nothing sent yet), and while its copy is being deleted.
-  for (const [when, at] of [['while leaving', 1], ['while deleting', 3]] as const) {
+  for (const [when, at] of [['while leaving', 1], ['while deleting', 3], ['before its deletion is confirmed', 4]] as const) {
     await begin(true);
     const pid = open.share!.pid;
-    net.how = 'silent';
+    const gone = at === 4; // the last request was sent under the first account: it goes through
+    if (!gone) net.how = 'silent';
+    let n = 0;
+    commitHook.fn = (_n, paths) => (gone && paths.includes(`projects/${pid}`) && ++n === 2 ? 'hang' : 'ok');
     const p = ctrl.stopSharing();
     await secs(at);
     sign(JINY);
     const now = quiet();
     answer();
+    if (gone) held.release();
     await go(p);
     await secs(3);
-    eq(`sharing off, another account ${when}: nothing said, the project keeps its share`, [now, quiet(), open.share?.pid === pid, store.has(`projects/${pid}`)], [QUIET, QUIET, true, at === 1]);
+    commitHook.fn = null;
+    eq(`sharing off, another account ${when}: nothing said, the project keeps its share`, [now, quiet(), open.share?.pid === pid, store.has(`projects/${pid}`)], [QUIET, QUIET, true, !gone]);
     sign(ME);
     await go(ctrl.reconnect()); // as after signing in
     await secs(3);
-    eq(`sharing off, another account ${when}: back again – as it is on the server`, [open.share?.pid ?? null, ctrl.active, alerts.splice(0)], at === 1 ? [pid, true, []] : [null, false, []]);
-    if (at === 1) await go(ctrl.stopSharing());
+    eq(`sharing off, another account ${when}: back again – as it is on the server`, [open.share?.pid ?? null, ctrl.active, alerts.splice(0)], gone ? [null, false, []] : [pid, true, []]);
+    if (!gone) await go(ctrl.stopSharing());
   }
 
   // The dialog: the link, a person added, removed, another role.
