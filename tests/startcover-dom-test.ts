@@ -23,13 +23,14 @@ const invoke = async (cmd: string) => {
 };
 for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
 
-const { beginStart, decided, endStart, showWindow, starting } = await import('../src/startcover');
+const { beginStart, decided, endStart, SAFETY_MS, showWindow, starting } = await import('../src/startcover');
 const { ask, notify } = await import('../src/fileio');
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { tellTheme } = await import('../src/windows');
 const { initTheme } = await import('../src/theme');
 const { setSetting } = await import('../src/settings');
 const { whatsNewAtStart } = await import('../src/whatsnewview');
+const { announce, SAY_DELAY, startAnnouncer } = await import('../src/announce');
 
 const fresh = () => {
   document.body.innerHTML = '<div id="start-cover" aria-hidden="true"></div><div id="app"></div>';
@@ -137,6 +138,54 @@ beginStart({ desktop: true, limit: 60_000, late: () => undefined, invoke: (async
 endStart();
 await settle();
 eq('a failed command never stops the start', covered(), false);
+
+// ---- a message for screen readers waits for the window (a hidden one is not read)
+{
+  const heard = () => [...document.querySelectorAll('.sr-say [data-say] > *')].map((x) => x.textContent);
+  const wait = () => tick(SAY_DELAY * 2 + 60);
+  const start = (desktop: boolean, safety?: number) => {
+    fresh();
+    startAnnouncer();
+    beginStart({ desktop, limit: 60_000, late: () => undefined, invoke: invoke as never, ...(safety === undefined ? {} : { safety }) });
+  };
+  start(true);
+  announce('Program minule spadl.');
+  await wait();
+  announce('Druhá.');
+  await wait();
+  eq('the window hidden: nothing said', [heard(), calls], [[], []]);
+  decided();
+  endStart();
+  await wait();
+  eq('… both once it is shown, each once', heard(), ['Program minule spadl.', 'Druhá.']);
+  announce('Po startu.');
+  await wait();
+  eq('… and then as usual', heard().at(-1), 'Po startu.');
+  start(true);
+  announce('Před otázkou.');
+  await wait();
+  await showWindow();
+  await wait();
+  eq('shown for a question: said, the page still covered', [heard(), covered()], [['Před otázkou.'], true]);
+  decided();
+  endStart();
+  start(true, SAY_DELAY * 3);
+  announce('Dlouhý start.');
+  await tick(SAY_DELAY * 2);
+  const early = heard();
+  await tick(SAY_DELAY * 3);
+  eq('a long start, the window shown by the app itself: said then', [early, heard(), starting(), calls], [[], ['Dlouhý start.'], true, []]);
+  decided();
+  endStart();
+  start(false);
+  announce('V prohlížeči.');
+  await wait();
+  eq('the browser: never held', [heard(), starting()], [['V prohlížeči.'], true]);
+  decided();
+  endStart();
+  const rust = /const SAFETY: Duration = Duration::from_millis\((\d+)\)/.exec(readProjectFile('src-tauri/src/reveal.rs'));
+  eq('the app shows the window by then', Number(rust?.[1]), SAFETY_MS);
+}
 
 // ---- the theme told to the app
 {

@@ -10,6 +10,8 @@ import type { Invoke } from './windows';
 
 /** The longest the page stays covered: then the Projects page is shown while the start goes on (a hung sign-in …). */
 export const START_LIMIT_MS = 12_000;
+/** The app shows the window by itself after this long at the latest (`SAFETY` in reveal.rs). */
+export const SAFETY_MS = 2000;
 
 let running = false;
 /** What a start that ends undecided does (its limit, a failure); null = decided. */
@@ -18,12 +20,30 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** The desktop window not asked to be shown yet; null = shown, or nothing to show (the browser). */
 let reveal: (() => Promise<void>) | null = null;
 let shown: Promise<void> = Promise.resolve();
+/** The desktop window is not on the screen yet: a screen reader reads nothing from it. */
+let hidden = false;
+let safety: ReturnType<typeof setTimeout> | undefined;
+let waiters: (() => void)[] = [];
+
+function onScreen(): void {
+  hidden = false;
+  clearTimeout(safety);
+  const now = waiters;
+  waiters = [];
+  for (const f of now) f();
+}
+
+/** While the window is hidden: `f` runs once it is on the screen, true. Otherwise false (the browser, a running app). */
+export function heldUntilShown(f: () => void): boolean {
+  if (hidden) waiters.push(f);
+  return hidden;
+}
 
 /** Whether the start still covers the page. */
 export const starting = (): boolean => running;
 
 /** The start begins; `late` runs when it takes longer than `limit`, or fails before it is `decided` – before the cover goes. */
-export function beginStart(o: { desktop: boolean; late: () => void; limit?: number; invoke?: Invoke }): void {
+export function beginStart(o: { desktop: boolean; late: () => void; limit?: number; safety?: number; invoke?: Invoke }): void {
   running = true;
   undecided = o.late;
   document.getElementById('start-cover')?.setAttribute('data-live', '');
@@ -37,6 +57,9 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
         }
       }
     : null;
+  hidden = o.desktop;
+  clearTimeout(safety);
+  if (hidden) safety = setTimeout(onScreen, o.safety ?? SAFETY_MS);
   timer = setTimeout(endStart, o.limit ?? START_LIMIT_MS);
 }
 
@@ -44,7 +67,7 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
 export function showWindow(): Promise<void> {
   const f = reveal;
   reveal = null;
-  if (f) shown = f();
+  if (f) shown = f().then(onScreen);
   return shown;
 }
 
