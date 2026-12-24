@@ -160,6 +160,7 @@ for (const full of [false, true]) {
   again()!.click();
   await secs(1);
   await until(() => !note());
+  eq(`page, refused, ${mem}: „Zkusit znovu“ gone – the focus goes to the search`, document.activeElement?.classList.contains('hub-search'), true);
   eq(`page, refused, ${mem}: „Zkusit znovu“ once it answers – everything, the note gone`, [cards(), note(), reads.list - n], [ALL, '', 4]);
   hub.hide();
   // Silent: said after 4 s, filled by itself when the answer comes (after 15 s), read only once.
@@ -466,36 +467,34 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   commitHook.fn = null;
 }
 {
-  // A colleague's open project that could not be left stays connected.
+  // A colleague's open project that could not be left: it stays as it is on the screen, said that it isn't connected.
   reset();
   await db.docs.clear();
+  for (const how of ['refuse', 'silent'] as const) {
+    await ctrl.openCloud(BY_MAIL);
+    const r = await run(how, async () => {
+      const p = ctrl.leaveShared(BY_MAIL);
+      await secs(3);
+      open.blocks.push({ id: 'typed', type: 'action', text: 'Psáno mezitím.' });
+      await p;
+    });
+    answer();
+    await secs(30);
+    eq(`open project not left, ${how}: said why and that it isn't connected, what was typed stays`, [(how === 'refuse' ? LIMIT : /včas nepotvrdil/).test(r.said), /odpojený/.test(r.said), open.blocks.some((b) => b.id === 'typed'), locked, ctrl.active], [true, true, true, false, false]);
+  }
+  // Something else opened meanwhile: that stays.
   await ctrl.openCloud(BY_MAIL);
-  const r = await run('refuse', () => ctrl.leaveShared(BY_MAIL));
-  answer();
-  eq('project not left: connected again', [LIMIT.test(r.said), await until(() => ctrl.info?.pid === BY_MAIL && ctrl.active)], [true, true]);
-  // Nothing can be typed into it until it is connected again: it would be replaced then.
-  await until(() => !locked);
   net.how = 'silent';
-  let end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
-  const seen: boolean[] = [];
+  const end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
   await secs(3);
-  seen.push(locked);
-  await end;
-  await secs(1);
-  seen.push(locked, ctrl.active);
-  answer();
-  eq('project being left: read-only until it is connected again', [seen, await until(() => ctrl.active && !locked)], [[true, true, false], true]);
-  // Something else opened meanwhile: that stays, never the one that was being left.
-  net.how = 'silent';
-  end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
-  await secs(3);
-  void ctrl.openCloud(LINKED);
-  await end;
-  await secs(1);
-  answer();
-  eq('project not left, another one being opened meanwhile: that one opens', [await until(() => ctrl.active), ctrl.info?.pid], [true, LINKED]);
+  const other = ctrl.openCloud(LINKED);
   await secs(10);
-  eq('… and stays, not locked by the leaving', [ctrl.info?.pid, locked], [LINKED, false]);
+  net.how = 'ok';
+  answer();
+  await other;
+  await end;
+  await secs(5);
+  eq('project being left, another one opened meanwhile: that one stays', [ctrl.active, ctrl.info?.pid, locked], [true, LINKED, false]);
   await ctrl.leave();
   // Left: what is shown can be edited (and saved as an own copy).
   reset();
@@ -507,12 +506,18 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   for (const at of [1, 2]) {
     reset();
     let k = 0;
-    commitHook.fn = () => (++k === at ? 'again' : k === at + 1 ? 'denied' : 'ok');
+    if (at === 1) commitHook.fn = () => (++k === 1 ? 'again' : k === 2 ? 'denied' : 'ok');
+    else
+      afterTxGet.fn = (path) => {
+        if (++k > 1) throw Object.assign(new Error('x'), { code: 'permission-denied' });
+        store.set(path, { ...store.get(path) }); // changed meanwhile: run again
+      };
     const p = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
     await secs(1);
-    held.release();
+    if (at === 1) held.release();
     const said = await p;
     commitHook.fn = null;
+    afterTxGet.fn = null;
     if (at === 1) eq('leaving, the first write sent twice: goes on, left', [said, (store.get(`teams/${BY_MAIL}`)!.joined as string[]).includes(ME.email)], ['', false]);
     else eq('leaving, the second write sent twice: not confirmed, never „no access“', /včas nepotvrdil/.test(said), true);
   }
@@ -557,7 +562,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   await secs(1);
   const kept = pressed.isConnected;
   window.dispatchEvent(new Event('pointerup'));
-  await secs(1);
+  await until(() => !pressed.isConnected);
   eq('page: answered during a press – drawn after it', [kept, cards()], [true, ALL]);
   hub.hide();
 }

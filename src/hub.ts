@@ -227,11 +227,19 @@ export class ProjectsHub {
       if (this.redrawDue) setTimeout(redraw, 0);
     });
     // Never drawn again between a press and its click: the click would be lost.
-    this.root.addEventListener('pointerdown', () => (this.pressed = true));
+    let released = 0;
+    this.root.addEventListener('pointerdown', () => {
+      clearTimeout(released);
+      this.pressed = true;
+    });
     for (const up of ['pointerup', 'pointercancel']) {
       window.addEventListener(up, () => {
-        this.pressed = false;
-        if (this.redrawDue) setTimeout(redraw, 0);
+        clearTimeout(released);
+        // By touch the click comes a moment after it.
+        released = window.setTimeout(() => {
+          this.pressed = false;
+          redraw();
+        }, 50);
       });
     }
     host.cloud.subscribe(() => {
@@ -395,7 +403,7 @@ export class ProjectsHub {
     this.redrawDue = this.pressed || (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
     if (this.redrawDue) return false;
     // More of them may have the same name („Další akce“): the one in the same place.
-    const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label);
+    const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label && !e.closest('[hidden]'));
     const at = label ? named().indexOf(f as HTMLElement) : -1;
     this.renderLists();
     if (!label) return true;
@@ -1694,7 +1702,7 @@ export class ProjectsHub {
   /**
    * The window is in front again (#560): an invitation may have arrived (or been revoked) meanwhile – the
    * invitations are read again (one query, at most every 30 s) and, when they changed, the lists are drawn
-   * again; the focus stays on the same control (or the lists wait for their next drawing).
+   * again; the focus stays on the same control (or the lists are drawn once it is left).
    */
   private async refreshInvites() {
     // Offline nothing is read (the list would be empty – the invitations shown stay until the next drawing).
@@ -1708,9 +1716,8 @@ export class ProjectsHub {
     if (!next || !this.visible || this.loading || this.inviteBusy || gen !== this.invitesGen) return;
     const list = next.filter((v) => !this.answered.has(v.pid));
     if (JSON.stringify(list) === JSON.stringify(this.invites)) return;
-    const before = this.invites;
     this.invites = list;
-    if (!this.redrawLists()) this.invites = before;
+    this.redrawLists(); // now, or once the focus or the press is over
   }
 
   /** An invitation (D-191): the title (text), who invites (verified e-mail), „Přijmout“ / „Odmítnout“. */

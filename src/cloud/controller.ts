@@ -743,30 +743,21 @@ export class CloudController {
   async leaveShared(pid: string): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.browser) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
-    const uid = this.user.uid;
+    const user = this.user;
+    const uid = user.uid;
     const done = waiting('Opouštím projekt – čekám na server…');
     const wasOpen = this.isGuest && this.info?.pid === pid;
-    const { loads, requests } = this;
-    // Not connected until the server answers: nothing can be typed that would go nowhere, or be replaced
-    // when it is connected again.
-    const free = () => {
-      if (!this.leaving) return;
-      this.leaving = false;
-      if (!this.session) this.host.setReadOnly(this.holdReadOnly);
-    };
+    // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
+    // what was typed since.
+    const { loads } = this;
+    const apart = () => (wasOpen && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Chcete-li v něm pokračovat, otevřete ho znovu ze seznamu „Sdíleno se mnou“.' : '');
     try {
-      if (wasOpen) {
-        this.leaving = true;
-        await this.leave();
-      }
-      await leaveProject(this.user, pid).then(free, (e: unknown) => {
-        // Still shown: connected again – unless something else was opened (or is being opened) meanwhile.
-        if (wasOpen && this.loads === loads && this.requests === requests && !this.openings && !this.session) {
-          this.pendingShared = pid;
-          void this.reconnect().finally(free);
-        } else free();
-        return notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.')(e);
-      });
+      if (wasOpen) await this.leave();
+      await leaveProject(user, pid)
+        .catch(notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.'))
+        .catch((e: unknown) => {
+          throw apart() ? Object.assign(new Error(errMsg(e) + apart()), { name: e instanceof Error ? e.name : 'Error' }) : e;
+        });
     } finally {
       done();
     }
@@ -1001,8 +992,6 @@ export class CloudController {
 
   /** Kept read-only while a session is reopened with another role (nothing typed in between is lost). */
   private holdReadOnly = false;
-  /** „Opustit projekt“ of the project open now waits for the server (leaveShared). */
-  private leaving = false;
   /** Reopenings because of a changed role (pid -> times): never a loop. */
   private roleReopens = new Map<string, number[]>();
 
@@ -1095,7 +1084,7 @@ export class CloudController {
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
-    this.host.setReadOnly(this.holdReadOnly || this.leaving);
+    this.host.setReadOnly(this.holdReadOnly);
     this.host.stateChanged();
     this.renderStatus();
     this.renderAccount();
@@ -1395,11 +1384,6 @@ export class CloudController {
     // before a restart is not reopened over it (D-033).
     this.loads++;
     this.pendingShared = null;
-    // Another project than the one being left (leaveShared): it can be edited.
-    if (this.leaving && !this.ownLoad) {
-      this.leaving = false;
-      this.host.setReadOnly(this.holdReadOnly);
-    }
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
