@@ -1163,8 +1163,8 @@ export class CloudController {
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
           const d1 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
-          // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
-          const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
+          // … or only the file changed since both were the same (typed on while the sharing was turned on, D-203).
+          const typedOn = d1 === 'replay' && !this.docTooNew;
           if (typedOn) {
             s.pushBlocks(file.blocks, groupMarks(file.textMarks));
             s.pushData(file, keepCanvas);
@@ -1638,6 +1638,9 @@ export class CloudController {
       const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
       const pid = await createCloudProject(user, title, Y.encodeStateAsUpdate(eng.doc));
       eng.doc.destroy();
+      // Also a window that takes the editing over before the live copy is open here knows what it was made of.
+      const at = mine() ? this.host.locKey() : null;
+      if (at) await putDoc({ key: `synced:${pid}`, content: seeded, version: at }).catch(() => undefined);
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
       // The same when another window took the editing over: its file doesn't know of this copy (D-203).

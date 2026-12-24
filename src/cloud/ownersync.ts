@@ -70,7 +70,10 @@ export function decideOwnerOf(
  */
 export function decideOpened(file: Project, shared: Project, keep: ReadonlySet<CanvasCollection>, prints: Parameters<typeof decideOwnerOf>[3], loaded: string | null): OwnerDecision {
   const d = decideOwnerOf(file, shared, keep, prints);
-  return d === 'copy' && loaded && loaded === workPrint(shared) ? 'replay' : d;
+  if (d !== 'copy' || !loaded) return d;
+  // What was loaded is what this device wrote and the shared copy has not changed since: typed on as well.
+  const onWritten = () => decideOwner({ file: workPrint(file, { keep, shared }), fileOwn: loaded, shared: workPrint(shared), ...prints }) === 'replay';
+  return loaded === workPrint(shared) || onWritten() ? 'replay' : d;
 }
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
