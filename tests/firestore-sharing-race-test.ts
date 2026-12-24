@@ -589,17 +589,41 @@ const check = (name: string, got: unknown, exp: unknown) => {
     await until(() => D.st.lockState === 'elsewhere');
     await D.take();
     D.type('Napsáno v D.');
+    await D.st.saveCurrent();
+    D.type('Dál v D.');
     unavailable.clear();
     await D.cloud.reconnect();
     await D.st.saveCurrent();
-    const got = () => ['Základ.', 'Napsáno v C.', 'Napsáno v D.'].map((t) => times(cloudContent(made()!.slice(9)), t));
+    const got = () => ['Základ.', 'Napsáno v C.', 'Napsáno v D.', 'Dál v D.'].map((t) => times(cloudContent(made()!.slice(9)), t));
     await until(() => got().every((n) => n === 1));
-    check('taken over before the live copy was open – what both typed is in it once, no conflict copy', [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1], true, 0]);
+    check('taken over before the live copy was open – what both typed is in it once, no conflict copy', [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1, 1], true, 0]);
     C.close();
     D.close();
   }
+  // „Sdílet“ at a shared project whose live copy isn't open, another project opened meanwhile: that one isn't shared
+  {
+    await A.cloud.startSharing();
+    await until(() => A.live());
+    await A.st.saveCurrent();
+    await A.cloud.leave();
+    const other = pathOf(`Jiny ${id}`);
+    files.set(other, JSON.stringify(newProject([{ id: `j${id}`, type: 'action', text: 'Nesdílet.' }])));
+    mtimes.set(other, ++clock);
+    const n = cloudDocs.size;
+    const asked = A.cloud.startSharing();
+    const p2 = JSON.parse(files.get(other)!) as Project;
+    A.cloud.noteLoaded(p2); // the other project is loaded while the live copy is being opened
+    const p1 = A.w.shown;
+    A.w.shown = p2;
+    A.w.editor = p2.blocks;
+    await asked;
+    check('„Sdílet“ and another project opened meanwhile – that one isn’t shared', [p2.share ?? null, cloudDocs.size - n], [null, 0]);
+    A.cloud.noteLoaded(p1);
+    A.w.shown = p1;
+    A.w.editor = p1.blocks;
+  }
   // A colleague's change arrives, isn't shown yet and the live copy is left; typed on, joined again: nothing of theirs is lost
-  await A.cloud.startSharing();
+  await A.cloud.reconnect();
   await until(() => A.live());
   const pid = A.w.shown.share!.pid;
   const doc = A.cloud.session!.engine.doc;

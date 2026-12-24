@@ -978,7 +978,7 @@ export class CloudController {
           this.loadedPrint = null;
         }
       }
-    }
+    } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
@@ -1605,8 +1605,12 @@ export class CloudController {
     const share = this.host.project().share;
     if (share && share.owner === this.user.uid) {
       if (this.openings) return void notify('Sdílený projekt se právě otevírá – chvíli počkejte.');
+      const at = this.loads;
+      const who = this.user;
       await this.reconnect();
-      if (this.info && !this.info.local) this.openShare();
+      // Another project was opened meanwhile, or another account: never that one shared.
+      if (this.loads !== at || this.user !== who) return;
+      if (this.info && !this.info.local) return this.openShare();
       if (this.host.project().share) return;
       // Its live copy is gone (the sharing ended elsewhere): shared anew.
     }
@@ -1643,7 +1647,9 @@ export class CloudController {
       // open here (what was typed meanwhile goes into it).
       const at = mine() ? this.host.locKey() : null;
       if (at) {
+        const info: CloudProjectInfo = { id: pid, title, owner: user.uid, ownerName: user.name, ownerEmail: '', link: 'off', updatedAt: Date.now(), people: [], member: null };
         await putDoc({ key: copyKey(user.uid, pid), state }).catch(() => undefined);
+        await putDoc({ key: shareKey(user.uid, pid), info: { info, role: 'owner' } }).catch(() => undefined);
         await putDoc({ key: `synced:${pid}`, content: seeded, version: at }).catch(() => undefined);
       }
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
@@ -1652,7 +1658,7 @@ export class CloudController {
       const taken = this.host.mayOpenOwn?.() === false || this.host.holdsShared?.() === false;
       if (!mine() || taken) {
         if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
-        await deleteDocs(copyKey(user.uid, pid), `synced:${pid}`).catch(() => undefined);
+        await deleteDocs(copyKey(user.uid, pid), shareKey(user.uid, pid), `synced:${pid}`).catch(() => undefined);
         await deleteCloudProject(pid).catch(() => undefined);
         return;
       }
