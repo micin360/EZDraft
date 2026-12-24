@@ -11,7 +11,7 @@ export const GONE_PARAS = 'pd';
 /** The alternate a lost switch becomes again: the same one on every device. */
 export const restoredId = (key: string) => conflictId(['alternate', key]).replace(/^mc/, 'av');
 
-/** What an alternate was put away from: the shared text (its id) and the hash of the words; '' = a lost switch's own. */
+/** What an alternate was put away from: the shared text (its id) and the hash of the words (none: a lost switch's own). */
 export interface PutFrom {
   o: string;
   h: string;
@@ -19,12 +19,18 @@ export interface PutFrom {
   c?: boolean;
 }
 
-/** The alternates of the switches in these entries: the one put away (`p`) and the lost switch's own. */
-export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string, c: boolean])[]): Map<string, PutFrom> =>
-  new Map(list.flatMap(([key, p, o, h, c]): [string, PutFrom][] => [[restoredId(key), { o: '', h: '' }], ...(p ? [[p, { o: o ?? '', h, c }] as [string, PutFrom]] : [])]));
+/** The alternates of the switches in these entries: the one put away (`p`; more than once when its words went on with a paragraph moved) and the lost switch's own. */
+export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string, c: boolean])[]): Map<string, PutFrom[]> => {
+  const out = new Map<string, PutFrom[]>();
+  for (const [key, p, o, h, c] of list) {
+    if (!out.has(restoredId(key))) out.set(restoredId(key), []);
+    if (p) out.set(p, [...(out.get(p) ?? []), { o: o ?? '', h, c }]);
+  }
+  return out;
+};
 
 /** By their paragraph – of a document only read (without `watchParagraphs`). */
-export function putAlts(doc: Y.Doc): Map<string, Map<string, PutFrom>> {
+export function putAlts(doc: Y.Doc): Map<string, Map<string, PutFrom[]>> {
   const by = new Map<string, [string, string | undefined, string | undefined, string, boolean][]>();
   for (const [key, raw] of doc.getMap(GONE_PARAS).entries()) {
     if (!/^\d{1,16}:\d{1,16}\|/.test(key) || typeof raw !== 'string' || !raw.includes('"s":')) continue;

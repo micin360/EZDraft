@@ -536,6 +536,48 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
   }
   {
+    // … with a word written into it since, the one who switched back later.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.splice(2, 1));
+    change(a, take('v0'));
+    send(a, b);
+    read(b);
+    change(a, type(`${V[0]} Dvě.`));
+    settle(a, b);
+    const r = read(b);
+    eq(n('deleted before the switch came, a word written since'), [alts(r).filter((t) => t.startsWith(V[0])).length, count(r, 'Dvě.'), all(a) === all(b)], [1, 1, true]);
+  }
+  {
+    // Taken in again where it was moved to, moved once more at the same time, the one who switched away again.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    send(a, b);
+    read(b);
+    send(b, a);
+    read(a);
+    eq(n('the version given back is no more needed'), [blk(read(a)).text, [...a.e.doc.getMap<string>('alt').values()].filter((x) => x.includes(V[0])).length], [V[0], 0]);
+    change(b, (p) => p.blocks.push(...p.blocks.splice(p.blocks.findIndex((x) => x.id === 'a2'), 1)));
+    send(a, b);
+    const r = read(b);
+    eq(n('… moved again at once: the version is there'), [blk(r).text, ...alts(r)].filter((t) => t === V[0]).length, 1);
+    settle(a, b);
+    const e = read(b);
+    eq(n('… and all of them'), [[blk(e).text, ...alts(e)].sort(), recs(e), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
+  }
+  {
+    // A name taken in where the paragraph was moved to, another version taken in there by the other one at once.
+    const [a, b] = start(seedOf([alt('v0', V[0], 0, { type: 'character' }), alt('v1', V[1], 1)]), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    send(b, a);
+    read(a);
+    change(b, take('v1'));
+    settle(a, b);
+    const r = read(b);
+    eq(n('a name taken in after a move, another version there at once: each with its type'), [blk(r).type, [blk(r).text, ...alts(r)].sort()], [blk(r).text === V[0] ? 'character' : 'action', [O, V[0], V[1]].sort()]);
+  }
+  {
     // Moved by one who sleeps then; the other one's switch is there, switched on and the version discarded.
     const [a, b] = start(seedOf(abc()), ca, cb);
     change(a, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
@@ -609,6 +651,43 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         meet(sv, order, each);
         const svp = read(sv[2]);
         eq(n('saved and switched by one, written into by a third one: all there'), [[blk(svp).text, ...alts(svp)].sort(), recs(svp)], [[O, V[0], V[1], 'Jde pomalu k oknu.'].sort(), []]);
+        // Taken in by two who are away then, the paragraph moved, joined up or deleted by the third one.
+        for (const how of ['moved', 'joined up', 'deleted']) {
+          const [a, d, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+          change(a, take('v0'));
+          change(d, take(same ? 'v0' : 'v1'));
+          change(b, (p) => {
+            const [x] = p.blocks.splice(2, 1);
+            if (how === 'moved') p.blocks.unshift(x);
+            if (how === 'joined up') blk(p, 'a1').text += x.text;
+          });
+          const ups = [a, d].map((x) => Y.encodeStateAsUpdate(x.e.doc));
+          for (const u of order[0] === 0 ? ups : [...ups].reverse()) {
+            Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+            if (each) read(b);
+          }
+          const p = read(b);
+          eq(n(`taken in by two, ${how} by a third one, both away: every version once`), [V[0], V[1]].map((v) => alts(p).filter((t) => t === v).length), [1, 1]);
+          settle(a, d, b);
+          const q = read(b);
+          const shown = [...(how === 'moved' ? [blk(q).text] : []), ...alts(q)];
+          eq(n(`… ${how}, and back`), [V[0], V[1]].map((v) => shown.filter((t) => t === v).length), [1, 1]);
+        }
+        // The version saved after it was taken back, a third one's words into the first.
+        const kept = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        change(kept[0], take('v0'));
+        for (const f of [take('v0'), takeText(O), (p: Project) => void p.alts!.push(alt('s', O, 5)), take('v1')]) change(kept[1], f);
+        change(kept[2], type('Jde pomalu k oknu.'));
+        meet(kept, order, each);
+        const kp = read(kept[2]);
+        const ks = [blk(kp).text, ...alts(kp)];
+        eq(n('taken back, saved and switched on, written into by a third one: all there'), [O, V[0], V[1], 'Jde pomalu k oknu.'].filter((t) => !ks.includes(t)), []);
+        // Moved and written into by the third one: the version before is there once, with the word – read anew too.
+        const mw = three((p) => {
+          blk(p).text = 'Jde pomalu k oknu.';
+          p.blocks.unshift(...p.blocks.splice(2, 1));
+        });
+        eq(n('moved and written into by a third one'), [[blk(mw).text, ...alts(mw)].sort(), recs(mw)], [['Jde pomalu k oknu.', V[0], V[1]].sort(), []]);
         // Put away by both, taken back by one, the third one's words come only now: they are in the script.
         const back = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
         change(back[0], take('v0'));
@@ -618,7 +697,9 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         change(back[2], type('Jde pomalu k oknu.'));
         meet(back, order, each);
         const bp = read(back[2]);
-        eq(n('put away by both and taken back, written into by a third one'), [blk(bp).text, alts(bp).sort(), recs(bp)], ['Jde pomalu k oknu.', [V[0], V[1]].sort(), []]);
+        // (Heard of the one who had not taken it back first: the words went into the alternate, at the same time as that was taken.)
+        const late = each && order.find((i) => i < 2) !== (same ? 0 : 1);
+        eq(n('put away by both and taken back, written into by a third one'), [blk(bp).text, alts(bp).sort(), recs(bp)], [late ? O : 'Jde pomalu k oknu.', [V[0], V[1], ...(late ? ['Jde pomalu k oknu.'] : [])].sort(), []]);
         // Taken back, written into and put away once more: both words are at that version.
         const once = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
         for (const f of [take('v0'), takeText(O), type('Jde k oknu rychle.'), takeText(V[0])]) change(once[0], f);
@@ -635,6 +716,11 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         });
         change(hand[2], type('Jde pomalu k oknu.'));
         meet(hand, order, each);
+        // (An alternate could still come: told a while later.)
+        const clock = Date.now;
+        Date.now = () => clock() + 120_000;
+        settle(...hand);
+        Date.now = clock;
         const hp = read(hand[2]);
         eq(n('saved by hand after the switch: never written into'), [hp.alts!.find((a) => a.id === 'ruka')?.text, count(hp, 'pomalu') > 0], [O, true]);
         const j = three((p) => {

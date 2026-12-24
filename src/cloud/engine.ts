@@ -1059,7 +1059,7 @@ export class SyncEngine {
     const paras = this.concurrent?.paras;
     const inScript = by.size ? paras?.shownAs() : undefined;
     // (A device that only reads: the entries are read when there is anything to look for.)
-    let all: Map<string, Map<string, PutFrom>> | undefined;
+    let all: Map<string, Map<string, PutFrom[]>> | undefined;
     for (const [b, whole] of by) {
       const isShown = inScript?.get(b);
       const list = whole.filter((x) => !isShown?.(x.id, x.a) || void hide(x.id, gone, b));
@@ -1067,12 +1067,13 @@ export class SyncEngine {
       const put = paras ? paras.putIds(b) : (all ??= putAlts(this.doc)).get(b);
       if (!put?.size) continue;
       // (As it was put away, nothing written into it since.)
-      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.o && typeof x.a.text === 'string' && valueHash(wellFormed(x.a.text)) === put.get(x.id)!.h;
+      const now = new Map(list.map((x) => [x.id, valueHash(wellFormed(typeof x.a.text === 'string' ? x.a.text : ''))]));
+      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.length && put.get(x.id)!.every((f) => f.o && f.h === now.get(x.id));
       const rank = (x: (typeof list)[number]) => (put.has(x.id) ? (asPut(x) ? 4 : 2) : 0) + (x.a.src ? 0 : 1);
       const shown: typeof list = [];
       for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
         // (The same words of the same text put away by both: what came to one of them since makes it the newer version – but the one the user had saved stays.)
-        const newer = (y: (typeof list)[number]) => asPut(x) && !put.get(x.id)!.c && !asPut(y) && put.get(y.id)?.o === put.get(x.id)!.o && put.get(y.id)?.h === put.get(x.id)!.h;
+        const newer = (y: (typeof list)[number]) => asPut(x) && !put.get(x.id)!.some((f) => f.c) && !asPut(y) && !!put.get(y.id)?.some((f) => put.get(x.id)!.some((g) => f.o === g.o && f.h === g.h));
         const first = put.has(x.id) && shown.find((y) => (y.a.type === x.a.type && y.a.text === x.a.text && stableStringify(y.a.fm ?? []) === stableStringify(x.a.fm ?? [])) || newer(y));
         if (first) hide(x.id, out, first.id);
         else shown.push(x);
