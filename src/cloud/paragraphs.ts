@@ -31,6 +31,8 @@ export const GONE_PARAS = 'pd';
 const KEEP = { n: 4_000, chars: 1_500_000, days: 90 };
 /** One entry, one mark: characters read at most; pieces of a text written at most. */
 const RAW = 200_000;
+/** Of the entries let go of, how far their writers had seen is kept for this many more. */
+const STUBS = 4_000;
 const PIECES = 5_000;
 const DAY_MS = 86_400_000;
 /** How long an alternate may come after the text it was taken for. */
@@ -274,11 +276,23 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const x = str(raw).length <= RAW ? obj(raw) : null;
     return x && Object.entries(x).every(([c, k]) => /^\d{1,16}$/.test(c) && count(k)) ? (x as Entry['k']) : null;
   };
-  /** What the entries let go of knew, together; null = none was. */
-  const evicted = (): Entry['k'] | null => {
+  const stubOf = (raw: unknown): { d: number; k: Entry['k'] } | null => {
+    const x = str(raw).length <= RAW ? obj(raw) : null;
+    const k = x && seenTo(JSON.stringify(x.k));
+    return x && k && count(x.d) ? { d: x.d, k } : null;
+  };
+  /** What the entry of the paragraph `m` let go of knew – of the oldest ones all together; null = none was. */
+  const evicted = (m: string): Entry['k'] | null => {
     let out: Entry['k'] | null = null;
-    for (const [key, raw] of pd().entries()) {
-      const k = key.startsWith('z:') ? seenTo(raw) : null;
+    const all = [...pd().entries()];
+    for (const [key, raw] of all) {
+      const k = key.startsWith(`z:${m}|`) ? stubOf(raw)?.k : null;
+      // (Thrown away more than once: whoever had seen the least.)
+      if (k) out = out ? Object.fromEntries(Object.entries(out).filter(([c]) => k[c]).map(([c, n]) => [c, Math.min(n, k[c])])) : k;
+    }
+    if (out) return out;
+    for (const [key, raw] of all) {
+      const k = key.startsWith('z:') && !key.includes('|') ? seenTo(raw) : null;
       if (k) for (const [c, n] of Object.entries(k)) (out ??= {})[c] = Math.max(out?.[c] ?? 0, n);
     }
     return out;
@@ -302,14 +316,27 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         sum += size;
         continue;
       }
-      for (const [c, k] of Object.entries(x.e?.k ?? {})) saw[c] = Math.max(saw[c] ?? 0, k);
+      if (x.e) pd().set(`z:${key}`, stableStringify({ d: when(x), k: x.e.k }));
       pd().delete(key);
       learn(key);
     }
-    // How far the writers of those let go of had seen: enough to tell an edit they did not know from one they did.
+    // How far the writers of those let go of had seen: enough to tell an edit they did not know from one they did. Of
+    // the oldest ones only together.
+    const stubs = [...pd().entries()].flatMap(([key, raw]) => (key.startsWith('z:') && key.includes('|') ? [{ key, ...(stubOf(raw) ?? { d: 0, k: {} }) }] : []));
+    if (stubs.length > STUBS * 1.1) {
+      for (const x of stubs.sort((a, b) => Math.min(b.d, now) - Math.min(a.d, now) || clockOf(b.key) - clockOf(a.key)).slice(STUBS)) {
+        for (const [c, k] of Object.entries(x.k)) saw[c] = Math.max(saw[c] ?? 0, k);
+        pd().delete(x.key);
+      }
+    }
+    if (!Object.keys(saw).length) return tidyMarks();
     const z = `z:${doc.clientID}`;
     for (const [c, k] of Object.entries(seenTo(pd().get(z)) ?? {})) saw[c] = Math.max(saw[c] ?? 0, k);
     pd().set(z, stableStringify(saw));
+    tidyMarks();
+  };
+  /** (The marks of a paragraph go with its last entry.) */
+  const tidyMarks = () => {
     for (const key of [...pd().keys()]) if (key.startsWith('w:') && !byMap.get(key.slice(2, key.indexOf('|')))?.size) pd().delete(key);
   };
 
@@ -592,6 +619,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return it && !it.deleted ? x : null;
   };
 
+  /** Put in by another device already: there, or taken away again by someone who saw it. */
+  const had = (e: Entry, c: number, k: number): boolean => {
+    const { root, list } = copies();
+    return (list.get(root(`${c}:${k}`)) ?? []).some(([a, b]) => !(a === c && b === k) && (!unread(e, a, b) || !!spot(a, b) || goneWith(a, b).length > 0));
+  };
+
   /** Where in the visible text of `yt` the characters are: the index of each (of a deleted one, where it was). */
   const indexes = (yt: Y.Text): ((c: number, k: number) => { at: number; there: boolean } | null) => {
     const list: { c: number; k: number; len: number; at: number; there: boolean }[] = [];
@@ -647,11 +680,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const i = index.get(x.yt)!(x.c, x.k);
       return i && { yt: x.yt, ...i };
     };
-    // Put in by another device already (there, or taken away again by the one who threw the text away).
-    const had = (c: number, k: number) => {
-      const { root, list } = copies();
-      return (list.get(root(`${c}:${k}`)) ?? []).some(([a, b]) => !(a === c && b === k) && (!unread(e, a, b) || !!alive(a, b)));
-    };
     for (const [p, list] of m.put) {
       let to: { yt: Y.Text; at: number } | null = empty ? { yt: empty, at: 0 } : null;
       for (let q = p; q >= 0 && !to; q--) {
@@ -666,7 +694,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       list.forEach((x, n) => {
         let from = 0;
         for (let i = 0; i <= x.s.length; i++) {
-          if (i < x.s.length && !had(x.c, x.k + i)) continue;
+          if (i < x.s.length && !had(e, x.c, x.k + i)) continue;
           if (i > from) ops.push({ ...to!, len: 0, p: p + n / (list.length + 1), put: { ...x, k: x.k + from, s: x.s.slice(from, i) } });
           from = i + 1;
         }
@@ -927,7 +955,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!list.length && s.over === undefined) {
       if (after.length) return end();
       // What the deletion knew comes later – or was let go of (very many deletions since): only how far it had seen.
-      const [waiting, k] = [doc.store.pendingStructs !== null, evicted()];
+      const [waiting, k] = [doc.store.pendingStructs !== null, evicted(s.m)];
       if (waiting && Date.now() - s.at < WAIT_MS) return wrote;
       const gone: Entry = { i: s.id, d: 0, r: [], h: '', k: k ?? {}, v: {}, u: true, ...(thrown ? { a: 2 as const } : {}) };
       if ((!waiting && !k) || !has(s, gone)) return end();
@@ -949,8 +977,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = obj(raw);
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
     });
-    // (The text the other one had, typed again: nothing to tell.)
-    const same = !!e && !s.told && valueHash(text) === e.h;
+    // (The text the other one had, typed again; or put in by another device already: nothing to tell.)
+    const same = !!e && !s.told && (valueHash(text) === e.h
+      || (s.over === undefined && written.length > 0 && written.every((p) => Array.from(p.s).length > 0 && [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || had(e, p.c, p.k + j)))));
     const own = !same && (s.over !== undefined ? !!s.ins : written.some((p) => isOwn(p.c)) || (late && written.length > 0 && !heard()));
     const wait = () => {
       marked = true;
@@ -986,16 +1015,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!e || thrown) return;
       for (const k of KEYS) {
         const v = newValue(s, e, k);
-        if (!v) continue;
+        // (Written there by another device already: whatever it is now, someone saw it.)
+        const done = `w:${s.m}|${k}|${v?.id}`;
+        if (!v || pd().has(done)) continue;
         const now = cur(k);
         if (now === v.now) continue;
         // Not changed by the other one – neither before the move nor since; or nothing is there.
         if (!now || (v.free && (v.base === null ? fresh(k) : now === v.base))) {
           write(k, v.now);
+          pd().set(done, '{}');
           wrote = true;
         } else if (k !== 'dual' && k !== 'img') {
           const [id, rec] = conflictRecord({ kind: 'value', place: { ...place, field: k }, kept: now, other: v.now }, new Date().toISOString());
           set([[conflictId([id, v.id]), rec]]);
+          pd().set(done, '{}');
         }
       }
     };
@@ -1084,7 +1117,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (thrown && e) {
       for (const [id, raw] of doc.getMap<string>('alt').entries()) {
         const a = obj(raw);
-        if (a?.b !== s.id || valueHash(str(a.text)) !== e.h) continue;
+        if (a?.b !== s.id || (valueHash(str(a.text)) !== e.h && a.text !== text)) continue;
         if (!into('alt', id, a)) return wait();
         clear(true);
         drop(s.told);
@@ -1094,7 +1127,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const left = there && str(textOf(mc, mk)).trim().toUpperCase() === OMITTED;
       for (const [id, raw] of left ? doc.getMap<string>('stash').entries() : []) {
         const x = obj(raw);
-        if (x?.omit !== s.id || valueHash(str(x.heading)) !== e.h) continue;
+        if (x?.omit !== s.id || (valueHash(str(x.heading)) !== e.h && x.heading !== text)) continue;
         if (!into('stash', id, x)) return wait();
         clear(true);
         drop(s.told);
@@ -1109,7 +1142,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // Cleared or written over: the paragraph has the other text, this one is in the list.
       if (s.told) return wrote;
       if (others) return wait();
-      if (!own && !notes.length) return end();
+      if (!own && !notes.length) {
+        clear(true); // (typed again as it was: its letters are no part of the new text)
+        return end();
+      }
       clear(false);
       if (!own) {
         set(notes);

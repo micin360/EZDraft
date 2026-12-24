@@ -870,6 +870,58 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e, c.e);
     eq(n('… taken away: it stays away'), [blk(c.e.read(base()), 'a1').text, recs(c.e.read(base()))], ['Petr vstane z postele.', []]);
   }
+  // A device that was offline all the time brings nothing back that was put in and taken away knowingly.
+  {
+    const three = (edit: (p: Project) => void, away: (p: Project) => void, undo: (p: Project) => void, check: (p: Project) => unknown, exp: unknown, name: string, start?: (p: Project) => void) => {
+      const { a, b } = pair(ca, cb);
+      const c = dev(3);
+      if (start) change(a.e, start);
+      converge(a.e, b.e, c.e);
+      change(b.e, edit);
+      send(b.e, c.e);
+      c.e.read(base()); // (c is offline from now on)
+      change(a.e, away);
+      converge(a.e, b.e);
+      change(a.e, undo);
+      converge(a.e, b.e);
+      later(61_000, () => converge(a.e, b.e, c.e));
+      const p = c.e.read(base());
+      eq(n(`${name} – not brought back`), [check(p), recs(p), all(a.e) === all(c.e)], [exp, [], true]);
+    };
+    const a1 = (p: Project) => blk(p, 'a1').text;
+    const sy = (p: Project) => blk(p, 's1').synopsis ?? '';
+    three((p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down, (p) => (blk(p, 'a1').text = 'Petr vstane z postele.'), a1, 'Petr vstane z postele.', 'a word put in and taken away');
+    three(syn('Ráno'), sceneDown, (p) => delete blk(p, 's1').synopsis, sy, '', 'a synopsis put in and taken away');
+    three(syn('Ráno'), sceneDown, syn('Včera'), sy, 'Včera', 'a synopsis put in and set back', syn('Včera'));
+    three((p) => delete blk(p, 's1').synopsis, sceneDown, syn('Včera'), sy, 'Včera', 'a synopsis cleared and written again', syn('Včera'));
+    three((p) => (blk(p, 'a1').text = 'Petr zaspal.'), down, (p) => (blk(p, 'a1').text = 'Petr zaspal a spí.'), a1, 'Petr zaspal a spí.', 'an empty paragraph written into and on', (p) => (blk(p, 'a1').text = ''));
+    three((p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => (alt(p), (blk(p, 'a2').text = 'Usne.')), (p) => (blk(p, 'a3').text = 'Prší.'), (p) => [blk(p, 'a2').text, p.alts?.map((x) => x.text)], ['Usne.', ['Jde pomalu k oknu.']], 'an alternate with the edit');
+  }
+  // Written, taken back by hand, the line written over: its letters are no part of the new text.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k zrcadlu.'));
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k oknu.'));
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    eq(n('the same text typed again × written over'), [blk(a.e.read(base()), 'a2').text, recs(a.e.read(base())), all2(a, b)], ['Usne.', [], true]);
+  }
+  // Put in by two, taken away with the paragraph by one who saw only one of them: no record.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, down);
+    for (const x of [b, c]) (send(a.e, x.e), x.e.read(base()));
+    send(b.e, a.e);
+    change(a.e, (p) => drop(p, 'a1'));
+    converge(a.e, b.e, c.e);
+    eq(n('put in by two, deleted knowingly: no record'), [recs(a.e.read(base())), all(a.e) === all(c.e)], [[], true]);
+  }
   // Written, taken back by hand, deleted: nothing to tell.
   {
     const { a, b } = pair(ca, cb);
@@ -884,7 +936,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
     a.out.length = 0;
-    change(a.e, (p) => (blk(p, 'b1').text = 'Nikdo.'));
+    change(a.e, (p) => (blk(p, 'b1').text = 'Nikdo není nikde.'));
     change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(2, 1)[0]));
     const us = [...a.out];
     Y.applyUpdate(b.e.doc, us[us.length - 1], REMOTE_ORIGIN);
@@ -911,13 +963,14 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   change(b.e, (p) => (blk(p, 'x5').text = 'Odstavec 5 viděný.'));
   converge(a.e, b.e);
   change(b.e, (p) => ((blk(p, 'x7').text = 'Odstavec 7 nový.'), (blk(p, 'x2999').text = 'Odstavec 2999 nový.')));
+  change(a.e, (p) => drop(p, 'x7'));
   const t0 = cpuMs();
   change(a.e, (p) => p.blocks.push(...p.blocks.splice(0, 30)));
   change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(p.blocks.length - 30, 30)));
   const took = cpuMs() - t0;
   eq(`two scenes moved over 3000 paragraphs: entries for them only (${a.e.doc.getMap('pd').size})`, a.e.doc.getMap('pd').size <= 60, true);
   eq(`… in under 3 s (${Math.round(took)} ms)`, took < 3000, true);
-  change(a.e, (p) => drop(p, 'x5', 'x7'));
+  change(a.e, (p) => drop(p, 'x5'));
   // … and 6000 paragraphs deleted afterwards.
   for (let j = 0; j < 2; j++) {
     change(a.e, (p) => p.blocks.push(...Array.from({ length: 3000 }, (_, i) => ({ id: `z${j}-${i}`, type: 'action' as const, text: `N${i}` }))));
@@ -925,6 +978,23 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
   converge(a.e, b.e);
   eq('… the entries let go of: the new edit is told, the seen one is not', [recs(a.e.read(base())).map((r) => [r[1], r[3]]), blk(a.e.read(base()), 'x2999').text, all(a.e) === all(b.e)], [[['x7', 'Odstavec 7 nový.']], 'Odstavec 2999 nový.', true]);
+}
+// Deleted offline without seeing the edit, then the same writer's later edit seen and deleted, then both let go of.
+{
+  const { a, b } = pair(1, 2);
+  change(a.e, (p) => drop(p, 'a2'));
+  change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+  const old = Y.encodeStateAsUpdate(b.e.doc);
+  change(b.e, (p) => (blk(p, 'a3').text = 'Venku hustě prší.'));
+  Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN); // (b never reads what a did)
+  change(a.e, (p) => drop(p, 'a3'));
+  eq('(the older edit is known there too)', old.length > 0, true);
+  for (let j = 0; j < 2; j++) {
+    change(a.e, (p) => p.blocks.push(...Array.from({ length: 3000 }, (_, i) => ({ id: `z${j}-${i}`, type: 'action' as const, text: `N${i}` }))));
+    change(a.e, (p) => (p.blocks = p.blocks.filter((x) => !x.id.startsWith('z'))));
+  }
+  converge(a.e, b.e);
+  eq('let go of: the edit not seen is told, whatever else of its writer was seen', recs(b.e.read(base())).map((r) => r[1]), ['a2']);
 }
 // Marks another device made up: no text goes, no time is taken.
 {
@@ -992,7 +1062,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   push(a.e, { ...q, blocks: [...q.blocks, ...Array.from({ length: 2000 }, (_, i) => ({ id: `y${i}`, type: 'action' as const, text: `Další ${i}.` }))] });
   const r = clone(a.e.read(base()));
   push(a.e, { ...r, blocks: r.blocks.slice(0, 1) });
-  eq(`… 2000 more: ${a.e.doc.getMap('pd').size} entries`, a.e.doc.getMap('pd').size <= 4400, true);
+  const kinds = [...a.e.doc.getMap('pd').keys()].filter((k) => k.startsWith('z:')).length;
+  eq(`… 2000 more: ${a.e.doc.getMap('pd').size} entries, ${kinds} of them let go of`, [a.e.doc.getMap('pd').size - kinds <= 4400, kinds > 1000 && kinds <= 4401], [true, true]);
 }
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {
