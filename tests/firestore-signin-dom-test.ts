@@ -540,6 +540,8 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   await noted();
   eq('#672 it can’t be found out who signed in: nothing said, still signed out', [asked, w.user, status(w) === was, alerts], [1, null, true, []]);
   offline = false;
+  await noted('aidraft.settings');
+  eq('#672 … nothing else in the storage makes it ask again', asked, 1);
   await noted();
   eq('#672 signed in in another window: taken over here', [asked, w.user?.uid, label()?.startsWith('b@example.com')], [2, 'u-b', true]);
   await noted();
