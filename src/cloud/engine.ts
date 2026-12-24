@@ -1103,6 +1103,18 @@ export class SyncEngine {
     const unite: { yt: Y.Text; copy: Span[] }[] = [];
     const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
+    // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
+    const copyValues = (id: string, kept: Y.Map<unknown>, m: Y.Map<unknown>) => {
+      for (const key of ['synopsis', 'type', 'color', 'dual'] as const) {
+        const [k, c] = [kept.get(key), m.get(key)];
+        if (c === undefined || c === k) continue;
+        if (k === undefined) values.push(() => kept.get(key) === undefined && void kept.set(key, c));
+        else if (typeof k === 'string' && typeof c === 'string') {
+          const place = { col: 'blocks', item: id, field: key };
+          records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));
+        }
+      }
+    };
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
@@ -1118,16 +1130,7 @@ export class SyncEngine {
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
       else if (a === b) {
         dup.push(i);
-        // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
-        for (const key of ['synopsis', 'type', 'color', 'dual'] as const) {
-          const [k, c] = [kept.get(key), (m as Y.Map<unknown>).get(key)];
-          if (c === undefined || c === k) continue;
-          if (k === undefined) values.push(() => kept.get(key) === undefined && void kept.set(key, c));
-          else if (typeof k === 'string' && typeof c === 'string') {
-            const place = { col: 'blocks', item: id, field: key };
-            records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));
-          }
-        }
+        copyValues(id, kept, m as Y.Map<unknown>);
         const kt = kept.get('text');
         index ??= noteIndex(this.doc);
         const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
@@ -1135,6 +1138,7 @@ export class SyncEngine {
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
+        copyValues(id, kept, m as Y.Map<unknown>);
         const place = { col: 'blocks', item: id, field: 'text' };
         records.set(valueConflictId('value', place, a, b), stableStringify({ kind: 'value', place, kept: a, other: b, at: new Date().toISOString() }));
       }

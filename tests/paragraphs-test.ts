@@ -802,6 +802,30 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       const p = a.e.read(base());
       eq(n(`the text of a footnote changed × ${how}`), [JSON.stringify([p.textMarks, p.stash, p.mergeConflicts]).split('zahrady').length > 1, places(p, 'zahrady'), all2(a, b)], [true, how === 'deleted' ? ['deleted footnote n1 text'] : [], true]);
     }
+    // Its character deleted there, the paragraph then put into the stash, joined, moved: at the nearest character left.
+    for (const how of ['stash', 'joined', 'moved'] as const) {
+      const { a, b } = pair(ca, cb);
+      fmtPush(b.e, { a2: [note(9)] });
+      change(a.e, (p) => (blk(p, 'a2').text = 'Jde.'));
+      change(a.e, how === 'stash' ? (p) => stash(p, 'a2') : how === 'moved' ? up : (p) => ((blk(p, 'a1').text += ' Jde.'), drop(p, 'a2')));
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      const fm = (p.stash?.paras[0] as { fm?: Span[] } | undefined)?.fm?.length ?? 0;
+      eq(n(`a footnote at a word deleted × ${how}`), [at(p).length + fm, recs(p), all2(a, b)], [1, [], true]);
+    }
+    // Written by one, changed by the other one, changed again and deleted with its paragraph: seen all along.
+    {
+      const { a, b } = pair(ca, cb);
+      const now = (text: string): Span => ({ ...note(2), n: { id: 'n1', text } });
+      fmtPush(a.e, { a2: [note(2)] });
+      converge(a.e, b.e);
+      fmtPush(b.e, { a2: [now('Okno do zahrady')] });
+      converge(a.e, b.e);
+      fmtPush(a.e, { a2: [now('Okno do ulice')] });
+      fmtPush(a.e, {}, (p) => drop(p, 'a2'));
+      converge(a.e, b.e);
+      eq(n('a footnote seen, changed again, deleted with its paragraph'), [recs(a.e.read(base())), all2(a, b)], [[], true]);
+    }
     // Changed there and seen: deleting the paragraph then is no news.
     {
       const { a, b } = pair(ca, cb);
@@ -1109,6 +1133,15 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => drop(p, 'a2'));
     converge(a.e, b.e);
     eq(n('someone else\'s word in one\'s own line × deleted'), recs(a.e.read(base())).map((r) => r[3]), ['Jde rychle k oknu pomalu.']);
+  }
+  {
+    // Both moved the scene, one wrote its synopsis, the other one its heading.
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (syn('Ráno')(p), sceneDown(p)));
+    change(a.e, (p) => ((blk(p, 's1').text = 'INT. BYT - NOC'), p.blocks.splice(3, 0, p.blocks.shift()!)));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('both moved the scene, a synopsis × its heading'), [places(p, 'Ráno'), JSON.stringify([p.blocks, p.mergeConflicts]).includes('NOC'), all2(a, b)], [['synopsis s1'], true, true]);
   }
   {
     // Two moved the scene at once, the synopsis put into the copy that goes.
