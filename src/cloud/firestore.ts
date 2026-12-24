@@ -27,7 +27,7 @@ import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NO_ACCESS_INVITED, NO_ACCESS_PEOPLE, NoAccessError, Peer, PresenceInfo, readPresence, RoleChangedError, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 import { stripInvisible } from '../shorttext';
-import { ACCESS_LOST, firestoreErrText } from './firestoreerrors';
+import { ACCESS_LOST, AccountChangedError, firestoreErrText } from './firestoreerrors';
 import { abandon, abandoned, goneFromServer } from './abandoned';
 import { answered, askLists, SERVER_WAIT_MS, type Docs, type ListEar } from './serverwait';
 import { inviteId, invitesGone, inviteTitle, memberRole, newlyInvited, normEmail, peopleFields, readPeople, statusOf, verifiedEmail, type Person, type PersonRole } from './people';
@@ -92,19 +92,36 @@ const tsToMs = (v: unknown): number =>
 // ------------------------------------------------------------------ projects
 
 /**
+ * An operation of several requests belongs to the account that started it (D-215): the returned check fails once
+ * another one (or none) is signed in, so the rest is never sent – nor a refusal taken for an answer – under that one.
+ */
+async function sameAccount(uid?: string): Promise<() => void> {
+  const { auth } = await firebase();
+  const was = uid ?? auth.currentUser?.uid;
+  const check = () => {
+    if (auth.currentUser?.uid !== was) throw new AccountChangedError();
+  };
+  check();
+  return check;
+}
+
+/**
  * Writes now or not at all (#597, D-208): a transaction – never the device's queue, from which a write the user was
  * told had failed could go through much later. Not confirmed within `ms`: an error, and it isn't tried again (only the
  * request already on its way may still arrive).
  */
-async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => unknown, ms = SERVER_WAIT_MS): Promise<void> {
+async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => unknown, ms = SERVER_WAIT_MS, same?: () => void): Promise<void> {
   const { db, F } = await firebase();
+  same ??= await sameAccount();
   let over = false;
   let runs = 0;
   try {
     await answered(
       F.runTransaction(db, async (tx) => {
         runs++;
+        same!();
         await fill(tx);
+        same!();
         if (over) throw new Error('network timeout – given up');
       }),
       ms,
@@ -127,6 +144,7 @@ async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => 
  */
 export async function createCloudProject(user: CloudUser, title: string, state: Uint8Array): Promise<string> {
   const { db, F } = await firebase();
+  const same = await sameAccount();
   await sweepAbandoned(user.uid);
   const ref = F.doc(F.collection(db, 'projects'));
   const version = 'v' + Date.now().toString(36);
@@ -155,10 +173,10 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
         createdAt: F.serverTimestamp(),
         updatedAt: F.serverTimestamp(),
       });
-    });
-    for (const c of snapshotCommits(F, db, ref.id, version, state)) await writeNow((tx) => c.docs.forEach((d) => tx.set(d.ref, d.data)), commitTimeoutMs(c.bytes));
+    }, SERVER_WAIT_MS, same);
+    for (const c of snapshotCommits(F, db, ref.id, version, state)) await writeNow((tx) => c.docs.forEach((d) => tx.set(d.ref, d.data)), commitTimeoutMs(c.bytes), same);
     // An update: never written once the copy was removed.
-    await writeNow((tx) => tx.update(ref, { stateVersion: version, creating: false, updatedAt: F.serverTimestamp() }));
+    await writeNow((tx) => tx.update(ref, { stateVersion: version, creating: false, updatedAt: F.serverTimestamp() }), SERVER_WAIT_MS, same);
   } catch (e) {
     dropCloudProject(user.uid, ref.id);
     throw e;
@@ -179,8 +197,9 @@ export function sweepAbandoned(uid: string): Promise<void> {
   const running = sweeps.get(uid);
   if (running) return running.catch(() => undefined).then(() => sweepAbandoned(uid));
   const run = (async () => {
+    const same = await sameAccount(uid);
     for (const pid of abandoned(uid).keys()) {
-      await deleteCloudProject(pid);
+      await deleteCloudProject(pid, same);
       goneFromServer(uid, pid);
     }
   })().finally(() => sweeps.delete(uid));
@@ -474,40 +493,46 @@ export class StopSharingError extends Error {
  * the people – and only then is the rest deleted (D-191). Safe to run again: it finishes what is left. A
  * failure is a StopSharingError that says whether the colleagues' access had ended already.
  */
-export async function deleteCloudProject(pid: string) {
+export async function deleteCloudProject(pid: string, same?: () => void) {
   const { db, F } = await firebase();
   let accessEnded = false;
   try {
+    same ??= await sameAccount();
+    const go = same;
+    const write = (fill: Parameters<typeof writeNow>[0]) => writeNow(fill, SERVER_WAIT_MS, go);
     // Gone already (an earlier run finished, its answer lost): nothing left to do. From the server only.
     const now = await answered(F.getDocFromServer(F.doc(db, 'projects', pid))).catch((e: unknown) => {
+      go(); // refused to another account: says nothing
       if (errCode(e) === 'permission-denied') return null; // earlier rules deny a project that does not exist
       throw e;
     });
     if (!now?.exists()) return;
     // The link off: nobody opens it through the link any more (a project already gone is fine).
-    await writeNow((tx) => tx.update(F.doc(db, 'projects', pid), { link: 'off' })).catch((e: unknown) => {
+    await write((tx) => tx.update(F.doc(db, 'projects', pid), { link: 'off' })).catch((e: unknown) => {
       if (errCode(e) !== 'not-found') throw e;
     });
     // The waiting invitations (D-191): their rules ask the project and the team who may remove them.
     // From the server (#588): a team as this device remembers it could miss who waits, or say there is none.
     const team = await readTeam(pid, true);
+    go();
     // No team any more (an earlier run removed it) and the link off: nobody has access already.
     if (!Object.keys(team).length) accessEnded = true;
     const waiting = readPeople(team).filter((p) => statusOf(p) === 'pending');
     for (let i = 0; i < waiting.length; i += 400) {
-      await writeNow((tx) => waiting.slice(i, i + 400).forEach((p) => tx.delete(F.doc(db, 'invites', inviteId(pid, p.email)))));
+      await write((tx) => waiting.slice(i, i + 400).forEach((p) => tx.delete(F.doc(db, 'invites', inviteId(pid, p.email)))));
     }
     // Then the team: its rules ask the project who the owner is (none = may not be removed any more).
-    await writeNow((tx) => tx.delete(F.doc(db, 'teams', pid))).catch((e: unknown) => {
+    await write((tx) => tx.delete(F.doc(db, 'teams', pid))).catch((e: unknown) => {
+      go();
       if (errCode(e) !== 'permission-denied') throw e; // rules older than D-183: there is no team
     });
     accessEnded = true;
     for (const sub of ['updates', 'state', 'presence']) {
       // From the server: the device's cache may hold only some (the rest would be left behind for good).
       const docs = (await answered(F.getDocsFromServer(F.collection(db, 'projects', pid, sub)), CONTENT_WAIT_MS)).docs;
-      for (let i = 0; i < docs.length; i += 400) await writeNow((tx) => docs.slice(i, i + 400).forEach((d) => tx.delete(d.ref)));
+      for (let i = 0; i < docs.length; i += 400) await write((tx) => docs.slice(i, i + 400).forEach((d) => tx.delete(d.ref)));
     }
-    await writeNow((tx) => tx.delete(F.doc(db, 'projects', pid)));
+    await write((tx) => tx.delete(F.doc(db, 'projects', pid)));
   } catch (e) {
     throw new StopSharingError(accessEnded, e);
   }
@@ -528,14 +553,19 @@ export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly 
   const n = (linkChoice.get(pid) ?? 0) + 1;
   linkChoice.set(pid, n);
   const replaced = () => linkChoice.get(pid) !== n;
+  const chosenBy = sameAccount(); // a choice waiting for the one before it is still this account's
+  chosenBy.catch(() => undefined);
   return async (expected) => {
     let over = false;
     try {
       const { db, F } = await firebase();
+      const same = await chosenBy;
       const ref = F.doc(db, 'projects', pid);
       // Run again by the SDK when the project changed before the commit: everything is asked anew.
       const done = F.runTransaction(db, async (tx) => {
+        same();
         const p = await tx.get(ref);
+        same();
         if (over || replaced()) throw new Error('Volbu odkazu nahradila novější.');
         if (!p.exists()) throw new SharedGoneError();
         const now = linkOf(p.data()?.link);
@@ -633,7 +663,9 @@ export async function updatePeople(pid: string, change: (now: Person[]) => Perso
   const ref = F.doc(db, 'teams', pid);
   const inv = (email: string) => F.doc(db, 'invites', inviteId(pid, email));
   let over = false;
+  const same = await sameAccount();
   const done = F.runTransaction(db, async (tx) => {
+    same();
     const p = await tx.get(proj);
     if (!p.exists()) throw new SharedGoneError();
     const snap = await tx.get(ref);
@@ -646,11 +678,12 @@ export async function updatePeople(pid: string, change: (now: Person[]) => Perso
     for (const e of invite) if (!(await tx.get(inv(e))).exists()) missing.push(e);
     if (over) throw new Error('network timeout – given up'); // said as failed already: nothing is written
     const gone = invitesGone(now, next);
-    const same = JSON.stringify(peopleFields(next)) === JSON.stringify(peopleFields(now));
+    same();
+    const unchanged = JSON.stringify(peopleFields(next)) === JSON.stringify(peopleFields(now));
     // Nothing changed (e.g. someone else did the same meanwhile): nothing written.
-    if (same && !missing.length) return next;
+    if (unchanged && !missing.length) return next;
     if (missing.length && !from) throw new Error('Pozvat může jen účet s ověřeným e-mailem.');
-    if (!same) tx.set(ref, { ...peopleFields(next), updatedAt: F.serverTimestamp() });
+    if (!unchanged) tx.set(ref, { ...peopleFields(next), updatedAt: F.serverTimestamp() });
     const title = inviteTitle((p.data() as Record<string, unknown> | undefined)?.title);
     for (const e of missing) tx.set(inv(e), { pid, to: e, from: normEmail(from), title, createdAt: F.serverTimestamp() });
     for (const e of gone) tx.delete(inv(e));
@@ -718,12 +751,14 @@ export async function answerInvite(user: CloudUser, pid: string, answer: 'joined
   if (!email) throw new Error('Pozvánku přijme jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
   const inv = F.doc(db, 'invites', inviteId(pid, email));
+  const same = await sameAccount();
   try {
     await writeNow((tx) => {
       tx.update(F.doc(db, 'teams', pid), { [answer]: F.arrayUnion(email) });
       tx.delete(inv);
-    });
+    }, SERVER_WAIT_MS, same);
   } catch (e) {
+    same();
     const code = errCode(e);
     if (code !== 'permission-denied' && code !== 'not-found') throw e;
     // Not waiting any more: the rules let the invited account remove what is left of it.
@@ -738,9 +773,11 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
   if (!email) throw new Error('Projekt opustí jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
   const ref = F.doc(db, 'teams', pid);
+  const same = await sameAccount();
   // First out of the visited projects (an accepted person who opened it was added there): if the rest fails,
   // nothing is left half done that keeps access – it is in „Sdíleno se mnou“ through the team only.
-  await writeNow((tx) => tx.update(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) })).catch((e: unknown) => {
+  await writeNow((tx) => tx.update(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) }), SERVER_WAIT_MS, same).catch((e: unknown) => {
+    same();
     // (`last`: refused when sent again – either way there is nothing more to do there.)
     const code = errCode(e) ?? (e as { last?: unknown } | null)?.last;
     if (code !== 'not-found' && code !== 'permission-denied') throw e;
@@ -753,7 +790,7 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
     const f = peopleFields(list.filter((p) => p.email !== email));
     // Only the own e-mail goes (the rules check it): people, roles and joined – `declined` untouched.
     tx.update(ref, { people: f.people, roles: f.roles, joined: f.joined, updatedAt: F.serverTimestamp() });
-  });
+  }, SERVER_WAIT_MS, same);
 }
 
 export async function renameCloudProject(pid: string, title: string) {

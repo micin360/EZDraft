@@ -40,5 +40,16 @@ export function firestoreErrText(e: unknown): string | null {
 /** The server didn't confirm a write in time: it may have been written after all. */
 export const unconfirmed = (e: unknown): boolean => e instanceof Error && e.message.startsWith('network timeout');
 
+/**
+ * The account changed while an action waited for the server (D-215): not known how it ended, so it is said like an
+ * unconfirmed one (never „se nepodařilo“).
+ */
+export class AccountChangedError extends Error {
+  constructor() {
+    super('Účet se mezitím změnil. Zkontrolujte výsledek a případně to zkuste znovu.');
+    this.name = 'UnconfirmedError';
+  }
+}
+
 /** A listener of the open project was refused: said until it is found out why (a moment later, firestore.ts `settle`). */
 export const ACCESS_LOST = 'K projektu teď nemáte přístup – zjišťuji proč…';

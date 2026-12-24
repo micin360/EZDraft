@@ -476,8 +476,8 @@ export class ProjectsHub {
     const { box, text, again } = this.noteEl;
     const why = this.cloudUnread();
     this.noteLoading = !!why && this.retrying;
-    // The focus never stays on what disappears: to the question open in a card, if there is one.
-    if (!why && box.contains(document.activeElement)) this.body.querySelector<HTMLElement>('.hub-lists .hub-backup-confirm button')?.focus();
+    // The focus never stays on what disappears: to „Zpět“ of the question open in a card, if there is one.
+    if (!why && box.contains(document.activeElement)) this.body.querySelector<HTMLElement>('.hub-lists .hub-backup-confirm button:last-of-type')?.focus();
     box.hidden = !why;
     if (!why) return;
     const { shared, invites } = this.cloudWhy;
