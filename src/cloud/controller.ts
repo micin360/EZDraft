@@ -1991,7 +1991,7 @@ export class CloudController {
     let ended = false;
     for (;;) {
       try {
-        await deleteCloudProject(pid);
+        await deleteCloudProject(pid, uid);
         done();
         if (changed()) return;
         break;

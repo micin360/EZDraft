@@ -1070,7 +1070,22 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
       sign(JINY);
       sign(ME);
       await secs(3);
-      if (what === 'off') await go(ctrl.stopSharing());
+      if (what === 'on') continue;
+      eq('… back again: connected', [!!open.share, ctrl.active], [true, true]);
+      // Firebase knows of the other account already when the first request is to be sent (the app doesn't yet).
+      const pid = open.share!.pid;
+      net.how = 'silent';
+      const q = ctrl.stopSharing();
+      await secs(1);
+      auth.uid = JINY.uid;
+      auth.email = JINY.email;
+      answer();
+      await go(q);
+      eq('sharing off, another account before the first request: a refusal is not taken for deleted', [open.share?.pid === pid, store.has(`projects/${pid}`), alerts.splice(0)], [true, true, []]);
+      sign(JINY);
+      sign(ME);
+      await secs(3);
+      await go(ctrl.stopSharing());
     }
     // Told of the account twice (the sign-in and Firebase): its project connects once.
     await begin(true);

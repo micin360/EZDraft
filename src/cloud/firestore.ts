@@ -144,7 +144,7 @@ async function writeNow(fill: (tx: import('firebase/firestore').Transaction) => 
  */
 export async function createCloudProject(user: CloudUser, title: string, state: Uint8Array): Promise<string> {
   const { db, F } = await firebase();
-  const same = await sameAccount();
+  const same = await sameAccount(user.uid);
   await sweepAbandoned(user.uid);
   const ref = F.doc(F.collection(db, 'projects'));
   const version = 'v' + Date.now().toString(36);
@@ -199,7 +199,8 @@ export function sweepAbandoned(uid: string): Promise<void> {
   const run = (async () => {
     const same = await sameAccount(uid);
     for (const pid of abandoned(uid).keys()) {
-      await deleteCloudProject(pid, same);
+      same();
+      await deleteCloudProject(pid, uid);
       goneFromServer(uid, pid);
     }
   })().finally(() => sweeps.delete(uid));
@@ -493,12 +494,11 @@ export class StopSharingError extends Error {
  * the people – and only then is the rest deleted (D-191). Safe to run again: it finishes what is left. A
  * failure is a StopSharingError that says whether the colleagues' access had ended already.
  */
-export async function deleteCloudProject(pid: string, same?: () => void) {
+export async function deleteCloudProject(pid: string, uid?: string) {
   const { db, F } = await firebase();
   let accessEnded = false;
   try {
-    same ??= await sameAccount();
-    const go = same;
+    const go = await sameAccount(uid); // `uid`: whose it is – Firebase may know of another account before the app does
     const write = (fill: Parameters<typeof writeNow>[0]) => writeNow(fill, SERVER_WAIT_MS, go);
     // Gone already (an earlier run finished, its answer lost): nothing left to do. From the server only.
     const now = await answered(F.getDocFromServer(F.doc(db, 'projects', pid))).catch((e: unknown) => {
@@ -745,14 +745,14 @@ const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
  * Accepts (`joined`) or declines (`declined`) an invitation: the own e-mail added to the team and the
  * invitation deleted in one write, confirmed by the server (needs a connection). InviteGoneError = it no
  * longer waits (revoked, sharing ended) – the invitation left over is removed then (best effort).
+ * `trusted`: false once another account was signed in meanwhile – a refusal may be about that one, nothing is concluded (D-215).
  */
-/** `trusted`: false once another account was signed in meanwhile – a refusal may be about that one, nothing is concluded (D-215). */
 export async function answerInvite(user: CloudUser, pid: string, answer: 'joined' | 'declined', trusted: () => boolean = () => true): Promise<void> {
   const email = verifiedEmail(user);
   if (!email) throw new Error('Pozvánku přijme jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
   const inv = F.doc(db, 'invites', inviteId(pid, email));
-  const same = await sameAccount();
+  const same = await sameAccount(user.uid);
   try {
     await writeNow((tx) => {
       tx.update(F.doc(db, 'teams', pid), { [answer]: F.arrayUnion(email) });
@@ -775,7 +775,7 @@ export async function leaveProject(user: CloudUser, pid: string): Promise<void> 
   if (!email) throw new Error('Projekt opustí jen účet s ověřeným e-mailem.');
   const { db, F } = await firebase();
   const ref = F.doc(db, 'teams', pid);
-  const same = await sameAccount();
+  const same = await sameAccount(user.uid);
   // First out of the visited projects (an accepted person who opened it was added there): if the rest fails,
   // nothing is left half done that keeps access – it is in „Sdíleno se mnou“ through the team only.
   await writeNow((tx) => tx.update(F.doc(db, 'projects', pid), { visitors: F.arrayRemove(user.uid) }), SERVER_WAIT_MS, same).catch((e: unknown) => {
