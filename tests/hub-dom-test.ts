@@ -9,6 +9,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CloudController } from '../src/cloud/controller';
 import type { HubHost } from '../src/hub';
+import type { BackupInfo } from '../src/local/backup';
 import type { DeleteResult, DeviceCopy } from '../src/local/devicecopies';
 import type { ProjectStore } from '../src/store';
 
@@ -528,6 +529,56 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await settle(250);
   const note = document.getElementById('hub-recovery-note');
   eq('#598 told from outside: shown and said once, politely; the line itself is no live region', [note?.textContent, note?.getAttribute('role'), saidLines('Projekt kolegy se zavřel.')], ['Projekt kolegy se zavřel.', null, ['polite']]);
+}
+
+// ---- #656: a project this window could not open – „Pokračovat“ is that one, opened again with one button; #652
+{
+  hub.hide();
+  const info = (id: string, o: Partial<BackupInfo> = {}): BackupInfo => ({ id, at: AT, title: 'Odesílaný', kind: 'drive', locKey: `drive:${id}`, fileName: 'Odesílaný', unsaved: false, guest: false, owner: null, elsewhere: false, here: false, recent: false, unopened: true, ...o });
+  let list = [info('u1'), info('u2', { title: 'Jiná', unopened: undefined, unsaved: true })];
+  const asked: string[] = [];
+  host.backups = async () => list;
+  host.restoreBackup = async (id) => (asked.push(id), 'Zatím to nejde.');
+  const was = currentProject;
+  currentProject = null;
+  await hub.show();
+  await settle();
+  const again = () => document.querySelector<HTMLElement>('.hub-top .hub-again');
+  const sec = () => document.getElementById('hub-recovery-h')?.closest('section') ?? null;
+  eq('#656 „Pokračovat“ is the project that could not be opened', [texts(again(), '.hub-kicker'), texts(again(), '.hub-title'), texts(again(), '.hub-backup-actions .btn')], [['Pokračovat'], ['Odesílaný'], ['Zkusit otevřít znovu', 'Stáhnout']]);
+  eq('#656 … not twice: the section has only the other backup', [sec()?.querySelector('h2')?.textContent, texts(sec(), '.hub-title')], ['Neuložené zálohy z jiných oken', ['Jiná']]);
+  again()!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.focus();
+  again()!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.click();
+  await settle();
+  eq('#656 the button opens that backup; not opened: why, the focus stays on it', [asked, texts(again(), '.hub-error'), (document.activeElement as HTMLElement).dataset.act, !!document.activeElement?.closest('.hub-again')], [['u1'], ['Zatím to nejde.'], 'restore', true]);
+  // Unsaved work in it: may be discarded too; only its place known (#652): nothing to download
+  list = [info('u1', { unsaved: true })];
+  await hub['refreshBackups']();
+  eq('#656 with unsaved work: all actions; the section is gone', [texts(again(), '.hub-backup-actions .btn'), sec()], [['Zkusit otevřít znovu', 'Stáhnout', 'Zahodit'], null]);
+  eq('#656 … the focus stays on its button', !!document.activeElement?.closest('.hub-again'), true);
+  list = [info('u1', { place: true })];
+  await hub['refreshBackups']();
+  eq('#652 only its place known: nothing to download or discard', texts(again(), '.hub-backup-actions .btn'), ['Zkusit otevřít znovu']);
+  // Another project open: that one is „Pokračovat“, the other among the backups
+  currentProject = { name: 'Otevřený', where: 'Google Disk' };
+  hub.hide();
+  await hub.show();
+  await settle();
+  eq('#656 another project open: among the backups', [again(), texts(document.querySelector('.hub-continue'), '.hub-title'), sec()?.querySelector('h2')?.textContent, texts(sec(), '.hub-title')], [null, ['Otevřený'], 'Projekty k obnovení', ['Odesílaný']]);
+  // The sample shown at start: never „Pokračovat“ instead of it; back once there is nothing to open again
+  host.sampleShown = () => true;
+  hub.hide();
+  await hub.show();
+  await settle();
+  const sample = () => document.querySelector<HTMLElement>('.hub-current')!.hidden;
+  eq('#656 the sample shown: „Pokračovat“ is the project that could not be opened', [texts(again(), '.hub-title'), sample()], [['Odesílaný'], true]);
+  list = [];
+  await hub['refreshBackups']();
+  eq('#656 … gone: the sample again', [again(), sample()], [null, false]);
+  host.sampleShown = undefined;
+  currentProject = was;
+  host.backups = async () => [];
+  host.restoreBackup = none;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

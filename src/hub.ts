@@ -39,6 +39,8 @@ export interface HubHost {
   cloud: CloudController;
   store: ProjectStore;
   current(): { name: string; where: string } | null;
+  /** `current` is the untouched sample: a project that could not be opened is „Pokračovat“ instead (#656). */
+  sampleShown?(): boolean;
   continueCurrent(): void;
   /** The page was hidden (left for a project). */
   hidden?(): void;
@@ -670,7 +672,7 @@ export class ProjectsHub {
     const top = h('div', 'hub-top');
     const cur = this.host.current();
     if (cur) {
-      const card = h('div', 'hub-card hub-continue');
+      const card = h('div', 'hub-card hub-continue hub-current');
       card.append(h('span', 'hub-kicker', 'Pokračovat'), h('strong', 'hub-title', cur.name), h('span', 'muted small hub-path', cur.where));
       const go = btn('btn primary hub-primary', 'Pokračovat v psaní');
       go.addEventListener('click', () => this.host.continueCurrent());
@@ -787,7 +789,7 @@ export class ProjectsHub {
 
   /** The project this window's start could not open (#656): „Pokračovat“ is this one, unless another is open. */
   private againBackup(): BackupInfo | null {
-    return this.host.current() ? null : (this.backups.find((b) => b.unopened) ?? null);
+    return this.host.current() && !this.host.sampleShown?.() ? null : (this.backups.find((b) => b.unopened) ?? null);
   }
   /** The backups of the section – all but the one in „Pokračovat“. */
   private listedBackups(): BackupInfo[] {
@@ -800,6 +802,9 @@ export class ProjectsHub {
     const old = top?.querySelector<HTMLElement>('.hub-again') ?? null;
     const b = this.againBackup();
     const card = b && this.backupCard(b, true);
+    // The sample is not what the user goes on with then.
+    const cur = top?.querySelector<HTMLElement>('.hub-current');
+    if (cur) cur.hidden = !!card;
     const act = old?.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.act : undefined;
     if (card && old) {
       old.replaceWith(card);

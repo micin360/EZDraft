@@ -2834,6 +2834,7 @@ const hub = new ProjectsHub({
       : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
+  sampleShown: () => writer.showingSample && !state.dirty,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
