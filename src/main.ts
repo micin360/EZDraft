@@ -2667,8 +2667,8 @@ const cloud = new CloudController({
     showView('editor');
     void hub.show();
   },
-  mayCloseShared: async (uid, stored) => {
-    if (!(await bibleView.confirmLeave())) return false;
+  mayCloseShared: async (uid, stored, seen) => {
+    if (!(await bibleView.confirmLeave()) || !(await seen())) return false;
     // Joined: what was typed is in the account's shared copy on this device.
     if (await stored()) return true;
     finishEditing(); // what is judged is what will be closed
@@ -5878,7 +5878,7 @@ if (window.visualViewport) {
 }
 window.addEventListener('beforeunload', (e) => {
   // Also a project on Drive whose last save failed ("⚠ Neuloženo").
-  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();
+  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error) || cloud.signingOut) && !isTauri()) e.preventDefault();
 });
 
 // The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
@@ -5892,6 +5892,12 @@ if (desktopWindows) {
 if (isTauri()) {
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
     getCurrentWindow().onCloseRequested(async (e) => {
+      // „Odhlašuji…“ for a moment: closed now, the account would stay signed in (D-225).
+      if (cloud.signingOut) {
+        e.preventDefault();
+        closeRefused();
+        return;
+      }
       // Unsaved edits of a Bible entry: save or discard.
       if (!(await bibleView.confirmLeave())) {
         e.preventDefault();

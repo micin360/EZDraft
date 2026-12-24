@@ -3420,12 +3420,20 @@ async function colleagueChange(edit: (cp: Project) => void) {
   // The same account again: the project with the edit is back
   cu.setUser(A);
   eq('#584: the same account again – opened with the unsent edit', [await ctrl.openCloud('pG584a'), JSON.stringify(local).includes('Rozepsáno hostem.')], [true, true]);
-  // Signing out: refused (nothing lost), then done
+  // Signing out: refused (nothing lost), then done. Nothing unsent as far as it knows (the open project's session adds
+  // to the queue at any time), so no question: this page has no dialogs, nobody would answer it.
+  const queued = db.sync_queue.toArray;
+  const signOut = async () => {
+    db.sync_queue.toArray = (async () => []) as unknown as typeof queued;
+    const how = await Promise.race([cu.doSignOut().then(() => 'done'), wait(10_000).then(() => 'hangs')]);
+    db.sync_queue.toArray = queued;
+    eq('#584: signing out ends', how, 'done');
+  };
   mayClose = false;
-  await cu.doSignOut();
+  await signOut();
   eq('#584: signing out refused – still open and signed in', [closed, ctrl.isGuest, ctrl.user?.uid], [1, true, 'u1']);
   mayClose = true;
-  await cu.doSignOut();
+  await signOut();
   eq('#584: signed out – closed', [closed, ctrl.user, ctrl.copyOwner, local.meta.title], [2, null, null, 'Můj jiný projekt']);
   // Disconnected (the session ended, the content stays): still the account's
   cu.setUser(A);

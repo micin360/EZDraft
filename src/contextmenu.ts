@@ -247,6 +247,13 @@ function closeLevel(level: number) {
   else stack[level - 1]?.querySelector<HTMLButtonElement>('.ctx-item:not(:disabled)')?.focus();
 }
 
+let waiting: (() => void)[] = [];
+/** Runs `f` now, or once the open menu is closed (its choice done): its opener is not replaced under it (#636). */
+export function afterMenu(f: () => void): void {
+  if (stack.length) waiting.push(f);
+  else f();
+}
+
 function close(reason: CloseReason) {
   const open = stack.length > 0;
   const back = open && restore && (reason === 'escape' || reason === 'item') ? restore : null;
@@ -265,6 +272,9 @@ function close(reason: CloseReason) {
   }
   if (back) back(reason as 'escape' | 'item');
   else target?.focus({ preventScroll: true });
+  const list = waiting;
+  waiting = [];
+  if (list.length) setTimeout(() => list.forEach(afterMenu), 0);
 }
 
 const onResize = () => close('resize');
