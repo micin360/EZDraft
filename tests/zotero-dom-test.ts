@@ -101,6 +101,7 @@ eq('… the key is nowhere in the page (no field\'s value, no text)', [document.
 }
 eq('… nor in the device storage', Object.keys(localStorage).some((k) => (localStorage.getItem(k) ?? '').includes(FAKE_KEY)) || [...Array(localStorage.length).keys()].some((i) => (localStorage.getItem(localStorage.key(i)!) ?? '').includes(FAKE_KEY)), false);
 const local = secEl.querySelector<HTMLInputElement>('.zt-local input')!;
+eq('the hint: the words of Zotero 11 (#589)', secEl.textContent?.includes('Úpravy → Nastavení → Pokročilé → Různé → Povolit ostatním aplikacím v tomto počítači komunikovat s Zotero'), true);
 local.click();
 eq('the local program: off by default, a device setting', [getSetting('zoteroLocal'), local.checked], ['on', true]);
 local.click();

@@ -3,7 +3,9 @@
 // CSL-JSON export back.
 import { applyImport, parseCslJson, detectFormat, findDuplicate, htmlToText, importSummaryText, latexToText, bibtexNames, pageOf, parseImport, parseNoteText, toCslJson } from '../src/refimport';
 import { applyResearchStep, diffResearch, researchEntries, researchOf } from '../src/research';
-import { newProject, normalizeProject, RESEARCH_REFS_MAX, type Project } from '../src/types';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { newProject, normalizeProject, RESEARCH_REFS_MAX, RNOTE_TEXT_MAX, type Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -199,6 +201,37 @@ const MD = `# Anotace
   applyImport(p, parseImport(CSL, 'csl'));
   const again = parseImport(toCslJson(researchOf(p).refs), 'csl');
   eq('export → import gives the same sources', again.refs.map((x) => x.ref), researchOf(p).refs.map(({ id: _id, ...r }) => r));
+}
+
+// ---- repeated fields and other shapes of a value: nothing goes silently (#590)
+{
+  const bib = parseImport(readFileSync(join(process.cwd(), 'tests', 'fixtures', 'zotero-notes.bib'), 'utf8'), 'bibtex');
+  const texts = (i: number) => bib.refs[i].quotes.map((q) => q.quote || q.text);
+  eq('BibTeX: two notes of a source (an annote each), three and a note field', [texts(0), texts(1), bib.errors], [['První poznámka.', 'Druhá poznámka.'], ['Alfa.', 'Citát.', 'Beta.', 'Gama.'], []]);
+  eq('… a field of one value: the first that is not empty; names of both fields, each once', [bib.refs[1].ref.title, bib.refs[1].ref.authors], ['Kniha se třemi poznámkami', [{ family: 'Ukázka', given: 'Petr' }, { family: 'Další', given: 'Eva' }]]);
+  eq('… repeated keywords spoil nothing', [bib.refs[0].ref.title, bib.refs[0].ref.year, bib.refs[0].ref.volume], ['Vymyšlený film', '2021', '7']);
+  eq('… two of the same name in one field stay two', parseImport('@book{a, title={T}, author={Novák, Jan and Novák, Jan}}', 'bibtex').refs[0].ref.authors.length, 2);
+  const p = newProject();
+  const s1 = applyImport(p, bib);
+  const s2 = applyImport(p, bib, 'update');
+  eq('… into the project: all at their source, the same file again adds none', [s1.quotes, s2.quotes, s2.updated, researchOf(p).notes.map((n) => researchOf(p).refs.findIndex((r) => r.id === n.ref))], [6, 0, 2, [0, 0, 1, 1, 1, 1]]);
+  const long = parseImport('@book{a, title={T}, annote={' + 'dlouhá '.repeat(Math.ceil(RNOTE_TEXT_MAX / 7) + 10) + '}, annote={ne\u200Bviditelný}}', 'bibtex');
+  const q = newProject();
+  eq('… a note over the limit or with invisible characters: not twice either', [applyImport(q, long).quotes, applyImport(q, long).quotes], [2, 0]);
+
+  const ris = parseImport('TY  - BOOK\nTI  - \nTI  - Druhý název\nAU  - King, Martin, Jr.\nCY  - \nCY  - Brno\nEP  - 20\nN1  - Alfa\nN1  - Beta\nN1  - Gama\nKW  - a\nKW  - b\nER  - \n', 'ris');
+  eq('RIS: the first value that is not empty, every note, a name\'s suffix, an end page alone', [ris.refs[0].ref, ris.refs[0].quotes.map((x) => x.text)], [{ type: 'book', title: 'Druhý název', authors: [{ family: 'King', given: 'Martin Jr.' }], place: 'Brno', pages: '20' }, ['Alfa', 'Beta', 'Gama']]);
+
+  const one = (o: object) => parseCslJson(JSON.stringify([{ title: 'T', ...o }])).refs[0];
+  eq('CSL: values as lists', one({ title: ['', 'Název'], ISBN: ['978-80-00-00000-0'], 'container-title': ['Časopis'], DOI: ['10.1/x'] }).ref, { type: 'other', title: 'Název', authors: [], container: 'Časopis', doi: '10.1/x', isbn: '978-80-00-00000-0' });
+  eq('CSL: names – a text, one without a list, an empty author with a director', [one({ author: ['Novák, Jan', 'Česká televize'] }), one({ author: { family: 'Novák' } }), one({ author: 'Novák, Jan' }), one({ author: [], director: [{ family: 'Forman' }] })].map((x) => x.ref.authors), [[{ family: 'Novák', given: 'Jan' }, { literal: 'Česká televize' }], [{ family: 'Novák' }], [{ family: 'Novák', given: 'Jan' }], [{ family: 'Forman' }]]);
+  eq('CSL: the particle before a surname and a suffix', one({ author: [{ family: 'Fontaine', 'non-dropping-particle': 'La', 'dropping-particle': 'de', given: 'Jean' }, { family: 'King', given: 'Martin', suffix: 'Jr.' }] }).ref.authors, [{ family: 'La Fontaine', given: 'Jean de' }, { family: 'King', given: 'Martin Jr.' }]);
+  eq('CSL: a date without the outer list', [one({ issued: { 'date-parts': [2020, 5] } }).ref.year, one({ accessed: { 'date-parts': [2026, 1, 2] } }).ref.accessed], ['2020', '2026-01-02']);
+  eq('CSL: every note – a list, the annote variable', one({ note: ['Alfa', '<p>Beta</p>'], annote: 'Gama' }).quotes.map((x) => x.text), ['Alfa', 'Beta', 'Gama']);
+
+  const md = parseImport('# Poznámky\n(20. 12. 2026 10:00:00)\n\nPoznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)\n', 'md');
+  eq('Markdown: the heading and date left out, a sentence starting with „Poznámky“ kept', md.quotes, [{ quote: '', text: 'Poznámky k filmu jsou důležité.\n\nNotes on directing.\n\n(1984)' }]);
+  eq('… a heading with its date in brackets', parseNoteText('Annotations (3/4/2026, 1:00:00 PM)\nText'), [{ quote: '', text: 'Text' }]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
