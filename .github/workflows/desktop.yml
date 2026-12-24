@@ -354,6 +354,12 @@ jobs:
               const log = JSON.parse((await within(`${name}: záznam chyb`, page.evaluate(() => localStorage.getItem('aidraft.crashlog')))) || '[]');
               if (log.length) throw new Error(`${name}: ${when} aplikace zapsala chybu: ${log[0].message}`);
             };
+            /** The lists of projects are filled in after the cover is gone; then a moment for an error to be written. */
+            const settled = async (page, name, when) => {
+              await page.locator('#hub', { hasText: 'Načítám…' }).waitFor({ state: 'detached', timeout: 30_000 })
+                .catch(() => { throw new Error(`${name}: ${when} se seznamy projektů nenačetly`); });
+              await sleep(2000);
+            };
             async function start(exe, name, port) {
               if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('zásada v registru se mění jen na stroji GitHubu');
               run('reg', ['add', POLICY, '/v', path.basename(exe), '/t', 'REG_SZ', '/d', `--remote-debugging-port=${port}`, '/f']);
@@ -378,22 +384,23 @@ jobs:
                 const errors = [];
                 page.on('pageerror', (e) => /^ResizeObserver loop/.test(e.message) || errors.push(e.message));
                 let first;
+                const covered = await within(`${name}: stránka`, page.locator('#start-cover').count());
                 try {
                   await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 60_000 });
                   // From the page's own beginning; when the cover was gone before the script connected, it is the most
                   // the start can have taken.
-                  first = Math.round(await within(`${name}: doba startu`, page.evaluate(() => Date.now() - performance.timeOrigin)));
+                  first = Math.round(await within(`${name}: doba startu`, page.evaluate(() => performance.now())));
                   await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
                   await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
                 } finally {
                   await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
                 }
                 if (!fs.existsSync(path.join(out, `${name}.png`))) throw new Error(`${name}: snímek se nepovedl`);
-                // A start that hangs or fails ends on the same page: the first one, on a clean profile, and the second one
-                // must be quick and without an error, and the app's own commands answer. The lists of projects are
-                // filled in after the cover is gone, hence the pauses.
-                if (first >= START_LIMIT) throw new Error(`${name}: první start se zasekl (${first} ms)`);
-                await sleep(3000);
+                // A start that hangs or fails ends on the same page: the first one (on a clean profile for the portable
+                // app; the installed one shares its data) and the second one must be quick and without an error, and the
+                // app's own commands answer.
+                if (first >= START_LIMIT) throw new Error(covered ? `${name}: první start se zasekl (${first} ms)` : `${name}: zkouška se k oknu připojila pozdě, první start nejde změřit (${first} ms) – pusť běh znovu`);
+                await settled(page, name, 'při prvním startu');
                 await noErrors(page, name, 'při prvním startu');
                 const from = Date.now();
                 await page.reload({ timeout: 30_000 });
@@ -401,14 +408,13 @@ jobs:
                 const took = Date.now() - from;
                 await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
                 if (took >= START_LIMIT) throw new Error(`${name}: druhý start se zasekl (${took} ms)`);
-                // An older version without this command (#368) answers that it doesn't know it: an answer all the same.
+                // (Every version this workflow can build has the command: docs/desktop-build.md.)
                 const refused = await within(`${name}: příkaz library_list`, page.evaluate(() => window.__TAURI_INTERNALS__.invoke('library_list').then(() => '', (e) => String(e) || 'chyba')));
-                if (/library_list not found/i.test(refused)) say(`${name}: starší verze bez příkazu library_list (#368), aplikace ale odpovídá`);
-                else if (refused) throw new Error(`${name}: příkaz library_list selhal: ${refused}`);
+                if (refused) throw new Error(`${name}: příkaz library_list selhal: ${refused}`);
                 let shown = '';
                 for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
                 if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
-                await sleep(3000);
+                await settled(page, name, 'po druhém startu');
                 await noErrors(page, name, 'po druhém startu');
                 if (errors.length) throw new Error(`${name}: chyba stránky: ${errors[0]}`);
                 say(`${name}: okno (${shown}) a úvodní stránka se ukázaly, první start do ${first} ms, druhý ${took} ms (${await within(`${name}: název stránky`, page.title())}, ${page.url()})`);
