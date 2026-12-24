@@ -184,6 +184,28 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   await ctrl.startSharing();
   net.browserOnline = true;
   eq('#581: one attempt at a time, none offline', claims, 1);
+  // A dialog the user opened while the live copy was being deleted stays (the sharing one is closed as the session ends)
+  {
+    const dl = ctrl as unknown as { dlg: unknown };
+    const was = dl.dlg;
+    let shut = 0;
+    open = projectOf('pDialog581', 'Dialog');
+    store.set('projects/pDialog581', { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Dialog', stateVersion: 'v0' });
+    priv.info = { pid: 'pDialog581', title: 'Dialog', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+    let gone!: () => void;
+    gates.deleteDoc = new Promise<void>((r) => (gone = r));
+    const stops = priv.stopSharing();
+    await wait(30);
+    dl.dlg = { open: true, close: () => void shut++ }; // opened by the user meanwhile
+    gone();
+    await stops;
+    gates.deleteDoc = null;
+    eq('#584: ended – a dialog opened meanwhile stays open', [store.has('projects/pDialog581'), shut], [false, 0]);
+    dl.dlg = was;
+    shares.length = set; // its own „null“ isn't counted below
+    priv.info = null;
+    open = newProject();
+  }
   // The lock lost while the live copy was being made (given up, not read-only): not shared either
   const hs = host as unknown as { holdsShared?: () => boolean };
   h.claimShared = async () => true;
@@ -220,6 +242,54 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   gates.deleteDoc = null;
   await ctrl.startSharing();
   eq('#581: turned on only once the end of the previous sharing is done', [during, asked, open.share ?? null], [0, 1, null]);
+  // Refused after the live copy was made: nothing of it stays on the device either
+  const at = host as unknown as { locKey: () => string | null };
+  at.locKey = () => 'local:/P/Film/Film.aidraft.json';
+  h.claimShared = async () => true;
+  open = newProject();
+  may = true;
+  let stored = 0;
+  const rows = async () => (await db.docs.toArray()).map((r) => r.key).filter((k) => /^(y:u1:|share:u1:|synced:)/.test(k)).length;
+  const had = await rows();
+  const put = db.docs.put.bind(db.docs);
+  db.docs.put = ((r: { key: string }) => (/^(y:u1:|share:u1:|synced:)/.test(r.key) && stored++, put(r as never))) as typeof db.docs.put;
+  m.mayOpenOwn = () => stored === 0;
+  await ctrl.startSharing();
+  db.docs.put = put as typeof db.docs.put;
+  eq('#581: refused – the device keeps nothing of the live copy', [stored > 0, (await rows()) - had, open.share ?? null], [true, 0, null]);
+  m.mayOpenOwn = () => true;
+  // „Sdílet“ at a shared project whose live copy isn't open: another account meanwhile – nothing; its live copy gone – shared anew
+  const pr = ctrl as unknown as { reconnect: () => Promise<void>; openShare: () => void; info: unknown; user: unknown };
+  const eva = pr.user;
+  let dialogs = 0;
+  pr.openShare = () => void dialogs++;
+  const live = (pid: string) => ({ pid, title: 'X', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' });
+  const count = projects();
+  priv.info = null;
+  open = projectOf('pUcet581', 'Účet');
+  pr.reconnect = async () => {
+    pr.user = { uid: 'u9', name: 'Jiný', email: '', photo: null };
+    pr.info = live('pUcet581');
+  };
+  await ctrl.startSharing();
+  eq('#581: another account meanwhile – no dialog, nothing shared', [dialogs, projects() - count], [0, 0]);
+  pr.reconnect = async () => {
+    pr.user = { ...(eva as object) }; // the same account again (its token renewed)
+    pr.info = live('pUcet581');
+  };
+  pr.user = eva;
+  pr.info = null;
+  await ctrl.startSharing();
+  eq('#581: the same account – its sharing is shown', [dialogs, projects() - count], [1, 0]);
+  pr.reconnect = async () => void (pr.info = live('pJiny581'));
+  pr.info = null;
+  await ctrl.startSharing();
+  eq('#581: another project’s live copy – its dialog isn’t shown', [dialogs, projects() - count], [1, 0]);
+  pr.reconnect = async () => void delete open.share; // its live copy is gone
+  pr.info = null;
+  const anew = shares.length;
+  await ctrl.startSharing();
+  eq('#581: the live copy gone – shared anew', [projects() - count, shares.length > anew], [1, true]);
   delete m.mayOpenOwn;
   delete h.claimShared;
 }

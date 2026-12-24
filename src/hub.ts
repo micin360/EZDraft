@@ -288,12 +288,39 @@ export class ProjectsHub {
     this.host.hidden?.();
   }
 
+  /** The account the lists were read for. */
+  private listsFor: string | null = null;
+
   private async reload() {
     const c = this.host.cloud;
     this.loading = true;
+    const uid = c.user?.uid ?? null;
+    // Another account (D-204): nothing of the previous one is shown while its own lists are read.
+    if (uid !== this.listsFor) {
+      this.listsFor = uid;
+      this.backups = [];
+      this.shared = [];
+      this.rescued = [];
+      this.devCopies = [];
+      this.unsent = [];
+      this.dropped = [];
+      this.invites = [];
+      this.drive = null;
+      this.recoveryNote = null;
+      this.inviteMsg = '';
+      this.asking?.abort(); // its answer still on the way (#597)
+      this.cloudWhy = { shared: null, invites: null };
+      this.answered.clear();
+      this.backupMsg.clear();
+      this.driveError = null;
+    }
     const gen = ++this.backupsGen;
     this.render();
-    [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
+    const lists = await this.recoveryLists();
+    // The account changed while reading: its own reading (started by the change) fills the lists.
+    const stale = () => (c.user?.uid ?? null) !== uid;
+    if (stale()) return;
+    [this.unsent, this.dropped, this.devCopies] = lists;
     const listedAt = Date.now();
     const cloud = this.askCloud();
     const [local, drive, backups, rescued, network, libs] = await Promise.all([
@@ -309,6 +336,7 @@ export class ProjectsHub {
       this.listNetwork(),
       this.listLibraries(),
     ]);
+    if (stale()) return;
     this.libProjects = libs;
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -1181,6 +1209,18 @@ export class ProjectsHub {
     return card;
   }
 
+  /** A message above the lists (a colleague's project closed on signing out, D-204). */
+  tell(text: string) {
+    this.recoveryNote = text;
+    if (this.visible) this.renderLists();
+  }
+
+  /** The account an action started under is signed out meanwhile (D-204): its result is not shown to the next one. */
+  private accountIs(): () => boolean {
+    const uid = this.host.cloud.user?.uid ?? null;
+    return () => (this.host.cloud.user?.uid ?? null) === uid;
+  }
+
   /** Shows the Hub at the unsent changes of a damaged Drive file (the status bar's warning). */
   async showUnsent() {
     this.recoveryNote = null;
@@ -1471,6 +1511,7 @@ export class ProjectsHub {
     this.backupBusy = true;
     this.backupMsg.clear();
     this.recoveryNote = null;
+    const same = this.accountIs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1479,8 +1520,11 @@ export class ProjectsHub {
     } finally {
       this.backupBusy = false;
     }
-    if (!this.visible) return;
-    [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
+    if (!same()) this.backupMsg.delete(id);
+    if (!this.visible || !same()) return;
+    const lists = await this.recoveryLists();
+    if (!same()) return;
+    [this.unsent, this.dropped, this.devCopies] = lists;
     // The card is gone (discarded, repaired, deleted): its message shown above the lists instead.
     const gone =
       !this.unsent.some((u) => `un-${u.fileId}` === id) && !this.dropped.some((d) => `dr-${d.at}-${d.fileId}` === id) && !this.devCopies.some((d) => devId(d) === id);
@@ -1499,6 +1543,7 @@ export class ProjectsHub {
   /** One action at a time (shared with the backups); the list is read again afterwards. */
   private async rescuedAction(id: string, run: () => Promise<void>) {
     if (this.backupBusy) return;
+    const same = this.accountIs();
     this.backupBusy = true;
     this.backupMsg.clear();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
@@ -1509,8 +1554,11 @@ export class ProjectsHub {
     } finally {
       this.backupBusy = false;
     }
-    if (!this.visible) return;
-    this.rescued = await this.host.cloud.listRescued().catch(() => [] as Rescued[]);
+    if (!same()) this.backupMsg.delete(id);
+    if (!this.visible || !same()) return;
+    const rescued = await this.host.cloud.listRescued().catch(() => [] as Rescued[]);
+    if (!same()) return;
+    this.rescued = rescued;
     this.renderLists();
     const card = this.body.querySelector<HTMLElement>(`#${id}`)?.closest('.hub-backup');
     (card?.querySelector<HTMLButtonElement>('.btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();

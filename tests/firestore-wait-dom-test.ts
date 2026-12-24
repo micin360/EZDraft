@@ -643,6 +643,29 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   eq('list: another failure – not taken for the limit nor waited for', [told, stopped], [[[0, 'failed']], 2]);
 }
 
+// Another account while the server is silent (D-204): the answer for the previous one is never shown.
+{
+  reset();
+  remember();
+  net.how = 'silent';
+  void hub.show();
+  await secs(6);
+  const before = [cards().length > 0, !!note()];
+  const c = ctrl as unknown as { user: unknown; emit(): void };
+  c.user = { ...ME, uid: 'uJiny', email: 'jiny@example.com', name: 'Jiný' };
+  c.emit();
+  const at = [cards(), note()];
+  answer();
+  await secs(1);
+  await until(() => !note());
+  eq('page: another account while waiting – nothing of the previous one', [before, at, cards(), note()], [[true, true], [[], ''], [], '']);
+  c.user = ME;
+  c.emit();
+  await until(() => cards().length === 3);
+  eq('page: … back again – its own lists', [cards(), note()], [ALL, '']);
+  hub.hide();
+}
+
 // Parts of the app loaded at their first use, offline (4)
 {
   const { errText } = await import('../src/local/access');

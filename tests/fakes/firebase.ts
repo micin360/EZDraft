@@ -268,6 +268,7 @@ const F = {
     afterGetFromServer.fn = null;
     hook?.();
     await server();
+    if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },

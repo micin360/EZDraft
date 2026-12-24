@@ -47,9 +47,9 @@ export function promptText(title: string, label: string, value: string, ok: stri
 /**
  * A question with more answers than OK / Cancel (#245: „Převést na první scénu“ / „Zahodit“ / „Zrušit“) –
  * the native dialogs have two buttons only. Resolves to the chosen value; „Zrušit“, Esc or a tap on the
- * backdrop = null. The first choice is the default (focused).
+ * backdrop = null. The first choice is the default (focused). `cancel` null = no „Zrušit“ (a choice does nothing).
  */
-export function chooseAction(title: string, message: string, choices: { value: string; label: string }[]): Promise<string | null> {
+export function chooseAction(title: string, message: string, choices: { value: string; label: string }[], cancelLabel: string | null = 'Zrušit'): Promise<string | null> {
   return new Promise((resolve) => {
     const d = document.createElement('dialog');
     d.className = 'prompt-dialog choose-dialog';
@@ -65,7 +65,7 @@ export function chooseAction(title: string, message: string, choices: { value: s
     const cancel = document.createElement('button');
     cancel.className = 'btn';
     cancel.value = '';
-    cancel.textContent = 'Zrušit';
+    cancel.textContent = cancelLabel;
     const btns = choices.map((c, i) => {
       const b = document.createElement('button');
       b.className = i === 0 ? 'btn primary' : 'btn';
@@ -73,7 +73,7 @@ export function chooseAction(title: string, message: string, choices: { value: s
       b.textContent = c.label;
       return b;
     });
-    actions.append(cancel, ...[...btns].reverse());
+    actions.append(...(cancelLabel ? [cancel] : []), ...[...btns].reverse());
     form.append(h2, p, actions);
     d.append(form);
     document.body.append(d);

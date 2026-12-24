@@ -33,6 +33,8 @@ export interface CopyMeta {
   owners: string[] | null;
   /** Project copy: its shared project (null = a local project). */
   pid?: string | null;
+  /** Project copy: of a colleague's project – opened, it stays its account's only (D-204). */
+  guest?: boolean;
   /** The conflict record it belongs to (a project copy: its copy record, if known). */
   rec?: string;
   /** Image: where in the project. */
@@ -110,8 +112,8 @@ const isConstraint = (e: unknown) => !!e && typeof e === 'object' && ((e as { na
  * Keeps a whole project copy in this browser. Never over another row: a key taken (two windows in the
  * same millisecond) gets a suffix. The key, or null when it could not be stored (full / no storage).
  */
-export async function addProjectCopy(a: { uid: string | null; pid: string | null; title: string; content: string; rec?: string }, now = Date.now()): Promise<string | null> {
-  const meta: CopyMeta = { kind: 'project', title: a.title, at: now, size: a.content.length, owners: a.uid ? [a.uid] : null, pid: a.pid, ...(a.rec ? { rec: a.rec } : {}) };
+export async function addProjectCopy(a: { uid: string | null; pid: string | null; title: string; content: string; rec?: string; guest?: boolean }, now = Date.now()): Promise<string | null> {
+  const meta: CopyMeta = { kind: 'project', title: a.title, at: now, size: a.content.length, owners: a.uid ? [a.uid] : null, pid: a.pid, ...(a.guest ? { guest: true } : {}), ...(a.rec ? { rec: a.rec } : {}) };
   for (let i = 0; i < 4; i++) {
     const key = projectCopyKey(a.uid, a.pid, now, i ? Math.random().toString(36).slice(2, 8) : undefined);
     try {
