@@ -488,8 +488,8 @@ function alignPages(lines: LayoutLine[]): void {
     // The columns of the other pages.
     const own = new Map<number, number>();
     for (const i of at) own.set(i, (own.get(i) ?? 0) + 1);
-    const columns = new Set([...counts].filter(([i, n]) => n - (own.get(i) ?? 0) >= Math.max(1, (all - at.length) * 0.05)).map(([i]) => i));
-    const fit = (by: number) => at.filter((i) => columns.has(i + by));
+    const usual = (i: number) => (counts.get(i) ?? 0) - (own.get(i) ?? 0) >= Math.max(1, (all - at.length) * 0.05);
+    const fit = (by: number) => at.filter((i) => usual(i + by));
     if (fit(0).length > at.length * 0.4) continue;
     let best = 0;
     for (let by = -8; by <= 8; by++) if (fit(by).length > fit(best).length) best = by;
