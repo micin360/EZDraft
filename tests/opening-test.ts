@@ -24,7 +24,7 @@ const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
-const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
+const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
@@ -111,6 +111,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
   const w = {
     id,
     pendingShared: undefined as string | null | undefined,
+    copyOwner: null as string | null,
     shown: newProject(),
     dirty: false,
     notes: [] as string[],
@@ -155,6 +156,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     dirty: () => w.dirty,
     isGuest: () => false,
     guestPid: () => null,
+    copyOwner: () => w.copyOwner,
     noteFile() {},
     quotaFull() {},
     attempts,
@@ -197,6 +199,9 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     },
     setPendingShared(pid) {
       w.pendingShared = pid;
+    },
+    setCopyOwner(uid) {
+      w.copyOwner = uid;
     },
     notify: (m) => void w.notes.push(m),
     addRecent() {},
@@ -1299,6 +1304,117 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const res2 = await R2.opener.restoreLast();
   eq('K9b: without a file – unsaved copy, warned, never joined as a guest', [res2.r, R2.store.loc.kind, texts(R2.w.shown), R2.w.pendingShared, res2.stay, res2.note?.includes('jiné otevřené okno')], [true, 'memory', ['K11 cizí'], null, true, true]);
   ls.removeItem(LEGACY_KEY);
+}
+
+{
+  // #584 (D-204): a colleague's project belongs to the account that opened it – its backup says so, only that
+  // account opens it, and signing out keeps the shown content for it.
+  const G = win('G584');
+  await G.opener.restoreLast();
+  G.w.shown = proj('Hostův', 'Text kolegy');
+  G.store.set({ kind: 'memory' }, 'Hostův');
+  G.w.copyOwner = 'uT';
+  await G.writer.write();
+  const id = G.backups.id!;
+  const owner = () => (JSON.parse(ls.getItem(slotKey(id)) ?? 'null') as { owner?: string } | null)?.owner ?? null;
+  eq('#584: the backup names the account', owner(), 'uT');
+  const data = G.backups.read(id)!;
+  const { setCurrentAccount } = await import('../src/local/db');
+  setCurrentAccount('uJiny');
+  const no = await G.opener.openBackupData(data);
+  setCurrentAccount(null);
+  const none = await G.opener.openBackupData(data);
+  setCurrentAccount('uT');
+  G.w.copyOwner = null;
+  const yes = await G.opener.openBackupData({ ...data, guestPid: 'pHost' });
+  eq('#584: opened only under its account, still its own', [no.r, none.r, yes.r, texts(G.w.shown), G.w.copyOwner, G.w.pendingShared], [false, false, true, ['Text kolegy'], 'uT', 'pHost']);
+  const kept = G.writer.keepForAccount('uT', 'pHost', Promise.resolve(true));
+  G.w.shown = proj('Ukázka', 'Ukázka'); // loaded right after, before anything is stored
+  eq('#584: kept as it was shown, the window in another backup', [await kept, texts(G.backups.read(id)!.project as Project), G.backups.read(id)!.guestPid, G.backups.id !== id], [true, ['Text kolegy'], 'pHost', true]);
+  // No Web Locks: among the account's copies on the device
+  const L = win('G584l', undefined, { noLocks: true });
+  L.w.shown = proj('Odpojený', 'Bez zámků');
+  L.store.set({ kind: 'memory' }, 'Odpojený');
+  const ok = await L.writer.keepForAccount('uT', null);
+  const { listDeviceCopies } = await import('../src/local/devicecopies');
+  const names = async (who: string | null) => (await listDeviceCopies(who)).filter((c) => c.title === 'Odpojený').length;
+  eq('#584: no room in the backup – a copy only its account sees', [ok, await names('uT'), await names('uJiny'), await names(null)], [true, 1, 0, 0]);
+  // Opened again: its account's only (the mark is on the copy, whatever is known of the project)
+  const { readDeviceCopy } = await import('../src/local/devicecopies');
+  const cp = (await listDeviceCopies('uT')).find((c) => c.title === 'Odpojený')!;
+  eq('#584: the copy says it is a colleague’s', (await readDeviceCopy(cp.key, 'uT'))?.meta.guest, true);
+  ls.removeItem(slotKey(id));
+  // Joined, but the shared copy could not be stored: a copy of its own, never joined (it would be replaced)
+  const J = win('G584j');
+  await J.opener.restoreLast();
+  J.w.shown = proj('Hostův', 'Neuložený ve sdílené kopii');
+  J.store.set({ kind: 'memory' }, 'Hostův');
+  const jid = J.backups.id!;
+  const jk = await J.writer.keepForAccount('uT', 'pHost', Promise.resolve(false));
+  eq('#584: not stored in the shared copy – not joined again', [jk, J.backups.read(jid)?.guestPid, texts(J.backups.read(jid)!.project as Project)], [true, null, ['Neuložený ve sdílené kopii']]);
+  ls.removeItem(slotKey(jid));
+  // No room for the backup before signing out: a copy once, not twice
+  const Q = win('G584q');
+  await Q.opener.restoreLast();
+  Q.w.shown = proj('Plno', 'Bez místa');
+  Q.store.set({ kind: 'memory' }, 'Plno');
+  const qb = Q.backups as unknown as { doWrite(): Promise<string> };
+  qb.doWrite = async () => 'quota';
+  const may = await Q.writer.canKeep('uT');
+  const then = await Q.writer.keepForAccount('uT', null);
+  eq('#584: no room – kept once among the account’s copies', [may, then, (await listDeviceCopies('uT')).filter((c) => c.title === 'Plno').length], [true, true, 1]);
+  // In a browser Uložit jako only downloads a copy: the window stays the colleague's project (its account's), and with a
+  // full storage signing out asks – only while nothing changed since the download
+  {
+    const g = globalThis as unknown as { document?: unknown };
+    const docWas = g.document;
+    const saved: string[] = [];
+    const a = { href: '', download: '', click: () => void saved.push(a.download), remove() {} };
+    g.document = { createElement: () => a, body: { appendChild() {} } };
+    const W = win('G584web');
+    await W.opener.restoreLast();
+    W.w.shown = proj('Webový', 'Od kolegy');
+    W.store.set({ kind: 'memory' }, 'Webový');
+    W.w.copyOwner = 'uT';
+    const saveAs = (save = () => W.store.saveAsLocal(() => true)) =>
+      saveAsStep({ save, still: () => true, locKey: () => W.store.locKey, ownFile: () => void (W.w.copyOwner = null), downloaded: () => W.writer.downloaded() });
+    eq('#584 web: Uložit jako downloads a copy – still the colleague’s project of its account', [await saveAs(), saved.length, W.store.locKey, W.w.copyOwner], [true, 1, null, 'uT']);
+    (W.backups as unknown as { doWrite(): Promise<string> }).doWrite = async () => 'quota';
+    const add = db.docs.add.bind(db.docs);
+    db.docs.add = (() => Promise.reject(new Error('plno'))) as unknown as typeof db.docs.add;
+    let asked = 0;
+    let answer = false;
+    const ask = async () => (asked++, answer);
+    eq('#584 web, full: downloaded, unchanged – asked; kept open', [await W.writer.mayClose('uT', ask), asked, await W.writer.keepForAccount('uT', null)], ['no', 1, false]);
+    W.w.shown.blocks[0].text = 'Od kolegy, upraveno';
+    eq('#584 web, full: changed since – refused, not asked', [await W.writer.mayClose('uT', ask), asked], ['full', 1]);
+    await saveAs(async () => false);
+    await saveAs(async () => { throw new Error('chyba'); }).catch(() => undefined);
+    eq('#584 web, full: saving again cancelled or failed – still refused', [await W.writer.mayClose('uT', ask), asked, W.w.copyOwner], ['full', 1, 'uT']);
+    await saveAs();
+    answer = true;
+    eq('#584 web, full: changed while asked – refused', await W.writer.mayClose('uT', async () => { W.w.shown.blocks[0].text = 'Ještě něco'; return true; }), 'full');
+    await saveAs();
+    eq('#584 web, full: agreed – closed, only in the file', [await W.writer.mayClose('uT', ask), asked, await W.writer.keepForAccount('uT', null)], ['yes', 2, 'file']);
+    W.writer.projectLoaded();
+    eq('#584 web, full: another project – refused, the download was of the previous one', [await W.writer.mayClose('uT', ask), asked], ['full', 2]);
+    db.docs.add = add as typeof db.docs.add;
+    eq('#584 web, room again: closed without asking', [await W.writer.mayClose('uT', ask), asked], ['yes', 2]);
+    g.document = docWas;
+  }
+  // A newer app's version shown: nothing written, the window leaves the backup as it was
+  const V = win('G584v');
+  await V.opener.restoreLast();
+  V.w.shown = proj('Novější', 'Co je v záloze');
+  V.store.set({ kind: 'memory' }, 'Novější');
+  V.w.copyOwner = 'uT';
+  await V.writer.write();
+  const vid = V.backups.id!;
+  const was = ls.getItem(slotKey(vid));
+  Object.defineProperty(V.store, 'newer', { value: 'opened' });
+  const vk = await V.writer.keepForAccount('uT', null);
+  eq('#584: a newer app’s version – its backup stays, the window in another one', [vk, ls.getItem(slotKey(vid)) === was, V.backups.id !== vid], [true, true, true]);
+  ls.removeItem(slotKey(vid));
 }
 
 {

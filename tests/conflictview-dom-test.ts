@@ -180,5 +180,25 @@ const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a
   }
 }
 
+// ---- an edit of an item a collaborator deleted (#571, D-199): its text and what happened, only „mark resolved“
+{
+  const p3 = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p3.mergeConflicts = [
+    { id: 'mcDel', state: 'open', kind: 'deleted', place: { col: 'sdays', item: 'd4', field: 'notes' }, kept: 'Natáčecí den „Hrad“ · poznámky', other: 'Vzít deštník', at: AT },
+    { id: 'mcDelLong', state: 'open', kind: 'deleted', place: { col: 'beats', item: 'k9', field: 'text' }, kept: 'Kartička · text', cut: true, at: AT },
+  ];
+  const el = document.createElement('aside');
+  document.body.append(el);
+  new ConflictPanel({ ...host, panel: el, project: () => p3 }).open(true, 'all');
+  await settle();
+  const li = el.querySelector<HTMLElement>('li[data-id="mcDel"]')!;
+  eq('deleted item: kind and place', [li.querySelector('.cf-kind')?.textContent, li.querySelector('.cf-place')?.textContent], ['Smazaná položka', 'Natáčecí den „Hrad“ · poznámky']);
+  eq('deleted item: the text of the edit alone', [...li.querySelectorAll('dt, dd')].map((x) => x.textContent), ['Text úpravy', 'Vzít deštník']);
+  eq('deleted item: said that the text is only here', li.querySelector('.cf-note')?.textContent?.includes('zůstal jen tady'), true);
+  eq('deleted item: nothing to choose, only mark resolved', buttons(li).slice(1), ['Označit jako vyřešené']);
+  eq('deleted item, a text too long: said', el.querySelector('li[data-id="mcDelLong"] dd')?.textContent, '(příliš dlouhé pro seznam)');
+  el.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
