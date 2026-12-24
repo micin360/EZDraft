@@ -733,7 +733,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (known.has(x) || marksOf('b', item).some((m) => m.v[0] === x)) continue;
         // (Written after the item came back was seen: an ordinary edit.)
         const held = closure([x]).set;
-        if ((held.has(e) && x.split(':')[0] !== e.split(':')[0]) || [...held].some((z) => writtenOver(z) === d)) continue;
+        if ((held.has(e) && x.split(':')[0] !== e.split(':')[0]) || [...held].some((z) => merged(z).length > 0 && writtenOver(z) === d)) continue;
         const value = x === tip ? map.get(p.item) : anc.get(x);
         const was = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key: p.item, where }, [d], x)?.value);
         const now = parse(value);
