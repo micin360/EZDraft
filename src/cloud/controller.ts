@@ -30,7 +30,7 @@ import { dropWaiting, prepareWaiting, waiting, waitingModal } from './waiting';
 import { chooseAction, promptText } from '../promptdialog';
 import { inviteMail, inviteTitle, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
-import { cleanShortText, iso } from '../shorttext';
+import { cleanShortText, iso, stripInvisible } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, noAccessHere, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -1957,7 +1957,10 @@ export class CloudController {
 
   /** The same name, as a file can have it. */
   private sameName(a: string, b: string): boolean {
-    const f = (s: string) => this.host.asFileName?.(s) ?? s.trim();
+    const f = (t: string) => {
+      const s = stripInvisible(t); // as the shared title is read
+      return this.host.asFileName?.(s) ?? s.trim();
+    };
     return f(a) === f(b);
   }
 
@@ -1979,7 +1982,8 @@ export class CloudController {
       const info: PendingTitle = { title, from: [...new Set([from, ...(was ? [...was.from, was.title] : [])])], id };
       return { info };
     });
-    if (!kept) return void notify('Název se nezměnil – úložiště zařízení je plné nebo nedostupné.');
+    if (!kept) return void notify('Sdílený název se nezměnil – úložiště zařízení je plné nebo nedostupné.');
+    this.titleView?.(); // the dialog covers the bar below
     const done = waiting('Přejmenovávám sdílený projekt – čekám na server…');
     await this.sendTitles();
     done();
@@ -2044,6 +2048,7 @@ export class CloudController {
       await renameCloudProject(pid, p.title, p.from, user);
       this.titleConfirmed.set(pid, Date.now());
       show(p.title); // first: until then the row tells of the name
+      await deleteDocs(titleToldKey(user.uid, pid)); // the owner's name again: told of the next other one, also of the same
       await settled();
     } catch (e) {
       if (!mine() || accountChanged(e)) return true; // that account's: sent when it is signed in again
@@ -2125,10 +2130,12 @@ export class CloudController {
       back.disabled = take.disabled = true;
       await this.setTitle(info.pid!, name, info.title);
       back.disabled = take.disabled = false;
-      if (box.hidden && box.isConnected) {
-        head.tabIndex = -1;
-        head.focus(); // the button is gone
-      }
+      await draw();
+      const at = document.activeElement;
+      if (!box.isConnected || !this.dlg.open || (at && at !== document.body && at !== this.dlg && at !== back)) return;
+      if (!row.hidden) return back.focus();
+      head.tabIndex = -1;
+      head.focus(); // the button is gone
     });
     if (owner) row.append(take, back);
     else row.append(rename);

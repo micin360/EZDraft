@@ -182,6 +182,18 @@ owner.ctrl.openShare();
 await settle(5);
 await press(owner, 'Vrátit můj název');
 eq('given back: everybody has the owner’s name, nothing more is offered', [title(), seen(), buttons(owner).length], ['Noční vlak', everywhere('Noční vlak'), 0]);
+eq('… the focus isn’t lost with the button', document.activeElement === owner.dlg.querySelector('h2'), true);
+clear();
+as(ADMIN);
+await rename(admin, 'Den: noc');
+as(OWNER);
+eq('… the same name from a Správce again: the owner is told again', [owner.said.length, owner.said[0]?.includes('„Den: noc“')], [1, true]);
+clear();
+await net(false);
+await press(owner, 'Vrátit můj název');
+eq('given back offline: it waits, the focus isn’t lost', [buttons(owner).length, owner.dlg.querySelector('.share-name')!.textContent!.includes('čeká'), document.activeElement === owner.dlg.querySelector('h2')], [0, true, true]);
+await net(true);
+eq('… sent later', [title(), seen()], ['Noční vlak', everywhere('Noční vlak')]);
 owner.dlg.close();
 editor.dlg.close();
 
@@ -202,6 +214,8 @@ eq('… never over a Správce’s name: said', [title(), owner.said.length, owne
 owner.file = 'A B';
 await owner.ctrl.renamed('A B', 'Expres');
 eq('… a file can’t have some characters: still the same name', [title(), owner.said.length], ['A/B', 1]);
+await owner.ctrl.renamed('A\u200b B', 'A B');
+eq('… nor is an invisible one another name', [title(), owner.said.length], ['A/B', 1]);
 
 // ---- two at once: one name for everybody, the other is told
 clear();
@@ -399,12 +413,14 @@ eq('renamed between the two reads: the new name is shown', [gets >= 2, title(), 
 
 // ---- signed out before it was sent
 as(ADMIN);
+store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: admin.priv.info!.title }); // the one this window shows
+const shownNow = title();
 await net(false);
 await rename(admin, 'Po přihlášení');
 admin2.priv.user = null;
 admin.priv.setUser(null);
 await net(true);
-eq('signed out: not sent, kept', [title(), await waits(admin)], ['Mezi čteními', true]);
+eq('signed out: not sent, kept', [title(), await waits(admin)], [shownNow, true]);
 admin.priv.setUser(ADMIN);
 await settle(20);
 eq('… sent when the account is signed in again', [title(), await waits(admin)], ['Po přihlášení', false]);
