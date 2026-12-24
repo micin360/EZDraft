@@ -1025,7 +1025,7 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
     const other = (k: string) => k !== 'note:nx';
     const writing = goneDrafts(other);
     ta.blur();
-    eq('a comment being written: left alone while written in, then handed over once', [writing, goneDrafts(() => true), goneDrafts(other), goneDrafts(other)], [[], [], [{ key: 'note:nx', text: 'rozepsaná odpověď' }], []]);
+    eq('a comment being written: left alone while written in, then handed over once', [writing, goneDrafts(() => true), goneDrafts(other), goneDrafts(other), ta.value], [[], [], [{ key: 'note:nx', text: 'rozepsaná odpověď' }], [], '']);
     box.remove();
   }
   // Rozpočet, Záběry

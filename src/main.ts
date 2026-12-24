@@ -94,7 +94,7 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts, draftKeys, goneDrafts } from './thread';
+import { clearDrafts, goneDrafts } from './thread';
 import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
@@ -743,7 +743,7 @@ function lostEdit(...a: Parameters<LostEdit>) {
   );
 }
 
-/** The cards and notes (`draftKey`) with a comment being written that a collaborator deleted – never those deleted here. */
+/** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
 const remoteGone = new Set<string>();
 const draftItem = (key: string) => ({ col: key.startsWith('beat:') ? 'beats' : 'notes', id: key.slice(key.indexOf(':') + 1) });
 const draftItemThere = (key: string) => {
@@ -2435,6 +2435,7 @@ function applyReadOnly() {
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
   translationView.setReadOnly(ro);
+  if (!ro && remoteGone.size) setTimeout(keepGoneDrafts, 0); // those that waited
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -3016,7 +3017,9 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  const drafted = draftKeys().filter(draftItemThere);
+  // All of them: a comment may be started after the card is gone (its inspector stays while written in).
+  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
+  const had = discussed();
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
@@ -3102,7 +3105,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
-  for (const key of drafted) if (!draftItemThere(key)) remoteGone.add(key);
+  const has = discussed();
+  for (const key of had) if (!has.has(key)) remoteGone.add(key);
+  for (const key of has) remoteGone.delete(key); // brought back
   if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 

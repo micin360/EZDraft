@@ -15,9 +15,6 @@ export interface ThreadOptions {
   draftKey?: string;
 }
 
-/** The items comments are being written to (`draftKey`). */
-export const draftKeys = (): string[] => [...drafts.keys()];
-
 /**
  * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, for
  * „Konflikty sloučení“ (#572).
@@ -28,6 +25,8 @@ export function goneDrafts(there: (key: string) => boolean): { key: string; text
   for (const [key, d] of [...drafts]) {
     if (key === at || there(key)) continue;
     drafts.delete(key);
+    // Its form may stay on the screen (a deleted card's inspector): handed over once, never sent again.
+    for (const f of document.querySelectorAll<HTMLElement>('.thread-form')) if (f.dataset.draft === key) f.querySelector('textarea')!.value = '';
     if (d.text.trim()) out.push({ key, text: d.text });
   }
   return out;
