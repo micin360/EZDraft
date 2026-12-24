@@ -49,7 +49,8 @@ async function apart(fb: Awaited<ReturnType<typeof auth>>, address: string, run:
       async (u) => {
         if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password') return; // another sign-in of this window
         mine = u;
-        if (newest()) throw only;
+        // (One not verified always: the newer attempt may end right now and refuse nobody any more.)
+        if (newest() || !u.emailVerified) throw only;
       },
       run,
     );
@@ -86,6 +87,8 @@ export async function signUpEmail(email: string, password: string, name: string)
   await fb.A.sendEmailVerification(user).catch(() => undefined);
 }
 
+const unverified = () => Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
+
 /**
  * The account (e-mail not verified yet: not signed in, `app/unverified` – it may not be used yet). `was`: the account
  * signed in that the user knows of (null = nobody) – another one signed in meanwhile stays, OtherAccountError (D-232).
@@ -100,13 +103,16 @@ export async function signInEmail(email: string, password: string, was: string |
       fb,
       async (u) => {
         if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password' || !newest()) return; // another sign-in of this window
-        if (!u.emailVerified) throw Object.assign(new Error('E-mail ještě není ověřený.'), { code: 'app/unverified' });
+        if (!u.emailVerified) throw unverified();
         await may(u);
         if (!still()) throw new Error('Přihlášení bylo zrušeno.');
       },
       () => fb.A.signInWithEmailAndPassword(fb.auth, address, password),
     ),
-  );
+  ).catch((e) => {
+    // Refused by `apart` of an account being created with this address: not verified.
+    throw codeOf(e) === 'auth/login-blocked' ? unverified() : e;
+  });
   return toUser(cred.user);
 }
 

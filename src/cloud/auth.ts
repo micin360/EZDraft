@@ -330,7 +330,12 @@ function refuseLate(fb: Fb) {
 export async function signIn(was: string | null, same = false): Promise<CloudUser> {
   const fb = await firebase();
   const other = replacing(fb, was);
-  const may = async (u: FbUser) => ((await signedInBy(u)) === 'google.com' ? other(u) : undefined);
+  let over = false;
+  const may = async (u: FbUser) => {
+    if ((await signedInBy(u)) !== 'google.com') return; // another sign-in of this window
+    await other(u);
+    if (over) throw new Error('late'); // told as failed while it was being judged
+  };
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();
@@ -355,6 +360,7 @@ export async function signIn(was: string | null, same = false): Promise<CloudUse
     try {
       cred = await signingIn(fb, may, () => fb.A.signInWithPopup(fb.auth, provider));
     } finally {
+      over = true;
       googleRuns--;
     }
     const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;

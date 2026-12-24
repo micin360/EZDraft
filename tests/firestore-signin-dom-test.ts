@@ -40,6 +40,8 @@ let tell: (u: User | null) => void = () => undefined;
 let popup: Promise<void> | null = null;
 /** … closed by the user, the answer coming after this. */
 let givenUp: Promise<void> | null = null;
+/** … told as closed while the answer is being judged. */
+let slow = false;
 const signsIn = async (u: User) => {
   await during();
   await becomes(u);
@@ -81,6 +83,13 @@ Object.assign(authApi, {
     { credentialFromResult: () => ({ accessToken: 'google' }) },
   ),
   signInWithPopup: async () => {
+    if (slow) {
+      // Its answer came, and before it was judged Firebase told that the window had been closed.
+      slow = false;
+      void signsIn(user('a', true, 'google.com')).catch(() => undefined);
+      await wait(300);
+      throw Object.assign(new Error('closed'), { code: 'auth/popup-closed-by-user' });
+    }
     if (givenUp) {
       // Closed by the user: a failure at once, its answer comes later all the same.
       const answered = givenUp;
@@ -278,6 +287,13 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   eq('Google answered after it had failed: the other account stays', [told, ...who()], [1, 'u-b', 'u-b', []]);
 }
 {
+  await begin();
+  slow = true;
+  button('Pokračovat přes Google').click();
+  await wait(1500);
+  eq('Google told as failed while its answer was being judged: nobody signed in', [alerts.length, ...who()], [1, null, null, []]);
+}
+{
   // A message stopped the window while the sign-in was being judged: Firebase stood still too.
   await begin();
   dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -382,7 +398,7 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   answer();
   await wait(1);
   await idle();
-  eq('… with the same address: created, told, not signed in', [alerts.length, ...who()], [1, null, null, ['create novy@example.com', 'link novy@example.com']]);
+  eq('… with the same address: created, told, not signed in', [alerts.length, said('acc-error').startsWith('E-mail ještě není ověřený.'), ...who()], [1, true, null, null, ['create novy@example.com', 'link novy@example.com']]);
 }
 
 // ---- „Vytvořit účet“
