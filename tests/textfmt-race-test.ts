@@ -137,11 +137,11 @@ for (const ids of [[1, 2], [2, 1]]) for (const before of [true, false]) {
     a.edit(10 + i, 10 + i, 'A');
     b.edit(10 + i, 10 + i, 'B');
   }
-  const kept = team(1, [])[0];
+  const kept = new Copy(9);
   Y.applyUpdate(kept.e.doc, Y.encodeStateAsUpdate(a.e.doc), NET);
   Y.applyUpdate(kept.e.doc, Y.encodeStateAsUpdate(b.e.doc), NET);
   kept.read();
-  eq(`I1 ${ids} ${before}: not deleted – it stays at its character`, kept.show().startsWith('vychladla.[n2:Mazana2]') && kept.show().split('[').length, 2);
+  eq(`I1 ${ids} ${before}: not deleted – it stays at its character`, [kept.show().startsWith('vychladla.[n2:Mazana2]'), kept.show().split('[').length], [true, 2]);
   b.unnote('n2');
   sync(a, b);
   eq(`I2 ${ids} ${before}: deleted while both type – gone on both sides`, [a.show(), a.show() === b.show(), a.show().length], [a.at().text, true, 18]);
@@ -252,11 +252,17 @@ for (const ids of [[1, 2], [2, 1]]) for (const del of [false, true]) {
   if (del) a.unnote('n');
   else a.note(3, 'n', 'Pozn');
   const s1 = a.snap();
-  const step = (from: Doc, to: Doc) => {
+  // As the editor's history: a step is the script right after it and before it; the step back the same of its own.
+  let back: [Doc, Doc] = [s1, s0];
+  const step = () => {
+    const [from, to] = back;
     const now = a.snap();
     const r = rebaseStep(from.blocks, to.blocks, now.blocks);
     const m = r && rebaseMarks(from, to, now, r);
-    if (r && m) a.load({ blocks: r, marks: m });
+    if (r && m) {
+      a.load({ blocks: r, marks: m });
+      back = [a.snap(), now];
+    }
     return !!(r && m);
   };
   const type = (ch: string) => {
@@ -266,12 +272,15 @@ for (const ids of [[1, 2], [2, 1]]) for (const del of [false, true]) {
   };
   type('X');
   b.edit(3, 3, 'Y');
+  sync(a, b);
   const seen: string[] = [];
   const look = () => (sync(a, b), seen.push(a.show() === b.show() ? a.show() : 'různé'));
-  const u = step(s1, s0);
+  const u = step();
   look();
   type('Z');
-  const r = step(s0, s1);
+  b.edit(3, 3, 'W');
+  sync(a, b);
+  const r = step();
   look();
   const [on, off] = [(t: string) => t.replace('r', 'r[n:Pozn]'), (t: string) => t];
   eq(`U ${ids} ${del ? 'deletion' : 'insertion'}: Zpět, then Znovu, a collaborator typing around it`, [u, r, ...seen], [true, true, (del ? on : off)('PetYrX sedí.'), (del ? off : on)(seen[1].replace('[n:Pozn]', ''))]);
@@ -328,6 +337,7 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
   const killed = new Set<string>(); // footnotes
   const home = new Map<string, string>(); // footnote -> its character
   const away = new Set<number>(); // offline
+  const taken = new Set<string>(); // characters taken to another paragraph (copied there: new ones)
   const log: string[] = [];
   let n = 0;
   const steps = 14 + int(16);
@@ -377,10 +387,12 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       const j = c.blocks.indexOf(b);
       if (j > 0 && R() < 0.5) {
         log.push(`${w} spojí ${b.id}`);
+        for (const ch of b.text) taken.add(ch);
         c.join(b.id);
       } else if (len > 2) {
         const at = 1 + int(len - 1);
         log.push(`${w} dělí ${b.id}@${at}`);
+        for (const ch of b.text.slice(at)) taken.add(ch);
         c.split(b.id, at, `s${i}`);
       }
     } else {
@@ -405,6 +417,8 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
     if (seen.has(m.n!.id)) return bad(`${m.n!.id} dvakrát`);
     seen.set(m.n!.id, b.text[m.s]);
   }
+  // A paragraph with no more characters than footnotes has no room for another one: it waits in the document.
+  const full = c.blocks.some((b) => b.text.length <= c.spans(b.id).filter((m) => m.k === 'footnote').length);
   const holds = new Map<string, number>();
   for (const [id, ch] of home) if (!killed.has(id)) holds.set(ch, (holds.get(ch) ?? 0) + 1);
   for (const [id, ch] of home) {
@@ -413,11 +427,11 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       continue;
     }
     if (!seen.has(id)) {
-      if (!structure) return bad(`${id} se ztratila`);
+      if (!structure && !full) return bad(`${id} se ztratila`);
       continue;
     }
     // At its character – unless a collaborator deleted that one meanwhile, or put another footnote there.
-    if (text.includes(ch) && holds.get(ch) === 1 && seen.get(id) !== ch) {
+    if (text.includes(ch) && !taken.has(ch) && holds.get(ch) === 1 && seen.get(id) !== ch) {
       const squatter = [...seen].find(([o, at]) => o !== id && at === ch && home.get(o) !== ch);
       if (!squatter) return bad(`${id} je u ${seen.get(id)}, ne u ${ch}`);
     }
@@ -431,6 +445,72 @@ for (const [people, structure, runs] of [[2, false, 500], [3, false, 400], [2, t
     if (e) errs.push(e);
   }
   eq(`R ${people} people${structure ? ', splits and joins too' : ''}: ${runs} random orders`, [errs.length, errs.sort((x, y) => x.length - y.length)[0] ?? ''], [0, '']);
+}
+
+// ---- how often Yjs itself puts formatting wrong when people edit next to each other at once (no text is lost): the
+// known limits of D-209, counted so that a change of them shows.
+{
+  const count = { runs: 0, spread: 0, returned: 0, lost: 0, differ: 0 };
+  const first: Record<string, string> = {};
+  for (let s = 1; s <= 600; s++) {
+    const R = rng(s * 104729);
+    const int = (n: number) => Math.floor(R() * n);
+    let next = 0x4e00;
+    const word = (n: number) => String.fromCharCode(...Array.from({ length: n }, () => next++));
+    const [a, b] = team(2, [B('a', word(12))], R() < 0.5 ? [1, 2] : [2, 1]);
+    // What each character should be: undefined = both changed it, or it was typed inside what the other one changed.
+    const want = new Map<string, boolean>([...a.at().text].map((ch) => [ch, false]));
+    for (let round = 0; round < 3; round++) {
+      const touched = [new Set<string>(), new Set<string>()];
+      const log: string[] = [];
+      const next1 = new Map(want);
+      const sets: [Set<string>, boolean][] = [];
+      [a, b].forEach((c, w) => {
+        for (let k = 0; k < 2; k++) {
+          const t = c.at().text;
+          const from = int(t.length - 2);
+          const to = Math.min(t.length, from + 1 + int(4));
+          if (R() < 0.5) {
+            const on = R() < 0.5;
+            const rest = c.spans().flatMap((m) => [{ ...m, e: Math.min(m.e, from) }, { ...m, s: Math.max(m.s, to) }]).filter((m) => m.e > m.s);
+            c.set(on ? [...rest, { s: from, e: to, k: 'bold' as const }] : rest);
+            for (const ch of t.slice(from, to)) (touched[w].add(ch), next1.set(ch, on));
+            sets.push([new Set(t.slice(from, to)), on]);
+            log.push(`${w} ${on ? 'tučně' : 'zruší'} ${t.slice(from, to)}`);
+          } else {
+            const ch = word(1);
+            c.edit(from, from, ch);
+            const bold = c.fmt('bold').some((x) => x.includes(ch));
+            next1.set(ch, bold);
+            log.push(`${w} píše ${ch} za ${t.slice(0, from).slice(-1)}${bold ? ' tučně' : ''}`);
+          }
+        }
+      });
+      const before = [...a.at().text].join('');
+      sync(a, b);
+      count.runs++;
+      const t = a.at().text;
+      const bold = new Set(a.fmt('bold').join(''));
+      if (JSON.stringify(a.fmt('bold')) !== JSON.stringify(b.fmt('bold'))) count.differ++;
+      const kinds = new Set<string>();
+      for (const ch of t) {
+        if (touched[0].has(ch) && touched[1].has(ch)) continue;
+        // Typed inside a range the other one changed: either is right.
+        const i = t.indexOf(ch);
+        if (!want.has(ch) && sets.some(([l]) => !l.has(ch) && [...t.slice(0, i)].some((x) => l.has(x)) && [...t.slice(i)].some((x) => l.has(x)))) continue;
+        if (bold.has(ch) === next1.get(ch)) continue;
+        kinds.add(!bold.has(ch) ? 'lost' : touched[0].has(ch) || touched[1].has(ch) ? 'returned' : 'spread');
+      }
+      for (const k of kinds) {
+        count[k as 'lost']++;
+        const m = `${log.join('; ')} -> ${t} tučně ${a.fmt('bold').join(',')}`;
+        if (!first[k] || m.length < first[k].length) first[k] = m;
+      }
+      for (const ch of t) want.set(ch, bold.has(ch));
+      void before;
+    }
+  }
+  eq('M formatting by Yjs', [count, first], []);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

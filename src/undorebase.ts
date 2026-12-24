@@ -199,6 +199,40 @@ export function sameMarks(a: ReadonlyMap<string, readonly Span[]>, b: ReadonlyMa
   return true;
 }
 
+/** Where the character `i` of `a` is in `b` (aligned character by character); -1 = it isn't there. */
+function follow(a: string, b: string, i: number): number {
+  const { p, oldEnd, newEnd } = textDiff(a, b);
+  if (i < p) return i;
+  if (i >= oldEnd) return i + newEnd - oldEnd;
+  const [n, m] = [oldEnd - p, newEnd - p];
+  if (!m || n * m > 250_000) return -1;
+  // The longest common run of characters of the changed middle, from its end.
+  const w = m + 1;
+  const L = new Uint16Array((n + 1) * w);
+  for (let x = n - 1; x >= 0; x--) for (let y = m - 1; y >= 0; y--) L[x * w + y] = a[p + x] === b[p + y] ? L[(x + 1) * w + y + 1] + 1 : Math.max(L[(x + 1) * w + y], L[x * w + y + 1]);
+  for (let x = 0, y = 0; x < n && y < m; ) {
+    if (a[p + x] === b[p + y]) {
+      if (p + x === i) return p + y;
+      x++;
+      y++;
+    } else if (L[(x + 1) * w + y] >= L[x * w + y + 1]) x++;
+    else y++;
+  }
+  return -1;
+}
+
+/** `shiftMany`, a footnote staying at its character even when a word was changed on both sides of it (#596). */
+function shiftNotes(spans: readonly Span[], from: string, to: string): Span[] {
+  const out = shiftMany(spans, from, to);
+  const have = noteIds([out]);
+  const lost = spans.filter((m) => m.k === 'footnote' && m.n && !have.has(m.n.id));
+  for (const m of lost) {
+    const at = follow(from, to, m.s);
+    if (at >= 0 && !out.some((x) => x.k === 'footnote' && x.s === at)) out.push({ ...m, s: at, e: at + 1 });
+  }
+  return lost.length ? tidy(out, to.length) : out;
+}
+
 /**
  * The formatting of the script `result` (what rebaseStep made of the step `base` -> `mine` put onto `theirs`):
  * an element's formatting the step changed goes with the step (moved with the text it has now), one only the
@@ -221,16 +255,16 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
     const tt = T.get(id);
     let spans: Span[];
     // Moved with the text – every changed place on its own (formatting between them stays on its words).
-    if (mt === undefined) spans = tt === undefined ? [] : shiftMany(of(theirs, id, tt), tt, r.text);
-    else if (bt === undefined || tt === undefined) spans = shiftMany(of(mine, id, mt), mt, r.text);
+    if (mt === undefined) spans = tt === undefined ? [] : shiftNotes(of(theirs, id, tt), tt, r.text);
+    else if (bt === undefined || tt === undefined) spans = shiftNotes(of(mine, id, mt), mt, r.text);
     else {
       const bm = of(base, id, bt);
       const mm = of(mine, id, mt);
       const tm = of(theirs, id, tt);
-      const mineChanged = !sameSpans(shiftMany(bm, bt, mt), mm);
-      const theirsChanged = !sameSpans(shiftMany(bm, bt, tt), tm);
+      const mineChanged = !sameSpans(shiftNotes(bm, bt, mt), mm);
+      const theirsChanged = !sameSpans(shiftNotes(bm, bt, tt), tm);
       if (mineChanged && theirsChanged && !(mt === tt && sameSpans(mm, tm))) return null;
-      spans = mineChanged ? shiftMany(mm, mt, r.text) : shiftMany(tm, tt, r.text);
+      spans = mineChanged ? shiftNotes(mm, mt, r.text) : shiftNotes(tm, tt, r.text);
       if (mineChanged) {
         const was = new Map(bm.filter((x) => x.k === 'footnote' && x.n).map((x) => [x.n!.id, x.n!.text]));
         const added = mm.filter((x) => x.k === 'footnote' && x.n && was.get(x.n.id) !== x.n.text);

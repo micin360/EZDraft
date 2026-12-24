@@ -225,7 +225,8 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   const p0 = newProject([B('a', 'Petr sedí.'), B('b', 'Jana sedí.')]);
   e.seed(p0);
   const r0 = e.read(clone(p0));
-  e.pushBlocks(r0.blocks.map((x) => ({ ...x })), new Map([['a', [fn(3, 'n1', 'A')]], ['b', [fn(3, 'n1', 'B')]]]));
+  // (As a document from before the records of footnotes, #596, may have them.)
+  ['A', 'B'].forEach((text, i) => (e.blocks.get(i).get('text') as Y.Text).format(3, 1, { fn: { id: 'n1', text } }));
   const r1 = e.read(clone(r0));
   const ofB = (q: Project) => notesOf(groupMarks(q.textMarks).get('b'));
   eq('D5 two footnotes with one id in the document: the second renamed in the project', [ofB(r1).length, ofB(r1)[0]?.startsWith('n1-')], [1, true]);
