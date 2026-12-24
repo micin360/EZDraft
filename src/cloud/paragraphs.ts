@@ -1232,7 +1232,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const yt = dest.get('text') as Y.Text;
         const added = new Set(theirs);
         const there = [...Array(n).keys()].map((p) => ({ p, x: stands(p) })).filter(({ x }) => x?.yt === yt);
-        const old = there.filter(({ p }) => !added.has(p));
+        // (Joined to it by the other one and read here after it was written over: no part of the old text, it stays.)
+        const kept = new Set(there.filter(({ p }) => within(s.run.map((x): Ids[number] => [x.c, x.k, x.s.length]), ...idAt(e!.r, p)!)).map(({ x }) => `${x!.c}:${x!.k}`));
+        const old = there.filter(({ p, x }) => !added.has(p) && !kept.has(`${x!.c}:${x!.k}`));
         // (Its old text still stands there: nobody put the new one in yet.)
         if (old.length) {
           whole = idsOf(yt).flatMap(([c, from, len]) => Array.from({ length: len }, (_, i): [number, number] => [c, from + i]));
@@ -1241,6 +1243,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
             const isPart = whole.map((c) => part.has(c.join(':')));
             whole = whole.slice(isPart.indexOf(true), isPart.lastIndexOf(true) + 1);
           }
+          whole = whole.filter((c) => !kept.has(c.join(':')));
           if (whole.length > old.length) was = yt.toString();
         }
       }

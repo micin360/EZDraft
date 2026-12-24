@@ -139,7 +139,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   return null;
 };
 for (const emoji of [false, true]) {
-  for (const [people, runs] of [[2, 1500], [3, 800]] as const) {
+  for (const [people, runs] of [[2, 4000], [3, 2000]] as const) {
     const errs: Bad[] = [];
     for (let s = 1; s <= runs; s++) {
       const e = run(s * 7919 + people, people, emoji);
