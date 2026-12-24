@@ -308,6 +308,18 @@ const y = Y.encodeStateAsUpdate(other, sv2);
     eq('#559 a: stopped – no listener left', docListening(), listening);
   }
 
+  // #588: the link gave „Upravovat“ when connecting and was switched off since; then the person is made a Čtenář –
+  // reported, never hidden by the link as it was.
+  shared('p588a');
+  store.set('projects/p588a', { ...store.get('projects/p588a')!, link: 'edit', visitors: ['u1'] });
+  {
+    const { t, got } = await watch('p588a');
+    await F.updateDoc(F.doc(db, 'projects', 'p588a'), { link: 'off' });
+    await F.updateDoc(team('p588a'), { roles: { [b]: 'viewer' } });
+    eq('#588: a new role is not hidden by the link as it was when connecting', await until(() => got.length > 0, 1_000) && got, ['role:viewer']);
+    await t.stop();
+  }
+
   // b) Removed: no access now, said as the people (never „the link was switched off“, #560).
   shared('p559b');
   {

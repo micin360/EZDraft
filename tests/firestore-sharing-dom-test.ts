@@ -4,7 +4,7 @@
 import { settle } from './dom-setup';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
-import { auth, bytes, cache, denyRead, docListened, docListening, firebase, rules, store, tellDocs, txFail } from './fakes/firebase';
+import { auth, bytes, cache, denyRead, docListened, docListening, firebase, reads, rules, store, tellDocs, txFail } from './fakes/firebase';
 import { SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
 import { newProject, type Project } from '../src/types';
@@ -23,7 +23,7 @@ for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
   t.confirm = () => true;
 }
 const { CloudController } = await import('../src/cloud/controller');
-const { setLinkAccess } = await import('../src/cloud/firestore');
+const { deleteCloudProject, setLinkAccess } = await import('../src/cloud/firestore');
 const { db, F } = await firebase();
 
 const OWNER = { uid: 'uA', name: 'Alena', email: 'a@example.com', photo: null, verified: true };
@@ -262,6 +262,17 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   await admin.ctrl.leave();
   await settle(5);
   eq('left: the sharing dialog closed, nothing followed', [admin.dlg.open, docListening()], [false, 0]);
+}
+
+// Ending the sharing asks the server who still waits – never the device's memory.
+{
+  auth.uid = OWNER.uid;
+  auth.email = OWNER.email;
+  store.set(`teams/${pid}`, { people: ['w@example.com'], roles: { 'w@example.com': 'viewer' }, joined: [], declined: [] });
+  store.set(`invites/${pid}~w@example.com`, { pid, to: 'w@example.com', from: OWNER.email, title: 'Film' });
+  const n = reads.get;
+  await deleteCloudProject(pid);
+  eq('sharing ended: nothing read from the device, the waiting invitation gone too', [reads.get - n, [...store.keys()].filter((k) => k.includes(pid))], [0, []]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
