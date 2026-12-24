@@ -511,6 +511,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const more = merged(id);
     return o === null || without.get(id) === o ? [...more] : [o, ...more];
   };
+  /** The version a version was written over, whether it holds its content or not. */
+  const writtenOver = (id: string): string | null => {
+    const [client, clock] = id.split(':').map(Number);
+    const x = structAt(doc, Y.createID(client, clock));
+    return !x ? null : clock > x.id.clock ? `${client}:${clock - 1}` : x.origin ? idKey(x.origin) : null;
+  };
   /** Everything the versions `ids` hold, themselves too; `whole` = followed to the item's first versions. */
   const closure = (ids: readonly string[]): { set: Set<string>; whole: boolean } => {
     const set = new Set(ids);
@@ -716,7 +722,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const tellRest = (rec: RecordLike, about: string) => {
       const p = rec.place!;
       const item = `${p.col}/${p.item}`;
-      const d = about.split(' ')[1];
+      const [e, d] = about.split(' ');
       const map = doc.getMap<unknown>(p.col);
       const tip = map.has(p.item) ? versionId(map, p.item) : null;
       if (!tip || !isVersion(item, d) || takenBack(item, d)) return;
@@ -725,6 +731,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const w = out.writes.find((x) => x.map === map && x.key === p.item);
       for (const x of editsIn(item, [tip, ...(w?.holds ?? [])])) {
         if (known.has(x) || marksOf('b', item).some((m) => m.v[0] === x)) continue;
+        // (Written after the item came back was seen: an ordinary edit.)
+        const held = closure([x]).set;
+        if ((held.has(e) && x.split(':')[0] !== e.split(':')[0]) || [...held].some((z) => writtenOver(z) === d)) continue;
         const value = x === tip ? map.get(p.item) : anc.get(x);
         const was = parse(baseOf({ type: map as unknown as Y.AbstractType<unknown>, key: p.item, where }, [d], x)?.value);
         const now = parse(value);
