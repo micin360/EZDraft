@@ -269,7 +269,7 @@ export class CollabSession {
         if (this.queued) {
           if (this.canWrite) {
             const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => void (ok || this.unqueued++));
-            this.queueing = Promise.all([this.queueing, added]);
+            this.queueing = this.queueing.then(() => added); // (nothing of the earlier ones is kept)
           }
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
@@ -404,7 +404,7 @@ export class CollabSession {
   /** Edits of this session the queue had no room for: only the local copy may keep them. */
   private unqueued = 0;
   /** Edits on their way into the queue. */
-  private queueing: Promise<unknown> = Promise.resolve();
+  private queueing: Promise<void> = Promise.resolve();
 
   private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
