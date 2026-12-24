@@ -12,9 +12,14 @@ import type { ProjectIds } from '../src/projectkey';
 import type { NotifyState } from '../src/notify';
 import type { Project } from '../src/types';
 
+let fails = 0;
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // fake-indexeddb puts itself on `window` (the DOM's); Dexie looks for it on globalThis.
 for (const k of ['indexedDB', 'IDBKeyRange']) (globalThis as unknown as Record<string, unknown>)[k] ??= (window as unknown as Record<string, unknown>)[k];
+window.alert = (m?: unknown) => {
+  fails++;
+  console.log(`FAIL ALERT ${String(m)}`);
+};
 const { CloudController } = await import('../src/cloud/controller');
 const { ChatApp, NO_KEY } = await import('../src/chatapp');
 const { SyncEngine } = await import('../src/cloud/engine');
@@ -26,7 +31,6 @@ const { db } = await import('../src/local/db');
 const { projectIds } = await import('../src/projectkey');
 const { metaWithPid, newProject, normalizeProject } = await import('../src/types');
 
-let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
   if (!ok) fails++;
