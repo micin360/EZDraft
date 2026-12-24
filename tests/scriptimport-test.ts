@@ -181,8 +181,12 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   const said = (name: string, rows: string[]) => [['character', name], ...(rows[0].startsWith('(') ? [['parenthetical', rows[0]]] : []), ['dialogue', rows.filter((x) => !x.startsWith('(')).join(' ')]];
   const sides: [string[], string[]][] = [[['(tiše)', 'Přijdeš pozdě.'], ['Nepřijdu vůbec.']], [['Přijdeš pozdě.'], ['(tiše)', 'Nepřijdu vůbec.']], [['(tiše)', 'Přijdeš pozdě,', 'zase.', 'Jako vždy.'], ['Ne.']], [['Ne.'], ['Přijdu.', 'Až zítra', 'ráno.']]];
   eq('dual dialogue: speeches of different lengths, with an aside', sides.map(([a, b]) => read(pair(a, b))), sides.map(([a, b]) => [...said('HANA', a), ...said('PETR', b)]));
+  eq('wide spaces at the same place of two lines of a dialogue', read(line(676, [37, 'OLGA']), line(664, [25, 'Vezmi si.'], [47, 'Jdeme.']), line(652, [25, 'Stůj.'], [47, 'Hned.'])), [['character', 'OLGA'], ['dialogue', 'Vezmi si. Jdeme. Stůj. Hned.']]);
+  eq('two names, a line under one of them only', read(line(676, [31, 'OLGA'], [48, 'PETR']), line(664, [25, 'Ano tady.'])), [['character', 'OLGA PETR'], ['dialogue', 'Ano tady.']]);
+  eq('dual dialogue: a wide space at one place of the left column', read(line(676, [19, 'JANA'], [52, 'PETR']), line(664, [18, 'Tady.'], [27, 'Pojď.'], [48, 'Konečně!']), line(652, [18, 'Ano.'], [27, 'Vidíš?'])), [['character', 'JANA'], ['dialogue', 'Tady. Pojď. Ano. Vidíš?'], ['character', 'PETR'], ['dialogue', 'Konečně!']]);
   // „Spielberg™“: a small TM a little higher is no line of its own.
   const raised = (y: number) => [{ str: 'TM', x: 24 * CW, y, w: 6, h: 6 }];
+  eq('… only a small one that touches the text', [[24, 12], [60, 6]].map(([x, h]) => pdfLines([page([...line(676, [15, 'Spielberg']), { str: 'TM', x: x * CW, y: 681, w: 6, h }, ...full])]).slice(0, 2).map((l) => l.text)), [['TM', 'Spielberg'], ['TM', 'Spielberg']]);
   eq('a superscript stays in its line', [read(line(676, [15, 'Spielberg']), raised(681), line(676, [26, 'přichází.'])), read(line(676, [15, 'Spielberg']), raised(673))], [[['action', 'SpielbergTM přichází.']], [['action', 'SpielbergTM']]]);
 }
 
@@ -194,6 +198,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('acts by their names', acts.map((t) => read(line(676, [33, t]))[0]), acts.map((t) => ['act', t]));
   eq('… at the margin too, alone on a line', [read(line(676, [15, 'ACT TWO']))[0], read([...line(676, [15, 'ACT TWO']), ...line(664, [15, 'začíná.'])])[0]], [['act', 'ACT TWO'], ['action', 'ACT TWO začíná.']]);
   eq('captions are actions, not joined to the lines around', [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => read([...line(676, [15, 'Ticho.']), ...c.flatMap((t, i) => line(652 - i * 12, [35, t]))]).slice(0, -1)), [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => [['action', 'Ticho.'], ...c.map((t) => ['action', t])]));
+  eq('a caption right under an action, an action right under it', read([...line(676, [15, 'Ticho.']), ...line(664, [35, 'THE END']), ...line(652, [15, 'Voda.'])]).slice(0, 3), [['action', 'Ticho.'], ['action', 'THE END'], ['action', 'Voda.']]);
   eq('a caption over a dialogue', read([...line(676, [35, 'VELKÁ RYBA']), ...line(652, [37, 'OLGA']), ...line(640, [25, 'Ano.'])]).slice(0, 3), [['action', 'VELKÁ RYBA'], ['character', 'OLGA'], ['dialogue', 'Ano.']]);
   eq('a name with a line stays a name: TAG, two names, an aside', [read([...line(676, [37, 'TAG']), ...line(664, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [37, 'PETR']), ...line(652, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [31, '(tiše)']), ...line(652, [25, 'Ano.'])])].map((x) => x.slice(0, -1)), [[['character', 'TAG'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['character', 'PETR'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['parenthetical', '(tiše)'], ['dialogue', 'Ano.']]]);
   const end = (next: PdfItem[]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...full, ...line(144, [37, 'OLGA'])]), page(next)])).blocks).slice(2);
