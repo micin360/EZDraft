@@ -40,11 +40,13 @@ import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
 import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
 import { authorTag, noteAccount } from './identity';
-import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
+import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged, settingsWithoutCloud } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
+import { cloudConfig } from './cloud/config';
+import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
@@ -2414,6 +2416,7 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
   const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()).catch(() => undefined) };
   switch (why) {
     case 'signin':
+      if (!cloudConfig) return { text: `Plátno je zamčené, aby se kolegům nepřepsalo rozmístění kartiček. Text, osa a mazání fungují dál. ${NO_CLOUD}`, action: { label: 'Pracovat s kopií', run: () => void workOnCopy() } };
       return { text: `Plátno je zamčené, dokud se nepřihlásíte a nenačte se sdílená verze projektu – ${why1}`, action: signIn };
     case 'account':
       return {
@@ -2437,7 +2440,8 @@ async function workOnCopy() {
   // save is said, never dropped quietly.
   if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
-  if (cloud.canvasLock() !== 'account') return;
+  const lock = cloud.canvasLock();
+  if (lock !== 'account' && !(lock === 'signin' && !cloudConfig)) return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
   delete p.share;
   keepUnsaved(p, `${store.name || 'Projekt'} – kopie`, false);
@@ -2828,6 +2832,7 @@ const hub = new ProjectsHub({
     return { name: projectName(), where };
   },
   sampleShown: () => writer.showingSample && !state.dirty,
+  cloudLast: () => backups.cloudLast,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -3395,6 +3400,7 @@ const backups = new WindowBackups({
   },
   // A project too big for localStorage (#652).
   big: bigBackups(),
+  noCloud: !cloudConfig,
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3414,6 +3420,7 @@ const writer: BackupWriter = new BackupWriter({
   attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
+  noCloud: !cloudConfig,
   store,
   backups,
   attempts,
@@ -3474,7 +3481,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
     scheduleAutosave();
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access), true);
+  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access, !cloudConfig), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
   else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
@@ -3835,7 +3842,9 @@ async function importVersionFile(): Promise<string | null> {
   return r.kind === 'added' ? null : 'Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné.';
 }
 
+if (!cloudConfig) settingsWithoutCloud();
 const versionsDialog = new VersionsDialog({
+  noCloud: !cloudConfig,
   proj: () => versionProj(),
   list: (proj) => listVersions(currentAccount(), proj),
   blocks: () => editor.getBlocks(),
@@ -4176,6 +4185,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
 
 /** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
 async function cmdSaveAs(target: 'local' | 'drive') {
+  if (target === 'drive' && !cloudConfig) return cloud.explainNoCloud(); // #668
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
   }
@@ -4318,8 +4328,8 @@ function fileMenu(): MenuItem[] {
       submenu: [
         { label: 'Uložit na lokální disk…', action: () => void cmdSaveAs('local') },
         {
-          label: cloud.hasDrive ? 'Uložit na Google Disk' : 'Uložit na Google Disk (přihlaste se)',
-          disabled: !cloud.configured,
+          // Without the cloud it says why (#668).
+          label: cloud.hasDrive || !cloudConfig ? 'Uložit na Google Disk' : 'Uložit na Google Disk (přihlaste se)',
           action: () => void cmdSaveAs('drive'),
         },
       ],

@@ -9,6 +9,7 @@ import { baseName, confirmPathSize, fileSize, isTauri, LargeFileDeclined, Opened
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, pageNotes, type ImportSource } from './scriptimport';
 import { IMPORT_BUSY } from './importbusy';
+import { NO_CLOUD } from './cloud/nocloud';
 import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
@@ -461,9 +462,12 @@ export interface BackupOpenOpts {
  */
 export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access' | 'differs' | 'foreign' | 'large';
 
-/** `canConfirm`: access can be confirmed here (desktop, #115) – iPadOS and Android can't. */
-export function detachedMessage(why: Detached, title: string, canConfirm = true): string {
+/** `canConfirm`: access can be confirmed here (desktop, #115) – iPadOS and Android can't. `noCloud`: this build has none (#668). */
+export function detachedMessage(why: Detached, title: string, canConfirm = true, noCloud = false): string {
   const name = title || 'Bez názvu';
+  if (why === 'account' && noCloud) {
+    return `Zálohu projektu „${name}“ z Google Disku jsem otevřel jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako. ${NO_CLOUD}`;
+  }
   if (why === 'large') {
     return `Soubor projektu „${name}“ je větší než 200 MB a jeho otevření jste zrušili. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
   }
@@ -590,6 +594,8 @@ export interface OpenerHost {
    * would replace that one); said like a second import (#521).
    */
   importing?(): boolean;
+  /** This build has no cloud (#668). */
+  noCloud?: boolean;
 }
 
 /** Not opened because access to the file was not confirmed; the backup stays (#115). */
@@ -675,7 +681,7 @@ export class ProjectOpener {
       const title = taken.data.name || taken.info.title;
       const note =
         o.r !== true ? (o.why ?? null)
-        : o.detached ? detachedMessage(o.detached, title, !!this.h.access)
+        : o.detached ? detachedMessage(o.detached, title, !!this.h.access, this.h.noCloud)
         : taken.foreign ? detachedMessage('foreign', title)
         : o.kept ? keptNote(title)
         : o.lost ? lostNote(title)
@@ -707,7 +713,8 @@ export class ProjectOpener {
       o = await run;
     } finally {
       off();
-      if (o.r === true && !o.kept) t.adopt();
+      // A Drive project opened as a copy without the cloud (#668): its backup waits for the version that has it.
+      if (o.r === true && !o.kept && !(this.h.noCloud && t.data.loc?.kind === 'drive')) t.adopt();
       else t.abandon();
     }
     return o;
@@ -1048,7 +1055,7 @@ export class ProjectOpener {
       if (o.r !== true) {
         if (o.r === false) this.h.backups.unopened?.(id);
         const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
-        return { msg: o.r === 'stale' ? null : (o.why ?? (other ? 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
+        return { msg: o.r === 'stale' ? null : (o.why ?? (other ? this.h.noCloud ? NO_CLOUD : 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
       }
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };

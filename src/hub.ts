@@ -18,6 +18,7 @@ import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/deviceco
 import { armDownload, ask, notify, sizeLabel, type Prepared } from './fileio';
 import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
+import { NO_CLOUD, NO_CLOUD_LAST } from './cloud/nocloud';
 import { errText, isForbidden } from './local/access';
 import { connectivity } from './local/connectivity';
 
@@ -41,6 +42,8 @@ export interface HubHost {
   current(): { name: string; where: string } | null;
   /** `current` is the untouched sample: a project that could not be opened is „Pokračovat“ instead (#656). */
   sampleShown?(): boolean;
+  /** The project worked on last needs the cloud this build doesn't have (#668). */
+  cloudLast?(): boolean;
   continueCurrent(): void;
   /** The page was hidden (left for a project). */
   hidden?(): void;
@@ -287,7 +290,7 @@ export class ProjectsHub {
     this.netDirs = networkDirs();
     this.render();
     const loaded = this.reload();
-    if (focus) requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-again .btn.primary, .hub-card:not([hidden]) > .hub-primary, .hub-new .hub-primary')?.focus());
+    if (focus) requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-again .btn.primary, .hub-nocloud, .hub-card:not([hidden]) > .hub-primary, .hub-new .hub-primary')?.focus());
     return loaded;
   }
 
@@ -731,6 +734,15 @@ export class ProjectsHub {
         : v === 'drive'
           ? 'Nejprve se přihlaste účtem Google s přístupem na Disk'
           : 'Síťovou složku lze vybrat v desktopové aplikaci';
+      if (v === 'drive' && !c.configured) {
+        // Never to be signed in to (#668): stays reachable and says why.
+        b.disabled = false;
+        b.setAttribute('aria-disabled', 'true');
+        b.title = NO_CLOUD;
+        b.addEventListener('click', () => c.explainNoCloud());
+        where.append(b);
+        continue;
+      }
       b.addEventListener('click', () => {
         this.target = v;
         for (const x of Array.from(where.children)) x.setAttribute('aria-pressed', String(x === b));
@@ -824,7 +836,7 @@ export class ProjectsHub {
     const top = this.body.querySelector<HTMLElement>('.hub-top');
     const old = top?.querySelector<HTMLElement>('.hub-again') ?? null;
     const b = this.againBackup();
-    const card = b && this.backupCard(b, true);
+    const card = b ? this.backupCard(b, true) : this.cloudLastCard();
     // The sample is not what the user goes on with then.
     const cur = top?.querySelector<HTMLElement>('.hub-current');
     const onSample = !!cur?.contains(document.activeElement);
@@ -835,8 +847,21 @@ export class ProjectsHub {
       if (act) card.querySelector<HTMLElement>(`[data-act="${act}"]`)?.focus();
     } else if (card) {
       top?.prepend(card);
-      if (onSample) card.querySelector<HTMLElement>('.btn.primary')?.focus();
+      if (onSample) card.querySelector<HTMLElement>('.btn.primary, .hub-nocloud')?.focus();
     } else old?.remove();
+  }
+
+  /** „Pokračovat“ when the project worked on last needs the cloud this build doesn't have (#668): why it isn't there. */
+  private cloudLastCard(): HTMLElement | null {
+    if (!this.host.cloudLast?.() || (this.host.current() && !this.host.sampleShown?.())) return null;
+    const card = h('article', 'hub-card hub-continue hub-again');
+    const title = h('strong', 'hub-title', NO_CLOUD_LAST);
+    title.id = 'hub-nocloud-h';
+    card.setAttribute('aria-labelledby', title.id);
+    const why = h('p', 'small hub-nocloud', NO_CLOUD);
+    why.tabIndex = -1;
+    card.append(h('span', 'hub-kicker', 'Pokračovat'), title, why);
+    return card;
   }
 
   /** The scripts' statuses this account saw here. */
@@ -1020,7 +1045,7 @@ export class ProjectsHub {
         this.panel(
           'Cloud (Google Disk)',
           [],
-          'Cloud není nakonfigurovaný. Doplňte Firebase a Google OAuth do .env.local, nebo projekty ukládejte lokálně.',
+          NO_CLOUD,
         ),
       );
     }
