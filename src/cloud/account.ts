@@ -20,17 +20,19 @@ async function auth() {
   return fb;
 }
 
-/** The attempts with an address going on, the newest last. */
-const attempts: { address: string }[] = [];
+/** An attempt with an address; `account`: the one the server gave to it or to another one with the same address. */
+type Attempt = { address: string; account?: import('firebase/auth').User };
+/** Those going on, the newest last. */
+const attempts: Attempt[] = [];
 /**
  * `run` as an attempt with `address`; `newest()`: no newer one with it goes on. Only the newest judges the account – one
  * given up while the server didn't answer never refuses the next one (D-232).
  */
-async function attempt<T>(address: string, run: (newest: () => boolean) => Promise<T>): Promise<T> {
-  const me = { address };
+async function attempt<T>(address: string, run: (newest: () => boolean, me: Attempt) => Promise<T>): Promise<T> {
+  const me: Attempt = { address };
   attempts.push(me);
   try {
-    return await run(() => attempts.filter((a) => a.address === address).slice(-1)[0] === me);
+    return await run(() => attempts.filter((a) => a.address === address).slice(-1)[0] === me, me);
   } finally {
     attempts.splice(attempts.indexOf(me), 1);
   }
@@ -41,24 +43,28 @@ async function attempt<T>(address: string, run: (newest: () => boolean) => Promi
  * also from another window meanwhile – stays (D-232).
  */
 async function apart(fb: Awaited<ReturnType<typeof auth>>, address: string, run: () => Promise<import('firebase/auth').UserCredential>) {
-  let mine: import('firebase/auth').User | null = null;
+  let mine: Attempt | null = null;
   const only = new Error('apart');
-  const judged = (newest: () => boolean) =>
-    signingIn(
+  const judged = (newest: () => boolean, me: Attempt) => {
+    mine = me;
+    return signingIn(
       fb,
       async (u) => {
         if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password') return; // another sign-in of this window
-        mine = u;
+        // (An older attempt may refuse the account of a newer one, which then isn't asked: told to all of them.)
+        for (const a of attempts) if (a.address === address) a.account = u;
         // (One not verified always: the newer attempt may end right now and refuse nobody any more.)
         if (newest() || !u.emailVerified) throw only;
       },
       run,
     );
+  };
   try {
     return (await attempt(address, judged)).user;
   } catch (e) {
-    // (Refused by a newer sign-in with this address: the account is here all the same.)
-    if (mine && (e === only || codeOf(e) === 'auth/login-blocked')) return mine as import('firebase/auth').User;
+    // (Refused by another attempt with this address: the account is here all the same.)
+    const account = (mine as Attempt | null)?.account;
+    if (account && (e === only || codeOf(e) === 'auth/login-blocked')) return account;
     throw e;
   }
 }
@@ -98,6 +104,7 @@ export async function signInEmail(email: string, password: string, was: string |
   const fb = await auth();
   const address = normEmail(email);
   const may = replacing(fb, was);
+  let over = false;
   const cred = await attempt(address, (newest) =>
     signingIn(
       fb,
@@ -105,10 +112,10 @@ export async function signInEmail(email: string, password: string, was: string |
         if (normEmail(u.email ?? '') !== address || (await signedInBy(u)) !== 'password' || !newest()) return; // another sign-in of this window
         if (!u.emailVerified) throw unverified();
         await may(u);
-        if (!still()) throw new Error('Přihlášení bylo zrušeno.');
+        if (over || !still()) throw new Error('Přihlášení bylo zrušeno.'); // (over: told as failed while it was being judged)
       },
       () => fb.A.signInWithEmailAndPassword(fb.auth, address, password),
-    ),
+    ).finally(() => (over = true)),
   ).catch((e) => {
     // Refused by `apart` of an account being created with this address: not verified.
     throw codeOf(e) === 'auth/login-blocked' ? unverified() : e;

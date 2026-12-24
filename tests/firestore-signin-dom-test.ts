@@ -400,6 +400,65 @@ eq('Google chosen after the dialog said who is signed in: replaced', [...who(), 
   await idle();
   eq('… with the same address: created, told, not signed in', [alerts.length, said('acc-error').startsWith('E-mail ještě není ověřený.'), ...who()], [1, true, null, null, ['create novy@example.com', 'link novy@example.com']]);
 }
+/** A creation that hangs; ends with the returned call. */
+const hangs = async () => {
+  await begin('signup', 'novy@example.com');
+  let answer: () => void = () => undefined;
+  const hung = new Promise<void>((r) => (answer = r));
+  during = () => hung;
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  during = () => undefined;
+  return answer;
+};
+{
+  // The first creation hangs, given up; the next one with the same address is told as done.
+  const answer = await hangs();
+  button('Zrušit').click();
+  await ctrl.signInInteractive();
+  button('Nemáte účet? Vytvořit účet').click();
+  type('email', 'novy@example.com');
+  type('password', 'spravne-heslo');
+  await submit();
+  eq('created again while the first one hangs: done, nobody signed in', [title(), ...who()], ['Zkontrolujte e-mail', null, null, ['create novy@example.com', 'create novy@example.com', 'link novy@example.com']]);
+  answer();
+  await wait();
+}
+{
+  // … or a sign-in and the link sent again.
+  const answer = await hangs();
+  button('Máte účet? Přihlásit se').click();
+  type('password', 'spravne-heslo');
+  await submit();
+  const told = said('acc-error').startsWith('E-mail ještě není ověřený.');
+  button('Poslat odkaz znovu').click();
+  await wait();
+  eq('the link sent again while the creation hangs: said as sent', [told, said('acc-error').startsWith('Odkaz jsme poslali'), ...who()], [true, true, null, null, ['create novy@example.com', 'link novy@example.com']]);
+  answer();
+  await wait();
+}
+{
+  // The link asked for again hangs, the e-mail verified meanwhile; its answer is being judged by a sign-in that fails then.
+  await begin('signin', 'novy@example.com');
+  await submit();
+  let answer: () => void = () => undefined;
+  const hung = new Promise<void>((r) => (answer = r));
+  during = () => hung;
+  verified.add('novy@example.com');
+  button('Poslat odkaz znovu').click();
+  await wait();
+  let fail: () => void = () => undefined;
+  const failing = new Promise<void>((r) => (fail = r));
+  during = () => failing;
+  type('password', 'spatne-heslo');
+  dlg.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await wait();
+  answer();
+  await wait();
+  fail();
+  await wait(1400);
+  eq('a sign-in told as failed while another answer was being judged: nobody signed in', [said('acc-error') !== '', ...who()], [true, null, null, []]);
+}
 
 // ---- „Vytvořit účet“
 await begin('signup', 'novy@example.com');
