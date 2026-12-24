@@ -420,6 +420,61 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     eq(n('deleted, told, taken back, deleted again: told again'), [places(a.e.read(base()), 'pomalu'), all(a.e) === all(b.e)], [['deleted blocks a2 text'], true]);
   }
+  // The record resolved by the user: decided, nothing is told again.
+  for (const how of ['resolved', 'removed'] as const) {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    change(a.e, (p) => (p.mergeConflicts = how === 'removed' ? [] : p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' as const }))));
+    converge(a.e, b.e);
+    change(a.e, (p) => (blk(p, 'a1').text = 'Petr sedí.'));
+    converge(a.e, b.e);
+    eq(n(`the record ${how}: nothing told again`), [recs(a.e.read(base())), recs(b.e.read(base()))], [[], []]);
+  }
+  // The alternate comes right after the text: waited for, no record meanwhile.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (saveAsAlt(p, blk(p, 'a2')), (blk(p, 'a2').text = 'Usne.')));
+    converge(a.e, b.e);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Usne znovu.'));
+    a.out.length = 0;
+    change(a.e, (p) => (blk(p, 'a2').text = cycleAlt(p, blk(p, 'a2'), 1)!.text));
+    const parts = a.out.length;
+    deliver(a, b, 'one by one');
+    converge(a.e, b.e);
+    eq(n('swapped for an alternate, read in between'), [parts > 1, places(a.e.read(base()), 'znovu'), a.e.doc.getMap('cgone').size], [true, ['alternate a2'], 0]);
+  }
+  // Put in by one device already when it comes to another one that has the edit too: that one writes nothing.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]));
+    send(a.e, b.e);
+    b.e.read(base());
+    c.out.length = 0;
+    send(b.e, c.e);
+    eq(n('put in already: nothing written by another device'), [blk(c.e.read(base()), 'a1').text, c.out.length], ['Petr rychle vstane z postele.', 0]);
+  }
+  // Two moved it at once (one copy stays), a third one's edit: in the copy that stays.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(c.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]));
+    change(b.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
+    converge(a.e, b.e);
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('two moved it, a third one edited it'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(c.e)], [1, ['script a1'], true]);
+  }
   // Two windows of the device that wrote the edit: put in once.
   {
     const { a, b } = pair(ca, cb);
@@ -632,6 +687,12 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   eq(`… the map stays under 800 kB (${bytes} characters)`, bytes < 800_000, true);
   converge(a.e, b.e);
   eq('… and the edits in it are told', recs(b.e.read(base())).map((r) => r[1]).sort(), ['x3990', 'x7']);
+  // Another 2000 deletions: the oldest go, the map stays within its limit.
+  const q = clone(a.e.read(base()));
+  push(a.e, { ...q, blocks: [...q.blocks, ...Array.from({ length: 2000 }, (_, i) => ({ id: `y${i}`, type: 'action' as const, text: `Další ${i}.` }))] });
+  const r = clone(a.e.read(base()));
+  push(a.e, { ...r, blocks: r.blocks.slice(0, 1) });
+  eq(`… 2000 more: ${a.e.doc.getMap('pd').size} entries`, a.e.doc.getMap('pd').size <= 4400, true);
 }
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {
