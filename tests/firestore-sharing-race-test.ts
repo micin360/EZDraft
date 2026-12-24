@@ -117,7 +117,16 @@ function fakeEl(): FakeEl {
     set: (o, k, v) => ((o[k as string] = v), true),
   });
 }
-(globalThis as unknown as { document: unknown }).document = { getElementById: () => fakeEl(), createElement: () => fakeEl(), createTextNode: (t: string) => ({ textContent: t }), body: fakeEl() };
+/** The page with the regions of `announce()` in it. */
+const fakeBody = (): FakeEl => {
+  const say = fakeEl();
+  say.classList = { contains: (c: string) => c === 'sr-say' };
+  say.children = [fakeEl(), fakeEl()];
+  const body = fakeEl();
+  body.children = [say];
+  return body;
+};
+(globalThis as unknown as { document: unknown }).document = { getElementById: () => fakeEl(), createElement: () => fakeEl(), createTextNode: (t: string) => ({ textContent: t }), querySelectorAll: () => [], body: fakeBody() };
 (globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => void told.push(String(m));
 (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
 
@@ -412,8 +421,9 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     else if (e === 'take') await B.take();
     else if (e === 'rename') {
       const to = nth && first === 'rename' ? again : later;
+      const old = A.st.name;
       await A.st.rename(to).catch(() => undefined);
-      A.cloud.renamed(A.st.name);
+      void A.cloud.renamed(A.st.name, old);
     } else if (e === 'close') A.close();
     else await loseNet();
   };

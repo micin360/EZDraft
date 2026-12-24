@@ -21,6 +21,8 @@
  *                gone:<uid>:<pid>  a guest's shared project whose sharing ended: the local copy with the
  *                               unsent queued updates, kept before they were forgotten (issue #60);
  *                               info = { title, at }. Never removed automatically.
+ *                title:<uid>:<pid>  a new shared title not sent yet (D-183, #660); info = PendingTitle (cloud/controller)
+ *                titletold:<uid>:<pid>  the shared title its owner was told of (content; #660)
  *                canvas-unknown:<pid>:<bpos|btype|bedge|bscn|bchr|bseq|btag>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
  *                ccopy:<uid|~>:<pid|local>:<t36>  a conflict copy of a whole project kept in a browser
@@ -118,6 +120,20 @@ export async function updateDoc(key: string, fn: (old: DocRow | undefined) => Om
   }
 }
 
+/** Deletes a row if it still is the one `is` accepts – true for one window only (whoever took it tells of it). */
+export async function takeDoc(key: string, is: (row: DocRow) => boolean): Promise<boolean> {
+  try {
+    return await db.transaction('rw', db.docs, async () => {
+      const row = await db.docs.get(key);
+      if (!row || !is(row)) return false;
+      await db.docs.delete(key);
+      return true;
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Keys of the rows under a prefix – the values are never read (they may be megabytes). */
 export async function keysWithPrefix(prefix: string): Promise<string[]> {
   return (await db.docs.where('key').startsWith(prefix).primaryKeys()) as string[];
@@ -161,6 +177,10 @@ export async function deleteDocs(...keys: string[]) {
 export const copyKey = (uid: string, pid: string) => `y:${uid}:${pid}`;
 /** Cached share info + role of a shared project for an account. */
 export const shareKey = (uid: string, pid: string) => `share:${uid}:${pid}`;
+/** A new title of a shared project waiting to be sent (#660), for an account. */
+export const titleKey = (uid: string, pid: string) => `title:${uid}:${pid}`;
+/** The shared title the owner was told of (#660). */
+export const titleToldKey = (uid: string, pid: string) => `titletold:${uid}:${pid}`;
 /** The versions this device's edits wrote over in a shared project (#571), for an account: `<prefix><version id>`. */
 export const ancestorPrefix = (uid: string, pid: string) => `anc:${uid}:${pid}:`;
 /** What a guest kept of a project whose sharing ended (#60), for an account. */

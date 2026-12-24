@@ -16,7 +16,7 @@ import { ANC_DAYS, watchOverwrites, type AncestorRow, type Ancestors, type Ances
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
+import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
@@ -222,6 +222,8 @@ export interface SessionEvents {
   access?(message: string | null): void;
   /** The account was made a Správce (or no longer is one) while connected (#560): the menu follows. */
   member?(m: 'admin' | 'editor' | 'viewer' | null): void;
+  /** The shared title as the server had it at `asked` (when connected, when renamed – #660). */
+  title?(t: string, asked: number): void;
 }
 
 export class CollabSession {
@@ -504,7 +506,7 @@ export class CollabSession {
     await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
     const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
     await deleteDocs(...(await keysWithPrefix(ancestorPrefix(uid, pid)).catch(() => [])));
-    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, `newercopy:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'), canvasMarkKey(pid, 'bscn'), canvasMarkKey(pid, 'bchr'), canvasMarkKey(pid, 'bseq'), canvasMarkKey(pid, 'btag'));
+    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, `newercopy:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'), canvasMarkKey(pid, 'bscn'), canvasMarkKey(pid, 'bchr'), canvasMarkKey(pid, 'bseq'), canvasMarkKey(pid, 'btag'), titleToldKey(uid, pid));
   }
 
   // ------------------------------------------------------------------ connection
@@ -524,6 +526,9 @@ export class CollabSession {
         reconnect: () => void this.listenAgain(),
         member: (m) => {
           if (!this.stopped) this.ev.member?.(m);
+        },
+        title: (t, asked) => {
+          if (!this.stopped) this.ev.title?.(t, asked);
         },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);
