@@ -535,6 +535,17 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const r = read(b);
     eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
   }
+  for (const thrown of [false, true]) {
+    // Deleted before the switch came, its version thrown away there or not: who switched is told only of one that is there.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.splice(2, 1));
+    change(a, take('v0'));
+    send(a, b);
+    read(b);
+    if (thrown) change(b, (p) => (p.alts = p.alts!.filter((x) => x.text !== V[0])));
+    settle(a, b);
+    eq(n(`deleted before the switch came, its version ${thrown ? 'thrown away' : 'left'} there`), [alts(read(a)).includes(V[0]), a.said.length > 0], [!thrown, !thrown]);
+  }
   for (const again of [false, true]) {
     // Taken in where it was moved to as well, then away from it and thrown away – without reading in between.
     const [a, b] = start(seedOf(abc()), ca, cb);

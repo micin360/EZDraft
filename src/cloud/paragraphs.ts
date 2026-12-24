@@ -730,7 +730,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         pd().set(BACK + key, '1'); // (it is in the script)
         wrote = true;
       }
-      if (e.s.g !== shown && words.trim() && isMine(writerOf(key)[0]) && !left.has(key)) said.set(s.id, engine.blocks.toArray().some((x) => str((x as Y.Map<unknown>).get('id')) === s.id) ? 'switch' : 'gone');
+      // (Only while it is there: whoever saw it may have thrown it away since.)
+      const alts = doc.getMap<string>('alt');
+      const there = alts.has(restoredId(key)) || [...alts.values()].some((raw) => isVersion(obj(raw), s.id, e.s!.g));
+      if (e.s.g !== shown && there && words.trim() && isMine(writerOf(key)[0]) && !left.has(key)) said.set(s.id, engine.blocks.toArray().some((x) => str((x as Y.Map<unknown>).get('id')) === s.id) ? 'switch' : 'gone');
       // The type written with the alternate that lost.
       const z = m?._map.get('type');
       if (m && w && z && !z.deleted && str(lastOf(z)) !== w.ty && isSwitchType(m, verOf(z))) {
