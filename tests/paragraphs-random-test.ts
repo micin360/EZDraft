@@ -149,8 +149,8 @@ for (const emoji of [false, true]) {
     for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
     errs.sort((x, y) => x.log.length - y.log.length);
     // (How the shortest ones went, to be looked into.)
-    for (const e of errs.slice(0, 2)) run(e.s, people, emoji, (t) => console.log(`     ${e.s} ${t}`));
-    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.slice(0, 12).map((e) => `${e.why} | ${e.log}`)], [{}]);
+    for (const e of errs.slice(0, 1)) run(e.s, people, emoji, (t) => (e.log += `\n${t}`));
+    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.slice(0, 12).map((e) => `${e.why} | ${e.log.slice(0, 9000)}`)], [{}]);
   }
 }
 

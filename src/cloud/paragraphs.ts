@@ -602,12 +602,38 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return rivals.length > 0 && rivals.every((x) => x.went.size < mine.size || (x.went.size === mine.size && own < x.key));
     };
   };
+  /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries say; null = nowhere. */
+  const trail = (m: string, c: number, k: number): [number, number] | null => {
+    let at: [number, number] = [c, k];
+    for (let n = 0; n < 100; n++) {
+      const [x, y] = at;
+      const to = [...(n ? [] : entriesOf(m)), ...goneWith(x, y)].flatMap((e) => (e.n && placeIn(e.r, x, y) >= 0 ? [idAt(e.n, placeIn(e.r, x, y))!] : [])).find(([a, b]) => a !== x || b !== y);
+      if (!to) return n ? at : null;
+      at = to;
+    }
+    return null;
+  };
   const mergeOf = (s: Shot, e: Entry): Merge => {
     const out: Merge = { put: new Map(), cut: [], fmt: new Map() };
+    // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
+    // Taken to a place that is gone without a word: not known to be deleted, never cut out.
+    const same = new Map<string, number>();
+    const stay = new Set<number>();
+    for (const [c, from, len] of s.x ?? []) {
+      for (let k = from; k < from + len; k++) {
+        const p = placeIn(e.r, c, k);
+        const to = p < 0 ? null : trail(s.m, c, k);
+        if (!to) continue;
+        const here = s.run.some((x) => x.c === to[0] && to[1] >= x.k && to[1] < x.k + x.s.length);
+        if (here) same.set(to.join(':'), p);
+        if (here || (!alive(...to) && !goneWith(...to).length)) stay.add(p);
+      }
+    }
     let at = -1;
     for (const p of s.run) {
       for (let j = 0; j < p.s.length; j++) {
-        const place = placeIn(e.r, p.c, p.k + j);
+        const own = placeIn(e.r, p.c, p.k + j);
+        const place = own >= 0 ? own : same.get(`${p.c}:${p.k + j}`) ?? -1;
         if (place >= 0) {
           at = place;
           const f = Object.entries(p.f ?? {}).filter(([, [, c, k]]) => unread(e, c, k));
@@ -626,7 +652,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     const first = s.x ? splitFirst(s.m, e) : () => false;
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !first(c, k)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
