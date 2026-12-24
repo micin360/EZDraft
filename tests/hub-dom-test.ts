@@ -204,7 +204,9 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   await settle();
   eq('confirmed: the version shown deleted (its updatedAt)', calls.filter((x) => x.startsWith('delete')), [`delete ${copy.key} 7`]);
   const note = document.getElementById('hub-recovery-note');
-  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', 'status', true]);
+  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', null, true]);
+  await settle(80);
+  eq('… read by the focus, not said again (#598)', saidLines('Zahozeno: kopie projektu – Film.'), []);
   eq('… the image card stays', texts(section(), '.hub-backup .hub-title'), ['Film']);
 }
 
