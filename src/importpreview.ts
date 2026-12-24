@@ -6,6 +6,7 @@
  */
 import { ELEMENT_LABELS, ELEMENT_ORDER } from './types';
 import { countTypes, FORMAT_LABELS, type ImportPick, type ImportResult, type TextMode } from './scriptimport';
+import { clipText } from './shorttext';
 
 /** Rows shown at most (the rest is counted). */
 export const PREVIEW_ROWS = 400;
@@ -141,7 +142,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       const rows = result.blocks.slice(0, PREVIEW_ROWS).map((b) => {
         const li = el('li', 'ip-row');
         li.dataset.type = b.type;
-        const text = b.text.length > ROW_CHARS ? `${b.text.slice(0, ROW_CHARS)}…` : b.text;
+        const text = b.text.length > ROW_CHARS ? `${clipText(b.text, ROW_CHARS)}…` : b.text;
         li.append(el('span', 'ip-type', ELEMENT_LABELS[b.type]), el('span', 'ip-text', text || '(prázdné)'));
         return li;
       });

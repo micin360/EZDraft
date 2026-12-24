@@ -9,6 +9,8 @@
  * spans of a note's text inside its record). Typing moves the spans with the text (`shift`); text typed right
  * after formatted text takes its format (as in a word processor).
  */
+import { clipText, wellFormed } from './shorttext';
+import { inPair, textDiff } from './textdiff';
 
 export type StyleKind = 'bold' | 'italic' | 'underline' | 'strike';
 /**
@@ -33,7 +35,7 @@ export function cleanFootNote(v: unknown): FootNote | null {
   if (!v || typeof v !== 'object') return null;
   const o = v as Record<string, unknown>;
   if (typeof o.id !== 'string' || !ID_RE.test(o.id) || typeof o.text !== 'string') return null;
-  return { id: o.id, text: o.text.replace(/[\r\n\t]+/g, ' ').slice(0, FOOTNOTE_MAX) };
+  return { id: o.id, text: clipText(wellFormed(o.text).replace(/[\r\n\t]+/g, ' '), FOOTNOTE_MAX) };
 }
 const sameNote = (a: FootNote | undefined, b: FootNote | undefined) => (a?.id ?? '') === (b?.id ?? '') && (a?.text ?? '') === (b?.text ?? '');
 
@@ -92,12 +94,9 @@ const sameKind = (a: Span, b: Span) => a.k === b.k && (a.k !== 'highlight' || a.
  * edit ended at the caret – only ever the same region moved, never a larger one.
  */
 export function diffText(a: string, b: string, caret?: number): { p: number; oldEnd: number; newEnd: number } {
-  const max = Math.min(a.length, b.length);
-  let p = 0;
-  while (p < max && a.charCodeAt(p) === b.charCodeAt(p)) p++;
-  let s = 0;
-  while (s < max - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
-  const out = { p, oldEnd: a.length - s, newEnd: b.length - s };
+  const out = textDiff(a, b);
+  const { p } = out;
+  const s = a.length - out.oldEnd;
   if (caret === undefined || !Number.isInteger(caret)) return out;
   // The region ends at the caret: what was typed ends there, a deletion sits right at it.
   const want = Math.max(0, caret - Math.max(0, out.newEnd - out.p));
@@ -108,7 +107,9 @@ export function diffText(a: string, b: string, caret?: number): { p: number; old
   for (let i = 0; i < k; i++) {
     if (a.charCodeAt(want + i) !== a.charCodeAt(out.oldEnd - k + i) || b.charCodeAt(want + i) !== b.charCodeAt(out.newEnd - k + i)) return out;
   }
-  return { p: want, oldEnd: out.oldEnd - k, newEnd: out.newEnd - k };
+  const moved = { p: want, oldEnd: out.oldEnd - k, newEnd: out.newEnd - k };
+  // (Never into an emoji: repeated ones share their halves.)
+  return inPair(a, want) || inPair(b, want) || inPair(a, moved.oldEnd) || inPair(b, moved.newEnd) ? out : moved;
 }
 
 /** Removes [s, e) from the spans of one kind (all kinds but footnotes when `k` is absent), splitting where needed. */
@@ -359,7 +360,7 @@ export function insertSpans(spans: readonly Span[], textLen: number, at: number,
   return tidy([...moved, ...insSpans.map((m) => ({ ...m, s: m.s + at, e: m.e + at }))], textLen + insLen);
 }
 
-/** The text as pieces of one format each (drawing, printing, export). */
+/** The text as pieces of one format each, by code unit (drawing, printing and export: `wholeRuns`). */
 export function toRuns(text: string, spans: readonly Span[]): Run[] {
   if (!text) return [];
   if (!spans.length) return [{ t: text, f: {} }];
@@ -379,6 +380,15 @@ export function toRuns(text: string, spans: readonly Span[]): Run[] {
   return out;
 }
 
+/**
+ * As `toRuns` for drawing, printing, export and the shared text: an emoji is always whole in one piece (#614) – a style
+ * reaching only one half of it goes by the first half, a footnote on it has the whole emoji.
+ */
+export function wholeRuns(text: string, spans: readonly Span[]): Run[] {
+  const up = (i: number) => (inPair(text, i) ? i + 1 : i);
+  return toRuns(text, spans.map((m) => ({ ...m, s: m.k === 'footnote' && inPair(text, m.s) ? m.s - 1 : up(m.s), e: up(m.e) })).filter((m) => m.e > m.s));
+}
+
 export function sameFormat(a: Format, b: Format): boolean {
   return STYLE_KINDS.every((k) => !!a[k] === !!b[k]) && (a.highlight ?? '') === (b.highlight ?? '') && sameNote(a.fn, b.fn);
 }
@@ -394,7 +404,7 @@ export function fromRuns(runs: readonly Run[]): Span[] {
       if (r.f.highlight && isHlColor(r.f.highlight)) out.push({ s: at, e, k: 'highlight', c: r.f.highlight });
       // A footnote on the first character of its piece (a collaborator's text typed right after it may share
       // its attribute in the shared document – the footnote stays on its own character).
-      if (r.f.fn) out.push({ s: at, e: at + 1, k: 'footnote', n: r.f.fn });
+      if (r.f.fn) out.push({ s: at, e: inPair(r.t, 1) ? at + 2 : at + 1, k: 'footnote', n: r.f.fn });
     }
     at = e;
   }

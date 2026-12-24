@@ -9,6 +9,7 @@
  */
 import { RNOTE_AKA_MAX, RNOTE_TEXT_MAX, type Project, type ResearchLink, type ResearchNote } from './types';
 import { shiftMany } from './textmarks';
+import { clipText } from './shorttext';
 
 /** Lower case without diacritics – for comparing names and searching. */
 export const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
@@ -61,7 +62,7 @@ export function openLink(text: string, caret: number): { start: number; query: s
  * becomes `[[name]]`; the caret goes after it.
  */
 export function insertLink(text: string, open: { start: number }, caret: number, name: string): { text: string; caret: number } {
-  const clean = name.replace(/[[\]\n]/g, ' ').trim().slice(0, LINK_NAME_MAX);
+  const clean = clipText(name.replace(/[[\]\n]/g, ' ').trim(), LINK_NAME_MAX);
   const end = text.startsWith(']]', caret) ? caret + 2 : caret;
   const link = `[[${clean}]]`;
   return { text: text.slice(0, open.start) + link + text.slice(end), caret: open.start + link.length };

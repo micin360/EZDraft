@@ -67,7 +67,7 @@ import { askDelete, goesOn, NOW_READONLY } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
-import { iso, stripInvisible } from './shorttext';
+import { iso, stripInvisible, clipText } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
 import { openZoteroImport, zoteroUpdate, type ZoteroHost } from './zoteroview';
@@ -223,7 +223,7 @@ export function runsToNodes(runs: readonly Run[]): Node[] {
 /** A note's name in a list: its title, else the start of its quotation or text. */
 export function noteName(n: ResearchNote): string {
   const t = n.title || n.quote || plainNote(n.text.split('\n')[0] ?? '') || '';
-  return t ? (t.length > 80 ? `${t.slice(0, 80)}…` : t) : 'Bez názvu';
+  return t ? (t.length > 80 ? `${clipText(t, 80)}…` : t) : 'Bez názvu';
 }
 /** A source's name in a list: „Novák 2020 – Dějiny filmu“. */
 export function refName(r: Reference): string {
@@ -2007,7 +2007,7 @@ export class ResearchView {
       const i = order.get(c.blockId);
       let scene = '';
       if (i !== undefined) for (const s of scenes) if (s.start <= i) scene = `Sc. ${s.label}`;
-      const label = at && b ? `${scene ? `${scene}: ` : ''}„${b.text.slice(at.start, at.end).slice(0, 80)}“${c.locator ? ` (${c.locator})` : ''}` : `Bez ukotvení – citovaný text „${c.quote.slice(0, 60)}“ ve scénáři už není`;
+      const label = at && b ? `${scene ? `${scene}: ` : ''}„${clipText(b.text.slice(at.start, at.end), 80)}“${c.locator ? ` (${c.locator})` : ''}` : `Bez ukotvení – citovaný text „${clipText(c.quote, 60)}“ ve scénáři už není`;
       const go = btn('btn small-btn rs-use', label);
       go.disabled = !at;
       if (at) go.addEventListener('click', () => this.host.openCite(c));

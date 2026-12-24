@@ -11,7 +11,7 @@ import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
-import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
+import { flatMarks, fromRuns, wholeRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
@@ -639,7 +639,7 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
  * (#345): such a piece split further, a revised part in a run of its revision set (`RevisionID`).
  */
 const para = (type: string, text: string, extra = '', inner = '', spans?: readonly Span[], rev: readonly [number, number, number][] = []) => {
-  const runs = spans?.length ? toRuns(text, spans) : [{ t: text, f: {} }];
+  const runs = spans?.length ? wholeRuns(text, spans) : [{ t: text, f: {} }];
   const parts: string[] = [];
   let at = 0;
   for (const r of runs) {

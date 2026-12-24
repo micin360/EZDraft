@@ -9,6 +9,7 @@ import type { SceneInfo } from './scenes';
 import { formatDate, getAuthor } from './identity';
 import { itemThere, placeLabel } from './conflicts';
 import { plainCiteText } from './textrefs';
+import { clipText } from './shorttext';
 
 /** „1 otevřená“, „2 otevřené“, „5 otevřených“ (a note; #485). */
 export const openNotes = (n: number) => `${n} ${n === 1 ? 'otevřená' : n >= 2 && n <= 4 ? 'otevřené' : 'otevřených'}`;
@@ -59,7 +60,7 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
     const s = sceneOf(n.blockId);
     const where = s ? `Scéna ${s.label}` : blockOrder.has(n.blockId) ? 'Před první scénou' : 'Smazaný řádek';
     out.push(
-      `- ${n.resolved ? '✅' : '🚩'} **[${tags.get(n.tag) ?? 'Poznámka'}]** ${where}: „${oneLine(n.quote).slice(0, 160)}“`,
+      `- ${n.resolved ? '✅' : '🚩'} **[${tags.get(n.tag) ?? 'Poznámka'}]** ${where}: „${clipText(oneLine(n.quote), 160)}“`,
       `  ${oneLine(n.text) || '_(bez textu)_'} — ${n.author || 'Anonym'}, ${formatDate(n.created)}${n.draft ? `, ${n.draft}` : ''}`,
     );
     out.push(...thread(n.replies, '  '));

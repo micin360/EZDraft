@@ -9,7 +9,9 @@
  * (other keys, other values, embeds) is no formatting – and validation (`cleanTextMarks`) still follows.
  */
 import * as Y from 'yjs';
-import { cleanFootNote, diffText, Format, fromRuns, HlColor, isHlColor, Run, Span, StyleKind, STYLE_KINDS, tidy, toRuns } from '../textmarks';
+import { cleanFootNote, diffText, Format, fromRuns, HlColor, isHlColor, Run, Span, StyleKind, STYLE_KINDS, tidy, toRuns, wholeRuns } from '../textmarks';
+import { wellFormed } from '../shorttext';
+import { inPair } from '../textdiff';
 import { charIds, charKey, type CharId, charRuns, convertNotes, FN_ATTR, type NoteContext, type NoteIndex, notesIn, placeNote, removeNote } from './noterecords';
 
 /** The attribute of each style. */
@@ -44,7 +46,7 @@ export function attrsFormat(a: unknown): Format {
 
 /** A new shared text with its formatting (none: exactly as before formatting existed); footnotes: `placeNotes` once it is in the document. */
 export function newText(text: string, spans?: readonly Span[]): Y.Text {
-  if (!spans?.some((m) => m.k !== 'footnote')) return new Y.Text(text);
+  if (!spans?.some((m) => m.k !== 'footnote')) return new Y.Text(wellFormed(text));
   const yt = new Y.Text();
   insertRuns(yt, 0, text, spans);
   return yt;
@@ -53,8 +55,9 @@ export function newText(text: string, spans?: readonly Span[]): Y.Text {
 /** Inserts `text` at `at` with its own formatting (`spans` relative to it) – never the neighbour's; no footnotes (`pushFormat`). */
 export function insertRuns(yt: Y.Text, at: number, text: string, spans: readonly Span[]) {
   convertNotes(yt);
+  text = wellFormed(text);
   let p = at;
-  for (const r of toRuns(text, spans.filter((m) => m.k !== 'footnote'))) {
+  for (const r of wholeRuns(text, spans.filter((m) => m.k !== 'footnote'))) {
     yt.insert(p, r.t, fmtAttrs(r.f));
     p += r.t.length;
   }
@@ -149,6 +152,8 @@ export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Sp
 function perChar(text: string, spans: readonly Span[]): Format[] {
   const out: Format[] = [];
   for (const r of toRuns(text, spans)) for (let i = 0; i < r.t.length; i++) out.push(r.f);
+  // Both halves of an emoji have the style of the first one (#614): it is always written whole.
+  for (let i = 1; i < out.length; i++) if (inPair(text, i)) out[i] = { ...out[i - 1], fn: out[i].fn };
   return out;
 }
 

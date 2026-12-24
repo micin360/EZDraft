@@ -1,5 +1,5 @@
 import { Block, lineMap, PlotLine, sceneKey, SceneLock, StoryLane } from './types';
-import { stripInvisible } from './shorttext';
+import { stripInvisible, clipText } from './shorttext';
 
 /**
  * Scene heading prefixes. Besides the film standard (INT., EXT., INT./EXT., I/E, EST) AIDraft knows
@@ -223,7 +223,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
         const n = characterName(b.text);
         if (n && !cur.characters.includes(n)) cur.characters.push(n);
       } else if (b.type === 'action' && !cur.preview && b.text.trim()) {
-        cur.preview = stripInvisible(b.text).trim().slice(0, 180);
+        cur.preview = clipText(stripInvisible(b.text).trim(), 180);
       }
     }
   }

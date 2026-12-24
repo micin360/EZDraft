@@ -59,7 +59,7 @@ import {
   type MtProvider,
 } from './mt';
 import { showContextMenu, type MenuItem } from './contextmenu';
-import { iso } from './shorttext';
+import { iso, clipText } from './shorttext';
 import { pageKeyFree } from './workspaces';
 
 export interface TranslationViewHost {
@@ -685,7 +685,7 @@ export class TranslationView {
     ta.rows = Math.max(1, Math.min(12, r.block.text.split('\n').length));
     ta.readOnly = ro;
     ta.maxLength = TRANSLATION_TEXT_MAX;
-    ta.setAttribute('aria-label', `Překlad – ${ELEMENT_LABELS[r.block.type]}: ${iso(r.block.text.length > 60 ? `${r.block.text.slice(0, 60)}…` : r.block.text)}`);
+    ta.setAttribute('aria-label', `Překlad – ${ELEMENT_LABELS[r.block.type]}: ${iso(r.block.text.length > 60 ? `${clipText(r.block.text, 60)}…` : r.block.text)}`);
     ta.title = `${TR_KEYS.next}: další k překladu · ↑ ↓ na kraji pole: sousední odstavec`;
     ta.addEventListener('input', () => this.typed(row, ta));
     const stale = h('div', 'tr-stale');

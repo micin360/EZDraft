@@ -19,7 +19,7 @@ import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
-import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, noteIds, removeMark, renewNotes, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
+import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, noteIds, removeMark, renewNotes, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, wholeRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, FN_CLASS, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 
@@ -1039,7 +1039,7 @@ export class ScriptEditor {
     const key = spans?.length ? `${text.length}:${spansKey(spans)}` : '';
     if (key && el.dataset.fmk === key) return;
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
-    const want = toRuns(text, spans ?? []);
+    const want = wholeRuns(text, spans ?? []);
     const have = domRuns(el, isSplitMark);
     if (!have || !sameRuns(have, want)) {
       this.redrawRuns(el, want);

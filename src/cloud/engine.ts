@@ -25,6 +25,7 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
+import { wellFormed } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
@@ -158,7 +159,7 @@ function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   m.set('type', b.type);
   // Formatting (#353) as attributes of the text (footnotes: `placeNotes` once it is in the document).
   m.set('text', newText(b.text, spans));
-  if (b.synopsis) m.set('synopsis', b.synopsis);
+  if (b.synopsis) m.set('synopsis', wellFormed(b.synopsis));
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);
   // An image paragraph's picture (#359, D-177): only the reference – the picture is in `img/<address>`.
@@ -1189,7 +1190,7 @@ export class SyncEngine {
         clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
         clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
-        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
+        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', wellFormed(b.synopsis)) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
         // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
         if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
@@ -1972,7 +1973,7 @@ export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?
     end = Math.max(p, mapEnd(end));
   }
   if (end > p) yt.delete(p, end - p);
-  const ins = local.slice(L.p, L.newEnd);
+  const ins = wellFormed(local.slice(L.p, L.newEnd));
   // With the local formatting (#353): the inserted text gets exactly its own, never the neighbour's.
   if (ins && spans) insertRuns(yt, p, ins, sliceSpans(spans, L.p, L.newEnd));
   else if (ins) yt.insert(p, ins);

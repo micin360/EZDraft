@@ -1,0 +1,265 @@
+// Characters of two code units (emoji) are never cut (#614, D-216): the difference of two texts, the shared text with
+// two and three people (real SyncEngines, fixed seeds), limits, drawing and export pieces, page breaks – and a text
+// that has a lone half already (an older damage, a file) is harmless.
+import * as Y from 'yjs';
+import { updateAltText } from '../src/alts';
+import { SyncEngine } from '../src/cloud/engine';
+import { mailtoOf } from '../src/crashlog';
+import { parseFdx, toFdx } from '../src/fdx';
+import { excerpt } from '../src/findreplace';
+import { merge3 } from '../src/local/merge';
+import { findSplit } from '../src/paginate';
+import { applyEdit } from '../src/revisions';
+import { cleanShortText, clipText, wellFormed } from '../src/shorttext';
+import { inPair, textDiff } from '../src/textdiff';
+import { cleanFootNote, diffText, fromRuns, groupMarks, shift, sliceSpans, wholeRuns, type Span } from '../src/textmarks';
+import { newProject, normalizeProject, type Block, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : ` got ${JSON.stringify(a)} exp ${JSON.stringify(b)}`}`);
+};
+const fdx = (p: Pick<Project, 'meta' | 'blocks' | 'textMarks'>) => toFdx(p.meta, p.blocks, undefined, groupMarks(p.textMarks));
+const BAD = /[\ud800-\udfff]|\ufffd/u; // (with `u` only a lone half matches)
+const HI = '\ud83d';
+const LO = '\ude00'; // 😀 = HI + LO
+const NET = { net: true };
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+// The same first half (😀 😁 👍 👩), the same second half (😀 U+1F600, U+1FA00), a skin tone, a flag, a family with joiners.
+const SAME_LOW = '\u{1FA00}';
+const PICS = ['😀', '😁', '👍', '👩', SAME_LOW, '👍🏽', '🇨🇿', '👩‍👩‍👧', '❤️'];
+
+// ---- the difference of two texts
+{
+  const d = (a: string, b: string) => {
+    const x = textDiff(a, b);
+    return [a.slice(x.p, x.oldEnd), b.slice(x.p, x.newEnd)];
+  };
+  eq('T1 the same first half', d('a😀b', 'a😁b'), ['😀', '😁']);
+  eq('T2 the same second half', d('a😀b', `a${SAME_LOW}b`), ['😀', SAME_LOW]);
+  eq('T3 an emoji put before / after another one: only an insertion', [d('😀', '😁😀'), d('😀', '😀😁')], [['', '😁'], ['', '😁']]);
+  eq('T4 … and deleted: only a deletion', [d('😁😀', '😀'), d('😀😁', '😀')], [['😁', ''], ['😁', '']]);
+  eq('T5 a skin tone and one of a family: whole characters', [d('👍🏽', '👍🏿'), d('👩‍👩‍👧', '👩‍👩‍👦')], [['🏽', '🏿'], ['👧', '👦']]);
+  eq('T6 plain text as before', d('Petr sedí.', 'Petr stojí.'), ['edí', 'tojí']);
+  let bad = '';
+  const R = rng(614);
+  const abc = [...PICS, 'a', 'b', ' '];
+  const text = () => Array.from({ length: Math.floor(R() * 6) }, () => abc[Math.floor(R() * abc.length)]).join('');
+  for (let i = 0; i < 20_000 && !bad; i++) {
+    const a = text();
+    const b = R() < 0.5 ? text() : a.replace(abc[Math.floor(R() * abc.length)], abc[Math.floor(R() * abc.length)]);
+    for (const caret of [undefined, ...Array.from({ length: b.length + 1 }, (_, k) => k)]) {
+      const x = caret === undefined ? textDiff(a, b) : diffText(a, b, caret);
+      const ok = x.p <= x.oldEnd && x.p <= x.newEnd && a.slice(0, x.p) + b.slice(x.p, x.newEnd) + a.slice(x.oldEnd) === b;
+      if (!ok || inPair(a, x.p) || inPair(b, x.p) || inPair(a, x.oldEnd) || inPair(b, x.newEnd)) bad = JSON.stringify([a, b, caret, x]);
+    }
+  }
+  eq('T7 20 000 random pairs, any caret: right and never inside a character', bad, '');
+  // A caret that could move the place among repeated emoji: only to a whole one.
+  const m = diffText('😀😀😀', '😀😀', 2);
+  eq('T8 one of three emoji deleted at the caret', [m.p, m.oldEnd, m.newEnd], [2, 4, 2]);
+  eq('T9 a revision mark covers the whole emoji', applyEdit(undefined, 'a😀b', 'a😁b', 'r1')?.m, [[1, 3, 'r1']]);
+  eq('T10 a footnote on an emoji stays when another one is put before it', shift([{ s: 1, e: 2, k: 'footnote', n: { id: 'n', text: 'x' } }], '😀', '😁😀').map((x) => x.s), [3]);
+}
+
+// ---- the shared text
+const B = (id: string, text: string): Block => ({ id, type: 'action', text });
+class Copy {
+  readonly e = new SyncEngine();
+  p: Project = newProject();
+  constructor(client: number) {
+    this.e.doc.clientID = client;
+  }
+  read() {
+    this.p = this.e.read(this.p);
+  }
+  get text() {
+    return this.p.blocks[0].text;
+  }
+  get spans(): Span[] {
+    return groupMarks(this.p.textMarks).get('a') ?? [];
+  }
+  /** [from, to) replaced as the app sends it. */
+  edit(from: number, to: number, ins: string, spans?: Span[]) {
+    const was = this.text;
+    const t = was.slice(0, from) + ins + was.slice(to);
+    const s = spans ?? shift(this.spans, was, t, null, from + ins.length);
+    this.p.blocks = [{ ...this.p.blocks[0], text: t }];
+    this.p.textMarks = s.map((m) => ({ blockId: 'a', start: m.s, end: m.e, kind: m.k, ...(m.n ? { note: m.n } : {}), ...(m.c ? { color: m.c } : {}) })) as Project['textMarks'];
+    this.e.pushBlocks(this.p.blocks, new Map([['a', s]]));
+  }
+}
+const give = (from: Copy, to: Copy) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), NET);
+const settle = (all: Copy[]) => {
+  for (let i = 0; i < 2; i++) for (const x of all) for (const y of all) if (x !== y) give(x, y);
+  for (const x of all) x.read();
+};
+const team = (text: string, ids: number[]) => {
+  const all = ids.map((i) => new Copy(i));
+  all[0].e.seed({ ...newProject(), blocks: [B('a', text)] });
+  settle(all);
+  return all;
+};
+for (const ids of [[1, 2], [2, 1]]) {
+  for (const [from, to] of [['😀', '😁'], ['😀', SAME_LOW], ['👍🏽', '👍🏿'], ['🇨🇿', '🇨🇱'], ['👩‍👩‍👧', '👩‍👩‍👦']]) {
+    const [a, b] = team(`Petr ${from} sedí.`, ids);
+    a.edit(5, 5 + from.length, to);
+    b.edit(5 + from.length, 5 + from.length, 'X'); // right after it
+    b.edit(5, 5, 'Y'); // right before it
+    settle([a, b]);
+    eq(`S1 ${ids} ${from} -> ${to} while a collaborator types on both sides`, [a.text, b.text], Array(2).fill(`Petr Y${to}X sedí.`));
+  }
+  {
+    const [a, b] = team('😀', ids);
+    a.edit(0, 2, '😁');
+    b.edit(0, 2, '👍');
+    settle([a, b]);
+    eq(`S2 ${ids} both replace the same emoji: both new ones, whole`, [a.text === b.text, [...a.text].sort(), BAD.test(a.text)], [true, ['👍', '😁'], false]);
+  }
+  {
+    // The user's edit over a collaborator's that arrived but was not read yet.
+    const [a, b] = team('A😀B', ids);
+    b.edit(1, 3, '😁');
+    give(b, a);
+    a.edit(3, 3, '👍');
+    settle([a, b]);
+    eq(`S3 ${ids} typed after an emoji a collaborator replaced meanwhile`, [a.text, b.text], ['A😁👍B', 'A😁👍B']);
+  }
+  {
+    // Formatting that ends inside an emoji (from a file).
+    const [a, b] = team('A😀B', ids);
+    a.edit(3, 3, '😁C', [{ s: 0, e: 4, k: 'bold' }]);
+    settle([a, b]);
+    eq(`S4 ${ids} a format reaching half of an inserted emoji: the emoji whole`, [a.text, b.text, b.spans], ['A😀😁CB', 'A😀😁CB', [{ s: 0, e: 5, k: 'bold' }]]);
+    a.edit(0, 0, '', [{ s: 0, e: 2, k: 'bold' }]);
+    settle([a, b]);
+    eq(`S5 ${ids} … and of one that is there`, [a.text, b.text, b.spans], ['A😀😁CB', 'A😀😁CB', [{ s: 0, e: 3, k: 'bold' }]]);
+  }
+}
+/** Letters typed are unique (nothing may be lost or come back), emoji come from one small set. */
+const run = (seed: number, people: number): string | null => {
+  const R = rng(seed);
+  const int = (n: number) => Math.floor(R() * n);
+  let next = 0x4e00;
+  const letter = () => String.fromCharCode(next++);
+  const pic = () => PICS[int(PICS.length)];
+  const all = team(letter() + pic() + letter() + pic() + pic() + letter(), [1, 2, 3].slice(0, people).sort(() => R() - 0.5));
+  const typed = new Set(all[0].text.match(/[\u4e00-\u9fff]/g));
+  const deleted = new Set<string>();
+  const log: string[] = [];
+  for (let i = 0; i < 12 + int(14); i++) {
+    const w = int(people);
+    const c = all[w];
+    const at = [0];
+    for (const ch of c.text) at.push(at[at.length - 1] + ch.length); // places between characters
+    const k = int(at.length);
+    const op = R();
+    if (op < 0.3) {
+      const t = letter();
+      typed.add(t);
+      c.edit(at[k], at[k], R() < 0.5 ? t + pic() : pic() + t);
+      log.push(`${w} píše @${at[k]}`);
+    } else if (op < 0.62 && k + 1 < at.length) {
+      const was = c.text.slice(at[k], at[k + 1]);
+      if (typed.has(was)) deleted.add(was);
+      c.edit(at[k], at[k + 1], R() < 0.8 ? pic() : '');
+      log.push(`${w} nahradí @${at[k]} ${was}`);
+    } else if (op < 0.7 && k + 1 < at.length) {
+      const e = at[k + 1 + int(at.length - k - 1)];
+      c.edit(0, 0, '', shift([...c.spans.filter((m) => m.k !== 'bold'), { s: at[k], e, k: 'bold' }], c.text, c.text));
+      log.push(`${w} tučně ${at[k]}-${e}`);
+    } else {
+      const v = (w + 1 + int(people - 1)) % people;
+      give(c, all[v]);
+      if (R() < 0.6) all[v].read(); // else the next edit there is over what it has not read
+      log.push(`${w} -> ${v}`);
+    }
+  }
+  settle(all);
+  const bad = (why: string) => `seed ${seed}: ${why} | ${all.map((x) => JSON.stringify(x.text)).join(' ')} | ${log.join('; ')}`;
+  for (const c of all) {
+    if (BAD.test(c.text)) return bad('neplatný znak');
+    if (c.text !== all[0].text || JSON.stringify(c.spans) !== JSON.stringify(all[0].spans)) return bad('kopie se liší');
+  }
+  for (const t of typed) if (all[0].text.includes(t) === deleted.has(t)) return bad(`znak ${t}`);
+  return null;
+};
+for (const [people, runs] of [[2, 600], [3, 400]]) {
+  const errs: string[] = [];
+  for (let s = 1; s <= runs; s++) {
+    const e = run(s * 7919 + people, people);
+    if (e) errs.push(e);
+  }
+  eq(`R ${people} people: ${runs} random orders`, [errs.length, errs.sort((x, y) => x.length - y.length)[0] ?? ''], [0, '']);
+}
+
+// ---- a text that has a lone half already
+{
+  for (const [name, t] of [['first', `Petr ${HI} sedí.`], ['second', `Petr ${LO} sedí.`], ['at the end', `Petr sedí.${HI}`]] as const) {
+    const fixed = t.replace(/[\ud800-\udfff]/u, '\ufffd');
+    const p = normalizeProject({ ...newProject(), blocks: [B('a', t)], textMarks: [{ blockId: 'a', start: 0, end: 6, kind: 'bold' }] });
+    const again = normalizeProject(JSON.parse(JSON.stringify(p)));
+    eq(`H1 ${name}: opened and saved, nothing around lost`, wellFormed(again.blocks[0].text), fixed);
+    const [a, b] = [new Copy(1), new Copy(2)];
+    a.e.seed(p);
+    settle([a, b]);
+    eq(`H2 ${name}: shared – the same on both sides, only the half replaced`, [a.text, b.text], [fixed, fixed]);
+    b.edit(4, 4, ' tiše');
+    a.edit(0, 0, `${HI}!`); // a half typed / pasted
+    settle([a, b]);
+    const both = `\ufffd!${fixed.slice(0, 4)} tiše${fixed.slice(4)}`;
+    eq(`H3 ${name}: edited on both sides`, [a.text, b.text], [both, both]);
+    const l = normalizeProject(JSON.parse(JSON.stringify(p)));
+    l.blocks[0].text += ' Konec.';
+    const r = normalizeProject(JSON.parse(JSON.stringify(p)));
+    r.blocks[0].text = `Ráno. ${r.blocks[0].text}`;
+    eq(`H4 ${name}: files merged`, wellFormed(merge3(p, l, r).project.blocks[0].text), `Ráno. ${fixed} Konec.`);
+    eq(`H5 ${name}: Final Draft`, parseFdx(fdx(p)).blocks.map((x) => x.text).join('|').replace(/\s+/g, ' '), t.replace(/[\ud800-\udfff]/u, '').replace(/\s+/g, ' '));
+  }
+  eq('H6 a mail and a title with a half', [mailtoOf({ to: '', subject: HI, body: 'a' }), cleanShortText(`Film ${HI}!`, 100)], ['mailto:?subject=%EF%BF%BD&body=a', 'Film \ufffd!']);
+  eq('H7 whole emoji are left alone', wellFormed(PICS.join('')), PICS.join(''));
+}
+
+// ---- limits
+{
+  eq('L1 cut before an emoji that would not fit whole', [clipText('ab😀', 3), clipText('ab😀', 4), clipText('ab😀c', 4), clipText('abc', 3), clipText('😀', 1)], ['ab', 'ab😀', 'ab😀', 'abc', '']);
+  const long = (n: number) => 'x'.repeat(n - 1) + '😀konec';
+  const p = normalizeProject({
+    ...newProject(),
+    blocks: [B('a', 'Petr.')],
+    alts: [{ id: 'al', b: 'a', type: 'action', text: long(50_000), at: 1, o: 0 }],
+    translations: [{ id: 'x', b: 'a', l: 'en', text: long(50_000) }],
+    research: { style: 'iso690', notes: [{ id: 'n', title: 'N', text: long(50_000), links: [], created: '', updated: '' }], refs: [], cites: [] },
+  } as unknown as Project);
+  eq('L2 kept texts end with a whole character', [p.alts?.[0].text.length, p.translations?.[0].text.length, p.research?.notes[0].text.length], [49_999, 49_999, 49_999]);
+  eq('L3 an alternate edited', [updateAltText(p, 'al', long(50_000) + 'y'), updateAltText(p, 'al', 'z' + long(49_999)), p.alts?.[0].text.length], [false, true, 49_999]);
+  eq('L4 a footnote', cleanFootNote({ id: 'n', text: long(1000) })?.text.length, 999);
+  eq('L5 a piece around a found word', excerpt('😀ab😀', 2, 3, 1), ['…', 'a', 'b…']);
+}
+
+// ---- pieces for drawing, export and printing
+{
+  const n = { id: 'n', text: 'x' };
+  const runs = (spans: Span[]) => wholeRuns('a😀b', spans).map((r) => `${r.t}${r.f.bold ? '*' : ''}${r.f.fn ? '¹' : ''}`);
+  eq('P1 a footnote on an emoji (either half): the whole emoji has it', [runs([{ s: 2, e: 3, k: 'footnote', n }]), runs([{ s: 1, e: 2, k: 'footnote', n }])], [['a', '😀¹', 'b'], ['a', '😀¹', 'b']]);
+  eq('P2 a style to the middle of an emoji goes by its first half', [runs([{ s: 0, e: 2, k: 'bold' }]), runs([{ s: 2, e: 4, k: 'bold' }]), runs([{ s: 2, e: 3, k: 'bold' }])], [['a😀*', 'b'], ['a😀', 'b*'], ['a😀b']]);
+  eq('P3 back from the pieces: the footnote after the emoji', fromRuns(wholeRuns('a😀b', [{ s: 2, e: 3, k: 'footnote', n }])), [{ s: 2, e: 3, k: 'footnote', n }]);
+  const p = { ...newProject(), blocks: [B('a', 'a😀b')], textMarks: [{ blockId: 'a', start: 2, end: 3, kind: 'footnote' as const, note: n }, { blockId: 'a', start: 0, end: 2, kind: 'bold' as const }] };
+  eq('P4 Final Draft keeps the emoji', parseFdx(fdx(p)).blocks.map((x) => x.text), ['a😀b']);
+  for (const lead of ['', 'x']) {
+    const t = lead + '😀'.repeat(300);
+    const at = findSplit(t, 0, 61, 3, true)?.at ?? 0;
+    eq(`P5 a page break in a long row of emoji (${lead || 'none'} before)`, [at > 0, inPair(t, at)], [true, false]);
+  }
+  eq('P6 slices of formatting stay as they were', sliceSpans([{ s: 0, e: 4, k: 'bold' }], 1, 3), [{ s: 0, e: 2, k: 'bold' }]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nAll emoji tests passed');
+if (fails) process.exit(1);

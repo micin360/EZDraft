@@ -28,7 +28,7 @@ import { MORE_TEXT, pageRules, type DualPlace, type Pagination } from './paginat
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
-import { groupMarks, sliceSpans, toRuns } from './textmarks';
+import { groupMarks, sliceSpans, wholeRuns } from './textmarks';
 import { FN_CLASS, runNodes } from './formatdom';
 import { formatDate, formatDay } from './identity';
 import { isOmittedHeading, type SceneInfo } from './scenes';
@@ -361,7 +361,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         const page = pageAt(p);
         const el = div('el');
         const spans = sliceSpans(fmt.get(b.id) ?? [], from, to);
-        el.append(...runNodes(toRuns(b.text.slice(from, to), spans)));
+        el.append(...runNodes(wholeRuns(b.text.slice(from, to), spans)));
         el.dataset.type = b.type;
         const marks = Array.from(el.querySelectorAll<HTMLElement>(`.${FN_CLASS}`));
         spans

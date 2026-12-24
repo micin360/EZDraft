@@ -8,6 +8,7 @@
 import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
 import { CONFLICT_LIMITS, ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
+import { clipText } from './shorttext';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -432,7 +433,7 @@ function deletedLabel(col: string, was: unknown, field: string): string {
   const name = raw.replace(/\s+/g, ' ').trim();
   const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
   const sub = /^replies\[/.test(field) ? 'odpověď' : /^comments\[/.test(field) ? 'komentář' : col === 'bseq' ? SEQ_FIELDS[f] ?? f : FIELD_NAMES[f] ?? f;
-  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${name.slice(0, 59)}…` : name}“` : ''} · ${sub}`;
+  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${clipText(name, 59)}…` : name}“` : ''} · ${sub}`;
 }
 
 /**
@@ -633,7 +634,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Citace ve scénáři · ${sub}`;
     case 'wtask': {
       const t = p.work?.tasks.find((x) => x.id === pl.item)?.text ?? '';
-      return `Úkol${t ? ` „${t.length > 40 ? t.slice(0, 40) + '…' : t}“` : ''} · ${sub}`;
+      return `Úkol${t ? ` „${t.length > 40 ? clipText(t, 40) + '…' : t}“` : ''} · ${sub}`;
     }
     case 'wst':
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;

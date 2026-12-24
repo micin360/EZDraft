@@ -30,6 +30,7 @@ import {
   uid,
   ACT_COLORS,
 } from './types';
+import { clipText } from './shorttext';
 
 /** The episode's lane with the cards taken from the season (fixed id: two devices adding it make one). */
 export const SEASON_LANE = 'season';
@@ -179,7 +180,7 @@ function conflictOf(beat: string, field: 'title' | 'text', kept: string, other: 
     state: 'open',
     kind: 'value',
     place,
-    ...(fits ? { kept, other } : { kept: kept.slice(0, CONFLICT_LIMITS.value), cut: true as const }),
+    ...(fits ? { kept, other } : { kept: clipText(kept, CONFLICT_LIMITS.value), cut: true as const }),
     at: new Date(who.now ?? Date.now()).toISOString(),
     ...(who.by ? { by: who.by } : {}),
   };
@@ -258,7 +259,7 @@ function seasonSide(own: Project, ep: Project, s: SeasonData, link: EpisodeLink,
 }
 
 function episodeSide(own: Project, season: Project, link: EpisodeLink, who: Who, out: ExchangeResult, found: MergeConflict[]) {
-  const name = season.meta.title.trim().slice(0, 200);
+  const name = clipText(season.meta.title.trim(), 200);
   if (link.name !== name) {
     link.name = name;
     out.changed = true;

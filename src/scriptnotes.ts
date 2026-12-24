@@ -17,7 +17,7 @@ import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
-import { iso, stripInvisible } from './shorttext';
+import { iso, stripInvisible, clipText } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
 
@@ -385,7 +385,7 @@ export class ScriptNotes {
     if (this.orphans.has(n.id)) top.append(h('span', 'sn-badge warn', 'Řádek smazán'));
     else if (this.changedText.has(n.id)) top.append(h('span', 'sn-badge warn', 'Text se změnil'));
     item.append(top);
-    if (n.quote) item.append(h('blockquote', 'sn-quote', n.quote.length > 180 ? n.quote.slice(0, 180) + '…' : n.quote));
+    if (n.quote) item.append(h('blockquote', 'sn-quote', n.quote.length > 180 ? clipText(n.quote, 180) + '…' : n.quote));
     if (n.text) item.append(h('div', 'sn-text', n.text));
     item.append(h('div', 'sn-meta', [n.author || 'Anonym', formatDate(n.created)].filter(Boolean).join(' · ')));
 

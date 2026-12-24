@@ -100,6 +100,15 @@ export function stripInvisible(s: string): string {
   return out;
 }
 
+/** At most `max` code units of a text, never half of an emoji at the end (#614). */
+export const clipText = (s: string, max: number): string => (s.length <= max ? s : s.slice(0, /[\ud800-\udbff]/.test(s[max - 1] ?? '') && /[\udc00-\udfff]/.test(s[max]) ? max - 1 : max));
+
+/**
+ * Halves of an emoji standing alone (an older damage, a file) as „�“, as any writing to UTF-8 makes them – the same
+ * length, everything else untouched. A shared text must hold what the others get; encodeURIComponent throws on them.
+ */
+export const wellFormed = (s: string): string => s.replace(/[\ud800-\udfff]/gu, '\ufffd');
+
 interface Segmenter {
   segment(s: string): Iterable<{ segment: string }>;
 }
@@ -159,7 +168,7 @@ export function clipGraphemes(s: string, max: number): string {
  * A path or a file name as shown or saved: control characters removed (not turned into spaces) and the
  * invisible ones of stripInvisible – a name can't pretend another extension or folder.
  */
-export const stripHidden = (s: string): string => stripInvisible(s.replace(CONTROLS, ''));
+export const stripHidden = (s: string): string => stripInvisible(wellFormed(s).replace(CONTROLS, ''));
 
 /** Characters of a text as the user sees them. */
 export const graphemeCount = (s: string): number => (s.length ? graphemes(s).length : 0);
@@ -172,7 +181,7 @@ export function cleanShortText(s: string, max: number): string {
   // A huge text (a pasted book, a crafted file) is cut first: far more than can ever be kept.
   const limit = max * UNITS_PER_CHAR * 4;
   if (s.length > limit) s = s.slice(0, /[\uD800-\uDBFF]/.test(s[limit - 1]) ? limit - 1 : limit);
-  const one = stripInvisible(s.replace(CONTROLS, ' ')).replace(/\s+/g, ' ').trim();
+  const one = stripInvisible(wellFormed(s).replace(CONTROLS, ' ')).replace(/\s+/g, ' ').trim();
   // Clipping may end on a joiner (code points without Intl.Segmenter): stripped once more.
   return stripInvisible(clipGraphemes(one, max)).trim();
 }

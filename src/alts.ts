@@ -21,6 +21,7 @@ import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, c
 import { stableStringify } from './cloud/engine';
 import { groupMarks, sameSpans, shiftMany, spansRecord, type Span } from './textmarks';
 import type { SceneInfo } from './scenes';
+import { clipText } from './shorttext';
 
 /** Shortcuts (tooltips, the File menu, the palette). */
 export const ALT_KEYS = { save: 'Ctrl+Shift+L', next: 'Ctrl+Shift+.', prev: 'Ctrl+Shift+,' } as const;
@@ -134,7 +135,7 @@ export function promoteAlt(p: Project, block: MarkedBlock, altId: string, now = 
  */
 export function updateAltText(p: Project, id: string, text: string): boolean {
   const rec = p.alts?.find((a) => a.id === id);
-  const t = text.slice(0, ALT_TEXT_MAX);
+  const t = clipText(text, ALT_TEXT_MAX);
   if (!rec || rec.text === t) return false;
   const fm = rec.fm ? shiftMany(rec.fm, rec.text, t) : undefined;
   rec.text = t;
@@ -148,7 +149,7 @@ export function updateAltText(p: Project, id: string, text: string): boolean {
  */
 export function keepEdit(p: Project, gone: Pick<Alt, 'b' | 'type'> & Partial<Pick<Alt, 'text' | 'fm'>>, text: string, now = Date.now(), id = uid()): Alt | null {
   if (!text.trim()) return null;
-  const t = text.slice(0, ALT_TEXT_MAX);
+  const t = clipText(text, ALT_TEXT_MAX);
   // Its formatting and footnotes (#359): as the gone alternate had them, moved with the typing.
   const fm = gone.fm && gone.text !== undefined ? shiftMany(gone.fm, gone.text, t) : undefined;
   const own = altsFor(p, gone.b);
