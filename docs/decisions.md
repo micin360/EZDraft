@@ -920,6 +920,18 @@ Vlastní sdílený projekt uložený v počítači má mezi okny jedné aplikace
 
 **Alternativa z „Obojí“:** když se u téhož konfliktu později zvolí „Z větve“, odebere se jen alternativa z větve stejného názvu se stejným typem, textem i formátováním, jaké má odstavec ve scénáři. Upravená, z jiné větve nebo při dvou větvích stejného názvu zůstane. Zpět vrátí obojí.
 
+**D-219 – Alternativa přepnutá oběma zároveň: ve scénáři je jedno znění, druhé zůstane mezi alternativami; doplňuje D-200 a D-172** · 2026-12-24 · platí (issue #619, rozhodnuto za vlastníka v samostatném režimu; pravidla Firestore beze změny) · `src/cloud/paragraphs.ts`, `src/cloud/engine.ts`, `src/alts.ts`, `src/cloud/overwrites.ts`, `src/cloud/controller.ts`, `src/main.ts` · issue #619
+**Proč:** převzetí alternativy smazalo znaky odstavce a vložilo nové; dvě současná převzetí se proto slila do jednoho textu („… VERZE-A VERZE-A“) a odložené znění bylo mezi alternativami dvakrát.
+**Co platí:**
+- **Oba přepnou na totéž:** text je ve scénáři jednou a odložené znění mezi alternativami jednou. Dopsal-li kdo do převzaté verze něco hned po přepnutí, slučuje se to po znacích.
+- **Každý na jinou alternativu:** ve scénáři je na všech zařízeních stejná z nich, druhá (i s tím, co do ní její autor stihl napsat) je zase mezi alternativami. Nikdy se nespojí dvě znění do jednoho odstavce. Kdo o své přepnutí přišel, dostane jednou hlášku, kde jeho verze je.
+- **Jeden přepne, druhý do odstavce píše:** slova patří ke znění, do kterého byla napsána – k odložené alternativě, a když je mezitím zpátky ve scénáři, do scénáře. Pisatel dostane hlášku. Není-li to znění kam zapsat (alternativa mezitím upravená nebo zahozená), je text v „Konflikty sloučení“.
+- **Jeden přepne, druhý odstavec přesune:** přepnutí platí i na novém místě; co druhý mezitím dopsal, je u odložené verze. Druh odstavce jde s textem, který vyhrál, záznam o něm nevzniká.
+- **Zpět** toho, kdo přepnul, vrátí jen jeho krok; přepnul-li kolega totéž, bere si zpět i odloženou verzi, aby nebyla dvakrát.
+**Jak:** převzatá alternativa je nový sdílený text odstavce, ne nové znaky ve starém; ze dvou platí jeden podle pravidel Yjs. Obě změny v seznamu alternativ jdou ve stejné aktualizaci. K záznamu v mapě `pd` (D-200) přibylo, který text byl odložen (`o`) a popis přepnutí (`s`: čísla znaků, otisky, druh, místo mezi alternativami, čas, id odložené alternativy a popisek větve, ze které je) – **žádný text projektu**. Alternativy odložené dvěma zařízeními mají každá svůj záznam a stejné znění se jen ukazuje jednou; systém žádnou nemaže, smazat ji může jen člověk (převzetím, zahozením).
+**Limity:** přesunou-li odstavec zároveň oba a jeden z nich ho i přepne, zůstane jedna kopie a druhé znění je v „Konflikty sloučení“ (D-200). Slova napsaná do vrácené alternativy ve chvíli, kdy ji druhý bere znovu do scénáře, mohou být po čtvrt minutě v „Konflikty sloučení“ místo u ní. Na zařízení jen pro čtení se znění, které je právě ve scénáři, může ukázat i mezi alternativami, dokud ho tam souběžné přepnutí nechalo.
+**Formát:** ano – úroveň 43 (mapa `pd` sdíleného dokumentu: pole `o` a `s`).
+
 **D-221 – Titulní strana ve FDX: polohu drží prázdné odstavce podle tištěné strany, výška podle Letteru** · 2026-12-24 · platí (issue #622, samostatný režim; **upřesňuje D-162**) · `src/fdxtitle.ts`, `src/fdx.ts` · issue #622
 
 **Rozložení:** Final Draft nemá pro titulní stranu polohu ani pole. Export proto píše prázdné odstavce tak, aby údaje stály jako na tištěné straně (`titlepage.css`): 14 řádků nad názvem (chybějící název nechá svůj řádek prázdný), mezi údaji 1 řádek, před titulkem 4, kontakty dole. Pravý kontakt a datum jsou nad levým kontaktem; vedle sebe by šly jen tabulátorem v jednom odstavci a zpětný import by je spojil.
