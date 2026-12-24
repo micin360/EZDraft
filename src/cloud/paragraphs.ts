@@ -1131,6 +1131,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return { left, text: now, spans: tidy(out, now.length) };
   };
 
+  /** The same words put away as another alternate too (#619: shown once, taken in as one): as if `e` had said where they went. */
+  const alike = (e: Entry, id: string): Entry[] =>
+    [...(byId.get(id) ?? [])].map((key) => known.get(key)!.e!).filter((x) => x.a === 1 && x.h === e.h && total(x.r) === total(e.r)).map((x) => ({ ...x, r: e.r, k: e.k }));
   /**
    * The text `e` threw away, taken in again since (`e.n`), written into and put away once more (#619): as if `e` had
    * thrown away that one – its characters by the ids they have in `e`.
@@ -1454,7 +1457,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const lives = (e: Entry) => !!e.n && !!spot(...idAt(e.n, 0)!);
     // (First those that name the very text that was here.)
     const named = thrown && s.y ? list.filter((x) => x.o === s.y && near(x)) : [];
-    const e = named.find(lives) ?? named[0] ?? list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
+    const found = named.find(lives) ?? named[0] ?? list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
+    const twins = thrown && !lostKey && found?.a === 1 && found.s && found.r.length ? alike(found, s.id) : [];
+    const e = twins.length && !lives(found) && !doc.getMap('alt').has(found.s!.p ?? '') ? twins.find(lives) ?? found : found;
     // (What someone else wrote is told by their device; not heard of from it for a while, by this one.)
     const late = Date.now() - s.at > LATE_MS;
     const may = (client: number) => late || isOwn(client);
@@ -1745,7 +1750,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (thrown && e) {
       const alts = doc.getMap<string>('alt');
       const list = [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1));
-      for (const by of [e, ...putAgain(e, s.id)]) for (const [id, raw] of list) {
+      for (const by of [e, ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of list) {
         const a = obj(raw);
         if (a?.b !== s.id || (valueHash(str(a.text)) !== by.h && a.text !== text)) continue;
         if (!into('alt', id, a, by)) return wait();
