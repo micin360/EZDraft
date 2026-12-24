@@ -349,11 +349,14 @@ const DRIVE_DAMAGED_RETRY_MS = 5 * 60_000;
  * the device is replaced by it and it is never replaced automatically – unsent changes wait.
  */
 export class DriveDamaged extends Refused {
-  constructor(when: 'open' | 'deliver') {
+  /** `other`: opened, and it is readable JSON of something else (#659). */
+  constructor(when: 'open' | 'other' | 'deliver') {
     super(
       when === 'open'
         ? `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
-        : `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
+        : when === 'other'
+          ? `Soubor na Google Disku jde přečíst, ale není platný projekt EZDraftu (nejspíš ho přepsal jiný program). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
+          : `Soubor projektu na Google Disku není platný projekt (je poškozený, prázdný, nebo ho přepsal jiný program) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
       DRIVE_DAMAGED_RETRY_MS,
       'soubor na Google Disku je poškozený – změny čekají v zařízení',
     );
@@ -1621,6 +1624,14 @@ function tryParse(s: string): Project | null {
     return parse(s);
   } catch {
     return null;
+  }
+}
+function isJson(s: string): boolean {
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
   }
 }
 /** One damaged content of one file (asked once each). */
@@ -4583,7 +4594,7 @@ export class ProjectStore {
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
       } else if (damaged) {
-        throw new DriveDamaged('open');
+        throw new DriveDamaged(isJson(r.content) ? 'other' : 'open');
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content, a))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
