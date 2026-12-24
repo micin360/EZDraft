@@ -192,12 +192,12 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   for (const p of pages) {
     p.forEach((l, i) => {
       const t = l.text.length > SHORT ? '' : withoutMarks(l.text.trim());
-      if (!t || /\d/.test(t) || !isAllCaps(t) || !exact.has(plainOf(t))) return;
+      if (!t || !isAllCaps(cueName(t).replace(/\bMc(?=\p{Lu})/gu, 'MC')) || !exact.has(plainOf(t))) return;
       const c = cues.get(plainOf(t)) ?? { all: 0, said: 0 };
       c.all++;
-      // Right under it a line of its own – not another header, a number of the page or a name.
+      // Right under it a line of its own – not another header, a number of the page or a heading; a parenthetical always is.
       const next = p[i + 1] && !p[i + 1].gap ? withoutMarks(p[i + 1].text.trim()) : '';
-      if (next && !isNumber(next) && !heading(next) && !((count.get(keyOf(next)) ?? 0) >= used * 0.5)) c.said++;
+      if (next.startsWith('(') ? !noise(next) : next && !isNumber(next) && !noise(next) && !heading(next) && !((count.get(keyOf(next)) ?? 0) >= used * 0.5)) c.said++;
       cues.set(plainOf(t), c);
     });
   }
