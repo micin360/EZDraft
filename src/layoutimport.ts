@@ -146,11 +146,15 @@ const FULL_DATE = new RegExp(`\\d{1,4}\\s?[./-]\\s?\\d{1,2}\\s?[./-]\\s?\\d{1,4}
 const TIME_UNIT = 'den|day|noc|night|týden|week|měsíc|month|rok|year|hodina|hour';
 /** A numbered day of the story, never a header: "DEN 1", "3. TÝDEN", "1. září". */
 const DAY = new RegExp(`^(?:(?:${TIME_UNIT})\\s\\d+|\\d+\\.?\\s(?:${TIME_UNIT}|${MONTH})|${MONTH}\\s\\d{1,2})[.:]?$`, 'iu');
-const PART_NAME = 'scéna|scene|obraz|záběr|shot|sekvence|sequence|act|akt|dějství|jednání|část|part|kapitola|chapter|epizoda|episode|díl';
+const PART_NAME = 'scéna|scene|obraz|záběr|shot|sekvence|sequence|act|akt|dějství|jednání|část|part|kapitola|chapter|epizoda|episode|díl|level|úroveň|mise|mission|výstup|skeč|sketch|blok|panel|kolo|round|pokus|take|sc\\.|obr\\.';
 /** A numbered part of the script, never a header: "SCÉNA 5", "12. OBRAZ", "ACT 2". */
 const PART = new RegExp(`^(?:\\d+[A-Z]?\\.?\\s*)?(?:${PART_NAME})(?:\\s*(?:č\\.\\s*)?\\d+[A-Z]?)?[.:]?$`, 'iu');
 /** Numbers of the story within a line, never a page: "DEN 5 – RÁNO", "Praha, 1. září", "1. 9.", "7:00". */
-const STORY_NUMBER = new RegExp(`(?<!\\p{L})(?:${TIME_UNIT}|${PART_NAME})\\s*(?:č\\.\\s*)?\\d+|(?<!\\d)\\d+\\.?\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L}|\\s*\\d)|(?<!\\p{L})${MONTH}\\s\\d{1,2}(?!\\d)|\\d{1,2}:\\d{2}|(?<!\\d)\\d{1,2}\\.\\s?\\d{1,2}\\.`, 'giu');
+const STORY_NUMBER = new RegExp(`(?<!\\p{L})(?:${TIME_UNIT}|${PART_NAME})\\s*(?:č\\.\\s*)?\\d+|(?<!\\d)\\d+\\.\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L})|(?<!\\d)\\d+\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L}|\\s*\\d)|(?<!\\p{L})${MONTH}\\s\\d{1,2}(?!\\d)|\\d{1,2}[:.]\\d{2}(?!\\d)|(?<!\\d)\\d{1,2}\\.\\s?\\d{1,2}\\.`, 'giu');
+/** A short sentence ("Tma.", "Je ticho.") or a place with its time ("KUCHYŇ - DEN"): the script's, however often it repeats. */
+const SCRIPT_LINE = /^\p{L}+(?:\s\p{L}+){0,5}[.!?…]$|\s[-–—]\s(?:den|noc|ráno|večer|odpoledne|soumrak|úsvit|day|night|morning|evening|afternoon|dusk|dawn|later|continuous)\.?$/iu;
+/** One word and a number („LEVEL 3“): a header only when the word is the script's title or a page's. */
+const WORD_NUMBER = /^(\p{L}[\p{L}'’-]*)\s\d+[A-Z]{0,2}$/u;
 const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
 
 /**
@@ -175,7 +179,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const plainOf = (t: string) => t.toUpperCase().replace(COLOURS, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
   const dated = (t: string) => t.search(FULL_DATE) >= 0;
   /** What repeats: the text without its numbers, dates and colours; '' = never a header. */
-  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || dated(t)) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || DAY.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || (dated(t) ? 'DATE' : ''));
+  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || dated(t)) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || DAY.test(t) || SCRIPT_LINE.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || (dated(t) ? 'DATE' : ''));
   const count = new Map<string, number>();
   const zone = pages.map((p) => p.map((l, i) => (i < EDGE || i >= p.length - EDGE ? own(l.text) : '')));
   for (const z of zone) for (const k of new Set(z.map((t) => t && keyOf(t)))) if (k) count.set(k, (count.get(k) ?? 0) + 1);
@@ -195,8 +199,15 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const n = w === undefined ? null : /\d+/.exec(w);
     return n ? Number(n[0]) : null;
   };
+  // Words of the first page (its title) – not those with a number beside them.
+  const titled = new Set((pages[0] ?? []).flatMap((l) => (l.text.length > SHORT || /\d/.test(l.text) ? [] : (l.text.toUpperCase().match(/\p{L}+/gu) ?? []))));
+  const numberedWord = (t: string) => {
+    const word = WORD_NUMBER.exec(t)?.[1].toUpperCase();
+    return word !== undefined && !titled.has(word) && !/^(?:PAGE|PG|STRANA|STR|LIST)$/.test(word);
+  };
   /** Every number of a header line, a date's aside – also „Page 7 of 120“, „- 7 -“. „1. KUCHYŇ“ is a numbered text, not a page. */
   const numbersOf = (line: string): number[] => {
+    if (numberedWord(line)) return [];
     const t = line.replace(FULL_DATE, ' ').replace(STORY_NUMBER, ' ').trim().replace(/^\d+\.\s+(?=.*\p{L})/u, '. ');
     return [...t.matchAll(/(?<!\d|\p{L}\p{L})\d+(?=[A-Z]{0,2}(?![\p{L}\d]))/gu)].map((m) => Number(m[0])).filter((n) => used >= 1000 || n < 1000);
   };
@@ -269,7 +280,8 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   };
   // A lone number is a page's where at least half of the pages have their number at that edge, alone or in a header
   // (page 1 often has none), and it goes between the numbers of the pages around – close to them, or with a gap to the
-  // script. In a script of up to three pages: the page's own order or a gap, at the bottom both (a line that is a number follows its cue without a gap).
+  // script. In a script of up to three pages: the page's own order (a title page aside), at the bottom with a gap (a line that is a number
+  // follows its cue without one); a single page of a PDF may have any number with a gap.
   type PageNo = { no: number; letter: boolean } | null;
   const series = (step: 1 | -1): PageNo[] =>
     zone.map((z) => {
@@ -282,7 +294,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const isPage = (t: string, p: number, i: number, step: 1 | -1): boolean => {
     const no = numberIn(t)!;
     const gap = !!pages[p][step === 1 ? i + 1 : i]?.gap;
-    if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || gap : no === p + 1 && gap);
+    if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || (p > 0 && no === p) || (used === 1 && !strict && gap) : (no === p + 1 || (p > 0 && no === p)) && gap);
     // The same distance from the page's order as on most pages around (up to 3 at each side).
     const around = [-1, 1].flatMap((dir) => {
       const xs: number[] = [];
@@ -319,7 +331,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const title = pi === 0 && !p.some((l) => heading(withoutMarks(l.text.trim())));
     const first = zone[pi][0] ?? '';
     // Its first line may be a revision header all the same (an extract starting within a scene).
-    const revised = title && isRevision(first, count.get(keyOf(first)) ?? 1);
+    const revised = !strict && title && isRevision(first, count.get(keyOf(first)) ?? 1);
     let number: number | null = null;
     const peel = (from: number, step: 1 | -1) => {
       let here = false;
@@ -328,7 +340,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
         const no = numberIn(t);
         if (isNumber(t)) {
           // One page number, alone or in a header: another one is the script's, unless the page says the same at both edges.
-          if (here || (number !== null && number !== no && !twoNumbers) || !(number === no || isPage(t, pi, i, step))) return;
+          if (here || (number !== null && number !== no && !twoNumbers) || !((number === no && (twoNumbers || atEdge[step])) || isPage(t, pi, i, step))) return;
           out.add(i);
         } else if (title ? revised && isRevision(t, 1) : isHeader(pi, i, step, here)) out.add(i);
         else if (!noise(t)) return;
@@ -370,7 +382,8 @@ function outsideText(pages: readonly (readonly { text: string; y?: number }[])[]
   const back = pages.map((p, i) => {
     const a = area[i];
     const out: number[] = [];
-    if (!a) return out;
+    // Nothing else on the page: what stands within the text area both ways.
+    if (!a) return [...found[i]].filter((k) => p[k].y !== undefined && inText(p[k].y!, 1) && inText(p[k].y!, -1));
     for (const side of [1, -1] as const) {
       const mine = [...found[i]].filter((k) => p[k].y !== undefined && (side === 1 ? p[k].y! > a.top : p[k].y! < a.bottom)).sort((x, y) => (x - y) * side);
       const first = mine.findIndex((k) => inText(p[k].y!, side));
