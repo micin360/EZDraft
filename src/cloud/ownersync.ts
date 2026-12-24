@@ -64,7 +64,8 @@ export function decideOwnerOf(
 }
 
 /**
- * As decideOwnerOf, also over `loaded` – the work print of the project as it was loaded into this window: when
+ * As decideOwnerOf, also over `loaded` – the work print of the project as it was loaded into this window (or as its live
+ * copy was made or left here): when
  * that is the shared state, only what was typed here since differs (e.g. right after editing was taken over from
  * another window, D-203) and goes to the shared project – never into a conflict copy.
  */

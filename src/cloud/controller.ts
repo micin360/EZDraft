@@ -967,6 +967,14 @@ export class CloudController {
     if (this.canSend) {
       s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       s.pushData(this.host.project());
+      // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203).
+      if (this.info?.role === 'owner' && !this.info.local) {
+        try {
+          this.loadedPrint = workPrint(s.peek(this.host.project()));
+        } catch {
+          this.loadedPrint = null;
+        }
+      }
     }
     this.session = null;
     this.sessionLoads = -1;
