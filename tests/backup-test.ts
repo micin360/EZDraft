@@ -1470,6 +1470,17 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('#584 bez zámků, odhlášení: jedna kopie, starší stav pryč', [await K.b.keepAndLeave(own), aside, ls.getItem(LEGACY_KEY)], ['ok', ['uC: Odpojená 2'], null]);
 }
 {
+  // Its account known only after the start: not offered then, so not replaced by the next project either
+  const { ls, win } = device();
+  ls.setItem(LEGACY_KEY, JSON.stringify(bk('Odpojená', memory, { owner: 'uA' })));
+  let who: string | null = null;
+  const aside: (string | null)[] = [];
+  const S = win('s', undefined, { noLocks: true, account: () => who, keepAside: async (d) => (aside.push(titleOf(d)), true) });
+  await S.b.start();
+  who = 'uA';
+  eq('#584 bez zámků, přihlášení až po startu: odložená, ne přepsaná', [await S.b.write(bk('Jiný')), aside, await S.b.write(bk('Moje', memory, { owner: 'uA' })), await S.b.write(bk('Další')), aside.length], ['ok', ['Odpojená'], 'ok', 'ok', 1]);
+}
+{
   // Only a project without a file can be a colleague's; the old single key is never removed as superseded
   eq('#584 záloha souboru patří všem', describe('x', bk('S', { kind: 'local', dir: 'C:/P', file: 'a.aidraft.json' }, { guestPid: 'pHost' })).owner, null);
   const mk = (id: string, at: number) => {

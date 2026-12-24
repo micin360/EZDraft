@@ -1400,7 +1400,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
   const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: cloud.copyOwner ? 'Projekt kolegy' : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -4051,6 +4051,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     const fromKey = versionProj();
     const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
     if (ok && still()) {
+      cloud.setCopyOwner(null); // the user's own file from now on (D-204)
       setDirty(false);
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.

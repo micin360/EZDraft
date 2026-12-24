@@ -561,8 +561,12 @@ export class WindowBackups {
   /** Without (working) Web Locks: the single key, as before – this window continues in it. */
   private single(): Taken | null {
     const data = parseBackup(this.get(LEGACY_KEY));
+    this.singleOwn = !!data && !this.foreign(describe(LEGACY_ID, data));
     return data && !this.foreign(describe(LEGACY_ID, data)) ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
   }
+
+  /** The single key holds what this window restored or wrote – else a colleague's project in it was never offered here (D-204). */
+  private singleOwn = false;
 
   /** What is told (#66); unreadable = nothing. */
   private toldMap(): Record<string, number> {
@@ -875,14 +879,15 @@ export class WindowBackups {
     if (!this.o.storage) return 'off';
     const json = JSON.stringify(data);
     if (!this.supported) {
-      // Work of another account in the single key that is nowhere else (D-204): moved among its copies, never
-      // replaced – with no room there this backup isn't written.
+      // Work of another account in the single key that is nowhere else (D-204; also of this one, signed in only after
+      // the start, when it could not be offered): moved among its copies, never replaced – with no room there this backup isn't written.
       const old = this.o.account ? parseBackup(this.get(LEGACY_KEY)) : null;
-      if (old?.owner && !old.guestPid && this.foreign(describe(LEGACY_ID, old))) {
+      if (old?.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old)))) {
         if (!(await this.o.keepAside?.({ ...old, owner: old.owner }).catch(() => false))) return 'quota';
         if (epoch !== this.epoch) return 'off';
       }
       if (!this.put(LEGACY_KEY, json)) return 'quota';
+      this.singleOwn = true;
       // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
       if (this.failed) this.hint(LEGACY_ID);
       return 'ok';

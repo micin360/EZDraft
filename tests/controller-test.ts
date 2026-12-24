@@ -3459,6 +3459,23 @@ async function colleagueChange(edit: (cp: Project) => void) {
   await wait(20);
   eq('#584: the shared copy not stored – the keeper knows', [closed, kept[kept.length - 1].pid, kept[kept.length - 1].stored], [5, 'pG584e', false]);
   closed = 3;
+  // The shared project could not be shown over what is here: its backup never joins it again (it would be replaced)
+  cu.setUser(A);
+  await openGuest('pG584f');
+  const flags = ctrl as unknown as { remoteApplyFailed: boolean; sharedGone(pid: string, uid: string, own: boolean, title: string, showing: boolean, still: () => boolean): Promise<void> };
+  flags.remoteApplyFailed = true;
+  eq('#584: not following the shared project – not joined by its backup', [ctrl.isGuest, ctrl.shownGuestPid], [true, null]);
+  await ctrl.leave();
+  // Sharing ended: the version kept of a colleague's project is the account's, of an own one (opened by its link) everybody's
+  const owners: (string | null)[] = [];
+  for (const role of ['editor', 'owner'] as const) {
+    const pid = `pG584gone${role}`;
+    await cacheShare(pid, role);
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+    await flags.sharedGone(pid, 'u1', false, '', false, () => true);
+    owners.push(ctrl.copyOwner);
+  }
+  eq('#584: sharing ended – whose the kept version is', owners, ['u1', null]);
   // An own project (also shared) stays as it is
   cu.setUser(A);
   local = sharedProject();

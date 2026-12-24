@@ -489,6 +489,8 @@ export class CloudController {
   private shownGuest: string | null = null;
   /** The colleague's project the shown content belongs to (its backup joins it again); null = the content is another project's. */
   get shownGuestPid(): string | null {
+    // What is shown could not follow the shared project and has no copy: joined again, it would be replaced.
+    if (this.remoteApplyFailed || this.newerCopyFailed) return null;
     return this.isGuest && this.shownGuest && this.info?.pid === this.shownGuest ? this.shownGuest : null;
   }
   get copyOwner(): string | null {
@@ -1643,7 +1645,7 @@ export class CloudController {
     if (kept && still()) {
       try {
         this.host.keepUnsaved(kept, name, showing);
-        this.guestOwner = uid; // still the account's only (D-204)
+        this.guestOwner = cached?.role === 'owner' ? null : uid; // a colleague's: still the account's only (D-204)
         shown = true;
       } catch {
         /* stays stored in gone:<pid> */
