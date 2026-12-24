@@ -212,6 +212,8 @@ interface Merge {
   cut: number[];
   /** Characters written here again for ones of `e.r` (split and joined back): which. */
   same: Map<string, number>;
+  /** The ones `apply` wrote where the others are now. */
+  done: Set<string>;
   fmt: Map<number, Record<string, unknown>>;
 }
 
@@ -655,7 +657,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     });
   };
   const mergeOf = (s: Shot, e: Entry): Merge => {
-    const out: Merge = { put: new Map(), cut: [], same: new Map(), fmt: new Map() };
+    const out: Merge = { put: new Map(), cut: [], same: new Map(), done: new Set(), fmt: new Map() };
     // Characters taken away from here and brought back (split and joined again): they are the ones the other one had.
     // Taken to a place that is gone without a word: not known to be deleted, never cut out. (Taken away from here
     // after they were back: deleted.)
@@ -910,6 +912,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!it) break;
         if (it.content instanceof Y.ContentString) {
           w.set(o.yt, [...(w.get(o.yt) ?? []), [o.put.c, o.put.k, o.put.s.length, k]]);
+          for (let i = 0; i < o.put.s.length; i++) m.done.add(`${o.put.c}:${o.put.k + i}`);
           break;
         }
         k = it.id.clock + it.length;
@@ -1404,7 +1407,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       // (One written here again for a character the other one had was put nowhere: it stays, or `settle` takes it.)
       // (Of a text written over there the other one has none: they go too.)
       const stands = (c: number, k: number) => !e?.n || !m?.same.has(`${c}:${k}`);
-      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j)) ids.push([p.c, p.k + j]);
+      // (Put in here before, by another device now also where the others are: which of the two stays is for `settle` to
+      // say – this one may have been moved on, and there the other one is the second copy.)
+      const { root, list } = copies();
+      const chosen = (c: number, k: number) => {
+        const key = `${c}:${k}`;
+        if (root(key) === key || m?.done.has(key)) return true;
+        const at = alive(c, k);
+        if (!at || !(list.get(root(key)) ?? []).map((x) => alive(...x)).some((x) => !!x && !(x.c === at.c && x.k === at.k))) return true;
+        marked = true;
+        return false;
+      };
+      for (const p of s.run) for (let j = 0; j < p.s.length; j++) if (unread(e, p.c, p.k + j) && (all || may(p.c)) && stands(p.c, p.k + j) && chosen(p.c, p.k + j)) ids.push([p.c, p.k + j]);
       if (erase(ids)) wrote = true;
     };
     const taken = e && (!thrown || asItWas) ? newNotes(s, e) : [];
