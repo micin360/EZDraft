@@ -1101,6 +1101,7 @@ export class SyncEngine {
     const renew: Y.Map<unknown>[] = [];
     let index: NoteIndex | undefined;
     const unite: { yt: Y.Text; copy: Span[] }[] = [];
+    const values: (() => unknown)[] = [];
     const records = new Map<string, string>();
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
@@ -1117,6 +1118,16 @@ export class SyncEngine {
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
       else if (a === b) {
         dup.push(i);
+        // Its values too (#577): one only the copy has goes onto the kept one, another one into the conflict list.
+        for (const key of ['synopsis', 'type', 'color', 'dual'] as const) {
+          const [k, c] = [kept.get(key), (m as Y.Map<unknown>).get(key)];
+          if (c === undefined || c === k) continue;
+          if (k === undefined) values.push(() => kept.get(key) === undefined && void kept.set(key, c));
+          else if (typeof k === 'string' && typeof c === 'string') {
+            const place = { col: 'blocks', item: id, field: key };
+            records.set(valueConflictId('value', place, k, c), stableStringify({ kind: 'value', place, kept: k, other: c, at: new Date().toISOString() }));
+          }
+        }
         const kt = kept.get('text');
         index ??= noteIndex(this.doc);
         const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
@@ -1131,6 +1142,7 @@ export class SyncEngine {
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
+      for (const f of values) f();
       for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
       for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
@@ -1218,6 +1230,13 @@ export class SyncEngine {
           if (paras && meta !== undefined && b.synopsis && meta.split('\u0000')[1] !== b.synopsis) {
             paras.dropped(null, b.id, b.type, scene, b.synopsis, 'synopsis');
             this.shadowMeta.set(b.id, metaOf(b));
+          }
+          const fmt = this.shadowFmt.get(b.id);
+          const now = paras && fmt ? marks?.get(b.id) : undefined;
+          if (now) {
+            const added = now.filter((x) => x.k === 'footnote' && x.n?.text && !fmt!.s.some((y) => y.n?.id === x.n!.id && y.n.text === x.n!.text)).map((x) => x.n!);
+            if (added.length) paras!.droppedNotes(b.id, added);
+            this.shadowFmt.set(b.id, { ...fmt!, s: [...now] });
           }
           continue;
         }
@@ -1405,8 +1424,11 @@ export class SyncEngine {
         const there = mapText(m);
         const scene = near().scenes[i];
         const to = had === undefined ? undefined : joinedTo(i, had);
+        const seen = new Map((this.shadowFmt.get(id)?.s ?? []).flatMap((x) => (x.k === 'footnote' && x.n ? [[x.n.id, x.n.text] as const] : [])));
+        const unseen = readSpans(m.get('text'), (index ??= noteIndex(this.doc))).flatMap((x) => (x.k === 'footnote' && x.n?.text && seen.get(x.n.id) !== x.n.text && !ctx.now?.().has(x.n.id) ? [x.n] : []));
         const g = paras.gone(m, id);
         if (g && to) joins.push([g, to]);
+        if (unseen.length) paras.droppedNotes(id, unseen);
         // A collaborator's edit of it not read yet (#577): told.
         if (had !== undefined && had !== there) paras.dropped(m, id, String(m.get('type') ?? ''), scene, there);
         const synopsis = String(m.get('synopsis') ?? '');

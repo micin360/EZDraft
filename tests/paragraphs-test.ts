@@ -783,6 +783,87 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       const x = p.stash?.paras[0] as { text: string; fm?: Span[] } | undefined;
       eq(n(`a footnote × ${name}`), [x?.fm?.filter((m) => m.k === 'footnote').map((m) => [m.s, m.n?.text]), recs(p), all2(a, b)], [[[i, 'Okno do dvora']], [], true]);
     }
+    // Only its text changed (known to both), the paragraph deleted, put into the stash, emptied, moved.
+    for (const how of ['deleted', 'stash', 'moved', 'emptied'] as const) {
+      const { a, b } = pair(ca, cb);
+      fmtPush(a.e, { a2: [note(2)] });
+      converge(a.e, b.e);
+      fmtPush(b.e, { a2: [{ ...note(2), n: { id: 'n1', text: 'Okno do zahrady' } }] });
+      if (how === 'deleted') fmtPush(a.e, {}, (p) => drop(p, 'a2'));
+      if (how === 'stash') {
+        const p = clone(a.e.read(base()));
+        stash(p, 'a2');
+        Object.assign(p.stash!.paras[0], { fm: [note(2)] });
+        a.e.pushBlocks(p.blocks, new Map());
+        a.e.pushData(p);
+      }
+      if (how === 'moved') fmtPush(a.e, { a2: [note(2)] }, up);
+      if (how === 'emptied') fmtPush(a.e, {}, (p) => ((blk(p, 'a1').text = 'Petr sedí.'), drop(p, 'a2'), p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: 'Jde k oknu.' })));
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      eq(n(`the text of a footnote changed × ${how}`), [JSON.stringify([p.textMarks, p.stash, p.mergeConflicts]).split('zahrady').length > 1, places(p, 'zahrady'), all2(a, b)], [true, how === 'deleted' ? ['deleted footnote n1 text'] : [], true]);
+    }
+    // Changed there and seen: deleting the paragraph then is no news.
+    {
+      const { a, b } = pair(ca, cb);
+      fmtPush(a.e, { a2: [note(2)] });
+      converge(a.e, b.e);
+      fmtPush(b.e, { a2: [{ ...note(2), n: { id: 'n1', text: 'Okno do zahrady' } }] });
+      converge(a.e, b.e);
+      fmtPush(a.e, {}, (p) => drop(p, 'a2'));
+      converge(a.e, b.e);
+      eq(n('the text of a footnote changed, seen, deleted with its paragraph'), [recs(a.e.read(base())), all2(a, b)], [[], true]);
+    }
+    // Two footnotes at one character, one of them in the stash already.
+    {
+      const { a, b } = pair(ca, cb);
+      const other: Span = { s: 2, e: 3, k: 'footnote', n: { id: 'n2', text: 'Druhá' } };
+      fmtPush(b.e, { a2: [note(2)] }, typed);
+      const p = clone(a.e.read(base()));
+      stash(p, 'a2');
+      Object.assign(p.stash!.paras[0], { fm: [other] });
+      a.e.pushBlocks(p.blocks, new Map());
+      a.e.pushData(p);
+      converge(a.e, b.e);
+      const x = a.e.read(base()).stash!.paras[0] as { text: string; fm?: Span[] };
+      eq(n('two footnotes at one character in the stash'), [x.text, x.fm?.map((m) => m.n?.text).sort()], ['Jde pomalu k oknu.', ['Druhá', 'Okno do dvora']]);
+      // … deleted there and the paragraph taken back: it stays deleted.
+      change(a.e, (q) => {
+        const y = q.stash!.paras[0];
+        q.stash = { items: [], paras: [] } as never;
+        q.blocks.splice(2, 0, { id: y.id, type: 'action', text: y.text });
+      });
+      converge(a.e, b.e);
+      eq(n('… deleted there: not back with the paragraph'), [at(b.e.read(base())), all2(a, b)], [[], true]);
+    }
+    // Only a footnote, the paragraph emptied.
+    {
+      const { a, b } = pair(ca, cb);
+      fmtPush(b.e, { a2: [note(2)] });
+      change(a.e, (p) => (blk(p, 'a2').text = ''));
+      converge(a.e, b.e);
+      eq(n('a footnote × emptied'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+    }
+    // Deleted with a footnote not read yet; written into one whose deletion is not read yet.
+    {
+      const { a, b } = pair(ca, cb);
+      const p = clone(a.e.read(base()));
+      fmtPush(b.e, { a2: [note(2)] });
+      send(b.e, a.e);
+      drop(p, 'a2');
+      a.e.pushBlocks(p.blocks, new Map());
+      converge(a.e, b.e);
+      eq(n('deleted over an unread footnote'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+    }
+    {
+      const { a, b } = pair(ca, cb);
+      const p = clone(b.e.read(base()));
+      change(a.e, (q) => drop(q, 'a2'));
+      send(a.e, b.e);
+      b.e.pushBlocks(p.blocks, new Map([['a2', [note(2)]]]));
+      converge(a.e, b.e);
+      eq(n('a footnote over an unread deletion'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+    }
     // Deleted by someone who saw it: it doesn't come back.
     const { a, b } = pair(ca, cb);
     fmtPush(b.e, { a2: [note(2)] });
@@ -1007,7 +1088,28 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
     converge(a.e, b.e);
     later(61_000, () => converge(a.e, b.e));
-    eq(n('typed again, someone else\'s word in it × written over'), [places(a.e.read(base()), 'pomalu').length > 0, all2(a, b)], [true, true]);
+    eq(n('typed again, someone else\'s word in it × written over'), [blk(a.e.read(base()), 'a2').text, places(a.e.read(base()), 'pomalu'), all2(a, b)], ['Usne.', ['value blocks a2 text'], true]);
+  }
+  {
+    // … deleted: the record has that word too.
+    const { a, b, d } = four();
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde rychle k oknu.'));
+    change(d.e, (p) => (blk(p, 'a2').text = 'Jde k oknu pomalu.'));
+    get(d, b);
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('someone else\'s word in one\'s own line × deleted'), recs(a.e.read(base())).map((r) => r[3]), ['Jde rychle k oknu pomalu.']);
+  }
+  {
+    // Two moved the scene at once, the synopsis put into the copy that goes.
+    const { a, b, d } = four();
+    change(b.e, syn('Ráno'));
+    change(a.e, sceneDown);
+    change(d.e, (p) => p.blocks.splice(3, 0, p.blocks.shift()!));
+    get(a, b);
+    get(d, b);
+    converge(a.e, b.e, d.e);
+    eq(n('two moved the scene, the synopsis in the copy that goes'), [blk(a.e.read(base()), 's1').synopsis, all(a.e) === all(d.e)], ['Ráno', true]);
   }
   {
     // A word put in, taken away knowingly, the paragraph moved on: a device offline all the time brings nothing back.
