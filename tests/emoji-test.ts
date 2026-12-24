@@ -3,17 +3,24 @@
 // that has a lone half already (an older damage, a file) is harmless.
 import * as Y from 'yjs';
 import { updateAltText } from '../src/alts';
-import { SyncEngine } from '../src/cloud/engine';
-import { mailtoOf } from '../src/crashlog';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites } from '../src/cloud/overwrites';
+import { workPrint } from '../src/cloud/ownersync';
+import { keepDeletedEdit } from '../src/conflicts';
+import { describe, mailtoOf } from '../src/crashlog';
 import { parseFdx, toFdx } from '../src/fdx';
 import { excerpt } from '../src/findreplace';
+import { movedCaret } from '../src/livefield';
 import { merge3 } from '../src/local/merge';
+import { parseEmphasis, writeEmphasis } from '../src/markcodec';
 import { findSplit } from '../src/paginate';
 import { applyEdit } from '../src/revisions';
-import { cleanShortText, clipText, wellFormed } from '../src/shorttext';
+import { cleanShortText, clipText, dialogText, initialsOf, wellFormed } from '../src/shorttext';
+import { chunks } from '../src/tableread';
 import { inPair, textDiff } from '../src/textdiff';
 import { cleanFootNote, diffText, fromRuns, groupMarks, shift, sliceSpans, wholeRuns, type Span } from '../src/textmarks';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
+import { readItem, readQuote } from '../src/zotero';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -225,7 +232,7 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     const fixed = t.replace(/[\ud800-\udfff]/u, '\ufffd');
     const p = normalizeProject({ ...newProject(), blocks: [B('a', t)], textMarks: [{ blockId: 'a', start: 0, end: 6, kind: 'bold' }] });
     const again = normalizeProject(JSON.parse(JSON.stringify(p)));
-    eq(`H1 ${name}: opened and saved, nothing around lost`, wellFormed(again.blocks[0].text), fixed);
+    eq(`H1 ${name}: opened and saved as it was`, [again.blocks[0].text, again.textMarks?.length], [t, 1]);
     const [a, b] = [new Copy(1), new Copy(2)];
     a.e.seed(p);
     settle([a, b]);
@@ -235,6 +242,8 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     settle([a, b]);
     const both = `\ufffd!${fixed.slice(0, 4)} tiše${fixed.slice(4)}`;
     eq(`H3 ${name}: edited on both sides`, [a.text, b.text], [both, both]);
+    const bold = (x: Copy) => x.spans.filter((m) => m.k === 'bold').map((m) => x.text.slice(m.s, m.e)).join('');
+    eq(`H3b ${name}: the formatting on the same letters`, [bold(a), bold(b)], Array(2).fill(`${fixed.slice(0, 4)} tiše${fixed.slice(4, 6)}`));
     const l = normalizeProject(JSON.parse(JSON.stringify(p)));
     l.blocks[0].text += ' Konec.';
     const r = normalizeProject(JSON.parse(JSON.stringify(p)));
@@ -242,6 +251,32 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     eq(`H4 ${name}: files merged`, wellFormed(merge3(p, l, r).project.blocks[0].text), `Ráno. ${fixed} Konec.`);
     eq(`H5 ${name}: Final Draft`, parseFdx(fdx(p)).blocks.map((x) => x.text).join('|').replace(/\s+/g, ' '), t.replace(/[\ud800-\udfff]/u, '').replace(/\s+/g, ' '));
   }
+  // Several edits before anything is read (the app reads only when something arrives).
+  const alone = (t: string, ...edits: [number, number, string][]) => {
+    const [a, b] = team(t, [1, 2]);
+    for (const [f, e, ins] of edits) a.edit(f, e, ins);
+    settle([a, b]);
+    return [a.text, b.text];
+  };
+  eq('H8 a half typed, then an edit between and a deletion', alone('a', [1, 1, `${HI}xy${HI}b`], [3, 3, 'Q'], [4, 5, '']), ['a\ufffdxQ\ufffdb', 'a\ufffdxQ\ufffdb']);
+  eq('H9 a half typed and deleted', alone('ab', [1, 1, HI], [1, 2, '']), ['ab', 'ab']);
+  eq('H10 an emoji that came in two events', alone('ab', [1, 1, HI], [1, 2, '😀']), ['a😀b', 'a😀b']);
+  {
+    // The synopsis: the same half with every next edit is no collaborator's change.
+    const e = new SyncEngine();
+    watchOverwrites(e, [REMOTE_ORIGIN]);
+    e.seed({ ...newProject(), blocks: [B('a', 'x')] });
+    for (const s of [`S${HI}`, `S${HI}a`, `S${HI}ab`]) e.pushBlocks([{ ...B('a', 'x'), synopsis: s }]);
+    const p = e.read(newProject());
+    eq('H11 a synopsis with a half typed on: no conflict', [p.blocks[0].synopsis, (p.mergeConflicts ?? []).length], ['S\ufffdab', 0]);
+    const own = { ...newProject(), blocks: [{ ...B('a', `x${HI}`), synopsis: LO }] };
+    const x = new SyncEngine();
+    x.seed(own);
+    x.read(newProject());
+    eq('H12a a shared copy with a half replaced: nothing left to send', [x.differsFromRead(own), x.differsFromRead({ ...own, blocks: [B('a', 'x')] })], [false, true]);
+    eq('H12 the owner’s file and its shared copy: the same print', [workPrint(own) === workPrint({ ...own, blocks: [{ ...B('a', 'x\ufffd'), synopsis: '\ufffd' }] }), workPrint(own) === workPrint({ ...own, blocks: [B('a', 'x')] })], [true, false]);
+  }
+  eq('H13 a system dialog', dialogText(`a${HI}b 😀`), 'a\ufffdb 😀');
   eq('H6 a mail and a title with a half', [mailtoOf({ to: '', subject: HI, body: 'a' }), cleanShortText(`Film ${HI}!`, 100)], ['mailto:?subject=%EF%BF%BD&body=a', 'Film \ufffd!']);
   eq('H7 whole emoji are left alone', wellFormed(PICS.join('')), PICS.join(''));
 }
@@ -261,6 +296,22 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
   eq('L3 an alternate edited', [updateAltText(p, 'al', long(50_000) + 'y'), updateAltText(p, 'al', 'z' + long(49_999)), p.alts?.[0].text.length], [false, true, 49_999]);
   eq('L4 a footnote', cleanFootNote({ id: 'n', text: long(1000) })?.text.length, 999);
   eq('L5 a piece around a found word', excerpt('😀ab😀', 2, 3, 1), ['…', 'a', 'b…']);
+  eq('L6 … whose end would fall into an emoji', excerpt('ab😀', 0, 1, 2), ['', 'a', 'b…']);
+  {
+    const max = 16_384;
+    const text = 'x'.repeat(max - 1) + '😀'.repeat(max);
+    const q = newProject();
+    keepDeletedEdit(q, { col: 'sdays', item: 'gone', field: 'notes' }, { id: 'gone', notes: '' }, text);
+    const parts = (q.mergeConflicts ?? []).map((c) => String(c.other));
+    eq('L7 a long text of a deleted item in parts: all of it, whole characters', [parts.join('') === text, parts.length, parts.some((x) => BAD.test(x) || x.length > max)], [true, 3, false]);
+  }
+  const quote = readQuote(readItem({ key: 'NOTE2345', version: 7, data: { itemType: 'note', note: long(50_000) } })!);
+  eq('L8 a note from Zotero', [quote?.text.length, BAD.test(quote?.text ?? '')], [49_999, false]);
+  eq('L9 read aloud in pieces', [chunks('x' + '😀'.repeat(20), 10).join(''), chunks('x' + '😀'.repeat(20), 10).some((c) => BAD.test(c) || c.length > 10)], ['x' + '😀'.repeat(20), false]);
+  eq('L10 initials', ['😀 Petr', 'Jan Novák', ' jan ', 'a b c', ''].map(initialsOf), ['😀P', 'JN', 'J', 'AB', '']);
+  eq('L11 a crash message cut', BAD.test(describe('x'.repeat(3) + '😀'.repeat(5000)).message + describe('x'.repeat(4) + '😀'.repeat(5000)).message), false);
+  // The caret of a field after a collaborator's edit.
+  eq('L12 the caret never inside an emoji', [movedCaret('abc', '😀', 1), movedCaret('😀 ahoj', '😁 ahoj', 2), movedCaret('ab', 'aXb', 2), movedCaret('abcd', 'aXYd', 2)], [0, 2, 3, 2]);
 }
 
 // ---- pieces for drawing, export and printing
@@ -278,6 +329,20 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     eq(`P5 a page break in a long row of emoji (${lead || 'none'} before)`, [at > 0, inPair(t, at)], [true, false]);
   }
   eq('P6 slices of formatting stay as they were', sliceSpans([{ s: 0, e: 4, k: 'bold' }], 1, 3), [{ s: 0, e: 2, k: 'bold' }]);
+}
+
+// ---- Fountain and the revised parts of Final Draft
+{
+  const f = (s: number, e: number) => writeEmphasis('a😀b', [{ s, e, k: 'bold' }]);
+  eq('F1 bold to / from the middle of an emoji in Fountain', [f(0, 2), f(2, 4), f(2, 3)], ['**a😀**b', 'a😀**b**', 'a😀b']);
+  eq('F2 … and it reads back', parseEmphasis(f(0, 2)), { text: 'a😀b', spans: [{ s: 0, e: 3, k: 'bold' }] });
+  const rev = (type: Block['type'], text: string, m: [number, number, string][]) => {
+    const x = toFdx(newProject().meta, [{ id: 'a', type, text }], undefined, undefined, { active: true, current: 'r1', list: [{ id: 'r1', name: 'R', color: '#0000ff', date: '2026-01-01' }], marks: { a: { m } } } as unknown as Project['revisions']);
+    return [parseFdx(x).blocks.map((b) => b.text).join('|'), [...x.matchAll(/RevisionID="\d+">([^<]*)</g)].map((r) => r[1])];
+  };
+  eq('F3 a revision of the second half: the whole emoji is revised', rev('action', 'a😁b', [[2, 3, 'r1']]), ['a😁b', ['😁']]);
+  eq('F4 … of the first half', rev('action', 'a😁b', [[1, 2, 'r1']]), ['a😁b', ['😁']]);
+  eq('F5 a cue longer in capitals', rev('character', 'Strauß 😀', [[7, 9, 'r1']]), ['STRAUSS 😀', [' 😀']]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

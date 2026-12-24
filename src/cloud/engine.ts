@@ -25,7 +25,7 @@ import { keptNoteImages, notePictures } from '../notedoc';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, translationsPartial, trId, type Translation, StripItem, CONFLICT_LIMITS, uid } from '../types';
 import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
-import { wellFormed } from '../shorttext';
+import { soundBlock } from '../shorttext';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
@@ -159,7 +159,7 @@ function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   m.set('type', b.type);
   // Formatting (#353) as attributes of the text (footnotes: `placeNotes` once it is in the document).
   m.set('text', newText(b.text, spans));
-  if (b.synopsis) m.set('synopsis', wellFormed(b.synopsis));
+  if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
   if (b.dual === 1) m.set('dual', 1);
   // An image paragraph's picture (#359, D-177): only the reference – the picture is in `img/<address>`.
@@ -669,7 +669,7 @@ export class SyncEngine {
     this.doc.transact(() => {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
-      this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
+      this.blocks.push(p.blocks.map((b) => blockToMap(soundBlock(b), marks.get(b.id))));
       if (p.textMarks?.some((m) => m.kind === 'footnote')) this.blocks.forEach((m) => placeNotes(m.get('text'), marks.get(blockId(m))));
       this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(p.research?.notes)], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
@@ -1039,6 +1039,7 @@ export class SyncEngine {
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
+    p = { ...p, blocks: p.blocks.map(soundBlock) };
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     const marks = groupMarks(p.textMarks);
@@ -1151,6 +1152,9 @@ export class SyncEngine {
    * (#353) – without it the formatting in the document is left as it is.
    */
   pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+    // Half of an emoji standing alone goes as the others would get it – and is remembered so: else it would look like
+    // a collaborator's change with every next edit (#614).
+    dom = dom.map(soundBlock);
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
@@ -1190,7 +1194,7 @@ export class SyncEngine {
         clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
         clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
-        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', wellFormed(b.synopsis)) : m.delete('synopsis');
+        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
         // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
         if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
@@ -1974,7 +1978,7 @@ export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?
     end = Math.max(p, mapEnd(end));
   }
   if (end > p) yt.delete(p, end - p);
-  const ins = wellFormed(local.slice(L.p, L.newEnd));
+  const ins = local.slice(L.p, L.newEnd);
   // With the local formatting (#353): the inserted text gets exactly its own, never the neighbour's.
   if (ins && spans) insertRuns(yt, p, ins, sliceSpans(spans, L.p, L.newEnd));
   else if (ins) yt.insert(p, ins);

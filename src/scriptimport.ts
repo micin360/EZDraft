@@ -8,6 +8,7 @@
  * is never changed. Elements map to the six types EZDraft has (#10 / #297 add more: `layoutimport.ts`,
  * `docx.ts` and `fdx.ts` have one place each to extend).
  */
+import { wellFormed } from './shorttext';
 import { readDocx } from './docx';
 import { FdxError, importNote, looksLikeFdx, parseFdx } from './fdx';
 import { parseFountain } from './fountain';
@@ -239,7 +240,7 @@ const plural = (n: number, one: string, few: string, many: string) => `${n} ${n 
  */
 export async function parseImport(src: ImportSource, mode: TextMode = 'auto', deps: ImportDeps = {}): Promise<ImportResult> {
   const format = importFormat(src.name, src.bytes);
-  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${src.name.slice(-120)}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
+  if (!format && /\.(pdf|docx|dotx)$/i.test(src.name)) throw new ImportError(`Soubor „${wellFormed(src.name.slice(-120))}“ není platné ${/pdf$/i.test(src.name) ? 'PDF' : 'dokument Wordu (.docx)'} – je poškozený, nebo má špatnou příponu.`);
   if (!format) throw new ImportError('Tento soubor nejde importovat jako scénář. Podporované formáty: Final Draft (.fdx), Fountain, prostý text (.txt), Markdown (.md), Word (.docx) a PDF.');
   const max = IMPORT_MAX_BYTES[format];
   if (src.bytes.byteLength > max) throw new ImportError(`Soubor je na import příliš velký (víc než ${Math.round(max / (1024 * 1024))} MB).`);

@@ -8,7 +8,7 @@
  * no scripts run, no images or styles load), only text and these few marks are taken from it, nothing of it is
  * ever put into the page, and it has limits on size and depth.
  */
-import { cleanFootNote, HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, wholeRuns, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
+import { cleanFootNote, HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, wholeRuns, wholeSpans, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
 import { inPair } from './textdiff';
 
 // ------------------------------------------------------------------ Fountain
@@ -102,7 +102,7 @@ const FOUNTAIN_KINDS = ['underline', 'bold', 'italic'] as const;
 /** The spans Fountain can say of one line: bold, italic, underline, without spaces at their ends. */
 function lineSpans(line: string, spans: readonly Span[]): Span[] {
   const out: Span[] = [];
-  for (const m of spans) {
+  for (const m of wholeSpans(line, spans)) {
     if (!(FOUNTAIN_KINDS as readonly string[]).includes(m.k)) continue;
     let s = m.s;
     let e = m.e;

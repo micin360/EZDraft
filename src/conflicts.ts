@@ -478,9 +478,11 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
   }
   // (Longer than a record may be: several of them – nothing of the text is left out.)
   const max = CONFLICT_LIMITS.value;
-  const n = Math.ceil(text.length / max);
+  const parts: string[] = [];
+  for (let at = 0; at < text.length; at += parts[parts.length - 1].length) parts.push(clipText(text.slice(at), max));
+  const n = parts.length;
   for (let i = 0; i < n; i++) {
-    const rec = deletedRecord(place, was, text.slice(i * max, (i + 1) * max), valueHash(text) + (n > 1 ? `:${i}` : ''));
+    const rec = deletedRecord(place, was, parts[i], valueHash(text) + (n > 1 ? `:${i}` : ''));
     if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
     // (The same text again after its record gave way to another: a new record, a gone one never opens.)
     while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);

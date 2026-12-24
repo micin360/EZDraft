@@ -7,7 +7,7 @@
  * Kept in localStorage (`aidraft.crashlog`), at most `MAX_ENTRIES` records and `MAX_CHARS` characters; the
  * same error again only counts. Paths, e-mail addresses and long codes are taken out of every text.
  */
-import { wellFormed } from './shorttext';
+import { clipText, wellFormed } from './shorttext';
 
 /** The support address (the owner's decision 2a): '' until the owner gives it – the user fills it in then. */
 export const SUPPORT_EMAIL = '';
@@ -60,7 +60,7 @@ export function scrub(text: string): string {
     .replace(/<cesta>\s+(?=[,;:)]|$)/g, '<cesta>');
 }
 
-const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+const cut = (s: string, max: number) => (s.length > max ? `${clipText(s, max - 1)}…` : s);
 
 /** The message, place and stack of anything thrown (scrubbed and short). */
 export function describe(reason: unknown, place = ''): { message: string; where: string; stack: string } {

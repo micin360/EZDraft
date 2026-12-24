@@ -7,6 +7,7 @@
  * behaviour is identical in WebView2 (Windows), WKWebView (macOS) and on iPadOS with either a
  * hardware or a software keyboard.
  */
+import { inPair, textDiff } from './textdiff';
 import { shortcutLetter } from './keys';
 import { Block, ElementType, ELEMENT_ORDER, ELEMENT_TYPES, emptyMeta, uid } from './types';
 import { imageBox, imageKey, sameImage, type BlockImage } from './scriptimages';
@@ -1493,9 +1494,9 @@ export class ScriptEditor {
         if (old !== b.text) {
           if (b.id === caretId) {
             // Shift the caret by the edit if it happened before it.
-            let p = 0;
-            while (p < old.length && p < b.text.length && old[p] === b.text[p]) p++;
+            const p = textDiff(old, b.text).p;
             if (p < caretOffset) caretOffset = Math.max(p, caretOffset + (b.text.length - old.length));
+            if (inPair(b.text, caretOffset)) caretOffset--; // never inside an emoji (#614)
           }
           this.setText(el, b.text);
           // Their text: a format switched here at the caret is not for it.

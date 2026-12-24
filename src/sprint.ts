@@ -9,6 +9,7 @@
  * While paused nothing is counted (the base follows the script).
  * Time is wall-clock time minus pauses; the time the app was not running counts as a pause (`wake`).
  */
+import { clipText } from './shorttext';
 import { toCsv } from './csv';
 import { formatEighths } from './schedule';
 import { RUN_RE } from './windows';
@@ -235,7 +236,7 @@ export function totals(history: SprintRecord[]): Totals {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isInt = (v: unknown, min = -1e9, max = 1e9): v is number => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 8.64e15;
-const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '');
+const str = (v: unknown, max = 300) => (typeof v === 'string' ? clipText(v, max) : '');
 
 function parseGoal(v: unknown): SprintGoal | null {
   if (!isObj(v)) return null;

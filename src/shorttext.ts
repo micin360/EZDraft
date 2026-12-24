@@ -108,6 +108,21 @@ export const clipText = (s: string, max: number): string => (s.length <= max ? s
  * length, everything else untouched. A shared text must hold what the others get; encodeURIComponent throws on them.
  */
 export const wellFormed = (s: string): string => s.replace(/[\ud800-\udfff]/gu, '\ufffd');
+/** The first letters of the first two words of a name (a whole emoji), in capitals. */
+export const initialsOf = (name: string): string =>
+  name
+    .split(/\s+/)
+    .map((w) => [...w][0] ?? '')
+    .filter(Boolean)
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+/** An element of the script with its texts `wellFormed` (the same object when they are). */
+export function soundBlock<T extends { text: string; synopsis?: string }>(b: T): T {
+  const text = wellFormed(b.text);
+  const synopsis = b.synopsis && wellFormed(b.synopsis);
+  return text === b.text && synopsis === b.synopsis ? b : { ...b, text, synopsis };
+}
 
 interface Segmenter {
   segment(s: string): Iterable<{ segment: string }>;
@@ -209,7 +224,7 @@ const RTL_FIRST = /^[^\p{L}]*(?=\p{L})[\p{Script=Hebrew}\p{Script=Arabic}\p{Scri
  * keep the words and numbers around the name in their order.
  */
 export function dialogText(s: string): string {
-  const parts = s.split(/([\u2068\u2069])/);
+  const parts = wellFormed(s).split(/([\u2068\u2069])/);
   const pair = new Array<number>(parts.length).fill(-1);
   let open: number[] = [];
   parts.forEach((p, i) => {

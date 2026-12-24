@@ -384,9 +384,12 @@ export function toRuns(text: string, spans: readonly Span[]): Run[] {
  * As `toRuns` for drawing, printing, export and the shared text: an emoji is always whole in one piece (#614) – a style
  * reaching only one half of it goes by the first half, a footnote on it has the whole emoji.
  */
-export function wholeRuns(text: string, spans: readonly Span[]): Run[] {
+export const wholeRuns = (text: string, spans: readonly Span[]): Run[] => toRuns(text, wholeSpans(text, spans));
+
+/** The spans of `wholeRuns`: their ends never inside an emoji. */
+export function wholeSpans(text: string, spans: readonly Span[]): Span[] {
   const up = (i: number) => (inPair(text, i) ? i + 1 : i);
-  return toRuns(text, spans.map((m) => ({ ...m, s: m.k === 'footnote' && inPair(text, m.s) ? m.s - 1 : up(m.s), e: up(m.e) })).filter((m) => m.e > m.s));
+  return spans.map((m) => ({ ...m, s: m.k === 'footnote' && inPair(text, m.s) ? m.s - 1 : up(m.s), e: up(m.e) })).filter((m) => m.e > m.s);
 }
 
 export function sameFormat(a: Format, b: Format): boolean {

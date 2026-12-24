@@ -13,7 +13,8 @@ import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
 import { flatMarks, fromRuns, wholeRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
-import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
+import { clipGraphemes, clipText, cleanShortText, stripInvisible } from './shorttext';
+import { inPair } from './textdiff';
 import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
 import { pluralForm } from './plural';
@@ -319,7 +320,7 @@ function clipped(lines: string[], max: number): string {
     s += (s ? '\n' : '') + l;
     if (s.length > max * 4) break;
   }
-  return clipGraphemes(stripInvisible(s.slice(0, max * 4)).trim(), max).trim();
+  return clipGraphemes(stripInvisible(clipText(s, max * 4)).trim(), max).trim();
 }
 
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
@@ -626,10 +627,12 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
   const out: [number, number, number][] = [];
   let at = 0;
   for (const [s, e, id] of marks) {
-    const from = Math.max(s, at);
-    if (e <= from) continue;
-    out.push([from, e, id]);
-    at = e;
+    // An emoji revised by half (an older mark, a cue in capitals of another length) is revised whole (#614).
+    const from = Math.max(inPair(text, s) ? s - 1 : s, at);
+    const to = inPair(text, e) ? e + 1 : e;
+    if (to <= from) continue;
+    out.push([from, to, id]);
+    at = to;
   }
   return out;
 }
