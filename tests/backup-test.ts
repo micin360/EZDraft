@@ -602,7 +602,7 @@ eq('B19 nesmyslný čas = neznámý', [describe('x', bk('a', memory, { at: 1e20 
   eq('B20 prázdné', sameBackups([], []), true);
   eq('B20 jiné pořadí', sameBackups([a, b], [b, a]), false);
   eq('B20 jiná délka', [sameBackups([a, b], [a]), sameBackups([a], [a, b])], [false, false]);
-  const changed: Record<keyof BackupInfo, unknown> = { id: 'x9', at: 1, title: 'Jiný', kind: 'drive', locKey: 'drive:Z', fileName: 'g', unsaved: false, guest: true, elsewhere: true, here: true, recent: true };
+  const changed: Record<keyof BackupInfo, unknown> = { id: 'x9', at: 1, title: 'Jiný', kind: 'drive', locKey: 'drive:Z', fileName: 'g', unsaved: false, guest: true, elsewhere: true, here: true, recent: true, owner: 'uX' };
   for (const k of Object.keys(changed) as (keyof BackupInfo)[]) eq(`B20 změna ${k}`, sameBackups([a, b], [{ ...a, [k]: changed[k] }, b]), false);
 }
 
