@@ -282,7 +282,7 @@ const before = texts();
   eq('… the focus on the next one, not on its „Smazat“', at(), [third, 'toggle']);
   eq('… said as before, nothing of a collaborator', said, ['Položka je smazaná. Zpět ji vrátí (Ctrl+Z).']);
   undo();
-  eq('… Zpět: back on the screen, the focus where it was', [shown(), at()], [order, [third, 'toggle']]);
+  eq('… Zpět: back on the screen (the caret in the script, as every Zpět)', [shown(), root.contains(document.activeElement)], [order, true]);
   act(last, 'del').focus();
   act(last, 'del').click();
   eq('#653 the last one: the focus on the one before', [shown(), at()], [[first, second, third], [third, 'toggle']]);
@@ -293,11 +293,14 @@ const before = texts();
   redo();
   undo();
   eq('(all back)', shown(), order);
-  // An undone deletion undone again (Znovu) with the focus in the item.
+  // Gone from elsewhere with the focus on its button: the neighbour too.
   act(first, 'back').focus();
-  redo();
-  eq('#653 Znovu with the focus in the item: the neighbour', [shown(), at()], [[second, third, last], [second, 'toggle']]);
-  undo();
+  const [kept, id] = [JSON.stringify(p.stash), li(first)!.dataset.id!];
+  removeItem(p, id);
+  view.refresh();
+  eq('#653 deleted by a collaborator under a focused button: the neighbour', [shown(), at()], [[second, third, last], [second, 'toggle']]);
+  p.stash = JSON.parse(kept);
+  view.refresh();
   // Only one shown by the filter: no neighbour, the panel.
   const filter = panel.querySelector<HTMLInputElement>('.stash-filter')!;
   filter.focus();
