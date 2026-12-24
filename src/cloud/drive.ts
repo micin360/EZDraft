@@ -185,7 +185,7 @@ interface GOpts {
  * The address of an upload session lets anybody go on with it: never in a message (the desktop's HTTP client
  * writes the address into its own), and so never in the outbox, the status bar or a log.
  */
-const hideUpload = (m: string) => m.replace(/[a-z]+:\/\/[^\s"'<>()]*(?:\/upload\/drive\/|upload_id=)[^\s"'<>()]*/gi, 'Google Disk').replace(/upload_id=[^\s"'<>()&]*/gi, 'upload_id');
+const hideUpload = (m: string) => m.replace(/[a-z]+:\/\/[^\s"'<>()]*(?:\/upload\/drive\/|upload_id=)[^\s"'<>()]*/gi, 'Google Disk').replace(/upload_id(?:=|%3D)[^\s"'<>()&]*/gi, 'upload_id');
 function withoutAddress(e: unknown): unknown {
   const m = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
   const clean = hideUpload(m);
@@ -236,6 +236,7 @@ async function attempt<T>(
   tick: () => void,
   accept?: (status: number) => boolean,
 ): Promise<T> {
+  const uid = currentAccount();
   const token = await driveToken();
   // In Tauri the request goes through the HTTP plugin (no CORS, no webview cookies).
   const f = isTauri() ? (await import('@tauri-apps/plugin-http')).fetch : window.fetch.bind(window);
@@ -243,6 +244,8 @@ async function attempt<T>(
   if (res.status === 401 && retry) {
     await res.body?.cancel().catch(() => undefined);
     await driveToken(true, token);
+    // Another account signed in meanwhile: this one's request never goes with its token.
+    if (currentAccount() !== uid) throw new DriveAccountChanged();
     return attempt(url, init, read, signal, false, tick, accept);
   }
   if (!res.ok && !accept?.(res.status)) {
@@ -261,7 +264,7 @@ async function attempt<T>(
     }
     // The account's storage is full (#185): said plainly – Drive's own message is English.
     if (reason === DRIVE_FULL_REASON) throw new DriveError(DRIVE_FULL_MSG, res.status, reason);
-    throw new DriveError(`Google Disk: ${hideUpload(msg)}`, res.status, reason);
+    throw new DriveError(`Google Disk: ${hideUpload(msg.slice(0, 500))}`, res.status, reason);
   }
   tick(); // the answer came: an idle deadline counts from now
   return read(res, tick);
@@ -459,18 +462,28 @@ type Resume = { pos: string; now: () => Promise<string> } | 'new';
  * Unfinished upload sessions of this run (#654): what exactly is being sent (the account, the file and where it was
  * on Drive, the metadata with its marks, the content) → the session's address. Anything different = another key, so a
  * new upload. In memory only – the address is never stored; after a restart the upload begins again.
+ * `best`: the most bytes Drive said it has; `idle`: calls in a row that ended without getting further.
  */
-const sessions = new Map<string, string>();
+interface Session {
+  url: string;
+  best: number;
+  idle: number;
+}
+const sessions = new Map<string, Session>();
 const SESSIONS_MAX = 16;
-/** Drive's word that the session is over for good: another refusal than a passing one (sign-in, too many requests). */
-const endsSession = (e: unknown) => e instanceof DriveError && e.status >= 400 && e.status < 500 && ![401, 408, 429].includes(e.status) && !(e.status === 403 && DRIVE_RATE_REASONS.includes(e.reason));
+/** So many calls in a row without progress (Drive busy, no answer in time) = the session is broken: a new one. */
+const SESSION_IDLE_MAX = 5;
+/** Refusals that say nothing about the session: sign-in, too many requests. */
+const notOfSession = (e: DriveError) => e.status === 401 || e.status === 429 || (e.status === 403 && DRIVE_RATE_REASONS.includes(e.reason));
+/** Drive's word that the session is over: another refusal than a passing one. */
+const endsSession = (e: unknown): e is DriveError => e instanceof DriveError && e.status >= 400 && e.status < 500 && e.status !== 408 && !notOfSession(e);
 
 /**
  * A resumable upload session (metadata first, then the content): an interrupted attempt (timed out, the
  * connection lost) goes on from what Drive received (asked with `Content-Range: bytes *\/N`) – at once, or, with
  * `resume`, by the next call with exactly the same upload while Drive keeps the session. The metadata is the
  * session's from its beginning: a file changed meanwhile is never finished with it (DriveMoved). A session Drive
- * doesn't know any more (404, 410) = one new from the start. `simple`: used when the session's address
+ * doesn't know any more (404, 410; any refusal of one gone on with) = one new from the start. `simple`: used when the session's address
  * can't be read (the web: CORS) and the content fits a simple upload. `url` without uploadType.
  */
 async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>, resume?: Resume): Promise<DriveFile> {
@@ -481,7 +494,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   // No SHA-256 here (an insecure page) = only within this call.
   const sum = resume ? await sha256(content).catch(() => '') : '';
   const key = resume && sum ? JSON.stringify([uid, method, url, resume === 'new' ? '' : resume.pos, meta, n, sum]) : '';
-  const begin = async () => {
+  const begin = async (): Promise<Session | null> => {
     same();
     const at = await gfetch(
       `${url}${url.includes('?') ? '&' : '?'}uploadType=resumable`,
@@ -496,11 +509,14 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
         return to;
       },
     );
-    if (at && key) {
-      sessions.set(key, at);
+    same(); // never another account's session under this one's key
+    if (!at) return null;
+    const s: Session = { url: at, best: 0, idle: 0 };
+    if (key) {
+      sessions.set(key, s);
       for (const k of sessions.keys()) if (sessions.size > SESSIONS_MAX) sessions.delete(k);
     }
-    return at;
+    return s;
   };
   const forget = () => void sessions.delete(key);
   /** The marks sent with the session's beginning are of the file as it was then. */
@@ -512,6 +528,8 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   let session = sessions.get(key) ?? null;
   /** Drive is asked how much it has first. */
   let ask = !!session;
+  /** Gone on with after an interruption (of this call or an earlier one). */
+  let resumed = ask;
   session ??= await begin();
   if (!session) {
     if (simple && n <= SIMPLE_UPLOAD_MAX) return simple();
@@ -519,6 +537,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   }
   let from = 0;
   let stuck = 0;
+  let gotOn = false;
   let again = false;
   /** What interrupted the last attempt of this call. */
   let cause: unknown;
@@ -527,7 +546,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
     let e: unknown;
     try {
       if (ask) {
-        const st = await uploadStatus(session, n);
+        const st = await uploadStatus(session.url, n);
         if (st.file) {
           forget();
           return st.file;
@@ -537,17 +556,21 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
         same();
         // Drive's count is what counts (even below what was sent); never past the last byte.
         const got = Math.min(Math.max(st.got, 0), n - 1);
-        if (got > from) stuck = 0;
-        else if (cause && ++stuck >= 3) {
-          // No progress three times in a row: given up (the outbox tries again later, from the start).
-          forget();
+        // Progress = more than ever before (a count going up and down isn't).
+        if (got > session.best) {
+          session.best = got;
+          session.idle = stuck = 0;
+          gotOn = true;
+        } else if (cause && ++stuck >= 3) {
+          // No progress three times in a row: given up for now; what Drive has stays for the next call.
+          if (!session.best) forget();
           throw cause;
         }
         from = got;
         ask = false;
       }
       const part: Record<string, string> = from ? { 'Content-Range': `bytes ${from}-${n - 1}/${n}` } : {};
-      const file = await gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
+      const file = await gfetch(session.url, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
       forget();
       return file;
     } catch (x) {
@@ -557,18 +580,25 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
     if (!ask && (e instanceof DriveTimeout || !(e instanceof DriveError))) {
       // Interrupted while sending: Drive may have a part of it, or all.
       cause = e;
-      ask = true;
+      ask = resumed = true;
       continue;
     }
-    if (endsSession(e)) forget();
-    if (!(e instanceof DriveError) || (e.status !== 404 && e.status !== 410) || again) throw e;
-    // The session is over (Drive keeps it about a week): one more from the start – a file that is gone answers 404 to that.
+    if (!endsSession(e)) {
+      // Kept for the next call – but not for ever when Drive itself (not the connection) lets it nowhere.
+      if (!gotOn && (stuck >= 3 || (e instanceof DriveError && !notOfSession(e))) && ++session.idle >= SESSION_IDLE_MAX) forget();
+      throw e;
+    }
+    forget();
+    // Another file under the ID (409) or a full Drive is no matter of the session.
+    const over = e.status === 404 || e.status === 410 || (resumed && e.status !== 409 && !isDriveFull(e));
+    if (!over || again) throw e;
+    // The session is over (Drive keeps it about a week): one more from the start – what is refused then is refused.
     again = true;
     same();
     await unmoved();
     session = await begin();
     if (!session) throw new DriveUploadNotStarted();
-    [from, stuck, cause, ask] = [0, 0, undefined, false];
+    [from, stuck, cause, ask, resumed, gotOn] = [0, 0, undefined, false, false, false];
   }
 }
 

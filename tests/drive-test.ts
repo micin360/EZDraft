@@ -484,7 +484,8 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   eq('#654: still no connection – the call ends as a network error (the outbox waits for the connection)', [off.kind, isNetworkError(off.err), begun], ['other', true, 1]);
   eq('… the next same call asks Drive and sends only the rest, in the same session', [(await up()).kind, sent, begun, right()], ['ok', ['?', '1500001'], 1, [true, 'w.1.aaa']]);
   sent = [];
-  await up({ pos: 'r2' });
+  made.get('x')!.rev = 1; // (even the very same upload)
+  await up();
   eq('… a finished session is not used again', [sent, begun], [['0'], 2]);
 
   await cutOff();
@@ -548,17 +549,72 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
       eq(`#654: ${status} ${reason ?? ''} (${on}) – the upload goes on later in the same session`, [r2.kind, begun, right()], ['ok', 1, [true, 'w.1.aaa']]);
     }
   // Refused for good: the session is over
-  for (const [status, reason] of [[400], [403, 'storageQuotaExceeded'], [403, 'insufficientFilePermissions']] as [number, string?][]) {
+  {
     await cutOff();
-    refuse = { status, reason, times: 1 };
+    refuse = { status: 403, reason: 'storageQuotaExceeded', times: 1 };
     const r = await up();
     sent = [];
-    eq(`#654: ${status} ${reason ?? ''} – an error, the next one is a new upload`, [r.kind, r.status, (await up()).kind, sent, begun], ['error', status, 'ok', ['0'], 2]);
+    eq('#654: a full Drive – an error at once, the next one is a new upload', [r.kind, r.status, (await up()).kind, sent, begun], ['error', 403, 'ok', ['0'], 2]);
   }
+  // Any other refusal of an upload gone on with may be of the old session only: one new upload decides
+  for (const [status, reason] of [[400], [403, 'insufficientFilePermissions']] as [number, string?][])
+    for (const on of ['status', 'part'] as const) {
+      await cutOff();
+      refuse = { status, reason, times: 1, on };
+      eq(`#654: ${status} (${on}) for an old session – one new upload`, [(await up()).kind, sent.at(-1), begun, right()], ['ok', '0', 2, [true, 'w.1.aaa']]);
+      await cutOff();
+      refuse = { status, reason, times: 9 };
+      const r = await up();
+      eq(`… ${status} for the new one too – refused`, [r.status, begun], [status, 2]);
+      reset();
+      refuse = { status, reason, times: 1 };
+      const f = await up();
+      eq(`… ${status} for a fresh upload – refused at once`, [f.status, begun], [status, 1]);
+    }
+  // A session Drive lets nowhere: given up after five calls, a new one then works
+  for (const on of ['status', 'part'] as const) {
+    await cutOff();
+    // (With the parts refused the first call still learns that Drive has more: progress.)
+    const times = on === 'part' ? 6 : 5;
+    refuse = { status: 500, times, on };
+    const kinds: string[] = [];
+    for (let i = 0; i <= times; i++) kinds.push((await up()).kind);
+    eq(`#654: 500 again and again (${on}) – after five calls without progress a new upload`, [kinds.lastIndexOf('error'), kinds.at(-1), begun, sent.at(-1), right()], [times - 1, 'ok', 2, '0', [true, 'w.1.aaa']]);
+    await cutOff();
+    refuse = { status: 500, times: times - 1, on };
+    for (let i = 0; i < times; i++) await up();
+    eq(`… one call less – still the same session (${on})`, [begun, right()], [1, [true, 'w.1.aaa']]);
+    await cutOff();
+    refuse = { status: 429, times: 7, on };
+    for (let i = 0; i < 8; i++) await up();
+    eq(`… 429 says nothing about the session (${on}) – it stays`, [begun, right()], [1, [true, 'w.1.aaa']]);
+  }
+  // No connection for however long: the session stays
+  await cutOff();
+  offline = 9;
+  for (let i = 0; i < 9; i++) await up();
+  sent = [];
+  eq('#654: nine calls without a connection – the session stays', [(await up()).kind, sent, begun], ['ok', ['?', '1500001'], 1]);
 
   // Everything arrived, only the answer was lost
   await cutOff(N);
   eq('#654: finished while the connection was lost – taken, nothing sent again', [(await up()).kind, sent, made.get('x')!.rev, right()], ['ok', ['?'], 2, [true, 'w.1.aaa']]);
+  sent = [];
+  made.get('x')!.rev = 1;
+  await up();
+  eq('… and that session is not used again', [sent, begun], [['0'], 2]);
+  // Signed in, but Drive refuses the token twice (401 as Drive's answer): the session stays
+  await cutOff();
+  const h2 = handler;
+  let bad = 2;
+  handler = async (url, init) => {
+    if (!bad) return h2(url, init);
+    localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: `test-token-${bad--}`, exp: Date.now() + 3_600_000, uid: 'uT' }));
+    return json({ error: { message: 'expired' } }, 401);
+  };
+  const refused = await up();
+  handler = h2;
+  eq('#654: 401 also with a new token – an error, the session stays', [refused.kind, refused.status, (await up()).kind, sent, begun], ['error', 401, 'ok', ['?', '1500001'], 1]);
 
   // A connection cut again and again: goes on while Drive has more each time, given up after 3 without progress
   reset();
@@ -571,6 +627,26 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   cuts = [];
   sent = [];
   eq('… and the next one is a new upload', [(await up()).kind, sent, begun], ['ok', ['0'], 2]);
+  // … but what Drive has already isn't thrown away
+  reset();
+  cuts = [1_000_000, 0, 0, 0, 0];
+  const some = await up();
+  cuts = [];
+  sent = [];
+  eq('#654: three quick cuts with a part on Drive – ends, the next call goes on', [some.kind, (await up()).kind, sent, begun], ['other', 'ok', ['?', '1000000'], 1]);
+  // A count going up and down is no progress
+  reset();
+  let up1 = 0;
+  const h1 = handler;
+  handler = async (url, init) => {
+    const range = ((init.headers ?? {}) as Record<string, string>)['Content-Range'];
+    if (!url.includes('upload_id')) return h1(url, init);
+    if (range?.startsWith('bytes */')) return new Response(null, { status: 308, headers: { Range: `bytes=0-${up1 % 2 ? 999 : 499}` } });
+    if (++up1 > 20) return view('x');
+    throw dropped(url);
+  };
+  eq('#654: Drive says more and less in turn – given up, not round and round', [(await up({ props: { aidraftH: 'w.9.zzz' } })).kind, up1], ['other', 4]);
+  handler = h1;
 
   // Without the file's place (overwritten whatever is there) nothing is kept for later calls
   reset();
@@ -615,6 +691,20 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   };
   const v = await outcome(driveFileVersion('x'));
   eq('401: retried with the token another request got meanwhile', [v.kind, auth], ['ok', ['Bearer test-token', 'Bearer test-token-2']]);
+
+  // … never with the token of another account that signed in meanwhile: no request, no upload session of its own
+  auth.length = 0;
+  const two = JSON.stringify({ text: 'k'.repeat(2 * RESUMABLE_FROM) });
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid: 'uT' }));
+  handler = async (_url, init) => {
+    auth.push(((init.headers ?? {}) as Record<string, string>).Authorization);
+    setCurrentAccount('uOther');
+    localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'other-token', exp: Date.now() + 3_600_000, uid: 'uOther' }));
+    return json({ error: { message: 'expired' } }, 401);
+  };
+  const o = await outcome(updateDriveProject('x', two, { aidraftH: 'k.1.k' }, 'r1'));
+  setCurrentAccount('uT');
+  eq('401: another account signed in meanwhile – not tried again with its token', [(o.err as Error)?.constructor?.name, auth], ['DriveAccountChanged', ['Bearer test-token']]);
   localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid: 'uT' }));
 }
 

@@ -5704,6 +5704,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   type Ids = { folder: string; file: string };
   type Reuse = { ids?: Ids; known?: string[]; onPending?: (ids: Ids, sum: string) => unknown };
   const seen: { file: string; known: string[] }[] = [];
+  const contents: string[] = [];
   let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'full' | 'rate' | 'limit' | 'ok' = 'timeout';
   let n = 0;
   let gate: Promise<void> | null = null;
@@ -5715,6 +5716,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     create: async (name: string, content: string, _t?: string, reuse: Reuse = {}) => {
       order.push(`start ${name}`);
       seen.push({ file: reuse.ids?.file ?? 'new', known: reuse.known ?? [] });
+      contents.push(content);
       const ids = reuse.ids ?? { folder: `cf${++n}`, file: `cp${n}` };
       await reuse.onPending?.(ids, `sum:${content.length}:${n}`);
       if (gate) await gate;
@@ -5753,6 +5755,32 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await pend(),
   ], ['DriveTimeout', 'Error', 'DriveError', 'ok', ['new/0', 'cp1/1', 'cp1/2', 'cp1/3'], undefined]);
   eq('create: the new file is known on this device (base and copy written)', [!!(await getDoc('base:drive:uT:cp1'))?.content, !!(await getDoc('cache:drive:uT:cp1'))?.content], [true, true]);
+
+  // #654: nothing changed since = byte for byte the same content (an interrupted upload goes on); a change, another
+  // name or after a finished one = its own stamp
+  {
+    const work = projectNamed('Velký', 'Text.');
+    const qw = new ProjectStore({ project: () => work, changed() {}, setRev() {}, applyMerged() {} }, io);
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    contents.length = 0;
+    outcome = 'offline';
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) work.blocks[0].text += ' Změna.';
+      await fail(qw.createDrive('Velký'));
+      await tick();
+    }
+    outcome = 'ok';
+    await fail(qw.createDrive('Velký'));
+    await tick();
+    outcome = 'offline';
+    await fail(qw.createDrive('Velký'));
+    await tick();
+    await fail(qw.createDrive('Velký 2'));
+    const revs = contents.map((x) => JSON.stringify((JSON.parse(x) as { rev: unknown }).rev));
+    eq('#654 create by hand: the same content again until something changes or it is finished', [contents[1] === contents[0], contents[2].includes('Změna.'), contents[3] === contents[2], new Set(revs).size], [true, true, true, 4]);
+    await deleteDocs('pending:drive:uT');
+    seen.length = 0;
+  }
 
   // Another name, IDs gone on Drive (409) or refused for good (403), a day later, a file this device
   // knows, or another project with the same name (no block in common): new IDs

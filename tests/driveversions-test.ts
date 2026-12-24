@@ -889,9 +889,9 @@ async function main() {
       drive.cuts = [n];
       drive.parts = [];
       let away = false;
-      drive.intercept = () => {
+      drive.intercept = (_m, u) => {
         if (drive.parts.length) away = true;
-        if (away) throw new TypeError('Failed to fetch');
+        if (away) throw new TypeError(`error sending request for url (${u.href})`);
         return undefined;
       };
       const e = await run().then(() => null, (x: unknown) => x as Error);

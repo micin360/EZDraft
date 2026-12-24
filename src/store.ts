@@ -2180,6 +2180,8 @@ export class ProjectStore {
    * content is shown (it has nothing of the newer app's), kept on the device / as a copy – never written there.
    */
   private newerAt = new Set<string>();
+  /** The last new Drive project that wasn't finished: what was shown and the stamp it was sent with (#654). */
+  private triedCreate: { uid: string; name: string; shown: string; rev: NonNullable<Project['rev']> } | null = null;
 
   /**
    * A newer EZDraft wrote the project (#128, D-099) – read-only: 'opened' = what is shown is its version
@@ -4388,12 +4390,17 @@ export class ProjectStore {
   /** A new Drive project with the open project; bound only while `still()` holds (F8). */
   async createDrive(name: string, still?: () => boolean): Promise<void> {
     const p = { ...this.host.project() };
+    const shown = JSON.stringify(p);
+    const tried = this.triedCreate;
+    // Tried again with nothing changed since: the same stamp, so the same content – an interrupted upload goes on (#654).
+    const again = tried && tried.uid === currentAccount() && tried.name === name && tried.shown === shown;
     // The shown project stamped only once bound to the new file (#128: a newer app's stays read-only when this fails).
-    p.rev = nextRev(p);
+    p.rev = again ? tried.rev : nextRev(p);
     const content = JSON.stringify(p);
     // Under the signed-in account (D-080) – without one nothing is created.
     const uid = currentAccount();
     if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
+    this.triedCreate = { uid, name, shown, rev: p.rev };
     // An earlier attempt under this name that did not finish (timed out, offline): its IDs again, so
     // what it made on Drive is taken over instead of a second "<name> (2)" (D-082).
     // Drive itself overwrites the earlier file only while it holds what those attempts sent.
@@ -4422,6 +4429,7 @@ export class ProjectStore {
         // Known on this device before the lock is let go: a leftover record is never used for it.
         await putDocs({ key: driveBaseKey(uid, made.file.id), content, version: made.file.version ?? '' }, { key: driveCacheKey(uid, made.file.id), content });
         await deleteDocs(pendingKey).catch(() => undefined);
+        this.triedCreate = null;
         return made;
       } catch (e) {
         // A lasting refusal (bad or gone IDs, no permission): forgotten; a passing failure keeps them (Drive may have made something).
