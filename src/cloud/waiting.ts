@@ -33,6 +33,30 @@ export function waiting(text: string, afterMs = SAY_WAIT_MS): () => void {
   return done;
 }
 
+/** The same over the whole window, for a moment in which nothing may be done (#632). */
+export function waitingModal(text: string): () => void {
+  const d = document.createElement('dialog');
+  d.className = 'prompt-dialog cloud-busy';
+  d.setAttribute('aria-label', text);
+  const p = document.createElement('p');
+  p.textContent = text;
+  d.append(p);
+  const done = () => {
+    lines.delete(done);
+    d.close();
+    d.remove();
+  };
+  d.addEventListener('cancel', (e) => e.preventDefault()); // Esc
+  // (Esc again closes it in spite of that.)
+  d.addEventListener('close', () => {
+    if (lines.has(done)) d.showModal();
+  });
+  document.body.append(d);
+  lines.add(done);
+  d.showModal();
+  return done;
+}
+
 /** Another account now (#616): what the previous one's actions wait for is nothing to it. */
 export function dropWaiting() {
   for (const done of [...lines]) done();

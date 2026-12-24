@@ -94,7 +94,7 @@ const host: Record<string, unknown> = {
   saveCurrent: async () => true,
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
-const c = ctrl as unknown as { accountTold(u: unknown): void; doSignOut(uid?: string): Promise<void>; doConnectGoogle(): Promise<void>; guestOwner: string | null };
+const c = ctrl as unknown as { accountTold(u: unknown): void; doSignOut(uid?: string): Promise<void>; doConnectGoogle(): Promise<void>; doSignIn(same?: string): Promise<void>; guestOwner: string | null };
 const dlg = document.querySelector<HTMLDialogElement>('dialog.cloud-dialog')!;
 const TOKENS = 'aidraft.google.tokens';
 const tokens = () => (JSON.parse(localStorage.getItem(TOKENS) ?? 'null') as { uid: string } | null)?.uid ?? null;
@@ -226,16 +226,54 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
   // The Bible's question is the browser's own: it stops the window, the other account is found out after it.
   await begin(false);
   c.guestOwner = A.uid;
-  host.mayCloseShared = async () => {
+  const seen: boolean[] = [];
+  host.mayCloseShared = async (_uid: string, _stored: unknown, still: () => Promise<boolean>) => {
     const till = Date.now() + 350;
     while (Date.now() < till);
     setTimeout(() => sign(B), 800);
-    return true;
+    seen.push(await still());
+    return seen[0];
   };
   await signOut();
   delete host.mayCloseShared;
   c.guestOwner = null;
-  eq('… also when the question stopped the window', state(), [[], 'uB', 'uB', SAID]);
+  eq('… also when the question stopped the window', [seen, ...state()], [[false], [], 'uB', 'uB', SAID]);
+  await begin(false);
+  c.guestOwner = A.uid;
+  host.mayCloseShared = async () => (sign(B), false);
+  await signOut();
+  eq('… also when the question closed with the change', state(), [[], 'uB', 'uB', SAID]);
+  await begin(false);
+  c.guestOwner = A.uid;
+  host.mayCloseShared = async () => false;
+  await signOut();
+  delete host.mayCloseShared;
+  c.guestOwner = null;
+  eq('… refused by the user: stays signed in, nothing said', state(), [[], 'uA', 'uA', []]);
+}
+{
+  // While it waits, nothing can be done in the window.
+  const busy = () => document.querySelector<HTMLDialogElement>('.cloud-busy');
+  await begin(false);
+  const p = signOut();
+  await wait(300);
+  const esc = new Event('cancel', { cancelable: true });
+  busy()?.dispatchEvent(esc);
+  const seen = [busy()?.open, busy()?.textContent, esc.defaultPrevented, ctrl.signingOut];
+  busy()?.close();
+  await wait();
+  seen.push(busy()?.open);
+  await p;
+  eq('„Odhlašuji…“ covers the window, Esc does not close it; then it is gone', [seen, busy(), ctrl.signingOut, ...state()], [[true, 'Odhlašuji…', true, true, true], null, false, ['out uA'], null, null, []]);
+  // A message stopped the window while it waited: Firebase stood still too.
+  await begin(false);
+  const q = signOut();
+  await wait(100);
+  const till = Date.now() + 1900;
+  while (Date.now() < till);
+  setTimeout(() => sign(B), 800);
+  await q;
+  eq('the window stopped while waiting: waited again, the other account stays', state(), [[], 'uB', 'uB', SAID]);
 }
 
 // ---- the account menu opened before the change
@@ -327,7 +365,25 @@ const drive = item(/Google Disk/);
 sign(B);
 started = 0;
 drive.click();
-eq('„Připojit Google Disk“ from a menu of before: not started for the other account', started, 0);
+eq('„Připojit Google Disk“ from a menu of before: not started for the other account, said', [started, alerts.splice(0)], [0, ['Účet se mezitím změnil. Otevřete nabídku účtu znovu.']]);
+await begin(false);
+const pw = item(/^Změnit heslo/);
+sign(B);
+pw.click();
+eq('„Změnit heslo“ from a menu of before: said, no dialog', [dlg.open, alerts.splice(0)], [false, ['Účet se mezitím změnil. Otevřete nabídku účtu znovu.']]);
+// Drive access of a Google account = signing in again.
+await begin(false);
+authApi.signInWithPopup = async () => {
+  throw new Error('zavřeno');
+};
+await c.doSignIn(A.uid);
+eq('Drive access given again fails: said', alerts.splice(0).length, 1);
+authApi.signInWithPopup = async () => {
+  sign(B);
+  throw new Error('zavřeno');
+};
+await c.doSignIn(A.uid);
+eq('… not to another account', [ctrl.user?.uid, alerts.splice(0)], ['uB', []]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
