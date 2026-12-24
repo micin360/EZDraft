@@ -2,6 +2,7 @@
 // – with content, or for a question asked meanwhile –, the limit of a start that hangs, the theme told to the app;
 // and that index.html, the tokens, the native part and main.ts agree on it.
 import { settle, win } from './dom-setup';
+import { FakeLockHub } from './fakes/locks';
 import { between, declMap, readProjectFile, readStyle, resolve, rules } from './css-util';
 
 let fails = 0;
@@ -23,7 +24,7 @@ const invoke = async (cmd: string) => {
 };
 for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
 
-const { beginStart, decided, endStart, SAFETY_MS, showWindow, starting } = await import('../src/startcover');
+const { askFirst, beginStart, decided, endStart, inTurn, SAFETY_MS, showWindow, START_QUESTION, starting, startOver } = await import('../src/startcover');
 const { ask, notify } = await import('../src/fileio');
 const { chooseAction, promptText } = await import('../src/promptdialog');
 const { tellTheme } = await import('../src/windows');
@@ -169,14 +170,22 @@ eq('a failed command never stops the start', covered(), false);
   eq('shown for a question: said, the page still covered', [heard(), covered()], [['Před otázkou.'], true]);
   decided();
   endStart();
-  start(true, SAY_DELAY * 3);
+  start(true, SAY_DELAY * 6);
   announce('Dlouhý start.');
   await tick(SAY_DELAY * 2);
   const early = heard();
-  await tick(SAY_DELAY * 3);
+  await tick(SAY_DELAY * 10);
   eq('a long start, the window shown by the app itself: said then', [early, heard(), starting(), calls], [[], ['Dlouhý start.'], true, []]);
   decided();
   endStart();
+  await settle(); // (the window of this start shown before the next one begins)
+  fresh();
+  startAnnouncer();
+  beginStart({ desktop: true, limit: 60_000, late: () => undefined, invoke: (async () => Promise.reject(new Error('old app'))) as never });
+  announce('Starší aplikace.');
+  endStart();
+  await wait();
+  eq('the command failed: said all the same', heard(), ['Starší aplikace.']);
   start(false);
   announce('V prohlížeči.');
   await wait();
@@ -185,6 +194,143 @@ eq('a failed command never stops the start', covered(), false);
   endStart();
   const rust = /const SAFETY: Duration = Duration::from_millis\((\d+)\)/.exec(readProjectFile('src-tauri/src/reveal.rs'));
   eq('the app shows the window by then', Number(rust?.[1]), SAFETY_MS);
+}
+
+// ---- windows starting together ask one after another (#629)
+{
+  const hub = new FakeLockHub();
+  const cover = () => {
+    fresh();
+    document.getElementById('start-cover')!.innerHTML = '<div><span>Otevírám…</span></div>';
+  };
+  const text = () => document.querySelector('#start-cover span')?.textContent;
+  const told: unknown[] = [];
+  const inv = (async (cmd: string, args?: unknown) => {
+    calls.push(cmd);
+    told.push(args);
+  }) as never;
+  const go = (limit = 60_000, locks: ReturnType<FakeLockHub['client']> | null = hub.client('me')) => beginStart({ desktop: true, limit, late: () => void late++, invoke: inv, locks });
+  /** Another window's question; answered by the returned function. */
+  const other = () => {
+    let answer!: () => void;
+    void hub.client('other').request(START_QUESTION, {}, () => new Promise<void>((r) => (answer = r)));
+    return () => answer();
+  };
+  late = 0;
+  cover();
+  let answer = other();
+  go(40);
+  const q = ask('Otevřít?');
+  await tick(150);
+  eq('another window asks: this one waits, says so, stays covered and hidden, its start is not late', [calls, text(), starting(), late], [[], 'Čeká se na odpověď v jiném okně…', true, 0]);
+  answer();
+  await q;
+  await settle();
+  eq('… its turn: shown, asked', [calls[0], calls[1]?.startsWith('plugin:dialog'), text()], ['window_ready', true, 'Otevírám…']);
+  eq('… then the focus given back, the next window may ask', [calls.at(-1), told.at(-1), hub.holder(START_QUESTION)], ['window_ready', { answered: true }, undefined]);
+  await tick(150);
+  eq('… and the limit holds again', late, 1);
+
+  cover();
+  answer = other();
+  go();
+  // The whole question of access is one turn, the dialogs in it don't wait for themselves.
+  const two = inTurn(async () => [await ask('Jedna?'), (await notify('Dvě'), 2)]);
+  await settle();
+  answer();
+  eq('a question of more dialogs: one turn', (await two).length, 2);
+  await settle();
+  // One question at a time, whatever was asked before.
+  answer = other();
+  await settle();
+  const seen: string[] = [];
+  const again = inTurn(async () => void seen.push('asked'));
+  const third = inTurn(async () => void seen.push('third'));
+  await settle();
+  eq('the next question waits for another window again', [seen, text()], [[], 'Čeká se na odpověď v jiném okně…']);
+  answer();
+  await Promise.all([again, third]);
+  await settle();
+  eq('… then both, the cover says what it did', [seen, text()], [['asked', 'third'], 'Otevírám…']);
+  // One that came beside it: the turn ends with the last of them, each has its answer at once.
+  const real = document.hasFocus;
+  document.hasFocus = () => false;
+  let close!: () => void;
+  let close2!: () => void;
+  const first = inTurn(() => new Promise<string>((r) => (close = () => r('první'))));
+  await settle();
+  const second = inTurn(() => new Promise<string>((r) => (close2 = () => r('druhá'))));
+  const before = told.length;
+  close();
+  const one = await first;
+  await settle();
+  eq('two side by side: the first answered, the turn goes on, the focus stays', [one, hub.holder(START_QUESTION), told.length - before], ['první', 'me', 0]);
+  close2();
+  eq('… until the second one is', await second, 'druhá');
+  await settle();
+  eq('… then it is free, the focus given back once', [hub.holder(START_QUESTION), told.length - before], [undefined, 1]);
+  document.hasFocus = real;
+  // The user is in this window already: the focus stays.
+  await showWindow();
+  const hasFocus = document.hasFocus;
+  document.hasFocus = () => true;
+  const count = told.length;
+  await inTurn(async () => 1);
+  document.hasFocus = () => false;
+  const stays = told.length - count;
+  await inTurn(async () => 1);
+  document.hasFocus = hasFocus;
+  eq('the focus given back only by a window that didn’t have it before', [stays, told.length - count], [0, 1]);
+  const failed = await inTurn(() => Promise.reject(new Error('dialog'))).catch((e: Error) => e.message);
+  eq('a failed one is thrown, the next one goes on', [failed, await inTurn(async () => 'dál')], ['dialog', 'dál']);
+  decided();
+  endStart();
+  startOver();
+  answer = other();
+  eq('after the start: at once', await inTurn(async () => 'hned'), 'hned');
+  await settle();
+  answer();
+  await settle();
+
+  // Another project opened while waiting: it goes on, asked or not (that is for `still` of the access).
+  cover();
+  answer = other();
+  go();
+  const left = inTurn(async () => 'dál');
+  await settle();
+  startOver(true);
+  eq('the start left: nothing waits any more', [await left, hub.holder(START_QUESTION)], ['dál', 'other']);
+  answer();
+  await settle();
+  decided();
+  endStart();
+
+  // A window the user opened: at once – and the others wait for it when they can.
+  cover();
+  answer = other();
+  go();
+  askFirst();
+  const mine: unknown[] = [];
+  await inTurn(async () => void mine.push(text(), hub.holder(START_QUESTION)));
+  answer();
+  await settle();
+  await inTurn(async () => void mine.push(text(), hub.holder(START_QUESTION)));
+  eq('a window the user opened: asked at once, the others wait for it', mine, ['Otevírám…', 'other', 'Otevírám…', 'me']);
+  decided();
+  endStart();
+  startOver();
+  await settle();
+
+  let n = 0;
+  cover();
+  go(60_000, { ...hub.client('me'), request: () => Promise.reject(new Error('refused')) });
+  await inTurn(async () => ++n);
+  go(60_000, null);
+  await inTurn(async () => ++n);
+  eq('locks refused, or none: asked, once', n, 2);
+  decided();
+  endStart();
+  startOver();
 }
 
 // ---- the theme told to the app
@@ -231,7 +377,7 @@ eq('a failed command never stops the start', covered(), false);
   const lib = readProjectFile('src-tauri/src/lib.rs').replace(/\r/g, '');
   const windows = readProjectFile('src-tauri/src/windows.rs').replace(/\r/g, '');
   eq('lib.rs: the windows start hidden', /reveal::hide_at_first\(context\.config_mut\(\)\);\n\s*builder\n\s*\.build\(context\)/.test(lib), true);
-  eq('lib.rs, windows.rs: every window is prepared once it has its place', [/fit_to_work_area\(&win\);\n\s*reveal::prepare\(&win\);/.test(lib), /fit_to_work_area\(&win\);\n[^\n]*\n\s*crate::reveal::prepare\(&win\);/.test(windows)], [true, true]);
+  eq('lib.rs, windows.rs: every window is prepared once it has its place', [/fit_to_work_area\(&win\);\n\s*reveal::prepare\(&win, false\);/.test(lib), /place_window\(&win, near\);\n[^\n]*\n\s*crate::reveal::prepare\(&win, behind\);/.test(windows)], [true, true]);
   eq('lib.rs: the kept theme read at the start, focus and system theme followed; main.ts tells the theme', [/ThemePref>\(\)\.load\(/.test(lib), /on_window_event\(reveal::on_event\)/.test(lib), /initTheme\(\(pref\) => void tellTheme\(isTauri\(\), pref\)\);/.test(main)], [true, true, true]);
   eq('windows.rs: a window shown for a link never takes the focus again', /force\(w\.label\(\)\);\n\s*let _ = w\.unminimize\(\);/.test(windows), true);
   const perms = JSON.parse(readProjectFile('src-tauri/capabilities/default.json')).permissions as unknown[];
