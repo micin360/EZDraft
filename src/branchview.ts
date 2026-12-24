@@ -159,15 +159,16 @@ export function outcomeText(it: MergeItem, c: Choice): string {
     const text = b.text.trim() ? (whole ? `„${b.text}“` : quoted(b.text)) : b.type === 'image' ? 'obrázek bez popisku' : '(prázdný řádek)';
     return `${text}${m && v && m.type !== v.type ? ` (typ ${ELEMENT_LABELS[b.type]})` : ''}`;
   };
-  const b = how === 'script' ? v : m;
+  const b = how === 'script' ? v : it.inside ? undefined : m;
   const out = [b ? stop(`Ve scénáři bude: ${says(b)}`) : 'Ve scénáři odstavec nebude.'];
   if (how === 'alt' && v) out.push(stop(`Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${says(v)}`));
-  if (it.kind === 'chg' && m && v) {
+  if ((it.kind === 'chg' || it.conflict === 'both') && m && v && !it.inside) {
     const rest = [
       (m.synopsis ?? '') !== (v.synopsis ?? '') && 'synopse',
       (m.color ?? '') !== (v.color ?? '') && 'barva',
       (m.dual ?? 0) !== (v.dual ?? 0) && 'dvojitý dialog',
       (m.img ? imageKey(m.img) : '') !== (v.img ? imageKey(v.img) : '') && 'obrázek',
+      it.moved && 'místo ve scénáři',
     ].filter(Boolean);
     if (rest.length) out.push(`Podle ${how === 'script' ? 'větve' : 'hlavní verze'} bude i: ${rest.join(', ')}.`);
   }
@@ -472,6 +473,8 @@ export class BranchView {
       if (e instanceof NewerVersion) return this.tell('Větev nebo tento projekt uložila novější verze EZDraftu – sloučíte je po aktualizaci.');
       return this.tell(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
     }
+    // Asked for twice (a double click while the file was being read): the preview shown stays.
+    if (this.preview.open) return;
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
     this.source = { project: branch, name: link.name, key, base, stale };
     this.plan = made.plan;
@@ -510,6 +513,7 @@ export class BranchView {
       : this.ask.length
         ? 'Ostatní části projektu se teď neslučují. Sloučení scénáře vrátíte jedním krokem Zpět.'
         : 'Ostatní části projektu (Bible, Beat Board, plán, rozpočet …) se ve větvi nezměnily. Sloučení scénáře vrátíte jedním krokem Zpět.';
+    if (this.source?.project.chat?.length && JSON.stringify(this.source.project.chat) !== JSON.stringify(this.source.base.chat ?? [])) other.append(' Chat větve se neslučuje, zůstává ve větvi.');
     d.append(other);
     if (this.ask.length) {
       const again = h('label', 'mrg-again');
@@ -623,7 +627,7 @@ export class BranchView {
       if (it.main.type !== it.branch.type) row.append(h('span', 'muted', ` · typ: ${ELEMENT_LABELS[it.main.type]} → ${ELEMENT_LABELS[it.branch.type]}`));
       li.append(row);
     } else if (it.kind === 'conflict') {
-      li.append(text('', 'Hlavní verze: ', it.main?.text), text('', 'Větev: ', it.branch?.text));
+      li.append(it.inside ? h('span', 'ver-text', 'V hlavní verzi je tento text součástí sousedního odstavce.') : text('', 'Hlavní verze: ', it.main?.text), text('', 'Větev: ', it.branch?.text));
     } else li.append(text('', '', (it.kind === 'del' ? it.main : it.branch)?.text));
     const group = h('fieldset', 'mrg-choice');
     // Never a text of one version here: it read as the choice made (#580).
@@ -648,26 +652,38 @@ export class BranchView {
     return li;
   }
 
-  private choose(key: string, c: Choice, totals = true) {
+  private choose(key: string, c: Choice) {
     // The changes of one split / joined paragraph go together (else text twice or lost).
-    const g = this.plan?.items.find((x) => x.key === key)?.group;
-    const keys = g ? this.plan!.items.filter((x) => x.group === g).map((x) => x.key) : [key];
-    for (const k of keys) {
-      this.choices.set(k, c);
+    const it = this.plan?.items.find((x) => x.key === key);
+    // While a merge runs, it is as the preview was when it began.
+    if (it && !this.busy) {
+      this.choices.set(key, c);
+      const takes = c === 'accept' || c === 'branch';
+      for (const x of this.plan!.items) if (it.group && x.group === it.group && x !== it) this.choices.set(x.key, x.kind === 'conflict' ? (takes ? 'branch' : 'main') : takes ? 'accept' : 'reject');
+    }
+    this.showChoices(it?.group ? undefined : key);
+  }
+
+  /** The choices as the merge uses them, drawn (`only` = of one change). */
+  private showChoices(only?: string) {
+    if (!this.plan) return;
+    const used = usedChoices(this.plan, this.choices);
+    for (const it of this.plan.items.slice(0, SHOW_MAX)) {
+      if (only !== undefined && it.key !== only) continue;
+      const c = used.get(it.key)!;
+      const k = it.key;
       const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(k)}"]`);
       li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
-      const it = this.plan!.items.find((x) => x.key === k);
       const out = li?.querySelector<HTMLElement>('.mrg-out');
-      if (it && out) out.textContent = outcomeText(it, c);
+      if (out) out.textContent = outcomeText(it, c);
     }
-    if (totals) this.showTotals();
+    this.showTotals();
   }
 
   private setAll(accept: boolean) {
-    if (!this.plan) return;
+    if (!this.plan || this.busy) return;
     for (const it of this.plan.items) this.choices.set(it.key, it.kind === 'conflict' ? (accept ? 'both' : 'main') : accept ? 'accept' : 'reject');
-    for (const it of this.plan.items.slice(0, SHOW_MAX)) this.choose(it.key, this.choices.get(it.key)!, false);
-    this.showTotals();
+    this.showChoices();
   }
 
   private previewKey(e: KeyboardEvent) {

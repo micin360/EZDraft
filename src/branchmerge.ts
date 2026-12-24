@@ -42,6 +42,10 @@ export interface MergeItem {
    * else part of the text would be twice or lost.
    */
   group?: string;
+  /** A conflict's paragraph stands elsewhere in the branch: „Z větve“ takes the place too (#580). */
+  moved?: true;
+  /** A part of a split paragraph the main version has not split: its own text there is in the paragraph before. */
+  inside?: true;
 }
 
 export interface MergePlan {
@@ -110,7 +114,6 @@ const PARTS: [string, (p: Project) => unknown][] = [
   ['Rozvržení a zamčené strany', (p) => [p.pageSize, p.pageLayout ?? null, p.pageLock ?? null]],
   ['Revize a čísla scén', (p) => [{ ...p.revisions, marks: undefined }, p.sceneLock]],
   ['Série', (p) => [p.season ?? null, p.episode ?? null]],
-  ['Chat', (p) => [p.chat ?? null, p.chatOpts ?? null]],
 ];
 
 /** The formatting and footnotes of the paragraphs the branch left as they were (a changed one's are in the preview). */
@@ -214,6 +217,13 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     if (local.branches) p.branches = clone(local.branches);
     else delete p.branches;
   }
+  // The chat belongs to the project it was written in: a branch's stays in the branch (#580).
+  for (const p of [remote, b0]) {
+    if (local.chat) p.chat = clone(local.chat);
+    else delete p.chat;
+    if (local.chatOpts) p.chatOpts = clone(local.chatOpts);
+    else delete p.chatOpts;
+  }
   const { project: merged, report } = merge3(b0, local, remote, { now: opts.now, by: opts.by, limit: MERGE_RECORD_LIMIT });
 
   const M = new Map(main.blocks.map((x) => [x.id, x]));
@@ -232,8 +242,17 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     else if (!m && b && !inMerged) conflicts.set(pl.item, 'mainDeleted');
   }
   // Deleted in the branch, moved in the main version: merge3 keeps it without a word – decided in the preview (#580).
-  const inBase = new Set(b0.blocks.map((x) => x.id));
+  const inBase = new Map(b0.blocks.map((x) => [x.id, x]));
   for (const r of merged.blocks) if (!conflicts.has(r.id) && inBase.has(r.id) && M.has(r.id) && !Br.has(r.id)) conflicts.set(r.id, 'branchDeleted');
+  // Deleted in the main version, put back by a move in the branch (of it or of a paragraph beside it): stays
+  // deleted; changed in the branch = decided in the preview.
+  for (const r of [...merged.blocks]) {
+    const b = Br.get(r.id);
+    if (conflicts.has(r.id) || !b || M.has(r.id) || !inBase.has(r.id)) continue;
+    merged.blocks.splice(merged.blocks.indexOf(r), 1);
+    delete merged.revisions.marks[r.id];
+    if (!sameBlock(inBase.get(r.id)!, b)) conflicts.set(r.id, 'mainDeleted');
+  }
   // A safety net: a paragraph merge3 left with a marker of the other version (e.g. a part of a split
   // paragraph) is a conflict too – the marked text never stays in the script.
   const synth = new Map<string, { main: Block; branch: Block }>();
@@ -297,7 +316,10 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     const m = M.get(r.id);
     if (conflicts.get(r.id) === 'both' || conflicts.get(r.id) === 'branchDeleted') {
       const s = synth.get(r.id);
-      push({ id: r.id, kind: 'conflict', conflict: conflicts.get(r.id), main: s?.main ?? m, branch: s?.branch ?? Br.get(r.id) }, i);
+      const own = Br.get(r.id);
+      // The branch's version: its text and type, the rest (synopsis, colour, dual, picture) as merged.
+      const branchs = s?.branch ?? (own && conflicts.get(r.id) === 'both' ? { ...r, text: own.text, type: own.type } : own);
+      push({ id: r.id, kind: 'conflict', conflict: conflicts.get(r.id), main: s?.main ?? m, branch: branchs }, i);
       continue;
     }
     if (!m) push({ id: r.id, kind: 'add', branch: r }, i);
@@ -308,10 +330,13 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   const branchOrder = branch.blocks.map((x) => x.id);
   for (const [id, kind] of conflicts) if (kind === 'mainDeleted') push({ id, kind: 'conflict', conflict: kind, branch: Br.get(id) }, posAfter(branchOrder, id), Br.get(id), branchOrder.indexOf(id));
   // Moves: paragraphs both have, out of the main version's order (the longest common order stays).
-  const common = main.blocks.filter((m) => RI.has(m.id) && !conflicts.has(m.id));
+  const common = main.blocks.filter((m) => RI.has(m.id) && conflicts.get(m.id) !== 'branchDeleted');
   const keep = lis(common.map((m) => RI.get(m.id)!));
   common.forEach((m, k) => {
-    if (!keep.has(k)) push({ id: m.id, kind: 'move', main: m, branch: R[RI.get(m.id)!] }, RI.get(m.id)!);
+    if (keep.has(k)) return;
+    const con = conflicts.has(m.id) && items.find((x) => x.id === m.id && x.kind === 'conflict');
+    if (con) con.moved = true;
+    else push({ id: m.id, kind: 'move', main: m, branch: R[RI.get(m.id)!] }, RI.get(m.id)!);
   });
   items.sort((a, b) => a.pos - b.pos || a.ord - b.ord || a.key.localeCompare(b.key));
   // Split / joined paragraphs: their changes as one group (the regions merge3 merged as one text).
@@ -324,12 +349,14 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   for (const d of rp.deleted) for (const id of [d.k, ...d.ids]) groupOf.set(id, `g:${d.k}`);
   const members = new Map<string, number>();
   for (const it of items) {
-    const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
+    const g = groupOf.get(it.id);
     if (g) members.set(g, (members.get(g) ?? 0) + 1);
   }
   for (const it of items) {
-    const g = it.kind === 'conflict' ? undefined : groupOf.get(it.id);
-    if (g && (members.get(g) ?? 0) > 1) it.group = g;
+    const g = groupOf.get(it.id);
+    if (!g || (members.get(g) ?? 0) < 2) continue;
+    it.group = g;
+    if (it.kind === 'conflict' && it.conflict === 'both' && !M.has(it.id)) it.inside = true;
   }
   // A paragraph joined into the one before it in the branch only (merge3 needs no plan for it): the
   // deletion and the change of the paragraph it went into.
@@ -403,8 +430,11 @@ export const choicesOf = (it: MergeItem): Choice[] => (it.kind === 'conflict' ? 
  */
 export function usedChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<string, Choice>): Map<string, Choice> {
   const own = (it: MergeItem): Choice => choices.get(it.key) ?? defaultChoice(it);
-  const rejected = new Set(plan.items.filter((it) => it.group && own(it) === 'reject').map((it) => it.group!));
-  return new Map(plan.items.map((it) => [it.key, it.group && rejected.has(it.group) ? 'reject' : own(it)]));
+  const takes = (c: Choice) => c === 'accept' || c === 'branch';
+  const rejected = new Set(plan.items.filter((it) => it.group && !takes(own(it))).map((it) => it.group!));
+  // A conflict among the parts: „Obojí“ keeps the main version's text in the script as „Hlavní verze“ does.
+  const refuse = (it: MergeItem): Choice => (it.kind !== 'conflict' ? 'reject' : takes(own(it)) ? 'main' : own(it));
+  return new Map(plan.items.map((it) => [it.key, it.group && rejected.has(it.group) ? refuse(it) : own(it)]));
 }
 
 /** The choices taken to a plan made again: the same decision also when a change became a conflict or back (#580). */
@@ -420,7 +450,7 @@ export function keptChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap
     else if (was === 'main' || was === 'both') out.set(it.key, 'reject');
   }
   // The parts of one paragraph always with one choice – the one shown is the one used.
-  for (const [k, c] of usedChoices(plan, out)) if (c === 'reject') out.set(k, c);
+  for (const [k, c] of usedChoices(plan, out)) if (c === 'reject' || (c === 'main' && out.get(k) === 'branch')) out.set(k, c);
   return out;
 }
 
@@ -450,7 +480,7 @@ export function notMerged(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<s
     const w = want.get(it.id);
     const x = have.get(it.id);
     if (!w !== !x || (w && x && (w.type !== x.type || plain(w.text) !== plain(x.text)))) return true;
-    if (it.kind === 'move' && wantAt.get(it.id) !== haveAt.get(it.id)) return true;
+    if ((it.kind === 'move' || it.moved) && wantAt.get(it.id) !== haveAt.get(it.id)) return true;
     return outcomeOf(it, used.get(it.key)!) === 'alt' && !now.alts?.some((a) => a.b === it.id && plain(a.text) === plain(it.branch?.text ?? ''));
   });
 }
@@ -530,7 +560,15 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
         if (c === 'branch') {
           take(it.branch);
           setMarks(it.id, plan.branch);
-        } else if (c === 'both') alt(it.branch);
+        } else {
+          if (c === 'both') alt(it.branch);
+          // The main version's paragraph as it is there – also its synopsis, colour … and its place (#580).
+          if (it.inside) remove(it.id);
+          else if (it.main && it.moved) {
+            remove(it.id);
+            insertMain.push(it.main);
+          } else if (it.main) replace(it.main);
+        }
       } else if (it.branch && it.conflict === 'mainDeleted') {
         if (c === 'branch') insertBranch.push(it.branch);
         else if (c === 'both') alt(it.branch);

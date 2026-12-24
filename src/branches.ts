@@ -240,7 +240,7 @@ export async function rememberMergedParts(id: string, at: number): Promise<void>
 export async function staleBase(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): Promise<StaleBase | null> {
   const parts = Number((await getDoc(MERGED_PARTS + link.id))?.content) || 0;
   if (link.mt === rec?.m && parts <= (link.mt ?? 0)) return null;
-  return rec?.m !== undefined && rec.m > (link.mt ?? 0) && rec.m >= parts ? 'unwritten' : 'undone';
+  return rec?.m !== undefined && rec.m > (link.mt ?? 0) ? 'unwritten' : 'undone';
 }
 export type StaleBase = 'unwritten' | 'undone';
 

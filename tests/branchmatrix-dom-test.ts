@@ -1,4 +1,4 @@
-// The merge of a branch as a table (#580, D-202): what the main version and the branch did with a paragraph × the
+// The merge of a branch as a table (#580, D-202): what the main version and the branch did (order checked too) × the
 // choice × the branch's file written or not × what came after (merged again at once; the other parts changed and
 // merged again; Zpět, the other parts changed and merged again) × who changed the other parts of the project.
 // No text and no item goes away or comes back without the choice or a question, a merge is said to be done and its
@@ -19,9 +19,27 @@ const B = (id: string, type: Block['type'], text: string): Block => ({ id, type,
 type Entity = Project['bible']['entities'][number];
 const E = (id: string, name: string) => ({ id, kind: 'character', name }) as unknown as Entity;
 
-/** What a version did with the paragraph `x` (`new` = its own new paragraph). */
-type Did = 'nic' | 'změnil' | 'smazal' | 'přesunul' | 'nový';
-const DID: Did[] = ['nic', 'změnil', 'smazal', 'přesunul', 'nový'];
+/** What a version did: with the paragraph `x`, with the one before it (`p`), or a new one of its own. */
+interface Change {
+  name: string;
+  text?: true;
+  syn?: true;
+  del?: true;
+  move?: 'nahoru' | 'dolů';
+  fresh?: true;
+  delP?: true;
+}
+/** Crossed with everything. */
+const CORE: Change[] = [{ name: 'nic' }, { name: 'změnil', text: true }, { name: 'smazal', del: true }, { name: 'nový', fresh: true }];
+/** Crossed with each other and with the ones above, every outcome after the merge, both sides' other parts changed. */
+const MORE: Change[] = [
+  { name: 'přesunul nahoru', move: 'nahoru' },
+  { name: 'přesunul dolů', move: 'dolů' },
+  { name: 'změnil a přesunul nahoru', text: true, move: 'nahoru' },
+  { name: 'změnil a přesunul dolů', text: true, move: 'dolů' },
+  { name: 'změnil synopsi', syn: true },
+  { name: 'smazal souseda', delP: true },
+];
 type Pick3 = 'Hlavní' | 'Větev' | 'Obojí';
 const PICKS: Pick3[] = ['Hlavní', 'Větev', 'Obojí'];
 type After = 'znovu hned' | 'ostatní změněné, znovu' | 'Zpět, ostatní změněné, znovu';
@@ -29,15 +47,18 @@ const AFTER: After[] = ['znovu hned', 'ostatní změněné, znovu', 'Zpět, osta
 type Who = 'nikdo' | 'hlavní' | 'větev' | 'obě';
 const WHO: Who[] = ['nikdo', 'hlavní', 'větev', 'obě'];
 
-function edit(p: Project, did: Did, who: 'H' | 'V') {
-  const i = p.blocks.findIndex((b) => b.id === 'x');
-  if (did === 'změnil') p.blocks[i].text = `Odstavec ${who}.`;
-  else if (did === 'smazal') p.blocks.splice(i, 1);
-  else if (did === 'přesunul') {
-    const [x] = p.blocks.splice(i, 1);
-    if (who === 'H') p.blocks.push(x);
+function edit(p: Project, did: Change, who: 'H' | 'V') {
+  const at = () => p.blocks.findIndex((b) => b.id === 'x');
+  if (did.text) p.blocks[at()].text = `Odstavec ${who}.`;
+  if (did.syn) p.blocks[at()].synopsis = `Synopse ${who}`;
+  if (did.del) p.blocks.splice(at(), 1);
+  if (did.move) {
+    const [x] = p.blocks.splice(at(), 1);
+    if (did.move === 'dolů') p.blocks.push(x);
     else p.blocks.splice(1, 0, x);
-  } else if (did === 'nový') p.blocks.splice(i + 1, 0, B(`n${who}`, 'action', `Nový ${who}.`));
+  }
+  if (did.fresh) p.blocks.splice(at() + 1, 0, B(`n${who}`, 'action', `Nový ${who}.`));
+  if (did.delP) p.blocks = p.blocks.filter((b) => b.id !== 'p');
 }
 /** Each side adds one item, deletes one and renames the shared one. */
 function editOther(p: Project, who: 'H' | 'V') {
@@ -47,26 +68,59 @@ function editOther(p: Project, who: 'H' | 'V') {
   p.bible.entities.find((x) => x.id === 'spolu')!.name = `Jméno ${who}`;
 }
 
-/** Where the branch's change of the paragraph ends: in the script, as an alternate, nowhere; null = nothing of it to decide. */
-function ends(h: Did, v: Did, c: Pick3): 'script' | 'alt' | 'main' | null {
-  if (v === 'nic') return null;
-  if (v === 'nový') return c === 'Hlavní' ? 'main' : 'script';
-  if (v === 'smazal') return h === 'smazal' ? null : h === 'změnil' || h === 'přesunul' ? (c === 'Větev' ? 'script' : 'main') : c === 'Hlavní' ? 'main' : 'script';
-  if (v === 'přesunul') return h === 'smazal' ? null : c === 'Hlavní' ? 'main' : 'script';
-  // changed in the branch: a conflict when the main version changed or deleted it too
-  if (h === 'změnil' || h === 'smazal') return c === 'Hlavní' ? 'main' : c === 'Větev' ? 'script' : 'alt';
-  return c === 'Hlavní' ? 'main' : 'script';
+interface Wanted {
+  /** The script: paragraphs with their text and synopsis, in order. */
+  blocks: string[];
+  alts: string[];
+  /** Where the branch's changes end: in the script, only as an alternate, nowhere; null = nothing to decide. */
+  how: 'script' | 'alt' | 'main' | null;
+  /** The order is the merge's own (both moved the same paragraph elsewhere, both added one at the same place). */
+  anyOrder: boolean;
 }
-/** The paragraphs expected after the merge (id: text), and the alternates. */
-function wanted(h: Did, v: Did, c: Pick3): { texts: Record<string, string>; alts: string[] } {
-  const texts: Record<string, string> = { s: 'INT. BYT - DEN', p: 'První.', q: 'Poslední.' };
-  const how = ends(h, v, c);
-  const own = h === 'smazal' ? undefined : h === 'změnil' ? 'Odstavec H.' : 'Odstavec.';
-  const x = v === 'změnil' && how === 'script' ? 'Odstavec V.' : v === 'smazal' && how === 'script' ? undefined : own;
-  if (x !== undefined) texts.x = x;
-  if (h === 'nový') texts.nH = 'Nový H.';
-  if (v === 'nový' && how === 'script') texts.nV = 'Nový V.';
-  return { texts, alts: how === 'alt' ? ['Odstavec V.'] : [] };
+/** What the merge must give, from what the versions did and the choice – never from the code under test. */
+function wanted(main: Project, h: Change, v: Change, c: Pick3): Wanted {
+  const out = main.blocks.map((b) => ({ id: b.id, text: b.text, syn: b.synopsis ?? '' }));
+  const at = (id: string) => out.findIndex((b) => b.id === id);
+  const hows: ('script' | 'alt' | 'main')[] = [];
+  const alts: string[] = [];
+  /** A change of the branch only: accepted unless refused. A conflict: only „Větev“ takes it. */
+  const plainly = () => (hows.push(c === 'Hlavní' ? 'main' : 'script'), c !== 'Hlavní');
+  const place = (x: (typeof out)[number]) => (v.move === 'dolů' ? out.push(x) : v.move === 'nahoru' ? out.splice(1, 0, x) : out.splice(at('p') + 1, 0, x));
+  const conflict = !!v.text && (!!h.text || !!h.del);
+  if (conflict) {
+    hows.push(c === 'Větev' ? 'script' : c === 'Obojí' ? 'alt' : 'main');
+    if (c === 'Obojí') alts.push('Odstavec V.');
+    if (c === 'Větev') {
+      const x = at('x') >= 0 ? out.splice(at('x'), 1)[0] : { id: 'x', text: '', syn: '' };
+      x.text = 'Odstavec V.';
+      const i = main.blocks.findIndex((b) => b.id === 'x');
+      if (v.move || i < 0) place(x);
+      else out.splice(i, 0, x);
+    }
+  } else {
+    if (v.text && plainly()) out[at('x')].text = 'Odstavec V.';
+    if (v.move && v.move !== h.move && !h.del && plainly()) place(out.splice(at('x'), 1)[0]);
+  }
+  if (v.syn && !h.del && !h.syn && plainly()) out[at('x')].syn = 'Synopse V';
+  if (v.del && !h.del) {
+    // Changed or moved in the main version: decided as a conflict, „Obojí“ keeps it.
+    const take = h.text || h.move ? c === 'Větev' : c !== 'Hlavní';
+    hows.push(take ? 'script' : 'main');
+    if (take) out.splice(at('x'), 1);
+  }
+  if (v.fresh && plainly()) out.splice(at('x') >= 0 ? at('x') + 1 : at('p') + 1, 0, { id: 'nV', text: 'Nový V.', syn: '' });
+  if (v.delP && !h.delP) {
+    // The main version moved a paragraph over it: „Obojí“ keeps it (a move is replayed as putting it in again).
+    const take = h.move === 'nahoru' ? c === 'Větev' : c !== 'Hlavní';
+    hows.push(take ? 'script' : 'main');
+    if (take) out.splice(at('p'), 1);
+  }
+  return {
+    blocks: out.map((b) => `${b.id}: ${b.text}${b.syn ? ` [${b.syn}]` : ''}`),
+    alts,
+    how: hows.includes('alt') ? 'alt' : hows.includes('script') ? 'script' : hows.length ? 'main' : null,
+    anyOrder: (!!h.move && !!v.move && h.move !== v.move) || (!!h.fresh && !!v.fresh),
+  };
 }
 
 let main!: Project;
@@ -129,12 +183,11 @@ async function merge(c: Pick3): Promise<{ asked: boolean; shown: string[] }> {
   return { asked, shown };
 }
 
-const texts = (p: Project) => Object.fromEntries(p.blocks.map((b) => [b.id, b.text]).sort());
+const script = (p: Project) => p.blocks.map((b) => `${b.id}: ${b.text}${b.synopsis ? ` [${b.synopsis}]` : ''}`);
 const altsOf = (p: Project) => (p.alts ?? []).map((a) => a.text).sort();
 const bible = (p: Project) => p.bible.entities.map((e) => `${e.id}=${e.name}`).sort();
 /** The content the user sees: without the branch's record. */
 const content = (p: Project) => JSON.stringify([p.blocks, altsOf(p), bible(p), p.textMarks ?? [], p.meta]);
-const sorted = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).sort());
 
 let n = 0;
 const failed: string[] = [];
@@ -142,13 +195,13 @@ const check = (row: string, what: string, a: unknown, b: unknown) => {
   if (JSON.stringify(a) !== JSON.stringify(b)) failed.push(`${row}: ${what}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
 };
 
-for (const h of DID)
-  for (const v of DID)
+for (const h of [...CORE, ...MORE])
+  for (const v of [...CORE, ...MORE])
     for (const c of PICKS)
       for (const written of [true, false])
         for (const after of AFTER)
-          for (const who of WHO) {
-            const row = `hlavní ${h} × větev ${v} × ${c} × soubor ${written ? 'přepsaný' : 'nepřepsaný'} × ${after} × ostatní ${who}`;
+          for (const who of MORE.includes(h) || MORE.includes(v) ? (['obě'] as const) : WHO) {
+            const row = `hlavní ${h.name} × větev ${v.name} × ${c} × soubor ${written ? 'přepsaný' : 'nepřepsaný'} × ${after} × ostatní ${who}`;
             const id = `m${n++}`;
             main = newProject([B('s', 'scene', 'INT. BYT - DEN'), B('p', 'action', 'První.'), B('x', 'action', 'Odstavec.'), B('q', 'action', 'Poslední.')]);
             main.bible.entities = [E('spolu', 'Jméno'), E('dH', 'Smaže hlavní'), E('dV', 'Smaže větev')];
@@ -168,11 +221,13 @@ for (const h of DID)
             const bibleBefore = bible(main);
 
             // ---- the merge
-            const how = ends(h, v, c);
+            const want = wanted(main, h, v, c);
+            const how = want.how;
+            const line = (p: Project) => (want.anyOrder ? script(p).sort() : script(p));
+            const wantLine = want.anyOrder ? [...want.blocks].sort() : want.blocks;
             const byBranch = who === 'větev' || who === 'obě';
             const first = await merge(c);
-            const want = wanted(h, v, c);
-            check(row, '1. scénář', texts(main), sorted(want.texts));
+            check(row, '1. scénář', line(main), wantLine);
             check(row, '1. alternativy', altsOf(main), want.alts);
             const wantBible = byBranch
               ? [...bibleBefore.filter((x) => !x.startsWith('dV=') && !x.startsWith('spolu=')), 'eV=Přidaná V', who === 'obě' ? 'spolu=Jméno H' : 'spolu=Jméno V'].sort()
@@ -181,12 +236,12 @@ for (const h of DID)
             check(row, '1. dotaz na ostatní části', first.asked, false);
             if (who === 'obě') check(row, '1. konflikt ostatních částí zapsaný', (main.mergeConflicts ?? []).some((x) => x.other === 'Jméno V'), true);
             // Both moved it: the place is the merge's, a line of the preview only when it differs from the main version's.
-            const sure = !(h === 'přesunul' && v === 'přesunul');
+            const sure = !(h.move && v.move && h.move !== v.move);
             const whole = how === null ? byBranch : how === 'script';
             const state = () => findBranch(main, id)!.state;
             if (sure) {
               check(row, '1. archivace', state(), whole ? 'merged' : 'active');
-              check(row, '1. „je sloučená“ jen s textem větve ve scénáři', /je sloučená/.test(said), how === 'script');
+              check(row, '1. „je sloučená“ jen s textem větve ve scénáři', /je sloučená/.test(said), how === 'script' || (how === 'alt' && /je sloučená/.test(said) && /jen jako alternativa/.test(said)));
             }
 
             // ---- what came after
@@ -197,7 +252,7 @@ for (const h of DID)
               else delete main.textMarks;
               main.revisions.marks = clone(before.revisions.marks);
               side!.undo();
-              check(row, 'Zpět: scénář', [texts(main), altsOf(main), state()], [texts(start), altsOf(start), 'active']);
+              check(row, 'Zpět: scénář', [script(main), altsOf(main), state()], [script(start), altsOf(start), 'active']);
             }
             if (after !== 'znovu hned') {
               // Deleted what the branch brought, returned what it deleted, renamed the shared one again.
@@ -211,9 +266,11 @@ for (const h of DID)
             await tick(2); // a later merge time
 
             // ---- merged again with the same choice
-            await merge(c);
+            const second = await merge(c);
+            // Asked when the other parts would change the project again and its base does not know they were merged.
+            if (after !== 'znovu hned' && byBranch) check(row, '2. dotaz na ostatní části', second.asked, !written || after.startsWith('Zpět'));
             if (after === 'znovu hned') check(row, '2. totéž sloučení nic nezmění', content(main), content(mid));
-            check(row, '2. scénář', texts(main), sorted(want.texts));
+            check(row, '2. scénář', line(main), wantLine);
             check(row, '2. alternativy', altsOf(main), want.alts);
             check(row, '2. ostatní části beze změny', bible(main), bible(mid));
             const twice = clone(main);

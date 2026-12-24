@@ -4,6 +4,7 @@
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, partBase, planAgain, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
+import { readFileSync } from 'node:fs';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -410,6 +411,41 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const un2 = planAgain(b1, clone(b1), sb, 'V', 'undone', false);
     eq('#580: …also when other parts are left out', [un2.ask, (applyMerge(un2.plan, new Map()).alts ?? []).map((x) => x.id), un2.plan.result.meta.title === b1.meta.title], [['Titulní strana a údaje projektu'], ['x2'], true]);
     eq('#580: not written – alternates are asked about too', planAgain(b1, clone(b1), sw, 'V', 'unwritten', false).ask, ['Alternativy odstavců']);
+  }
+  {
+    // The chat stays with its project; every part the preview names is taken over by the app (main.ts can't be loaded here).
+    const cb = clone(b0);
+    cb.chat = [{ id: 'c1', at: 1, by: 'A', text: 'Ahoj' }] as unknown as Project['chat'];
+    const pc = plan(b0, clone(b0), cb);
+    eq('#580: a branch\'s chat is not merged and not named', [pc.other, pc.result.chat ?? []], [[], []]);
+    const src = readFileSync('src/main.ts', 'utf8');
+    const from = src.indexOf('function applyFromPanel(');
+    const body = src.slice(from, src.indexOf('\nfunction ', from + 10));
+    const named = ['meta', 'bible', 'notes', 'noteTags', 'schedule', 'budget', 'shots', 'shotOpts', 'research', 'work', 'stash', 'translations', 'scriptColors', 'pageSize', 'revisions', 'sceneLock', 'season', 'episode', 'alts'];
+    eq('#580: the parts taken over from a merge', named.filter((k) => !body.includes(`pr.${k} = p.${k};`)), []);
+    eq('#580: …and the Beat Board, the page layout, the locked pages, the pictures', ['applySharedBoard(pr.beatBoard, p.beatBoard)', 'cleanPageLayout(p.pageLayout)', 'cleanPageLock(p.pageLock)', '...p.scriptImages'].filter((k) => !body.includes(k)), []);
+  }
+  {
+    // Split in the main version, deleted in the branch: one choice for both parts.
+    const m2 = clone(b0);
+    m2.blocks.splice(m2.blocks.findIndex((x) => x.id === 'd1'), 1, B('d1', 'dialogue', 'Je tu někdo?'), B('d9', 'dialogue', 'Haló, ozvěte se.'));
+    const b2 = clone(b0);
+    b2.blocks = b2.blocks.filter((x) => x.id !== 'd1');
+    const ps = plan(b0, m2, b2);
+    const all = (c: Choice) => new Map(ps.items.map((x) => [x.key, x.kind === 'conflict' ? c : ('accept' as Choice)]));
+    eq('#580: split in main, deleted in the branch – „Hlavní verze“ keeps both parts', applyMerge(ps, all('main')).blocks, m2.blocks);
+    eq('#580: …the default too', applyMerge(ps, new Map()).blocks, m2.blocks);
+    eq('#580: …„Z větve“ deletes both', ids(applyMerge(ps, all('branch'))).filter((x) => x.startsWith('d')), []);
+    // Changed in the main version, split and changed in the branch: refused = the main version's text, once.
+    const long0 = clone(b0);
+    set(long0, 'a1', 'Petr vejde do pokoje. Petr jde domů.');
+    const m3 = clone(long0);
+    set(m3, 'a1', 'Petr vejde do pokoje. Petr jde ven.');
+    const b3 = clone(long0);
+    b3.blocks.splice(1, 1, B('a1', 'action', 'Petr vejde do pokoje.'), B('a9', 'action', 'Petr jde spát.'));
+    const pp = plan(long0, m3, b3);
+    const refuse = new Map(pp.items.map((x) => [x.key, (x.kind === 'conflict' ? 'main' : 'reject') as Choice]));
+    eq('#580: split in the branch with a conflict, all refused – the main version\'s script', applyMerge(pp, refuse).blocks, m3.blocks);
   }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }
