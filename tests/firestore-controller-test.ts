@@ -201,6 +201,7 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
     gates.deleteDoc = null;
     eq('#584: ended – a dialog opened meanwhile stays open', [store.has('projects/pDialog581'), shut], [false, 0]);
     dl.dlg = was;
+    shares.length = set; // its own „null“ isn't counted below
     priv.info = null;
     open = newProject();
   }
