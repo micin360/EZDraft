@@ -264,7 +264,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       # The regular app really starts (#663): the portable exe, then the app installed by the NSIS installer; both
-      # must show the start page (read over WebView2's debugging port, open only for the processes of this step).
+      # must show the start page (read over WebView2's debugging port, open only while the app runs in this step).
       # Then the MSI is installed. The script is here, not in the repository: the code built may be older than it.
       - name: Start the app
         if: env.PROFILE == 'release'
@@ -311,8 +311,13 @@ jobs:
               const r = ps(`Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $i.Save('${path.join(out, `${name}-plocha.png`)}')`);
               if (r.stderr) console.log(r.stderr);
             };
+            // WebView2 takes the port from this policy; it ignores the environment variable in a process with
+            // administrator rights, which this machine's are. Only here, only for the app, removed after each start.
+            const POLICY = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
             async function start(exe, name, port) {
-              const app = spawn(exe, [], { stdio: 'ignore', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+              if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('zásada v registru se mění jen na stroji GitHubu');
+              run('reg', ['add', POLICY, '/v', path.basename(exe), '/t', 'REG_SZ', '/d', `--remote-debugging-port=${port}`, '/f']);
+              const app = spawn(exe, [], { stdio: 'ignore' });
               let failed = null;
               app.on('error', (e) => (failed = e));
               let browser = null;
@@ -346,6 +351,7 @@ jobs:
                 explain(name, app.pid);
                 throw e;
               } finally {
+                spawnSync('reg', ['delete', POLICY, '/v', path.basename(exe), '/f']);
                 await browser?.close().catch(() => {});
                 // As the window's close button; by force only when it does not help.
                 if (app.pid && !exited(app)) spawnSync('taskkill', ['/PID', String(app.pid)]);
