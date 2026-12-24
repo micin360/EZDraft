@@ -21,7 +21,7 @@ for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) t.
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 const { SyncEngine } = await import('../src/cloud/engine');
 const { connectivity } = await import('../src/local/connectivity');
-const { getDoc, shareKey, titleKey, updateDoc } = await import('../src/local/db');
+const { getDoc, putDoc, shareKey, titleKey, titleToldKey, updateDoc } = await import('../src/local/db');
 const { newProject } = await import('../src/types');
 const { CloudController } = await import('../src/cloud/controller');
 const { renameCloudProject } = await import('../src/cloud/firestore');
@@ -245,6 +245,8 @@ eq('chosen again in another window while sending: that one still waits', [title(
 await net(false);
 await net(true);
 eq('… and is sent next', [title(), await waits(admin), alerts], ['Z druhého okna', false, []]);
+await rename(admin, 'x'.repeat(250));
+eq('a name longer than an invitation can carry is cut', String(title()).length, 200);
 await rename(admin, 'Znovu');
 
 // ---- no connection
@@ -458,6 +460,32 @@ txBetween.fn = () => {
   throw Object.assign(new Error('denied'), { code: 'permission-denied' });
 };
 eq('refused under another account: not taken for a refusal', await renameCloudProject(pid, 'Cizím účtem', ['Jiná'], ADMIN).then(() => 'ok', (e: { code?: string }) => e.code ?? 'jiný účet'), 'jiný účet');
+
+// ---- another window has told of the name already while this one was still sending it
+await net(false);
+owner.ctrl.openShare();
+await settle(5);
+await press(owner, 'Vrátit můj název');
+owner.dlg.close();
+await owner.ctrl.leave();
+await putDoc({ key: titleToldKey(OWNER.uid, pid), content: 'Druhá volba' });
+other.reconnect = async () => undefined;
+await net(true);
+delete other.reconnect;
+owner.file = 'Po druhém okně';
+clear();
+await owner.ctrl.openCloud(pid, true);
+await settle(10);
+eq('told by another window meanwhile: not again', [title(), owner.priv.info?.title, owner.said], ['Druhá volba', 'Druhá volba', []]);
+
+// ---- the name taken over, then the file renamed without the project connected
+owner.file = 'Druhá volba';
+await owner.ctrl.renamed('Druhá volba', 'Po druhém okně');
+await owner.ctrl.leave();
+owner.file = 'Bez připojení';
+await owner.ctrl.openCloud(pid, true);
+await settle(10);
+eq('taken over, then renamed while away: told of the same name again', [title(), owner.said.length], ['Druhá volba', 1]);
 
 // ---- renamed between the two reads of a connection (the project, then its team)
 await owner.ctrl.leave();

@@ -1920,7 +1920,8 @@ export class CloudController {
     const { pid } = info;
     const uid = this.user?.uid;
     const at = await this.wantedTitle(info);
-    if (this.sameName(at, t) || this.user?.uid !== uid) return;
+    if (this.user?.uid !== uid) return;
+    if (this.sameName(at, t)) return this.tellRenamed(); // the same name again (taken over): told of the next other one
     if (!this.sameName(at, old)) return this.say(`Projekt je přejmenovaný jen u vás. Sdílený se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`);
     await this.setTitle(pid, t, info.title);
   }
