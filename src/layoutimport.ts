@@ -66,7 +66,7 @@ const SHORT = 200;
 /** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
 export const cueName = (t: string) => (t.length > SHORT ? t : t.replace(/\s*\^$/, '').replace(/(?:\s*\([^()]*\))+\s*$/, '')).trim();
 /** „(CONT'D)“ alone: the name before it did not fit into its line. */
-export const isContd = (t: string) => t.length <= SHORT && t.startsWith('(') && t.endsWith(')') && !cueName(t) && CONTD_RE.test(t);
+export const isContd = (t: string) => t.length <= SHORT && CONTD_RE.test(t) && !t.replace(CONTD_RE, '').trim();
 const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
 const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘETÍ)(?:HO)?|(?:DRUH|ČTVRT|PÁT|ŠEST|SEDM|OSM)(?:Ý|É|ÉHO))';
 /** The name of an act or its end, alone on a line in capitals (#623): "ACT ONE", "END OF ACT 2", "PRVNÍ AKT", "1. DĚJSTVÍ: NÁVRAT". */

@@ -166,6 +166,8 @@ interface Dual {
   names: string[];
   /** Starts with two names (else the rest of one from the page before). */
   started: boolean;
+  /** Where its names stand. */
+  cueAt: number[];
   /** Where its lines start and how far one is from the next. */
   starts: number[];
   spacing: number;
@@ -188,6 +190,7 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   if (!started && !before) return null;
   let split = before?.split ?? 0;
   const names = started ? cues.map((s) => cueName(s.text).toUpperCase()) : before!.names;
+  const cueAt = started ? cues.map((s) => s.x0) : before!.cueAt;
   const isRight = (s: { x0: number }) => s.x0 >= split - cw * 1.5;
   const starts: number[] = started ? [] : [...before!.starts];
   if (!started && !inside(first) && !starts.some((x) => near(x, first.segs[0].x0))) return null;
@@ -244,8 +247,8 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   const under = said.map((x) => rows.get(x.k)!);
   const both = under.some((x) => x.left.length) && under.some((x) => x.right.length);
   // Only one of the two goes on over the page: „PETR (CONT'D)“ in his column.
-  const goesOn = !started && first.segs.length <= 2 && saysContd(raw, i) && names.includes(cueName(first.text).toUpperCase());
-  return both || goesOn ? { rows, start: i, end, split, names, started, starts, spacing } : null;
+  const goesOn = !started && first.segs.length <= 2 && (CONTD_RE.test(first.text) || (saysContd(raw, i) && cueAt.some((x) => near(x, first.segs[0].x0)))) && names.includes(cueName(first.text).toUpperCase());
+  return both || goesOn ? { rows, start: i, end, split, names, started, cueAt, starts, spacing } : null;
 }
 
 /** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
@@ -325,8 +328,8 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
   let tries = 0;
-  // A title page has no dialogue: two columns of it („SCÉNÁŘ“, „REŽIE“) are no names.
-  const front = paged.length > 1 && paged[0].length <= 40 && !paged[0].some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text)) ? paged[0][0].page : 0;
+  // A title page (a short first page without a heading) has no dialogue: two columns of it („SCÉNÁŘ“, „REŽIE“) are no names.
+  const front = paged.length > 1 && paged[0].length <= 20 && !paged[0].some((l) => l.sceneNo !== undefined || SCENE_RE.test(l.text)) ? paged[0][0].page : 0;
   let newPair = false;
   raw.forEach((l, i) => {
     const segs = l.segs;
