@@ -466,6 +466,13 @@ host.close();
   eq('#588 people: the focused row went away – the focus on the heading', document.activeElement === box.querySelector('h3'), true);
   sink.unknown('offline');
   eq('#588 people offline: said, the last list stays', [!state().textContent, box.querySelectorAll('.people-row').length], [false, 1]);
+  const before = writes;
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Odebrat')!.click();
+  await settle();
+  eq('#588 people offline: nothing is changed, said', [writes - before, box.querySelector('.acc-error')!.textContent!.includes('není načtený')], [0, true]);
+  sink.unknown('denied');
+  eq('#588 people refused: the last list isn’t left there', [box.querySelectorAll('.people-row').length, box.querySelector('h3')!.textContent], [0, 'Lidé']);
+  sink.show([{ email: 'b@example.com', role: 'editor', status: 'joined' }]);
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Přidat lidi z jiného projektu…')!.click();
   await settle();
   box.querySelector<HTMLButtonElement>('.people-from button')!.click();
@@ -480,7 +487,7 @@ host.close();
   const saves: string[] = [];
   let hold: Promise<void> | null = null;
   let failWith: unknown = null;
-  const v = linkSection(async (x) => {
+  const v = linkSection((x) => async () => {
     saves.push(x);
     await hold;
     if (failWith) throw failWith;

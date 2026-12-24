@@ -40,7 +40,7 @@ import {
   listCloudProjects,
   parseShareLink,
   Role,
-  setLinkAccess,
+  chooseLink,
   shareLink,
   updatePeople,
   readTeam,
@@ -180,6 +180,12 @@ function btn(cls: string, text: string): HTMLButtonElement {
 
 /** What went wrong, in Czech (#588: never Firestore's own English text). */
 const errMsg = (e: unknown): string => firestoreErrText(e instanceof StopSharingError ? e.reason : e) ?? (e instanceof Error ? e.message : String(e));
+
+/** Firestore's error thrown on with its Czech text; the app's own as it is. */
+const inCzech = (e: unknown): never => {
+  const text = firestoreErrText(e);
+  throw text ? new Error(text) : e;
+};
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
 const SHARE_WAIT_MS = 10_000;
@@ -660,7 +666,7 @@ export class CloudController {
   async answerInvite(pid: string, answer: 'joined' | 'declined'): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
     if (!connectivity.online) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
-    await answerInvite(this.user, pid, answer);
+    await answerInvite(this.user, pid, answer).catch(inCzech);
     // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
     if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
@@ -682,7 +688,7 @@ export class CloudController {
     if (!connectivity.online) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
     const uid = this.user.uid;
     if (this.isGuest && this.info?.pid === pid) await this.leave();
-    await leaveProject(this.user, pid);
+    await leaveProject(this.user, pid).catch(inCzech);
     // Not listed offline any more (the device's copy of the content stays, like after sharing ended).
     await deleteDocs(shareKey(uid, pid));
   }
@@ -1929,7 +1935,7 @@ export class CloudController {
 
       // The link: the owner and a Správce (D-183) set it.
       const manage = info.role === 'owner' || info.member === 'admin';
-      const linkView = manage ? linkSection((v) => setLinkAccess(info.pid!, v), (m) => void notify(m)) : null;
+      const linkView = manage ? linkSection((v) => chooseLink(info.pid!, v), (m) => void notify(m)) : null;
       if (linkView) {
         f.append(linkView.el);
         if (info.role === 'owner') f.append(

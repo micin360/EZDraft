@@ -34,8 +34,11 @@ const OPTIONS: readonly [LinkAccess, string][] = [
 /** The server's state seen while a write ran may be older than the write: shown only this long after it. */
 export const AFTER_WRITE_MS = 1_000;
 
-/** `unseen`: a choice failed after the dialog was closed – never only written into it. */
-export function linkSection(save: (v: LinkAccess) => Promise<void>, unseen?: (message: string) => void): LiveView<LinkAccess> {
+/**
+ * `choose`: called at the click, returns what writes the choice (`expected` = what the link may be now, as the
+ * user saw it). `unseen`: a choice failed after the dialog was closed – never only written into it.
+ */
+export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) => Promise<void>, unseen?: (message: string) => void): LiveView<LinkAccess> {
   const el = document.createElement('fieldset');
   const legend = document.createElement('legend');
   legend.textContent = 'Kdo má odkaz, může';
@@ -51,6 +54,11 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>, unseen?: (me
   let server: LinkAccess | null = null;
   /** The user's choice being written (or just written); null = the server's state is shown. */
   let want: LinkAccess | null = null;
+  let save: (expected: LinkAccess[]) => Promise<void> = async () => {};
+  /** The last state seen on the server (kept while it isn't known). */
+  let last: LinkAccess = 'off';
+  /** The last choice written here: the server may have it before it is seen. */
+  let mine: LinkAccess = 'off';
   let busy = false;
   /** The server's state came since the running write started. */
   let seen = false;
@@ -86,23 +94,27 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>, unseen?: (me
     if (server === null) return paint();
     clearTimeout(timer);
     want = v;
+    save = choice(v);
     paint();
     if (busy) return; // written after the one being written now
     busy = true;
     el.setAttribute('aria-busy', 'true');
     let wrote: LinkAccess;
+    let run: typeof save;
     let failed: unknown;
     do {
       wrote = want;
+      run = save;
       seen = false as boolean; // set by `show` meanwhile
       failed = null;
       say.hidden = true;
       try {
-        await save(wrote);
+        await run([last, mine]);
+        mine = wrote;
       } catch (e) {
         failed = e ?? new Error('');
       }
-    } while (want !== wrote);
+    } while (save !== run);
     busy = false;
     el.removeAttribute('aria-busy');
     if (failed) {
@@ -150,7 +162,7 @@ export function linkSection(save: (v: LinkAccess) => Promise<void>, unseen?: (me
   return {
     el,
     show(now) {
-      server = now;
+      server = last = now;
       seen = true;
       state.textContent = '';
       if (!busy && now === failedFor) say.hidden = true;

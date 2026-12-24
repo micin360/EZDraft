@@ -425,36 +425,49 @@ export async function deleteCloudProject(pid: string) {
 
 /** How long the server may take to confirm the link's change. */
 const LINK_WRITE_MS = 20_000;
-/** The number of the last choice made here per project: an older one still being tried is never written after it. */
+/** The number of the last choice made in this window per project: an older one is never written after it. */
 const linkChoice = new Map<string, number>();
 
 /**
- * Sets what the link allows – resolves only once the SERVER has it (#588). A transaction, never the device's
- * write queue: offline it fails (said) instead of waiting unseen and being sent some time later. The document is
- * read in it (+1 read), so an attempt still on its way when a newer change is written is refused by the server –
- * never switches the link on again – and one given up here, or replaced by a newer choice, isn't tried again.
+ * A choice of what the link allows, numbered when it is made (#588); the returned function writes it and resolves
+ * only once the SERVER has it. A transaction, never the device's write queue: offline it fails (said) instead of
+ * waiting unseen and being sent some time later. Never written over something newer: a newer choice of this
+ * window replaces it (resolves quietly – that one says how it ended), one given up after the time limit isn't tried
+ * again, and the link is only switched on (or changed) if the server still has one of `expected` – what the user
+ * saw. Somebody else's „Nikdo“ in between stays. „Nikdo“ itself is always written. +1 read.
  */
-export async function setLinkAccess(pid: string, link: LinkAccess) {
-  const { db, F } = await firebase();
-  const ref = F.doc(db, 'projects', pid);
+export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly LinkAccess[]) => Promise<void> {
   const n = (linkChoice.get(pid) ?? 0) + 1;
   linkChoice.set(pid, n);
-  let over = false;
-  try {
-    const done = F.runTransaction(db, async (tx) => {
-      const p = await tx.get(ref);
-      if (over || linkChoice.get(pid) !== n) throw new Error('Volbu odkazu nahradila novější.');
-      if (!p.exists()) throw new SharedGoneError();
-      tx.update(ref, { link, updatedAt: F.serverTimestamp() });
-      return true;
-    });
-    if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('network timeout – server did not confirm the write');
-  } catch (e) {
-    over = true;
-    // A newer choice (the dialog closed and opened again): that one says how it ended.
-    if (linkChoice.get(pid) === n) throw e;
-  }
+  const replaced = () => linkChoice.get(pid) !== n;
+  return async (expected) => {
+    let over = false;
+    try {
+      const { db, F } = await firebase();
+      const ref = F.doc(db, 'projects', pid);
+      // Run again by the SDK when the project changed before the commit: everything is asked anew.
+      const done = F.runTransaction(db, async (tx) => {
+        const p = await tx.get(ref);
+        if (over || replaced()) throw new Error('Volbu odkazu nahradila novější.');
+        if (!p.exists()) throw new SharedGoneError();
+        const now = linkOf(p.data()?.link);
+        if (link !== 'off' && expected && now !== link && !expected.includes(now)) throw new Error('Mezitím ho změnil někdo jiný – podívejte se, co je zvolené teď.');
+        tx.update(ref, { link, updatedAt: F.serverTimestamp() });
+        return true;
+      });
+      if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('Server změnu včas nepotvrdil – ověřte v dialogu Sdílení, jak je odkaz nastavený.');
+    } catch (e) {
+      over = true;
+      if (!replaced()) throw e;
+    }
+  };
 }
+
+/** Anything else than the two known values gives nobody access (the rules). */
+const linkOf = (v: unknown): LinkAccess => (v === 'view' || v === 'edit' ? v : 'off');
+
+/** Sets what the link allows, whatever it was (chooseLink). */
+export const setLinkAccess = (pid: string, link: LinkAccess): Promise<void> => chooseLink(pid, link)();
 
 /** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */
 export type SharingUnread = 'offline' | 'denied' | 'gone' | 'error';
@@ -500,8 +513,7 @@ export function watchSharing(
       if (h.link) {
         follow(F, F.doc(db, 'projects', pid), 'link', (d) => {
           if (!d) h.unread('link', 'gone');
-          // Anything else than the two known values gives nobody access (the rules).
-          else h.link!(d.link === 'view' || d.link === 'edit' ? d.link : 'off');
+          else h.link!(linkOf(d.link));
         });
       }
       follow(F, F.doc(db, 'teams', pid), 'team', (d) => h.team(d ?? {}));

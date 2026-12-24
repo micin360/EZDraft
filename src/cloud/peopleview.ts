@@ -45,7 +45,7 @@ export interface PeopleOpts {
   live?(sink: PeopleSink): void;
 }
 
-const NOT_READ = 'Seznam lidí se ještě nenačetl – změnit ho půjde, až se načte.';
+const NOT_READ = 'Seznam lidí teď není načtený ze serveru – změnit ho půjde, až se načte.';
 
 const WHY: Record<NotKnown, string> = {
   loading: 'Zjišťuji, s kým je projekt sdílený…',
@@ -91,6 +91,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   let list = [...(opts.people ?? [])];
   /** The list was read (or written) at least once. */
   let known = opts.people !== null;
+  /** … and it is the server's now (not offline, refused …): only then it can be changed. */
+  let fresh = known;
   const own = new Set(opts.ownEmails.map(normEmail));
   const box = h('section', 'people');
   const head = h('h3');
@@ -110,7 +112,8 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
 
   const write = async (change: (now: Person[]) => Person[], resend?: string[]): Promise<boolean> => {
     if (busy) return false;
-    if (!known) {
+    if (!fresh) {
+      render(); // a role just picked shows the stored one again
       say.textContent = NOT_READ;
       return false;
     }
@@ -163,6 +166,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     clearTimeout(heldTimer);
     held = null;
     state.textContent = '';
+    fresh = true;
     if (say.textContent === NOT_READ) say.textContent = '';
     if (known && JSON.stringify(now) === JSON.stringify(list)) return;
     known = true;
@@ -172,6 +176,12 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
 
   const unknown = (why: NotKnown) => {
     state.textContent = WHY[why];
+    fresh = false;
+    // Not the account's to see any more: the last list isn't left there.
+    if (known && (why === 'denied' || why === 'gone')) {
+      known = false;
+      render();
+    }
   };
 
   /** Draws the rows anew; the focus stays where it was (same control, or its row's first one, or the heading). */
@@ -277,7 +287,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     const go = btn('btn', 'Přidat');
     const doAdd = async () => {
       const email = normEmail(input.value);
-      if (!known) return void (await write((now) => now)); // says why
+      if (!fresh) return void (await write((now) => now)); // says why
       const why = addError(list, email, opts.ownEmails);
       if (why) {
         say.textContent = why;
