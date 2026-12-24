@@ -781,7 +781,7 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
     const x = q.beatBoard.beats.find((y) => y.id === id)!;
     x.length = 5;
     x.color = '#112233';
-    q.beatBoard.canvas.types = { ...q.beatBoard.canvas.types, [id]: 'note' };
+    q.beatBoard.canvas.type = { ...q.beatBoard.canvas.type, [id]: 'note' };
   });
   const lens = () => host.querySelectorAll<HTMLInputElement>('.bb-inspector .bb-time input');
   eq('Beat Board: all around the field written in is drawn again (#572)', [lens()[1].value, f('.bb-type[aria-pressed="true"]').textContent, f('.bb-area') === area, document.activeElement === area, area.selectionStart], ['5', 'Poznámka', true, true, 3]);
