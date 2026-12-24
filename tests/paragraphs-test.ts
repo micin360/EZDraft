@@ -1663,7 +1663,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         deliver(a, b, mode);
         converge(a.e, b.e, c.e);
         const p = a.e.read(base());
-        eq(n(`a word with a footnote × ${how}, put into the stash, ${mode}${third ? ', a third one first' : ''}`), [JSON.stringify([p.stash, p.mergeConflicts]).split('dvora').length - 1, places(p, 'pomalu').length, same(a, b)], [1, 1, true]);
+        const at = [...(p.stash?.paras ?? []).flatMap((x) => (x.fm ?? []).filter((m) => m.n).map((m) => `${x.text.slice(0, m.e)} ${m.n!.text}`)), ...(p.mergeConflicts ?? []).filter((x) => x.place?.col === 'footnote').map((x) => `${x.id} ${x.kept} ${x.other}`)];
+        if (at.length !== 1) console.log(`     ${JSON.stringify(at)}`);
+        eq(n(`a word with a footnote × ${how}, put into the stash, ${mode}${third ? ', a third one first' : ''}`), [at.length, places(p, 'pomalu').length, same(a, b)], [1, 1, true]);
       }
     }
   }
