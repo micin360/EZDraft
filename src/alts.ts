@@ -286,6 +286,14 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
     const now = cur.get(k);
     if (now === want) continue;
     if (now !== from.get(k)) {
+      // The version put away by the switch undone here: a collaborator switched the same way at once, so it is there once,
+      // under the id of theirs (#619) – that one is the one taken back.
+      const gone = want === undefined && now === undefined ? parse(from.get(k) ?? '') : null;
+      const twin = gone && list.find((x) => x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
+      if (twin) {
+        remove.add(`alt:${twin.id}`);
+        continue;
+      }
       kept = true;
       // Changed meanwhile: what is there stays; the step's version is added beside it (unless it is a removal).
       if (want === undefined) continue;

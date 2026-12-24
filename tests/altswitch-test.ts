@@ -1,0 +1,360 @@
+// Two devices take an alternate of the same paragraph into the script at once (#619, D-219): one of them is shown, the
+// same one everywhere, no text is joined to another one, doubled or lost – with two and three devices, in any order.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { altEntries, altsFor, applyAltStep, type AltStep, cycleAlt, diffAlts, promoteAlt, type Version } from '../src/alts';
+import { flatMarks, groupMarks, type Span } from '../src/textmarks';
+import { type Alt, newProject, type Project } from '../src/types';
+
+let fails = 0;
+let checks = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  checks++;
+  if (!ok) fails++;
+  if (!ok) console.log(`FAIL ${name}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
+  else if (!name.startsWith('~')) console.log(`OK   ${name}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const O = 'Jde k oknu.';
+const V = ['Jde k oknu. VERZE-A', 'Usne v křesle.', 'Otočí se ke dveřím.'];
+const blank = (): Project => newProject([]);
+const seedOf = (alts: Alt[], f?: (p: Project) => void): Project => {
+  const p = newProject([
+    { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'a1', type: 'action', text: 'Petr vstane z postele.' },
+    { id: 'a2', type: 'action', text: O },
+    { id: 'a3', type: 'action', text: 'Venku prší.' },
+  ]);
+  p.alts = alts;
+  f?.(p);
+  return p;
+};
+const alt = (id: string, text: string, o: number, x: Partial<Alt> = {}): Alt => ({ id, b: 'a2', type: 'action', text, at: 5, o, ...x });
+interface Dev {
+  e: SyncEngine;
+  rows: Map<string, AncestorRow>;
+  said: string[];
+}
+const dev = (client: number, rows = new Map<string, AncestorRow>()): Dev => {
+  const e = new SyncEngine();
+  e.doc.clientID = client;
+  const h = watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
+  if (rows.size) h.ancestors.load([...rows.values()]);
+  return { e, rows, said: [] };
+};
+const read = (d: Dev): Project => {
+  const p = clone(d.e.read(blank()));
+  for (const [id, x] of d.e.takePutAway()) d.said.push(`${x} ${id}`);
+  return p;
+};
+const send = (from: Dev, to: Dev) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const push = (d: Dev, p: Project) => {
+  d.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
+  d.e.pushData(p);
+};
+const change = (d: Dev, f: (p: Project) => void) => {
+  const p = read(d);
+  f(p);
+  push(d, p);
+};
+const start = (p: Project, ...clients: number[]): Dev[] => {
+  const list = clients.map((c) => dev(c));
+  list[0].e.seed(p);
+  list[0].e.pushData(p);
+  for (const d of list) {
+    if (d !== list[0]) send(list[0], d);
+    read(d);
+  }
+  return list;
+};
+const blk = (p: Project, id = 'a2') => p.blocks.find((b) => b.id === id)!;
+const marked = (p: Project, id = 'a2') => ({ ...blk(p, id), fm: groupMarks(p.textMarks).get(id) });
+const write = (p: Project, v: Version | null, id = 'a2') => {
+  if (!v) return;
+  Object.assign(blk(p, id), { type: v.type, text: v.text });
+  const by = groupMarks(p.textMarks);
+  by.set(id, v.fm ?? []);
+  p.textMarks = flatMarks(by);
+};
+const next = (p: Project) => write(p, cycleAlt(p, marked(p), 1));
+const take = (id: string) => (p: Project) => write(p, promoteAlt(p, marked(p), id));
+const takeText = (text: string) => (p: Project) => write(p, promoteAlt(p, marked(p), p.alts!.find((a) => a.text === text)?.id ?? ''));
+const type = (text: string) => (p: Project) => void (blk(p).text = text);
+const alts = (p: Project) => altsFor(p, 'a2').map((a) => a.text);
+const recs = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kind, c.place?.col, c.place?.item, c.place?.field, c.other]);
+const all = (d: Dev) => JSON.stringify([d.e.blocks.toJSON(), ...['sblk', 'alt', 'conflicts', 'cgone', 'pd'].map((c) => Object.entries(d.e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)))]);
+const settle = (...list: Dev[]) => {
+  for (let i = 0; i < 6; i++) {
+    for (const x of list) for (const y of list) if (x !== y) send(x, y);
+    for (const d of list) read(d);
+  }
+};
+/** Each device's update as it was made before it got the others', in the given order; read after each one or at the end. */
+const meet = (list: Dev[], order: readonly number[], each: boolean) => {
+  const ups = list.map((d) => Y.encodeStateAsUpdate(d.e.doc));
+  for (const d of list) {
+    for (const i of order) {
+      if (list[i] === d) continue;
+      Y.applyUpdate(d.e.doc, ups[i], REMOTE_ORIGIN);
+      if (each) read(d);
+    }
+  }
+  settle(...list);
+};
+const count = (p: Project, word: string) => JSON.stringify([p.blocks, p.textMarks, p.alts, p.stash, (p.mergeConflicts ?? []).filter((c) => c.state === 'open')]).split(word).length - 1;
+
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const each of [false, true]) {
+    for (const order of [[0, 1], [1, 0]]) {
+      const n = (s: string) => `clients ${ca}/${cb}, ${order.join('')}${each ? ', read in between' : ''}: ${s}`;
+      const two = (alts: Alt[], fa: ((p: Project) => void)[], fb: ((p: Project) => void)[], f?: (p: Project) => void) => {
+        const [a, b] = start(seedOf(alts, f), ca, cb);
+        for (const x of fa) change(a, x);
+        for (const x of fb) change(b, x);
+        meet([a, b], order, each);
+        const [pa, pb] = [read(a), read(b)];
+        eq(n('~the same on both'), [pa.blocks, pa.textMarks, pa.alts, pa.mergeConflicts], [pb.blocks, pb.textMarks, pb.alts, pb.mergeConflicts]);
+        eq(n('~the same document'), all(a), all(b));
+        return { a, b, p: pa };
+      };
+      {
+        const { a, b, p } = two([alt('v0', V[0], 0)], [next], [next]);
+        eq(n('the same alternate: once in the script, the old text once'), [blk(p).text, alts(p), recs(p), a.said, b.said], [V[0], [O], [], [], []]);
+      }
+      {
+        const { a, b, p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0')], [take('v1')]);
+        const won = blk(p).text;
+        eq(n('different alternates: one in the script, the other one an alternate again'), [[V[0], V[1]].includes(won), [won, ...alts(p)].sort(), recs(p)], [true, [O, V[0], V[1]].sort(), []]);
+        eq(n('… who lost is told, once'), [...a.said, ...b.said], ['switch a2']);
+        eq(n('… only the one who lost'), (won === V[0] ? b : a).said.length, 1);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [next, next], [next]);
+        eq(n('twice × once: every version once'), [[blk(p).text, ...alts(p)].sort(), recs(p)], [[O, V[0], V[1]].sort(), []]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [next, next, next], [take('v1')]);
+        eq(n('all round × once: every version once'), [[blk(p).text, ...alts(p)].sort(), recs(p)], [[O, V[0], V[1]].sort(), []]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0)], [next, type(`${V[0]} Pomalu.`)], [next]);
+        eq(n('the same one, written into by one'), [blk(p).text, alts(p), recs(p)], [`${V[0]} Pomalu.`, [O], []]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0)], [next, type(`${V[0]} Pomalu.`)], [next, type(`Petr. ${V[0]}`)]);
+        eq(n('the same one, written into by both'), [blk(p).text, alts(p), recs(p)], [`Petr. ${V[0]} Pomalu.`, [O], []]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0)], [next, type(V[0].replace('oknu', 'dveřím'))], [next]);
+        eq(n('the same one, a word replaced by one'), [blk(p).text, alts(p), recs(p)], [V[0].replace('oknu', 'dveřím'), [O], []]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0'), type(`${V[0]} Pomalu.`)], [take('v1'), type(`${V[1]} Tiše.`)]);
+        eq(n('different ones, each written into: nothing lost, nothing joined'), [[blk(p).text, ...alts(p)].sort(), recs(p)], [[O, `${V[0]} Pomalu.`, `${V[1]} Tiše.`].sort(), []]);
+      }
+      {
+        const { a, b, p } = two([alt('v0', V[0], 0)], [next], [type('Jde pomalu k oknu.')]);
+        eq(n('one switches, the other one writes: the words are at the version they were written into'), [blk(p).text, alts(p), recs(p), a.said, b.said], [V[0], ['Jde pomalu k oknu.'], [], [], ['text a2']]);
+      }
+      {
+        const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [next], [type('Zůstane ležet.')]);
+        eq(n('one switches, the other one writes the line anew: nothing joined, nothing lost'), [blk(p).text, count(p, 'Zůstane ležet.') > 0, blk(p).text.includes('ležet')], [V[0], true, false]);
+      }
+      {
+        // The type goes with the text.
+        const { p } = two([alt('v0', 'PETR', 0, { type: 'character' }), alt('v1', V[1], 1)], [take('v0')], [take('v1')]);
+        eq(n('alternates of other types: the type of the one shown'), [blk(p).type, altsFor(p, 'a2').map((a) => `${a.type} ${a.text}`).sort(), recs(p)], blk(p).text === 'PETR' ? ['character', [`action ${O}`, `action ${V[1]}`].sort(), []] : ['action', [`action ${O}`, 'character PETR'].sort(), []]);
+      }
+      {
+        const { p } = two([alt('v0', O, 0, { type: 'dialogue' })], [next], [next]);
+        eq(n('the same words of another type'), [blk(p).type, blk(p).text, altsFor(p, 'a2').map((a) => `${a.type} ${a.text}`), recs(p)], ['dialogue', O, [`action ${O}`], []]);
+      }
+      {
+        // Formatting, a footnote and the source („Obojí“ of a merged branch) of the one that lost.
+        const fm: Span[] = [{ s: 0, e: 4, k: 'bold' }, { s: 4, e: 5, k: 'footnote', n: { id: 'n1', text: 'Usíná v křesle po dědovi' } }] as Span[];
+        const src = { k: 'branch', l: 'Zkouška' };
+        const { p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1, { fm, src })], [take('v0')], [take('v1')]);
+        const won = blk(p).text === V[1];
+        const v = altsFor(p, 'a2').find((a) => a.text === V[1]);
+        eq(n('a footnote, formatting and the branch it came from: once'), [count(p, 'po dědovi'), won || JSON.stringify([v?.src, v?.fm]) === JSON.stringify([src, fm]), recs(p)], [1, true, []]);
+        const both = two([alt('v1', V[1], 1, { fm, src })], [next], [next]).p;
+        eq(n('… taken in by both'), [count(both, 'po dědovi'), both.textMarks?.map((m) => [m.kind, m.start, m.end]).sort(), alts(both), recs(both)], [1, [['bold', 0, 4], ['footnote', 4, 5]], [O], []]);
+      }
+      {
+        // A footnote on the text put away, written there meanwhile.
+        const foot = { s: 9, e: 10, k: 'footnote', n: { id: 'n2', text: 'Okno do dvora' } } as Span;
+        const { p } = two([alt('v0', V[0], 0)], [next], [(p) => (p.textMarks = flatMarks(new Map([['a2', [foot]]])))]);
+        eq(n('a footnote written meanwhile: with the version put away'), [blk(p).text, altsFor(p, 'a2')[0]?.fm?.[0]?.n?.text, count(p, 'do dvora')], [V[0], 'Okno do dvora', 1]);
+      }
+      {
+        // Moved, split and joined by a colleague meanwhile.
+        const down = (p: Project) => p.blocks.push(...p.blocks.splice(2, 1));
+        const x = two([alt('v0', V[0], 0)], [next], [down]).p;
+        eq(n('moved by a colleague'), [x.blocks.map((b) => b.text), alts(x), recs(x)], [['INT. BYT - DEN', 'Petr vstane z postele.', 'Venku prší.', V[0]], [O], []]);
+        const y = two([alt('v0', V[0], 0)], [next], [type('Jde pomalu k oknu.'), down]).p;
+        eq(n('written into and moved by a colleague'), [blk(y).text, y.blocks.at(-1)?.id, alts(y), recs(y)], [V[0], 'a2', ['Jde pomalu k oknu.'], []]);
+        const z = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0')], [down, take('v1')]).p;
+        eq(n('moved and switched otherwise by a colleague'), [[blk(z).text, ...alts(z)].sort(), z.blocks.length, recs(z)], [[O, V[0], V[1]].sort(), 4, []]);
+        const s = two([alt('v0', V[0], 0)], [next], [(p) => {
+          p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: 'k oknu.' });
+          blk(p).text = 'Jde ';
+        }]).p;
+        eq(n('split by a colleague'), [blk(s).text, s.blocks[3].text, recs(s)], [V[0], 'k oknu.', []]);
+        const j = two([alt('v0', V[0], 0)], [next], [(p) => {
+          blk(p).text = `${O} Venku prší.`;
+          p.blocks.splice(3, 1);
+        }]).p;
+        eq(n('a paragraph joined to it by a colleague'), [blk(j).text, count(j, 'Venku prší.')], [V[0], 1]);
+        const d = two([alt('v0', V[0], 0)], [next], [(p) => void p.blocks.splice(2, 1)]).p;
+        eq(n('deleted by a colleague'), [d.blocks.some((b) => b.id === 'a2'), count(d, 'VERZE-A')], [false, 1]);
+      }
+      {
+        // Zpět of a switch takes back only this device's one.
+        for (const same of [true, false]) {
+          const [a, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ca, cb);
+          const p = read(a);
+          const was = altEntries(p);
+          take('v0')(p);
+          const step: AltStep = diffAlts(was, altEntries(p))!;
+          push(a, p);
+          change(b, take(same ? 'v0' : 'v1'));
+          meet([a, b], order, each);
+          const q = read(a);
+          if (same || blk(q).text === V[0]) {
+            applyAltStep(q, step, 'undo');
+            write(q, { type: 'action', text: O });
+            push(a, q);
+            settle(a, b);
+          }
+          const r = read(b);
+          eq(n(`Zpět, ${same ? 'the same one' : 'different ones'}: every version once`), [[blk(r).text, ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
+          if (same) eq(n('… the script as before the switch'), blk(r).text, O);
+        }
+      }
+      {
+        // Thrown away by the user afterwards: it never comes again.
+        const { a, b, p } = two([alt('v0', V[0], 0), alt('v1', V[1], 1)], [take('v0')], [take('v1')]);
+        const lost = blk(p).text === V[0] ? V[1] : V[0];
+        change(a, (q) => (q.alts = q.alts!.filter((x) => x.text !== lost)));
+        settle(a, b);
+        eq(n('discarded afterwards: gone'), alts(read(b)), [O]);
+      }
+      {
+        // The one who switched restarted before the other one's switch came.
+        const [a, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ca, cb);
+        change(a, take('v0'));
+        change(a, type(`${V[0]} Pomalu.`));
+        change(b, take('v1'));
+        const a2 = dev(ca + 10, a.rows);
+        Y.applyUpdate(a2.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+        read(a2);
+        meet([a2, b], order, each);
+        const r = read(b);
+        eq(n('restarted in between'), [[blk(r).text, ...alts(r)].sort(), recs(r), all(a2) === all(b)], [[O, `${V[0]} Pomalu.`, V[1]].sort(), [], true]);
+      }
+    }
+  }
+}
+
+// Both switch before either reads the other one's switch that is in its document already.
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const same of [true, false]) {
+    const [a, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ca, cb);
+    const p = read(a);
+    change(b, take('v0'));
+    send(b, a); // (come, not shown yet)
+    take(same ? 'v0' : 'v1')(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(`clients ${ca}/${cb}: switched over ${same ? 'the same' : 'another'} switch not shown yet`, [blk(r).text, [blk(r).text, ...alts(r)].sort(), recs(r), all(a) === all(b)], [same ? V[0] : V[1], [O, V[0], V[1]].sort(), [], true]);
+  }
+}
+
+// Two switched, a third one moved or wrote.
+for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
+  for (const same of [true, false]) {
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+      for (const each of [false, true]) {
+        const n = (s: string) => `~clients ${cs}, ${order.join('')}${each ? ', read in between' : ''}, ${same ? 'the same' : 'different'}: ${s}`;
+        const three = (f: (p: Project) => void) => {
+          const list = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+          change(list[0], take('v0'));
+          change(list[1], take(same ? 'v0' : 'v1'));
+          change(list[2], f);
+          meet(list, order, each);
+          const p = read(list[0]);
+          eq(n('the same document'), list.every((d) => all(d) === all(list[0])), true);
+          return p;
+        };
+        const m = three((p) => p.blocks.push(...p.blocks.splice(2, 1)));
+        eq(n('moved by a third one'), [[blk(m).text, ...alts(m)].sort(), m.blocks.at(-1)?.id, m.blocks.length, recs(m)], [[O, V[0], V[1]].sort(), 'a2', 4, []]);
+        const w = three(type('Jde pomalu k oknu.'));
+        eq(n('written into by a third one'), [[V[0], V[1]].includes(blk(w).text), count(w, 'pomalu') > 0, count(w, V[0]), count(w, V[1]), recs(w)], [true, true, 1, 1, []]);
+        const t = three(same ? take('v1') : take('v0'));
+        eq(n('a third one switched too'), [[blk(t).text, ...alts(t)].sort(), recs(t)], [[O, V[0], V[1]].sort(), []]);
+      }
+    }
+  }
+}
+
+// Random: switches there and back on two and three devices, updates in any order, one at a time or together.
+let seed = 0;
+const rnd = (n: number) => {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+  return Math.floor((seed / 0x7fffffff) * n) % n;
+};
+const versions = [O, ...V];
+const random = (s: number, devices: number, words: boolean) => {
+  seed = s * 7919 + devices;
+  const list = start(seedOf(V.map((t, i) => alt(`v${i}`, t, i))), ...[[1, 2, 3], [3, 1, 2], [2, 3, 1]][s % 3].slice(0, devices));
+  const log: string[] = [];
+  const typed: string[] = [];
+  for (let step = 0; step < 14; step++) {
+    const i = rnd(devices);
+    const d = list[i];
+    const what = rnd(words ? 8 : 6);
+    if (what < 2) {
+      const j = (i + 1 + rnd(devices - 1)) % devices;
+      send(list[j], d);
+      const seen = rnd(2) === 0;
+      if (seen) read(d);
+      log.push(`${j}>${i}${seen ? ' read' : ''}`);
+    } else if (what < 4) {
+      const dir = rnd(2) ? 1 : -1;
+      change(d, (p) => write(p, cycleAlt(p, marked(p), dir)));
+      log.push(`${i} cycle ${dir}`);
+    } else if (what < 6) {
+      const t = rnd(9);
+      change(d, (p) => p.alts?.length && write(p, promoteAlt(p, marked(p), altsFor(p, 'a2')[t % altsFor(p, 'a2').length].id)));
+      log.push(`${i} promote ${t}`);
+    } else {
+      const word = `slovo${typed.length}`;
+      typed.push(word);
+      const front = rnd(2) === 0;
+      change(d, (p) => type(front ? `${word} ${blk(p).text}` : `${blk(p).text} ${word}`)(p));
+      log.push(`${i} writes ${word}`);
+    }
+  }
+  settle(...list);
+  const p = read(list[0]);
+  const n = `~random ${devices} devices, seed ${s}${words ? ', written into' : ''} (${log.join(', ')})`;
+  eq(`${n}: the same document`, list.every((d) => all(d) === all(list[0])), true);
+  const clean = (t: string) => t.replace(/slovo\d+/g, '').replace(/\s+/g, ' ').trim();
+  // Never two versions in one text.
+  const joined = [blk(p).text, ...alts(p)].filter((t) => !versions.includes(clean(t)));
+  eq(`${n}: no two texts joined`, joined, []);
+  if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
+  else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p)].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
+};
+for (const devices of [2, 3]) {
+  const before = fails;
+  for (let s = 1; s <= 150; s++) random(s, devices, false);
+  for (let s = 1; s <= 150; s++) random(s, devices, true);
+  console.log(`${fails === before ? 'OK  ' : 'FAIL'} random switches of ${devices} devices: 300 runs`);
+}
+
+console.log(fails ? `\n${fails} of ${checks} FAILED` : `\nALL ${checks} PASSED`);
+process.exit(fails ? 1 : 0);

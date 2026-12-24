@@ -140,6 +140,8 @@ export interface CloudHost {
   projectName?(): string;
   /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
+  /** What this user wrote in the script went among a paragraph's alternates (#619): where it is. */
+  putAway?(text: string): void;
 }
 
 /**
@@ -148,6 +150,11 @@ export interface CloudHost {
  * account than the one sharing it, 'connect' = the shared state isn't shown yet (opening, offline, failed).
  */
 export type CanvasLockWhy = 'signin' | 'account' | 'connect';
+
+/** Two switched one paragraph to different alternates at once (#619) – told where the other version is. */
+export const SWITCHED_BOTH = 'Kolega zároveň přepnul stejný odstavec na jinou alternativu. Ve scénáři je jeho verze, vaše je mezi alternativami odstavce.';
+/** A paragraph written into here, switched to an alternate by a colleague at once. */
+export const WRITTEN_AWAY = 'Kolega mezitím přepnul odstavec na jinou alternativu. Co jste do něj napsali, je mezi alternativami odstavce.';
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag'];
 
@@ -936,6 +943,8 @@ export class CloudController {
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
     }
+    const away = new Set(this.session?.engine.takePutAway().values());
+    if (away.size) this.host.putAway?.([away.has('switch') ? SWITCHED_BOTH : '', away.has('text') ? WRITTEN_AWAY : ''].filter(Boolean).join(' '));
     if (!save) return;
     // Saved only once the opening succeeded (the own version may still have to be kept as a conflict copy).
     if (this.loaded) this.host.fileChanged();
