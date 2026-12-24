@@ -18,7 +18,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import type { Gone, PutAway, watchParagraphs } from './paragraphs';
+import { type Gone, putAlts, type PutAway, type watchParagraphs } from './paragraphs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
@@ -624,6 +624,8 @@ export class SyncEngine {
   /** `mode`: how images are written (doclayout.ts) – merges always inline. */
   constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
   private shadowText = new Map<string, string>();
+  /** The shared text each of them was read from (its id): another one there = a collaborator took an alternate in (#619). */
+  private shadowItem = new Map<string, string>();
   /**
    * Formatting of each element (#353) as the local editor last agreed with it (read or pushed), with the text it
    * fits: only what the user changed against it is written, so a collaborator's formatting is never reverted. `r`: the
@@ -755,6 +757,7 @@ export class SyncEngine {
     const seenIds = new Set<string>();
     const fmt = new Map<string, Span[]>();
     const chars = new Map<string, readonly CharRun[]>();
+    const items = new Map<string, string>();
     const notes = noteIndex(this.doc);
     const blocks = this.blocks
       .toArray()
@@ -769,6 +772,7 @@ export class SyncEngine {
         const yt = m.get('text');
         fmt.set(b.id, readSpans(yt, notes));
         if (commit && yt instanceof Y.Text) chars.set(b.id, charRuns(yt));
+        if (commit) items.set(b.id, itemKey(yt));
         return b;
       });
 
@@ -778,7 +782,7 @@ export class SyncEngine {
     for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
 
     let result: Project;
-    let twins = new Map<string, [string, string][]>();
+    let twins: { shown: Twins; inScript: Twins };
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
@@ -966,10 +970,12 @@ export class SyncEngine {
 
     if (!commit) return result;
     // Commit the synchronised state only after everything above succeeded.
-    this.altTwins = twins;
+    this.altTwins = twins.shown;
+    this.altInScript = twins.inScript;
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowItem = items;
     // The VALIDATED formatting (what the editor gets): over the limits the rest stays in the document untouched.
     const kept = groupMarks(result.textMarks);
     this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [], r: chars.get(b.id) }]));
@@ -1025,14 +1031,18 @@ export class SyncEngine {
   }
 
   /** Alternates of the same version as the one shown (its id -> theirs, as read): they go with it. */
-  private altTwins = new Map<string, [id: string, raw: string][]>();
+  private altTwins: Twins = new Map();
+  /** Those not shown because that version is in the script, by their paragraph. */
+  private altInScript: Twins = new Map();
   /**
-   * Two people switching a paragraph at once put its version away twice (#619): shown once – the one with the lowest
-   * id, the same everywhere –, and none of the version that is in the script by such a switch. Nothing is removed from
-   * the document for that: whoever takes one of them away at that moment never takes the only one.
+   * Two people switching a paragraph at once put its version away twice (#619): shown once – one the user saved first,
+   * else the one with the lowest id, the same everywhere –, and none of the version that is in the script by such a
+   * switch. Only what switches put away is ever left out (never one saved by the user, or from a branch). Nothing is
+   * removed from the document for that: whoever takes one of them away at that moment never takes the only one.
    */
-  private hideTwins(kv: Map<string, string>, values: Map<string, unknown>): Map<string, [string, string][]> {
-    const out = new Map<string, [string, string][]>();
+  private hideTwins(kv: Map<string, string>, values: Map<string, unknown>): { shown: Twins; inScript: Twins } {
+    const out: Twins = new Map();
+    const gone: Twins = new Map();
     const by = new Map<string, { id: string; a: Record<string, unknown> }[]>();
     for (const [k, a] of values) {
       if (!k.startsWith('alt/') || !isObj(a) || typeof a.b !== 'string') continue;
@@ -1040,27 +1050,30 @@ export class SyncEngine {
       if (list) list.push({ id: k.slice(4), a });
       else by.set(a.b, [{ id: k.slice(4), a }]);
     }
-    const hide = (id: string) => {
+    const hide = (id: string, to: Twins, of: string) => {
+      to.set(of, [...(to.get(of) ?? []), [id, kv.get(`alt/${id}`)!]]);
       kv.delete(`alt/${id}`);
       values.delete(`alt/${id}`);
     };
-    const inScript = by.size ? this.concurrent?.paras.shownAs() : undefined;
-    for (const [b, list] of by) {
+    const paras = this.concurrent?.paras;
+    const inScript = by.size ? paras?.shownAs() : undefined;
+    // (A device that only reads: the entries are read when there is anything to look for.)
+    let all: Map<string, Set<string>> | undefined;
+    for (const [b, whole] of by) {
       const isShown = inScript?.get(b);
-      const shown: { id: string; a: Record<string, unknown> }[] = [];
-      for (const x of list.sort((x, y) => (x.id < y.id ? -1 : 1))) {
-        if (isShown?.(x.id, x.a)) {
-          hide(x.id);
-          continue;
-        }
-        const first = shown.find(({ a }) => a.type === x.a.type && a.text === x.a.text && stableStringify(a.fm ?? []) === stableStringify(x.a.fm ?? []));
-        if (first) {
-          out.set(first.id, [...(out.get(first.id) ?? []), [x.id, kv.get(`alt/${x.id}`)!]]);
-          hide(x.id);
-        } else shown.push(x);
+      const list = whole.filter((x) => !isShown?.(x.id, x.a) || void hide(x.id, gone, b));
+      if (new Set(list.map((x) => x.a.text)).size === list.length) continue;
+      const put = paras ? paras.putIds(b) : (all ??= putAlts(this.doc)).get(b);
+      if (!put) continue;
+      const rank = (x: { id: string; a: Record<string, unknown> }) => (put.has(x.id) ? 2 : 0) + (x.a.src ? 0 : 1);
+      const shown: typeof list = [];
+      for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
+        const first = put.has(x.id) && shown.find(({ a }) => a.type === x.a.type && a.text === x.a.text && stableStringify(a.fm ?? []) === stableStringify(x.a.fm ?? []));
+        if (first) hide(x.id, out, first.id);
+        else shown.push(x);
       }
     }
-    return out;
+    return { shown: out, inScript: gone };
   }
   /** The version of an alternate went or was edited here: so did the others of the same (unless a collaborator edited one). */
   private dropTwins(id: string) {
@@ -1320,7 +1333,9 @@ export class SyncEngine {
           }
         };
         const typed = !!was && was[0] !== b.type;
+        const typeAt = clashes.length;
         clash(0, 'type', b.type, m.get('type'));
+        const typeTold = clashes.length > typeAt;
         clash(1, 'synopsis', b.synopsis ?? '', m.get('synopsis'));
         clash(2, 'color', b.color ?? '', m.get('color'));
         if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
@@ -1340,11 +1355,15 @@ export class SyncEngine {
         const old = m.get('text');
         const sw = paras && old instanceof Y.Text && (shadow !== b.text || newAlts?.has(b.id)) ? this.switched(b, shadow, spans, typed, newAlts?.get(b.id), alts) : null;
         let g: Gone | null = null;
+        // A collaborator's alternate there, not shown here yet.
+        const unseen = old instanceof Y.Text ? paras?.unseen(m, this.shadowItem.get(b.id), shadow, was?.[0] ?? b.type) ?? null : null;
         if (sw && old instanceof Y.Text) {
           this.edited = true;
           // A text of its own: of two taken in at once one is shown, never both joined (#619).
           const there = old.toString();
-          g = paras!.gone(m, b.id, 1, there !== shadow);
+          g = paras!.gone(m, b.id, 1, unseen, this.shadowItem.get(b.id));
+          // (The type goes with the version, no change of its own.)
+          if (g?.lost && typeTold) clashes.splice(typeAt, 1);
           if (there !== shadow && !g?.lost) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
           convertNotes(old);
           const yt = new Y.Text();
@@ -1355,10 +1374,16 @@ export class SyncEngine {
           paras!.back(b.id, yt, sw.taken.id);
           this.moveChars(b, yt, shadow, 0);
           this.shadowText.set(b.id, b.text);
-        } else if (shadow !== b.text && !writtenOver(shadow, b.text) && paras?.typedAway(m, b.id, shadow, b.text, spans, this.shadowFmt.get(b.id)?.r)) {
-          // (A collaborator's alternate is there, not shown yet: the next read shows it, these words are among the alternates.)
-          this.edited = true;
-          this.shadowText.set(b.id, b.text);
+          this.shadowItem.set(b.id, itemKey(yt));
+        } else if (unseen && !writtenOver(shadow, b.text)) {
+          // (The next read shows it: what is written or formatted here until then belongs to the version it put away.)
+          const fmt = this.shadowFmt.get(b.id);
+          if (shadow !== b.text || (spans && fmt && !sameSpans(spans, fmt.s))) {
+            this.edited = true;
+            paras!.typedAway(m, b.id, shadow, b.text, spans, was?.[0] ?? b.type, scene);
+            this.shadowText.set(b.id, b.text);
+            if (fmt) this.shadowFmt.set(b.id, { t: b.text, s: spans ? [...spans] : shiftMarks(fmt.s, fmt.t, b.text) });
+          }
           continue;
         } else if (shadow !== b.text) {
           this.edited = true;
@@ -1405,6 +1430,7 @@ export class SyncEngine {
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));
+            this.shadowItem.set(b.id, itemKey(m.get('text')));
             placeNotes(m.get('text'), spans, ctx);
             this.shadowText.set(b.id, b.text);
             if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
@@ -1485,7 +1511,8 @@ export class SyncEngine {
     // (As the project had it: a collaborator may have taken it or edited it meanwhile, not read here yet.)
     const raws = new Map<string, unknown>();
     if (p) for (const [k, raw] of this.shadowKV) if (k.startsWith('alt/')) raws.set(k.slice(4), raw);
-    for (const [k, raw] of this.map('alt').entries()) if (!raws.has(k)) raws.set(k, raw);
+    // (Never one it does not show: that version is there already, typed again it is no switch.)
+    for (const [k, raw] of this.map('alt').entries()) if (!raws.has(k) && (this.docSeen.has(`alt/${k}`) || this.shadowKV.has(`alt/${k}`))) raws.set(k, raw);
     let near: Alt | null = null;
     for (const [id, raw] of raws) {
       if (have.has(id) || typeof raw !== 'string' || !raw.includes(JSON.stringify(b.id))) continue;
@@ -1520,6 +1547,9 @@ export class SyncEngine {
       this.wrote.add(put);
       this.docSeen.set(put, v);
       this.shadowKV.set(put, v);
+      // (One of the same version left there by a switch that lost: thrown away with this one.)
+      const same = (this.altInScript.get(sw.p.b) ?? []).filter(([, raw]) => altVersion(raw) === altVersion(v));
+      if (same.length) this.altTwins.set(sw.p.id, same);
     }
     const k = `alt/${sw.taken.id}`;
     const seen = this.docSeen.get(k);
@@ -1636,6 +1666,7 @@ export class SyncEngine {
         if (spans?.some((m) => m.k === 'footnote')) index = undefined; // they stand here now
         paras?.back(b.id, yt);
         this.shadowText.set(b.id, b.text);
+        this.shadowItem.set(b.id, itemKey(yt));
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])], r: yt instanceof Y.Text ? charRuns(yt) : undefined });
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
@@ -2288,6 +2319,11 @@ export class SyncEngine {
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
 export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
+
+/** The id of a shared text ('' = none). */
+const itemKey = (yt: unknown): string => (yt instanceof Y.Text && yt._item ? `${yt._item.id.client}:${yt._item.id.clock}` : '');
+/** Alternates not shown (id, as read), by the one shown instead of them. */
+type Twins = Map<string, [id: string, raw: string][]>;
 
 /** An alternate's version (its type, text, formatting and footnotes) in its record. */
 function altVersion(raw: string | undefined): string {

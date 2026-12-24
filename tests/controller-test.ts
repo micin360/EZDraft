@@ -147,7 +147,7 @@ const elById = (id: string) => {
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));
 
-const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, SWITCHED_BOTH, WRITTEN_AWAY } = await import('../src/cloud/controller');
+const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED, putAwayMsg } = await import('../src/cloud/controller');
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -437,11 +437,15 @@ for (const switched of [false, true]) {
   eq(`#619 ${switched ? 'both switched' : 'written into, the colleague switched'}: the script, the alternates, what is said`, [editorBlocks[1].text, local.alts?.map((a) => a.text).sort(), putAway], [
     'Jana sedí.',
     switched ? ['Jana stojí.', 'Petr sedí.'] : ['Jana stojí.', 'Petr sedí a čeká.'],
-    [switched ? SWITCHED_BOTH : WRITTEN_AWAY],
+    [putAwayMsg(switched ? 'switch' : 'text', ['Jana sedí.'])],
   ]);
   await o.colleagueEdits((c) => (c.notes[0].text = 'něco dalšího'));
   eq('#619 … once', putAway.length, 1);
 }
+eq('#619 where it is, by the paragraph', [putAwayMsg('switch', ['Jana sedí.']), putAwayMsg('gone', ['a', 'b'])], [
+  'Odstavec „Jana sedí.“ se ve stejnou chvíli změnil i jinde. Ve scénáři je tamní verze, vaše je mezi jeho alternativami.',
+  'Víc odstavců (2) bylo mezitím jinde spojeno s vedlejšími nebo přesunuto do odkladiště. Verze, na které jste přepnuli, jsou mezi alternativami.',
+]);
 
 // 7. Editor: after showing failed, no path sends the old local state into the shared document
 {

@@ -105,6 +105,8 @@ interface Point {
 export interface StepSide {
   undo(): void;
   redo(): void;
+  /** Whether it can be put onto the script as it is now (else the whole step is skipped, #619); none = always. */
+  fits?(now: readonly Block[]): boolean;
 }
 
 /**
@@ -773,8 +775,10 @@ export class ScriptEditor {
     const top = this.undoStack[this.undoStack.length - 1];
     if (!top) return false;
     const prev = top.side;
+    const fits = [prev?.fits, side.fits].filter((f) => !!f);
     top.side = prev
       ? {
+          ...(fits.length ? { fits: (now: readonly Block[]) => fits.every((f) => f!(now)) } : {}),
           undo: () => {
             side.undo();
             prev.undo();
@@ -806,7 +810,7 @@ export class ScriptEditor {
     let blocks: Block[] | null = null;
     let marks: Marks | null = null;
     try {
-      blocks = rebaseStep(s.after ?? cur, s.blocks, cur);
+      blocks = s.side?.fits && !s.side.fits(cur) ? null : rebaseStep(s.after ?? cur, s.blocks, cur);
       // The formatting goes with the step too (#353): a collaborator's formatting of the same element = skipped whole.
       if (blocks) marks = rebaseMarks({ blocks: s.after ?? cur, marks: s.afterMarks ?? curMarks }, { blocks: s.blocks, marks: s.marks }, { blocks: cur, marks: curMarks }, blocks);
     } catch {

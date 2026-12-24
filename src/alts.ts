@@ -109,11 +109,12 @@ function swapIn(p: Project, rec: Alt, block: MarkedBlock, o: number, now: number
   discardAlt(p, rec.id);
   const out: Alt = { id, b: block.id, type: block.type, text: block.text, at: now, o };
   setFm(out, block.fm);
-  // (Among the alternates already – saved before: it is there once.)
+  // (Among the alternates already – saved before: it is there once. The new one stays, a collaborator may edit or
+  // discard the saved one at the same time.)
   const same = altsFor(p, block.id).find((a) => isVersion(a, out));
   if (same) {
-    same.o = o;
-    return next;
+    if (same.src) out.src = same.src;
+    discardAlt(p, same.id);
   }
   ensureAlts(p).push(out);
   return next;
@@ -293,12 +294,14 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   let kept = false;
   const remove = new Set<string>();
   const add: Alt[] = [];
+  /** The paragraphs of an alternate this gives back: a switch (not one only saved or discarded). */
+  const switched = new Set([...to].flatMap(([k, want]) => (want !== undefined && from.get(k) === undefined ? parse(want)?.b ?? [] : [])));
   for (const [k, want] of to) {
     const now = cur.get(k);
     // The version put away by the switch undone here: a collaborator switched the same way at once, so it is there once,
     // under the id of theirs (#619) – that one is taken back.
     const gone = want === undefined && now === undefined ? parse(from.get(k) ?? '') : null;
-    const twin = gone && list.find((x) => x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
+    const twin = gone && switched.has(gone.b) && list.find((x) => x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
     if (twin) remove.add(`alt:${twin.id}`);
     if (now === want) continue;
     if (now !== from.get(k)) {

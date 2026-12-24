@@ -28,9 +28,10 @@ import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwa
 import { prepareWaiting, waiting } from './waiting';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
-import { cleanShortText, iso } from '../shorttext';
+import { cleanShortText, clipText, iso } from '../shorttext';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
+import type { PutAway } from './paragraphs';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
@@ -151,10 +152,17 @@ export interface CloudHost {
  */
 export type CanvasLockWhy = 'signin' | 'account' | 'connect';
 
-/** Two switched one paragraph to different alternates at once (#619) – told where the other version is. */
-export const SWITCHED_BOTH = 'Kolega zároveň přepnul stejný odstavec na jinou alternativu. Ve scénáři je jeho verze, vaše je mezi alternativami odstavce.';
-/** A paragraph written into here, switched to an alternate by a colleague at once. */
-export const WRITTEN_AWAY = 'Kolega mezitím přepnul odstavec na jinou alternativu. Co jste do něj napsali, je mezi alternativami odstavce.';
+/**
+ * Where the version or the words of this user are when another device switched, joined … the same paragraph at once
+ * (#619; „jinde“: it may be another device of the same user). `names` = the beginnings of the paragraphs' texts.
+ */
+export function putAwayMsg(kind: PutAway, names: readonly string[]): string {
+  const many = names.length > 1;
+  const one = names[0] ? `Odstavec „${names[0]}“` : 'Odstavec';
+  if (kind === 'text') return many ? `Víc odstavců (${names.length}) bylo mezitím jinde přepnuto na jinou alternativu. Co jste do nich napsali, je mezi jejich alternativami.` : `${one} byl mezitím jinde přepnutý na jinou alternativu. Co jste do něj napsali, je mezi jeho alternativami.`;
+  if (kind === 'gone') return many ? `Víc odstavců (${names.length}) bylo mezitím jinde spojeno s vedlejšími nebo přesunuto do odkladiště. Verze, na které jste přepnuli, jsou mezi alternativami.` : `${one} byl mezitím jinde spojený s vedlejším nebo přesunutý do odkladiště. Verze, na kterou jste přepnuli, je mezi alternativami.`;
+  return many ? `Víc odstavců (${names.length}) se ve stejnou chvíli změnilo i jinde. Ve scénáři jsou tamní verze, vaše jsou mezi jejich alternativami.` : `${one} se ve stejnou chvíli změnil i jinde. Ve scénáři je tamní verze, vaše je mezi jeho alternativami.`;
+}
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag'];
 
@@ -541,7 +549,7 @@ export class CloudController {
   private storeShown(): Promise<boolean> {
     const s = this.session;
     if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
-    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
     s.pushData(this.host.project());
     return s.persistNow().catch(() => false);
   }
@@ -943,8 +951,15 @@ export class CloudController {
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
     }
-    const away = new Set(this.session?.engine.takePutAway().values());
-    if (away.size) this.host.putAway?.([away.has('switch') ? SWITCHED_BOTH : '', away.has('text') ? WRITTEN_AWAY : ''].filter(Boolean).join(' '));
+    const away = [...(this.session?.engine.takePutAway() ?? [])];
+    if (away.length) {
+      const name = (id: string) => {
+        const text = (p.blocks.find((b) => b.id === id)?.text || p.alts?.find((a) => a.b === id)?.text || '').trim();
+        return text.length > 40 ? `${clipText(text, 40).trimEnd()}…` : text;
+      };
+      const say = (['switch', 'text', 'gone'] as const).map((kind) => [kind, away.filter(([, x]) => x === kind).map(([id]) => name(id))] as const);
+      this.host.putAway?.(say.filter(([, names]) => names.length).map(([kind, names]) => putAwayMsg(kind, names)).join(' '));
+    }
     if (!save) return;
     // Saved only once the opening succeeded (the own version may still have to be kept as a conflict copy).
     if (this.loaded) this.host.fileChanged();
@@ -1371,7 +1386,7 @@ export class CloudController {
           // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
           const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
           if (typedOn) {
-            s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+            s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
             s.pushData(file, keepCanvas);
           }
           const d0 = typedOn ? 'same' : d1;
@@ -1634,7 +1649,7 @@ export class CloudController {
     const d = copiedBefore ? 'show' : d0 === 'replay' && this.docTooNew ? 'copy' : d0;
     if (d === 'replay') {
       s.read(file);
-      s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+      s.pushBlocks(file.blocks, groupMarks(file.textMarks), () => file.alts);
       s.pushData(file, keepCanvas);
       this.applyRemote(s.read(file));
       return 'shown';

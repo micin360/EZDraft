@@ -211,6 +211,66 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         eq(n('deleted by a colleague'), [d.blocks.some((b) => b.id === 'a2'), count(d, 'VERZE-A')], [false, 1]);
       }
       {
+        // Taken in here, joined to its neighbour or put into the stash there: never both versions in one text.
+        const joinUp = (p: Project) => {
+          blk(p, 'a1').text += blk(p).text;
+          p.blocks.splice(2, 1);
+        };
+        const away = (p: Project) => {
+          const x = p.blocks.splice(2, 1)[0];
+          p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0 }] } as never;
+        };
+        const abc = [alt('v0', V[1], 0), alt('v1', V[2], 1)];
+        const x = two(abc, [take('v0')], [take('v1'), joinUp]);
+        eq(n('different ones, one joined up then: the other version an alternate'), [blk(x.p, 'a1').text, alts(x.p).sort(), recs(x.p), x.a.said, x.b.said], [`Petr vstane z postele.${V[2]}`, [O, V[1]].sort(), [], ['gone a2'], []]);
+        const y = two(abc, [take('v0')], [joinUp]);
+        eq(n('joined up by the other one'), [blk(y.p, 'a1').text, alts(y.p).sort(), recs(y.p), y.a.said], [`Petr vstane z postele.${O}`, [O, V[1], V[2]].sort(), [], ['gone a2']]);
+        const z = two(abc, [take('v0')], [take('v1'), away]);
+        eq(n('different ones, one put into the stash then'), [z.p.stash?.paras.map((q) => q.text), alts(z.p).sort(), recs(z.p), z.a.said], [[V[2]], [O, V[1]].sort(), [], ['gone a2']]);
+        const w = two(abc, [take('v0'), type(`${V[1]} Pomalu.`)], [away]);
+        eq(n('put into the stash by the other one'), [w.p.stash?.paras.map((q) => q.text), alts(w.p).sort(), recs(w.p), w.a.said], [[O], [O, `${V[1]} Pomalu.`, V[2]].sort(), [], ['gone a2']]);
+      }
+      {
+        // Its version saved among the alternates before, and edited or discarded there by the other one at the same time.
+        const list = [alt('s', O, 0), alt('v0', V[0], 1)];
+        const { p } = two(list, [take('v0')], [(p) => void (p.alts!.find((x) => x.id === 's')!.text = 'Jde k oknu a zpět.')]);
+        eq(n('the saved copy edited by the other one: the version put away stays'), [blk(p).text, alts(p).sort()], [V[0], [O, 'Jde k oknu a zpět.'].sort()]);
+        const q = two(list, [take('v0')], [(p) => void (p.alts = p.alts!.filter((x) => x.id !== 's'))]).p;
+        eq(n('… discarded'), [blk(q).text, alts(q)], [V[0], [O]]);
+        const r = two(list, [take('v0')], [take('v0')]).p;
+        eq(n('… both switched'), [blk(r).text, alts(r)], [V[0], [O]]);
+      }
+      {
+        // Shown once, though there twice: what is done with the one shown is done with both.
+        const abc = [alt('v0', V[0], 0), alt('v1', V[1], 1)];
+        const inAlts = (d: Dev) => [...d.e.doc.getMap('alt').values()].map((v) => (JSON.parse(v as string) as Alt).text).sort();
+        const x = two(abc, [take('v0')], [take('v0')]);
+        eq(n('put away by both: there twice, shown once'), [inAlts(x.a), alts(x.p).sort()], [[O, O, V[1]].sort(), [O, V[1]].sort()]);
+        change(x.a, (q) => (q.alts = q.alts!.filter((a) => a.text !== O)));
+        settle(x.a, x.b);
+        eq(n('… discarded: both'), [alts(read(x.b)), inAlts(x.b), all(x.a) === all(x.b)], [[V[1]], [V[1]], true]);
+        const y = two(abc, [take('v0')], [take('v0')]);
+        change(y.b, (q) => void (q.alts!.find((a) => a.text === O)!.text = 'Jinak.'));
+        settle(y.a, y.b);
+        eq(n('… edited: that one only'), [alts(read(y.a)).sort(), inAlts(y.a)], [['Jinak.', V[1]].sort(), ['Jinak.', V[1]].sort()]);
+        // Saved by both, no switch: two of them, each its own.
+        const save = (id: string) => (q: Project) => void q.alts!.push(alt(id, O, 5));
+        const z = two(abc, [save('sa')], [save('sb')]);
+        eq(n('saved by both: each has its own'), alts(z.p).sort(), [O, O, V[0], V[1]].sort());
+        // A colleague's word while the version left there hidden is typed by hand again.
+        const w = two(abc, [take('v0')], [take('v0'), next]);
+        const now = blk(w.p).text;
+        change(w.a, type(`${now} x`));
+        change(w.b, type(`Tiše. ${now}`));
+        change(w.a, type(now));
+        settle(w.a, w.b);
+        eq(n('a letter typed and taken away again is no switch'), [blk(read(w.b)).text, recs(read(w.b)), w.a.said.length + w.b.said.length], [`Tiše. ${now}`, [], 1]);
+      }
+      {
+        const { p } = two([alt('v0', 'PETR', 0, { type: 'character' }), alt('v1', 'Ahoj.', 1, { type: 'dialogue' })], [take('v0')], [take('v1')]);
+        eq(n('two alternates of two types: the type of the one shown, no record'), [`${blk(p).type} ${blk(p).text}`, ...altsFor(p, 'a2').map((a) => `${a.type} ${a.text}`)].sort().concat(recs(p).map(String)), [`action ${O}`, 'character PETR', 'dialogue Ahoj.']);
+      }
+      {
         // Zpět of a switch takes back only this device's one.
         for (const same of [true, false]) {
           const [a, b] = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ca, cb);
@@ -295,6 +355,104 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   }
 }
 
+// Not shown yet: into a paragraph that was empty, its version discarded meanwhile, of the very version shown.
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  const n = (s: string) => `clients ${ca}/${cb}: not shown yet, ${s}`;
+  const abc = () => [alt('v0', V[0], 0), alt('v1', V[1], 1)];
+  {
+    const [a, b] = start(seedOf(abc(), (p) => void (blk(p).text = '')), ca, cb);
+    const p = read(a);
+    change(b, take('v1'));
+    send(b, a);
+    type('Slovo')(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('typed into an empty paragraph'), [blk(r).text, count(r, 'Slovo'), all(a) === all(b)], [V[1], 1, true]);
+  }
+  {
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    const p = read(a);
+    change(b, take('v1'));
+    change(b, (q) => (q.alts = q.alts!.filter((x) => x.text !== O)));
+    send(b, a);
+    type(`${O} Dvě.`)(p);
+    push(a, p);
+    type(`${O} Dvě. Tři.`)(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('typed, the version put away discarded: a record, once'), [blk(r).text, alts(r), recs(r), all(a) === all(b)], [V[1], [V[0]], [['value', 'blocks', 'a2', 'text', `${O} Dvě. Tři.`]], true]);
+  }
+  for (const both of [false, true]) {
+    // (Both see it already – one by its own switch, or the same one's.)
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(a, take('v0'));
+    if (both) change(b, take('v0'));
+    settle(a, b);
+    const p = read(a);
+    change(b, type(`Pak. ${V[0]}`));
+    send(b, a);
+    type(`${V[0]} Dvě.`)(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n(`a word in the same version${both ? ', taken in by both' : ''}: both in the script`), [blk(r).text, alts(r).sort(), recs(r), a.said, b.said], [`Pak. ${V[0]} Dvě.`, [O, V[1]].sort(), [], [], []]);
+  }
+  {
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(a, take('v0'));
+    settle(a, b);
+    const p = read(a);
+    change(b, type(`${V[0]} Pomalu.`));
+    send(b, a);
+    take('v1')(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('switched over a colleague’s word: the word is there, nobody lost a switch'), [blk(r).text, count(r, 'Pomalu') > 0, a.said, b.said], [V[1], true, [], []]);
+  }
+  {
+    const [a, b] = start(seedOf([alt('v0', 'PETR', 0, { type: 'character' }), alt('v1', 'Ahoj.', 1, { type: 'dialogue' })]), ca, cb);
+    const p = read(a);
+    change(b, take('v0'));
+    send(b, a);
+    take('v1')(p);
+    push(a, p);
+    settle(a, b);
+    const r = read(b);
+    eq(n('switched over an alternate of another type: no record'), [`${blk(r).type} ${blk(r).text}`, recs(r)], ['dialogue Ahoj.', []]);
+  }
+  {
+    // The one that won is moved at once, both changes come before one read.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    const ups: Uint8Array[] = [];
+    a.e.doc.on('update', (u: Uint8Array) => ups.push(u));
+    change(a, take('v0'));
+    change(a, (p) => p.blocks.push(...p.blocks.splice(2, 1)));
+    change(b, take('v0'));
+    for (const u of ups) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+    settle(a, b);
+    const r = read(a);
+    eq(n('the same one, moved by one of them at once'), [blk(r).text, alts(r).sort(), [...a.e.doc.getMap('alt').values()].filter((v) => String(v).includes(V[0])).length, recs(r), a.said, b.said], [V[0], [O, V[1]].sort(), 0, [], [], []]);
+  }
+  {
+    // The same version from two branches: both, each with its name – also on a device that only reads.
+    const list = [alt('v0', V[0], 0, { src: { k: 'branch', l: 'Jedna' } } as Partial<Alt>), alt('v1', V[0], 1, { src: { k: 'branch', l: 'Dvě' } } as Partial<Alt>)];
+    const [a, b] = start(seedOf(list), ca, cb);
+    const reader = new SyncEngine();
+    Y.applyUpdate(reader.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
+    eq(n('one version from two branches: both'), [alts(read(b)).length, altsFor(reader.read(blank()), 'a2').length], [2, 2]);
+    const [c, d] = start(seedOf(abc()), ca, cb);
+    change(c, take('v0'));
+    change(d, take('v0'));
+    settle(c, d);
+    const only = new SyncEngine();
+    Y.applyUpdate(only.doc, Y.encodeStateAsUpdate(c.e.doc), REMOTE_ORIGIN);
+    eq(n('put away by both: once on a device that only reads too'), alts(only.read(blank())).sort(), [O, V[1]].sort());
+  }
+}
+
 // Two switched, a third one moved or wrote.
 for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
   for (const same of [true, false]) {
@@ -314,7 +472,12 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         const m = three((p) => p.blocks.push(...p.blocks.splice(2, 1)));
         eq(n('moved by a third one'), [[blk(m).text, ...alts(m)].sort(), m.blocks.at(-1)?.id, m.blocks.length, recs(m)], [[O, V[0], V[1]].sort(), 'a2', 4, []]);
         const w = three(type('Jde pomalu k oknu.'));
-        eq(n('written into by a third one'), [[V[0], V[1]].includes(blk(w).text), count(w, 'pomalu') > 0, count(w, V[0]), count(w, V[1]), recs(w)], [true, true, 1, 1, []]);
+        eq(n('written into by a third one'), [same ? blk(w).text : V[0], [blk(w).text, ...alts(w)].sort(), recs(w)], [V[0], ['Jde pomalu k oknu.', V[0], V[1]].sort(), []]);
+        const j = three((p) => {
+          blk(p, 'a1').text += O;
+          p.blocks.splice(2, 1);
+        });
+        eq(n('joined up by a third one'), [blk(j, 'a1').text, alts(j).sort(), recs(j)], [`Petr vstane z postele.${O}`, [O, V[0], V[1]].sort(), []]);
         const t = three(same ? take('v1') : take('v0'));
         eq(n('a third one switched too'), [[blk(t).text, ...alts(t)].sort(), recs(t)], [[O, V[0], V[1]].sort(), []]);
       }
@@ -329,10 +492,14 @@ const rnd = (n: number) => {
   return Math.floor((seed / 0x7fffffff) * n) % n;
 };
 const versions = [O, ...V];
+/** Ids in an order of their own, the same in every run (which of two is shown goes by them). */
+let made = 0;
+const nextId = () => `x${((++made * 7919) % 46_656).toString(36).padStart(3, '0')}${made}`;
 /** The failed ones: what each device showed after each step and while they met – the shortest are told. */
 const lost: { kind: string; steps: number; trace: string[] }[] = [];
 const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
+  made = s;
   const list = start(seedOf(V.map((t, i) => alt(`v${i}`, t, i))), ...[[1, 2, 3], [3, 1, 2], [2, 3, 1]][s % 3].slice(0, devices));
   const log: string[] = [];
   const trace: string[] = [];
@@ -359,11 +526,11 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
       log.push(`${j}>${i}${seen ? ' read' : ''}`);
     } else if (what < 4) {
       const dir = rnd(2) ? 1 : -1;
-      change(d, (p) => write(p, cycleAlt(p, marked(p), dir)));
+      change(d, (p) => write(p, cycleAlt(p, marked(p), dir, 1000 + made, nextId())));
       log.push(`${i} cycle ${dir}`);
     } else if (what < 6) {
       const t = rnd(9);
-      change(d, (p) => p.alts?.length && write(p, promoteAlt(p, marked(p), altsFor(p, 'a2')[t % altsFor(p, 'a2').length].id)));
+      change(d, (p) => p.alts?.length && write(p, promoteAlt(p, marked(p), altsFor(p, 'a2')[t % altsFor(p, 'a2').length].id, 1000 + made, nextId())));
       log.push(`${i} promote ${t}`);
     } else if (what === 8) {
       const by = rnd(2) ? 1 : -1;
@@ -413,7 +580,7 @@ for (const devices of [2, 3]) {
   for (let s = 1; s <= 300; s++) random(s, devices, false);
   for (let s = 1; s <= 500; s++) random(s, devices, true);
   for (let s = 1; s <= 300; s++) random(s, devices, true, true);
-  console.log(`${fails === before ? 'OK  ' : 'FAIL'} random switches of ${devices} devices: 300 runs`);
+  console.log(`${fails === before ? 'OK  ' : 'FAIL'} random switches of ${devices} devices: 1100 runs`);
 }
 
 for (const kind of new Set(lost.map((x) => x.kind))) {

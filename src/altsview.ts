@@ -183,7 +183,15 @@ export class AltsView {
     const out = f(p);
     if (!out) return false;
     const step = diffAlts(before, altEntries(p));
-    const side = step ? this.side(step) : undefined;
+    const was = typeof out === 'object' ? p.blocks.find((b) => b.id === out.blockId) : undefined;
+    // (A switch goes back only from the very version it put there: a collaborator's one is no part of it, nothing of it
+    // is mixed into that – and no alternate goes without the text, #619.)
+    const ends = was && typeof out === 'object' ? [{ type: was.type, text: was.text }, { type: out.type, text: out.text }] : [];
+    const fits = (now: readonly Project['blocks'][number][]) => {
+      const b = now.find((x) => x.id === was!.id);
+      return !b || ends.some((x) => x.type === b.type && x.text === b.text);
+    };
+    const side = step ? { ...this.side(step), ...(was ? { fits } : {}) } : undefined;
     if (typeof out === 'object') {
       // The version's formatting and footnotes (#359); a footnote id another paragraph has meanwhile: renewed.
       const others = this.host.editor.marksById();
