@@ -136,7 +136,7 @@ for (const [ca, cb] of [
       // #624: the plot line / the dual mark of a line joined to another one or deleted there.
       const s2Joined = (p: Project) => ((blk(p, 'a3').text += blk(p, 's2').text), drop(p, 's2'));
       run('a plot line × the heading joined to the line before', (p) => (blk(p, 's2').color = 'a'), s2Joined, (p, n) =>
-        eq(n, [blk(p, 'a3').text, blk(p, 'a3').color ?? '', recs(p), placeLabel(p, p.mergeConflicts![0])], ['Venku prší.EXT. ULICE - NOC', '', [['deleted', 's2', 'color', 'a']], 'Scéna „EXT. ULICE - NOC“ · dějová linka']));
+        eq(n, [blk(p, 'a3').text, blk(p, 'a3').color ?? '', recs(p), placeLabel(p, p.mergeConflicts![0])], ['Venku prší.EXT. ULICE - NOC', '', [['deleted', 's2', 'color', 'a']], 'Hlavička scény „EXT. ULICE - NOC“ · dějová linka']));
       run('a plot line and an edit × joined', (p) => ((blk(p, 's2').color = 'a'), (blk(p, 's2').text = 'EXT. ULICE - RÁNO')), s2Joined, (p, n) =>
         eq(n, [blk(p, 'a3').text, recs(p)], ['Venku prší.EXT. ULICE - RÁNO', [['deleted', 's2', 'color', 'a']]]));
       run('a plot line × deleted', (p) => (blk(p, 's2').color = 'a'), (p) => drop(p, 's2'), (p, n) => eq(n, recs(p), [['deleted', 's2', 'color', 'a']]));
