@@ -221,13 +221,14 @@ async function run(how: How, act: () => Promise<unknown>) {
   let error = '';
   let shown = '';
   const p = act().then(() => undefined, (e: unknown) => void (error = e instanceof Error ? e.message : String(e))).then(() => (ended = true));
-  if (how === 'late') real(answer, 150);
+  const later = how === 'late' ? real(answer, 150) : undefined;
   while (!ended && Date.now() - t0 < 3_000) {
     if (!first && (says() || alerts.length)) first = Date.now() - t0;
     shown ||= says();
     await new Promise<void>((r) => real(r, 2));
   }
   await p;
+  clearTimeout(later);
   const took = (Date.now() - t0) / 10;
   if (how === 'offline') network(true);
   return { ended, took, shown, said: error || alerts.join('\n'), left: says(), soon: !first ? took < 5 : first / 10 < 5 };
@@ -302,7 +303,7 @@ for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
     const opened = open.blocks.some((b) => b.text === 'INT. KAVÁRNA - DEN');
     if (copy) eq(`open, ${how}, a copy in the device: opened from it`, [opened, r.said, r.took < 9, r.left], [true, '', true, '']);
     else if (how === 'late') eq('open, answers after 15 s: opened, said meanwhile', [opened, r.said, r.shown], [true, '', 'Otevírám sdílený projekt – čekám na server…']);
-    else eq(`open, ${how}: ended with why`, [r.ended, opened, how === 'offline' ? /Jste offline/.test(r.said) : LIMIT.test(r.said) && /V tomto zařízení/.test(r.said), r.soon, r.took < 25, r.left], [true, false, true, true, true, '']);
+    else eq(`open, ${how}: ended with why`, [r.ended, opened, how === 'offline' ? /Jste offline/.test(r.said) : LIMIT.test(r.said) && /zatím v zařízení/.test(r.said), r.soon, r.took < 25, r.left], [true, false, true, true, true, '']);
     answer();
     await ctrl.leave();
   }
@@ -375,7 +376,7 @@ for (const how of ['refuse', 'silent', 'late'] as How[]) {
     answer();
     await secs(2);
     eq(`person added, ${how}: not added later either`, store.has(`teams/${open.share?.pid}`), false);
-    net.how = how;
+    net.how = how as 'refuse' | 'silent';
     await add('Přidat lidi z jiného projektu…');
     await secs(25);
     eq(`people of another project, ${how}: said why`, [/Seznam projektů se nepodařilo načíst\./.test(err()), LIMIT.test(err())], [true, true]);
@@ -386,7 +387,7 @@ for (const how of ['refuse', 'silent', 'late'] as How[]) {
     const fs = dlg.querySelector('fieldset')!;
     const now = fs.textContent ?? '';
     await secs(25);
-    eq(`link, ${how}: said what it waits for or why`, [how === 'refuse' ? LIMIT.test(now) : /Ukládám – čekám na server/.test(now), LIMIT.test(fs.querySelector('.acc-error')!.textContent ?? '')], [true, true]);
+    eq(`link, ${how}: said what it waits for or why`, [how === 'refuse' ? LIMIT.test(now) : /Ukládám – čekám na server/.test(now), (how === 'refuse' ? LIMIT : /včas nepotvrdil/).test(fs.querySelector('.acc-error')!.textContent ?? '')], [true, true]);
     answer();
     await secs(2);
     eq(`link, ${how}: not switched on later`, mine()[0]?.[1].link, 'off');

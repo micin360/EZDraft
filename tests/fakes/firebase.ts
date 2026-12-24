@@ -334,6 +334,7 @@ const F = {
       set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
       delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
     });
+    await server('resource-exhausted');
     const between = txBetween.fn;
     txBetween.fn = null;
     between?.();
@@ -341,7 +342,6 @@ const F = {
       if (attempt >= 5) throw fail('aborted', 'The transaction was aborted.');
       return F.runTransaction(_db, fn, attempt + 1);
     }
-    await server('resource-exhausted');
     // Written without reading (#597): decided by `commitHook` like a batch.
     if (!seen.size && ops.length) {
       if (ops.some((o) => o.op === 'delete' && /^(projects|teams)\/[^/]+$/.test(o.ref.path))) await gates.deleteDoc;
@@ -354,8 +354,14 @@ const F = {
     apply(ops);
     return r;
   },
-  setDoc: async (r: Ref, d: Data) => (await server('resource-exhausted'), apply([{ op: 'set', ref: r, d }])),
-  updateDoc: async (r: Ref, d: Data) => (await server('resource-exhausted'), apply([{ op: 'update', ref: r, d }])),
+  setDoc: async (r: Ref, d: Data) => {
+    if (net.how !== 'ok') await server('resource-exhausted');
+    apply([{ op: 'set', ref: r, d }]);
+  },
+  updateDoc: async (r: Ref, d: Data) => {
+    if (net.how !== 'ok') await server('resource-exhausted');
+    apply([{ op: 'update', ref: r, d }]);
+  },
   deleteDoc: async (r: Ref) => {
     await server('resource-exhausted');
     await gates.deleteDoc;

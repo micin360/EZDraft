@@ -204,7 +204,7 @@ const OPEN_WAIT_MS = 300_000;
 /** A shared project that can be opened neither from the server nor from this device: why (#597). */
 const notHere = (e?: unknown): Error =>
   connectivity.browser && e !== undefined
-    ? new Error(`${errMsg(e)}\nV tomto zařízení tento projekt zatím uložený není.`)
+    ? new Error(`${errMsg(e)}\nTento projekt zatím v zařízení uložený není.`)
     : new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */

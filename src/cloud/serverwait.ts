@@ -33,6 +33,9 @@ export interface ListEar<T> {
   told(list: T[], why: ListWhy | null): void;
 }
 
+/** What the device remembers comes within this. */
+const MEMORY_MS = 300;
+
 const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 
 /**
@@ -70,10 +73,16 @@ export async function askLists<T>(F: Fs, asks: { q: Query; deniedIsNone?: boolea
       ear?.told(list, why);
       resolve(list);
     };
+    let refused = false;
     const failed = (e: unknown) => {
-      if (ended) return;
-      stop();
-      void tell(errCode(e) === 'resource-exhausted' ? 'refused' : 'silent', e);
+      if (ended || refused) return;
+      refused = true;
+      clearTimeout(timer);
+      // The other lists have a moment to come from the device's memory.
+      timer = window.setTimeout(() => {
+        stop();
+        void tell(errCode(e) === 'resource-exhausted' ? 'refused' : 'silent', e);
+      }, MEMORY_MS);
     };
     const got = (i: number, d: Docs, server: boolean) => {
       if (ended) return;
