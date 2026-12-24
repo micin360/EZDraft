@@ -146,6 +146,10 @@ for (const colleague of [false, true]) {
   const title = root.querySelector<HTMLInputElement>('[data-pane="left"] [data-field="title"]')!;
   const text = root.querySelector<HTMLElement>('[data-pane="right"] [data-field="text"]')!;
   title.focus();
+  type(title, 'Jiný');
+  await move(title, root.querySelector<HTMLElement>('[data-pane="left"] [data-field="quote"]')!, { press: true });
+  eq('Rešerše beside: a rename shows in the other note at once', [text.isConnected, editorOf(text)!.value], [true, 'Viz [[Jiný]].']);
+  title.focus();
   type(title, 'Nový');
   await move(title, text, { press: true });
   editorOf(text)!.replaceRange(0, 0, 'zz', undefined, false);
@@ -268,6 +272,15 @@ for (const colleague of [false, true]) {
     await move(key('pn0'), key('pn1'));
   }
   eq('Revize: a colour renamed and back', [document.activeElement === key('pn1'), p.revisions.palette?.[0]?.name], [true, first]);
+  // The name, the colour and the name again.
+  key('pn0').focus();
+  type(key('pn0'), 'Jiná');
+  await move(key('pn0'), key('pc0'));
+  type(key('pc0'), '#123456');
+  await move(key('pc0'), key('pn0'));
+  type(key('pn0'), 'Další');
+  await move(key('pn0'), key('pn1'));
+  eq('… renamed, recoloured, renamed', [p.revisions.palette?.[0]?.name, p.revisions.palette?.[0]?.paper], ['Další', '#123456']);
   key('rn-r1').focus();
   type(key('rn-r1'), 'rn-r1 Tab rc-r2');
   await move(key('rn-r1'), key('clear'));
@@ -336,6 +349,8 @@ for (const colleague of [false, true]) {
     await move(title, null, { changed: false });
     eq('… left: still so', pages().textContent, text);
   }
+  const parts = v as unknown as { bankEl: HTMLElement; daysEl: HTMLElement };
+  eq('… the lists drawn around the field are the shown ones', [parts.bankEl.isConnected, parts.daysEl.isConnected], [true, true]);
   // The first click opens a menu: its button is not drawn again under it, the focus comes back to it.
   const more = () => root.querySelector<HTMLElement>('.sched-day [aria-haspopup="menu"]')!;
   const opener = more();
@@ -353,6 +368,18 @@ for (const colleague of [false, true]) {
     title.blur();
     await settle();
   });
+  // From one length into another one (a right click on its strip).
+  p.blocks.push({ id: 's2', type: 'scene', text: 'EXT. LES - NOC' });
+  p.schedule.days[0].items.push({ id: 'st2', sceneId: 's2' } as never);
+  v.refresh();
+  await edit('5');
+  root.querySelector('.strip[data-id="st2"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((x) => x.textContent!.includes('Nastavit délku'))!.click();
+  await settle();
+  const second = root.querySelector<HTMLInputElement>('.strip-pages-input')!;
+  eq('… a length -> the length of another strip', [document.activeElement === second, second.closest<HTMLElement>('.strip')!.dataset.id, pages().textContent], [true, 'st2', '5']);
+  second.blur();
+  await settle();
   const enter = await edit('3');
   enter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   eq('… Enter: drawn at once', [enter.isConnected, pages().textContent], [false, '3']);

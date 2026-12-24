@@ -331,11 +331,8 @@ export class ResearchView {
     // field is never drawn again meanwhile – drawn once it is left.
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
-      // Into another field: what came on the way is in the fields (#636).
-      if (this.pending) {
-        syncActive(this.root);
-        this.syncTexts(a);
-      }
+      // Into another field: the texts beside it have the renamed link at once (#636).
+      if (this.pending) this.syncTexts(a);
       return;
     }
     this.history.seal();
