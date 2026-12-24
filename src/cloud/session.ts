@@ -20,6 +20,8 @@ import { ancestorPrefix, copyKey, db, deleteDocs, deviceId, getDoc, goneKey, ite
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
+import { AccountChangedError } from './firestoreerrors';
+import { writes } from './writes';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -134,7 +136,8 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
       );
     } catch (e) {
       // Not a failure: an earlier write arrived and removed some of these items – read the rest again.
-      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.');
+      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.', true);
+      if (e instanceof AccountChangedError) throw new NotReady('Přihlásil se jiný účet – změny počkají na svůj.');
       throw e;
     }
     into(out.map((o) => o.id));
@@ -161,6 +164,8 @@ export function leanUpdate(doc: Y.Doc, payloads: Uint8Array[]): Uint8Array | nul
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
+// Any write confirmed: the daily limit is not used up (#649).
+writes.onSettled(() => syncQueue.limitOver());
 
 /** The queue item is the account's (an earlier version's item: if the account owns that data). */
 const mine = (i: QueueItem, uid: string) => itemOwner(i) === uid;
@@ -531,6 +536,7 @@ export class CollabSession {
         status: (s, m) => {
           if (this.stopped) return;
           connectivity.report(s !== 'offline');
+          if (s === 'online' && this.lastStatus !== 'online') writes.resumed();
           // Connected again (#562): edits waiting in the outbox (made offline, or a delivery that failed while the
           // connection was coming back) go now – not after their backoff, while the status already says synchronised.
           if (s === 'online' && this.lastStatus !== 'online' && this.pid && live.has(this.pid)) syncQueue.flushSoon();
