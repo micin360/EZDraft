@@ -5,27 +5,34 @@
  * new one is complete before the backup names it, so a window that ends midway leaves the state before.
  */
 import { db, keysWithPrefix, requestPersistence } from './db';
+import { freeHistory } from './drivehistory';
 import { BIG_PREFIX, type BigStore } from './backup';
 
 /** A database that doesn't answer never stops the backups (or a start) for good. */
 const WAIT_MS = 15_000;
+const TIMEOUT = 'backup timeout';
 
 function within<T>(run: Promise<T>, ms: number): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([run, new Promise<T>((_, no) => (t = setTimeout(() => no(new Error('timeout')), ms)))]).finally(() => clearTimeout(t));
+  return Promise.race([run, new Promise<T>((_, no) => (t = setTimeout(() => no(new Error(TIMEOUT)), ms)))]).finally(() => clearTimeout(t));
 }
 
 export function bigBackups(waitMs = WAIT_MS): BigStore {
   return {
     async put(content, now) {
       const key = `${BIG_PREFIX}${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-      try {
-        await within(db.docs.add({ key, content, updatedAt: now }), waitMs);
-        requestPersistence();
-        return key;
-      } catch {
-        return null; // full or unavailable (a row stored after the limit is cleared later: nothing names it)
-      }
+      const add = () =>
+        within(db.docs.add({ key, content, updatedAt: now }), waitMs).then(
+          () => 'ok',
+          (e: unknown) => (e instanceof Error && e.message === TIMEOUT ? 'late' : 'failed'),
+        );
+      let r = await add();
+      // Full: earlier versions kept only for merging (D-230) make room for the work itself.
+      if (r === 'failed' && (await within(freeHistory(), waitMs).catch(() => false))) r = await add();
+      // (A row stored after the limit is cleared later: nothing names it.)
+      if (r !== 'ok') return null;
+      requestPersistence();
+      return key;
     },
     async get(key) {
       const row = await within(db.docs.get(key), waitMs);

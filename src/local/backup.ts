@@ -362,7 +362,7 @@ export class WindowBackups {
   private unopenedIds = new Set<string>();
   /** The one the start could not open (UNOPENED_KEY, its mark): given up once another project is backed up here. */
   private again: string | null = null;
-  /** This window's own backup being left: the list waits for it. */
+  /** This window's own backup being left, locks being let go: the list waits for them. */
   private leaving: Promise<unknown> = Promise.resolve();
   /** A content being stored in the database (closing the window waits a moment for it). */
   private storing: Promise<unknown> | null = null;
@@ -485,13 +485,20 @@ export class WindowBackups {
     return new Promise((resolve) => {
       let release!: () => void;
       const held = new Promise<void>((r) => (release = r));
-      this.o.locks!
+      const ended = this.o.locks!
         .request(name, opts, (lock) => {
           if (!lock) return void resolve(null);
-          resolve(release);
+          resolve(() => {
+            release();
+            // Free only a moment later: until then the list would take its backup for a running window's.
+            this.leaving = Promise.all([this.leaving, ended]);
+          });
           return held;
         })
-        .catch(() => resolve(null));
+        .then(
+          () => undefined,
+          () => resolve(null),
+        );
     });
   }
 
@@ -1019,7 +1026,7 @@ export class WindowBackups {
       if (await this.fresh(epoch)) release?.();
       else if (id && epoch === this.epoch) this.failed = true;
     });
-    this.leaving = this.chain.catch(() => undefined);
+    this.leaving = Promise.all([this.leaving, this.chain.catch(() => undefined)]);
   }
 
   /**

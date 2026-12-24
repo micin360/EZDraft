@@ -2033,6 +2033,8 @@ const savedNow = async (x: Win) => {
     await N.opener.restoreLast();
     await wait(0);
     eq(`#656 ${label}: the next start tries it again too`, (await N.backups.list()).filter((b) => b.unopened).map((b) => b.id), [id]);
+    const still = await N.opener.restoreBackup(id);
+    eq(`#656 ${label}: tried in vain: said, offered again at once`, [!!still.msg, (await N.backups.list()).filter((b) => b.unopened).map((b) => b.id)], [true, [id]]);
     // It can be opened now
     N.store.openDrive = ((...a: Parameters<typeof open>) => ProjectStore.prototype.openDrive.apply(N.store, a)) as typeof open;
     const back = await N.opener.restoreBackup(id);

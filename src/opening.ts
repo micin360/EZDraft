@@ -1041,7 +1041,10 @@ export class ProjectOpener {
         release,
         unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
       );
-      if (o.r !== true) return { msg: o.r === 'stale' ? null : (o.why ?? 'Zálohu se nepodařilo otevřít.') };
+      if (o.r !== true) {
+        const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
+        return { msg: o.r === 'stale' ? null : (o.why ?? (other ? 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
+      }
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };
     } finally {
