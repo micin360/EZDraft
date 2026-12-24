@@ -6,7 +6,7 @@
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
 import { flatMarks, groupMarks, shift as shiftMarks, shiftMany, type Span } from './textmarks';
-import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+import { CONFLICT_LIMITS, ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
@@ -294,6 +294,10 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  resolved: 'vyřešená',
+  tag: 'štítek',
+  aliases: 'přezdívky',
+  dayRate: 'denní sazba',
   // The scene breakdown (D-171)
   bd: 'kategorie rozpisu',
   kind: 'druh položky',
@@ -343,12 +347,16 @@ const FIELD_NAMES: Record<string, string> = {
   due: 'termín',
   done: 'hotovo',
   image: 'obrázek',
+  pageCountEighths: 'délka v osminách strany',
   rate: 'sazba',
   quantity: 'množství',
   size: 'velikost',
   angle: 'úhel',
   move: 'pohyb',
   sceneId: 'scéna',
+  images: 'obrázky',
+  unit: 'jednotka',
+  perShootDay: 'na natáčecí den',
   // Research (D-149)
   quote: 'citát',
   page: 'strana',
@@ -381,6 +389,116 @@ function segments(path: string): Seg[] {
   });
 }
 
+// ------------------------------------------------------------------ an edit of a deleted item (#571, D-199)
+
+/** What the collections are called in a label of an item that is no longer in the project. */
+const ITEM_NAMES: Record<string, string> = {
+  beats: 'Kartička',
+  acts: 'Akt',
+  lanes: 'Linka',
+  bseq: 'Sekvence',
+  notes: 'Poznámka ve scénáři',
+  bible: 'Položka Bible',
+  blinks: 'Vazba v Bibli',
+  bmark: 'Rozpis scény · značka',
+  bcat: 'Rozpis scény · kategorie',
+  budget: 'Položka rozpočtu',
+  shots: 'Záběr',
+  rnote: 'Poznámka rešerše',
+  rref: 'Zdroj',
+  rcite: 'Citace',
+  wtask: 'Úkol',
+  wst: 'Stav',
+  alt: 'Alternativa odstavce',
+  stash: 'Položka odkladiště',
+  sblk: 'Odstavec v odkladišti',
+  tr: 'Překlad odstavce',
+  brn: 'Větev',
+  sdays: 'Natáčecí den',
+  strips: 'Natáčecí plán · pruh',
+  footnote: 'Poznámka pod čarou',
+};
+
+/** The fields of a sequence (one-letter names, D-143). */
+const SEQ_FIELDS: Record<string, string> = { n: 'název', a: 'akt', s: 'začátek', l: 'délka' };
+
+/** Said when a text was written into an item a collaborator deleted meanwhile (`keepDeletedEdit` returned true). */
+export const DELETED_EDIT_MSG = 'Položka, do které jste psali, byla mezitím smazána. Váš text najdete v seznamu Konflikty sloučení.';
+
+/** An item in words from its data as it was, e.g. „Natáčecí den „Hrad“ · poznámky“ (it may be gone from the project). */
+function deletedLabel(col: string, was: unknown, field: string): string {
+  const x = (was && typeof was === 'object' ? was : {}) as Record<string, unknown>;
+  const raw = [x.title, x.name, x.n, x.description, x.label, x.date, col === 'footnote' ? x.text : undefined].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? '';
+  const name = raw.replace(/\s+/g, ' ').trim();
+  const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
+  const sub = /^replies\[/.test(field) ? 'odpověď' : /^comments\[/.test(field) ? 'komentář' : col === 'bseq' ? SEQ_FIELDS[f] ?? f : FIELD_NAMES[f] ?? f;
+  return `${ITEM_NAMES[col] ?? col}${name ? ` „${name.length > 60 ? `${name.slice(0, 59)}…` : name}“` : ''} · ${sub}`;
+}
+
+/**
+ * The record of an edit of an item a collaborator deleted (kind 'deleted', D-199): `kept` = the item in words,
+ * `other` = the edited text. `salt` = a part of the id beside the place (a text with no item to be read from).
+ */
+export function deletedRecord(place: ConflictPlace, was: unknown, text: string, salt?: string, at = new Date().toISOString()): MergeConflict {
+  const c: MergeConflict = { id: conflictId(['deleted', place.col, place.item, place.field, ...(salt === undefined ? [] : [salt])]), state: 'open', kind: 'deleted', place, kept: deletedLabel(place.col, was, place.field), at };
+  if (text.length <= CONFLICT_LIMITS.value) c.other = text;
+  else c.cut = true;
+  return c;
+}
+
+/** Whether a record's item is in the project (whatever its field). */
+export function itemThere(p: Project, place: ConflictPlace): boolean {
+  return locate(p, { ...place, field: place.col === 'bseq' ? 'n' : 'id' }) !== null;
+}
+
+/** Fields of a date / time input (their `change` comes with each part typed). */
+const STEP_FIELDS = new Set(['date', 'callTime']);
+
+/**
+ * A text written into a field of an item a collaborator deleted meanwhile (#571, D-199): never dropped without a
+ * word – it goes into „Konflikty sloučení“. For any view: `place` = collection, item id and field as the shared
+ * document has them (e.g. `{ col: 'sdays', item: id, field: 'notes' }`), `was` = the item as the view last showed
+ * it (its name for the label, the field's old value). True = recorded (the caller saves the project and says
+ * DELETED_EDIT_MSG); false = nothing to keep (the item is there, the text empty or unchanged).
+ * A footnote (no item of its own in the shared document, it goes with the script's text): `place` =
+ * `{ col: 'footnote', item: <the footnote's id>, field: 'text' }`, `was` = the FootNote (`{ id, text }`). It is there
+ * also when its paragraph moved to an alternate or the stash.
+ */
+export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, text: string, by?: string): boolean {
+  if (!text.trim() || itemThere(p, place)) return false;
+  const old = was && typeof was === 'object' ? (was as Record<string, unknown>)[place.field] : undefined;
+  if (typeof old === 'string' && old === text) return false;
+  // A date / time field reports every digit typed: one open record with the last value.
+  const last = p.mergeConflicts?.find((c) => c.state === 'open' && c.kind === 'deleted' && STEP_FIELDS.has(place.field) && c.place?.col === place.col && c.place.item === place.item && c.place.field === place.field);
+  if (last && Date.now() - Date.parse(last.at ?? '') < 60_000) {
+    if (last.other === text) return false;
+    // (A new record – the content of one never changes under its id.)
+    p.mergeConflicts = p.mergeConflicts!.map((c) => (c === last ? { id: c.id, state: 'gone' } : c));
+  }
+  // (Longer than a record may be: several of them – nothing of the text is left out.)
+  const max = CONFLICT_LIMITS.value;
+  const n = Math.ceil(text.length / max);
+  for (let i = 0; i < n; i++) {
+    const rec = deletedRecord(place, was, text.slice(i * max, (i + 1) * max), valueHash(text) + (n > 1 ? `:${i}` : ''));
+    if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
+    // (The same text again after its record gave way to another: a new record, a gone one never opens.)
+    while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
+    addConflicts(p, [{ ...rec, ...(by ? { by } : {}) }]);
+  }
+  return true;
+}
+
+/** A footnote by its id: in the script, else with a paragraph put away (an alternate, the stash). */
+function footnoteOf(p: Project, id: string) {
+  const inScript = p.textMarks?.find((m) => m.note?.id === id)?.note;
+  if (inScript) return inScript;
+  for (const x of [...(p.alts ?? []), ...(p.stash?.paras ?? [])]) {
+    const n = x.fm?.find((s) => s.n?.id === id)?.n;
+    if (n) return n;
+  }
+  return undefined;
+}
+
 /** Where a record points in a project: the object holding the value and its key (or null: gone). */
 function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
   const byId = <T extends { id: string }>(list: T[] | undefined, id: string) => list?.find((x) => x.id === id) as Record<string, unknown> | undefined;
@@ -409,6 +527,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'brn') root = byId(p.branches, item);
   else if (col === 'tr') root = byId(p.translations, item);
   else if (col === 'sdays') root = byId(days, item);
+  else if (col === 'footnote') root = footnoteOf(p, item) as unknown as Record<string, unknown> | undefined;
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
   } else if (col === 'scenenums') return { obj: p.sceneLock.numbers as unknown as Record<string, unknown>, key: item };
@@ -456,7 +575,9 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     const v = Array.isArray(list) ? (list as { id: string }[]).find((x) => x?.id === last.id) : undefined;
     return v ? { obj: v as unknown as Record<string, unknown>, key: '' } : null;
   }
-  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' ? { obj, key: last.key } : null;
+  // (A cleared title-page field is left out of the project: its place is still there.)
+  const cleared = col === 'f' && item === 'meta' && segs.length === 1 && Object.prototype.hasOwnProperty.call(FIELD_NAMES, last.key);
+  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' || cleared ? { obj, key: last.key } : null;
 }
 
 /** A record's place in words (Czech), e.g. „Scéna 12 · Akce“, „Bible · Petr · popis“. */
@@ -465,6 +586,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
   if (c.kind === 'summary') return 'Další místa (nad limit seznamu)';
   const pl = c.place;
   if (!pl) return 'Místo není známé';
+  // An edit of a deleted item (#571): in words as it was when it is gone.
+  if (c.kind === 'deleted' && c.kept && (pl.col === 'footnote' || !itemThere(p, pl) || !locate(p, pl))) return c.kept;
   const field = (f: string) => FIELD_NAMES[f.replace(/^.*\./, '').replace(/\[.*$/, '')] ?? f;
   if (pl.col === 'blocks') {
     const i = p.blocks.findIndex((b) => b.id === pl.item);
@@ -544,7 +667,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return 'Scéna · stav';
     }
     case 'bseq':
-      return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n || 'Bez názvu'}“ · název`;
+      return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n || 'Bez názvu'}“ · ${SEQ_FIELDS[pl.field] ?? sub}`;
     case 'f':
       if (pl.item === 'meta') return `Titulní strana · ${sub}`;
       if (pl.item === 'lock') return 'Zámek scén';
@@ -704,10 +827,43 @@ export function deviceOtherFits(p: Project, c: MergeConflict, dev: DeviceOther):
   return { ok: true, current: now };
 }
 
+/** The value of an edit in words: yes / no, a list of names. */
+function inWords(v: string): string {
+  if (v === 'true') return 'ano';
+  if (v === 'false') return 'ne';
+  if (!v.startsWith('["')) return v;
+  try {
+    const list = JSON.parse(v) as unknown[];
+    return list.every((x) => typeof x === 'string') ? list.join(', ') : v;
+  } catch {
+    return v;
+  }
+}
+
 export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): ConflictView {
   const mine0 = c.kept ?? '';
   const other0 = c.other ?? '';
   if (c.kind === 'copy' || c.kind === 'summary') return { mine: '', other: '', status: 'info', canUseOther: false };
+  if (c.kind === 'deleted') {
+    // The item came back with the edit – or without it (deleted and returned later, edited again): the record keeps
+    // the text of the edit, and says when the item has another one now.
+    const back = !!c.place && itemThere(p, c.place);
+    const now = back ? current(p, c) : null;
+    const same = c.cut || (now !== null && now.repr === other0) || other0 === '(obrázek)';
+    return {
+      mine: '',
+      other: inWords(c.cut && now ? now.repr : other0),
+      status: 'info',
+      canUseOther: false,
+      why: back
+        ? same
+          ? 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. Úprava se neztratila: položka se s ní vrátila do projektu. Jestli ji nechcete, smažte ji znovu.'
+          : 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. V projektu zase je, ale teď je v ní něco jiného než tahle úprava – můžete ji odsud zkopírovat.'
+        : other0 === '(obrázek)' || (c.cut && !other0)
+          ? `Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. ${c.cut ? 'Text úpravy byl pro seznam příliš dlouhý a nezachoval se' : 'Obrázek z úpravy se nezachoval'}.`
+          : 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. Text úpravy zůstal jen tady – můžete ho odsud zkopírovat.',
+    };
+  }
   const cur = current(p, c);
   if (!cur) return { mine: mine0, other: other0, status: 'gone', canUseOther: false, why: 'Místo už v projektu není.' };
   const cut = c.cut ? 'Druhá verze se do seznamu nevešla – použít ji odtud nejde.' : undefined;
@@ -816,14 +972,14 @@ export type BulkAction = 'keep' | 'stale' | 'delete';
 /**
  * The records a bulk action applies to, of the given ones: 'keep' – open ones whose versions are both
  * here (marker in the text / a value); 'stale' – open ones that can only be marked resolved (marker
- * gone, place gone, a copy / summary); 'delete' – resolved ones that can be deleted.
+ * gone, place gone, a copy / summary – not an edit of a deleted item: its text may be only there); 'delete' – resolved ones that can be deleted.
  */
 export function bulkTargets(p: Project, list: readonly MergeConflict[], action: BulkAction): MergeConflict[] {
   return list.filter((c) => {
     if (action === 'delete') return canDeleteConflict(p, c);
     if (c.state !== 'open') return false;
     const st = viewConflict(p, c).status;
-    return action === 'keep' ? st === 'marker' || st === 'value' : st === 'stale' || st === 'gone' || st === 'info';
+    return action === 'keep' ? st === 'marker' || st === 'value' : (st === 'stale' || st === 'gone' || st === 'info') && c.kind !== 'deleted';
   });
 }
 

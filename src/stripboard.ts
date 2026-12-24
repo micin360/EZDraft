@@ -28,6 +28,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
+import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
 
 export interface StripboardHost {
   project(): Project;
@@ -35,6 +36,8 @@ export interface StripboardHost {
   change(): void;
   openScene(sceneId: string): void;
   readOnly(): boolean;
+  /** A message for the user (#571: what was typed into a day a collaborator deleted). */
+  say?(text: string): void;
   /** Opens the PDF export dialog (optionally with just this day ticked). */
   exportPdf(dayId?: string): void;
 }
@@ -168,6 +171,16 @@ export class Stripboard {
       if (it) return it;
     }
     return undefined;
+  }
+
+  /**
+   * Text written into a day / strip a collaborator deleted meanwhile (#571, D-199): the item stays deleted, the text
+   * goes into „Konflikty sloučení“ and is said. `was` = the item as last shown.
+   */
+  private lost(col: 'sdays' | 'strips', was: { id: string }, field: string, text: string) {
+    if (!keepDeletedEdit(this.host.project(), { col, item: was.id, field }, was, text)) return;
+    this.host.change();
+    this.host.say?.(DELETED_EDIT_MSG);
   }
 
   /** Removes a strip from the day it is in now (#564: a collaborator may have moved it meanwhile). */
@@ -324,7 +337,7 @@ export class Stripboard {
     const wd = h('span', 'muted small sched-weekday', weekday(d.date));
     date.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'date', date.value);
       day.date = date.value;
       wd.textContent = weekday(day.date);
       this.changed(false);
@@ -335,7 +348,7 @@ export class Stripboard {
     title.disabled = ro;
     title.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'title', stripInvisible(title.value).trim());
       day.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
@@ -347,7 +360,7 @@ export class Stripboard {
     call.setAttribute('aria-label', `Sraz štábu – den ${i + 1}`);
     call.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'callTime', call.value);
       day.callTime = call.value;
       this.changed(false);
     });
@@ -357,7 +370,7 @@ export class Stripboard {
     notes.disabled = ro;
     notes.addEventListener('change', () => {
       const day = this.dayNow(d.id);
-      if (!day) return;
+      if (!day) return this.lost('sdays', d, 'notes', stripInvisible(notes.value).trim());
       day.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
@@ -556,7 +569,8 @@ export class Stripboard {
         const v = t ? parseEighths(t) : null;
         const now = this.stripNow(item.id);
         if (!now) {
-          /* deleted meanwhile (#564) */
+          // Deleted meanwhile (#564): a length really changed is kept in the conflict list (#571).
+          if (t && t !== formatEighths(item.pageCountEighths ?? f.eighths)) this.lost('strips', item, 'pageCountEighths', t);
         } else if (!t || v === f.eighths) delete now.pageCountEighths;
         else if (v && v > 0) now.pageCountEighths = v;
         this.host.change();
@@ -590,7 +604,7 @@ export class Stripboard {
     label.setAttribute('aria-label', `Text oddělovače ${BANNER_LABELS[kind]}`);
     label.addEventListener('change', () => {
       const now = this.stripNow(it.id);
-      if (!now) return;
+      if (!now) return this.lost('strips', it, 'label', stripInvisible(label.value).trim());
       now.label = stripInvisible(label.value).trim();
       this.changed(false);
     });

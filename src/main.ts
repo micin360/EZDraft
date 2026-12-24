@@ -726,6 +726,10 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
+  say: (t) => {
+    showNotice(t, 0);
+    conflictPanel.refresh(); // (the text went into the list of conflicts)
+  },
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -1965,6 +1969,11 @@ function goToConflict(c: MergeConflict) {
       conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
       conflictMarks.paint(currentProject());
     } else editor.focusBlock(b.id);
+  } else if (pl.col === 'footnote') {
+    // A footnote that is back in the script (#571): its paragraph.
+    showView('editor');
+    const m = currentProject().textMarks?.find((x) => x.note?.id === pl.item);
+    if (m) editor.focusBlock(m.blockId);
   } else if (pl.col === 'notes') {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);

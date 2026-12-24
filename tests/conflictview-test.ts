@@ -1,8 +1,8 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { bulkResolve, bulkTargets, canDeleteConflict, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { DELETED_EDIT_MSG, bulkResolve, bulkTargets, canDeleteConflict, keepDeletedEdit, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
 import { plural, summaryNote, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
-import { Block, newProject, Project } from '../src/types';
+import { Block, newProject, normalizeProject, Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -333,6 +333,47 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
       eq(`#112 ${dev}: ${how === 'other' ? 'use the other' : 'keep mine'} for both narrow markers`, [ok, m.blocks[0].text], [[true, true], want]);
     }
   }
+}
+
+// An edit of an item a collaborator deleted (#571, D-199): recorded, readable whether the item is gone or back.
+{
+  const p = clone(base);
+  const was = { id: 'd9', date: '2027-01-09', title: 'Hrad', callTime: '', notes: 'Staré' };
+  const at = { col: 'sdays', item: 'd9', field: 'notes' };
+  eq('deleted item: empty or unchanged text – nothing recorded', [keepDeletedEdit(p, at, was, ' '), keepDeletedEdit(p, at, was, 'Staré'), p.mergeConflicts], [false, false, undefined]);
+  eq('deleted item: the text recorded', [keepDeletedEdit(p, at, was, 'Nové', 'Jana'), p.mergeConflicts?.length, p.mergeConflicts?.[0].by], [true, 1, 'Jana']);
+  eq('deleted item: another text – another record, the same one – none', [keepDeletedEdit(p, at, was, 'Jiné'), keepDeletedEdit(p, at, was, 'Nové'), p.mergeConflicts?.length], [true, true, 2]);
+  const c = p.mergeConflicts!.find((x) => x.other === 'Nové')!;
+  const v = viewConflict(p, c);
+  eq('deleted item: label and text shown, nothing to choose', [placeLabel(p, c), v.other, v.canUseOther, v.status, v.why?.includes('zůstal jen tady')], ['Natáčecí den „Hrad“ · poznámky', 'Nové', false, 'info', true]);
+  eq('deleted item: the other version cannot be used from the list', resolveConflict(clone(p), c.id, 'other').ok, false);
+  const q = clone(p);
+  eq('deleted item: marked resolved', [resolveConflict(q, c.id, 'done').ok, q.mergeConflicts!.find((x) => x.id === c.id)?.state], [true, 'resolved']);
+  p.schedule.days.push({ ...was, notes: 'Teď', items: [] });
+  eq('deleted item back with another text: the text of the edit stays shown, said so', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('něco jiného')], ['Nové', true]);
+  p.schedule.days[p.schedule.days.length - 1].notes = 'Nové';
+  eq('deleted item back with the edit: said that it is back', [viewConflict(p, c).other, viewConflict(p, c).why?.includes('vrátila do projektu')], ['Nové', true]);
+  eq('deleted item: never among the outdated ones', bulkTargets(p, [c], 'stale').length, 0);
+  const t = clone(base);
+  eq('deleted item: a time typed digit by digit – one record, the last value', [keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '01:00'), keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '12:00'), t.mergeConflicts?.filter((x) => x.state === 'open').map((x) => x.other)], [true, true, ['12:00']]);
+  eq('… back to the first value: that one', [keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '01:00'), t.mergeConflicts?.filter((x) => x.state === 'open').map((x) => x.other)], [true, ['01:00']]);
+  eq('an item that is there: nothing recorded', keepDeletedEdit(p, at, was, 'Další'), false);
+  // A footnote (#359): no item of its own – in the script's marks, or with a paragraph put away.
+  const f = clone(base);
+  const fn = { id: 'fn1', text: 'Viz archiv' };
+  const fat = { col: 'footnote', item: 'fn1', field: 'text' };
+  f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { ...fn } }];
+  eq('footnote in the script: nothing recorded', keepDeletedEdit(f, fat, fn, 'Delší text'), false);
+  const away = clone(base);
+  away.alts = [{ id: 'al1', b: 'a1', type: 'action', text: 'Petr sedí.', at: 1, o: 0, fm: [{ s: 1, e: 2, k: 'footnote', n: { ...fn } }] }];
+  eq('footnote with a paragraph put away: nothing recorded', keepDeletedEdit(away, fat, fn, 'Delší text'), false);
+  f.textMarks = [];
+  eq('footnote deleted: its text recorded', [keepDeletedEdit(f, fat, fn, 'Viz archiv, s. 12'), f.mergeConflicts?.[0].kind, f.mergeConflicts?.[0].other], [true, 'deleted', 'Viz archiv, s. 12']);
+  const fr = normalizeProject(clone(f)).mergeConflicts![0];
+  eq('footnote: the record survives saving, named by its text', [fr.place, placeLabel(f, fr), viewConflict(f, fr).other], [fat, 'Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
+  f.textMarks = [{ blockId: 'a1', start: 1, end: 2, kind: 'footnote', note: { id: 'fn1', text: 'Vrácená' } }];
+  eq('footnote back with another text: the text of the edit', [placeLabel(f, fr), viewConflict(f, fr).other], ['Poznámka pod čarou „Viz archiv“ · text', 'Viz archiv, s. 12']);
+  eq('the message names the list', DELETED_EDIT_MSG.includes('Konflikty sloučení'), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
