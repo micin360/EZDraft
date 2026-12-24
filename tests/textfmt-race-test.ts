@@ -6,6 +6,7 @@ import { newProject, type Project } from '../src/types';
 
 const p: Project = { ...newProject(), blocks: [{ id: 'a', type: 'action', text: 'vychladla.' }] };
 const NET = { net: true };
+let fails = 0;
 for (const [ca, cb] of [[1, 2], [2, 1]]) for (const before of [true, false]) for (const twoStep of [true, false]) {
   const a = new SyncEngine();
   const b = new SyncEngine();
@@ -32,6 +33,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) for (const before of [true, false]) for
     }
     return out.join(' ');
   };
+  let log = '';
+  const say = (...x: unknown[]) => (log += `\n       ${x.join(' ')}`);
   const cur = new Map<SyncEngine, { t: string; s: Span[] }>();
   const load = (e: SyncEngine) => cur.set(e, { t: show(e).blocks[0].text, s: groupMarks(show(e).textMarks).get('a') ?? [] });
   const push = (e: SyncEngine) => {
@@ -71,18 +74,23 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) for (const before of [true, false]) for
     load(b);
   }
   note(a, 'n2', 'Mazana2');
-  console.log('A po vložení   ', raw(a));
+  say('A po vložení   ', raw(a));
   sync();
   load(a);
   load(b);
-  console.log('synchronizováno', raw(a), ' | B:', raw(b));
+  say('synchronizováno', raw(a), ' | B:', raw(b));
   for (let i = 0; i < 4; i++) {
     type(a, 'A', 10 + i);
     type(b, 'B', 10 + i);
   }
-  console.log('A napsal       ', raw(a), ' | B:', raw(b));
+  say('A napsal       ', raw(a), ' | B:', raw(b));
   del(b);
-  console.log('B smazal       ', raw(b));
+  say('B smazal       ', raw(b));
   sync();
-  console.log(`clients ${ca}/${cb} dřív smazaná=${before} dvoukrok=${twoStep} =>`, raw(a), '| marks', JSON.stringify(show(a).textMarks), show(a).blocks[0].text, JSON.stringify(show(a).textMarks) === JSON.stringify(show(b).textMarks), show(a).textMarks ? 'VRÁTILA SE' : 'pryč', '\n');
+  const m = show(a).textMarks;
+  const ok = !m && !show(b).textMarks;
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} klienti ${ca}/${cb}, dřív smazaná: ${before}, vložení ve dvou krocích: ${twoStep}${ok ? '' : ` got ${JSON.stringify(m)} ${show(a).blocks[0].text} raw ${raw(a)}${log}`}`);
 }
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+if (fails) process.exit(1);
