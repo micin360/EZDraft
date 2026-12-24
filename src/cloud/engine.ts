@@ -260,6 +260,26 @@ const WORD = { wst: 's', wtask: 't' } as const;
  */
 export type PrevOrder = ReadonlyMap<string, number>;
 
+/** Of places in a list (-1 = none) those that may stay: the longest run already in order (their indexes) – O(n log n). */
+function inOrder(at: readonly number[]): Set<number> {
+  const tails: number[] = [];
+  const link = new Array<number>(at.length).fill(-1);
+  at.forEach((x, i) => {
+    if (x < 0) return;
+    let [lo, hi] = [0, tails.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (at[tails[mid]] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) link[i] = tails[lo - 1];
+    tails[lo] = i;
+  });
+  const out = new Set<number>();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = link[i]) out.add(i);
+  return out;
+}
+
 /**
  * Places (`o`) for a list in its order that keep every place they can from `prev` (D-149): the longest run of
  * items whose previous places are still in order keeps them; the others (new, moved, or without a place) get
@@ -1323,13 +1343,14 @@ export class SyncEngine {
       arr.delete(i, 1);
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
-    const indexOf = (id: string) => {
-      for (let i = 0; i < arr.length; i++) if (blockId(arr.get(i)) === id) return i;
-      return -1;
-    };
+    // (`ids` = the document's elements as they are being changed: looked up without going through the document.)
+    const ids = arr.toArray().map(blockId);
+    const first = new Map<string, number>();
+    ids.forEach((id, i) => !first.has(id) && first.set(id, i));
+    const stays = inOrder(dom.map((b) => first.get(b.id) ?? -1));
     let prev = -1;
-    for (const b of dom) {
-      let idx = indexOf(b.id);
+    for (const [n, b] of dom.entries()) {
+      let idx = ids[prev + 1] === b.id ? prev + 1 : ids.indexOf(b.id);
       // Sent before and gone from the document: a collaborator deleted it (not shown here yet) – never
       // brought back (#249). An element this user brings back (Zpět) was deleted by them: not in the shadow.
       if (idx === -1 && this.shadowIds.has(b.id)) continue;
@@ -1337,22 +1358,26 @@ export class SyncEngine {
         const spans = marks?.get(b.id);
         arr.insert(prev + 1, [blockToMap(b, spans)]);
         idx = prev + 1;
+        ids.splice(idx, 0, b.id);
         added.add(b.id);
         paras?.back(b.id, arr.get(idx).get('text'));
         this.shadowText.set(b.id, b.text);
         this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])] });
-      } else if (idx <= prev) {
+      } else if (!stays.has(n) || idx <= prev) {
+        // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
         const cur = mapToBlock(old);
         // Its formatting as the document has it (#353) – moving never loses it.
         const curSpans = readSpans(old.get('text'));
         const g = paras?.gone(old, b.id);
         arr.delete(idx, 1);
-        prev--;
+        ids.splice(idx, 1);
+        if (idx <= prev) prev--;
         // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
         // is written by pushBlocks after this.
         arr.insert(prev + 1, [blockToMap(cur, curSpans)]);
         idx = prev + 1;
+        ids.splice(idx, 0, b.id);
         if (g) paras!.placed(g, arr.get(idx).get('text'));
       }
       prev = idx;

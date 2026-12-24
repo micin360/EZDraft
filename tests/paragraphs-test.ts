@@ -677,6 +677,252 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n('named by a heading deleted with it'), placeLabel(a.e.read(base()), a.e.read(base()).mergeConflicts![0]), 'Akce ve scéně „EXT. ULICE - NOC“ · text');
   }
 }
+// What stood beside the plain case (#577, second reading).
+const fmtPush = (e: SyncEngine, spans: Record<string, Span[]>, f?: (p: Project) => void) => {
+  const p = clone(e.read(base()));
+  f?.(p);
+  e.pushBlocks(p.blocks, new Map(p.blocks.map((x) => [x.id, spans[x.id] ?? []])), () => p.alts);
+  e.pushData(p);
+};
+/** As if `ms` had passed. */
+const later = <T>(ms: number, f: () => T): T => {
+  const now = Date.now;
+  Date.now = () => now() + ms;
+  try {
+    return f();
+  } finally {
+    Date.now = now;
+  }
+};
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  const n = (s: string) => `clients ${ca}/${cb}: ${s}`;
+  const down = (p: Project) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]); // a1 under a3
+  const all2 = (a: Dev, b: Dev) => all(a.e) === all(b.e);
+  // An empty paragraph written into.
+  const seen = clone(base());
+  for (const [what, away, where] of [
+    ['moved', [down], ['script a1']],
+    ['moved twice', [down, (p: Project) => p.blocks.unshift(...p.blocks.splice(3, 1))], ['script a1']],
+    ['deleted and taken back', [(p: Project) => drop(p, 'a1'), (p: Project) => p.blocks.splice(1, 0, { ...blk(seen, 'a1'), text: '' })], ['script a1']],
+    ['put into the stash', [(p: Project) => stash(p, 'a1')], ['stash a1']],
+    ['deleted', [(p: Project) => drop(p, 'a1')], ['deleted blocks a1 text']],
+  ] as [string, ((p: Project) => void)[], string[]][]) {
+    for (const devices of [1, 2]) {
+      const { a, b } = pair(ca, cb);
+      const c = dev(3);
+      change(a.e, (p) => (blk(p, 'a1').text = ''));
+      converge(a.e, b.e, c.e);
+      change(b.e, (p) => (blk(p, 'a1').text = 'Petr zaspal.'));
+      if (devices === 2) (send(b.e, c.e), c.e.read(base()));
+      for (const f of away) change(a.e, f);
+      if (devices === 2) for (const x of [b, c]) (send(a.e, x.e), x.e.read(base()));
+      converge(a.e, b.e, ...(devices === 2 ? [c.e] : []));
+      const p = a.e.read(base());
+      eq(n(`an empty paragraph written into × ${what}, ${devices}`), [places(p, 'zaspal'), JSON.stringify([p.blocks, p.stash, p.mergeConflicts]).split('zaspal').length - 1, all2(a, b)], [where, 1, true]);
+    }
+  }
+  // Only words taken away, a letter made bold, a footnote × the text thrown away.
+  const alt = (p: Project) => void saveAsAlt(p, blk(p, 'a2'));
+  const swap = [alt, (p: Project) => void (blk(p, 'a2').text = 'Usne.')];
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'k oknu.'));
+    for (const f of swap) change(a.e, f);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('words taken away × swapped for an alternate'), [blk(p, 'a2').text, p.alts?.map((x) => x.text), recs(p)], ['Usne.', ['k oknu.'], []]);
+  }
+  const foot: Span = { s: 9, e: 10, k: 'footnote', n: { id: 'n1', text: 'Okno do dvora' } } as Span;
+  {
+    const { a, b } = pair(ca, cb);
+    fmtPush(b.e, { a2: [foot] });
+    for (const f of swap) change(a.e, f);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('only a footnote × swapped for an alternate'), [JSON.stringify(p.alts).includes('dvora') || places(p, 'dvora').length > 0, all2(a, b)], [true, true]);
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    fmtPush(b.e, { a2: [foot] });
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    eq(n('only a footnote × written over'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    fmtPush(b.e, { a1: [{ s: 12, e: 14, k: 'bold' }] });
+    change(a.e, (p) => {
+      blk(p, 'a1').text = 'Petr vstane';
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: 'z postele.' });
+    });
+    converge(a.e, b.e);
+    eq(n('bold at the end × split'), [marksOf(a.e, 'n1'), texts(a.e.read(base())).slice(1, 3)], [[['bold', 0, 2]], ['Petr vstane', 'z postele.']]);
+  }
+  // An emoji made bold or taken away stays whole.
+  {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 'a1').text = 'Haha 😀😀 konec'));
+    converge(a.e, b.e);
+    fmtPush(b.e, { a1: [{ s: 5, e: 7, k: 'bold' }] });
+    change(a.e, down);
+    converge(a.e, b.e);
+    eq(n('a bold emoji × moved'), [blk(a.e.read(base()), 'a1').text, marksOf(a.e, 'a1')], ['Haha 😀😀 konec', [['bold', 5, 7]]]);
+    change(b.e, (p) => (blk(p, 'a1').text = 'Haha ano😀 konec'));
+    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(3, 1)));
+    converge(a.e, b.e);
+    eq(n('an emoji taken away and words put there × moved'), [blk(a.e.read(base()), 'a1').text, all2(a, b)], ['Haha ano😀 konec', true]);
+  }
+  // Values written in several steps; the picture's size.
+  const values = (name: string, edits: ((p: Project) => void)[], away: ((p: Project) => void)[], check: (p: Project) => unknown, exp: unknown, start?: (p: Project) => void) => {
+    const { a, b } = pair(ca, cb);
+    if (start) (change(a.e, start), converge(a.e, b.e));
+    for (const f of edits) change(b.e, f);
+    for (const f of away) change(a.e, f);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(name), [check(p), all2(a, b)], [exp, true]);
+  };
+  const syn = (v: string) => (p: Project) => void (blk(p, 's1').synopsis = v);
+  const sceneDown = (p: Project) => p.blocks.push(p.blocks.shift()!);
+  const s1 = (p: Project) => [blk(p, 's1').synopsis ?? '', recs(p)];
+  values('a synopsis written in steps × moved', [syn('R'), syn('Rá'), syn('Ráno')], [sceneDown], s1, ['Ráno', []], syn('Včera'));
+  values('a synopsis cleared × moved', [(p) => delete blk(p, 's1').synopsis], [sceneDown], s1, ['', []], syn('Včera'));
+  values('a synopsis cleared in steps × moved', [syn('Vč'), (p) => delete blk(p, 's1').synopsis], [sceneDown], s1, ['', []], syn('Včera'));
+  values('a synopsis there and back × moved', [syn('Dnes'), syn('Včera')], [sceneDown], s1, ['Včera', []], syn('Včera'));
+  values('a synopsis × cleared there and moved', [syn('Ráno')], [(p) => delete blk(p, 's1').synopsis, sceneDown], s1, ['Ráno', []], syn('Včera'));
+  values('a synopsis in steps × another one, then moved', [syn('R'), syn('Ráno')], [syn('Večer'), sceneDown], (p) => [blk(p, 's1').synopsis, recs(p)], ['Večer', [['value', 's1', 'synopsis', 'Ráno']]], syn('Včera'));
+  const pic = (w: number) => ({ a: 'a'.repeat(64), w, h: 40, t: 'image/png' });
+  const img = (w: number) => (p: Project) => void ((blk(p, 'a1').type = 'image'), (blk(p, 'a1').img = { ...(blk(p, 'a1').img ?? pic(w)), w } as never));
+  {
+    const { a } = pair(ca, cb);
+    change(a.e, img(100));
+    const has = !!blk(a.e.read(base()), 'a1').img;
+    if (has) {
+      const w = (p: Project) => [blk(p, 'a1')?.img?.w ?? (p.stash?.paras[0] as { img?: { w: number } } | undefined)?.img?.w];
+      values('a picture made wider in steps × moved', [img(110), img(120)], [down], w, [120], img(100));
+    } else eq(n('the test picture is a valid one'), has, true);
+  }
+  // The writer's device is gone: another one tells after a while – once, also when the writer comes back.
+  for (const how of ['deleted', 'written over'] as const) {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    send(b.e, c.e); // (b is gone then)
+    c.e.read(base());
+    change(a.e, (p) => (how === 'deleted' ? drop(p, 'a2') : (blk(p, 'a2').text = 'Usne.')));
+    converge(a.e, c.e);
+    eq(n(`${how}, its writer gone: not at once`), recs(a.e.read(base())), []);
+    later(61_000, () => converge(a.e, c.e));
+    const where = [`${how === 'deleted' ? 'deleted' : 'value'} blocks a2 text`];
+    eq(n(`${how}, its writer gone: told after a while`), places(a.e.read(base()), 'pomalu'), where);
+    later(70_000, () => converge(a.e, c.e, b.e));
+    eq(n(`… once, the writer back`), [places(a.e.read(base()), 'pomalu'), all(a.e) === all(b.e)], [where, true]);
+  }
+  // Put in, moved on by one who had not seen it, two devices at it; taken away by one who had.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, down);
+    const first = Y.encodeStateAsUpdate(a.e.doc);
+    change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(3, 1)));
+    for (const x of [b, c]) (Y.applyUpdate(x.e.doc, first, REMOTE_ORIGIN), x.e.read(base()));
+    for (const x of [b, c]) (send(a.e, x.e), x.e.read(base()));
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('put in by two, moved on meanwhile'), [blk(p, 'a1').text, recs(p), all(a.e) === all(c.e)], ['Petr rychle vstane z postele.', [], true]);
+    change(a.e, (q) => (blk(q, 'a1').text = 'Petr vstane z postele.'));
+    converge(a.e, b.e, c.e);
+    eq(n('… taken away: it stays away'), [blk(c.e.read(base()), 'a1').text, recs(c.e.read(base()))], ['Petr vstane z postele.', []]);
+  }
+  // Written, taken back by hand, deleted: nothing to tell.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k zrcadlu.'));
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k oknu.'));
+    change(a.e, (p) => drop(p, 'a2'));
+    converge(a.e, b.e);
+    eq(n('the same text typed again × deleted: no record'), recs(a.e.read(base())), []);
+  }
+  // The deletion comes first, what it knew days later (the device restarted meanwhile).
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+    a.out.length = 0;
+    change(a.e, (p) => (blk(p, 'b1').text = 'Nikdo.'));
+    change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(2, 1)[0]));
+    const us = [...a.out];
+    Y.applyUpdate(b.e.doc, us[us.length - 1], REMOTE_ORIGIN);
+    b.e.read(base());
+    const w = dev(cb + 10, b.rows);
+    later(20 * 3_600_000, () => {
+      w.load();
+      Y.applyUpdate(w.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+      w.e.read(base());
+      converge(a.e, w.e);
+    });
+    eq(n('what the deletion knew came a day later'), [places(a.e.read(base()), 'pomalu'), all(a.e) === all(w.e)], [['script a2'], true]);
+  }
+}
+// Whole scenes moved in a long script: only what moved is written; the entries let go of still tell a new edit from a seen one.
+{
+  const [a, b] = [dev(1), dev(2)];
+  const big = newProject(Array.from({ length: 3000 }, (_, i) => ({ id: `x${i}`, type: i % 30 ? ('action' as const) : ('scene' as const), text: `Odstavec ${i}.` })));
+  a.e.seed(big);
+  a.e.pushData(big);
+  send(a.e, b.e);
+  a.e.read(base());
+  b.e.read(base());
+  change(b.e, (p) => (blk(p, 'x5').text = 'Odstavec 5 viděný.'));
+  converge(a.e, b.e);
+  change(b.e, (p) => ((blk(p, 'x7').text = 'Odstavec 7 nový.'), (blk(p, 'x2999').text = 'Odstavec 2999 nový.')));
+  const t0 = cpuMs();
+  change(a.e, (p) => p.blocks.push(...p.blocks.splice(0, 30)));
+  change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(p.blocks.length - 30, 30)));
+  const took = cpuMs() - t0;
+  eq(`two scenes moved over 3000 paragraphs: entries for them only (${a.e.doc.getMap('pd').size})`, a.e.doc.getMap('pd').size <= 60, true);
+  eq(`… in under 3 s (${Math.round(took)} ms)`, took < 3000, true);
+  change(a.e, (p) => drop(p, 'x5', 'x7'));
+  // … and 6000 paragraphs deleted afterwards.
+  for (let j = 0; j < 2; j++) {
+    change(a.e, (p) => p.blocks.push(...Array.from({ length: 3000 }, (_, i) => ({ id: `z${j}-${i}`, type: 'action' as const, text: `N${i}` }))));
+    change(a.e, (p) => (p.blocks = p.blocks.filter((x) => !x.id.startsWith('z'))));
+  }
+  converge(a.e, b.e);
+  eq('… the entries let go of: the new edit is told, the seen one is not', [recs(a.e.read(base())).map((r) => [r[1], r[3]]), blk(a.e.read(base()), 'x2999').text, all(a.e) === all(b.e)], [[['x7', 'Odstavec 7 nový.']], 'Odstavec 2999 nový.', true]);
+}
+// Marks another device made up: no text goes, no time is taken.
+{
+  const { a, b } = pair(1, 2);
+  change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]));
+  converge(a.e, b.e);
+  const evil = dev(666);
+  send(a.e, evil.e);
+  const pd = evil.e.doc.getMap<string>('pd');
+  const [key, raw] = [...pd.entries()][0];
+  const good = JSON.parse(raw) as { r: [number, number, number][] };
+  evil.e.doc.transact(() => {
+    for (let i = 0; i < 2000; i++) pd.set(`w:1:0|666|${i}`, JSON.stringify({ w: [[1, 0, 100_000, 0], [good.r[0][0], good.r[0][1], 5, 0]] }));
+    // (An entry that speaks of the characters of the whole document.)
+    pd.set(`${key.split('|')[0]}|666|99`, JSON.stringify({ ...good, r: [[1, 0, 900_000]], n: undefined }));
+  });
+  const was = texts(b.e.read(base()));
+  change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
+  const t0 = cpuMs();
+  send(evil.e, b.e);
+  for (let i = 0; i < 10; i++) change(b.e, (p) => (blk(p, 'a3').text += '.'));
+  change(a.e, (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]));
+  converge(a.e, b.e);
+  const took = cpuMs() - t0;
+  eq(`2000 made-up marks: under 3 s (${Math.round(took)} ms)`, took < 3000, true);
+  eq('… no text gone', [was.length, places(b.e.read(base()), 'pomalu'), texts(b.e.read(base())).filter((t) => t.startsWith('Petr vstane') || t.startsWith('INT') || t.startsWith('Nikdo')).length], [6, ['script a2'], 3]);
+}
 // Long offline, many deletions meanwhile: the edit is not lost, no text of the project is kept with them.
 for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const deleted of [false, true]) {
