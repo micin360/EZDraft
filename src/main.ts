@@ -733,6 +733,10 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
+  say: (t) => {
+    showNotice(t, 0);
+    conflictPanel.refresh(); // (the text went into the list of conflicts)
+  },
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -1023,7 +1027,7 @@ const branchView: BranchView = new BranchView({
     if (!f) return null;
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
-  keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
+  keepVersion: async (name) => ['added', 'same'].includes((await keepVersion('named', 'merge', name)).kind),
   // This window's own change (as a version chosen in the conflict panel): the script one step of Zpět.
   applyMerged: (merged, side) =>
     applyFromPanel(
@@ -1970,6 +1974,11 @@ function goToConflict(c: MergeConflict) {
       conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
       conflictMarks.paint(currentProject());
     } else editor.focusBlock(b.id);
+  } else if (pl.col === 'footnote') {
+    // A footnote that is back in the script (#571): its paragraph.
+    showView('editor');
+    const m = currentProject().textMarks?.find((x) => x.note?.id === pl.item);
+    if (m) editor.focusBlock(m.blockId);
   } else if (pl.col === 'notes') {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);
@@ -2067,6 +2076,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.branches = p.branches; // a branch's name (D-179)
     pr.season = p.season; // a season / an episode (D-180)
     pr.episode = p.episode;
+    if (p.scriptImages) pr.scriptImages = { ...pr.scriptImages, ...p.scriptImages }; // a branch's pictures (#580)
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     pr.pageLock = cleanPageLock(p.pageLock); // a conflict's „Použít druhou“ writes past the validation

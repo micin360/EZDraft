@@ -195,7 +195,7 @@ eq('acts: Alt+→ to the next act – the same element', [await kept('ArrowRight
 
 // ------------------------------------------------------------------ the dialog „Úkoly a stavy“
 {
-  addTask(ensureWork(p), 'Ověřit rok');
+  addTask(ensureWork(p), { text: 'Ověřit rok' });
   app.open();
   await settle();
   const dlg = document.querySelector<HTMLElement>('#dlg-work')!;
