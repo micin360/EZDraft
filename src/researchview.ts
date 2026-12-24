@@ -687,7 +687,7 @@ export class ResearchView {
   refresh() {
     this.checkReadme();
     if (!this.visible) return;
-    if (!this.own && this.left.mark()) return;
+    if (this.left.mark()) return;
     // Typing (or the palette open over the field, #535): drawn once the field is left.
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
@@ -748,15 +748,9 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     this.step(this.history.redo(this.host.project()));
   }
-  /** Saved after an edit made here. It draws the view again too: an item deleted here is not a collaborator's (#620). */
-  private own = false;
+  /** Saved after an edit made here (it draws the view again too, #620). */
   private changed() {
-    this.own = true;
-    try {
-      this.host.change();
-    } finally {
-      this.own = false;
-    }
+    this.left.quietly(() => this.host.change());
   }
   private step(r: 'ok' | 'skipped' | 'none') {
     if (r === 'none') return;

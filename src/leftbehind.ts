@@ -72,7 +72,8 @@ export function focusView(root: HTMLElement, name: string): void {
 export class LeftBehind {
   /** The items still drawn that are gone from the project: their key then, the neighbours' keys (the nearest first). */
   private gone = new Map<HTMLElement, { key: string; near: string[] }>();
-  private drawing = false;
+  /** Drawing now, or a change made here is being saved: nothing is taken for a collaborator's deletion. */
+  private quiet = 0;
 
   constructor(private o: LeftBehindOptions) {
     // (In the capture phase: before the field's own handlers, which may draw the view.)
@@ -94,6 +95,22 @@ export class LeftBehind {
     return out;
   }
 
+  /** Runs a change made here (it may tell the view): an item it deletes is not a collaborator's. */
+  quietly<T>(f: () => T): T {
+    this.quiet++;
+    try {
+      return f();
+    } finally {
+      this.quiet--;
+    }
+  }
+
+  /** The deleted item with the focus goes now (its text was saved by a key); false = there is none. */
+  go(): boolean {
+    const from = this.itemOf(document.activeElement);
+    return !!from && this.leave(from, null, true);
+  }
+
   /** Whether the element is in an item known to be gone. */
   holds(el: Element): boolean {
     return !!this.itemOf(el);
@@ -104,7 +121,7 @@ export class LeftBehind {
    * is gone. True = the focus was in such an item with nothing being written: the view is drawn already.
    */
   mark(): boolean {
-    if (this.drawing) return false;
+    if (this.quiet) return false;
     for (const [el, g] of this.gone) if (!el.isConnected || this.o.key(el) !== g.key || this.o.there(el)) this.gone.delete(el);
     const all = [...this.o.items()];
     for (const el of all) if (!this.gone.has(el) && !this.o.there(el)) this.gone.set(el, { key: this.o.key(el), near: this.around(el, all) });
@@ -144,15 +161,10 @@ export class LeftBehind {
     const nowhere = !a || a === document.body;
     const near = inside || !nowhere ? this.o.root.contains(a) : within;
     if (from.isConnected) {
-      if (!inside && !nowhere && near && !this.o.drawsAround) from.remove();
-      else {
-        this.drawing = true;
-        try {
-          this.o.draw();
-        } finally {
-          this.drawing = false;
-        }
-      }
+      if (!inside && !nowhere && near && !this.o.drawsAround) {
+        // (The same item elsewhere in the view too: the other pane, its row in the list.)
+        for (const x of [...this.o.items(), ...(this.o.list?.() ?? [])]) if (this.o.key(x) === g.key) x.remove();
+      } else this.quietly(() => this.o.draw());
     }
     const now = document.activeElement;
     if (inside || (near && (!now || now === document.body))) this.focusNear(g.near);

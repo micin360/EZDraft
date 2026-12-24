@@ -383,6 +383,22 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     await settle();
     eq('… nothing written: gone too, said once', [shown(1), at(1), kept(), await saidSince(n)], [false, true, [], 1]);
   }
+  // Enter in the deleted entry saves it into the conflicts: the caret on the neighbour, not lost.
+  {
+    const e = newEntity('character', 'Adéla');
+    p.bible.entities.push(e);
+    await v.focus(e.id);
+    await settle();
+    p.mergeConflicts = [];
+    const name = fields()[1];
+    name.focus();
+    remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
+    type(name, 'Adéla od B');
+    name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    eq('… Enter in the deleted entry: kept once, the caret in the list', [kept(), document.activeElement?.className.includes('bible-item'), !!q$(root, '.bible-detail input[name="name"]')], [[['bible', 'name', 'Adéla od B']], true, false]);
+    p.mergeConflicts = [];
+  }
   // Another entry chosen from the list: no question about the deleted one, its text is kept.
   {
     await v.focus(ids[0]);
@@ -426,6 +442,29 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     eq(`… Tab: the panel is closed, the focus on the board (${wrote ? 'written' : 'nothing written'})`, [!!q$(host, '.bb-title-input'), host.classList.contains('has-inspector'), document.activeElement === host], [false, false, true]);
     eq('… the text in the conflicts, said once', [kept(), told, await saidSince(n)], wrote ? [[['beats', 'title', 'text od B']], [DELETED_EDIT_MSG], 0] : [[], [], 1]);
   }
+  // Brought back before the field is left: it stays, chosen, and what is written goes into it.
+  {
+    const id = newBeat(p.beatBoard, 'lane1', 80, { title: 'K3' }).id;
+    board.load(p.beatBoard);
+    board.revealBeat(id);
+    await settle();
+    p.mergeConflicts = [];
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    const title = q$<HTMLInputElement>(host, '.bb-title-input');
+    title.focus();
+    const was = clone(p.beatBoard.beats.find((b) => b.id === id)!);
+    const swap = (edit: (q: Project) => void) => {
+      board.beforeExternal();
+      remote(edit, () => board.refreshExternal());
+    };
+    swap((q) => (q.beatBoard.beats = q.beatBoard.beats.filter((b) => b.id !== id)));
+    swap((q) => void q.beatBoard.beats.push(was));
+    const now = q$<HTMLInputElement>(host, '.bb-title-input');
+    type(now, 'K3 od B');
+    await tab(now, q$<HTMLElement>(host, 'textarea.bb-area'));
+    eq('Beat Board: a card brought back meanwhile stays open, the text goes into it', [host.classList.contains('has-inspector'), p.beatBoard.beats.find((b) => b.id === id)?.title, kept(), await saidSince(n)], [true, 'K3 od B', [], 0]);
+  }
   host.remove();
 }
 
@@ -441,7 +480,12 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     project: () => p,
     ui: { work: () => p.work!, me: () => null, people: () => [], askName: async () => null, setMyName: () => {}, addSuggested: () => false, manageStatuses: () => {} },
     locked: () => null,
-    edit: (f) => !!editWork(p, f),
+    // (As workapp.ts: the dialog is told of its own change too.)
+    edit: (f) => {
+      if (!editWork(p, f)) return false;
+      v.refresh();
+      return true;
+    },
     undo: () => {},
     redo: () => {},
     scenes: () => [],
@@ -451,6 +495,7 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     say: () => {},
     lost,
   });
+  const w0 = () => p.work!;
   const key = (k: string) => q$<HTMLInputElement>(v.dlg, `[data-key="${CSS.escape(k)}"]`);
   const li = (kind: string, id: string) => q$(v.dlg, `[data-item="${kind}:${id}"]`);
   const one = async (name: string, kind: 'task' | 'status', field: string, next: string, drop: (q: Project, id: string) => void, record: [string, string]) => {
@@ -482,6 +527,21 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     eq('… none left: the caret in the field / on the button of a new one', (document.activeElement as HTMLElement).dataset.key, kind === 'task' ? 'new-task' : 'add-status');
     v.dlg.close();
   };
+  // Deleted here by its ×: never said as a collaborator's.
+  for (const kind of ['task', 'status'] as const) {
+    v.open(kind === 'task' ? 'tasks' : 'statuses');
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    const l = [...v.dlg.querySelectorAll<HTMLElement>('[data-item]')];
+    const x = [...l[0].querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '×')!;
+    x.focus();
+    x.click();
+    await settle();
+    eq(`Úkoly a stavy: an own deletion (${kind}) is not a collaborator's`, [v.dlg.querySelectorAll('[data-item]').length, await saidSince(n)], [l.length - 1, 0]);
+    v.dlg.close();
+  }
+  addTask(w0(), { text: 'U5', by: '' });
+  addStatus(w0(), 'S5', '#112233');
   await one('Úkoly', 'task', 'text', 'done', (q, id) => void deleteTask(q.work!, id), ['wtask', 'text']);
   await one('Stavy', 'status', 'name', 'color', (q, id) => void deleteStatus(q.work!, id), ['wst', 'name']);
 }

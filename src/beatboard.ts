@@ -234,6 +234,8 @@ export class BeatBoard {
   private inspector: HTMLElement;
   /** The chosen item deleted by a collaborator under the caret (#620). */
   private left: LeftBehind;
+  /** What the inspector shows as drawn last (`sel` is let go as soon as its item is gone). */
+  private shownSel: Selection | null = null;
   /** The inspector's content (rebuilt on every change); the sheet's handle stays outside it. */
   private insBody!: HTMLElement;
   private grip!: HTMLElement;
@@ -434,8 +436,8 @@ export class BeatBoard {
     this.left = new LeftBehind({
       root: this.inspector,
       items: () => (this.insBody.childElementCount ? [this.inspector] : []),
-      key: () => `${this.sel?.kind ?? ''}:${this.sel?.id ?? ''}`,
-      there: () => !!this.selected(),
+      key: () => `${this.shownSel?.kind ?? ''}:${this.shownSel?.id ?? ''}`,
+      there: () => !!this.selected(this.shownSel),
       project: () => ({ mergeConflicts: this.ev.conflicts?.() }),
       draw: () => this.renderInspector(),
       drawsAround: true,
@@ -610,6 +612,8 @@ export class BeatBoard {
     }
     this.pendingExternal = false;
     if (this.sel && !this.selected()) this.sel = null;
+    // Brought back while its field is still being written in (#620): chosen again.
+    if (!this.sel && this.selected(this.shownSel) && this.inspector.contains(typingTarget())) this.sel = this.shownSel;
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
@@ -796,8 +800,7 @@ export class BeatBoard {
   private lane(id: string) {
     return this.data.lanes.find((l) => l.id === id);
   }
-  private selected(): Beat | StoryAct | StoryLane | SeqEntry | undefined {
-    const s = this.sel;
+  private selected(s = this.sel): Beat | StoryAct | StoryLane | SeqEntry | undefined {
     if (!s) return undefined;
     if (s.kind === 'seq') return this.seqRange(s.id)?.entry;
     return s.kind === 'beat' ? this.beat(s.id) : s.kind === 'act' ? this.data.acts.find((a) => a.id === s.id) : this.lane(s.id);
@@ -3115,6 +3118,7 @@ export class BeatBoard {
   private renderInspector() {
     this.paceCache = null;
     const item = this.selected();
+    this.shownSel = item ? this.sel : null;
     const wasOpen = this.host.classList.contains('has-inspector');
     this.host.classList.toggle('has-inspector', !!item);
     // Opening: the height as set (D-068: low for a selection; editing raises it in focusInspector).

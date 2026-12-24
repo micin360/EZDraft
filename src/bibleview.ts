@@ -287,7 +287,7 @@ export class BibleView {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
-    if (this.keepGoneDraft(true)) return this.render();
+    if (this.keepGoneDraft(true)) return void (this.left.go() || this.render()); // the focus to its neighbour (#620)
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
     const name = stripInvisible(d.name).trim();

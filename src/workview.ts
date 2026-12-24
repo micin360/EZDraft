@@ -191,12 +191,12 @@ export class WorkView {
       if (!this.undone) return;
       this.undone--;
       this.done++;
-      this.host.redo();
+      this.left.quietly(() => this.host.redo());
     } else {
       if (!this.done) return;
       this.done--;
       this.undone++;
-      this.host.undo();
+      this.left.quietly(() => this.host.undo());
     }
     this.refresh(true);
   }
@@ -204,7 +204,7 @@ export class WorkView {
   /** One recorded change of the section; the dialog redraws. */
   private edit(fn: (w: ProjectWork) => unknown, say?: string): boolean {
     if (this.ro()) return false;
-    if (!this.host.edit(fn, say)) return false;
+    if (!this.left.quietly(() => this.host.edit(fn, say))) return false;
     this.done++;
     this.undone = 0;
     this.render(true);
