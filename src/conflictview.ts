@@ -5,7 +5,8 @@
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
 import { announce } from './announce';
-import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, shownVersion, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, isLineChange, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { shownVersion } from './conflictwords';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
@@ -390,7 +391,7 @@ export class ConflictPanel {
     li.dataset.id = c.id;
     const go = h('button', 'cf-go');
     go.type = 'button';
-    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
+    const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : isLineChange(c) ? 'Hodnota' : c.kind === 'deleted' ? 'Smazaná položka' : 'Hodnota';
     go.append(h('span', 'cf-kind', kind), h('span', 'cf-place', placeLabel(p, c)));
     const meta = [whenText(c.at), c.by].filter(Boolean).join(' · ');
     if (meta) go.append(h('span', 'cf-meta', meta));
@@ -424,14 +425,14 @@ export class ConflictPanel {
     } else if (c.kind === 'deleted') {
       // An edit of an item a collaborator deleted (#571, D-199): its text, and what happened to the item.
       const dl = h('dl', 'cf-versions');
-      dl.append(h('dt', 'cf-other-k', 'Text úpravy'), h('dd', 'cf-other', c.cut && !v.other ? '(příliš dlouhé pro seznam)' : v.other === '' ? '(prázdné)' : v.other));
+      dl.append(h('dt', 'cf-other-k', isLineChange(c) ? 'Nepřenesená změna' : 'Text úpravy'), h('dd', 'cf-other', c.cut && !v.other ? '(příliš dlouhé pro seznam)' : shownVersion(p, c, v.other) || '(prázdné)'));
       li.append(dl);
       if (v.why) li.append(h('p', 'cf-note', v.why));
     } else {
       const dl = h('dl', 'cf-versions');
       // A version that is missing here (on the device only / too long) is never shown as deleted.
       const show = (s: string, missing: boolean) =>
-        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : s === '' ? '(smazáno)' : shownVersion(p, c, s);
+        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : shownVersion(p, c, s) || '(smazáno)';
       const otherMissing = c.other === undefined && (!!c.onDevice || !!c.cut);
       const mineMissing = c.kept === undefined && (!!c.onDevice || !!c.cut);
       dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine, mineMissing)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other, otherMissing)));

@@ -1,6 +1,7 @@
 import { laterBranchLink, merge3, CAREFUL_SENTENCE, TAKEN_SENTENCE, takeLaterBranchLink, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { cpuMs } from './cputime';
-import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash, placeLabel, resolveConflict, shownVersion } from '../src/conflicts';
+import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash, placeLabel, resolveConflict } from '../src/conflicts';
+import { shownVersion } from '../src/conflictwords';
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
