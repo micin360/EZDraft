@@ -10,6 +10,7 @@ import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { applyImported, IMPORT_MAX_BYTES, ImportError, type ImportSource } from './scriptimport';
 import { IMPORT_BUSY } from './importbusy';
 import { currentAccount, legacyOwner } from './local/db';
+import { addProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
@@ -113,7 +114,7 @@ export class OpenAttempts {
 // ------------------------------------------------------------------ the window's backup (D-073)
 
 export interface BackupWriterHost {
-  backups: Pick<WindowBackups, 'write'>;
+  backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave'>>;
   store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
@@ -121,7 +122,10 @@ export interface BackupWriterHost {
   shown(): Project;
   dirty(): boolean;
   isGuest(): boolean;
+  /** The colleague's project the shown content is (joined now) – never the one just being opened (D-204). */
   guestPid(): string | null | undefined;
+  /** The account the open project belongs to as a colleague's (D-204); null / missing = not one. */
+  copyOwner?(): string | null;
   /** The shared project without a file now holds this content (F6b). */
   noteFile(key: string, content: string): void;
   /** The browser storage is full (said once). */
@@ -187,9 +191,92 @@ export class BackupWriter {
     if (this.h.store.pending !== this.writtenPending) this.schedule();
   }
 
+  /** The backup of a colleague's project as it is now (D-204); null = nothing to keep (a newer app's version). */
+  private guestData(owner: string, guestPid: string | null): (BackupData & { project: Project }) | null {
+    const h = this.h;
+    if (h.store.newer === 'opened') return null;
+    // Taken at once: another project is loaded right after.
+    const project = JSON.parse(JSON.stringify(h.project())) as Project;
+    return { project, loc: { kind: 'memory' }, name: h.store.name, dirty: h.dirty(), guestPid, owner, backupId: this.id, at: Date.now(), pending: false };
+  }
+
+  /**
+   * Can what is shown be kept for its account when it signs out (D-204)? Written now; false = no room (the user
+   * saves it elsewhere first). No room in the window's backup: among the account's copies on this device.
+   */
+  async canKeep(owner: string): Promise<boolean> {
+    const data = this.guestData(owner, null);
+    if (!data || (await this.h.backups.write(data)) === 'ok') return true;
+    return this.keepCopy(data, owner, null);
+  }
+
+  /** The project's content downloaded as a file last (web „Uložit jako“) – the window still shows it without a file of its own. */
+  private taken: string | null = null;
+  /** The user agreed to close it kept only in that file. */
+  private mayGo = false;
+  private contentNow(): string {
+    const { rev: _rev, share: _share, ...rest } = this.h.project();
+    return JSON.stringify(rest);
+  }
+  downloaded() {
+    this.taken = this.contentNow();
+  }
+
+  /**
+   * May the colleague's project shown be closed when its account signs out (D-204)? 'full' = it can't be kept on
+   * this device and isn't saved elsewhere as it is now. Downloaded and unchanged since: the user decides (`ask`).
+   */
+  async mayClose(owner: string, ask: () => Promise<boolean>): Promise<'yes' | 'no' | 'full'> {
+    this.mayGo = false;
+    if (await this.canKeep(owner)) return 'yes';
+    const id = this.id;
+    const same = () => this.id === id && this.taken !== null && this.taken === this.contentNow();
+    if (!same()) return 'full';
+    if (!(await ask())) return 'no';
+    if (!same()) return 'full'; // changed while asked
+    this.mayGo = true;
+    return 'yes';
+  }
+
+  /** The copy stored by `keepCopy` last: the same content is not stored twice (canKeep, then keepForAccount). */
+  private keptCopy: { owner: string; content: string } | null = null;
+  private async keepCopy(data: BackupData & { project: Project }, owner: string, pid: string | null): Promise<boolean> {
+    const p = data.project;
+    delete p.share;
+    const content = JSON.stringify(p);
+    if (this.keptCopy?.owner === owner && this.keptCopy.content === content) return true;
+    const title = sanitizeName(data.name || p.meta.title || 'Sdílený projekt');
+    if ((await addProjectCopy({ uid: owner, pid, title, content, guest: true })) === null) return false;
+    this.keptCopy = { owner, content };
+    return true;
+  }
+
+  /**
+   * The colleague's project shown is being closed – its account signed out (D-204). Its content is taken now
+   * (synchronously) and kept for that account: in this window's backup, which the window then leaves; no room
+   * there – a joined project (`guestPid`) is in the account's shared copy on this device (`stored`), any other
+   * goes among its copies in the device's storage. False = kept nowhere; 'file' = only in the downloaded file, as
+   * the user agreed (`mayClose`).
+   */
+  keepForAccount(owner: string, guestPid: string | null, stored: Promise<boolean> = Promise.resolve(false)): Promise<boolean | 'file'> {
+    this.cancel();
+    const agreed = this.mayGo && this.taken === this.contentNow();
+    const data = this.guestData(owner, guestPid);
+    return (async () => {
+      // A newer app's version (nothing written here): the backup it came from stays as it is, the window leaves it.
+      // Joined, but not stored in the shared copy: a copy of its own – joining the project would replace it.
+      const joined = guestPid ? stored.catch(() => false) : Promise.resolve(false);
+      const kept = await this.h.backups.keepAndLeave?.(data && joined.then((ok) => (ok ? data : { ...data, guestPid: null })));
+      if (!data || kept === 'ok' || (await joined)) return true;
+      return (await this.keepCopy(data, owner, guestPid)) || (agreed && 'file');
+    })();
+  }
+
   /** Another project loaded: another backup (and never the sample's). */
   projectLoaded() {
     this.held = null;
+    this.taken = null;
+    this.mayGo = false;
     this.id = newBackupId();
     this.showingSample = false;
   }
@@ -254,7 +341,9 @@ export class BackupWriter {
       loc: h.store.loc,
       name: h.store.name,
       dirty: h.dirty(),
-      guestPid: h.isGuest() ? h.guestPid() : null,
+      guestPid: h.guestPid() ?? null,
+      // A colleague's project (also after its session or sharing ended) is its account's only (D-204).
+      ...(h.store.loc.kind === 'memory' && h.copyOwner?.() ? { owner: h.copyOwner() } : {}),
       ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
       backupId: this.id,
       at: Date.now(),
@@ -375,6 +464,18 @@ export function guestSaveAsStep(h: { guestPid(): string | null; still(): boolean
   };
 }
 
+/**
+ * Uložit jako (D-204): only a window that got a file of its own (desktop, Google Drive) shows the user's own
+ * project from then on. In a browser it is a downloaded copy – a colleague's project stays its account's. Cancelled
+ * or failed (thrown on), or another project opened meanwhile: nothing changes. True = saved.
+ */
+export async function saveAsStep(h: { save(): Promise<boolean>; still(): boolean; locKey(): string | null; ownFile(): void; downloaded(): void }): Promise<boolean> {
+  if (!(await h.save()) || !h.still()) return false;
+  if (h.locKey()) h.ownFile();
+  else h.downloaded();
+  return true;
+}
+
 /** What leaving the open project (before another one is opened) needs. */
 export interface LeaveHost {
   store: Pick<ProjectStore, 'pending' | 'error' | 'readOnly' | 'saveCurrent'>;
@@ -428,6 +529,8 @@ export interface OpenerHost {
   setDirty(d: boolean): void;
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
+  /** The project just loaded from a backup is a colleague's, opened under this account (D-204; null = not one). */
+  setCopyOwner?(uid: string | null): void;
   notify(msg: string): void;
   /** Remembers a file opened from outside the projects folder. */
   addRecent(path: string, name: string): void;
@@ -629,6 +732,12 @@ export class ProjectOpener {
     const loc: Location = l && ['local', 'drive', 'memory'].includes(l.kind) ? l : { kind: 'memory' };
     const name = data.name || 'Bez názvu';
     const o = this.h.attempts.begin();
+    // A colleague's project of another account (it changed since the backup was offered, D-204): stays as it is.
+    const owner = typeof data.owner === 'string' && data.owner ? data.owner : null;
+    if (owner && owner !== currentAccount()) {
+      this.h.attempts.fail(o);
+      return res(false);
+    }
     try {
       if (opts.force && loc.kind !== 'memory') detached = opts.force;
       else if (loc.kind === 'local' && isTauri()) {
@@ -713,6 +822,7 @@ export class ProjectOpener {
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
       this.h.load(p);
+      this.h.setCopyOwner?.(owner);
       if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
         // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
         store.set({ kind: 'memory' }, name);

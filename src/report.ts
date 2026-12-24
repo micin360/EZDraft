@@ -7,7 +7,7 @@ import { Comment, Project } from './types';
 import { beatsByAct, fmtMin } from './story';
 import type { SceneInfo } from './scenes';
 import { formatDate, getAuthor } from './identity';
-import { placeLabel } from './conflicts';
+import { itemThere, placeLabel } from './conflicts';
 import { plainCiteText } from './textrefs';
 
 /** „1 otevřená“, „2 otevřené“, „5 otevřených“ (a note; #485). */
@@ -90,6 +90,11 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
       const by = [c.by ? oneLine(c.by) : '', c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
       out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
       if (c.kind === 'copy' || c.kind === 'summary') continue;
+      // An edit of an item a collaborator deleted (#571, D-199).
+      if (c.kind === 'deleted') {
+        out.push(`  - Položka byla mezitím smazána${c.place && itemThere(p, c.place) ? ', v projektu zase je' : ''}. Text úpravy: ${version(c, c.other)}`);
+        continue;
+      }
       out.push(`  - Ponecháno: ${version(c, c.kept)}`, `  - Druhá verze: ${version(c, c.other)}`);
     }
     out.push('');

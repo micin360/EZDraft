@@ -130,7 +130,7 @@ import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -726,6 +726,10 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
+  say: (t) => {
+    showNotice(t, 0);
+    conflictPanel.refresh(); // (the text went into the list of conflicts)
+  },
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -1400,7 +1404,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
   const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: cloud.copyOwner ? 'Projekt kolegy' : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -1965,6 +1969,11 @@ function goToConflict(c: MergeConflict) {
       conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
       conflictMarks.paint(currentProject());
     } else editor.focusBlock(b.id);
+  } else if (pl.col === 'footnote') {
+    // A footnote that is back in the script (#571): its paragraph.
+    showView('editor');
+    const m = currentProject().textMarks?.find((x) => x.note?.id === pl.item);
+    if (m) editor.focusBlock(m.blockId);
   } else if (pl.col === 'notes') {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);
@@ -2153,8 +2162,10 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
 /** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
 async function openDeviceCopy(key: string): Promise<string | null> {
   if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
-  const r = await readDeviceCopy(key, currentAccount());
+  const account = currentAccount();
+  const r = await readDeviceCopy(key, account);
   if (!r) return 'Kopie už v tomto prohlížeči není.';
+  const guest = r.meta.guest ? account : await cloud.guestAccountOf(r.meta.pid ?? null);
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
@@ -2163,8 +2174,9 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
-  if (!(await beforeSwitch())) return null;
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, r.meta.title, false);
+  cloud.setCopyOwner(guest); // of a colleague's project: this account's only (D-204)
   return null;
 }
 
@@ -2564,6 +2576,42 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
+  // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
+  finishEditing: () => finishEditing(),
+  keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
+  sharedClosed: (joined) =>
+    hub.tell(
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.`,
+    ),
+  closeShared: () => {
+    const o = attempts.begin(); // an opening still running ends without loading
+    showSample();
+    o.done = true;
+    showView('editor');
+    void hub.show();
+  },
+  mayCloseShared: async (uid, stored) => {
+    if (!(await bibleView.confirmLeave())) return false;
+    // Joined: what was typed is in the account's shared copy on this device.
+    if (await stored()) return true;
+    finishEditing(); // what is judged is what will be closed
+    const may = await writer.mayClose(
+      uid,
+      async () =>
+        (await chooseAction(
+          'Zavřít projekt bez uložení v tomto zařízení?',
+          'Projekt kolegy se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
+          [
+            { value: 'keep', label: 'Nechat otevřený' },
+            { value: 'close', label: 'Zavřít a odhlásit' },
+          ],
+          null,
+        )) === 'close',
+    );
+    if (may !== 'full') return may === 'yes';
+    void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
+    return false;
+  },
   saveConflictCopy: async (p, why, uid) => {
     const kept = await saveConflictCopyFile(p, why, uid ?? null);
     // Not kept: the controller says it once, with why and what it means (#33).
@@ -2756,10 +2804,12 @@ const hub = new ProjectsHub({
   openRescued: async (pid) => {
     if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
     // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
+    const account = currentAccount();
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
-    if (!(await beforeSwitch())) return null;
+    if (!(await beforeSwitch()) || currentAccount() !== account) return null;
     keepUnsaved(r.project, r.title, false);
+    cloud.setCopyOwner(account); // a colleague's project: this account's only (D-204)
     return null;
   },
   unsentDamaged: () => store.unsentDamaged(),
@@ -2835,16 +2885,21 @@ async function offerMergeFailed(fileId: string, differs: boolean) {
   if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
 }
 
-/** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
-async function openAsUnsaved(content: string, title: string): Promise<string | null> {
+/**
+ * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
+ * from a colleague's project – that account's only (D-204).
+ */
+async function openAsUnsaved(content: string, title: string, owner: string | null = null): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
   } catch {
     return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
-  if (!(await beforeSwitch())) return null;
+  const account = currentAccount();
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, title, false);
+  cloud.setCopyOwner(owner);
   return null;
 }
 
@@ -2911,6 +2966,25 @@ function keepUnsaved(p: Project, title: string, replace: boolean) {
 function projectName(): string {
   // A file name, a Drive name or a shared title: shown without invisible characters (D-120).
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
+}
+
+/** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
+function finishEditing() {
+  footnotes.close(true);
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
+  bibleView.finish();
+  refresh();
+}
+
+/** The sample: shown until a project is restored / opened, and after a colleague's project was closed (D-204). Not saved anywhere. */
+function showSample() {
+  const p = newProject(sampleBlocks());
+  p.meta.title = 'Ukázkový scénář';
+  // Its name first: what is drawn and kept (a running sprint) while it is loaded never has the closed project's (D-204).
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  loadProject(p);
+  writer.showingSample = true;
 }
 
 /** Window title + status bar (name, where it is saved, save state). */
@@ -3213,6 +3287,13 @@ const backups = new WindowBackups({
   storage: storageOf('localStorage'),
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
+  account: () => currentAccount(),
+  // Without Web Locks: another account's work in the single backup goes among its copies (D-204).
+  keepAside: async (d) => {
+    const p = JSON.parse(JSON.stringify(d.project)) as Project;
+    delete p.share;
+    return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: true })) !== null;
+  },
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3225,7 +3306,8 @@ const writer: BackupWriter = new BackupWriter({
   shown: () => state.project,
   dirty: () => state.dirty,
   isGuest: () => cloud.isGuest,
-  guestPid: () => cloud.info?.pid,
+  guestPid: () => cloud.shownGuestPid,
+  copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
   attempts,
@@ -3246,6 +3328,7 @@ const opener: ProjectOpener = new ProjectOpener({
   setPendingShared: (pid) => {
     cloud.pendingShared = pid;
   },
+  setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
@@ -3375,6 +3458,8 @@ function loadProject(p: Project) {
   stashView.endTyping();
   // A footnote's text being written belongs to the previous project (#359): written there first.
   footnotes.close(true);
+  // Pages prepared for printing hold the previous project's text (D-204).
+  document.getElementById('print-root')?.replaceChildren();
   state.project = p;
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
@@ -3406,13 +3491,16 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   // Taken before any wait (#115): the copy belongs to the account whose project it is, and to that project.
-  const pid = p.share?.pid ?? null;
+  // A colleague's project (D-204): the copy stays that account's – on the device, never a file for everybody.
+  const guest = cloud.copyOwner;
+  if (guest) uid = guest;
+  const pid = p.share?.pid ?? cloud.shownGuestPid;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
-    if (isTauri()) {
+    if (isTauri() && !guest) {
       const { join } = await import('@tauri-apps/api/path');
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
@@ -3427,11 +3515,13 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       const content = JSON.stringify(copy);
       const title = sanitizeName(name);
       const rec = pid ? sharedCopyConflict(pid, title, content).id : undefined;
-      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}) }))) {
+      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}), ...(guest ? { guest: true } : {}) }))) {
         throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
       }
+      // Signed out meanwhile (D-204): its account finds it in the Projects, nobody else is told.
+      if (guest && currentAccount() !== guest) return { name: title, content };
       showNotice(
-        `${why} Uložil jsem ji v tomto prohlížeči jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
+        `${why} Uložil jsem ji v tomto ${isTauri() ? 'zařízení' : 'prohlížeči'} jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
         0,
         1,
         { name: title + '.aidraft.json', content: JSON.stringify(copy, null, 2) },
@@ -3648,7 +3738,7 @@ const versionsDialog = new VersionsDialog({
     delete p.share;
     const before = state.project;
     if (scriptImport.busy) return IMPORT_BUSY; // #536
-    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);
   },
@@ -3771,7 +3861,7 @@ async function readByKey(key: string, auto = false): Promise<string> {
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
   const before = state.project;
-  const why = await openAsUnsaved(JSON.stringify(p), title);
+  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
   if (why) return { error: why };
   if (state.project === before) return null;
   const fromKey = versionProj();
@@ -3988,8 +4078,14 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
     if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     const fromKey = versionProj();
-    const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
-    if (ok && still()) {
+    const saved = await saveAsStep({
+      save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
+      still,
+      locKey: () => store.locKey,
+      ownFile: () => cloud.setCopyOwner(null),
+      downloaded: () => writer.downloaded(),
+    });
+    if (saved) {
       setDirty(false);
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
@@ -5722,14 +5818,7 @@ try {
 // Conflict copies other devices make from now on are told when first seen here (#29).
 void startCopyLog();
 
-// The sample is shown until a project is restored / opened (it is not saved anywhere).
-{
-  const p = newProject(sampleBlocks());
-  p.meta.title = 'Ukázkový scénář';
-  loadProject(p);
-  store.set({ kind: 'memory' }, 'Ukázkový scénář');
-  writer.showingSample = true;
-}
+showSample();
 showView('editor');
 updateTypeIndicator('scene');
 // A sprint left running on this device: paused since the app was closed (or ended, its time over).
