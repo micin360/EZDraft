@@ -717,7 +717,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (e.s.g !== shown && !pd().has(BACK + key)) {
         // Its version, with what was typed into it.
         const put = new Map([[-1, s.run.map((p) => ({ c: p.c, k: p.k, s: p.s, a: Object.fromEntries(Object.entries(p.f ?? {}).map(([x, [value]]) => [x, value])) }))]]);
-        const c = compose('', [], { put, cut: [], same: new Map(), fmt: new Map() }, s.fn ?? []);
+        const c = compose('', [], { put, cut: [], same: new Map(), done: new Set(), fmt: new Map() }, s.fn ?? []);
         const fm = spansRecord(c.spans, c.text.length);
         const id = restoredId(key);
         if (c.text.length > ALT_TEXT_MAX) engine.addRecords(new Map(tell(s.id, e.s.ty, s.scene, 'text', c.text, key)));
