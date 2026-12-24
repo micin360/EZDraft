@@ -758,7 +758,7 @@ export class BranchView {
       if (old.mt !== undefined) await keepMergedBase(old.id, old.mt, old.base);
     }
     if (r === 'written') return null;
-    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
+    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení. Větev teď otevřete, ať EZDraft jeho změny doplní, a zkontrolujte je (předchozí verze souboru najdete v historii verzí na Google Disku).';
     return stays(
       r === 'changed'
         ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'

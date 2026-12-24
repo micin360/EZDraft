@@ -10,7 +10,9 @@ const { isNetworkError } = await import('../src/local/connectivity');
 const { refreshFor } = await import('../src/cloud/auth');
 const {
   createDriveProject,
+  driveFileState,
   driveFileVersion,
+  driveRevisions,
   DRIVE_FULL_MSG,
   DriveAccountChanged,
   driveLasting,
@@ -22,6 +24,7 @@ const {
   DriveTimeout,
   readDriveContent,
   readDriveProject,
+  readDriveRevision,
   scaleDriveTimeouts,
   RESUMABLE_FROM,
   SIMPLE_UPLOAD_MAX,
@@ -204,6 +207,21 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   handler = async (url, init) => (init.method === 'PATCH' ? json({ id: 'x', name: 'x', modifiedTime: '', version: '3' }) : json({}, 400));
   await updateDriveProject('x', '{"small":true}');
   eq('5MB: small content still a simple upload (one request)', calls.map((c) => c.url.includes('uploadType=media')), [true]);
+
+  // #641 (D-230): the marks go in the same request as the content – small ones together, large ones with the session
+  calls.length = 0;
+  await updateDriveProject('x', '{"small":true}', { aidraftH: 'a.1.b', old: null });
+  eq('marks: a small content with them in one request', [calls.length, calls[0].method, calls[0].url.includes('uploadType=multipart'), calls[0].body!.includes('{"appProperties":{"aidraftH":"a.1.b","old":null}}'), calls[0].body!.includes('{"small":true}'), decodeURIComponent(calls[0].url).includes('appProperties')], [1, 'PATCH', true, true, true, true]);
+  calls.length = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    return url === session && init.method === 'PUT' ? json({ id: 'x', name: 'x', modifiedTime: '', version: '4' }) : json({}, 400);
+  };
+  await updateDriveProject('x', big, { aidraftH: 'a.1.b' });
+  eq('marks: a large content – with the upload session', [calls.length, calls[0].body, calls[1].body === big], [2, '{"appProperties":{"aidraftH":"a.1.b"}}', true]);
+  calls.length = 0;
+  handler = async (url) => (url.includes('/revisions/r%2F1?alt=media') ? new Response('{"old":1}') : url.includes('pageToken') ? json({ revisions: [{ id: 'r2' }] }) : url.includes('/revisions?') ? json({ revisions: [{ id: 'r/1', size: '9' }], nextPageToken: 'p' }) : json({ version: 7, headRevisionId: 'r2', appProperties: { a: '1' }, size: '5' }));
+  eq('revisions: every page, one content, the state with the marks', [await driveRevisions('x'), await readDriveRevision('x', 'r/1'), await driveFileState('x')], [[{ id: 'r/1', size: '9' }, { id: 'r2' }], '{"old":1}', { version: '7', rev: 'r2', props: { a: '1' } }]);
 
   // The limit is in bytes (UTF-8): fewer characters than RESUMABLE_FROM but more bytes -> resumable
   const multi = JSON.stringify({ text: 'ž'.repeat(Math.ceil(RESUMABLE_FROM / 2) + 10) });
