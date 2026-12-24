@@ -1872,6 +1872,10 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       converge(a.e, b.e);
       const p = a.e.read(base());
       eq(n('split before an emoji, another one with the same half typed there'), [blk(p, 'a2').text, blk(p, 'n1').text, recs(p), all(a.e) === all(b.e)], ['Jde 😁', '😀 rychle k oknu.', [], true]);
+      // (Both halves of it went to the new paragraph, one after the other.)
+      const x = Object.values(a.e.doc.getMap<string>('pd').toJSON() as Record<string, string>).map((v) => JSON.parse(v) as { a?: number; n?: number[][] }).find((v) => v.a && v.n);
+      const ids = (x?.n ?? []).flatMap(([c, k, l]) => Array.from({ length: l }, (_, i) => [c, k + i]));
+      eq(n('… both halves of it in the entry'), [ids.length, ids[4]?.[0] === ids[5]?.[0] && ids[4]?.[1] + 1 === ids[5]?.[1]], ['Jde 😀 k oknu.'.length, true]);
     }
     {
       // Written over a deletion not read yet: only the changed emoji, whole, goes where the paragraph went.
@@ -1892,6 +1896,21 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
       push(b.e, w);
       converge(a.e, b.e);
       eq(n('… deleted, not read yet'), told(a.e.read(base())), ['Jde 😀 k oknu.']);
+    }
+    {
+      // … joined to the one before, not read yet: the emoji is replaced there.
+      const { a, b } = start('Jde 😀 k oknu.');
+      const p = clone(b.e.read(base()));
+      change(a.e, (q) => {
+        blk(q, 'a1').text += ' Jde 😀 k oknu.';
+        drop(q, 'a2');
+      });
+      send(a.e, b.e);
+      blk(p, 'a2').text = 'Jde 😁 k oknu.';
+      push(b.e, p);
+      converge(a.e, b.e);
+      const q = a.e.read(base());
+      eq(n('replaced in a paragraph joined, not read yet'), [blk(q, 'a1').text, recs(q), all(a.e) === all(b.e)], ['Petr vstane z postele. Jde 😁 k oknu.', [], true]);
     }
     {
       // Longer than one record: the parts end with whole characters, nothing is left out.
