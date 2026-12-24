@@ -367,7 +367,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   // ---------------------------------------------------------------- the device that has more
 
-  const shots = (): [string, Shot][] => anc.kept('s') as [string, Shot][];
+  /** (`sP…` = kept only until what the document waits for comes.) */
+  const shots = (): [string, Shot][] => (anc.kept('s') as [string, Shot][]).filter(([key]) => !key.startsWith('sP'));
   const ownOf = (id: string) => anc.keptAt(`t${id}`) as Own | undefined;
   const unread = (e: Entry | undefined, c: number, k: number) => !e || k >= (e.k[c] ?? 0);
 
@@ -644,6 +645,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const list = s ? newTo(s) : [];
       if (s && (!list.length || list.some((e) => has(s, e)))) keep(`s${s.m}`, s);
     });
+    // Characters go at once, what says why may still be on its way (updates come in any order): as it was before.
+    const waiting = doc.store.pendingStructs !== null;
+    if (waiting) {
+      for (const [type] of tr.changed) {
+        const yt: unknown = type;
+        const m = paraOf(yt);
+        if (!m || !(yt instanceof Y.Text) || m._item!.deleted || anc.keptAt(`sP${keyOf(m._item!.id)}`)) continue;
+        if (itemsOf(yt).some((x) => x.deleted && Y.isDeleted(tr.deleteSet, x.id))) keep(`sP${keyOf(m._item!.id)}`, shoot(m, tr));
+      }
+    }
     // Texts thrown away, their paragraph there.
     for (const key of tr.changed.get(pd() as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
       const e = key === null ? null : known.get(key)?.e ?? (readAll(), known.get(key)?.e);
@@ -651,9 +662,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const [c, k] = mapOf(key).split(':').map(Number);
       const it = itemAt(c, k);
       const m = it && !it.deleted && it.content instanceof Y.ContentType ? it.content.type : null;
-      const s = m instanceof Y.Map && m.parent === engine.blocks ? shoot(m as Y.Map<unknown>, tr) : null;
-      if (s && s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1))) keep(`s${s.m}|${key}`, s);
+      const s = m instanceof Y.Map && m.parent === engine.blocks ? ((anc.keptAt(`sP${mapOf(key)}`) as Shot | undefined) ?? shoot(m as Y.Map<unknown>, tr)) : null;
+      if (!s) continue;
+      const loose = s.run.filter((p) => unread(e, p.c, p.k + p.s.length - 1));
+      // (Thrown away more than once since the last read: one edit, one place for it.)
+      const had = shots().some(([k, o]) => k.startsWith(`s${s.m}|`) && !o.told && loose.every((p) => o.run.some((q) => q.c === p.c && q.k <= p.k && q.k + q.s.length >= p.k + p.s.length)));
+      if (loose.length && !had) keep(`s${s.m}|${key}`, s);
     }
+    if (!waiting) for (const [key] of anc.kept('sP')) anc.dropAt(key);
   };
 
   // ---------------------------------------------------------------- written here meanwhile
@@ -863,7 +879,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       drop(s.told);
       return end();
     }
-    if (thrown && e?.a === 1) {
+    // (Kept as an alternate before it was written over: the edit belongs there too.)
+    if (thrown && e) {
       for (const [id, raw] of doc.getMap<string>('alt').entries()) {
         const a = obj(raw);
         if (a?.b !== s.id || valueHash(str(a.text)) !== e.h) continue;
@@ -872,7 +889,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         drop(s.told);
         return end();
       }
-      if (there && Date.now() - s.at < ALT_MS) {
+      if (e.a === 1 && there && Date.now() - s.at < ALT_MS) {
         marked = true; // (the alternate comes right after the text)
         return wrote;
       }
