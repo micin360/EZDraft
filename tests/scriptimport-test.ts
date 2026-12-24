@@ -4,7 +4,7 @@
 import { deflateRawSync } from 'node:zlib';
 import { cpuMs } from './cputime';
 import { flatToFountain, readDocx } from '../src/docx';
-import { layoutToScript, looksLaidOut, splitSceneNumber, textLines, type LayoutLine } from '../src/layoutimport';
+import { layoutToScript, looksLaidOut, numberPair, pageFurniture, splitSceneNumber, textLines, withoutMarks, type LayoutLine } from '../src/layoutimport';
 import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
 import { parseFountain } from '../src/fountain';
 import { countTypes, decodeText, ImportError, importedProject, importFormat, IMPORT_MAX_BYTES, markdownToFountain, mdInline, parseImport } from '../src/scriptimport';
@@ -82,7 +82,7 @@ eq('text: elements by indentation and capitals; wrapped lines joined; (MORE) dro
 ]);
 eq('text: title page before the first heading (centered lines)', [txt.meta.title, txt.meta.credit, txt.meta.author], ['MŮJ FILM', 'Scénář', 'Jana Nováková']);
 eq('text: dropped lines counted', txt.dropped, 1);
-eq('text: one scene numbered only → not locked', txt.sceneLock, null);
+eq('text: one scene numbered only → its number stays, told (#604)', [Object.values(txt.sceneLock?.numbers ?? {}), txt.numbersNote], [['12'], 'Číslo v souboru nemá 1 z 2 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).']);
 eq('scene numbers around a heading', [splitSceneNumber('12A INT. DŮM - DEN 12A'), splitSceneNumber('INT. DŮM - DEN 7'), splitSceneNumber('12 opic')], [{ text: 'INT. DŮM - DEN', no: '12A' }, { text: 'INT. DŮM - DEN', no: '7' }, { text: '12 opic' }]);
 {
   const lines = ['1  INT. A - DEN  1', '', 'Akce.', '', '1A  INT. B - DEN  1A', '', 'Akce.', '', '                    PETR', '          Ahoj.', '', '                    JANA', '          Ahoj.', '', '                    PETR', '          Čau.'].join('\n');
@@ -152,6 +152,186 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   const s = 0.9;
   const scaled = page(P2.items.map((it) => ({ ...it, x: it.x * s, w: it.w * s, h: it.h * s, y: it.y * s })));
   eq('PDF: a scaled page reads the same', shape(layoutToScript(pdfLines([scaled])).blocks).slice(0, 5), shape(pdf.blocks).slice(0, 5));
+}
+
+// ------------------------------------------------------------------ production PDF (#604): our own samples
+
+{
+  eq('numbers: a letter first, none between, a star, another number after it', ['A23 INT. DÍLNA - NOC A23', '48INT. MLÝN - DEN 48', '48AINT. MLÝN - DEN', '12.1 INT. MLÝN 12.1', 'A82 INT. MLÝN - DEN A82*', '12 INT. POKOJ 5', '1B EXT. DVŮR 1B'].map((t) => splitSceneNumber(t)), [
+    { text: 'INT. DÍLNA - NOC', no: 'A23' },
+    { text: 'INT. MLÝN - DEN', no: '48' },
+    { text: 'INT. MLÝN - DEN', no: '48A' },
+    { text: 'INT. MLÝN', no: '12.1' },
+    { text: 'INT. MLÝN - DEN', no: 'A82' },
+    { text: 'INT. POKOJ 5', no: '12' },
+    { text: 'EXT. DVŮR', no: '1B' },
+  ]);
+  eq('pairs: the same number at both ends only', ['3 ŠIRŠÍ ZÁBĚR 3', 'A3 ŠIRŠÍ A3', '3 ŠIRŠÍ 13', '3 ŠIRŠÍ', '3 3', '25 ZE DNE JE NOC. 25'].map(numberPair), [{ text: 'ŠIRŠÍ ZÁBĚR', no: '3' }, { text: 'ŠIRŠÍ', no: 'A3' }, null, null, null, { text: 'ZE DNE JE NOC.', no: '25' }]);
+  eq('revision marks off the end, other asterisks stay', ['OLGA MALÁ **', 'A82*', 'Jde. ***', 'Do h***', '* * *', '*ticho *', 'a *****'].map(withoutMarks), ['OLGA MALÁ', 'A82', 'Jde.', 'Do h***', '* * *', '*ticho *', 'a *****']);
+}
+{
+  // Every page: a header in two columns, under (CONTINUED) or beside „5 CONTINUED:“; cues and actions around.
+  const COL = ['', '(SALMON)', '(MODRÁ)', '(PINK)', '(SALMON)', ''];
+  const body = (n: number) => [
+    ...line(700, [10, `${n}`], [15, `INT. MLÝN ${'ABCDEF'[n]} - DEN`], [76, `${n}`]),
+    ...line(676, [15, `Olga nese pytel cislo ${n}.`], [80, '**']),
+    ...line(652, [37, 'OLGA **']),
+    ...line(640, [25, `Tady je ${n}.`]),
+    ...line(616, [15, 'Ticho.']),
+  ];
+  const go = COL.map((c, i) => page([...line(752, [15, '(CONTINUED)']), ...line(740, [15, `"MLÝN" 8/26/98 Revisions ${c}`.trim()], [70, `${i + 2}.`]), ...body(i)]));
+  const r = layoutToScript(pdfLines(go));
+  eq('PDF: a revision header in two columns under (CONTINUED) is no cue, no dual dialogue', [shape(r.blocks).filter((b) => b[0] === 'character').map((b) => b[1]), r.blocks.some((b) => b.dual), r.blocks.some((b) => /MLÝN"|Revisions|\*/.test(b.text))], [Array(6).fill('OLGA'), false, false]);
+  eq('PDF: the text of every page kept', shape(r.blocks).filter((b) => b[0] !== 'character'), COL.flatMap((_, n) => [['scene', `INT. MLÝN ${'ABCDEF'[n]} - DEN`], ['action', `Olga nese pytel cislo ${n}.`], ['dialogue', `Tady je ${n}.`], ['action', 'Ticho.']]));
+  // Every word of the pages is in the script, but the header's, the numbers and the marks.
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).sort();
+  eq('PDF: no word of the script lost', words(r.blocks.map((b) => b.text).join(' ')), words(COL.map((_, n) => `INT. MLÝN ${'ABCDEF'[n]} - DEN Olga nese pytel cislo ${n}. OLGA Tady je ${n}. Ticho.`).join(' ')));
+  eq('PDF: header and (CONTINUED) counted as left out, the headers told with their wording', [r.dropped, r.headers, r.headersNote], [12, 6, 'Vynecháno 6 řádků hlaviček a patiček stran, nejčastěji „"MLÝN" 8/26/98 Revisions 2.“.']);
+  const pink = COL.map((_, i) => page([...line(740, [10, `${i}`], [15, 'CONTINUED:'], [55, 'PINK REVISIONS'], [72, `${i + 2}A.`]), ...body(i)]));
+  eq('PDF: a header beside „5 CONTINUED:“ is no transition', shape(layoutToScript(pdfLines(pink)).blocks), shape(r.blocks));
+  // Without the word revision: the same text on most pages, another page number.
+  const plain = COL.map((_, i) => page([...line(740, [15, 'Starý mlýn'], [45, 'Olga Malá'], [72, `${i + 2}.`]), ...body(i), ...line(40, [15, 'Potok film s.r.o.'])]));
+  eq('PDF: a repeated header and footer', shape(layoutToScript(pdfLines(plain)).blocks), shape(r.blocks));
+  const twice = COL.map((_, i) => page([...(i < 2 ? line(740, [15, 'Starý mlýn'], [72, `${i + 2}.`]) : line(740, [72, `${i + 2}.`])), ...body(i)]));
+  eq('PDF: a text on two pages of six is the script', shape(layoutToScript(pdfLines(twice)).blocks).filter((b) => b[1].includes('Starý mlýn')).length, 2);
+}
+{
+  // The script at the edges of the pages is never a header.
+  const f = (...pages: string[][]) => pageFurniture(pages.map((p) => p.map((text, i) => ({ text, gap: i === 1 })))).map((s) => [...s].sort((a, b) => a - b));
+  const many = (fn: (n: number) => string[]) => Array.from({ length: 6 }, (_, n) => fn(n));
+  eq('header, then the script stops the search', f(...many((n) => [`Mlýn ${n + 2}.`, 'Olga jde.', `Mlýn ${n + 2}.`, 'a', 'b', 'c', 'd', 'e'])), [[], ...Array(5).fill([0])]); // page 1 without a heading = a title page
+  eq('a cue on top of every page stays', f(...many(() => ["OLGA (CONT'D)", 'Ano.', 'x', 'y', 'z'])), Array(6).fill([]));
+  eq('a repeated line without a gap after it stays', pageFurniture(many(() => ['OLGA', 'Ano.', 'x', 'y', 'z']).map((p) => p.map((text) => ({ text, gap: false })))).every((s) => !s.size), true);
+  eq('a heading on top of every page stays', f(...many((n) => [`${n} INT. MLÝN - DEN ${n}`, `x${'qwerty'[n]}`, `y${'qwerty'[n]}`])), Array(6).fill([]));
+  eq('one page number: a number under it is the script', f(['INT. MLÝN'], ['2.', '12.', 'x', 'y', 'z', 'u', '7.'], ['3.', 'x', 'y', 'z', '3']), [[], [0], [0, 4]]);
+  eq('a number at both edges of every page: both go', f(['INT. MLÝN'], ...many((n) => [`${n + 2}.`, 'x', 'y', 'z', `${n + 12}`])).slice(1), Array(6).fill([0, 4]));
+  // Never the script's own: cues with a number, parts, transitions.
+  const nos = [1, 2, 1, 2, 3, 1];
+  eq('a cue with a number on top of the pages stays', pageFurniture(many((n) => [`${n + 2}.`, `VOJÁK ${nos[n]}`, 'Stát!', 'x', 'y', 'z', 'u', 'v']).map((p) => p.map((text, i) => ({ text, gap: i === 1 })))).slice(1).map((s) => [...s]), Array(5).fill([0]));
+  eq('parts of a play stay', [f(...many((n) => ['INT. x', `SCÉNA ${n + 1}`, 'a', 'b', 'c'])), f(...many((n) => [`${n + 1}. OBRAZ`, 'a', 'b', 'c', 'd'])), f(...many((n) => [`ACT ${n + 1}`, 'a', 'b', 'c', 'd']))].flat().every((s) => !s.length), true);
+  eq('a transition at the edge of every page stays', pageFurniture(many(() => ['CUT TO:', 'INT. MLÝN', 'x', 'y', 'z', 'u', 'v', 'STŘIH NA:']).map((p) => p.map((text) => ({ text, gap: true })))).every((s) => !s.size), true);
+  eq('a sentence about revisions stays, a header said once goes', f(['INT. MLÝN - DEN'], ['Olga ukládá tři revize ze 3. 12. do stolu.', 'a'], ['Blue Rev. (12/20/26)', 'b'], ['Modrá revize 20. 12.', 'c'], ['NÁPIS: REVIZE 12. 3. 1984', 'd']), [[], [], [0], [0], []]);
+  eq('„5 CONTINUED: 5“ is no page number: the one under it goes', f(['INT. MLÝN'], ['5 CONTINUED: 5', '2.', 'x']), [[], [1]]);
+  eq('a page number with a letter, a range of pages', f(['INT. MLÝN'], ['7A.', 'x'], ['11-12.', 'x'], ['A13.', 'x']), [[], [0], [0], [0]]);
+  const w = (n: number) => ['a', 'b', 'c', 'd', 'e'].map((x) => `${x}${'qwertyuiop'[n]}`);
+  const rows = (fn: (n: number) => string[], gaps: number[] = [1], k = 8) => pageFurniture(Array.from({ length: k }, (_, n) => fn(n).map((text, i) => ({ text, gap: gaps.includes(i) })))).map((x) => [...x].sort((a, b) => a - b));
+  eq('captions „DEN 1“ … under the page number stay', rows((n) => [`${n + 1}.`, ...(n % 2 ? [] : [`DEN ${n / 2 + 1}`]), 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('captions going on with every page stay under the page number', rows((n) => [`${n + 1}.`, `TÝDEN ${n + 1}`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a cue and a line that name a revision stay', f(['INT. MLÝN'], ['7.', 'REV. GREEN (60) vstane.', ...w(1)], ['8.', 'Poslední revize 2019.', ...w(2)]), [[], [0], [0]]);
+  eq('a year on top stays, the page number below goes', rows((n) => [...(n === 3 ? ['1989'] : n === 4 ? ['12.'] : []), 'INT. MLÝN', ...w(n), `${n + 1}`]), Array.from({ length: 8 }, (_, n) => [n === 3 || n === 4 ? 7 : 6]));
+  eq('an extract without a heading on page 1: its revision header goes', f(['5 CONTINUED: PINK REVISIONS 2.', 'OLGA', 'Ano.'], ['x']), [[0], []]);
+  eq('white and revised pages have one header', rows((n) => [n < 7 ? `"MLÝN" ${n + 2}.` : `"MLÝN" 8/26/98 (SALMON) ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a date alone, with a colour', [rows((n) => ['INT. MLÝN', ...w(n), '24. 12. 2026'], [6]), rows((n) => [`${n + 1}.`, 'INT. MLÝN', ...w(n), '8/26/98 (BLUE)'], [7])], [Array(8).fill([6]), Array(8).fill([0, 7])]);
+  eq('a title and the page number right under it, above it at the bottom', [rows((n) => ['Starý mlýn', `${n + 1}.`, 'INT. MLÝN', ...w(n)], [2]), rows((n) => ['INT. MLÝN', ...w(n), `${n + 1}`, 'Starý mlýn'], [6])], [Array(8).fill([0, 1]), Array(8).fill([6, 7])]);
+  eq('a year alone on a page without a number stays', rows((n) => [...(n === 3 ? ['1989'] : []), 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
+  eq('a header beside „5 CONTINUED:“ on one page is the same header', rows((n) => [`${n === 5 ? '5 CONTINUED: (2) ' : ''}Starý mlýn ${n + 2}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a header of two lines, one of a date and a number', [rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n), `${n + 1}`], [2]), rows((n) => [`8/26/98 ${n + 1}.`, 'INT. MLÝN', ...w(n)])], [Array(8).fill([0, 1, 8]), Array(8).fill([0])]);
+  // In doubt a line stays: captions with a date, days going on, a cue whose line is a number.
+  const DATED = ['24. 12. 1942', '1. září 1939', '1989'];
+  eq('a caption with another date than the header stays', rows((n) => [`${n + 1}.`, '8/26/98 (BLUE)', ...(n === 4 ? [DATED[0]] : n === 5 ? [DATED[1]] : n === 6 ? [DATED[2]] : []), 'INT. MLÝN', ...w(n)], [2, 3]), Array(8).fill([0, 1]));
+  eq('… with the header at the bottom too', rows((n) => [...(n === 4 ? [DATED[0]] : []), 'INT. MLÝN', ...w(n), '8/26/98'], [1, 6, 7]), Array.from({ length: 8 }, (_, n) => [n === 4 ? 7 : 6]));
+  const days: ((n: number) => string)[] = [(n) => `${n + 1}. 9. 1939`, (n) => `${n + 1}. září 1939`, (n) => `${n + 1}. září`, (n) => `Praha, ${n + 1}. 9. 1939`, (n) => `${n + 1}. 9. 1939 Praha`, (n) => `DEN ${n + 1}`, (n) => `Praha ${1939 + n}`, (n) => `24.12.${1942 - n}`];
+  eq('a diary: a date on top of every page stays, with a page number above it, below or none', days.map((d) => [rows((n) => [d(n), 'INT. MLÝN', ...w(n)]), rows((n) => [`${n + 1}.`, d(n), 'INT. MLÝN', ...w(n)], [1, 2]), rows((n) => [d(n), 'INT. MLÝN', ...w(n), `${n + 1}`], [1, 7])]), days.map(() => [Array(8).fill([]), Array(8).fill([0]), Array(8).fill([7])]));
+  eq('… in a script of three pages', rows((n) => [`${n + 1}. 9. 1939`, 'INT. MLÝN', ...w(n)], [1], 3), Array(3).fill([]));
+  eq('a header of another date with a colour goes, one without a colour stays', rows((n) => [n === 5 ? 'MLÝN 9/1/98 (PINK)' : n === 6 ? 'MLÝN 9/1/98' : 'MLÝN 8/26/98', 'INT. MLÝN', ...w(n)]), [0, 1, 2, 3, 4, 5, 6, 7].map((n) => (n === 6 ? [] : [0])));
+  eq('a cue whose line is only a number stays', rows((n) => (n === 5 ? ['6.', 'OLGA', '12.', 'PETR', 'Cože?', ...w(n)] : [`${n + 1}.`, 'OLGA', `Ano ${w(n)[0]}.`, 'PETR', ...w(n)]), [1, 3]), [[], ...Array(7).fill([0])]);
+  eq('… and its number on a page without numbers', rows((n) => (n === 5 ? ['OLGA', '12.', 'PETR', 'Cože?', ...w(n)] : n === 6 ? ['12.', 'PETR', ...w(n)] : ['OLGA', `Ano ${w(n)[0]}.`, 'PETR', ...w(n)]), [2]), Array(8).fill([]));
+  // G4: the page number in another part of the header, or only there.
+  eq('a header of two lines, the page number in the second one', [rows((n) => ['STARÝ MLÝN', `Blue Rev. 8/26/98 ${n + 1}.`, 'INT. MLÝN', ...w(n)], [2]), rows((n) => ['Olga Malá', `Starý mlýn ${n + 1}.`, 'INT. MLÝN', ...w(n)], [2]), rows((n) => ['INT. MLÝN', ...w(n), `Starý mlýn ${n + 1}`, 'Olga Malá'], [6])], [Array(8).fill([0, 1]), Array(8).fill([0, 1]), Array(8).fill([6, 7])]);
+  eq('a page number within the header', [(n: number) => `Starý mlýn ${n + 1} Olga Malá`, (n: number) => `Starý mlýn Page ${n + 1} of 120`, (n: number) => `Starý mlýn strana ${n + 1} z 8`, (n: number) => `Mlýn - ${n + 1} -`, (n: number) => `Mlýn ${n + 1}. (BLUE)`].map((h) => rows((n) => [h(n), 'INT. MLÝN', ...w(n)])), Array(5).fill(Array(8).fill([0])));
+  // One page number, alone or within the header or the footer: a line that is a number is the script's.
+  const says = (n: number, at: number) => (n === at ? ['OLGA', '12.'] : [`x${w(n)[0]}`, 'y']);
+  eq('a line that is a number over a footer with the page number stays', [rows((n) => ['INT. MLÝN', ...w(n), ...says(n, 4), `Starý mlýn ${n + 1}`], [8]), rows((n) => ['INT. MLÝN', ...w(n), ...says(n, 4), ...(n === 4 ? [] : [`Starý mlýn ${n + 1}`])], [8]), rows((n) => ['INT. MLÝN', ...w(n), ...says(n, 7), ...(n === 7 ? [] : [`${n + 1}`])], [8])], [Array(8).fill([8]), Array.from({ length: 8 }, (_, n) => (n === 4 ? [] : [8])), Array.from({ length: 8 }, (_, n) => (n === 7 ? [] : [8]))]);
+  eq('… under a header or CONTINUED with the page number', [rows((n) => [`Starý mlýn ${n + 1}.`, ...(n === 4 ? ['12.'] : []), 'INT. MLÝN', ...w(n)]), rows((n) => [`5 CONTINUED: ${n + 1}.`, ...(n === 4 ? ['12.'] : []), 'INT. MLÝN', ...w(n)])], [Array(8).fill([0]), Array(8).fill([])]);
+  eq('… the number of the next page, a page without its own', rows((n) => ['INT. MLÝN', ...w(n), ...(n === 4 ? ['OLGA', '6.'] : ['x', 'y', `${n + 1}`])], [8]), Array.from({ length: 8 }, (_, n) => (n === 4 ? [] : [8])));
+  eq('a revision with its own number, the page number under it', rows((n) => ['Blue Rev. 3', `${n + 1}.`, 'INT. MLÝN', ...w(n)], [2]), Array(8).fill([0, 1]));
+  eq('page numbers with letters and a jump', rows((n) => [['1', '2', '2A', '2B', '3', '14', '15-16', '17'][n] + '.', 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a header with the page number, the number of the file below', rows((n) => [`Starý mlýn ${n + 3}.`, 'INT. MLÝN', ...w(n), `${n + 1}`], [1, 7]), Array(8).fill([0, 7]));
+  eq('a caption with a number of the story within it on top of every page stays', [(n: number) => `Praha, ${n + 1}. září`, (n: number) => `DEN ${n + 1} – RÁNO`, (n: number) => `Praha, ${n + 1}. 9.`, (n: number) => `TITULEK: ${n + 7}:00`, (n: number) => `Praha, September ${n + 1}`, (n: number) => `Mlýn, ${n + 1}. den`].map((h) => rows((n) => [h(n), 'INT. MLÝN', ...w(n)])), Array(6).fill(Array(8).fill([])));
+  eq('a month, a part and a word like a day in a header are not its page', [(n: number) => `Mlýn - August 1998 - ${n + 1}.`, (n: number) => `Mlýn Part 2 ${n + 1}.`, (n: number) => `JORDEN ${n + 1}.`].map((h) => rows((n) => [h(n), 'INT. MLÝN', ...w(n)])), Array(3).fill(Array(8).fill([0])));
+  eq('a page numbered counting down at its end', f(['INT. MLÝN', 'ODPOČET', '3.', '2.', '1.']), [[]]);
+  eq('a page number after another number of the header', rows((n) => [`Díl 3 Mlýn ${n + 1}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a text whose number goes on, on less than half of the pages, stays', rows((n) => [...(n < 4 ? [`Kniha ${n + 1}`] : []), 'INT. MLÝN', ...w(n)], [1], 10), Array(10).fill([]));
+  eq('lone page numbers where most pages have theirs in a header or beside CONTINUED', [rows((n) => [n < 6 ? `PINK REVISIONS ${n + 1}.` : `${n + 1}.`, 'INT. MLÝN', ...w(n)]), rows((n) => [n < 6 ? `5 CONTINUED: ${n + 1}.` : `${n + 1}.`, 'x', ...w(n)]).slice(6)], [Array(8).fill([0]), [[0], [0]]]);
+  eq('numbered headings without INT. on top of every page stay', [(n: number) => `OBRAZ Č. ${n + 1}`, (n: number) => `ZÁBĚR ${n + 1}`, (n: number) => `${n + 1}. KUCHYŇ`, (n: number) => `${n + 1}. září, Praha`].map((h) => rows((n) => [h(n), ...(n ? [] : ['INT. x']), ...w(n)])), Array(4).fill(Array(8).fill([])));
+  eq('a short script: a line that is a number stays, the number of page 2 goes', [f(['INT. MLÝN', 'OLGA', '12.']), f(['INT. MLÝN', 'OLGA', '12.'], ['x', 'y']), f(['INT. MLÝN', 'x'], ['2.', 'x', 'y'])], [[[]], [[], []], [[], [0]]]);
+  eq('a revision named once without a date or a page stays', f(['INT. MLÝN'], ['REVIZE 2', 'x', 'y'], ['Rev. 22.', 'z', 'u'], ['REV. GREEN (60)', 'v']), [[], [], [], []]);
+  eq('a colour alone is no date', rows((n) => [`${n + 1}.`, ...(n === 4 ? ['MODRÁ'] : ['8/26/98']), 'INT. MLÝN', ...w(n)], [1, 2]), Array.from({ length: 8 }, (_, n) => (n === 4 ? [0] : [0, 1])));
+  eq('a text with a number that does not go on with the pages stays', rows((n) => [`Mlýn ${[3, 1, 9, 2, 8, 1, 7, 4][n]}`, 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
+  // G4: what still could be lost.
+  eq('a numbered part of the script on top of every page stays, also of an unknown name; a title of one word is a header', [rows((n) => [`LEVEL ${n + 1}`, 'INT. MLÝN', ...w(n)]), rows((n) => [`HLÍDKA ${n + 1}`, 'INT. x', ...w(n)]), rows((n) => (n ? [`HLÍDKA ${n + 1}`, 'x', ...w(n)] : ['HLÍDKA', 'Olga Malá']))], [Array(8).fill([]), Array(8).fill([]), [[], ...Array(7).fill([0])]]);
+  eq('a line that is the number of the page printed at the other edge stays', [rows((n) => [`${n + 1}.`, 'INT. MLÝN', ...w(n), ...(n === 5 ? ['PETR', '6.'] : [])]), rows((n) => [...(n === 5 ? ['6.'] : []), 'INT. MLÝN', ...w(n), `${n + 1}`], [1, 6, 7])], [Array(8).fill([0]), Array.from({ length: 8 }, (_, n) => [n === 5 ? 7 : 6])]);
+  eq('… and one under the header with that number', rows((n) => [`Starý mlýn ${n + 1}.`, ...(n === 4 ? ['5.'] : []), 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a short sentence and a place at the edge of every page stay', [rows((n) => ['INT. MLÝN', ...w(n), 'Tma.'], [6]), rows((n) => ['KUCHYŇ - DEN', 'INT. x', ...w(n)])], [Array(8).fill([]), Array(8).fill([])]);
+  const named = (n: number) => ['INT. MLÝN', ...w(n), 'OLGA', `Ano ${w(n)[0]}.`];
+  eq('a name alone at the end of a page stays, also over the page number', [rows((n) => (n === 3 ? ['INT. MLÝN', ...w(n), 'OLGA'] : named(n)), [6]), rows((n) => [...(n === 3 ? ['INT. MLÝN', ...w(n), 'OLGA'] : named(n)), `${n + 1}`], [6, 8])], [Array(8).fill([]), Array.from({ length: 8 }, (_, n) => [n === 3 ? 7 : 8])]);
+  eq('a header in capitals is no name', [rows((n) => ['STARÝ MLÝN', 'INT. MLÝN', ...w(n)]), rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n)], [2])], [Array(8).fill([0]), Array(8).fill([0, 1])]);
+  eq('a numbered word that the first page only says, a place with its time after a comma', [rows((n) => [`HLÍDKA ${n + 1}`, 'INT. x', n ? 'y' : 'HLÍDKA', ...w(n)]), rows((n) => ['KUCHYŇ, DEN', 'INT. x', ...w(n)])], [Array(8).fill([]), Array(8).fill([])]);
+  eq('one page: „300“ is its title, „2.“ its number', [f(['300', 'INT. STAN']), f(['2.', 'INT. STAN'])], [[[]], [[0]]]);
+  eq('two lone numbers in eight pages are no page numbers', rows((n) => [...(n === 2 || n === 3 ? [`${n + 1}.`] : []), 'INT. MLÝN', ...w(n)]), Array(8).fill([]));
+  eq('two pages: a number that is not the order of the page stays, one after a title page goes', [f(['INT. MLÝN', 'x'], ['10', 'x', 'y']), f(['Mlýn', 'Olga Malá'], ['INT. A', 'x'], ['2.', 'y'])], [[[], []], [[], [], [0]]]);
+  eq('the number of a part in a header is not its page', rows((n) => [`Mlýn, 2. díl ${n + 1}.`, 'INT. MLÝN', ...w(n)]), Array(8).fill([0]));
+  eq('a text file: a revision named once stays (also on the title page)', layoutToScript(textLines(['INT. A - DEN\n\nOlga jde.', 'Blue Rev. 3/4/98\n\nPetr jde.', 'Konec.'].join('\n\f'))).blocks.map((b) => b.text).join('|').includes('Blue Rev. 3/4/98'), true);
+  // PDF: by its height on the page (y in lines) – where the other pages have their text nothing is left out.
+  const at = (fn: (n: number) => [number, string][], k = 10) => pageFurniture(Array.from({ length: k }, (_, n) => fn(n).map(([y, text], i, ls) => ({ text, y, gap: i > 0 && ls[i - 1][0] - y > 1.5 })))).map((x) => [...x].sort((a, b) => a - b));
+  const text = (n: number, top = 55, bottom = 6): [number, string][] => [[top, 'INT. MLÝN'], ...w(n % 10).map((t, i): [number, string] => [top - 2 - i, t]), [bottom, `z${w(n % 10)[0]}`]];
+  eq('height: a header above the text and a footer below it go', at((n) => [[60, `Starý mlýn ${n + 1}.`], ...text(n), [3, 'Potok film']]), Array(10).fill([0, 8]));
+  eq('height: a name on top of half of the pages stands where the others have their text – it stays', [at((n) => (n % 2 ? [[55, 'OLGA'], ...text(n, 53)] : text(n))), at((n) => [[60, `${n + 1}.`], ...((n % 2 ? [[55, 'OLGA'], ...text(n, 53)] : text(n)) as [number, string][])])], [Array(10).fill([]), Array(10).fill([0])]);
+  eq('height: a number at the end of the text area stays, one below it goes', at((n) => [...text(n, 55, n === 4 ? 8 : 6), ...((n === 4 ? [[6, '5.']] : [[3, `${n + 1}.`]]) as [number, string][])]), Array.from({ length: 10 }, (_, n) => (n === 4 ? [] : [7])));
+  eq('height: on one page a header where the others have their text stays with what is under it', at((n) => (n === 5 ? [[55, 'Starý mlýn 6.'], [54, 'Olga Malá'], ...text(n, 52)] : [[60, `Starý mlýn ${n + 1}.`], [59, 'Olga Malá'], ...text(n)])), Array.from({ length: 10 }, (_, n) => (n === 5 ? [] : [0, 1])));
+  eq('height: headers go although the text of two pages without one starts there', at((n) => (n > 7 ? text(n, 60) : [[60, `Starý mlýn ${n + 1}.`], ...text(n)])), Array.from({ length: 10 }, (_, n) => (n > 7 ? [] : [0])));
+  eq('height: a page with nothing else', at((n) => (n === 9 ? [[50, '10.']] : [[60, `${n + 1}.`], ...text(n)])), Array.from({ length: 10 }, (_, n) => (n === 9 ? [] : [0])));
+  eq('a text file: a revision named once stays, a header of most pages goes', [pageFurniture([['INT. A'], ['Blue Rev. 3/4/98', 'x'], ['y']].map((q) => q.map((t, i) => ({ text: t, gap: i === 1 }))), true).map((x) => x.size), pageFurniture(Array.from({ length: 8 }, (_, n) => [`Starý mlýn ${n + 1}.`, 'INT. MLÝN', ...w(n)].map((t, i) => ({ text: t, gap: i === 1 }))), true).map((x) => x.size)], [[0, 0, 0], Array(8).fill(1)]);
+  eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
+}
+{
+  // Numbered lines without INT. / EXT., letters first, (CONTINUED) with such a number, some scenes without one.
+  const r = layoutToScript(
+    pdfLines([
+      page([
+        ...line(700, [10, 'A23'], [15, 'INT. DÍLNA - NOC'], [76, 'A23*']),
+        ...line(676, [15, 'Olga hledá sebe.']),
+        ...line(664, [10, '31'], [15, 'ZÁBĚRY Z ARCHIVU'], [76, '31']),
+        ...line(652, [15, 'staré Prahy. Vidí 2 kola a 2.']),
+        ...line(628, [10, '32'], [15, 'Zpět do dílny'], [76, '32']),
+        ...line(604, [10, '48INT. MLÝN - DEN'], [76, '48']),
+        ...line(580, [15, 'INT. POKOJ 12']),
+        ...line(556, [15, '5 pytlů. Víc jich neunese 5']),
+      ]),
+      page([...line(740, [10, 'A97'], [15, 'CONTINUED: (2)'], [76, 'A97']), ...line(728, [72, '2.']), ...line(700, [15, 'Konec.'])]),
+    ]),
+  );
+  eq('PDF: numbered lines are headings, a sentence with numbers and a room 12 are not changed', shape(r.blocks), [
+    ['scene', 'INT. DÍLNA - NOC'],
+    ['action', 'Olga hledá sebe.'],
+    ['scene', 'ZÁBĚRY Z ARCHIVU'],
+    ['action', 'staré Prahy. Vidí 2 kola a 2.'],
+    ['scene', 'Zpět do dílny'],
+    ['scene', 'INT. MLÝN - DEN'],
+    ['scene', 'INT. POKOJ 12'],
+    ['action', '5 pytlů. Víc jich neunese 5 Konec.'],
+  ]);
+  eq('PDF: days and years in the headings are no scene numbers', (() => { const d = layoutToScript(textLines(['INT. DŮM - DAY 1', '', 'EXT. POLE - DAY 1', '', 'INT. BAR - NIGHT 2', '', 'EXT. PRAHA - 1968'].join('\n'))); return [d.blocks.map((b) => b.text), d.sceneLock]; })(), [['INT. DŮM - DAY 1', 'EXT. POLE - DAY 1', 'INT. BAR - NIGHT 2', 'EXT. PRAHA - 1968'], null]);
+  eq('text: numbers only after the headings', (() => { const d = layoutToScript(textLines(['INT. DŮM 3', '', 'EXT. POLE 3A', '', 'INT. BAR 7'].join('\n'))); return [d.blocks.map((b) => b.text), Object.values(d.sceneLock!.numbers)]; })(), [['INT. DŮM', 'EXT. POLE', 'INT. BAR'], ['3', '3A', '7']]);
+  eq('a range of omitted scenes', numberPair('12-15 OMITTED 12-15'), { text: 'OMITTED', no: '12-15' });
+  eq('PDF: the numbers of the file kept, told how many are missing', [Object.values(r.sceneLock?.numbers ?? {}), r.numbersNote], [['A23', '31', '32', '48'], 'Číslo v souboru nemá 1 z 5 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).']);
+  const one = layoutToScript(pdfLines([page([...line(700, [15, 'INT. DÍLNA - NOC']), ...line(676, [10, '3'], [15, 'KOLA'], [76, '3']), ...line(652, [15, 'Ticho.'])])]));
+  eq('PDF: in a script without numbered headings such a line stays an action, whole', shape(one.blocks), [['scene', 'INT. DÍLNA - NOC'], ['action', '3 KOLA 3 Ticho.']]);
+  const txt2 = layoutToScript(textLines(['1  INT. A - DEN  1', '', 'Akce.', '', '2A  INT. B - DEN  2A', '', '3  ŠIRŠÍ  3', '', '4 kola a 4', '', '                    OLGA', '          Ahoj.'].join('\n')));
+  eq('text: a numbered line in capitals is a heading, a sentence is not', shape(txt2.blocks).slice(0, 6), [['scene', 'INT. A - DEN'], ['action', 'Akce.'], ['scene', 'INT. B - DEN'], ['scene', 'ŠIRŠÍ'], ['action', '4 kola a 4'], ['character', 'OLGA']]);
+}
+{
+  const label = layoutToScript(textLines(['                    1917', '', '                  WRITTEN BY:', '                  OLGA MALÁ', '', 'INT. A - DEN'].join('\n')));
+  eq('text: a credit with a colon is no transition', [label.meta.title, label.meta.author], ['1917', 'OLGA MALÁ']);
+  const big = Array.from({ length: 1000 }, (_, n) => page([...line(740, [15, 'Starý mlýn'], [72, `${n}.`]), ...Array.from({ length: 50 }, (_, k) => line(700 - k * 12, [15, `Věta číslo ${k}`])).flat()]));
+  const t0 = cpuMs();
+  eq('PDF: a thousand pages read quickly', [layoutToScript(pdfLines(big)).dropped, cpuMs() - t0 < 8000], [999, true]);
+  // The title page by its credit line (#601, #604), the same rule as in an FDX; the numbers said in the preview.
+  const t = page([...line(500, [38, 'MLÝN']), ...line(488, [32, 'Díl 1 - "2:15"']), ...line(464, [30, 'Written by Olga Malá']), ...line(100, [15, 'olga@example.com'])]);
+  const b = page([...line(740, [72, '1.']), ...line(700, [10, '7'], [15, 'INT. MLÝN - DEN'], [76, '7']), ...line(676, [15, 'INT. DVŮR - DEN']), ...line(652, [15, 'Ticho.'])]);
+  const r = await parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.7') }, 'auto', { pdfPages: async () => [t, b] });
+  eq('PDF: title, credit and author by the credit line', r.meta, { title: 'MLÝN Díl 1 - "2:15"', credit: 'Written by', author: 'Olga Malá', contact: 'olga@example.com' });
+  eq('PDF: the preview says how many scenes have no number', r.notes.some((n) => n.startsWith('Číslo v souboru nemá 1 z 2 scén')), true);
 }
 
 // ------------------------------------------------------------------ ZIP and Word
@@ -388,6 +568,23 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   eq('fountain notes left out on request (the working notes too)', [left.notes.length, left.blocks.some((b) => b.type === 'note')], [0, false]);
 }
 
+{
+  // The ScriptNotes of an FDX (#601, D-212): with their part of the text, tag, author and time.
+  const sn = (a: string, t: string) => `<ScriptNote ${a}><Paragraph><Text>${t}</Text></Paragraph></ScriptNote>`;
+  const FDX = `<FinalDraft><Content><Paragraph Type="Action">${sn('Type="Joke" DateTime="20220511T204924"', 'vtip')}<Text>Olga čeká.</Text></Paragraph><Paragraph Type="Action"><Text>${'x'.repeat(600)}</Text>${sn('', 'dlouhý')}</Paragraph></Content><ScriptNotes>${sn('Range="5,9" Type="Question" WriterName="Ivo"', 'proč?')}</ScriptNotes></FinalDraft>`;
+  const r = await parseImport({ name: 'a.fdx', bytes: enc(FDX) });
+  eq('fdx notes: counted for the preview', r.scriptNotes.length, 3);
+  const p = importedProject(r, undefined, 'Eva');
+  eq('fdx notes → ScriptNotes (validated)', p.notes.map((n) => [n.text, n.start, n.end, n.quote.length < 20 ? n.quote : n.quote.length, n.tag, n.author, n.draft]), [
+    ['Typ: Joke\nvtip', 0, 10, 'Olga čeká.', '', 'Eva', 'Import ze souboru'],
+    ['proč?', 5, 9, 'čeká', 'tquestion', 'Ivo', 'Import ze souboru'],
+    ['dlouhý', 0, 500, 500, '', 'Eva', 'Import ze souboru'],
+  ]);
+  eq('fdx notes: the time from the file', p.notes[0].created, new Date(2022, 4, 11, 20, 49, 24).toISOString());
+  eq('fdx notes: the script without them', p.blocks.map((b) => b.text.slice(0, 12)), ['Olga čeká.', 'xxxxxxxxxxxx']);
+  eq('fdx notes left out on request', importedProject(r, { revisions: true, notes: false }).notes.length, 0);
+}
+
 // ------------------------------------------------------------------ G4 findings
 
 {
@@ -442,6 +639,7 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
     ['md tags', '<a'.repeat(70_000)],
     ['fountain boneyard', '/*'.repeat(90_000)],
     ['front matter', `---\na${spaces}\n---\n`],
+    ['txt headers', `INT. A - DEN\n\n                    PETR\n          Ahoj.\n${`\f12 CONTINUED:${' '.repeat(170)}x\n          Ahoj.\n`.repeat(3000)}`],
   ];
   for (const [name, text] of inputs) {
     const t = cpuMs();

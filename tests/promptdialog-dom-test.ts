@@ -75,6 +75,19 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   pv()!.close();
   await settle(10);
   eq('import preview: Esc cancels', [await p3, pv()], [null, null]);
+  // The notes of a file (#601): their count and the box that leaves them out; „[[ ]]“ only where it is written so.
+  const noteLab = () => [...pv()!.querySelectorAll<HTMLElement>('.ip-check')].find((l) => l.textContent!.includes('poznámky'))!;
+  const p4 = showImportPreview('a.fdx', { ...result, format: 'fdx', scriptNotes: [{ blockId: 'b1', text: 'x' }, { blockId: 'b1', text: 'y' }] });
+  eq('import preview: the ScriptNotes of an FDX counted', [noteLab().hidden, noteLab().textContent], [false, 'Importovat poznámky: 2 jako ScriptNotes na okraji']);
+  noteLab().querySelector('input')!.checked = false;
+  enter(pv()!.querySelector('form')!);
+  pv()?.close();
+  await settle(10);
+  eq('import preview: unticked, the notes are not picked', (await p4)?.pick, { revisions: true, notes: false });
+  const p5 = showImportPreview('a.fountain', { ...result, scriptNotes: [{ blockId: 'b1', text: 'x' }] });
+  eq('import preview: Fountain notes as before', noteLab().textContent, 'Importovat poznámky [[ ]]: 1 jako ScriptNotes na okraji');
+  pv()!.close();
+  await p5;
 }
 {
   const p = promptText('Titulek', 'Název', '   ', 'Uložit');
