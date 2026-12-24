@@ -2249,7 +2249,7 @@ const savedNow = async (x: Win) => {
 {
   // Kept aside without Web Locks: a Drive project's copy is its account's (D-097), a colleague's its owner's (D-204)
   const at = (o: Partial<BackupData>): BackupData => ({ project: proj('X', 'x'), loc: { kind: 'memory' }, ...o });
-  eq('#652 whose a copy kept aside is', [asideUid(at({ loc: { kind: 'drive', fileId: 'f', folderId: null }, uid: 'uA' })), asideUid(at({ owner: 'uB' })), asideUid(at({ uid: 'uA' }))], ['uA', 'uB', null]);
+  eq('#652 whose a copy kept aside is', [asideUid(at({ loc: { kind: 'drive', fileId: 'f' }, uid: 'uA' })), asideUid(at({ owner: 'uB' })), asideUid(at({ uid: 'uA' }))], ['uA', 'uB', null]);
   // Rows left behind are cleared there too
   clearSlots();
   await clearBig();

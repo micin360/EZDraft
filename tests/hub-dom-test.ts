@@ -593,6 +593,20 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   await shown2;
   eq('#656 … the lists read: the question stays, once, with its focus', [again()?.querySelectorAll('.hub-backup-confirm').length, document.querySelectorAll('.hub-again').length, !!back?.closest('.hub-again .hub-backup-confirm') && document.activeElement === back], [1, 1, true]);
   (back as HTMLButtonElement).click();
+  // … and a file ready to be saved
+  hub.hide();
+  const download = host.downloadBackup;
+  list = [info('u1', { unsaved: true })];
+  host.downloadBackup = async () => ({ name: 'z.aidraft.json', content: '{}' });
+  const shown3 = hub.show();
+  await settle();
+  again()!.querySelector<HTMLButtonElement>('[data-act="download"]')!.click();
+  await settle();
+  const link = again()!.querySelector('a[download]');
+  go();
+  await shown3;
+  host.downloadBackup = download;
+  eq('#656 … the lists read: the file ready to be saved stays, with its focus', [!!link, again()!.querySelector('a[download]') === link, document.activeElement === link], [true, true, true]);
   store.listLocal = async () => [];
   list = [];
   await hub['refreshBackups']();

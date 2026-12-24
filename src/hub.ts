@@ -343,7 +343,7 @@ export class ProjectsHub {
       if (stale() || !this.loading || !this.visible || gen !== this.backupsGen) return;
       this.backups = b;
       // Nothing moves under a press; a question open stays: drawn with the lists then.
-      if (!this.pressed && !this.body.querySelector('.hub-again .hub-backup-confirm')) this.paintAgain();
+      if (!this.pressed && !this.cardInUse(this.body.querySelector('.hub-again'))) this.paintAgain();
     });
     const [local, drive, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
@@ -799,10 +799,15 @@ export class ProjectsHub {
     this.renderLists();
     const now = this.body.querySelector<HTMLElement>('.hub-again');
     if (!was || !now || was.getAttribute('aria-labelledby') !== now.getAttribute('aria-labelledby')) return;
-    if (!this.backupBusy && was.querySelector('.hub-backup-confirm')) {
+    if (this.cardInUse(was)) {
       now.replaceWith(was);
       at?.focus();
     } else if (at) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary'))?.focus();
+  }
+
+  /** Something goes on in the card that a new one would end: a question open, a file being prepared or ready to be saved. */
+  private cardInUse(card: HTMLElement | null): boolean {
+    return !this.backupBusy && !!card?.querySelector('.hub-backup-confirm, a[download], [data-act="download"]:disabled');
   }
 
   /** The project this window's start could not open (#656): „Pokračovat“ is this one, unless another is open. */
