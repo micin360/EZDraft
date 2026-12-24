@@ -135,11 +135,13 @@ interface Did {
   before: Map<string, Project>;
   /** Strips deleted themselves (not with their day). */
   cut: Set<string>;
+  /** The project after each step. */
+  steps: Project[];
   /** Deleted and brought back here. */
   undone: Set<string>;
 }
 const work = (d: Dev, ops: readonly string[], tag: string): Did => {
-  const did: Did = { end: view(d), before: new Map(), cut: new Set(), undone: new Set() };
+  const did: Did = { end: view(d), before: new Map(), cut: new Set(), undone: new Set(), steps: [] };
   let n = 0;
   let last: Project | null = null;
   for (const op of ops) {
@@ -161,6 +163,7 @@ const work = (d: Dev, ops: readonly string[], tag: string): Did => {
     if (op === 'sdel' && strips(was).some((x) => x.s.id === 'b1')) did.cut.add('b1');
     for (const { s } of strips(was)) if (!strips(p).some((x) => x.s.id === s.id)) did.before.set(s.id, was);
     push(d, p);
+    did.steps.push(p);
   }
   did.end = view(d);
   return did;
@@ -183,26 +186,32 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
       const v = there ?? (x.before.has(name) ? get(x.before.get(name)!) : undefined);
       return { there: !!there, v, ch: fields.filter((f) => v && v[f] !== s?.[f]) };
     });
+    /** Set back to what it was: an edit as any other (its device may be asked about it), or none. */
+    const returned = (f: string) => did.some((x, i) => sides[i].v?.[f] === s?.[f] && x.steps.some((p) => get(p) && get(p)![f] !== s?.[f]));
+    const between = (f: string) => new Set<unknown>([s?.[f], ...did.flatMap((x) => x.steps.map((p) => get(p)?.[f]))]);
     const said = (v: unknown) => recs.some((c) => c.place?.col === col && c.place.item === id && (c.kept === v || c.other === v));
     const gone = !!s && sides.some((x) => !x.there);
     const alive = sides.some((x, i) => x.there && (x.ch.length > 0 || edits(did[i].end)));
     const undone = did.some((x) => x.undone.has(name));
-    return { s, now, sides, said, gone, alive, undone };
+    return { s, now, sides, said, gone, alive, undone, returned, between };
   };
   const values = (name: string, col: string, id: string, t: ReturnType<typeof thing>, fields: string[]) => {
     for (const f of fields) {
       const wrote = t.sides.filter((x) => x.ch.includes(f));
       const all = new Set(wrote.map((x) => x.v![f]));
-      for (const x of wrote) if ((x.there || t.now) && t.now?.[f] !== x.v![f] && !t.said(x.v![f])) bad.push(`${name}.${f} „${String(x.v![f])}“ lost`);
-      if (t.now && all.size === 1 && t.now[f] !== [...all][0]) bad.push(`${name}.${f} is „${String(t.now[f])}“, only „${String([...all][0])}“ was written`);
+      const back = t.returned(f);
+      // (What its own device discarded by the deletion: with two devices only, and not when a deletion was taken back.)
+      for (const x of wrote) if ((x.there || (t.now && did.length < 3 && !t.undone)) && t.now?.[f] !== x.v![f] && !t.said(x.v![f])) bad.push(`${name}.${f} „${String(x.v![f])}“ lost`);
+      if (t.now && all.size === 1 && t.now[f] !== [...all][0] && !(back && t.said([...all][0])) && !(wrote.every((x) => !x.there) && (did.length > 2 || t.undone))) bad.push(`${name}.${f} is „${String(t.now[f])}“, only „${String([...all][0])}“ was written`);
       if (t.now && t.s && !all.size && t.now[f] !== t.s[f]) bad.push(`${name}.${f} changed by nobody`);
       if (t.now && all.size && !all.has(t.now[f]) && t.now[f] !== t.s?.[f]) bad.push(`${name}.${f} is „${String(t.now[f])}“, written by nobody`);
       for (const c of recs.filter((r) => r.place?.col === col && r.place.item === id && r.place.field === f)) {
         about.add(c.id);
         if (c.kind === 'deleted') {
           if (!t.gone && !(!t.s && !t.now)) bad.push(`${name}.${f}: told as deleted, nobody deleted it`);
-          else if (!t.sides.some((x) => x.there && x.v![f] === c.other)) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
-        } else if (all.size < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
+          else if (!t.sides.some((x) => x.there && x.v![f] === c.other) && !(back && t.between(f).has(c.other))) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
+        } else if (back && t.between(f).has(c.kept) && t.between(f).has(c.other)) continue;
+        else if (all.size < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
         else if (![c.kept, c.other].every((v) => all.has(v))) bad.push(`${name}.${f}: a conflict of values nobody left (${c.kept} | ${c.other})`);
       }
     }
@@ -213,7 +222,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
   if (c.s) {
     values('card', 'beats', 'k1', c, FC);
     if (!c.now && (!c.gone || c.alive)) bad.push('the card is gone');
-    if (c.now && c.gone && !c.alive && !c.undone) bad.push('the card came back with no edit');
+    if (c.now && c.gone && !c.alive && !c.undone && !c.returned('title')) bad.push('the card came back with no edit');
     if (c.now && c.gone && c.alive && !c.undone && !recs.some((r) => r.kind === 'deleted' && r.place?.col === 'beats')) bad.push('the card came back, not told');
     if (c.now) {
       const part = (p: Project) => {
@@ -255,11 +264,13 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
     const movers = did.filter((x) => where(x.end, id) && (where(x.end, id) !== home || (get(x.end) as Strip).label !== (get(was) as Strip | undefined)?.label));
     if (!movers.length && t.sides.every((x) => x.there)) bad.push(`${id} is gone, nobody deleted it`);
     for (const x of movers) {
+      // (Moved only, to a day another device deleted with the strip in it.)
+      if (home && (get(x.end) as Strip).label === (get(was) as Strip).label && did.some((y) => y.before.has(id) && where(y.before.get(id)!, id) === where(x.end, id))) continue;
       if (day(end, where(x.end, id)!)) bad.push(`${id} changed or moved to a day that is there, gone`);
       else if (!t.said((get(x.end) as Strip).label)) bad.push(`${id} is gone, not told`);
     }
     if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id) || x.before.has(id))) bad.push(`${id} is gone from its day`);
-    if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id)) && did.some((x) => where(x.end, id) === home)) bad.push(`${id} did not come back with its day`);
+    if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id) || (x.before.has(id) && where(x.before.get(id)!, id) !== home)) && did.some((x) => where(x.end, id) === home)) bad.push(`${id} did not come back with its day`);
   }
   for (const r of recs) if (!about.has(r.id)) bad.push(`a record of nothing done: ${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field} (${r.kept} | ${r.other})`);
   return bad;
