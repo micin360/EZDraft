@@ -1023,7 +1023,7 @@ async function deliverDriveRound(
   return { done: true, upload, queued };
 }
 
-const asKnown = (v: Line & { content: string }): KnownVersion => ({ h: v.h, seen: v.seen, anc: v.anc, content: async () => v.content });
+const asKnown = (v: Line & { content: string }): KnownVersion => ({ h: v.h, seen: v.seen, anc: v.anc, ...(v.raw ? { raw: true } : {}), content: async () => v.content });
 
 /**
  * The account a Drive file's rows are read and written for (D-080): each account has its own device

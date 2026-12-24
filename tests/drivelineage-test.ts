@@ -1020,6 +1020,23 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   }
 }
 {
+  // Noted as sent by an app from before the marks, but it never got there (or was overwritten): not an ancestor.
+  const id = file(++fileN);
+  const drive = new Drive(JSON.stringify(base0()));
+  const [a, b] = [new Device('u0', drive, id, 'b2'), new Device('u1', drive, id, 'b3')];
+  await a.open();
+  await b.open();
+  setCurrentAccount('u1');
+  await b.type('DRUHY');
+  await b.settle(drive.io());
+  setCurrentAccount('u0');
+  await a.type('NEODESLANO');
+  await putDoc({ key: `sent:drive:u0:${id}`, content: a.cur });
+  const io = drive.io();
+  await a.settle(io);
+  eq('after an update: a snapshot only noted as sent is not taken for contained', [missing(['DRUHY', 'NEODESLANO'], drive.content), missing(['DRUHY', 'NEODESLANO'], a.cur), io.copies.length], [[], [], 0]);
+}
+{
   // The storage is full of earlier versions: they make room for a save.
   const id = file(++fileN);
   const drive = new Drive(JSON.stringify(base0()));
