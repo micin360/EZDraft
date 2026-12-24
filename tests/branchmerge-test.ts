@@ -660,8 +660,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       const alone: [string, Project, Project, Project, string[]][] = [
         ['jméno', mk([cue('k1', 'PETR'), hello]), mk([cue('k1', 'KAREL'), hello], scene2), mk([cue('k1', 'PETR (V.O.)'), hello]), ['n1', 'm1']],
         ['jméno smazané v hlavní', mk([cue('k1', 'PETR'), hello]), mk([]), mk([cue('k1', 'KAREL'), hello], scene2), ['n1', 'm1']],
-        ['vykřičník', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?')], [act('n1', 'Stůj!')]), mk([act('k1', 'Kdo to je?!')]), ['n1']],
-        ['slovo', mk([act('k1', 'Ale Petr nejde.')]), mk([act('k1', 'Petr nejde.')], [act('n1', 'Ale co.')]), mk([act('k1', 'Ale Petr nepůjde.')]), ['n1']],
+        ['vykřičník', mk([act('k1', 'Kdo je to?!')]), mk([act('k1', 'Kdo je to?')], [act('n1', 'Stůj!')]), mk([act('k1', 'Kdo je to??')]), ['n1']],
+        ['slovo', mk([act('k1', 'Ale Petr nejde.')]), mk([act('k1', 'Petr nejde.')], [act('n1', 'Ale co.')]), mk([act('k1', 'Jenže Petr nejde.')]), ['n1']],
         ['nadpis', mk([B('k1', 'scene', 'INT. KUCHYŇ – DEN'), hello]), mk([B('k1', 'scene', 'INT. KUCHYŇ – NOC'), hello]), mk([hello], [B('n1', 'scene', 'INT. KUCHYŇ – DEN'), act('m1', 'Jiná scéna.')]), ['n1', 'm1']],
       ];
       const lost = alone.flatMap(([name, pb, pm, pv, stay]) => {
@@ -669,7 +669,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         return (['both', 'main', 'branch'] as Choice[])
           .filter((c) => {
             const r = applyMerge(p, new Map(p.items.map((x) => [x.key, x.kind === 'conflict' ? c : 'accept'] as [string, Choice])));
-            return p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
+            return !p.items.some((x) => x.kind === 'conflict') || p.items.some((x) => x.group || x.parts) || stay.some((id) => !ids(r).includes(id));
           })
           .map((c) => `${name} ${c}: ${kinds(p).join(' ')}`);
       });
@@ -679,10 +679,15 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       const sp = mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Karel odejde.')]);
       eq('#580: the same split merged before – nothing to decide', kinds(plan(one1, clone(sp), clone(sp))), []);
       // A whole scene moved by the branch, a paragraph of it kept against its deletion: stays in its scene.
-      const [wm, wv] = [clone(b0), clone(b0)];
+      const w0 = mk([]);
+      w0.blocks = [B('s1', 'scene', 'INT. BYT – NOC'), act('a1', 'Petr vejde.'), act('a2', 'Nikdo neodpovídá.'), B('s2', 'scene', 'EXT. ULICE – DEN'), act('b1', 'Prší.'), act('b2', 'Fouká.'), act('b3', 'Mrzne.')];
+      const [wm, wv] = [clone(w0), clone(w0)];
       set(wm, 'a2', 'Nikdo se neozve.');
-      wv.blocks = [...wv.blocks.slice(5), ...wv.blocks.slice(0, 4)];
-      eq('#580: kept in its scene, moved whole', ids(pick(plan(b0, wm, wv), {})), ['s2', 'a3', 's1', 'a1', 'c1', 'd1', 'a2']);
+      wv.blocks = [...wv.blocks.slice(3), ...wv.blocks.slice(0, 2)];
+      eq('#580: kept in its scene, moved whole', ids(pick(plan(w0, wm, wv), {})), ['s2', 'b1', 'b2', 'b3', 's1', 'a1', 'a2']);
+      // A short text cut out right beside its place is a part of the paragraph.
+      const ps = plan(mk([act('v1', 'Anna přijde. Ne.')]), mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Ne.')]), mk([act('v1', 'Anna přijde. Nikdy.')]));
+      eq('#580: a short text cut out beside', [kinds(ps), ids(applyMerge(ps, new Map(ps.items.map((x) => [x.key, 'branch' as Choice])))).includes('nn')], [['conflict/both:v1'], false]);
     }
     // The place: where the main version has the paragraph – after its own new one before it.
     {
