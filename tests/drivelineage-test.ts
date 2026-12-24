@@ -897,7 +897,9 @@ const OVER = [0, 1, 0, 1, 0, 1, 0, 1];
 }
 
 // ------------------------------------------------------------------ opening, the later check, a branch's file (ProjectStore)
-const add = (p: Project, block: string, text: string) => normalizeProject(JSON.parse(edit(JSON.stringify(p), block, text)));
+function add(p: Project, block: string, text: string) {
+  return normalizeProject(JSON.parse(edit(JSON.stringify(p), block, text)));
+}
 async function storeFor(uid: string, drive: Drive, verifyMs = 1_000_000) {
   setCurrentAccount(uid);
   const queue = new SyncQueue({ locks: null, busyMs: () => 5 });
