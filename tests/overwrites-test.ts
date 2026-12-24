@@ -1660,9 +1660,130 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
     const stored = Y.mergeUpdates([Y.encodeStateAsUpdate(a.e.doc), Y.diffUpdate(Y.encodeStateAsUpdate(w.e.doc), Y.encodeStateVector(a.e.doc))]);
     const x = dev(20, a.rows);
     x.anc.load([...a.rows.values()]);
+    Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(a.e.doc), REMOTE_ORIGIN);
     Y.applyUpdate(x.e.doc, stored, REMOTE_ORIGIN);
     const p = x.e.read(base());
     eq(n('two windows offline: both edits'), [card(p)!.title, card(p)!.text, values(p)], ['Okno 1', 'Okno 2', []]);
+  }
+  // … one of them deleted the card (after an edit of its own, or not): back with the other's text and its parts, told;
+  // whichever window stored its copy last. Opened once more: nothing new.
+  for (const edited of [false, true]) {
+    for (const last of ['deleting', 'editing']) {
+      const p0 = full();
+      p0.beatBoard.canvas.type = { k1: 'note' };
+      const { a, b } = pairDev(ca, cb, p0);
+      const w = dev(cb + 10, a.rows);
+      send(a.e, w.e);
+      w.e.read(base());
+      if (edited) change(a.e, (p) => (card(p)!.title = 'Okno 1'));
+      change(a.e, (p) => ((p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')), delete p.beatBoard.canvas.type!.k1));
+      change(w.e, (p) => (card(p)!.text = 'Okno 2'));
+      const own = last === 'deleting' ? a.e : w.e;
+      const x = dev(20, a.rows);
+      x.anc.load([...a.rows.values()]);
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(own.doc), REMOTE_ORIGIN);
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate((own === a.e ? w.e : a.e).doc), REMOTE_ORIGIN);
+      const p = x.e.read(base());
+      const what = `${edited ? 'edited and deleted' : 'deleted'} in one of two windows, the ${last} one stored last`;
+      eq(n(what), [card(p)?.title, card(p)?.text, p.beatBoard.canvas.type?.k1, open(p).map((c) => [c.kind, c.place?.field, c.other])], [edited ? 'Okno 1' : p0.beatBoard.beats[0].title, 'Okno 2', 'note', [['deleted', 'text', 'Okno 2']]]);
+      ends(n(what), converge(x.e, b.e));
+      same(n(what), x.e, b.e);
+      change(x.e, (q) => (card(q)!.title = 'Potom'));
+      const y = dev(21, a.rows);
+      y.anc.load([...a.rows.values()]);
+      Y.applyUpdate(y.e.doc, Y.encodeStateAsUpdate(x.e.doc), REMOTE_ORIGIN);
+      eq(n(`${what}: opened again`), [card(y.e.read(base()))?.title, open(y.e.read(base())).length], ['Potom', 1]);
+    }
+  }
+  // Cleared over an unread edit, resolved, and the same once more: told again.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const both = (e: SyncEngine, v?: string) => change(e, (p) => {
+      if (v === undefined) return delete p.meta.contactR, delete p.blocks[0].synopsis;
+      return (p.meta.contactR = v), (p.blocks[0].synopsis = v);
+    });
+    const clear = () => {
+      const p = clone(a.e.read(base()));
+      both(b.e, 'Nová');
+      send(b.e, a.e);
+      delete p.meta.contactR;
+      delete p.blocks[0].synopsis;
+      a.e.pushBlocks(p.blocks);
+      a.e.pushData(p);
+      ends(n('cleared over an unread edit, twice'), converge(a.e, b.e));
+    };
+    both(a.e, 'Stará');
+    converge(a.e, b.e);
+    clear();
+    const told = [['value', 'blocks/synopsis', ' | Nová'], ['value', 'f/contactR', ' | Nová']];
+    eq(n('cleared over an unread edit: told'), values(b.e.read(base())), told);
+    change(a.e, (p) => (p.mergeConflicts = p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' }))));
+    both(a.e, 'Stará');
+    converge(a.e, b.e);
+    eq(n('… resolved: none open'), values(b.e.read(base())), []);
+    clear();
+    eq(n('… and once more: told again'), values(b.e.read(base())), told);
+    same(n('cleared over an unread edit, twice'), a.e, b.e);
+  }
+  // A card's type back to none here, another one there: one record, whatever is chosen afterwards.
+  {
+    const type = (e: SyncEngine, v?: string) => change(e, (p) => (v ? (p.beatBoard.canvas.type = { ...p.beatBoard.canvas.type, k1: v }) : delete p.beatBoard.canvas.type?.k1));
+    const { a, b } = pairDev(ca, cb);
+    type(a.e, 't1');
+    type(a.e);
+    type(b.e, 't2');
+    ends(n('a type taken back × another'), converge(a.e, b.e));
+    const first = values(a.e.read(base()));
+    const marks = a.e.doc.getMap('mv').size;
+    for (let i = 0; i < 20; i++) {
+      type(i % 2 ? b.e : a.e, `x${i}`);
+      ends(n('the type changed on'), converge(a.e, b.e));
+    }
+    eq(n('a type taken back × another, 20 changes later: the same record, no more marks'), [values(a.e.read(base())), a.e.doc.getMap('mv').size - marks < 8], [first, true]);
+    same(n('a type taken back × another'), a.e, b.e);
+  }
+  // A type cleared (both have it), the same one chosen again: an edit as any other.
+  {
+    const type = (e: SyncEngine, v?: string) => change(e, (p) => (v ? (p.beatBoard.canvas.type = { ...p.beatBoard.canvas.type, k1: v }) : delete p.beatBoard.canvas.type?.k1));
+    const { a, b } = pairDev(ca, cb);
+    type(a.e, 't1');
+    converge(a.e, b.e);
+    type(b.e);
+    converge(a.e, b.e);
+    type(a.e, 't1');
+    type(b.e, 't2');
+    ends(n('a type chosen again'), converge(a.e, b.e));
+    eq(n('a type chosen again: told'), values(a.e.read(base())).map((x) => x[2]), ['t1 | t2']);
+  }
+  // Resolved by one before the other found the same conflict: not told to it again.
+  {
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => (card(p)!.title = 'A'));
+    change(b.e, (p) => (card(p)!.title = 'B'));
+    send(b.e, a.e);
+    a.e.read(base());
+    change(a.e, (p) => (p.mergeConflicts = p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' }))));
+    ends(n('resolved before the other found it'), converge(a.e, b.e));
+    eq(n('resolved before the other found it: one record, none open'), [b.e.read(base()).mergeConflicts?.length, values(b.e.read(base()))], [1, []]);
+  }
+  // Two wrote the same title into a card a third one deleted: one record; the one it is about deleted later: the other's.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const c = dev(3);
+    send(a.e, c.e);
+    c.e.read(base());
+    const gone = (p: Project) => (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1'));
+    change(a.e, (p) => (card(p)!.title = 'X'));
+    const early = Y.encodeStateAsUpdate(a.e.doc);
+    change(a.e, gone);
+    change(b.e, (p) => (card(p)!.title = 'X'));
+    change(c.e, gone);
+    for (const e of [b.e, c.e]) Y.applyUpdate(e.doc, early, REMOTE_ORIGIN);
+    ends(n('the same title twice into a deleted card'), converge(b.e, c.e));
+    eq(n('the same title twice into a deleted card: one record'), values(b.e.read(base())).length, 1);
+    ends(n('… one of them deleted later'), converge(a.e, b.e, c.e));
+    eq(n('… one of them deleted later: the card and a record'), [card(b.e.read(base()))?.title, open(b.e.read(base())).map((x) => [x.kind, x.other])], ['X', [['deleted', 'X']]]);
+    same(n('… one of them deleted later'), a.e, b.e, c.e);
   }
   // Deleted and taken back between two reads, a collaborator's edit arriving in between: theirs, no record.
   {

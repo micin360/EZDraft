@@ -326,6 +326,15 @@ export class CollabSession {
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {
+      // Two windows' work met in the copy (`persist`): one after the other, so what they edited at once is found (#571).
+      const own = (row.info as { own?: unknown } | undefined)?.own;
+      if (own instanceof Uint8Array) {
+        try {
+          Y.applyUpdate(this.engine.doc, own, PERSIST_ORIGIN);
+        } catch {
+          /* the whole follows */
+        }
+      }
       Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
       this.rowTag = row.version ?? null;
       this.persistedAt = row.updatedAt;
@@ -394,7 +403,8 @@ export class CollabSession {
       try {
         const state = Y.mergeUpdates([mine, Y.diffUpdate(old.state, sv)]);
         merged = true;
-        return { state, version: tag };
+        // (This window's own state beside: opened, the two are compared as two devices' edits – `loadPersisted`.)
+        return { state, version: tag, info: { own: mine } };
       } catch {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }

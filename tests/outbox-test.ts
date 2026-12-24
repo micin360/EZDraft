@@ -332,6 +332,9 @@ const texts = (p: Project) => p.blocks.map((b) => b.text);
 const base = newProject([B_('s1', 'scene', 'INT. BYT - DEN'), B_('a1', 'action', 'jedna'), B_('a2', 'action', 'dva'), B_('a3', 'action', 'tři')]);
 const me = { uid: 'u1', name: 'Eva', photo: null, color: '#000' };
 const ev = { remote() {}, peers() {}, status() {} };
+// Rows of a project not opened any more (#571): cleaned at the first session of the start (checked at the end).
+const OLD_ROWS: [string, number][] = [['1:1', 100], ['1:2', 1], ['c1', 100]];
+for (const [id, days] of OLD_ROWS) await db.docs.put({ key: `anc:u9:old:${id}`, info: { id, t: 1 }, updatedAt: Date.now() - days * 86_400_000 } as never);
 {
   const seed = new SyncEngine();
   seed.seed(base);
@@ -874,6 +877,41 @@ let accountNow = false;
   await CollabSession.forget('p571', 'u1');
   eq('#571 the copy forgotten: its rows gone, another project\'s stay', [(await rowsOf('p571')).length, (await rowsOf('p571x')).length], [0, 1]);
   await deleteDocs('anc:u1:p571x:1:1');
+  eq('#571 rows of a project not opened for 90 days go, who wrote what stays', (await db.docs.where('key').startsWith('anc:u9:old:').primaryKeys()).sort(), ['anc:u9:old:1:2', 'anc:u9:old:c1']);
+  // Edits waiting to be sent say who this device is, though it has no rows of it (an earlier version made them).
+  {
+    const doc = new Y.Doc();
+    doc.clientID = 777;
+    doc.getMap('beats').set('k', '{}');
+    await syncQueue.enqueue('yjs', 'p571q', Y.encodeStateAsUpdate(doc), false, 'u1');
+    const q = new CollabSession(transport(new FakeFS()), 'editor', me, ev, 'p571q');
+    await q.loadPersisted();
+    eq('#571 the clients of the queue are this device', (q as unknown as { ancestors: { isMine(id: string): boolean } }).ancestors.isMine('777:0'), true);
+    await q.stop();
+    await db.sync_queue.clear();
+  }
+  // Two windows, both offline: one deleted a day, the other wrote into it. Opened again: the day with the text, told.
+  for (const last of ['deleting', 'writing']) {
+    const pid = `p571w${last}`;
+    const off = { ...transport(new FakeFS()), sendBatch: undefined } as unknown as Transport;
+    await putDoc({ key: `y:u1:${pid}`, state: seed, version: 'x', updatedAt: Date.now() } as never);
+    const [x, y] = [new CollabSession(off, 'editor', me, ev, pid), new CollabSession(off, 'editor', me, ev, pid)];
+    for (const w of [x, y]) (await w.loadPersisted(), w.markReady());
+    const [px, py] = [x.engine.read(p0), y.engine.read(p0)];
+    px.schedule.days = [];
+    x.engine.pushData(px);
+    py.schedule.days[0].notes = 'Druhé okno';
+    y.engine.pushData(py);
+    for (const w of last === 'deleting' ? [y, x] : [x, y]) await w.persistNow();
+    await until(async () => (await rowsOf(pid)).filter((r) => /^c[1-9]/.test((r.info as { id: string }).id)).length >= 2);
+    await until(async () => (await rowsOf(pid)).some((r) => (r.info as { id: string }).id.startsWith('d')));
+    for (const w of last === 'deleting' ? [y, x] : [x, y]) await w.stop();
+    const z = new CollabSession(off, 'editor', me, ev, pid);
+    await z.loadPersisted();
+    const pz = z.engine.read(p0);
+    eq(`#571 two windows offline, the ${last} one stored last: the day back with the text, told`, [pz.schedule.days.map((d) => d.notes), (pz.mergeConflicts ?? []).map((c) => [c.kind, c.other])], [['Druhé okno'], [['deleted', 'Druhé okno']]]);
+    await z.stop();
+  }
   // The rows cannot be read: who wrote what is not known – every replaced version counts.
   const where = db.docs.where;
   (db.docs as { where: unknown }).where = () => {
