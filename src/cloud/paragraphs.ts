@@ -1659,6 +1659,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const x = obj(raw);
       return (x?.place as { item?: unknown } | undefined)?.item === s.id && written.every((p) => str(x?.other).includes(p.s.trim()));
     });
+    const IN_TEXT = `w:${s.m}|text|`;
+    /** Whether all that was written there was put into a text kept as a value by another device (a mark: its last character, how many). */
+    const isPut = (): boolean => {
+      const ranges: Ids = [];
+      for (const [k, raw] of written.length ? pd().entries() : []) {
+        const n = k.startsWith(IN_TEXT) ? obj(raw)?.n : null;
+        const [c, last] = k.slice(IN_TEXT.length).split(':').map(Number);
+        if (count(n) && count(c) && count(last) && n > 0 && n <= last + 1) ranges.push([c, last + 1 - n, n]);
+      }
+      return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || within(ranges, p.c, p.k + j)));
+    };
     // (The text the other one had, typed again; or put in by another device already: nothing to tell.)
     // (Of a split or a text taken back that stands nowhere any more: it is here only.)
     const nowhere = !!e?.a && !!e.n && !each(e.r).some((_, p) => alive(...nowAt(s.m, e, p)));
@@ -1853,38 +1864,6 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       drop(s.told);
       return end();
     }
-    // The paragraph is there again (another way than its characters say): as it was, or the two texts to choose from.
-    const copy = thrown || there ? undefined : live.get(s.id);
-    const yt = copy?.get('text');
-    if (copy && yt instanceof Y.Text) {
-      if (e && m && valueHash(yt.toString()) === e.h && yt.length === total(e.r)) {
-        const to = e.r.length ? { ...e, n: idsOf(yt) } : e;
-        apply(s, to, m, e.r.length ? undefined : yt);
-        carry(s, to);
-        wrote = true;
-      } else if (others && yt.toString() !== text) return wait();
-      else if (yt.toString() !== text) {
-        if (notes.length && !yt.length) set(notes); // (else it stands in the paragraph)
-        if (own) {
-          const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: s.id, field: 'text' }, kept: yt.toString(), other: text }, new Date().toISOString());
-          set([[conflictId([id, s.m]), rec]]);
-        }
-      }
-      values({ col: 'blocks', item: s.id }, (k) => str(copy.get(k)), (k, v) => (v ? copy.set(k, k === 'dual' ? 1 : v) : copy.delete(k)), moved(copy), copy);
-      drop(s.told);
-      return end();
-    }
-    const IN_TEXT = `w:${s.m}|text|`;
-    /** Whether all that was written there was put into a text kept as a value by another device (a mark: its last character, how many). */
-    const isPut = (): boolean => {
-      const ranges: Ids = [];
-      for (const [k, raw] of written.length ? pd().entries() : []) {
-        const n = k.startsWith(IN_TEXT) ? obj(raw)?.n : null;
-        const [c, last] = k.slice(IN_TEXT.length).split(':').map(Number);
-        if (count(n) && count(c) && count(last) && n > 0 && n <= last + 1) ranges.push([c, last + 1 - n, n]);
-      }
-      return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || within(ranges, p.c, p.k + j)));
-    };
     /** A text kept as a value: merged in, or the two to choose from. */
     const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>, by = e, mine = by && by !== e ? mergeOf(s, by) : m): boolean => {
       const [T, F] = col === 'stash' ? ['heading', 'hfm'] : ['text', 'fm'];
@@ -1932,6 +1911,51 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       wrote = true;
       return true;
     };
+    /** The text was put away as an alternate, by the one who threw it away or after it was taken in or moved: the edit belongs there. */
+    const inAlt = (): 'wait' | 'done' | null => {
+      if (!e) return null;
+      const alts = doc.getMap<string>('alt');
+      const list = [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1));
+      for (const by of [...(thrown ? [e] : []), ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of list) {
+        const a = obj(raw);
+        const was = wellFormed(str(a?.text));
+        if (a?.b !== s.id || (valueHash(was) !== by.h && was !== text)) continue;
+        if (!into('alt', id, a, by)) return 'wait';
+        // (Put away by two at once: the same version twice, the edit belongs to both.)
+        const version = versionHash(str(a.type), str(a.text), a.fm);
+        if (alts.get(id) !== raw) for (const [x, r] of [...alts.entries()]) {
+          const y = x === id ? null : obj(r);
+          if (y?.b === s.id && versionHash(str(y.type), str(y.text), y.fm) === version) alts.delete(x);
+        }
+        return 'done';
+      }
+      return null;
+    };
+    // The paragraph is there again (another way than its characters say): as it was, or the two texts to choose from.
+    const copy = thrown || there ? undefined : live.get(s.id);
+    const yt = copy?.get('text');
+    if (copy && yt instanceof Y.Text) {
+      const asIs = !!e && !!m && valueHash(yt.toString()) === e.h && yt.length === total(e.r);
+      // (Another alternate was taken in there after the move: the edit belongs to the one put away.)
+      const put = asIs || yt.toString() === text ? null : inAlt();
+      if (asIs) {
+        const to = e.r.length ? { ...e, n: idsOf(yt) } : e;
+        apply(s, to, m, e.r.length ? undefined : yt);
+        carry(s, to);
+        wrote = true;
+      } else if (put === 'done') wrote = true;
+      else if (put || (others && yt.toString() !== text)) return wait();
+      else if (yt.toString() !== text) {
+        if (notes.length && !yt.length) set(notes); // (else it stands in the paragraph)
+        if (own) {
+          const [id, rec] = conflictRecord({ kind: 'value', place: { col: 'blocks', item: s.id, field: 'text' }, kept: yt.toString(), other: text }, new Date().toISOString());
+          set([[conflictId([id, s.m]), rec]]);
+        }
+      }
+      values({ col: 'blocks', item: s.id }, (k) => str(copy.get(k)), (k, v) => (v ? copy.set(k, k === 'dual' ? 1 : v) : copy.delete(k)), moved(copy), copy);
+      drop(s.told);
+      return end();
+    }
     const x = thrown ? null : obj(doc.getMap<string>('sblk').get(s.id));
     if (x) {
       if (!into('sblk', s.id, x)) return wait();
@@ -1951,18 +1975,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     // (Kept as an alternate before it was written over: the edit belongs there too.)
     if (thrown && e) {
-      const alts = doc.getMap<string>('alt');
-      const list = [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1));
-      for (const by of [e, ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of list) {
-        const a = obj(raw);
-        if (a?.b !== s.id || (valueHash(wellFormed(str(a.text))) !== by.h && wellFormed(str(a.text)) !== text)) continue;
-        if (!into('alt', id, a, by)) return wait();
-        // (Put away by two at once: the same version twice, the edit belongs to both.)
-        const was = versionHash(str(a.type), str(a.text), a.fm);
-        if (alts.get(id) !== raw) for (const [x, r] of [...alts.entries()]) {
-          const y = x === id ? null : obj(r);
-          if (y?.b === s.id && versionHash(str(y.type), str(y.text), y.fm) === was) alts.delete(x);
-        }
+      const put = inAlt();
+      if (put === 'wait') return wait();
+      if (put) {
         clear(true);
         drop(s.told);
         return end();

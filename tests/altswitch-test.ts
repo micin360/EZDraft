@@ -368,15 +368,21 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
     }
   }
   settle(...list);
+  // (What waits for the others' word is told a while later.)
+  const real = Date.now;
+  Date.now = () => real() + 120_000;
+  settle(...list);
+  Date.now = real;
   const p = read(list[0]);
   const n = `~random ${devices} devices, seed ${s}${words ? ', written into' : ''}${moves ? ' and moved' : ''} (${log.join(', ')})`;
   eq(`${n}: the same document`, list.every((d) => all(d) === all(list[0])), true);
   const clean = (t: string) => t.replace(/slovo\d+/g, '').replace(/\s+/g, ' ').trim();
+  eq(`${n}: no alternate twice`, alts(p).filter((t, i, l) => l.indexOf(t) !== i), []);
   // Never two versions in one text.
   const joined = [blk(p).text, ...alts(p)].filter((t) => !versions.includes(clean(t)));
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
-  else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p)].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
+  else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p), ...recs(p).map((r) => r[4] ?? '')].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
   if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
 };
