@@ -2043,10 +2043,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // Translations (a conflict of a translation's text – D-181): typing in progress ends its step first.
     translationView.history.seal();
     pr.translations = p.translations;
-    // Paragraph alternates (a conflict of an alternate's text – D-172). The first ones of a project that knew of
-    // none (a branch's merge, #580): the shared document's not applied yet are never deleted by them.
+    // Paragraph alternates (a conflict of an alternate's text – D-172).
     altsView.endTyping();
-    if (!pr.alts && p.alts) altsPartial.add(pr);
     pr.alts = p.alts;
     // The stash (a conflict of an item's text – D-173).
     stashView.endTyping();

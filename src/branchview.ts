@@ -28,12 +28,13 @@ import {
   setBranchState,
   type BranchStep,
 } from './branches';
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, notMerged, outcomeOf, planMerge, usedChoices, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, planMerge, usedChoices, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { errText } from './local/access';
 import { localLockKey } from './local/projectlock';
+import { imageKey } from './scriptimages';
 import { sameContent } from './local/merge';
 import { clipGraphemes } from './shorttext';
-import { ALT_TEXT_MAX, ELEMENT_LABELS, normalizeProject, type BranchRecord, type BranchState, type Project } from './types';
+import { ALT_TEXT_MAX, ELEMENT_LABELS, normalizeProject, type Block, type BranchRecord, type BranchState, type Project } from './types';
 import { wordDiff } from './versiondiff';
 
 /** Keys of the merge preview (shown in tooltips; the dialog's own – no global shortcut). */
@@ -146,10 +147,28 @@ const quoted = (t: string | undefined) => (t?.trim() ? `„${clipGraphemes(t, CL
 /** What the script has after the merge with the choice (#580): the preview says it of every change. */
 export function outcomeText(it: MergeItem, c: Choice): string {
   const how = outcomeOf(it, c);
-  const alt = how === 'alt' ? stop(` Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${quoted(it.branch?.text)}`) : '';
   if (it.kind === 'move') return how === 'script' ? 'Ve scénáři bude na místě podle větve.' : 'Ve scénáři zůstane na místě podle hlavní verze.';
-  const b = how === 'script' ? it.branch : it.main;
-  return `${b ? stop(`Ve scénáři bude: ${quoted(b.text)}`) : 'Ve scénáři odstavec nebude.'}${alt}`;
+  const m = it.main;
+  const v = it.branch;
+  // Two long texts that differ only past the cut are shown whole; a type is named when it is what differs.
+  const whole = !!m && !!v && m.text !== v.text && clipGraphemes(m.text, CLIP) === clipGraphemes(v.text, CLIP);
+  const says = (b: Block) => {
+    const text = b.text.trim() ? (whole ? `„${b.text}“` : quoted(b.text)) : b.type === 'image' ? 'obrázek bez popisku' : '(prázdný řádek)';
+    return `${text}${m && v && m.type !== v.type ? ` (typ ${ELEMENT_LABELS[b.type]})` : ''}`;
+  };
+  const b = how === 'script' ? v : m;
+  const out = [b ? stop(`Ve scénáři bude: ${says(b)}`) : 'Ve scénáři odstavec nebude.'];
+  if (how === 'alt' && v) out.push(stop(`Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${says(v)}`));
+  if (it.kind === 'chg' && m && v) {
+    const rest = [
+      (m.synopsis ?? '') !== (v.synopsis ?? '') && 'synopse',
+      (m.color ?? '') !== (v.color ?? '') && 'barva',
+      (m.dual ?? 0) !== (v.dual ?? 0) && 'dvojitý dialog',
+      (m.img ? imageKey(m.img) : '') !== (v.img ? imageKey(v.img) : '') && 'obrázek',
+    ].filter(Boolean);
+    if (rest.length) out.push(`Podle ${how === 'script' ? 'větve' : 'hlavní verze'} bude i: ${rest.join(', ')}.`);
+  }
+  return out.join(' ');
 }
 
 /** „změny z větve ve scénáři: 2, jen jako alternativa: 1, ponechaná hlavní verze: 1“ */
@@ -157,15 +176,17 @@ const countsText = (n: Record<Outcome, number>, script = true): string =>
   [script && `změny z větve ve scénáři: ${n.script}`, n.alt && `jen jako alternativa: ${n.alt}`, n.main && `ponechaná hlavní verze: ${n.main}`].filter(Boolean).join(', ');
 
 /** What a merge did, exactly (#580): merged only when something of the branch is in the project's own text or parts. */
-function mergedText(name: string, plan: MergePlan, n: Record<Outcome, number>, archived: boolean, moved: string | null): string {
+function mergedText(name: string, plan: MergePlan, n: Record<Outcome, number>, archived: boolean, moved: string | null, orphans: boolean): string {
   const head = !plan.items.length
-    ? `Větev „${name}“ je sloučená, scénář beze změny.`
+    ? plan.other.length
+      ? `Z větve „${name}“ jsou sloučené ostatní části projektu, scénář beze změny.`
+      : `Ve větvi „${name}“ není nic nového ke sloučení.`
     : n.script
       ? `Větev „${name}“ je sloučená – ${countsText(n)}.`
       : `Do scénáře se z větve „${name}“ nic nedostalo – ${countsText(n, false)}.${plan.other.length ? ' Ostatní části projektu jsou sloučené.' : ''}`;
   return [
     head,
-    n.alt ? 'Text z větve najdete u odstavce v panelu Alternativy.' : '',
+    n.alt ? `Text z větve najdete v panelu Alternativy${orphans ? ' (u smazaného odstavce v části Bez odstavce)' : ' u odstavce'}. Při dalším sloučení se nabídne znovu.` : '',
     archived ? 'Větev je archivovaná.' : 'Větev se nearchivovala.',
     plan.otherConflicts ? `Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : '',
     n.script || n.alt ? `Zpět vrátí scénář${n.alt ? ' i alternativy' : ''}.` : '',
@@ -450,6 +471,10 @@ export class BranchView {
     this.drawPreview();
     if (!this.preview.isConnected) document.body.append(this.preview);
     if (!this.preview.open) this.preview.showModal();
+    this.focusFirst();
+  }
+
+  private focusFirst() {
     (this.preview.querySelector<HTMLElement>('.mrg-item') ?? this.preview.querySelector<HTMLElement>('.mrg-merge'))?.focus();
   }
 
@@ -491,9 +516,9 @@ export class BranchView {
       }
       list.append(this.item(it));
     });
-    if (!plan.items.length) list.append(h('li', 'muted', 'Scénář větve je stejný jako v hlavní verzi.'));
+    if (!plan.items.length) list.append(h('li', 'muted', 'Ve scénáři větve není nová změna textu, kterou by šlo sloučit.'));
     d.append(list);
-    if (plan.items.length > SHOW_MAX) d.append(h('p', 'muted small', `Zobrazeno ${SHOW_MAX} z ${plan.items.length} změn – ostatní se sloučí podle tlačítek Přijmout vše / Odmítnout vše (výchozí: přijmout).`));
+    if (plan.items.length > SHOW_MAX) d.append(h('p', 'muted small', `Zobrazeno ${SHOW_MAX} z ${plan.items.length} změn – ostatní se sloučí podle tlačítek Přijmout vše / Odmítnout vše (výchozí: přijmout, u konfliktů obojí – větev jako alternativa).`));
     const foot = h('div', 'mrg-foot');
     const lab = h('label', 'mrg-archive');
     this.archive = h('input');
@@ -521,6 +546,12 @@ export class BranchView {
     return n;
   }
 
+  /** Something of the branch is taken and none of its chosen text ends only as an alternate. */
+  private whole(): boolean {
+    const n = this.counts();
+    return !n.alt && (n.script > 0 || this.plan!.other.length > 0);
+  }
+
   /**
    * The sum of the choices, and the archiving that follows it (#580, D-202): offered only when the branch's text
    * chosen is in the script – not when some of it would be only an alternate, or nothing of the branch is taken.
@@ -528,10 +559,10 @@ export class BranchView {
   private showTotals() {
     const plan = this.plan!;
     const n = this.counts();
-    const whole = !n.alt && (n.script > 0 || !plan.items.length || plan.other.length > 0);
+    const whole = this.whole();
     if (!this.archiveSet) this.archive.checked = whole;
     const why = whole ? '' : n.alt ? ' Část textu větve ve scénáři nebude, proto větev zůstane mezi aktivními, dokud archivaci nezaškrtnete.' : ' Z větve se nic nepřevezme, proto zůstane mezi aktivními, dokud archivaci nezaškrtnete.';
-    this.totals.textContent = plan.items.length ? `Po sloučení: ${countsText(n)}.${this.archive.checked ? '' : why}` : '';
+    this.totals.textContent = `${plan.items.length ? `Po sloučení: ${countsText(n)}.` : ''}${this.archive.checked ? '' : why}`.trim();
   }
 
   private item(it: MergeItem): HTMLLIElement {
@@ -612,7 +643,8 @@ export class BranchView {
   private previewKey(e: KeyboardEvent) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      void this.apply();
+      // A key held down never confirms the preview prepared again (#580).
+      if (!e.repeat) void this.apply();
       return;
     }
     const li = (e.target as HTMLElement | null)?.closest<HTMLElement>('.mrg-item');
@@ -672,7 +704,6 @@ export class BranchView {
   /** A collaborator changed the project since the preview was made: the preview again (the choices made stay). */
   private async replan(): Promise<void> {
     const src = this.source!;
-    const keep = new Map(this.choices);
     const base = await branchBase(await mergeBaseFor(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id)), [this.host.project(), src.project]);
     if (!base) {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
@@ -684,15 +715,15 @@ export class BranchView {
       this.host.say(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    this.choices = new Map([...keep].filter(([k]) => this.plan!.items.some((x) => x.key === k)));
-    // The parts of one paragraph always with one choice, the shown one the used one (#580).
-    for (const [k, c] of usedChoices(this.plan, this.choices)) if (this.choices.has(k) || c === 'reject') this.choices.set(k, c);
+    this.choices = keptChoices(this.plan, this.choices);
     const archive = this.archive.checked;
     this.drawPreview();
     if (this.archiveSet) {
       this.archive.checked = archive;
       this.showTotals();
     }
+    // The keys of the preview (Ctrl+Enter, P / O / B) work on: the focus went with the old content.
+    this.focusFirst();
     this.host.say('Projekt se mezitím změnil – náhled sloučení je znovu připravený, zkontrolujte ho.');
   }
 
@@ -707,9 +738,10 @@ export class BranchView {
       // A longer text would be cut as an alternate – never silently (#580).
       const used = usedChoices(plan, this.choices);
       const long = plan.items.find((it) => it.branch && outcomeOf(it, used.get(it.key)!) === 'alt' && tooLong(it.branch));
-      if (long) return this.host.say(`Odstavec „${clipGraphemes(long.branch!.text, 40)}“ z větve je delší než ${ALT_TEXT_MAX.toLocaleString('cs')} znaků, jako alternativa by se zkrátil. Zvolte u něj Z větve nebo Hlavní verze – sloučení neproběhlo.`);
+      if (long) return this.host.say(`Odstavec „${clipGraphemes(long.branch!.text, 40)}“ z větve je delší než ${ALT_TEXT_MAX.toLocaleString('cs')} znaků, jako alternativa by se zkrátil. Zvolte u něj „Z větve“ nebo „Hlavní verze“ – sloučení neproběhlo.`);
       const name = `Před sloučením větve „${clipGraphemes(src.name, 50)}“`;
-      if (!(await this.host.keepVersion(name)) && !(await this.host.confirm('Verzi projektu před sloučením se nepodařilo uložit (úložiště je plné nebo nedostupné). Ostatní části projektu by pak nešlo vrátit. Sloučit i tak?', 'Sloučit'))) return;
+      const versionKept = await this.host.keepVersion(name);
+      if (!versionKept && !(await this.host.confirm('Verzi projektu před sloučením se nepodařilo uložit (úložiště je plné nebo nedostupné). Ostatní části projektu by pak nešlo vrátit. Sloučit i tak?', 'Sloučit'))) return;
       if (plan.report.deviceOnly.length) {
         try {
           await this.host.keepImages(plan.report);
@@ -717,40 +749,55 @@ export class BranchView {
           return this.host.say('Druhé verze obrázků z větve se nepodařilo uložit v zařízení (úložiště je plné) – sloučení neproběhlo.');
         }
       }
+      // Closed meanwhile („Zrušit“, Esc): no merge.
+      if (!this.preview.open) return;
       // Checked again after the waits above; from here on, nothing waits until the merge is applied.
       if (!sameContent(this.host.project(), plan.main)) return await this.replan();
       const before = this.host.project();
       const merged = applyMerge(plan, this.choices);
       const link = src.project.branch!;
       const at = Date.now();
-      const step = recordMergedBranch(merged, link, this.archive.checked, at) ?? { id: link.id };
+      // Only a merge that took the branch's chosen text into the script is recorded with its time and moves the
+      // base: else the next merge would offer nothing and archive the branch (#580).
+      const whole = this.whole();
+      const step: BranchStep = recordMergedBranch(merged, link, this.archive.checked, at, whole) ?? { id: link.id };
       // The record's step is taken against the main version before the merge.
       const prev = before.branches?.find((x) => x.id === link.id);
       step.before = prev ? JSON.stringify(prev) : undefined;
+      // The record not changed (not archived, no merge time): Znovu must not take it for a new one.
+      if (step.after === undefined) step.after = step.before;
       const alt = diffAlts(altEntries(before), altEntries(merged)) ?? undefined;
-      const why = this.host.applyMerged(merged, this.side(step, alt));
-      if (why) return this.host.say(why);
+      let failed = false;
+      try {
+        const why = this.host.applyMerged(merged, this.side(step, alt));
+        if (why) return this.host.say(why);
+      } catch (e) {
+        // Part of it may be in the project: told below, the branch's record back as it was.
+        console.error(e);
+        failed = true;
+      }
       // The project as it is now, not what was sent to it: every chosen text must be there (#580).
       const missing = notMerged(plan, this.choices, merged, this.host.project());
       const n = this.counts();
-      const archived = this.archive.checked;
+      const orphans = plan.items.some((it) => it.conflict === 'mainDeleted' && outcomeOf(it, used.get(it.key)!) === 'alt');
+      const archived = (findBranch(this.host.project(), link.id)?.state ?? 'active') !== 'active';
       this.preview.close();
       this.plan = null;
       this.source = null;
-      if (missing.length) {
+      if (failed || missing.length) {
         // The branch stays as it was: not merged, not archived, its base not moved (Zpět / Znovu keep it so too).
         applyBranchStep(this.host.project(), step, 'undo');
         step.after = step.before;
         this.host.changed();
         this.host.say(
-          `Sloučení větve „${src.name}“ se nepovedlo celé: ${missing.length} z ${plan.items.length} změn není v projektu tak, jak ukazoval náhled (${quoted((missing[0].branch ?? missing[0].main)?.text)}). Větev se neoznačila jako sloučená. Vraťte scénář (Zpět) nebo obnovte verzi „${name}“ a slučte ji znovu.`,
+          `Sloučení větve „${src.name}“ se nepovedlo celé${missing.length ? `: ${missing.length} z ${plan.items.length} změn není v projektu tak, jak ukazoval náhled (${quoted((missing[0].branch ?? missing[0].main)?.text)})` : ''}. Větev se neoznačila jako sloučená. Vraťte scénář (Zpět)${versionKept ? ` nebo obnovte verzi „${name}“` : ''} a slučte ji znovu.`,
         );
         return;
       }
       // Only now, the merge done: the branch's base moves to the branch as merged (the next merge offers
       // only what changed since).
-      const moved = await this.moveBase(src, at);
-      this.host.say(mergedText(src.name, plan, n, archived, moved));
+      const moved = whole ? await this.moveBase(src, at) : null;
+      this.host.say(mergedText(src.name, plan, n, archived, moved, orphans));
     } finally {
       this.busy = false;
     }

@@ -12,6 +12,8 @@
 import { findMarkers } from './conflicts';
 import { merge3, type MergeReport } from './local/merge';
 import { restructurePlan } from './local/mergesplit';
+import { imageKey } from './scriptimages';
+import { groupMarks, sameSpans, spansRecord } from './textmarks';
 import type { Alt, Block, BlockRevision, Project } from './types';
 import { uid } from './types';
 
@@ -88,7 +90,7 @@ function marksFrom(p: Project, ids: ReadonlySet<string>, from: Project): void {
   if (out.length) p.textMarks = out;
   else delete p.textMarks;
 }
-const sameBlock = (a: Block, b: Block) => a.type === b.type && a.text === b.text && (a.synopsis ?? '') === (b.synopsis ?? '') && (a.color ?? '') === (b.color ?? '') && (a.dual ?? 0) === (b.dual ?? 0);
+const sameBlock = (a: Block, b: Block) => a.type === b.type && a.text === b.text && (a.synopsis ?? '') === (b.synopsis ?? '') && (a.color ?? '') === (b.color ?? '') && (a.dual ?? 0) === (b.dual ?? 0) && (a.img ? imageKey(a.img) : '') === (b.img ? imageKey(b.img) : '');
 
 /** The parts of a project besides the script, as the merge preview names them. */
 const PARTS: [string, (p: Project) => unknown][] = [
@@ -329,6 +331,22 @@ export function usedChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap
   return new Map(plan.items.map((it) => [it.key, it.group && rejected.has(it.group) ? 'reject' : own(it)]));
 }
 
+/** The choices taken to a plan made again: the same decision also when a change became a conflict or back (#580). */
+export function keptChoices(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<string, Choice>): Map<string, Choice> {
+  const out = new Map<string, Choice>();
+  for (const it of plan.items) {
+    const own = choices.get(it.key);
+    const was = it.kind === 'conflict' ? undefined : choices.get(`conflict:${it.id}`);
+    if (own) out.set(it.key, own);
+    // „Přijmout“ of a change is no choice of a conflict: the main version's text was not known then.
+    else if (it.kind === 'conflict' && ['chg', 'add', 'del'].some((k) => choices.get(`${k}:${it.id}`) === 'reject')) out.set(it.key, 'main');
+    else if (was === 'main') out.set(it.key, 'reject');
+  }
+  // The parts of one paragraph always with one choice – the one shown is the one used.
+  for (const [k, c] of usedChoices(plan, out)) if (c === 'reject') out.set(k, c);
+  return out;
+}
+
 /** What becomes of an item's change (#580): it is in the script, its text is only an alternate, or the main version stays. */
 export type Outcome = 'script' | 'alt' | 'main';
 export function outcomeOf(it: MergeItem, c: Choice): Outcome {
@@ -347,10 +365,15 @@ export function notMerged(plan: Pick<MergePlan, 'items'>, choices: ReadonlyMap<s
   const used = usedChoices(plan, choices);
   const want = new Map(merged.blocks.map((b) => [b.id, b]));
   const have = new Map(now.blocks.map((b) => [b.id, b]));
+  // The paragraph before each: a move is there only at its place.
+  const before = (p: Project) => new Map(p.blocks.map((b, i) => [b.id, p.blocks[i - 1]?.id]));
+  const wantAt = before(merged);
+  const haveAt = before(now);
   return plan.items.filter((it) => {
     const w = want.get(it.id);
     const x = have.get(it.id);
     if (!w !== !x || (w && x && (w.type !== x.type || plain(w.text) !== plain(x.text)))) return true;
+    if (it.kind === 'move' && wantAt.get(it.id) !== haveAt.get(it.id)) return true;
     return outcomeOf(it, used.get(it.key)!) === 'alt' && !now.alts?.some((a) => a.b === it.id && plain(a.text) === plain(it.branch?.text ?? ''));
   });
 }
@@ -392,11 +415,14 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
     if (i >= 0) out.splice(i, 1);
     delete marks[id];
   };
+  // With its formatting and footnotes (#359): as an alternate saved by hand has them.
+  const branchMarks = groupMarks(plan.branch.textMarks);
   const alt = (b: Block) => {
     // The same version already among the paragraph's alternates (a branch merged again): not twice.
-    if (alts.some((a) => a.b === b.id && a.text === b.text && a.type === b.type)) return;
+    const fm = spansRecord(branchMarks.get(b.id), b.text.length);
+    if (alts.some((a) => a.b === b.id && a.text === b.text && a.type === b.type && sameSpans(a.fm, fm))) return;
     const o = alts.filter((a) => a.b === b.id).reduce((x, a) => Math.max(x, a.o + 1), 0);
-    alts.push({ id: newId(), b: b.id, type: b.type, text: b.text, at: now, o, src: { k: 'merge', l: plan.name } });
+    alts.push({ id: newId(), b: b.id, type: b.type, text: b.text, at: now, o, src: { k: 'merge', l: plan.name }, ...(fm ? { fm } : {}) });
   };
   // Removals and replacements first, then insertions in the main version's / branch's order.
   const insertMain: Block[] = [];

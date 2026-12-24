@@ -9,8 +9,9 @@ import 'fake-indexeddb/auto';
 const fake = win as unknown as { indexedDB?: IDBFactory; IDBKeyRange?: typeof IDBKeyRange };
 Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, IDBKeyRange: globalThis.IDBKeyRange ?? fake.IDBKeyRange });
 import type { BranchHost, StepSideLike } from '../src/branchview';
+import type { Choice, MergeItem } from '../src/branchmerge';
 import type { Block, Project } from '../src/types';
-const { BranchView } = await import('../src/branchview');
+const { BranchView, outcomeText } = await import('../src/branchview');
 const { makeBranch, rememberPlaces, findBranch, MERGED_BASE } = await import('../src/branches');
 const { getDoc } = await import('../src/local/db');
 const { newProject, normalizeProject } = await import('../src/types');
@@ -220,7 +221,21 @@ for (const how of [null, 'throw'] as const) {
   await mergeNow();
   eq('#580: „Obojí“ merged – the main text in the script, the branch\'s an alternate, the branch active', [main.blocks[1].text, alts(), findBranch(main, 'c1')?.state], [T, [['t1', 'Třetí ve větvi.']], 'active']);
   eq('#580: …and said so, never „je sloučená“', [/^Do scénáře se z větve „Vedlejší“ nic nedostalo/.test(said.at(-1) ?? ''), /panelu Alternativy/.test(said.at(-1) ?? ''), /je sloučená/.test(said.at(-1) ?? ''), /nearchivovala/.test(said.at(-1) ?? '')], [true, true, false, true]);
-  eq('#580: the base moved with the merge', (JSON.parse(files.get(k1)!) as Project).branch?.mt, findBranch(main, 'c1')?.m);
+  eq('#580: the base not moved, no merge time – the branch is not merged yet', [(JSON.parse(files.get(k1)!) as Project).branch?.mt, findBranch(main, 'c1')?.m], [undefined, undefined]);
+  sides.at(-1)!.undo();
+  sides.at(-1)!.redo();
+  eq('#580: …Zpět and Znovu keep its record', [findBranch(main, 'c1')?.state, alts()], ['active', [['t1', 'Třetí ve větvi.']]]);
+  await view.mergeRecord(findBranch(main, 'c1')!);
+  await settle();
+  eq('#580: merged again – the same change offered', [offered(), box().checked], [['conflict:t1'], false]);
+  pickRadio('branch');
+  await mergeNow();
+  eq('#580: …now taken: the branch\'s text in the script, archived, the base moved', [main.blocks[1].text, findBranch(main, 'c1')?.state, (JSON.parse(files.get(k1)!) as Project).branch?.mt === findBranch(main, 'c1')?.m, typeof findBranch(main, 'c1')?.m], ['Třetí ve větvi.', 'merged', true, 'number']);
+  await view.mergeRecord(findBranch(main, 'c1')!);
+  await settle();
+  eq('#580: nothing new in the branch – not archived by itself', [offered(), box().checked, /nic nepřevezme/.test(totals())], [[], false, true]);
+  await mergeNow();
+  eq('#580: …said so', /^Ve větvi „Vedlejší“ není nic nového ke sloučení\./.test(said.at(-1) ?? ''), true);
 
   await run('c2', edited, during);
   pickRadio('branch');
@@ -239,9 +254,9 @@ for (const how of [null, 'throw'] as const) {
   during(main);
   await mergeNow();
   pickRadio('main');
-  eq('#580: …stays ticked', [box().checked, offered()], [true, ['conflict:t1']]);
+  eq('#580: …stays ticked, the preview has the focus for its keys', [box().checked, offered(), doc.activeElement === item()], [true, ['conflict:t1'], true]);
   await mergeNow();
-  eq('#580: …and is done', [findBranch(main, 'c4')?.state, /Větev je archivovaná/.test(said.at(-1) ?? '')], ['merged', true]);
+  eq('#580: …and is done', [findBranch(main, 'c4')?.state, /Větev je archivovaná/.test(said.at(-1) ?? '')], ['archived', true]);
 
   // One of the changes taken, the other an alternate.
   await run('c5', (b) => (edited(b), void (b.blocks[2].text = 'Čtvrtý ve větvi.')));
@@ -273,6 +288,70 @@ for (const how of [null, 'throw'] as const) {
     sides.at(-1)!.undo();
     sides.at(-1)!.redo();
     eq(`#580: …Zpět and Znovu keep it so (${id})`, [findBranch(main, id)?.state, findBranch(main, id)?.m], ['active', undefined]);
+  }
+
+  // The merge breaks off in the middle: said, the branch as it was.
+  {
+    await run('c9', edited, during);
+    pickRadio('branch');
+    const quiet = console.error;
+    console.error = () => undefined;
+    host.applyMerged = (p, side) => {
+      apply(p, side);
+      throw new Error('kreslení');
+    };
+    await mergeNow();
+    host.applyMerged = apply;
+    console.error = quiet;
+    eq('#580: an error while applying – said, not merged, not archived', [/se nepovedlo celé\. Větev se neoznačila/.test(said.at(-1) ?? ''), findBranch(main, 'c9')?.state, findBranch(main, 'c9')?.m], [true, 'active', undefined]);
+  }
+  // „Zrušit“ while the version before is being saved; a key held down.
+  {
+    await run('c10', edited);
+    const keep = host.keepVersion;
+    host.keepVersion = async () => (doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close(), true);
+    pickRadio('branch');
+    await mergeNow();
+    host.keepVersion = keep;
+    eq('#580: closed while the version is saved – nothing merged', [main.blocks[1].text, findBranch(main, 'c10')?.state], ['Třetí od kolegy.', 'active']);
+    await view.mergeRecord(findBranch(main, 'c10')!);
+    await settle();
+    pickRadio('branch');
+    item().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true, bubbles: true }));
+    await settle();
+    eq('#580: Ctrl+Enter held down does not merge', main.blocks[1].text, 'Třetí od kolegy.');
+    item().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    await settle();
+    eq('#580: …pressed does', main.blocks[1].text, 'Třetí ve větvi.');
+  }
+  // The sentences of the other kinds of changes.
+  {
+    const a = B('x', 'action', 'Text.');
+    const long = 'a'.repeat(300);
+    const T2 = (it: object, c: Choice) => outcomeText({ key: 'k', id: 'x', scene: '', ...it } as MergeItem, c);
+    eq('#580: the sentences', [
+      T2({ kind: 'move', main: a, branch: a }, 'accept'),
+      T2({ kind: 'move', main: a, branch: a }, 'reject'),
+      T2({ kind: 'del', main: a }, 'accept'),
+      T2({ kind: 'add', branch: a }, 'reject'),
+      T2({ kind: 'conflict', conflict: 'mainDeleted', branch: a }, 'both'),
+      T2({ kind: 'conflict', conflict: 'branchDeleted', main: a }, 'both'),
+      T2({ kind: 'conflict', conflict: 'both', main: a, branch: { ...a, type: 'dialogue' } }, 'both'),
+      T2({ kind: 'chg', main: a, branch: { ...a, synopsis: 'S', color: 'red' } }, 'reject'),
+      T2({ kind: 'add', branch: B('x', 'image', '') }, 'accept'),
+      T2({ kind: 'chg', main: B('x', 'action', `${long}1`), branch: B('x', 'action', `${long}2`) }, 'accept'),
+    ], [
+      'Ve scénáři bude na místě podle větve.',
+      'Ve scénáři zůstane na místě podle hlavní verze.',
+      'Ve scénáři odstavec nebude.',
+      'Ve scénáři odstavec nebude.',
+      'Ve scénáři odstavec nebude. Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: „Text.“',
+      'Ve scénáři bude: „Text.“',
+      'Ve scénáři bude: „Text.“ (typ Akce). Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: „Text.“ (typ Dialog).',
+      'Ve scénáři bude: „Text.“ Podle hlavní verze bude i: synopse, barva.',
+      'Ve scénáři bude: obrázek bez popisku.',
+      `Ve scénáři bude: „${long}2“.`,
+    ]);
   }
 
   // A text too long for an alternate would be cut: refused, nothing merged.

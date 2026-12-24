@@ -94,6 +94,13 @@ const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
   const arch = recordMergedBranch(p, { id: 'b3', name: 'Novější', at: 2000 }, true, 8000);
   eq('merged and archived: a known branch becomes merged', [p.branches!.find((x) => x.id === 'b3')!.state, p.branches!.find((x) => x.id === 'b3')!.m], ['merged', 8000]);
   eq('…undone: back as it was before', [applyBranchStep(p, arch!, 'undo'), p.branches!.find((x) => x.id === 'b3')!.state, p.branches!.find((x) => x.id === 'b3')!.m], ['applied', 'active', 7000]);
+  // #580: a merge that left some of the branch out of the script: no merge time; archived by hand = „archived“.
+  const q = clone(p);
+  eq('#580: nothing whole, not archived: the record stays as it is', [recordMergedBranch(q, { id: 'b3', name: 'Novější', at: 2000 }, false, 8500, false), JSON.stringify(q.branches) === JSON.stringify(p.branches)], [null, true]);
+  recordMergedBranch(q, { id: 'b3', name: 'Novější', at: 2000 }, true, 8500, false);
+  eq('#580: …archived by hand: archived, the earlier merge time stays', [q.branches!.find((x) => x.id === 'b3')!.state, q.branches!.find((x) => x.id === 'b3')!.m], ['archived', 7000]);
+  recordMergedBranch(q, { id: 'by', name: 'Cizí', at: 20 }, false, 8600, false);
+  eq('#580: …a branch not known: active, no merge time', q.branches!.find((x) => x.id === 'by'), { id: 'by', name: 'Cizí', at: 20, state: 'active', st: 8600 });
   // #507: the first merge of a branch, then its record through the shared document (fields sorted, the id last).
   const first = recordMergedBranch(p, { id: 'b1', name: 'Varianta konce', at: 1000 }, true, 9000);
   const docOrder = (r: BranchRecord) => ({ ...Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'id').sort(([a], [b]) => a.localeCompare(b))), id: r.id }) as unknown as BranchRecord;

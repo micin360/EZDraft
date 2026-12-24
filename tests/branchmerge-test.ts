@@ -3,7 +3,7 @@
 // as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
 // or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
 // and its branch records never lost; nothing of the branch's link comes along.
-import { applyMerge, choicesOf, defaultChoice, itemsSummary, notMerged, otherChanges, outcomeOf, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, otherChanges, outcomeOf, planMerge, usedChoices, type Choice, type MergePlan } from '../src/branchmerge';
 import { findMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, type Block, type Project } from '../src/types';
 
@@ -340,6 +340,37 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('#580: another type', missing({ 'conflict:d1': 'branch' }, (p) => void (p.blocks.find((x) => x.id === 'd1')!.type = 'action')), ['conflict:d1']);
   eq('#580: the alternate missing', missing({}, (p) => void (p.alts = [])), ['conflict:d1']);
   eq('#580: a deleted paragraph still there', missing({}, (p) => void p.blocks.push(B('a3', 'action', 'Prší.'))), ['del:a3']);
+  eq('#580: an alternate keeps the branch\'s formatting and footnotes', (() => {
+    const fb = clone(br);
+    fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }, { blockId: 'd1', start: 3, end: 5, kind: 'footnote', note: { id: 'n1', text: 'Pozn.' } }];
+    return applyMerge(plan(b0, main, fb), new Map(), 1000, () => 'alt-new').alts?.[0]?.fm;
+  })(), [{ s: 0, e: 2, k: 'bold' }, { s: 3, e: 5, k: 'footnote', n: { id: 'n1', text: 'Pozn.' } }]);
+  {
+    const mv = clone(b0);
+    mv.blocks.push(mv.blocks.splice(1, 1)[0]);
+    const pm = plan(b0, clone(b0), mv);
+    const merged = applyMerge(pm, new Map());
+    eq('#580: a move – at its place, and not', [pm.items.map((x) => x.kind), notMerged(pm, new Map(), merged, clone(merged)).length, notMerged(pm, new Map(), merged, b0).length], [['move'], 0, 1]);
+    const pics = [clone(b0), clone(b0)];
+    pics.forEach((p, i) => p.blocks.push({ id: 'i1', type: 'image', text: '', img: { src: i ? 's:bbb' : 's:aaa', w: 10, h: 10 } }));
+    eq('#580: a picture changed in the branch is listed', kinds(plan(pics[0], clone(pics[0]), pics[1])), ['chg:i1']);
+  }
+  {
+    // The plan made again after a change of the main version: the same decision, also over a change / a conflict.
+    const b1 = clone(b0);
+    set(b1, 'd1', 'Je tu snad někdo? Haló, ozvěte se.');
+    const chg = plan(b0, clone(b0), b1);
+    const con = plan(b0, main, b1);
+    const kept = (pl: MergePlan, k: string, c: Choice) => [...keptChoices(pl, new Map([[k, c]]))];
+    eq('#580: choices kept over a plan made again', [kept(con, 'conflict:d1', 'branch'), kept(con, 'chg:d1', 'reject'), kept(con, 'chg:d1', 'accept'), kept(chg, 'conflict:d1', 'main'), kept(chg, 'conflict:d1', 'both'), kept(chg, 'chg:d1', 'reject')], [
+      [['conflict:d1', 'branch']],
+      [['conflict:d1', 'main']],
+      [],
+      [['chg:d1', 'reject']],
+      [],
+      [['chg:d1', 'reject']],
+    ]);
+  }
   eq('#580: the paragraph gone', missing({}, (p) => void (p.blocks = p.blocks.filter((x) => x.id !== 'd1'))), ['conflict:d1']);
 }
 
@@ -355,6 +386,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('…only the new part rejected: the whole paragraph back, once', pick(pl, { 'add:d9': 'reject' }).blocks, b0.blocks);
   eq('…only the shortened part rejected: the same', pick(pl, { 'chg:d1': 'reject' }).blocks, b0.blocks);
   eq('#580: the choice used is one for the whole group', [...usedChoices(pl, new Map<string, Choice>([['add:d9', 'reject']]))], [['chg:d1', 'reject'], ['add:d9', 'reject']]);
+
+  eq('#580: …also after the plan is made again', [...keptChoices(pl, new Map<string, Choice>([['add:d9', 'reject'], ['chg:d1', 'accept']]))], [['chg:d1', 'reject'], ['add:d9', 'reject']]);
 
   const bj = clone(b0);
   set(bj, 'd1', 'Je tu někdo? Haló, ozvěte se. Nikdo neodpovídá.');
