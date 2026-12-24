@@ -30,7 +30,7 @@ import { type Alt, ALT_TEXT_MAX, CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
-import { carryNote, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
+import { carryNote, type CharRun, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
 import { attrsFormat, readSpans } from './textfmt';
 
 /** The document's map of what the deletions of paragraphs knew. */
@@ -707,11 +707,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * Written here (`was` -> `text`) into a paragraph where a collaborator took in an alternate meanwhile, not shown here
-   * yet: the words belong to the version it put away. false = that was not so (or it is nowhere).
+   * yet: the words belong to the version it put away. `chars` = the characters shown here. false = that was not so (or
+   * it is nowhere).
    */
-  const typedAway = (m: Y.Map<unknown>, id: string, was: string, text: string, spans: readonly Span[] | undefined): boolean => {
+  const typedAway = (m: Y.Map<unknown>, id: string, was: string, text: string, spans: readonly Span[] | undefined, chars: readonly CharRun[] | undefined): boolean => {
     const yt = m.get('text');
-    if (!(yt instanceof Y.Text) || yt.toString() === was || !switchOn(m) || text.length > ALT_TEXT_MAX) return false;
+    if (!(yt instanceof Y.Text) || !chars?.length || text.length > ALT_TEXT_MAX || !switchOn(m)) return false;
+    // (Any of them there: it is the text shown.)
+    if (itemsOf(yt).some((it) => chars.some(([c, from, len]) => c === it.id.client && from < it.id.clock + it.length && it.id.clock < from + len))) return false;
     const alts = doc.getMap<string>('alt');
     const find = () => {
       const put = new Set([...(byId.get(id) ?? [])].map((key) => known.get(key)?.e?.s?.p));

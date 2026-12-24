@@ -1355,7 +1355,7 @@ export class SyncEngine {
           paras!.back(b.id, yt, sw.taken.id);
           this.moveChars(b, yt, shadow, 0);
           this.shadowText.set(b.id, b.text);
-        } else if (shadow !== b.text && !writtenOver(shadow, b.text) && paras?.typedAway(m, b.id, shadow, b.text, spans)) {
+        } else if (shadow !== b.text && !writtenOver(shadow, b.text) && paras?.typedAway(m, b.id, shadow, b.text, spans, this.shadowFmt.get(b.id)?.r)) {
           // (A collaborator's alternate is there, not shown yet: the next read shows it, these words are among the alternates.)
           this.edited = true;
           this.shadowText.set(b.id, b.text);
