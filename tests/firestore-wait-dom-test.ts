@@ -820,13 +820,15 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   }
 
   // Sharing ended: while the project is being left (nothing sent yet), and while its copy is being deleted.
-  for (const [when, at] of [['while leaving', 1], ['while deleting', 3], ['before its deletion is confirmed', 4]] as const) {
+  // (`seen`: the other account may open the project too, so the server refuses it only the writes.)
+  for (const [when, at, seen] of [['while leaving', 1, true], ['while deleting', 3, false], ['while deleting, refused', 3, true], ['before its deletion is confirmed', 4, false]] as const) {
     await begin(true);
     const pid = open.share!.pid;
+    if (seen) store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), link: 'view' });
     const gone = at === 4; // the last request was sent under the first account: it goes through
     if (!gone) net.how = 'silent';
     let n = 0;
-    commitHook.fn = (_n, paths) => (gone && paths.includes(`projects/${pid}`) && ++n === 2 ? 'hang' : 'ok');
+    commitHook.fn = (_n, paths) => (gone && paths.includes(`projects/${pid}`) && ++n === 2 ? 'hang' : at === 3 && seen && auth.uid !== ME.uid ? 'denied' : 'ok');
     const p = ctrl.stopSharing();
     await secs(at);
     sign(JINY);
@@ -930,6 +932,41 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     await go(ctrl.reconnect());
     await go(ctrl.stopSharing());
   }
+  {
+    // Leaving a project that is open: another account before its session ended – nothing is sent.
+    await begin();
+    await go(ctrl.openCloud(BY_MAIL));
+    net.how = 'silent';
+    const p = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
+    await secs(1);
+    sign(JINY);
+    answer();
+    eq('open project left, another account while it closes: nothing sent', [/Účet se mezitím změnil/.test(await go(p)), joined(BY_MAIL)], [true, [ME.email]]);
+    // Asked on the Projects page only while the account is the one that chose it.
+    await begin();
+    await go(hub.show());
+    document.querySelector<HTMLButtonElement>('button[aria-label="Další akce – Podle e-mailu"]')!.click();
+    [...document.querySelectorAll<HTMLElement>('.ctx-item')].find((b) => /Opustit projekt/.test(b.textContent ?? ''))!.click();
+    sign(JINY);
+    await secs(3);
+    eq('project left, another account before the question: never asked', [asks.length, joined(BY_MAIL)], [0, [ME.email]]);
+    hub.hide();
+    // Another project opened from a shared one: which one to come back to is nothing to the other account.
+    await begin();
+    await go(ctrl.openCloud(LINKED));
+    net.how = 'silent';
+    const s = ctrl.leaveForSwitch();
+    await secs(1);
+    sign(JINY);
+    answer();
+    await go(s);
+    eq('switched from a shared project, another account meanwhile: not offered to it', ctrl.pendingShared, null);
+    // Not to be opened after all (the project shown is not shared any more): nothing left said.
+    await begin();
+    const not = await go(ctrl.openCloud(LINKED, true));
+    await secs(5);
+    eq('opening given up before it starts: nothing left said', [not, says()], [false, '']);
+  }
   // An opening replaced by a newer one while the project open before is being left: its line doesn't stay (#597).
   await begin();
   store.set(`teams/${INVITED}`, { ...store.get(`teams/${INVITED}`), joined: [ME.email] });
@@ -938,15 +975,15 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   const older = ctrl.openCloud(LINKED);
   await secs(1);
   const newer = ctrl.openCloud(INVITED);
+  const early: number[] = [];
   const lines: number[] = [];
-  for (let i = 0; i < 20; i++) {
-    await secs(0.25);
-    lines.push(document.querySelectorAll('.cloud-wait > *').length);
-  }
+  const t0 = clock.now();
+  // Looked at after every timer: not even for a moment.
+  await go(new Promise<void>((r) => void setTimeout(r, 5000)), () => (clock.now() - t0 < 2000 ? early : lines).push(document.querySelectorAll('.cloud-wait > *').length));
   answer();
   const got = [await go(older), await go(newer)];
   await secs(5);
-  eq('an opening replaced by a newer one: only the newer one says what it waits for, after its own 2 s', [lines.slice(0, 7), Math.max(...lines), lines.at(-1)], [[0, 0, 0, 0, 0, 0, 0], 1, 1]);
+  eq('an opening replaced by a newer one: only the newer one says what it waits for, after its own 2 s', [early.length > 0, Math.max(...early), Math.max(...lines), lines.at(-1)], [true, 0, 1, 1]);
   eq('… and only the newer one opens, nothing left said', [got, (ctrl as unknown as { info: { pid: string } | null }).info?.pid, says()], [[false, true], INVITED, '']);
   await go(ctrl.leave());
 }
