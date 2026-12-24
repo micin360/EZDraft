@@ -2,6 +2,8 @@ mod crashlog;
 mod libraries;
 mod localfile;
 mod mt;
+#[cfg(desktop)]
+mod place;
 mod reveal;
 mod secrets;
 mod updates;
@@ -68,7 +70,7 @@ pub fn run() {
         {
             if let Some(win) = app.get_webview_window(windows::MAIN) {
                 fit_to_work_area(&win);
-                reveal::prepare(&win);
+                reveal::prepare(&win, false);
             }
             // `tauri dev` runs no installer: the scheme registered for this build (Windows, for the current user).
             #[cfg(debug_assertions)]
@@ -117,7 +119,7 @@ fn fit_to_work_area<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
         let frame_h = outer.height.saturating_sub(inner.height);
         let w = outer.width.min(max_w);
         let h = outer.height.min(max_h);
-        let _ = win.set_size(tauri::PhysicalSize::new(w.saturating_sub(frame_w), h.saturating_sub(frame_h)));
+        place::set_inner(win, tauri::PhysicalSize::new(w.saturating_sub(frame_w), h.saturating_sub(frame_h)), monitor.scale_factor());
         let _ = win.set_position(tauri::PhysicalPosition::new(
             area.position.x + ((area.size.width.saturating_sub(w)) / 2) as i32,
             area.position.y + ((area.size.height.saturating_sub(h)) / 2) as i32,
@@ -477,7 +479,7 @@ fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::Sta
 
 /// Nové okno (Ctrl+Shift+N): a further window with the Hub – or with `file` (an absolute path of one of the
 /// app's types; opened there as from Otevřít…, nothing granted) – or a window of the last run with its `backup`
-/// (#369), a step from this one. Async: building a
+/// (#369), next to this one. Async: building a
 /// window in a synchronous command blocks the app on Windows.
 #[tauri::command]
 async fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>, file: Option<String>, backup: Option<String>) -> Result<(), String> {
