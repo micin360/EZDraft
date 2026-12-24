@@ -385,6 +385,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     set(rb, 'a1', 'Petr jde.');
     rb.revisions.marks = { a1: { set: 1 }, s1: { set: 1 } } as unknown as typeof rb.revisions.marks;
     eq('#580: revision marks of the next base', Object.keys(partBase(b0, rb).revisions.marks), ['s1']);
+    const rm = clone(b0);
+    rm.revisions.marks = { s2: { set: 1 } } as unknown as typeof rm.revisions.marks;
+    eq('#580: …one the branch cleared is gone', Object.keys(partBase(rm, rb).revisions.marks), ['s1']);
     // The base after a merge that left the script out: only the script is offered again.
     const next = partBase(b0, fb);
     eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);
@@ -410,6 +413,11 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     sb.meta.title = 'Jiný název';
     const un2 = planAgain(b1, clone(b1), sb, 'V', 'undone', false);
     eq('#580: …also when other parts are left out', [un2.ask, (applyMerge(un2.plan, new Map()).alts ?? []).map((x) => x.id), un2.plan.result.meta.title === b1.meta.title], [['Titulní strana a údaje projektu'], ['x2'], true]);
+    // The branch's first alternate, the merge undone, the other parts left out: it still comes with the script.
+    const fa = clone(b0);
+    fa.alts = [{ id: 'x9', b: 'a1', type: 'action', text: 'Nová.', at: 1, o: 0 }];
+    fa.meta.title = 'Jiný název';
+    eq('#580: undone – the branch\'s first alternate comes', planAgain(b0, clone(b0), fa, 'V', 'undone', false).plan.result.alts?.map((x) => x.id), ['x9']);
     eq('#580: not written – alternates are asked about too', planAgain(b1, clone(b1), sw, 'V', 'unwritten', false).ask, ['Alternativy odstavců']);
   }
   {
@@ -418,6 +426,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     cb.chat = [{ id: 'c1', at: 1, by: 'A', text: 'Ahoj' }] as unknown as Project['chat'];
     const pc = plan(b0, clone(b0), cb);
     eq('#580: a branch\'s chat is not merged and not named', [pc.other, pc.result.chat ?? []], [[], []]);
+    const cm = clone(b0);
+    cm.chat = [{ id: 'c2', at: 2, by: 'B', text: 'Tady.' }] as unknown as Project['chat'];
+    eq('#580: …the main version\'s chat stays as it is', plan(b0, clone(cm), cb).result.chat, cm.chat);
     const src = readFileSync('src/main.ts', 'utf8');
     const from = src.indexOf('function applyFromPanel(');
     const body = src.slice(from, src.indexOf('\nfunction ', from + 10));

@@ -3,6 +3,7 @@
 // merged again; Zpět, the other parts changed and merged again) × who changed the other parts of the project.
 // No text and no item goes away or comes back without the choice or a question, a merge is said to be done and its
 // branch archived only when it is so, and the same merge again changes nothing. The real BranchView, a fake host.
+// Run in parts by tests/branchmatrix-<n>-dom-test.ts (each its own process), so that none takes long.
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { win } from './dom-setup';
 import 'fake-indexeddb/auto';
@@ -196,100 +197,105 @@ const check = (row: string, what: string, a: unknown, b: unknown) => {
   if (JSON.stringify(a) !== JSON.stringify(b)) failed.push(`${row}: ${what}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
 };
 
-for (const h of [...CORE, ...MORE])
-  for (const v of [...CORE, ...MORE])
-    for (const c of PICKS)
-      for (const written of [true, false])
-        for (const after of AFTER)
-          for (const who of MORE.includes(h) || MORE.includes(v) ? (['obě'] as const) : WHO) {
-            const row = `hlavní ${h.name} × větev ${v.name} × ${c} × soubor ${written ? 'přepsaný' : 'nepřepsaný'} × ${after} × ostatní ${who}`;
-            const id = `m${n++}`;
-            main = newProject([B('s', 'scene', 'INT. BYT - DEN'), B('p', 'action', 'První.'), B('x', 'action', 'Odstavec.'), B('q', 'action', 'Poslední.')]);
-            main.bible.entities = [E('spolu', 'Jméno'), E('dH', 'Smaže hlavní'), E('dV', 'Smaže větev')];
-            main = normalizeProject(main);
-            main.branches = [{ id, name: 'V', at: 1, state: 'active', st: 1 }];
-            const made = await makeBranch(main, { id, name: 'V', at: 1 }, 'Film');
-            if ('error' in made) throw new Error(made.error);
-            const br = normalizeProject(clone(made));
-            edit(br, v, 'V');
-            if (who === 'větev' || who === 'obě') editOther(br, 'V');
-            edit(main, h, 'H');
-            if (who === 'hlavní' || who === 'obě') editOther(main, 'H');
-            main = normalizeProject(main);
-            file = JSON.stringify(br);
-            elsewhere = !written;
-            const start = clone(main);
-            const bibleBefore = bible(main);
-
-            // ---- the merge
-            const want = wanted(main, h, v, c);
-            const how = want.how;
-            const line = (p: Project) => (want.anyOrder ? script(p).sort() : script(p));
-            const wantLine = want.anyOrder ? [...want.blocks].sort() : want.blocks;
-            const byBranch = who === 'větev' || who === 'obě';
-            const first = await merge(c);
-            check(row, '1. scénář', line(main), wantLine);
-            check(row, '1. alternativy', altsOf(main), want.alts);
-            const wantBible = byBranch
-              ? [...bibleBefore.filter((x) => !x.startsWith('dV=') && !x.startsWith('spolu=')), 'eV=Přidaná V', who === 'obě' ? 'spolu=Jméno H' : 'spolu=Jméno V'].sort()
-              : bibleBefore;
-            check(row, '1. ostatní části', bible(main), wantBible);
-            check(row, '1. dotaz na ostatní části', first.asked, false);
-            if (who === 'obě') check(row, '1. konflikt ostatních částí zapsaný', (main.mergeConflicts ?? []).some((x) => x.other === 'Jméno V'), true);
-            // Both moved it: the place is the merge's, a line of the preview only when it differs from the main version's.
-            const sure = !(h.move && v.move && h.move !== v.move);
-            const whole = how === null ? byBranch : how === 'script';
-            const state = () => findBranch(main, id)!.state;
-            if (sure) {
-              check(row, '1. archivace', state(), whole ? 'merged' : 'active');
-              check(row, '1. „je sloučená“ jen s textem větve ve scénáři', /je sloučená/.test(said), how === 'script' || (how === 'alt' && /je sloučená/.test(said) && /jen jako alternativa/.test(said)));
-            }
-
-            // ---- what came after
-            if (after.startsWith('Zpět')) {
-              // As the editor does: the script, its formatting and the step's own data; the other parts stay.
-              main.blocks = clone(before.blocks);
-              if (before.textMarks) main.textMarks = clone(before.textMarks);
-              else delete main.textMarks;
-              main.revisions.marks = clone(before.revisions.marks);
-              side!.undo();
-              check(row, 'Zpět: scénář', [script(main), altsOf(main), state()], [script(start), altsOf(start), 'active']);
-            }
-            if (after !== 'znovu hned') {
-              // Deleted what the branch brought, returned what it deleted, renamed the shared one again.
-              const e = main.bible.entities.filter((x) => x.id !== 'eV');
-              if (!e.some((x) => x.id === 'dV')) e.push(E('dV', 'Smaže větev'));
-              e.find((x) => x.id === 'spolu')!.name = 'Jméno potom';
-              main.bible.entities = e;
+export async function runPart(part: number, of: number): Promise<never> {
+  let k = 0;
+  for (const h of [...CORE, ...MORE])
+    for (const v of [...CORE, ...MORE])
+      for (const c of PICKS) {
+        if (k++ % of !== part) continue;
+        for (const written of [true, false])
+          for (const after of AFTER)
+            for (const who of MORE.includes(h) || MORE.includes(v) ? (['obě'] as const) : WHO) {
+              const row = `hlavní ${h.name} × větev ${v.name} × ${c} × soubor ${written ? 'přepsaný' : 'nepřepsaný'} × ${after} × ostatní ${who}`;
+              const id = `m${n++}`;
+              main = newProject([B('s', 'scene', 'INT. BYT - DEN'), B('p', 'action', 'První.'), B('x', 'action', 'Odstavec.'), B('q', 'action', 'Poslední.')]);
+              main.bible.entities = [E('spolu', 'Jméno'), E('dH', 'Smaže hlavní'), E('dV', 'Smaže větev')];
               main = normalizeProject(main);
+              main.branches = [{ id, name: 'V', at: 1, state: 'active', st: 1 }];
+              const made = await makeBranch(main, { id, name: 'V', at: 1 }, 'Film');
+              if ('error' in made) throw new Error(made.error);
+              const br = normalizeProject(clone(made));
+              edit(br, v, 'V');
+              if (who === 'větev' || who === 'obě') editOther(br, 'V');
+              edit(main, h, 'H');
+              if (who === 'hlavní' || who === 'obě') editOther(main, 'H');
+              main = normalizeProject(main);
+              file = JSON.stringify(br);
+              elsewhere = !written;
+              const start = clone(main);
+              const bibleBefore = bible(main);
+
+              // ---- the merge
+              const want = wanted(main, h, v, c);
+              const how = want.how;
+              const line = (p: Project) => (want.anyOrder ? script(p).sort() : script(p));
+              const wantLine = want.anyOrder ? [...want.blocks].sort() : want.blocks;
+              const byBranch = who === 'větev' || who === 'obě';
+              const first = await merge(c);
+              check(row, '1. scénář', line(main), wantLine);
+              check(row, '1. alternativy', altsOf(main), want.alts);
+              const wantBible = byBranch
+                ? [...bibleBefore.filter((x) => !x.startsWith('dV=') && !x.startsWith('spolu=')), 'eV=Přidaná V', who === 'obě' ? 'spolu=Jméno H' : 'spolu=Jméno V'].sort()
+                : bibleBefore;
+              check(row, '1. ostatní části', bible(main), wantBible);
+              check(row, '1. dotaz na ostatní části', first.asked, false);
+              if (who === 'obě') check(row, '1. konflikt ostatních částí zapsaný', (main.mergeConflicts ?? []).some((x) => x.other === 'Jméno V'), true);
+              // Both moved it: the place is the merge's, a line of the preview only when it differs from the main version's.
+              const sure = !(h.move && v.move && h.move !== v.move);
+              const whole = how === null ? byBranch : how === 'script';
+              const state = () => findBranch(main, id)!.state;
+              if (sure) {
+                check(row, '1. archivace', state(), whole ? 'merged' : 'active');
+                check(row, '1. „je sloučená“ jen s textem větve ve scénáři', /je sloučená/.test(said), how === 'script' || (how === 'alt' && /je sloučená/.test(said) && /jen jako alternativa/.test(said)));
+              }
+
+              // ---- what came after
+              if (after.startsWith('Zpět')) {
+                // As the editor does: the script, its formatting and the step's own data; the other parts stay.
+                main.blocks = clone(before.blocks);
+                if (before.textMarks) main.textMarks = clone(before.textMarks);
+                else delete main.textMarks;
+                main.revisions.marks = clone(before.revisions.marks);
+                side!.undo();
+                check(row, 'Zpět: scénář', [script(main), altsOf(main), state()], [script(start), altsOf(start), 'active']);
+              }
+              if (after !== 'znovu hned') {
+                // Deleted what the branch brought, returned what it deleted, renamed the shared one again.
+                const e = main.bible.entities.filter((x) => x.id !== 'eV');
+                if (!e.some((x) => x.id === 'dV')) e.push(E('dV', 'Smaže větev'));
+                e.find((x) => x.id === 'spolu')!.name = 'Jméno potom';
+                main.bible.entities = e;
+                main = normalizeProject(main);
+              }
+              const mid = clone(main);
+              await tick(2); // a later merge time
+
+              // ---- merged again with the same choice
+              const second = await merge(c);
+              // Asked when the other parts would change the project again and its base does not know they were merged.
+              if (after !== 'znovu hned' && byBranch) check(row, '2. dotaz na ostatní části', second.asked, !written || after.startsWith('Zpět'));
+              if (after === 'znovu hned') check(row, '2. totéž sloučení nic nezmění', content(main), content(mid));
+              check(row, '2. scénář', line(main), wantLine);
+              check(row, '2. alternativy', altsOf(main), want.alts);
+              check(row, '2. ostatní části beze změny', bible(main), bible(mid));
+              const twice = clone(main);
+              await tick(2); // a later merge time
+
+              // ---- and once more
+              await merge(c);
+              check(row, '3. další sloučení nic nezmění', content(main), content(twice));
             }
-            const mid = clone(main);
-            await tick(2); // a later merge time
+      }
 
-            // ---- merged again with the same choice
-            const second = await merge(c);
-            // Asked when the other parts would change the project again and its base does not know they were merged.
-            if (after !== 'znovu hned' && byBranch) check(row, '2. dotaz na ostatní části', second.asked, !written || after.startsWith('Zpět'));
-            if (after === 'znovu hned') check(row, '2. totéž sloučení nic nezmění', content(main), content(mid));
-            check(row, '2. scénář', line(main), wantLine);
-            check(row, '2. alternativy', altsOf(main), want.alts);
-            check(row, '2. ostatní části beze změny', bible(main), bible(mid));
-            const twice = clone(main);
-            await tick(2); // a later merge time
-
-            // ---- and once more
-            await merge(c);
-            check(row, '3. další sloučení nic nezmění', content(main), content(twice));
-          }
-
-console.log(`${n} kombinací`);
-// One line for every kind of failure: what the versions did, the choice and the check, how many rows, the first one.
-const kinds = new Map<string, string[]>();
-for (const f of failed) {
-  const [h, v, c] = f.split(' × ');
-  const k = `${h} × ${v} × ${c}: ${f.split('\n')[0].split(': ').slice(1).join(': ')}`;
-  kinds.set(k, [...(kinds.get(k) ?? []), f]);
+  console.log(`${n} kombinací`);
+  // One line for every kind of failure: what the versions did, the choice and the check, how many rows, the first one.
+  const kinds = new Map<string, string[]>();
+  for (const f of failed) {
+    const [h, v, c] = f.split(' × ');
+    const k = `${h} × ${v} × ${c}: ${f.split('\n')[0].split(': ').slice(1).join(': ')}`;
+    kinds.set(k, [...(kinds.get(k) ?? []), f]);
+  }
+  for (const [k, l] of kinds) console.log(`FAIL ${k} (${l.length}×) – ${l[0]}`);
+  console.log(failed.length ? `\n${failed.length} FAILED` : `OK   ${n} kombinací sloučení větve\n\nALL PASSED`);
+  process.exit(failed.length ? 1 : 0);
 }
-for (const [k, l] of kinds) console.log(`FAIL ${k} (${l.length}×) – ${l[0]}`);
-console.log(failed.length ? `\n${failed.length} FAILED` : `OK   ${n} kombinací sloučení větve\n\nALL PASSED`);
-process.exit(failed.length ? 1 : 0);

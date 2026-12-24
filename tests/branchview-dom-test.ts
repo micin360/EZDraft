@@ -338,6 +338,53 @@ for (const how of [null, 'throw'] as const) {
       await mergeNow();
       eq(`#580: ${how} – it does not come back`, has(), false);
     }
+    // Another part would be asked about after a colleague's change: the tick was not for it.
+    await view.mergeRecord(findBranch(main, 'c15')!);
+    await settle();
+    again()!.click();
+    main.blocks[1].text = 'Kolega.';
+    {
+      const b15 = JSON.parse(files.get('local:/projekty/c15.aidraft.json')!) as Project;
+      eq('#580: the branch names only the Bible', [again()!.checked, /: Bible\./.test(again()!.parentElement!.textContent ?? ''), b15.meta.title === main.meta.title], [true, true, true]);
+    }
+    await mergeNow();
+    eq('#580: the same parts – the tick stays', again()?.checked, true);
+    doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
+    {
+      const key = 'local:/projekty/c15.aidraft.json';
+      const b15 = JSON.parse(files.get(key)!) as Project;
+      b15.meta.title = 'Název z větve';
+      files.set(key, JSON.stringify(b15));
+      const old = main.meta.title;
+      main.meta.title = 'Název z větve';
+      await view.mergeRecord(findBranch(main, 'c15')!);
+      await settle();
+      again()!.click();
+      main.meta.title = old;
+      await mergeNow();
+      eq('#580: another part to ask about – asked again, not ticked', [again()?.checked, /Titulní strana/.test(again()?.parentElement?.textContent ?? '')], [false, true]);
+      doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
+    }
+    // A choice clicked while the merge is running changes nothing.
+    {
+      await run('c16', edited);
+      pickRadio('branch');
+      const kv = host.keepVersion;
+      let at: boolean | undefined;
+      host.keepVersion = async () => (pickRadio('main'), (at = item().querySelector<HTMLInputElement>('input[value="branch"]')!.checked), true);
+      await mergeNow();
+      host.keepVersion = kv;
+      eq('#580: a choice clicked while merging – not taken, not shown', [at, main.blocks[1].text], [true, 'Třetí ve větvi.']);
+    }
+    // Deleted in the main version, „Obojí“: the message says where the alternate is.
+    await run('c17', edited);
+    doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
+    main.blocks = main.blocks.filter((x) => x.id !== 't1');
+    await view.mergeRecord(findBranch(main, 'c17')!);
+    await settle();
+    pickRadio('both');
+    await mergeNow();
+    eq('#580: the alternate of a deleted paragraph – where it is said', [/v části Bez odstavce/.test(said.at(-1) ?? ''), alts()], [true, [['t1', 'Třetí ve větvi.']]]);
     // A click while the merge is running: the box shows what is used.
     await view.mergeRecord(findBranch(main, 'c15')!);
     await settle();
