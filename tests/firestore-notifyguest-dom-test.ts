@@ -16,6 +16,7 @@ let fails = 0;
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // fake-indexeddb puts itself on `window` (the DOM's); Dexie looks for it on globalThis.
 for (const k of ['indexedDB', 'IDBKeyRange']) (globalThis as unknown as Record<string, unknown>)[k] ??= (window as unknown as Record<string, unknown>)[k];
+Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true }); // Node's has none
 window.alert = (m?: unknown) => {
   fails++;
   console.log(`FAIL ALERT ${String(m).replaceAll('\n', ' | ')}`);
