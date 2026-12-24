@@ -33,7 +33,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
-import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './scenes';
+import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -61,6 +61,8 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
+import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
@@ -81,7 +83,7 @@ import { BranchView } from './branchview';
 import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
-import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
+import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -92,6 +94,8 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
+import { clearDrafts, goneDrafts } from './thread';
+import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -318,6 +322,11 @@ const footnotes = new FootnoteBubble({
   showScript: () => {
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
+  // After the collaborator's change is applied whole (the footnotes are read with the script).
+  lost: (...a) => {
+    const p = state.project;
+    setTimeout(() => state.project === p && lostEdit(...a), 0);
+  },
 });
 $('#script').addEventListener('click', (e) => {
   if (!e.shiftKey && !e.ctrlKey && !e.metaKey) footnotes.click(e.target, e.clientX);
@@ -342,9 +351,10 @@ const sidebar = new Sidebar($('#sidebar'), {
   select: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  move: (id, target, after) => moveSceneBy(id, target, after),
+  remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   stashMenu: (sid) => stashSceneMenu(sid),
   beatsOf: (sid) => {
     const board = state.project.beatBoard;
@@ -395,12 +405,13 @@ function setSceneLine(id: string, color: string | undefined): boolean {
 }
 
 const board = new Board($('#board-view'), {
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   open: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
+  move: (id, target, after) => moveSceneBy(id, target, after),
   synopsis: (id, text) => {
     if (refused()) return;
     editor.setMeta(id, { synopsis: text }, 'typing'); // Zpět on the Nástěnka undoes it (#193)
@@ -456,7 +467,8 @@ const board = new Board($('#board-view'), {
     if (!lane) return;
     const name = lane.name || 'Linka';
     const done = (ok: boolean) => {
-      if (!ok) return;
+      // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
+      if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah nebo cílovou linku. Zkuste to znovu.`);
       refresh();
       board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
@@ -469,7 +481,21 @@ const board = new Board($('#board-view'), {
       r.left,
       r.bottom + 4,
       // Gone = no line has its id any more (moved, it is an alias of the target – laneOf would find that).
-      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !state.project.beatBoard.lanes.some((l) => l.id === lane.id))) } : it)),
+      items.map((it) =>
+        it.action
+          ? {
+              ...it,
+              action: () => {
+                const there = () => state.project.beatBoard.lanes.some((l) => l.id === lane.id);
+                // While the menu was open: read-only, or a collaborator deleted the line – no step to take back.
+                if (isReadOnly()) return refusedLate();
+                if (!there()) return board.lineNotice(`Linku „${name}“ mezitím smazal kolega.`);
+                it.action!();
+                done(!there());
+              },
+            }
+          : it,
+      ),
       { opener: anchor },
     );
   },
@@ -535,6 +561,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   entities: () => state.project.bible.entities,
   cites: () => textCiteHost,
   workUi: () => workApp?.ui,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -556,7 +583,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
   createScene: (beat) => {
     const blocks = editor.getBlocks();
-    const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
+    const at = sceneInsertIndex(state.project.beatBoard, beat, getScenes(blocks), blocks.length);
     const id = uid();
     // Citations as readable text (#286, D-194): a scene's synopsis has no citation marks.
     const synopsis = [beat.title, plainCiteText(state.project, beat.text)].filter(Boolean).join(' – ');
@@ -592,6 +619,7 @@ const scriptNotes = new ScriptNotes({
   paperWrap: $('#paper-wrap'),
   panel: $('#notes-panel'),
   project: () => state.project,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -675,6 +703,7 @@ function lockPagesNow() {
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
   if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
+  if (isReadOnly()) return refusedLate(); // meanwhile
   revStepRun([], () => delete state.project.pageLock);
 }
 
@@ -698,6 +727,49 @@ function refused(): boolean {
   return true;
 }
 
+/** A text written into an item a collaborator deleted meanwhile (#571, #572): into „Konflikty sloučení“, and said. */
+function lostEdit(...a: Parameters<LostEdit>) {
+  keepGone(
+    {
+      project: () => state.project,
+      change: () => {
+        setDirty(true);
+        scheduleAutosave();
+        conflictPanel.refresh();
+      },
+      readOnly: isReadOnly,
+      say: (t) => showNotice(t, 0),
+    },
+    ...a,
+  );
+}
+
+/** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
+const remoteGone = new Set<string>();
+const draftItem = (key: string) => ({ col: key.startsWith('beat:') ? 'beats' : 'notes', id: key.slice(key.indexOf(':') + 1) });
+const draftItemThere = (key: string) => {
+  const { col, id } = draftItem(key);
+  return (col === 'beats' ? state.project.beatBoard.beats : state.project.notes).some((x) => x.id === id);
+};
+
+/** Comments being written to a card or a note a collaborator deleted; one still written in waits for its field to be left. */
+function keepGoneDrafts() {
+  if (isReadOnly()) return; // they wait
+  const col = (key: string) => draftItem(key).col;
+  const id = (key: string) => draftItem(key).id;
+  for (const d of goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
+}
+
+document.addEventListener('focusout', (e) => {
+  if (remoteGone.size && e.target instanceof Element && e.target.closest('.thread-form')) setTimeout(keepGoneDrafts, 0);
+});
+
+/** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
+function refusedLate() {
+  if (store.readOnly) flashLockBanner();
+  else showNotice(NOW_READONLY, 0);
+}
+
 const bibleView = new BibleView($('#bible-view'), {
   project: () => state.project,
   scenes: () => state.scenes,
@@ -716,6 +788,7 @@ const bibleView = new BibleView($('#bible-view'), {
       if (state.view === 'research') researchView.focusNote(id);
     }),
   cites: () => textCiteHost,
+  lost: lostEdit,
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -761,10 +834,12 @@ const budgetView = new BudgetView($('#budget-view'), {
     void bibleView.focus(id);
   },
   openSchedule: () => showView('schedule'),
+  lost: lostEdit,
 }, $('#ctx-budget'));
 
 // Shot list and storyboard (#271, D-144): its own history of Zpět / Znovu.
 const shotView = new ShotView($('#shots-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => {
@@ -785,6 +860,7 @@ const shotView = new ShotView($('#shots-view'), {
 // Research notes, sources and citations (#284, D-149): the Rešerše workspace has its own history of
 // Zpět / Znovu; citations in the script are steps of the script's history (the script stays as it is).
 const researchView = new ResearchView($('#research-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => researchChanged(),
@@ -979,6 +1055,7 @@ const altsView: AltsView = new AltsView($('#alts-panel'), {
 
 // The stash and omitted scenes (#355, D-173): the Odkladiště panel; its moves are steps of the script's Zpět / Znovu.
 const stashView: StashView = new StashView($('#stash-panel'), {
+  lost: lostEdit,
   editor,
   project: () => state.project,
   refused,
@@ -1114,6 +1191,7 @@ workApp = new WorkApp({
     updateWorkStatus();
   },
   notice: (t) => showNotice(t, 0),
+  lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
   sharedPid: () => cloud.guestPidShown,
@@ -2361,6 +2439,7 @@ function applyReadOnly() {
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
   translationView.setReadOnly(ro);
+  if (!ro && remoteGone.size) setTimeout(keepGoneDrafts, 0); // those that waited
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -3007,6 +3086,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
+  // All of them: a comment may be started after the card is gone (its inspector stays while written in).
+  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
+  const had = discussed();
   // A footnote whose bubble is open removed by a collaborator (#359): the bubble goes too.
   footnotes.refresh();
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
@@ -3089,6 +3171,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  const has = discussed();
+  for (const key of had) if (!has.has(key)) remoteGone.add(key);
+  for (const key of has) remoteGone.delete(key); // brought back
+  if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
@@ -3125,6 +3211,7 @@ async function toggleSceneLock() {
   if (lock.locked) {
     const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
     if (!ok) return;
+    if (isReadOnly()) return refusedLate(); // meanwhile (#575)
     state.project.sceneLock = { locked: false, numbers: {} };
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
@@ -3473,6 +3560,8 @@ function loadProject(p: Project) {
   translationView.load();
   altsView.load();
   stashView.load();
+  clearDrafts();
+  remoteGone.clear();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -4106,8 +4195,10 @@ async function cmdRename() {
   if (cloud.isGuest) return;
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
+  const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
+  if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
   try {
     await store.flush();
     const renamed = state.project;
@@ -4798,29 +4889,29 @@ function focusSceneEnd(id: string) {
   editor.focusBlockEnd(lastId ?? id);
 }
 
-/** Inserts a new empty scene before scene `index` (or after the last one). */
-function insertSceneAt(index: number) {
+/** Inserts a new empty scene in front of scene `beforeId` (null = after the last one). */
+function insertSceneBefore(beforeId: string | null) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const at = state.scenes[index]?.start ?? blocks.length;
   const id = uid();
-  editor.replaceBlocks([
-    ...blocks.slice(0, at),
+  const next = insertBefore(editor.getBlocks(), beforeId, [
     { id, type: 'scene', text: '' },
     { id: uid(), type: 'action', text: '' },
-    ...blocks.slice(at),
   ]);
+  if (!next) return showNotice(SCENE_GONE, 0);
+  editor.replaceBlocks(next);
   if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   refresh();
   // The caret goes into the new heading, ready for "INT. …".
   editor.focusBlockEnd(id);
 }
 
-function moveScenes(from: number, to: number) {
+/** Moves a scene next to another one – both found by id in the script as it is now (#575). */
+function moveSceneBy(id: string, targetId: string, after: boolean) {
   if (refused()) return;
   const blocks = editor.getBlocks();
   const caretId = blocks[state.caretIndex]?.id;
-  const moved = moveScene(blocks, from, to);
+  const moved = moveSceneTo(blocks, id, targetId, after);
+  if (!moved) return showNotice(SCENE_GONE, 0);
   if (moved === blocks) return;
   // The caret (and the sidebar's active scene) follows the same content to its new position.
   if (caretId) {
@@ -4833,14 +4924,13 @@ function moveScenes(from: number, to: number) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
-async function removeScene(index: number) {
+async function removeSceneById(id: string) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const s = getScenes(blocks)[index];
-  if (!s) return;
-  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: state.project.stash, blocks }, s.id)} Vrátit to jde přes Zpět (Ctrl+Z).`);
-  if (!ok) return;
-  editor.replaceBlocks(deleteScene(blocks, index));
+  const done = await removeScene(
+    { project: () => state.project, blocks: () => editor.getBlocks(), marks: () => editor.getTextMarks(), readOnly: refused, replace: (b) => editor.replaceBlocks(b), say: (t) => showNotice(t, 0) },
+    id,
+  );
+  if (!done) return;
   refresh();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }

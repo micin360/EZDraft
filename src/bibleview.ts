@@ -13,12 +13,16 @@ import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, remov
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
 const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
+import type { LostEdit } from './goneedit';
 import { ask, notify } from './fileio';
+import { askDelete, goesOn } from './askdelete';
 import { showContextMenu } from './contextmenu';
 import { citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
 import { citePieces, citeTip, plainCiteText } from './textrefs';
@@ -35,6 +39,8 @@ export interface BibleViewHost {
   openResearchNote?(noteId: string): void;
   /** Citations of research sources in a description (#286, D-194); none = the text as it is. */
   cites?(): CiteFieldHost | undefined;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -42,6 +48,11 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+/** Images chosen here, with those a collaborator added or took away since the entry was opened (#575). */
+function mergeImages(was: readonly string[], mine: readonly string[], now: readonly string[]): string[] {
+  return [...mine.filter((x) => !was.includes(x) || now.includes(x)), ...now.filter((x) => !was.includes(x) && !mine.includes(x))];
 }
 
 /** The kind in the accusative: „Smazat postavu / lokaci / rekvizitu“ (#310). */
@@ -121,6 +132,8 @@ export class BibleView {
   /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
   private draft: Draft | null = null;
   private orig: Draft | null = null;
+  /** The project the draft is of. */
+  private draftOf: Project | null = null;
   private saveBar: { bar: HTMLElement } | null = null;
   visible = false;
 
@@ -208,7 +221,8 @@ export class BibleView {
     this.renderCategories();
     this.renderSuggestions();
     this.renderList();
-    if (!this.detailEl.contains(document.activeElement) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+    if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+    else syncActive(this.detailEl);
   }
 
   private render() {
@@ -232,11 +246,27 @@ export class BibleView {
     return d ? this.bible.entities.find((x) => x.id === d.id) : undefined;
   }
 
+  /** The entry being edited was deleted meanwhile: its edited texts are not lost (#571). True = there were some.
+   *  `now`: saved by the user (the window may be closing); else once the change that deleted it is applied whole. */
+  private keepGoneDraft(now = false): boolean {
+    const [d, o, p] = [this.draft, this.orig, this.host.project()];
+    if (!d || !o || this.draftOf !== p || this.entityOf(d) || !this.isDirty()) return false;
+    this.draft = this.orig = null;
+    const edited = (['name', 'category', 'description', 'aliases', 'dayRate'] as const).filter((f) => !sameField(d, o, f));
+    const keep = () => {
+      if (this.host.project() === p) for (const f of edited) this.host.lost?.('bible', o, f, d[f]);
+    };
+    if (now) keep();
+    else setTimeout(keep, 0);
+    return true;
+  }
+
   /** Writes the changed fields into the project. Fields a colleague changed meanwhile and we didn't touch stay theirs. */
   save() {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
+    if (this.keepGoneDraft(true)) return this.render();
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
     const name = stripInvisible(d.name).trim();
@@ -256,7 +286,7 @@ export class BibleView {
     if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
     if (!sameField(d, o, 'aliases'))
       e.aliases = [...new Set(d.aliases.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
-    if (!sameField(d, o, 'images')) e.images = [...d.images];
+    if (!sameField(d, o, 'images')) e.images = mergeImages(o.images, d.images, e.images);
     if (!sameField(d, o, 'dayRate')) {
       if (rate > 0) e.dayRate = rate;
       else delete e.dayRate;
@@ -468,13 +498,16 @@ export class BibleView {
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;
     if (!e) {
+      this.keepGoneDraft();
       this.draft = this.orig = null;
       d.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
       return;
     }
     const ro = this.host.readOnly();
+    if (this.draft?.id !== e.id) this.keepGoneDraft();
     if (ro || this.draft?.id !== e.id) this.draft = this.orig = null;
     if (!this.draft) {
+      this.draftOf = this.host.project();
       this.draft = toDraft(e, this.bible);
       this.orig = toDraft(e, this.bible);
     } else {
@@ -488,6 +521,24 @@ export class BibleView {
     }
     const dr = this.draft;
     const edited = () => this.updateSaveBar();
+    // A field not edited here, entered after a collaborator's change, shows it (#572); an edited one stays.
+    const follow = (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, f: Exclude<DraftField, 'images'>, after?: () => void) => {
+      const theirs = () => {
+        const x = this.draft === dr ? this.entityOf(dr) : undefined;
+        return x && toDraft(x, this.bible)[f];
+      };
+      followProject(
+        el,
+        theirs,
+        () => {
+          const v = theirs();
+          if (v === undefined || !this.orig) return;
+          dr[f] = this.orig[f] = v;
+          edited();
+          after?.();
+        },
+      );
+    };
 
     const head = h('div', 'bible-detail-head');
     head.append(avatar({ ...e, name: dr.name, images: dr.images }, 'bible-avatar big'), h('span', 'bible-kind', BIBLE_LABELS[e.kind].one));
@@ -512,6 +563,7 @@ export class BibleView {
       dr.name = name.value;
       edited();
     });
+    follow(name, 'name');
     field('Jméno', name);
 
     const cat = h('input', 'bible-input');
@@ -525,6 +577,7 @@ export class BibleView {
       dr.category = cat.value;
       edited();
     });
+    follow(cat, 'category');
     field('Kategorie', cat);
     d.append(dl);
 
@@ -536,6 +589,7 @@ export class BibleView {
       dr.bd = bdSel.value;
       edited();
     });
+    follow(bdSel, 'bd');
     field('Kategorie rozpisu scény', bdSel);
 
     const desc = h('textarea', 'bible-input');
@@ -548,11 +602,13 @@ export class BibleView {
       dr.description = desc.value;
       edited();
     });
+    let citesOf: ReturnType<typeof citeField> | undefined;
+    follow(desc, 'description', () => citesOf?.refresh());
     field('Popis', desc);
     const cites = this.host.cites?.();
     if (cites) {
       // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
-      const cf = citeField(desc, cites);
+      const cf = (citesOf = citeField(desc, cites));
       const row = h('div', 'bible-field tcite-field');
       if (!ro) {
         const add = btn('btn small tcite-add', 'Citace');
@@ -579,6 +635,7 @@ export class BibleView {
         dr.dayRate = rate.value;
         edited();
       });
+      follow(rate, 'dayRate');
       field(`Denní sazba (${this.host.project().budget.currency}) – pro rozpočet × natáčecí dny`, rate);
     }
 
@@ -591,6 +648,7 @@ export class BibleView {
         dr.aliases = al.value;
         edited();
       });
+      follow(al, 'aliases');
       field(e.kind === 'character' ? 'Jména ve scénáři (aliasy)' : e.kind === 'location' ? 'Názvy v záhlaví scén (aliasy)' : 'Názvy ve scénáři (aliasy)', al);
     }
 
@@ -708,7 +766,22 @@ export class BibleView {
     if (!ro && !e.src) {
       const del = btn('btn danger', `Smazat ${DELETE_OBJECT[e.kind]}`);
       del.addEventListener('click', async () => {
-        if (!(await ask(`Smazat „${iso(e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
+        // What the entry holds now, read again after the question (#575).
+        const now = () => this.bible.entities.find((x) => x.id === e.id);
+        const answer = await askDelete({
+          now: () => {
+            const x = now();
+            if (!x) return null;
+            // All that goes with it (removeEntity): its scenes and its marks in the script too.
+            const lost = new Map<string, unknown>([['', [x.name, x.description, x.aliases, x.images, x.dayRate ?? 0, x.category, x.bd ?? '']]]);
+            for (const l of this.bible.links) if (l.entityId === e.id) lost.set(`link:${l.sceneId}`, l);
+            for (const m of this.bible.marks ?? []) if (m.entityId === e.id) lost.set(`mark:${m.id}`, m);
+            return lost;
+          },
+          text: () => `Smazat „${iso(now()?.name ?? e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám a značky ve scénáři (text scénáře zůstane).`,
+          readOnly: () => this.host.readOnly(),
+        });
+        if (!goesOn(answer, notify)) return;
         removeEntity(this.bible, e.id);
         this.selected = null;
         this.draft = this.orig = null;

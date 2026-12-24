@@ -93,6 +93,13 @@ endStart();
 await settle();
 eq('browser: uncovered, no command', [covered(), calls], [false, []]);
 
+// ---- decided in time: the limit does nothing any more
+fresh();
+begin(true, 30);
+endStart();
+await tick(120);
+eq('the limit after the decision: nothing', late, 0);
+
 // ---- a start that hangs
 fresh();
 begin(true, 20);

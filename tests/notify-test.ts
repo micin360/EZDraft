@@ -6,7 +6,7 @@
 import './offline-setup';
 import { consentKey, memoKey, notifyKeys, placeKey, projectIds, voicesKey } from '../src/projectkey';
 import { newMessage, sendMessage } from '../src/chat';
-import { ACCOUNT_KEY, NotifyStore, OPENED_KEY, PENDING_KEY, PULL_AGAIN_MS, PUSH_DELAY_MS, RETRY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
+import { ACCOUNT_KEY, keyOf, MADE_BY_KEY, NOBODY, NotifyStore, OPENED_KEY, PENDING_KEY, PULL_AGAIN_MS, PUSH_DELAY_MS, RETRY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
 import {
   badgeCount,
   baseline,
@@ -127,7 +127,11 @@ eq('without a name of mine: no mentions or replies told apart', notificationsOf(
 
 // ---- the store and the account's document
 void (async () => {
-  for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
+  const forget = () => {
+    for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY]) for (const who of [NOBODY, 'u1', 'u2', 'u9']) localStorage.removeItem(keyOf(k, who));
+    for (const k of [STATE_KEY, ACCOUNT_KEY, MADE_BY_KEY]) localStorage.removeItem(k);
+  };
+  forget();
   let now = 1_000_000;
   const timers: { at: number; fn: () => void }[] = [];
   const clock: Clock = {
@@ -176,14 +180,14 @@ void (async () => {
   store.ensure('p:a', baseline(100));
   store.set('p:a', { r: 200, m: 'all', t: now });
   await store.tick();
-  eq('signed out: nothing read or written, kept on the device', [loads, saves, JSON.parse(localStorage.getItem(STATE_KEY)!)['p:a'].r, localStorage.getItem(PENDING_KEY)], [0, 0, 200, '1']);
+  eq('signed out: nothing read or written, kept on the device', [loads, saves, JSON.parse(localStorage.getItem(keyOf(STATE_KEY, NOBODY))!)['p:a'].r, localStorage.getItem(keyOf(PENDING_KEY, NOBODY))], [0, 0, 200, '1']);
   user = { uid: 'u1' };
   await store.tick();
   eq('signed in: the account read once and merged in', [loads, store.get('p:other')?.m, changes], [1, 'mine', 1]);
   await store.tick();
   eq('… not read again soon', loads, 1);
   await run(PUSH_DELAY_MS);
-  eq('the device’s change uploaded after the delay (read-merge-write)', [saves, Object.keys(remote as object).sort(), localStorage.getItem(PENDING_KEY)], [1, ['p:a', 'p:other'], null]);
+  eq('the device’s change uploaded after the delay (read-merge-write)', [saves, Object.keys(remote as object).sort(), localStorage.getItem(keyOf(PENDING_KEY, 'u1'))], [1, ['p:a', 'p:other'], null]);
   store.set('p:a', { r: 300, m: 'all', t: now });
   store.set('p:a', { r: 400, m: 'all', t: now });
   store.set('p:a', { r: 500, m: 'none', t: now });
@@ -203,7 +207,7 @@ void (async () => {
   offline = true;
   store.set('p:c', { r: 7, m: 'all', t: now });
   await run(PUSH_DELAY_MS);
-  eq('offline: not uploaded, still pending', [!!(remote as NotifyState)['p:c'], localStorage.getItem(PENDING_KEY)], [false, '1']);
+  eq('offline: not uploaded, still pending', [!!(remote as NotifyState)['p:c'], localStorage.getItem(keyOf(PENDING_KEY, 'u1'))], [false, '1']);
   offline = false;
   await run(PUSH_DELAY_MS);
   eq('… not tried again before RETRY_MS', !!(remote as NotifyState)['p:c'], false);
@@ -236,7 +240,7 @@ void (async () => {
   await store5.tick();
   eq('unauthenticated: not off for the run', store5.disabled, false);
   // A hidden window reads nothing after the first read (Spark reads are the project's).
-  for (const k of [STATE_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
+  forget();
   let shown = false;
   let loads6 = 0;
   const store6 = new NotifyStore({ ...backend, user: () => ({ uid: 'u1' }), load: async () => (loads6++, {}) }, () => undefined, clock, () => shown);
@@ -248,7 +252,7 @@ void (async () => {
   await store6.tick();
   eq('… shown again after 15 min: read', loads6, 2);
   // Another account on this device: the previous one's marks never go to it.
-  for (const k of [STATE_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
+  forget();
   const remotes: Record<string, unknown> = { u1: {}, u9: { 'p:mine9': { r: 1, m: 'all', t: 2 } } };
   let who = 'u1';
   const b7: NotifyBackend = { user: () => ({ uid: who }), load: async (u) => remotes[u], save: async (u, st) => void (remotes[u] = JSON.parse(JSON.stringify(st))) };
@@ -268,10 +272,10 @@ void (async () => {
   await store7.tick();
   store7.set('p:mine9', { r: 5, m: 'all', t: now });
   await run(PUSH_DELAY_MS);
-  eq('account B: A’s marks dropped here and never uploaded to B', [store7.get('p:secretA'), Object.keys(remotes.u9 as object), store7.get('l:here')?.r, localStorage.getItem(ACCOUNT_KEY)], [undefined, ['p:mine9'], 3, 'u9']);
+  eq('account B: A’s marks don’t apply and are never uploaded to B', [store7.get('p:secretA'), Object.keys(remotes.u9 as object), store7.get('l:here')?.r, localStorage.getItem(ACCOUNT_KEY)], [undefined, ['p:mine9'], 3, 'u9']);
   // carry (#591): the project's key changed.
   {
-    localStorage.removeItem(STATE_KEY);
+    forget();
     const st = new NotifyStore({ ...backend, user: () => null }, () => undefined, clock);
     st.ensure('d:F', baseline(50));
     st.carry('d:F', 'p:x', false);

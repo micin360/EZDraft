@@ -25,6 +25,8 @@ export interface SortableOptions {
   onDrop(fromPos: number, toPos: number): void;
   /** Called once the drag really starts (after the threshold / long-press). */
   onStart?(fromPos: number, touch: boolean): void;
+  /** The drag is over, dropped or not: what was not redrawn meanwhile (isSorting) can be now. */
+  onEnd?(): void;
   /** Touch long-press released without moving (the touch equivalent of a right click). */
   onPress?(pos: number, x: number, y: number): void;
 }
@@ -351,6 +353,7 @@ function startDrag(
       activeDrag = false;
       if (commit && to !== from) opts.onDrop(from, to);
       else if (pressed) opts.onPress?.(from, x0, y0);
+      opts.onEnd?.();
     }, ANIM_MS);
   };
 

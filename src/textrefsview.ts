@@ -221,6 +221,7 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
         danger: true,
         disabled: ro,
         action: () => {
+          f.focus(); // entered first: the field brings in a collaborator's text (#572)
           const now = findNow(c, raw);
           if (!now) return host.say('Citace se mezitím změnila – zkuste to znovu.');
           const next = removeCite(f.value, now);
