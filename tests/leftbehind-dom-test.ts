@@ -26,7 +26,7 @@ const { keepGone } = await import('../src/goneedit');
 const { DELETED_EDIT_MSG } = await import('../src/conflicts');
 const { GONE_UNDER_CARET } = await import('../src/leftbehind');
 const { startAnnouncer, SAY_DELAY, SAY_REPEAT } = await import('../src/announce');
-const { captureFocus, restoreFocus } = await import('../src/focusreturn');
+const { captureFocus, releaseFocus, restoreFocus } = await import('../src/focusreturn');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -263,9 +263,14 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
   rate.focus();
   remote((q) => (q.budget.items[0].rate = 11), () => v.refresh());
   const r4 = q$(row('R4'), '.budget-desc');
-  eq('a line from the Bible whose entry is there stays', rate.isConnected, true);
-  remote((q) => (q.bible.entities = []), () => v.refresh());
+  await wait(SAY_REPEAT);
+  const n = saidCount();
   r4.focus();
+  await settle();
+  eq('a line from the Bible whose entry is there stays, nothing is said', [!!q$(root, `[data-entity="${e.id}"]`), await saidSince(n)], [true, 0]);
+  q$<HTMLInputElement>(root, `[data-entity="${e.id}"] input`).focus();
+  remote((q) => (q.bible.entities = []), () => v.refresh());
+  q$(row('R4'), '.budget-desc').focus();
   await settle();
   eq('… its entry deleted: gone once left', [!!q$(root, '[data-entity]'), within('[data-row="R4"]')], [false, true]);
   root.remove();
@@ -446,6 +451,33 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     await settle();
     eq('… deleted with the caret elsewhere: nothing said later', [document.activeElement === b, await saidSince(n)], [true, 0]);
   }
+  // Left through the palette (a command goes elsewhere: no field is left then), then another entry opened and left.
+  {
+    const e = newEntity('character', 'Gita');
+    p.bible.entities.push(e);
+    await v.focus(e.id);
+    await settle();
+    fields()[0].focus();
+    remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
+    captureFocus();
+    const pal = document.body.appendChild(document.createElement('dialog'));
+    const palIn = pal.appendChild(document.createElement('input'));
+    pal.setAttribute('open', '');
+    palIn.focus();
+    await settle();
+    releaseFocus();
+    list(ids[3]).focus();
+    pal.remove();
+    v.refresh();
+    list(ids[3]).click();
+    await wait(SAY_REPEAT);
+    const n = saidCount();
+    const [a, b] = fields();
+    a.focus();
+    b.focus();
+    await settle();
+    eq('… left through the palette: nothing said in another entry', [document.activeElement === b, await saidSince(n)], [true, 0]);
+  }
   // Nothing written, another entry clicked: said too.
   {
     const e = newEntity('character', 'Eva');
@@ -515,6 +547,7 @@ const within = (sel: string) => !!document.activeElement?.closest(sel);
     type(now, 'K3 od B');
     await tab(now, q$<HTMLElement>(host, 'textarea.bb-area'));
     eq('Beat Board: a card brought back meanwhile stays open, the text goes into it', [host.classList.contains('has-inspector'), p.beatBoard.beats.find((b) => b.id === id)?.title, kept(), await saidSince(n)], [true, 'K3 od B', [], 0]);
+    eq('… and it is the chosen one again', (board as unknown as { sel: { id: string } | null }).sel?.id, id);
   }
   host.remove();
 }
