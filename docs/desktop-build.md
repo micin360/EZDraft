@@ -1,6 +1,6 @@
 # Zkušební build desktopové aplikace pro Windows (D-195)
 
-Aplikace se sestaví na GitHubu (workflow „Desktop build“, `.github/workflows/desktop.yml`) z větve nebo commitu a stáhne se jako artefakt. Na notebooku se nic nesestavuje (D-188). Build není podepsaný ani vydaný; je jen pro ruční testy (issues `manual-test`). Bez cloudu; build s cloudem (vstup `cloud=true`) a druhý profil pro druhého uživatele (`profile=test2`) popisuje [cloud-test-build.md](cloud-test-build.md).
+Aplikace se sestaví na GitHubu (workflow „Desktop build“, `.github/workflows/desktop.yml`) z větve nebo commitu a stáhne se jako artefakt. Na notebooku se nic nesestavuje (D-188). Build není podepsaný ani vydaný; je jen pro ruční testy (issues `manual-test`). Bez cloudu; build s cloudem (vstup `cloud=true`) a druhý profil pro druhého uživatele (`profile=test2`) popisuje [cloud-test-build.md](cloud-test-build.md). Stejné workflow sestaví i [běžnou verzi](#běžná-verze-profilerelease) jako podklad pro vydání.
 
 ## Oddělený profil
 
@@ -59,3 +59,26 @@ Proměnná platí pro první spuštěnou instanci (další spuštění jen otev�
 ## Úklid
 
 Data zkušebního buildu jsou jen v `%LOCALAPPDATA%\org.aidraft.app.test` a `%APPDATA%\org.aidraft.app.test`; smazáním těchto dvou složek se zkušební build vrátí do počátečního stavu. Složky `org.aidraft.app` (bez `.test`) patří běžné aplikaci, ty nemaž.
+
+## Běžná verze (`profile=release`)
+
+Běžná aplikace AIDraft (`org.aidraft.app`, `src-tauri/tauri.conf.json`) s nastavením pro vydání z `Cargo.toml`, bez cloudu, nepodepsaná:
+
+```powershell
+gh workflow run desktop.yml --ref main -f ref=main -f profile=release
+```
+
+Sestavuje se celá od začátku (bez mezipaměti Rustu), proto trvá déle než zkušební build. Nic se nevydává, soubory se jen uloží k běhu. S `cloud=true` běh hned skončí chybou: proměnné repozitáře patří zkušebnímu projektu Firebase.
+
+Artefakt `ezdraft-windows-<commit>-release` (7 dní) obsahuje:
+
+- `AIDraft.exe` – přenosná verze (potřebuje WebView2, který Windows 11 má),
+- `AIDraft_<verze>_x64-setup.exe` – instalátor NSIS pro přihlášeného uživatele,
+- `AIDraft_<verze>_x64_en-US.msi` – instalátor MSI pro celý počítač,
+- `BUILD.txt` – commit, verze, datum a SHA-256 všech tří souborů.
+
+Otisky po stažení ověříš příkazem `Get-FileHash <soubor>`.
+
+Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na úvodní stránku a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
+
+Pozor: běžná verze pracuje se stejnými daty (`org.aidraft.app`) jako nainstalovaná aplikace. Na ruční testy používej zkušební build.
