@@ -488,6 +488,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return null;
     }
   };
+  /** The character itself ('' = not known any more). */
+  const charAt = (client: number, clock: number): string => {
+    const it = itemAt(client, clock);
+    return it && it.content instanceof Y.ContentString ? it.content.str[clock - it.id.clock] ?? '' : '';
+  };
   /** The paragraph's map a shared text is the text of. */
   const paraOf = (yt: unknown): Y.Map<unknown> | null => {
     const m = yt instanceof Y.Text && yt._item?.parentSub === 'text' ? yt._item.parent : null;
@@ -667,7 +672,18 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
     const before = s.x && e.a && e.n ? splitsOf(s.m).filter((x) => known.get(x.key)!.e !== e && clockOf(x.key) < (s.sv[Number(x.key.split('|')[1])] ?? 0)) : [];
-    const first = (c: number, k: number) => before.some((x) => x.went.has(`${c}:${k}`));
+    const went = new Set(before.flatMap((x) => [...x.went.keys()]));
+    // (With it the space at the split: it stood between the two parts, here they are together.)
+    for (const x of before) {
+      const r = each(known.get(x.key)!.e!.r);
+      for (let i = r.findIndex((y) => x.went.has(y.join(':'))) - 1; i >= 0; i--) {
+        const p = placeIn(e.r, ...r[i]);
+        const at = p < 0 ? null : alive(...nowAt(s.m, e, p));
+        if (!at || charAt(at.c, at.k).trim()) break;
+        went.add(r[i].join(':'));
+      }
+    }
+    const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
     for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;

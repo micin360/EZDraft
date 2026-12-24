@@ -71,6 +71,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   /** Taken away by someone who had it on the screen. */
   const known = new Set<string>();
   const forget = (t: string) => (t.match(LETTER) ?? []).forEach((c) => known.add(c));
+  // Without a paragraph taken elsewhere whole (two people doing that differently get it in both places).
+  const once = seed % 3 === 0;
   const log: string[] = [start.blocks.map((b) => `${b.id}=${b.text}`).join(' ')];
   /** Places between whole characters. */
   const cuts = (t: string) => [...t].reduce((o, c) => [...o, o[o.length - 1] + c.length], [0]);
@@ -95,6 +97,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
     const { was } = w;
     if (was && R() < 0.15) {
       w.was = null;
+      const stay = new Set(was.map((x) => x.text).join(''));
+      forget(blocks.map((x) => x.text).join('').replace(LETTER, (c) => (stay.has(c) ? '' : c)));
       w.p.blocks = was;
       w.push();
       log.push(`${w.client} vezme zpět → ${was.slice(1).map((x) => `${x.id}=${x.text}`).join(' ')}`);
@@ -111,15 +115,15 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       forget(b.text.slice(x, y));
       b.text = b.text.slice(0, x) + (R() < 0.5 && emoji ? PICS[int(PICS.length)] : '') + b.text.slice(y);
       did(`maže ${x}-${y} v ${b.id}`);
-    } else if (op < 0.8) {
+    } else if (op < 0.8 && !once) {
       const [it] = blocks.splice(n, 1);
       blocks.splice(1 + int(blocks.length), 0, it);
       did(`přesune ${b.id}`);
-    } else if (op < 0.86 && x > 0 && x < b.text.length) {
+    } else if (op < (once ? 0.9 : 0.86) && x > 0 && x < b.text.length) {
       blocks.splice(n + 1, 0, { id: `n${++ids}`, type: 'action', text: b.text.slice(x) });
       b.text = b.text.slice(0, x);
       did(`rozdělí ${b.id}`);
-    } else if (op < 0.91 && n > 1) {
+    } else if (op < 0.91 && n > 1 && !once) {
       blocks[n - 1].text += b.text;
       blocks.splice(n, 1);
       did(`spojí ${b.id} s předchozím`);
@@ -131,7 +135,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       forget(b.text);
       blocks.splice(n, 1);
       did(`smaže ${b.id}`);
-    } else {
+    } else if (!once) {
       w.was = null;
       blocks.splice(n, 1);
       const s = `st${++ids}`;
@@ -155,7 +159,7 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   for (let c = 0x4e00; c < next; c++) if (!known.has(String.fromCharCode(c)) && !there.includes(String.fromCharCode(c))) return bad(`ztracené ${String.fromCharCode(c)}`);
   // Nothing twice: in the script and the stash together.
   const text = [...all[0].p.blocks, ...(all[0].p.stash?.paras ?? [])].map((x) => x.text).join('');
-  for (let c = 0x4e00; c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
+  for (let c = 0x4e00; once && c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   return null;
 };
 for (const emoji of [false, true]) {
