@@ -573,6 +573,33 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0) };
   };
 
+  /** The ids of the characters a split took to the new paragraph, as many as there are. */
+  const wentOn = (e: Entry): Set<string> => {
+    const out = new Set<string>();
+    if (e.a && e.n) for (let p = 0, len = total(e.r); p < len; p++) {
+      const [x, y] = [idAt(e.r, p)!.join(':'), idAt(e.n, p)!.join(':')];
+      if (x !== y) out.add(x);
+    }
+    return out;
+  };
+  /**
+   * The paragraph `m` split by several people at once: each of them took the end of it away, into a paragraph of their
+   * own. It stays in the one that has the most of it – never cut out of all of them. (Whether a character stays where
+   * `e` put it.)
+   */
+  const splitFirst = (m: string, e: Entry): ((c: number, k: number) => boolean) => {
+    const mine = wentOn(e);
+    if (!mine.size) return () => false;
+    readAll();
+    const keyed = [...(byMap.get(m) ?? [])].map((key) => ({ key, e: known.get(key)!.e! }));
+    const own = keyed.find((x) => x.e === e)?.key ?? '';
+    const others = keyed.filter((x) => x.e !== e).map((x) => ({ key: x.key, went: wentOn(x.e) })).filter((x) => x.went.size);
+    return (c, k) => {
+      const id = `${c}:${k}`;
+      const rivals = mine.has(id) ? others.filter((x) => x.went.has(id)) : [];
+      return rivals.length > 0 && rivals.every((x) => x.went.size < mine.size || (x.went.size === mine.size && own < x.key));
+    };
+  };
   const mergeOf = (s: Shot, e: Entry): Merge => {
     const out: Merge = { put: new Map(), cut: [], fmt: new Map() };
     let at = -1;
@@ -595,8 +622,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
     const { root, list } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>() };
     const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
+    const first = s.x ? splitFirst(s.m, e) : () => false;
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`))) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !first(c, k)) out.cut.push(n);
     return out;
   };
 

@@ -39,7 +39,7 @@ class Person {
   }
 }
 const give = (from: Person, to: Person) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
-const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), p.stash?.paras.map((x) => [x.id, x.text]) ?? [], (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.id, c.other]).sort()]);
+const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.id, c.other]).sort()]);
 const everywhere = (p: Project) =>
   [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
 const LETTER = /[\u4e00-\u9fff]/g;
@@ -144,7 +144,7 @@ for (const emoji of [false, true]) {
     }
     const kinds: Record<string, number> = {};
     for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
-    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.sort((x, y) => x.log.length - y.log.length).slice(0, 6).map((e) => `${e.why} | ${e.log}`)], [{}]);
+    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.sort((x, y) => x.log.length - y.log.length).slice(0, 12).map((e) => `${e.why} | ${e.log}`)], [{}]);
   }
 }
 
