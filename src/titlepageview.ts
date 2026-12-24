@@ -40,6 +40,10 @@ const TITLE_LABELS: Partial<Record<EditField, [string, string?]>> = {
   source: ['Předloha (Source)', 'podle románu…'],
   draftDate: ['Verze / datum'],
 };
+/** Fields for more lines (#637): one line high until they have more. */
+const LINE_FIELDS: ReadonlySet<EditField> = new Set<EditField>(['author', 'source']);
+/** Higher than this a field scrolls. */
+const LINES_MAX = 8;
 const HF_LABELS: Record<(typeof HF_FIELDS)[number], string> = {
   hdrL: 'Záhlaví vlevo',
   hdrC: 'Záhlaví uprostřed',
@@ -118,14 +122,9 @@ export class TitlePageView {
 
     // -- the title page
     const title = this.panel('title');
-    for (const [f, [label, ph]] of Object.entries(TITLE_LABELS) as [EditField, [string, string?]][]) {
-      const input = h('input');
-      input.name = f;
-      input.autocomplete = 'off';
-      if (ph) input.placeholder = ph;
-      this.inputs.set(f, input);
+    for (const [f, [label]] of Object.entries(TITLE_LABELS) as [EditField, [string, string?]][]) {
       const l = h('label', '', label);
-      l.append(' ', input);
+      l.append(' ', this.titleField(f, LINE_FIELDS.has(f)));
       title.append(l);
     }
     const pair = h('div', 'tpv-pair');
@@ -256,6 +255,48 @@ export class TitlePageView {
     });
   }
 
+  /**
+   * A field of the title page. An <input> would drop the ends of the lines (#637): a value of more lines is in a
+   * <textarea> as high as its lines. Enter saves there as in the other fields, Shift+Enter adds a line.
+   */
+  private titleField(f: EditField, lines: boolean): HTMLInputElement | HTMLTextAreaElement {
+    const input = h(lines ? 'textarea' : 'input');
+    input.name = f;
+    input.autocomplete = 'off';
+    input.placeholder = TITLE_LABELS[f]?.[1] ?? '';
+    if (input instanceof HTMLTextAreaElement) {
+      input.className = 'tpv-lines';
+      input.rows = 1;
+      input.title = 'Enter uloží, Shift+Enter přidá řádek';
+      input.addEventListener('input', () => this.fitLines(input));
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+        e.preventDefault();
+        this.saveBtn.click();
+      });
+    }
+    this.inputs.set(f, input);
+    return input;
+  }
+
+  private fitLines(ta: HTMLTextAreaElement) {
+    ta.rows = Math.min(LINES_MAX, ta.value.split('\n').length);
+  }
+
+  /** Fills a field in; one of the title page is replaced when the value needs the other kind. */
+  private fill(f: EditField, value: string) {
+    let input = this.inputs.get(f)!;
+    if (TITLE_LABELS[f]) {
+      const lines = LINE_FIELDS.has(f) || /[\r\n]/.test(value);
+      if (lines !== input instanceof HTMLTextAreaElement) {
+        const old = input;
+        old.replaceWith((input = this.titleField(f, lines)));
+      }
+    }
+    input.value = value;
+    if (TITLE_LABELS[f] && input instanceof HTMLTextAreaElement) this.fitLines(input);
+  }
+
   private panel(id: TitleTab): HTMLElement {
     const p = h('div', 'tpv-fields');
     p.id = `tpv-panel-${id}`;
@@ -267,7 +308,7 @@ export class TitlePageView {
 
   open(tab: TitleTab = 'title') {
     const p = this.host.project();
-    for (const [f, input] of this.inputs) input.value = metaField(p.meta, f);
+    for (const f of [...this.inputs.keys()]) this.fill(f, metaField(p.meta, f));
     this.hfFirst.checked = metaField(p.meta, 'hfFirst') === '1';
     this.sizeSel.value = p.pageSize;
     this.langSel.value = scriptLang(p);
