@@ -7,6 +7,7 @@ import { emptyMeta, newProject, normalizeProject, Project } from '../src/types';
 import { toFdx } from '../src/fdx';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
+import { errText } from '../src/local/access';
 import type { LockApi } from '../src/local/projectlock';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -205,7 +206,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     },
     notify: (m) => void w.notes.push(m),
     addRecent() {},
-    errMsg: (e) => (e instanceof Error ? e.message : String(e)),
+    errMsg: errText, // as the app's
     importing: () => w.importing,
   });
   /** The scheduled backup written now (as its timer would). */
@@ -323,6 +324,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
     await wait(0);
     const note = A.w.notes[A.w.notes.length - 1] ?? '';
     eq(`#78 damaged ${JSON.stringify(bad)}: not opened, base+copy unchanged, nothing queued, the other project stays`, [await rows() === before, (await queued('dE78')).length, A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE78'))], [true, 0, 'drive:dO78', ['jiný projekt'], undefined]);
+    eq(`#659 ${JSON.stringify(bad)}: damaged, or readable but something else`, [/je poškozený, useknutý nebo prázdný/.test(note), /jde přečíst, ale není platný projekt EZDraftu/.test(note)], bad === 'null' || bad.endsWith('}') ? [false, true] : [true, false]);
     eq(`#78 damaged ${JSON.stringify(bad)}: one plain message with the way back`, [A.w.notes.length - n, /není platný projekt/.test(note), /Spravovat verze/.test(note), /JSON|Unexpected|position/.test(note)], [1, true, true, false]);
   }
   // offline afterwards: the last good version from the device
@@ -1750,6 +1752,19 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const res2 = await M.opener.restoreLast(undefined, Promise.resolve({ abandoned: true }));
   eq('D-161: the first window restores it (the option may come later, as a promise)', [res2.r, M.store.loc.kind], [true, 'drive']);
   await db.sync_queue.clear();
+}
+
+{
+  // #659: a file that is cut short, and one that is fine but no project – in Czech, the open project stays
+  const A = win('A659');
+  await A.opener.openChosen(async () => ({ path: null, name: 'Dobrý.aidraft.json', content: JSON.stringify(proj('Dobrý', 'otevřený projekt')) }));
+  const was = A.w.notes.length;
+  for (const [name, content] of [['useknuty.json', '{"format":"aidraft","blocks":[{"id'], ['prazdny.json', ''], ['projekt', '{"format":'], ['hra.cau', '{"formatVersion":1,"snippets":'], ['jiny.json', '{"name":"balíček"}'], ['cislo.json', '5']])
+    await A.opener.openChosen(async () => ({ path: null, name, content })).catch(() => undefined); // reported, then rethrown
+  const damaged = 'Soubor se nepodařilo otevřít.\nSoubor je poškozený nebo neúplný, a tak ho nejde otevřít. Zkuste jeho starší verzi, zálohu z úvodní stránky nebo kopii na Google Disku.';
+  const other = 'Soubor se nepodařilo otevřít.\nSoubor jde přečíst, ale není to projekt EZDraftu. Soubory projektů obvykle končí na .aidraft.json.';
+  eq('#659 a damaged file and a file of something else: each its own sentence', A.w.notes.slice(was), [damaged, damaged, damaged, damaged, other, other]);
+  eq('#659 … the open project stays', texts(A.w.shown), ['otevřený projekt']);
 }
 
 eq('no network request was made', network, 0);

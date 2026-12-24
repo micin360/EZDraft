@@ -36,7 +36,7 @@ import {
 import { altBlocks, applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { findMarkers } from './conflicts';
 import { errText } from './local/access';
-import { inBrackets } from './neterror';
+import { damagedFileText, inBrackets } from './neterror';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
 import { sameContent } from './local/merge';
@@ -466,8 +466,8 @@ export class BranchView {
     let branch: Project;
     try {
       branch = normalizeProject(JSON.parse(content));
-    } catch {
-      return this.say('Vybraný soubor není projekt EZDraftu.');
+    } catch (e) {
+      return this.say(damagedFileText(e) ?? 'Vybraný soubor není projekt EZDraftu.');
     }
     if (!branch.branch) return this.say('Vybraný projekt není větev – chybí mu odkaz na hlavní verzi a stav, ze kterého vznikl, takže ho sloučit nejde. Porovnat ho můžete jako verzi (Soubor › Verze projektu › Importovat verzi ze souboru).');
     if (r && branch.branch.id !== r.id && !(await this.host.confirm(`Vybraný soubor je větev „${branch.branch.name}“, ne „${r.name}“. Sloučit ji i tak?`, 'Sloučit'))) return;

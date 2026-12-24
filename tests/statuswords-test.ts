@@ -102,7 +102,7 @@ eq('the window that handed editing over: every wording says the text may be old'
 
 // ---- the app (main.ts can't be loaded in Node)
 {
-  eq('the reasons in brackets inside a sentence', [readProjectFile('src/seasonview.ts').includes('teď nejde přečíst (${inBrackets(known.error)}).'), readProjectFile('src/branchview.ts').includes('nepodařilo uložit (${inBrackets(errText(e))})`')], [true, true]);
+  eq('a reason inside a question or a sentence', [readProjectFile('src/seasonview.ts').includes('teď nejde přečíst:\\n${known.error}\\n\\nVytvořit nový soubor?'), readProjectFile('src/branchview.ts').includes('nepodařilo uložit (${inBrackets(errText(e))})`')], [true, true]);
   const main = readProjectFile('src/main.ts');
   eq('main.ts: the banner and the status bar say these', [/store\.lockNote === 'handed' \|\| store\.lockNote === 'lost'\n\s*\? takenText\(store\.lockNote, store\.lostCopy, isTauri\(\)\)/.test(main), /: s\.waiting\n[^\n]*\n\s*waitingText\(s, \[cloud\.info\?\.pid, state\.project\.share\?\.pid, store\.loc\.kind === 'drive' \? store\.loc\.fileId : null\]\)/.test(main)], [true, true]);
 }
