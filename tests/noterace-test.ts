@@ -1,0 +1,236 @@
+// A footnote put into a paragraph that somebody else writes over, deletes, moves, puts into the stash or swaps for an
+// alternate meanwhile (#631, D-200, D-209): its text is always somewhere exactly once – at a text or in the conflict
+// list – on every device alike, in whatever pieces and order the other one's changes come and whenever they are read.
+// The clock is the test's own.
+import * as Y from 'yjs';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
+import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
+import { cycleAlt, type Version } from '../src/alts';
+import { flatMarks, groupMarks } from '../src/textmarks';
+import { type Alt, newProject, type Project } from '../src/types';
+
+let clock = Date.parse('2026-01-05T08:00:00Z');
+Date.now = () => clock;
+
+let fails = 0;
+let checks = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  checks++;
+  if (!ok) fails++;
+  if (!ok) console.log(`FAIL ${name}\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+const T = 'Jde k oknu.';
+const blank = (): Project => newProject([]);
+const start = (): Project => {
+  const p = newProject([
+    { id: 's1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'a1', type: 'action', text: 'Petr vstane z postele.' },
+    { id: 'a2', type: 'action', text: T },
+    { id: 'a3', type: 'action', text: 'Venku prší.' },
+    { id: 'a4', type: 'action', text: 'Zazvoní telefon.' },
+  ]);
+  p.alts = [{ id: 'v0', b: 'a2', type: 'action', text: 'Usne v křesle.', at: 5, o: 0 }, { id: 'v1', b: 'a2', type: 'action', text: 'Otočí se ke dveřím.', at: 5, o: 1 }] as Alt[];
+  return p;
+};
+interface Dev {
+  e: SyncEngine;
+  out: Uint8Array[];
+  rows: Map<string, AncestorRow>;
+}
+const dev = (client: number, rows = new Map<string, AncestorRow>()): Dev => {
+  const e = new SyncEngine();
+  e.doc.clientID = client;
+  const h = watchOverwrites(e, [REMOTE_ORIGIN], { put: (l) => l.forEach((x) => rows.set(x.id, clone(x))), del: (ids) => ids.forEach((i) => rows.delete(i)) });
+  if (rows.size) h.ancestors.load([...rows.values()]);
+  const out: Uint8Array[] = [];
+  e.doc.on('update', (u: Uint8Array, o: unknown) => void (o !== REMOTE_ORIGIN && out.push(u)));
+  return { e, out, rows };
+};
+const read = (d: Dev): Project => clone(d.e.read(blank()));
+const send = (from: Dev, to: Dev) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
+const change = (d: Dev, f: (p: Project) => void) => {
+  const p = read(d);
+  f(p);
+  const ids = new Set(p.blocks.map((b) => b.id));
+  d.e.pushBlocks(p.blocks, groupMarks((p.textMarks ?? []).filter((m) => ids.has(m.blockId))), () => p.alts);
+  d.e.pushData(p);
+};
+const devs = (...clients: number[]): Dev[] => {
+  const list = clients.map((c) => dev(c));
+  list[0].e.seed(start());
+  list[0].e.pushData(start());
+  for (const d of list) {
+    if (d !== list[0]) send(list[0], d);
+    read(d);
+    d.out.length = 0;
+  }
+  return list;
+};
+const settle = (...list: Dev[]) => {
+  for (let i = 0; i < 6; i++) {
+    for (const x of list) for (const y of list) if (x !== y) send(x, y);
+    for (const d of list) read(d);
+  }
+};
+const all = (d: Dev) => JSON.stringify([d.e.blocks.toJSON(), ...['sblk', 'alt', 'conflicts', 'cgone', 'pd'].map((c) => Object.entries(d.e.doc.getMap(c).toJSON()).sort(([x], [y]) => (x < y ? -1 : 1)))]);
+const blk = (p: Project, id = 'a2') => p.blocks.find((b) => b.id === id)!;
+const open = (p: Project) => (p.mergeConflicts ?? []).filter((c) => c.state === 'open');
+/** Where the word of a footnote's text is: at a text of the script, of the stash, of an alternate, in the list. */
+const where = (p: Project, word: string): string[] => [
+  ...(p.textMarks ?? []).filter((m) => m.note?.text.includes(word)).map((m) => `script ${m.blockId}`),
+  ...(p.stash?.paras ?? []).flatMap((x) => (x.fm ?? []).filter((m) => m.n?.text.includes(word)).map(() => `stash ${x.id}`)),
+  ...(p.alts ?? []).flatMap((x) => (x.fm ?? []).filter((m) => m.n?.text.includes(word)).map(() => `alternate ${x.b}`)),
+  ...open(p).filter((c) => String(c.other).includes(word)).map((c) => `list ${c.place?.col}`),
+];
+
+type Step = (p: Project) => void;
+const type = (text: string): Step => (p) => void (blk(p).text = text);
+const drop: Step = (p) => void ((p.blocks = p.blocks.filter((b) => b.id !== 'a2')), (p.textMarks = p.textMarks?.filter((m) => m.blockId !== 'a2')));
+const stash: Step = (p) => {
+  const x = blk(p);
+  const fm = groupMarks(p.textMarks).get('a2');
+  drop(p);
+  p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0, ...(fm?.length ? { fm } : {}) }] } as never;
+};
+const inStash = (text: string): Step => (p) => void (p.stash!.paras[0].text = text);
+const unstash: Step = (p) => {
+  const x = p.stash!.paras[0];
+  p.stash = { items: [], paras: [] } as never;
+  p.blocks.splice(2, 0, { id: x.id, type: x.type, text: x.text });
+};
+const down: Step = (p) => void p.blocks.splice(4, 0, p.blocks.splice(2, 1)[0]);
+const join: Step = (p) => void ((blk(p, 'a1').text += ` ${blk(p).text}`), drop(p));
+const split: Step = (p) => void ((blk(p).text = 'Jde'), p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: 'k oknu.' }));
+const next: Step = (p) => {
+  const v: Version | null = cycleAlt(p, { ...blk(p), fm: groupMarks(p.textMarks).get('a2') }, 1);
+  if (!v) return;
+  Object.assign(blk(p), { type: v.type, text: v.text });
+  const by = groupMarks(p.textMarks);
+  by.set('a2', v.fm ?? []);
+  p.textMarks = flatMarks(by, p.blocks);
+};
+const note = (at: number, text: string, id = 'f1'): Step => (p) => {
+  p.textMarks = [...(p.textMarks ?? []).filter((m) => m.note?.id !== id), { blockId: 'a2', start: at, end: at + 1, kind: 'footnote', note: { id, text } }];
+};
+
+const NEW = 'Okno do dvora';
+/** What the other one does meanwhile; the paragraph (or its text) is gone or another one. */
+const AWAY: [string, Step[]][] = [
+  ['written over', [type('Usne.')]],
+  ['written over, deleted', [type('Usne.'), drop]],
+  ['written over, put into the stash', [type('Usne.'), stash]],
+  ['written over, put into the stash, edited there', [type('Usne.'), stash, inStash('Usne hned.')]],
+  ['written over, moved', [type('Usne.'), down]],
+  ['written over, joined', [type('Usne.'), join]],
+  ['written over twice, deleted', [type('Usne.'), type('Zpívá si.'), drop]],
+  ['cleared, deleted', [type(''), drop]],
+  ['cleared, written, put into the stash', [type(''), type('Usne.'), stash]],
+  ['cleared, taken back, put into the stash', [type(''), type(T), stash]],
+  ['most of it deleted, then all', [type('Jde.'), drop]],
+  ['its word deleted, put into the stash', [type('Jde.'), stash]],
+  ['deleted', [drop]],
+  ['moved', [down]],
+  ['joined', [join]],
+  ['split', [split]],
+  ['split, the end deleted', [split, (p) => void (p.blocks = p.blocks.filter((b) => b.id !== 'n1'))]],
+  ['split, both deleted', [split, (p) => void (p.blocks = p.blocks.filter((b) => b.id !== 'n1')), drop]],
+  ['put into the stash', [stash]],
+  ['put into the stash, edited there', [stash, inStash('Jde k oknu a stojí.')]],
+  ['put into the stash, written over there', [stash, inStash('Usne.')]],
+  ['put into the stash, edited there, taken back', [stash, inStash('Usne.'), unstash]],
+  ['an alternate taken in', [next]],
+  ['an alternate taken in, deleted', [next, drop]],
+  ['an alternate taken in, put into the stash', [next, stash]],
+  ['an alternate taken in, moved', [next, down]],
+  ['an alternate taken in, written over, deleted', [next, type('Zpívá si.'), drop]],
+  ['two alternates taken in', [next, next]],
+  ['all alternates round', [next, next, next]],
+  ['all alternates round, deleted', [next, next, next, drop]],
+  ['written over, an alternate taken in', [type('Usne.'), next]],
+  ['written over, an alternate taken in, deleted', [type('Usne.'), next, drop]],
+];
+const EDITS: [string, boolean, Step][] = [
+  ['a footnote', false, note(9, NEW)],
+  ['a footnote at the beginning', false, note(2, NEW)],
+  ['a word with a footnote', false, (p) => (type('Jde pomalu k oknu.')(p), note(6, NEW)(p))],
+  ['a new text of a footnote', true, note(9, NEW)],
+];
+const MODES = ['at once', 'one by one', 'backwards', 'queued', 'restarted'] as const;
+const bad = new Map<string, number>();
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const [what, old, edit] of EDITS) for (const [how, steps] of AWAY) for (const mode of MODES) {
+    const [a, b0] = devs(ca, cb);
+    let b = b0;
+    if (old) {
+      change(a, note(9, 'Staré okno'));
+      settle(a, b);
+    }
+    a.out.length = 0;
+    change(b, edit);
+    for (const f of steps) change(a, f);
+    const us = mode === 'backwards' ? [...a.out].reverse() : a.out;
+    if (mode === 'at once') send(a, b);
+    else for (const u of us) {
+      Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+      if (mode === 'queued') continue;
+      read(b);
+      if (mode === 'restarted') {
+        const n = dev(b.e.doc.clientID + 10, b.rows);
+        Y.applyUpdate(n.e.doc, Y.encodeStateAsUpdate(b.e.doc), REMOTE_ORIGIN);
+        read(n);
+        b = n;
+      }
+    }
+    settle(a, b);
+    clock += 61_000; // (nothing is told once more, or given up, by whoever waited)
+    settle(a, b);
+    const [pa, pb] = [read(a), read(b)];
+    const at = where(pa, NEW);
+    const ok = at.length === 1 && all(a) === all(b) && JSON.stringify(where(pb, NEW)) === JSON.stringify(at);
+    if (!ok) bad.set(`${what} × ${how}`, (bad.get(`${what} × ${how}`) ?? 0) + 1);
+    eq(`clients ${ca}/${cb}, ${mode}: ${what} × ${how}`, [at.length, at.length === 1 ? '' : at, all(a) === all(b), where(pb, NEW)], [1, '', true, at]);
+  }
+  // Seen by the one who then deletes it: a deletion he meant, no record.
+  for (const [how, steps] of [['written over, deleted', [type('Usne.')]], ['deleted', []], ['an alternate taken in, deleted', [next]]] as [string, Step[]][]) {
+    for (const before of [true, false]) {
+      const [a, b] = devs(ca, cb);
+      change(b, note(9, NEW));
+      if (before) settle(a, b);
+      for (const f of steps) change(a, f);
+      settle(a, b);
+      change(a, drop);
+      settle(a, b);
+      clock += 61_000;
+      settle(a, b);
+      const p = read(a);
+      const alt = how.startsWith('an alternate');
+      eq(`clients ${ca}/${cb}: a footnote seen ${before ? 'before' : 'after'} × ${how}: nothing told`, [where(p, NEW), all(a) === all(b)], [alt ? ['alternate a2'] : [], true]);
+    }
+  }
+  // Its writer is not heard of any more: another device that has it tells it, after a minute and not sooner.
+  for (const [how, steps] of [['written over, deleted', [type('Usne.'), drop]], ['put into the stash, edited there', [stash, inStash('Usne.')]]] as [string, Step[]][]) {
+    const [a, b, c] = devs(ca, cb, 3);
+    a.out.length = 0;
+    change(b, note(9, NEW));
+    send(b, c);
+    read(c);
+    for (const f of steps) change(a, f);
+    for (const u of a.out) {
+      Y.applyUpdate(c.e.doc, u, REMOTE_ORIGIN);
+      read(c);
+    }
+    clock += 30_000;
+    read(c);
+    const soon = where(read(c), NEW).filter((x) => x.startsWith('list'));
+    clock += 31_000;
+    settle(a, c);
+    const late = where(read(c), NEW);
+    settle(a, b, c);
+    eq(`clients ${ca}/${cb}: told by a third device × ${how}`, [soon, late.length, where(read(a), NEW).length, all(a) === all(b) && all(a) === all(c)], [[], 1, 1, true]);
+  }
+}
+for (const [k, n] of bad) console.log(`     ${n}× ${k}`);
+console.log(`${fails ? 'FAIL' : 'OK  '} ${checks} checks`);
+if (fails) process.exit(1);
