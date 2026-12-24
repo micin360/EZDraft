@@ -4,7 +4,7 @@
 // No text and no item goes away or comes back without the choice or a question, a merge is said to be done and its
 // branch archived only when it is so, and the same merge again changes nothing. The real BranchView, a fake host.
 // The app's modules are imported after the DOM is installed (never reordered before it).
-import { settle, win } from './dom-setup';
+import { win } from './dom-setup';
 import 'fake-indexeddb/auto';
 const fake = win as unknown as { indexedDB?: IDBFactory; IDBKeyRange?: typeof IDBKeyRange };
 Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, IDBKeyRange: globalThis.IDBKeyRange ?? fake.IDBKeyRange });
@@ -110,8 +110,9 @@ const host: BranchHost = {
 };
 const view = new BranchView(host);
 const $ = <T extends Element>(q: string) => document.querySelector<T>(`.merge-dialog ${q}`);
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok: () => boolean) => {
-  for (let i = 0; i < 400 && !ok(); i++) await settle(0);
+  for (let i = 0; i < 4000 && !ok(); i++) await tick();
   if (!ok()) throw new Error('čekání vypršelo');
 };
 /** The preview, the choice made at every change, merged; the question about the other parts left at its default. */
@@ -207,7 +208,7 @@ for (const h of DID)
               main = normalizeProject(main);
             }
             const mid = clone(main);
-            await settle(1);
+            await tick(2); // a later merge time
 
             // ---- merged again with the same choice
             await merge(c);
@@ -216,7 +217,7 @@ for (const h of DID)
             check(row, '2. alternativy', altsOf(main), want.alts);
             check(row, '2. ostatní části beze změny', bible(main), bible(mid));
             const twice = clone(main);
-            await settle(1);
+            await tick(2); // a later merge time
 
             // ---- and once more
             await merge(c);
@@ -224,6 +225,13 @@ for (const h of DID)
           }
 
 console.log(`${n} kombinací`);
-for (const f of failed.slice(0, 40)) console.log(`FAIL ${f}`);
+// One line for every kind of failure: what the versions did, the choice and the check, how many rows, the first one.
+const kinds = new Map<string, string[]>();
+for (const f of failed) {
+  const [h, v, c] = f.split(' × ');
+  const k = `${h} × ${v} × ${c}: ${f.split('\n')[0].split(': ').slice(1).join(': ')}`;
+  kinds.set(k, [...(kinds.get(k) ?? []), f]);
+}
+for (const [k, l] of kinds) console.log(`FAIL ${k} (${l.length}×) – ${l[0]}`);
 console.log(failed.length ? `\n${failed.length} FAILED` : `OK   ${n} kombinací sloučení větve\n\nALL PASSED`);
 process.exit(failed.length ? 1 : 0);
