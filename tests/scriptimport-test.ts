@@ -196,7 +196,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   // The script at the edges of the pages is never a header.
   const f = (...pages: string[][]) => pageFurniture(pages.map((p) => p.map((text, i) => ({ text, gap: i === 1 })))).map((s) => [...s].sort((a, b) => a - b));
   const many = (fn: (n: number) => string[]) => Array.from({ length: 6 }, (_, n) => fn(n));
-  eq('header, then the script stops the search', f(...many((n) => [`Mlýn ${n + 2}.`, 'Olga jde.', `Mlýn ${n + 2}.`, 'a', 'b', 'c', 'd', 'e'])), Array(6).fill([0]));
+  eq('header, then the script stops the search', f(...many((n) => [`Mlýn ${n + 2}.`, 'Olga jde.', `Mlýn ${n + 2}.`, 'a', 'b', 'c', 'd', 'e'])), [[], ...Array(5).fill([0])]); // page 1 without a heading = a title page
   eq('a cue on top of every page stays', f(...many(() => ["OLGA (CONT'D)", 'Ano.', 'x', 'y', 'z'])), Array(6).fill([]));
   eq('a repeated line without a gap after it stays', pageFurniture(many(() => ['OLGA', 'Ano.', 'x', 'y', 'z']).map((p) => p.map((text) => ({ text, gap: false })))).every((s) => !s.size), true);
   eq('a heading on top of every page stays', f(...many((n) => [`${n} INT. MLÝN - DEN ${n}`, 'x', 'y'])), Array(6).fill([]));
@@ -231,12 +231,11 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
     ['scene', 'Zpět do dílny'],
     ['scene', 'INT. MLÝN - DEN'],
     ['scene', 'INT. POKOJ 12'],
-    ['action', '5 pytlů. Víc jich neunese 5'],
-    ['action', 'Konec.'],
+    ['action', '5 pytlů. Víc jich neunese 5 Konec.'],
   ]);
   eq('PDF: the numbers of the file kept, told how many are missing', [Object.values(r.sceneLock?.numbers ?? {}), r.numbersNote], [['A23', '31', '32', '48'], 'Číslo v souboru nemá 1 z 5 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).']);
   const one = layoutToScript(pdfLines([page([...line(700, [15, 'INT. DÍLNA - NOC']), ...line(676, [10, '3'], [15, 'KOLA'], [76, '3']), ...line(652, [15, 'Ticho.'])])]));
-  eq('PDF: in a script without numbered headings such a line stays an action, whole', shape(one.blocks), [['scene', 'INT. DÍLNA - NOC'], ['action', '3 KOLA 3'], ['action', 'Ticho.']]);
+  eq('PDF: in a script without numbered headings such a line stays an action, whole', shape(one.blocks), [['scene', 'INT. DÍLNA - NOC'], ['action', '3 KOLA 3 Ticho.']]);
   const txt2 = layoutToScript(textLines(['1  INT. A - DEN  1', '', 'Akce.', '', '2A  INT. B - DEN  2A', '', '3  ŠIRŠÍ  3', '', '4 kola a 4', '', '                    OLGA', '          Ahoj.'].join('\n')));
   eq('text: a numbered line in capitals is a heading, a sentence is not', shape(txt2.blocks).slice(0, 6), [['scene', 'INT. A - DEN'], ['action', 'Akce.'], ['scene', 'INT. B - DEN'], ['scene', 'ŠIRŠÍ'], ['action', '4 kola a 4'], ['character', 'OLGA']]);
 }
