@@ -743,7 +743,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     readAll();
     return idsPut([...(byId.get(id) ?? [])].flatMap((key) => {
       const e = known.get(key)!.e!;
-      return e.s ? [[key, e.s.p, e.o, e.h] as const] : [];
+      return e.s ? [[key, e.s.p, e.o, e.h, e.s.c === 1] as const] : [];
     }));
   };
   /** Before words are written into the alternate `alt` (`raw`): the version the user had saved stays as one of its own. */

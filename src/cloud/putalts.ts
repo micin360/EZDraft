@@ -15,21 +15,23 @@ export const restoredId = (key: string) => conflictId(['alternate', key]).replac
 export interface PutFrom {
   o: string;
   h: string;
+  /** The user had saved that version before: written over in another one, it is still an alternate of its own. */
+  c?: boolean;
 }
 
 /** The alternates of the switches in these entries: the one put away (`p`) and the lost switch's own. */
-export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string])[]): Map<string, PutFrom> =>
-  new Map(list.flatMap(([key, p, o, h]): [string, PutFrom][] => [[restoredId(key), { o: '', h: '' }], ...(p ? [[p, { o: o ?? '', h }] as [string, PutFrom]] : [])]));
+export const idsPut = (list: readonly (readonly [key: string, p: string | undefined, o: string | undefined, h: string, c: boolean])[]): Map<string, PutFrom> =>
+  new Map(list.flatMap(([key, p, o, h, c]): [string, PutFrom][] => [[restoredId(key), { o: '', h: '' }], ...(p ? [[p, { o: o ?? '', h, c }] as [string, PutFrom]] : [])]));
 
 /** By their paragraph – of a document only read (without `watchParagraphs`). */
 export function putAlts(doc: Y.Doc): Map<string, Map<string, PutFrom>> {
-  const by = new Map<string, [string, string | undefined, string | undefined, string][]>();
+  const by = new Map<string, [string, string | undefined, string | undefined, string, boolean][]>();
   for (const [key, raw] of doc.getMap(GONE_PARAS).entries()) {
     if (!/^\d{1,16}:\d{1,16}\|/.test(key) || typeof raw !== 'string' || !raw.includes('"s":')) continue;
     try {
-      const e = JSON.parse(raw) as { i?: unknown; o?: unknown; h?: unknown; s?: { p?: unknown } } | null;
+      const e = JSON.parse(raw) as { i?: unknown; o?: unknown; h?: unknown; s?: { p?: unknown; c?: unknown } } | null;
       if (typeof e?.i !== 'string' || !e.s || typeof e.s !== 'object') continue;
-      by.set(e.i, [...(by.get(e.i) ?? []), [key, typeof e.s.p === 'string' ? e.s.p : undefined, typeof e.o === 'string' ? e.o : undefined, typeof e.h === 'string' ? e.h : '']]);
+      by.set(e.i, [...(by.get(e.i) ?? []), [key, typeof e.s.p === 'string' ? e.s.p : undefined, typeof e.o === 'string' ? e.o : undefined, typeof e.h === 'string' ? e.h : '', e.s.c === 1]]);
     } catch {
       /* unreadable: none */
     }
