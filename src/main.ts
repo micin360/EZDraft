@@ -3017,12 +3017,12 @@ function updateTitle() {
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  // All of them: a comment may be started after the card is gone (its inspector stays while written in).
-  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
-  const had = discussed();
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
+  // All of them: a comment may be started after the card is gone (its inspector stays while written in).
+  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
+  const had = discussed();
   // A footnote whose bubble is open removed by a collaborator (#359): the bubble goes too.
   footnotes.refresh();
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
