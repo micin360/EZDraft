@@ -649,7 +649,7 @@ export class Stripboard {
         if (this.dnd.isDragging()) return void setTimeout(later, 200);
         const a = typingTarget();
         // The totals of the day at once, not only when the focus leaves the board.
-        if (!this.visible || !a || a === this.root || !this.root.contains(a)) this.refresh();
+        if (!this.visible || !a || !this.root.contains(a)) this.refresh();
         else this.render(a.matches('input, button') ? a : null);
       };
       if (onceLeft(this.root, later)) return;

@@ -433,6 +433,11 @@ for (const colleague of [false, true]) {
   section.tabIndex = -1;
   await move(await edit('9'), section, { press: true });
   eq('… -> the day itself: drawn', root.querySelector('.sched-day-stats b')!.textContent, '9');
+  // … and on the board itself (it has it after a deleted item).
+  root.tabIndex = -1;
+  await move(await edit('12'), root, { press: true });
+  eq('… -> the board itself: drawn, the focus stays', [root.querySelector('.sched-day-stats b')!.textContent, document.activeElement === root], ['12', true]);
+  root.removeAttribute('tabindex');
   // The same length again from the menu, opened while it is written in.
   await edit('10');
   await edit('11');
