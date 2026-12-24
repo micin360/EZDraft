@@ -245,6 +245,12 @@ const MD = `# Anotace
   eq('… one more in the next export: added, then none', [imp(q1), imp(q9, q1), imp(q9, q1), researchOf(next).notes.map((n) => n.page)], [1, 1, 0, ['1', '9']]);
   researchOf(next).notes[0].page = '2';
   eq('… a page changed here: not added again', imp(q9, q1), 0);
+  // A comment changed here: the quotation is still found by its page, the new page comes as its own.
+  const commented = newProject();
+  applyImport(commented, parseCslJson(JSON.stringify([{ title: 'T', note: q1 }])));
+  researchOf(commented).notes[0].text = 'Můj komentář';
+  applyImport(commented, parseCslJson(JSON.stringify([{ title: 'T', note: [q9, q1] }])));
+  eq('… a comment changed here: page 1 stays, page 9 added', researchOf(commented).notes.map((n) => [n.page, n.text]), [['1', 'Můj komentář'], ['9', '']]);
   // One source in two entries of a file: its quotations are taken together.
   const entry = (note: string) => ({ title: 'T', DOI: '10.1/dva', note });
   const file = (...notes: string[]) => parseCslJson(JSON.stringify(notes.map(entry)));
