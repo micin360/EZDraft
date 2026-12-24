@@ -3,6 +3,7 @@
  * anything with it – Zkopírovat, Odeslat e-mailem (the mail program opens with it filled in; nothing is
  * sent by the app), Smazat záznam. At the start a bar tells of errors since last time.
  */
+import { announce } from './announce';
 import { isTauri } from './fileio';
 import { openMail } from './mailopen';
 import { loadLog, mailParts, markSeen, reportText, saveLog, SUPPORT_EMAIL, unseen, unseenText, addPanic, type LogStorage, type ReportEnv } from './crashlog';
@@ -39,10 +40,9 @@ export function openCrashLog(storage: LogStorage = localStorage): HTMLDialogElem
   pre.setAttribute('aria-label', 'Text záznamu');
   const status = document.createElement('p');
   status.className = 'crashlog-status small';
-  status.setAttribute('role', 'status');
   const say = (t: string) => {
-    status.textContent = '';
-    requestAnimationFrame(() => (status.textContent = t));
+    status.textContent = t;
+    announce(t);
   };
   const actions = document.createElement('div');
   actions.className = 'dlg-actions';

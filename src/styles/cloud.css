@@ -165,8 +165,15 @@
   margin: 0;
   color: var(--danger);
 }
+/* Empty: still in the accessibility tree, so that the first message is announced (#598) */
 .acc-error:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 .acc-links {
   display: flex;
@@ -217,9 +224,31 @@
   margin: 0;
 }
 
+/* What an action waits for (#597): over the Projects page too; always there, so it is announced. */
+.cloud-wait {
+  position: fixed;
+  bottom: 48px;
+  left: 50%;
+  z-index: 60;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.cloud-wait p {
+  margin: 6px 0 0;
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-panel);
+  color: var(--text-1);
+}
+
 /* People of a shared project (D-183). */
 .people {
   display: grid;
+  /* Never wider than the dialog, whatever is in it (a long project name in the select). */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 14px;
   padding-top: 12px;
@@ -237,8 +266,18 @@
   align-items: center;
   gap: 6px;
 }
+/* A narrow window (#597): the role and the button go under the e-mail instead of past the dialog's edge. */
+.people-add,
+.people-from {
+  flex-wrap: wrap;
+}
+.people-from select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
 .people-input {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
 }
 .people-list {

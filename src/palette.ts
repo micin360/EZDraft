@@ -48,6 +48,9 @@ export class CommandPalette {
   private mode: Mode = 'commands';
   private rows: Row[] = [];
   private active = 0;
+  /** The rows shown, by what they stand for: a row still found stays the same element (#598). */
+  private els = new Map<string, HTMLLIElement>();
+  private elSeq = 0;
   private cmds: Command[] = [];
   private topics: HelpTopic[] = [];
   /** The open topic, or null (the list is shown). */
@@ -156,8 +159,12 @@ export class CommandPalette {
     this.topic = null;
     this.input.value = query;
     this.host.opened?.();
+    // Drawn before it is shown, and the first row is not the active descendant yet: a screen reader then reads
+    // the focused field, not only the row (#598).
+    this.els.clear();
+    this.render(false);
     this.dlg.showModal();
-    this.render();
+    this.list.scrollTop = 0;
     this.input.focus();
   }
 
@@ -182,7 +189,7 @@ export class CommandPalette {
   private back(): void {
     if (this.topic) {
       this.topic = null;
-      this.render();
+      this.render(false);
       this.input.focus();
     } else if (this.mode === 'help') {
       this.mode = 'commands';
@@ -256,21 +263,30 @@ export class CommandPalette {
     }
   }
 
-  private setActive(i: number, scroll: boolean): void {
+  /** `tell` = the active row to screen readers now; else only in the field's description (just focused). */
+  private setActive(i: number, scroll: boolean, tell = true): void {
     const prev = this.list.querySelector('[aria-selected="true"]');
     prev?.setAttribute('aria-selected', 'false');
     this.active = i;
-    const li = this.list.children[i] as HTMLElement | undefined;
+    // Rows no longer found may still be in the list (render): never one of them.
+    const li = this.rows[i] ? (this.list.children[i] as HTMLElement | undefined) : undefined;
     if (!li) {
       this.input.removeAttribute('aria-activedescendant');
+      this.input.removeAttribute('aria-description');
       return;
     }
     li.setAttribute('aria-selected', 'true');
-    this.input.setAttribute('aria-activedescendant', li.id);
+    if (tell) {
+      this.input.setAttribute('aria-activedescendant', li.id);
+      this.input.removeAttribute('aria-description');
+    } else {
+      this.input.removeAttribute('aria-activedescendant');
+      this.input.setAttribute('aria-description', `Vybráno: ${li.querySelector('.pal-label')?.textContent ?? ''}`);
+    }
     if (scroll) li.scrollIntoView({ block: 'nearest' });
   }
 
-  private render(): void {
+  private render(tell = true): void {
     const q = this.input.value;
     const help = this.mode === 'help';
     this.modeEl.hidden = !help;
@@ -300,14 +316,34 @@ export class CommandPalette {
     this.rows = rows;
     this.status.textContent = status;
     const recent = new Set(this.host.recent());
-    this.list.replaceChildren(...rows.map((r, i) => this.rowEl(r, i, !q.trim() && r.kind === 'cmd' && recent.has(r.cmd.id))));
-    this.setActive(0, true);
+    // The rows in their order first, then the active one, and only then the rows no longer found go: the active
+    // descendant is never missing, not even for a moment – screen readers would read the dialog instead (#598).
+    const cmds = rows.filter((r) => r.kind === 'cmd').length;
+    const els = new Map<string, HTMLLIElement>();
+    const now = rows.map((r, i) => {
+      const rec = !q.trim() && r.kind === 'cmd' && recent.has(r.cmd.id);
+      const key = r.kind === 'cmd' ? `c:${r.cmd.id}:${rec}` : r.kind === 'help' ? `h:${r.query.trim()}` : `t:${r.topic.title}`;
+      const li = (els.has(key) ? undefined : this.els.get(key)) ?? this.rowEl(r, rec);
+      els.set(els.has(key) ? `${key}:${i}` : key, li);
+      li.dataset.row = String(i);
+      // „1 z 3“ counts the commands found, as the status does; the help is a row of its own.
+      const own = r.kind === 'help';
+      li.setAttribute('aria-setsize', String(own ? 1 : r.kind === 'cmd' ? cmds : rows.length));
+      li.setAttribute('aria-posinset', String(own ? 1 : i + 1));
+      return li;
+    });
+    const stale = [...this.list.children].filter((x) => !now.includes(x as HTMLLIElement));
+    now.forEach((li, i) => {
+      if (this.list.children[i] !== li) this.list.insertBefore(li, this.list.children[i] ?? null);
+    });
+    this.els = els;
+    this.setActive(0, true, tell);
+    for (const x of stale) x.remove();
   }
 
-  private rowEl(r: Row, i: number, recent: boolean): HTMLLIElement {
+  private rowEl(r: Row, recent: boolean): HTMLLIElement {
     const li = document.createElement('li');
-    li.id = `${this.id}-o${i}`;
-    li.dataset.row = String(i);
+    li.id = `${this.id}-o${++this.elSeq}`;
     li.setAttribute('role', 'option');
     li.setAttribute('aria-selected', 'false');
     li.className = 'pal-row';
@@ -342,6 +378,7 @@ export class CommandPalette {
     this.list.replaceChildren();
     this.rows = [];
     this.input.removeAttribute('aria-activedescendant');
+    this.input.removeAttribute('aria-description');
     this.input.setAttribute('aria-expanded', 'false');
     this.status.textContent = '';
     const h = document.createElement('h3');

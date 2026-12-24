@@ -4,7 +4,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { afterGetFromServer, auth as fakeAuth, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
-import { answerInvite, createCloudProject, deleteCloudProject, FirestoreTransport, InviteGoneError, joinCloudProject, leaveProject, listCloudProjects, listInvites, OpenCancelledError, readTeam, roleOf, StopSharingError, updatePeople } from '../src/cloud/firestore';
+import { answerInvite, createCloudProject, deleteCloudProject, FirestoreTransport, InviteGoneError, joinCloudProject, leaveProject, listCloudProjects, listInvites, sweepAbandoned, OpenCancelledError, readTeam, roleOf, StopSharingError, updatePeople } from '../src/cloud/firestore';
 import { reinvited, restorePerson, withoutPerson, withPerson, withRole } from '../src/cloud/people';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
@@ -337,6 +337,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   commitHook.fn = (n) => (n === 3 ? 'network' : 'ok');
   const err = await createCloudProject(user, 'Velký 2', state).then(() => null, (e: unknown) => e);
   commitHook.fn = null;
+  await sweepAbandoned('u1'); // removed in the background (#597)
   const added = [...store.keys()].filter((k) => /^projects\/[^/]+/.test(k) && !before.has(k.split('/').slice(0, 2).join('/')));
   eq('L8 failure in the middle: an error, nothing of the new project left', [err instanceof Error, added], [true, []]);
 }
@@ -796,13 +797,13 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     commitHook.fn = (i) => (i === n ? 'network' : 'ok');
   };
   setup();
-  fail(1); // the invitations' commit
+  fail(2); // the invitations' commit (after the link's)
   const e1 = await deleteCloudProject('pS1').then(() => null, (e: unknown) => e);
   commitHook.fn = null;
   eq('D-191 failed before the people were removed: access not ended', [e1 instanceof StopSharingError, (e1 as StopSharingError).accessEnded], [true, false]);
   eq('D-191 …the link is off, the people and their invitation still there', state(), ['off', true, true, true, true]);
   setup();
-  fail(2); // the updates' commit – after the invitations and the team
+  fail(4); // the updates' commit – after the link, the invitations and the team
   const e2 = await deleteCloudProject('pS1').then(() => null, (e: unknown) => e);
   commitHook.fn = null;
   eq('D-191 failed after: access ended (link off, no invitation, no team), the rest left', [(e2 as StopSharingError).accessEnded, ...state()], [true, 'off', false, false, true, true]);

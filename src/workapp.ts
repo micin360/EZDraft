@@ -6,9 +6,10 @@
 import type { LostEdit } from './goneedit';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import type { StepSide } from './editor';
-import { getAuthor, setAuthor } from './identity';
+import { authorSlot, getAuthor, giveAuthor } from './identity';
 import { getSetting, setSetting } from './settings';
-import { withHubStatus } from './hubstatus';
+import { personSlot } from './accountkeys';
+import { statusKey, withHubStatus } from './hubstatus';
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
 import { addSuggestedStatuses, applyWorkStep, editWork, isMine, knownPeople, passesStatus, personOf, pickStatus, sceneMark, scriptMark, setWorkMark, statusName, statusOf, SUGGESTED_STATUSES, workOf, type StatusChoice } from './work';
@@ -52,13 +53,18 @@ export class WorkApp {
   readonly view: WorkView;
 
   constructor(private host: WorkAppHost) {
+    let who = ''; // whose name was asked for
     this.ui = {
       work: () => workOf(host.project()),
       me: () => this.me(),
       people: () => knownPeople(host.project(), this.me(), [host.peers()]),
-      askName: (title) => host.prompt(title, 'Jméno', '', 'Použít'),
+      askName: (title) => {
+        who = authorSlot();
+        return host.prompt(title, 'Jméno', '', 'Použít');
+      },
       setMyName: (n) => {
-        if (!setAuthor(n)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+        if (!getAuthor() && who !== authorSlot()) return host.notice('Mezitím se přihlásil jiný účet – zadejte jeho jméno.');
+        if (!giveAuthor(n)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
       },
       addSuggested: () => this.addSuggested(),
       manageStatuses: () => this.view.open('statuses'),
@@ -176,11 +182,14 @@ export class WorkApp {
   remember() {
     const p = this.host.project();
     // The owner's file carries the share; a colleague's project only the open session knows (#566).
-    const pid = p.share?.pid || this.host.sharedPid?.() || null;
+    // Shared by another account than the one signed in now: its status is not this one's (#606).
+    const me = this.host.uid();
+    const pid = (!me || p.share?.owner === me ? p.share?.pid : null) || this.host.sharedPid?.() || null;
     // A shared project whose section is not known yet (before the shared state, offline) says nothing.
-    if (pid && !p.work) return;
+    if ((pid || p.share) && !p.work) return;
     // Under every key the Hub shows it by: shared (guests' list) and its file (the owner's card).
-    const keys = [pid ? `share:${pid}` : null, this.host.locKey()].filter((k): k is string => !!k);
+    const who = personSlot();
+    const keys = [pid ? `share:${pid}` : null, this.host.locKey()].filter((k): k is string => !!k).map((k) => statusKey(who, k));
     const s = statusOf(workOf(p), scriptMark(p)?.s);
     const map = getSetting('hubStatus');
     const next = keys.reduce((m, k) => withHubStatus(m, k, s ? { n: statusName(s), c: s.color } : null), map);
@@ -264,7 +273,7 @@ export class WorkApp {
       off
         ? [{ label: this.locked() ?? '', disabled: true }]
         : statusItems(this.ui, m?.s, (c) => this.editStatusMark('p', c, 'Stav scénáře')),
-      { opener: anchor },
+      { opener: anchor, label: 'Stav' },
     );
   }
 }

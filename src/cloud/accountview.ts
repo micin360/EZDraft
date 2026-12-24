@@ -4,6 +4,7 @@
  * cloud dialog of CloudController (`host.open`); the calls are injected so tests run without Firebase
  * (tests/account-dom-test.ts).
  */
+import { LiveLine } from '../announce';
 import type { CloudUser } from './auth';
 import { authErrorText, codeOf } from './autherrors';
 import { lengthError, MIN_PASSWORD, type Strength } from './password';
@@ -139,9 +140,8 @@ export function signInDialog(host: AccountHost, calls: AccountCalls, mode: Mode 
       f.append(showToggle([pass.input]));
     }
     if (mode === 'reset') f.append(h('p', 'muted small', 'Pošleme vám odkaz, přes který si nastavíte nové heslo.'));
-    const err = h('p', 'acc-error');
-    err.setAttribute('role', 'alert');
-    f.append(err);
+    const err = new LiveLine('acc-error', true);
+    f.append(err.el);
 
     const links = h('div', 'acc-links');
     const to = (m: Mode, label: string) => {
@@ -220,7 +220,7 @@ function showSent(host: AccountHost, calls: AccountCalls, email: string) {
 }
 
 /** „Poslat odkaz znovu“ under the message of a sign-in refused for an unverified e-mail. */
-function offerResend(err: HTMLElement, calls: AccountCalls, email: string, password: () => string) {
+function offerResend(err: LiveLine, calls: AccountCalls, email: string, password: () => string) {
   const again = btn('btn small', 'Poslat odkaz znovu');
   again.addEventListener('click', async () => {
     again.disabled = true;
@@ -231,7 +231,7 @@ function offerResend(err: HTMLElement, calls: AccountCalls, email: string, passw
       err.textContent = authErrorText(e);
     }
   });
-  err.append(' ', again);
+  err.el.append(' ', again);
 }
 
 /**
@@ -264,9 +264,8 @@ export function changePasswordDialog(host: AccountHost, calls: AccountCalls, use
     const cur = field('Současné heslo', 'password', 'current-password', 'current');
     const next = field('Nové heslo', 'password', 'new-password', 'next');
     f.append(cur.wrap, next.wrap, strengthMeter(next.input, () => [user.email, user.name], calls), showToggle([cur.input, next.input]));
-    const err = h('p', 'acc-error');
-    err.setAttribute('role', 'alert');
-    f.append(err);
+    const err = new LiveLine('acc-error', true);
+    f.append(err.el);
     const actions = h('div', 'dlg-actions');
     const cancel = btn('btn', 'Zrušit');
     cancel.addEventListener('click', () => host.close());

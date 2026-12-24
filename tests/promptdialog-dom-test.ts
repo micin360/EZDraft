@@ -111,5 +111,19 @@ for (const ok of ['Uložit', 'Přejmenovat', 'Ponechat']) {
   eq('Esc = nothing chosen, the other one only when pressed', [await p, await q], [null, 'close']);
 }
 
+// #598: the question is read as the dialog opens (the focus goes to a button, past it).
+{
+  const done = chooseAction('Zavřít projekt?', 'Úpravy se ztratí.', [{ value: 'keep', label: 'Nechat' }]);
+  const d = document.querySelector<HTMLDialogElement>('.choose-dialog')!;
+  eq('#598 a question: named by its title, described by its text', [d.getAttribute('aria-label'), document.getElementById(d.getAttribute('aria-describedby') ?? '')?.textContent], ['Zavřít projekt?', 'Úpravy se ztratí.']);
+  d.close();
+  await done;
+  const text = promptText('Přejmenovat', 'Název', 'x', 'Uložit');
+  const t = document.querySelector<HTMLDialogElement>('.prompt-dialog')!;
+  eq('#598 a text prompt: named by its title', t.getAttribute('aria-label'), 'Přejmenovat');
+  t.close();
+  await text;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

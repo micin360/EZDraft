@@ -2,6 +2,7 @@
  * Nastavení → „Knihovny projektů“ (D-164, desktop only): the libraries, „Přidat složku…“ (the system folder
  * dialog only) and „Odebrat“. The list itself is the app's (src/libraries.ts, src-tauri/src/libraries.rs).
  */
+import { announce } from './announce';
 import type { FolderPickIO } from './local/access';
 import { addLibrary, listLibraries, nameOf, removedNote, removeLibrary, type Library } from './libraries';
 import type { SettingsSection } from './settingsview';
@@ -21,8 +22,8 @@ export function librarySection(host: LibraryViewHost): SettingsSection {
   let status: HTMLElement;
   let add: HTMLButtonElement;
   const say = (text: string) => {
-    status.textContent = '';
-    requestAnimationFrame(() => (status.textContent = text));
+    status.textContent = text;
+    announce(text);
   };
   const render = (libs: Library[]) => {
     list.replaceChildren(
@@ -107,7 +108,6 @@ export function librarySection(host: LibraryViewHost): SettingsSection {
       });
       status = document.createElement('p');
       status.className = 'small';
-      status.setAttribute('role', 'status');
       sec.append(h, intro, list, add, status);
       return sec;
     },
