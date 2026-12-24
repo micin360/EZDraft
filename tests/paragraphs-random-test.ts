@@ -155,13 +155,17 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       did(`odloží ${b.id}`);
     }
   }
-  for (let i = 0; i < 6; i++) {
+  // (With alternates: what waits a moment for the one it belongs to is told after it.)
+  const real = Date.now;
+  for (let i = 0; i < (alts ? 9 : 6); i++) {
+    if (i === 6) Date.now = () => real() + 120_000;
     for (const x of all) for (const y of all) if (x !== y) give(x, y);
     for (const x of all) {
       x.read();
       trace?.(`${i}/${x.client}: ${shown(x.p)} gone ${Object.keys(x.e.doc.getMap('cgone').toJSON()).join()} pd ${JSON.stringify(x.e.doc.getMap('pd').toJSON())}`);
     }
   }
+  Date.now = real;
   // Once everything is everywhere, nobody writes any more.
   const still = all.map((x) => Buffer.from(Y.encodeStateAsUpdate(x.e.doc)).toString('base64'));
   for (const x of all) for (const y of all) if (x !== y) give(x, y);
@@ -228,7 +232,7 @@ for (const emoji of [false, true]) {
 // … with alternates switched in between. (Seed 42849285 for three: the same one taken by two and split by one of them
 // at once, its end stays in two places – a known limit, D-219.)
 for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
-  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).filter((e) => !!e && e.s !== 42_849_285);
+  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).flatMap((e) => (e && e.s !== 42_849_285 ? [e] : []));
   eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
 }
 

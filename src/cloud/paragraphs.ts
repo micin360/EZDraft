@@ -724,6 +724,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         pd().set(BACK + key, '1');
         wrote = true;
       }
+      if (e.s.g === shown && !pd().has(BACK + key)) {
+        pd().set(BACK + key, '1'); // (it is in the script)
+        wrote = true;
+      }
       if (e.s.g !== shown && words.trim() && isMine(writerOf(key)[0]) && !left.has(key)) said.set(s.id, engine.blocks.toArray().some((x) => str((x as Y.Map<unknown>).get('id')) === s.id) ? 'switch' : 'gone');
       // The type written with the alternate that lost.
       const z = m?._map.get('type');
@@ -747,7 +751,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const a = obj(raw);
     const h = valueHash(wellFormed(str(a?.text)));
     // (The paragraph may have moved on since: the entry that put those very words away.)
-    const from = [...(byId.get(id) ?? [])].filter((key) => known.get(key)!.e!.s?.c && known.get(key)!.e!.s!.p === alt && known.get(key)!.e!.h === h).sort()[0];
+    // (Or another device, of the very text: only that one had it saved.)
+    const list = [...(byId.get(id) ?? [])].filter((key) => known.get(key)!.e!.s);
+    const texts = new Set(list.filter((key) => known.get(key)!.e!.s!.p === alt).map((key) => known.get(key)!.e!.o));
+    const from = list.filter((key) => known.get(key)!.e!.s!.c && texts.has(known.get(key)!.e!.o) && known.get(key)!.e!.h === h).sort()[0];
     if (!from) return;
     const of = known.get(from)!.e!.o ?? alt;
     const mark = `${BACK}${mapOf(from)}|c|${of}`;
@@ -946,6 +953,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const mine = g && known.get(g.key)?.e;
     if (g && same && mine?.s) put(g.key, { ...mine, s: { ...mine.s, g: w.g } });
     words(g?.key ?? key);
+    // (It stands here now: that alternate, given back by a device that had not heard of this, is no more needed.)
+    const [id, alts] = [restoredId(key), doc.getMap<string>('alt')];
+    const given = obj(alts.get(id));
+    if (given && valueHash(wellFormed(str(given.text))) === w.q) alts.delete(id);
+    pd().set(BACK + key, '1');
     return true;
   };
 
@@ -1835,21 +1847,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const dst = mineIn && e && !e.u && e.o !== s.y ? live.get(s.id) : undefined;
     // (Joined to a neighbour, put into the stash or deleted with the version before: never both of them in one text there –
     // the one taken in here is an alternate.)
-    if (mineIn && e && !e.u && e.o !== s.y && !live.has(s.id)) {
-      keepLost(mineIn, s);
-      drop(s.told);
-      return end();
-    }
+    let gaveWay = !!mineIn && !!e && !e.u && e.o !== s.y && !live.has(s.id);
     if (mineIn && e && dst) {
       const other = switchOn(dst);
       const holds = e.n && [...Array(total(e.n)).keys()].some((p) => paraOf(alive(...idAt(e.n!, p)!)?.yt) === dst);
       // (What was moved is the text taken away here, not another alternate taken in at the same time.)
       const x = putAway(mineIn, e.o);
-      if (!x || other || knew(e, mineIn) || !(holds || (!e.r.length && !String(dst.get('text') ?? '')))) {
-        keepLost(mineIn, { ...s, to: keyOf(dst._item!.id) });
-        return end();
-      }
-      if (replay(mineIn, s, dst, x, e)) wrote = true;
+      if (!x || other || knew(e, mineIn) || !(holds || (!e.r.length && !String(dst.get('text') ?? '')))) gaveWay = true;
+      else if (replay(mineIn, s, dst, x, e)) wrote = true;
     }
     const m = e && mergeOf(s, e);
     // Thrown away: where the paragraph is now with its new text (it may have moved on since).
@@ -1972,6 +1977,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const values = (place: { col: string; item: string }, cur: (k: Key) => string, write: (k: Key, v: string) => void, fresh: (k: Key) => boolean, y?: Y.Map<unknown>) => {
       if (!e || thrown) return;
       for (const k of KEYS) {
+        // (The type of an alternate taken in goes with it.)
+        if (gaveWay && k === 'type' && known.get(mineIn!)!.e!.s!.z !== undefined) continue;
         const v = newValue(s, e, k);
         // (Written there by another device already: whatever it is now, someone saw it.)
         const done = `w:${s.m}|${k}|${v?.id}${v?.now ? '' : '|del'}`;
@@ -2006,6 +2013,30 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return v?.now.trim() ? tell(s.id, s.type, s.scene, 'synopsis', v.now, s.m) : [];
     };
 
+    /** … into the paragraph in the stash (`x`). */
+    const stashed = (x: Record<string, unknown>, next: Record<string, unknown>, asIs: boolean) =>
+      values(
+        { col: 'sblk', item: s.id },
+        (k) => (k === 'img' ? (x.img ? stableStringify(x.img) : '') : str(x[k])),
+        (k, v) => {
+          if (!v) delete next[k];
+          else next[k] = k === 'dual' ? 1 : k === 'img' ? obj(v) : v;
+        },
+        () => asIs,
+      );
+    // The alternate taken in here gave way to the paragraph as the other one has it: only its other values go there.
+    if (gaveWay && !dst) {
+      const x = obj(doc.getMap<string>('sblk').get(s.id));
+      if (x) {
+        const next = { ...x };
+        stashed(x, next, valueHash(wellFormed(str(x.text))) === e!.h);
+        if (stableStringify(next) !== stableStringify(x)) doc.getMap<string>('sblk').set(s.id, stableStringify(next));
+      } else set(synopsis());
+      keepLost(mineIn!, s);
+      drop(s.told);
+      return end();
+    }
+    if (gaveWay) keepLost(mineIn!, { ...s, to: keyOf(dst!._item!.id) });
     if (dst) {
       values({ col: 'blocks', item: s.id }, (k) => str(dst.get(k)), (k, v) => (v ? dst.set(k, k === 'dual' ? 1 : v) : dst.delete(k)), moved(dst), dst);
       drop(s.told);
@@ -2056,17 +2087,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           set([[conflictId([id, s.m]), rec]]);
         }
       }
-      if (col === 'sblk') {
-        values(
-          { col, item },
-          (k) => (k === 'img' ? (x.img ? stableStringify(x.img) : '') : str(x[k])),
-          (k, v) => {
-            if (!v) delete next[k];
-            else next[k] = k === 'dual' ? 1 : k === 'img' ? obj(v) : v;
-          },
-          () => asIs,
-        );
-      }
+      if (col === 'sblk') stashed(x, next, asIs);
       if (stableStringify(next) === stableStringify(x)) return true;
       if (col === 'alt' && next.text !== x.text) keepSaved(s.id, item, stableStringify(x));
       doc.getMap<string>(col).set(item, stableStringify(next));

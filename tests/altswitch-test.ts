@@ -242,6 +242,17 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         const w = two(abc, [take('v0'), type(`${V[1]} Pomalu.`)], [away]);
         eq(n('put into the stash by the other one'), [w.p.stash?.paras.map((q) => q.text), alts(w.p).sort(), recs(w.p), w.a.said], [[O], [O, `${V[1]} Pomalu.`, V[2]].sort(), [], ['gone a2']]);
       }
+      for (const how of ['deleted', 'joined up', 'put into the stash', 'moved and switched'] as const) {
+        // A synopsis written into it before the switch: where the paragraph went, or a record.
+        const out = two([alt('v0', V[1], 0), alt('v1', V[2], 1)], [(p) => void (blk(p).synopsis = 'Ráno'), take('v0')], [(p) => {
+          if (how === 'moved and switched') return void p.blocks.unshift(...p.blocks.splice(2, 1));
+          const x = p.blocks.splice(2, 1)[0];
+          if (how === 'joined up') blk(p, 'a1').text += x.text;
+          if (how === 'put into the stash') p.stash = { items: [{ id: 'st1', title: '', at: 1, o: 0 } as never], paras: [{ id: x.id, s: 'st1', type: x.type, text: x.text, o: 0 }] } as never;
+        }, ...(how === 'moved and switched' ? [take('v1')] : [])]);
+        const where = how === 'moved and switched' ? blk(out.p).synopsis : how === 'put into the stash' ? (JSON.parse(String(out.a.e.doc.getMap('sblk').get('a2'))) as { synopsis?: string }).synopsis : recs(out.p).map((r) => r[4])[0];
+        eq(n(`a synopsis and a switch, ${how} by the other one: nothing lost`), [where, alts(out.p).includes(V[1])], ['Ráno', true]);
+      }
       {
         // Its version saved among the alternates before, and edited or discarded there by the other one at the same time.
         const list = [alt('s', O, 0), alt('v0', V[0], 1)];
@@ -525,6 +536,19 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
   }
   {
+    // Moved by one who sleeps then; the other one's switch is there, switched on and the version discarded.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(a, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(b, take('v0'));
+    send(a, b);
+    read(b);
+    change(b, take('v1'));
+    change(b, (p) => (p.alts = p.alts!.filter((x) => x.text !== V[0])));
+    settle(b, a);
+    const r = read(a);
+    eq(n('discarded after the switch came to the moved paragraph: gone'), [blk(r).text, alts(r), all(a) === all(b)], [V[1], [O], true]);
+  }
+  {
     // A broken alternate of a faulty client: left out, the project is read.
     const [a, b] = start(seedOf(abc()), ca, cb);
     change(a, take('v0'));
@@ -577,6 +601,14 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         eq(n('moved by a third one'), [[blk(m).text, ...alts(m)].sort(), m.blocks.at(-1)?.id, m.blocks.length, recs(m)], [[O, V[0], V[1]].sort(), 'a2', 4, []]);
         const w = three(type('Jde pomalu k oknu.'));
         eq(n('written into by a third one'), [same ? blk(w).text : V[0], [blk(w).text, ...alts(w)].sort(), recs(w)], [V[0], ['Jde pomalu k oknu.', V[0], V[1]].sort(), []]);
+        const sv = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        change(sv[1], (p) => void p.alts!.push(alt('s', O, 5)));
+        change(sv[1], take('v0'));
+        change(sv[0], take(same ? 'v0' : 'v1'));
+        change(sv[2], type('Jde pomalu k oknu.'));
+        meet(sv, order, each);
+        const svp = read(sv[2]);
+        eq(n('saved and switched by one, written into by a third one: all there'), [[blk(svp).text, ...alts(svp)].sort(), recs(svp)], [[O, V[0], V[1], 'Jde pomalu k oknu.'].sort(), []]);
         const j = three((p) => {
           blk(p, 'a1').text += O;
           p.blocks.splice(2, 1);
