@@ -202,7 +202,8 @@ function marksIn(yt: Y.Text): { key: string; text?: string; pos: number }[] {
     const v = op.attributes?.[FN_ATTR] as { id?: unknown; text?: unknown } | null | undefined;
     if (v && typeof v === 'object' && typeof v.id === 'string' && cleanFootNote({ id: idOf(v.id), text: '' }) && !seen.has(v.id)) {
       seen.add(v.id);
-      out.push({ key: v.id, pos: p, ...(typeof v.text === 'string' ? { text: v.text } : {}) });
+      // (A mark on an emoji is on both its halves: the footnote stands after the second one.)
+      out.push({ key: v.id, pos: op.insert.length > 1 && /[\ud800-\udbff]/.test(op.insert[0]) ? p + 1 : p, ...(typeof v.text === 'string' ? { text: v.text } : {}) });
     }
     p += op.insert.length;
   }
@@ -329,19 +330,24 @@ export interface NoteContext {
   now?: () => ReadonlySet<string>;
 }
 
-/** The mark (its id only) on the character at `pos`, and on no other one of this text. */
+/**
+ * The mark (its id only) on the character at `pos`, and on no other one of this text. On both halves of an emoji: Yjs
+ * replaces a pair split by an attribute with „\ufffd\ufffd“.
+ */
 function mark(yt: Y.Text, key: string, pos: number) {
+  const text = yt.toString();
+  const from = pos > 0 && /[\udc00-\udfff]/.test(text[pos]) && /[\ud800-\udbff]/.test(text[pos - 1]) ? pos - 1 : pos;
   let p = 0;
-  const off: number[] = [];
+  const off: [number, number][] = [];
   for (const op of yt.toDelta() as { insert?: unknown; attributes?: Record<string, unknown> }[]) {
     const len = typeof op.insert === 'string' ? op.insert.length : 1;
     const v = op.attributes?.[FN_ATTR] as { id?: unknown } | null | undefined;
-    if (v && (v.id === key || (pos >= p && pos < p + len))) for (let i = 0; i < len; i++) off.push(p + i);
+    if (v && (v.id === key || (pos >= p && pos < p + len))) off.push([p, len]);
     p += len;
   }
   // Taken away first: Yjs leaves a value that is only replaced behind its character.
-  for (const i of off) yt.format(i, 1, { [FN_ATTR]: null });
-  if (pos >= 0) yt.format(pos, 1, { [FN_ATTR]: { id: key } });
+  for (const [i, len] of off) yt.format(i, len, { [FN_ATTR]: null });
+  if (pos >= 0) yt.format(from, pos + 1 - from, { [FN_ATTR]: { id: key } });
 }
 
 /**

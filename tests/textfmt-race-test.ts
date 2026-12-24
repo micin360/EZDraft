@@ -222,7 +222,7 @@ for (const ids of [[1, 2], [2, 1]]) {
   a.note(1, 'p', 'A');
   b.note(1, 'q', 'B');
   sync(a, b);
-  eq(`D13 ${ids}: two after one emoji – never inside it`, a.spans().filter((m) => m.k === 'footnote').map((m) => [m.n!.id, m.s]), [['p', 1], ['q', 2], ['n', 11]]);
+  eq(`D13 ${ids}: two after one emoji – never inside it, the emoji whole`, [a.at().text.slice(0, 4), b.at().text.slice(0, 4), a.spans().filter((m) => m.k === 'footnote').map((m) => [m.n!.id, m.s])], ['😀Pe', '😀Pe', [['p', 1], ['q', 2], ['n', 11]]]);
 }
 
 // ---- a document from before the records: { id, text } in the attribute

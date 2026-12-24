@@ -136,7 +136,9 @@ export function unionFormat(yt: Y.Text, kept: readonly Span[], copy: readonly Sp
       if (placeNote(yt, n, chars[i], i, n, true, {})) wrote = true;
     }
     if (!Object.keys(a).length) continue;
-    yt.format(i, 1, a);
+    // (Never one half of an emoji: Yjs would replace it.)
+    const pair = /[\ud800-\udbff]/.test(text[i]) && i + 1 < text.length;
+    yt.format(i, pair ? 2 : 1, a);
     wrote = true;
   }
   return wrote;
