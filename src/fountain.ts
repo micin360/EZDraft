@@ -12,6 +12,7 @@ import { FOUNTAIN_SCENE_RE, SCENE_RE } from './scenes';
 import { dualPairs } from './dual';
 import { flatMarks, groupMarks, sliceSpans, type Span, type TextMark } from './textmarks';
 import { parseEmphasis, writeEmphasis } from './markcodec';
+import { clipText } from './shorttext';
 
 const TITLE_KEYS: Record<string, keyof TitleMeta> = {
   title: 'title',
@@ -127,14 +128,14 @@ export function parseFountain(src: string, opts: { notes?: boolean; emphasis?: b
   const found: { text: string; line: number }[] = [];
   text = cutOut(text, '[[', ']]', (n, line, alone) => {
     if (alone) {
-      const w = n.replace(/^\s+|\s+$/g, '').replace(/\n[ ]*(?=\n)/g, '\n').slice(0, NOTE_MAX);
+      const w = clipText(n.replace(/^\s+|\s+$/g, '').replace(/\n[ ]*(?=\n)/g, '\n'), NOTE_MAX);
       // An empty one is cut out as before (G4); over the cap: cut out too (a hostile file).
       if (!w || working.length >= FOUNTAIN_NOTES_MAX) return;
       working.push(w);
       return `${NOTE_MARK}${working.length - 1}`;
     }
     if (!opts.notes || found.length >= FOUNTAIN_NOTES_MAX) return;
-    const t = n.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
+    const t = clipText(n.replace(/\s+/g, ' ').trim(), NOTE_MAX);
     if (t) found.push({ text: t, line });
   });
   const lines = text.split('\n');

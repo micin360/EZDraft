@@ -9,6 +9,7 @@
  * italics; `plain` joins them for a text export.
  */
 import type { CiteStyle, RefName, Reference } from './types';
+import { clipText } from './shorttext';
 
 export interface Run {
   t: string;
@@ -242,7 +243,7 @@ export function formatBibliography(r: Reference, style: CiteStyle, letter = ''):
 /** The surname(s) in a citation in the text: „Novák“, „Novák a Svoboda“, „Novák a kol.“ / „Novák et al.“ */
 function textNames(r: Reference, style: CiteStyle): string {
   const names = r.authors.length ? r.authors : r.editors ?? [];
-  if (!names.length) return r.title ? (r.title.length > 40 ? `${r.title.slice(0, 40)}…` : r.title) : CZ(style) ? 'Bez autora' : 'Anon.';
+  if (!names.length) return r.title ? (r.title.length > 40 ? `${clipText(r.title, 40)}…` : r.title) : CZ(style) ? 'Bez autora' : 'Anon.';
   const f = names.map(family);
   if (style === 'iso690') return f.length === 1 ? f[0] : f.length === 2 ? `${f[0]} a ${f[1]}` : `${f[0]} a kol.`;
   if (style === 'apa') return f.length === 1 ? f[0] : f.length === 2 ? `${f[0]} & ${f[1]}` : `${f[0]} et al.`;

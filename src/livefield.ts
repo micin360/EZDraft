@@ -1,4 +1,5 @@
 import { typingTarget } from './focusreturn';
+import { inPair, textDiff } from './textdiff';
 
 /**
  * Fields of a view whose redraw waits while the focus is inside it (#572): a collaborator's edit is in the
@@ -13,12 +14,11 @@ const standing = new WeakMap<Element, () => void>();
 
 /** Where a caret at `at` stands after `was` became `is`: before the changed part it stays, after it it moves along. */
 export function movedCaret(was: string, is: string, at: number): number {
-  let a = 0;
-  while (a < was.length && a < is.length && was[a] === is[a]) a++;
-  if (at <= a) return at;
-  let z = 0;
-  while (z < was.length - a && z < is.length - a && was[was.length - 1 - z] === is[is.length - 1 - z]) z++;
-  return at >= was.length - z ? at + is.length - was.length : Math.min(at, is.length - z);
+  const d = textDiff(was, is);
+  if (at <= d.p) return at;
+  if (at >= d.oldEnd) return at + is.length - was.length;
+  const to = Math.min(at, d.newEnd);
+  return inPair(is, to) ? to - 1 : to; // never inside an emoji (#614)
 }
 
 /**

@@ -6,6 +6,7 @@
  * (no dictionary for the language, no Highlight API, the worker failed, switched off) the WebView's own
  * spell check underlines as before.
  */
+import { inPair } from '../textdiff';
 import type { Block, Project } from '../types';
 import type { ScriptEditor } from '../editor';
 import { SCRIPT_LANGS, isScriptLang, scriptLangLabel, type ScriptLang } from '../scriptlang';
@@ -576,8 +577,10 @@ export class SpellCheck {
       return;
     }
     const text = this.host.editor.blockEl(cur.blockId)?.textContent ?? '';
-    const a = Math.max(0, cur.start - 40);
-    const b = Math.min(text.length, cur.end + 40);
+    let a = Math.max(0, cur.start - 40);
+    let b = Math.min(text.length, cur.end + 40);
+    if (inPair(text, a)) a++;
+    if (inPair(text, b)) b--;
     const mark = h('mark', '', text.slice(cur.start, cur.end));
     this.context.append(`${a > 0 ? '…' : ''}${text.slice(a, cur.start)}`, mark, `${text.slice(cur.end, b)}${b < text.length ? '…' : ''}`);
     const key = `${lang}\n${cur.word}`;

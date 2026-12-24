@@ -14,6 +14,7 @@ import type { ChatMessage } from './chatdata';
 import type { Project } from './types';
 import type { WorkPerson } from './workdata';
 import { samePerson } from './work';
+import { clipText } from './shorttext';
 
 export type NotifyKind = 'chat' | 'mention' | 'reply' | 'note' | 'comment' | 'task';
 export type NotifyTarget = { k: 'chat' | 'note' | 'beat' | 'task'; id: string };
@@ -42,7 +43,7 @@ const LINE_MAX = 140;
 
 const line = (s: string): string => {
   const one = s.replace(/\s+/g, ' ').trim();
-  return one.length > LINE_MAX ? `${one.slice(0, LINE_MAX - 1)}…` : one;
+  return one.length > LINE_MAX ? `${clipText(one, LINE_MAX - 1)}…` : one;
 };
 const time = (iso: string): number => {
   const t = Date.parse(iso);

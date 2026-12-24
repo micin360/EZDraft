@@ -16,7 +16,7 @@ import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
 import { focusView, LeftBehind } from './leftbehind';
-import { iso, stripInvisible } from './shorttext';
+import { initialsOf, iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
 const AVATAR_ICON =
@@ -66,13 +66,7 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
-const initials = (s: string) =>
-  s
-    .split(/\s+/)
-    .map((w) => w[0] ?? '')
-    .join('')
-    .slice(0, 2)
-    .toUpperCase() || '?';
+const initials = (s: string) => initialsOf(s) || '?';
 
 /** Editable copy of an entity – changes reach the project only after „Uložit“. */
 interface Draft {

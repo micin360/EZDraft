@@ -10,7 +10,9 @@
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { CONTD_RE } from './paginate';
+import { pluralForm } from './plural';
 import { SCENE_RE } from './scenes';
+import { clipText } from './shorttext';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
 export interface LayoutLine {
@@ -34,6 +36,12 @@ export interface LayoutLine {
   page?: number;
   /** Second column of dual dialogue (PDF): kept after the first column. */
   dual?: 'left' | 'right';
+  /** A page header, footer or number (PDF, `pageFurniture`): left out. */
+  drop?: boolean;
+  /** `sceneNo` stood at both edges of a line that is no INT. / EXT. (PDF): a heading in a numbered script. */
+  pair?: boolean;
+  /** A numbered heading without INT. / EXT. (#604). */
+  scene?: boolean;
 }
 
 export interface LayoutScript {
@@ -42,6 +50,11 @@ export interface LayoutScript {
   sceneLock: SceneLock | null;
   /** Page numbers, (MORE), CONTINUED … left out. */
   dropped: number;
+  /** What to say about the scene numbers (some missing or repeated), else null. */
+  numbersNote: string | null;
+  /** Page headers and footers among `dropped` (without lone page numbers) and what to say about them, else null. */
+  headers: number;
+  headersNote: string | null;
 }
 
 const hasLetter = (s: string) => /\p{L}/u.test(s);
@@ -53,20 +66,351 @@ const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$
 const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
+/** A label of a title page, no transition although it ends with a colon. */
+const TITLE_LABEL = /(?:^|\s)(?:BY|SCÉNÁŘ|SCREENPLAY|NAPSAL[AI]?|AUTOR\p{L}*|REŽIE|KONTAKT|CONTACT|DRAFT|VERZE)\s?:$/u;
 /** Script openers before the first heading – the title page (text without pages) ends there. */
 const OPENER = /^(?:FADE[ -]IN|ACT\b|TEASER|COLD OPEN|PROLOG|PROLOGUE|ROZTMÍVAČKA|DĚJSTVÍ|\d+\. DĚJSTVÍ)/u;
-/** A revision header at a page's edge ("Blue Rev. (12/20/26)", "Modrá revize 20. 12."). */
-const REV_HEADER = /\b(?:rev\.?|revision|revize|revidováno)\b/iu;
+/** A revision header at a page's edge ("Blue Rev. (12/20/26)", "PINK REVISIONS 2.", "Modrá revize 20. 12."). */
+const REV_HEADER = /\b(?:rev\.?|revised|revisions?|revize|revidováno|(?:blue|pink|yellow|green|goldenrod|gold|buff|salmon|cherry)\s+pages)(?=[^\p{L}]|$)/iu;
 const PAGE_NUMBER = /^(?:(?:page|strana|str\.)\s*)?\d{1,4}\.?(?:\s*(?:\/|of|z)\s*\d{1,4})?$/iu;
+/** A page number of a production script ("7", "7A.", "11-12."). */
+const PAGE_LETTER = /^(?:\d{1,4}[A-Z]{0,2}(?:-\d{1,4}[A-Z]{0,2})?\.?|[A-Z]\d{1,4}\.)$/u;
 
+/** A scene number: 12, 12A, A12, 12.1, 12-15 (omitted scenes). */
+const NO = String.raw`[A-Z]{0,2}[0-9]{1,4}[A-Z]{0,2}(?:\.[0-9]{1,2}|-[A-Z]{0,2}[0-9]{1,4}[A-Z]{0,2})?`;
+const NO_ONLY = new RegExp(`^(${NO})\\.?$`, 'u');
+/** The number of a text that is only a scene number („A23“, „12.“), else undefined. */
+export const sceneNumber = (t: string): string | undefined => (t.length <= 12 ? NO_ONLY.exec(t)?.[1] : undefined);
+
+/** A line without the revision marks at its end („GAINES SIMON **“, „A82*“); *emphasis* and „f***“ stay. */
+export function withoutMarks(t: string): string {
+  let k = t.length;
+  while (k > 0 && t[k - 1] === '*') k--;
+  if (k === t.length || t.length - k > 4) return t;
+  const rest = t.slice(0, k).trimEnd();
+  if (rest.includes('*') || !/[\p{L}\p{N}]/u.test(rest)) return t;
+  return rest.length < k || sceneNumber(rest.slice(rest.lastIndexOf(' ') + 1)) !== undefined ? rest : t;
+}
+
+/** A heading behind its number: "12 INT. DŮM 12", "A23 INT. DŮM A23", "48INT. DŮM 48". The number after it only when the same. */
+function numberedHeading(t: string): { text: string; no: string } | null {
+  if (t.length > SHORT) return null;
+  const s = withoutMarks(t);
+  const m = /^([A-Z]{0,2}[0-9]{1,4})(.*)$/u.exec(s);
+  if (!m) return null;
+  // The letters after the number may be the heading's own („48INT.“).
+  for (let k = 0; k <= 2 && /^[A-Z]*$/.test(m[2].slice(0, k)) && k <= m[2].length; k++) {
+    const r = /^(\.[0-9]{1,2})?\.?\s*(.*)$/u.exec(m[2].slice(k))!;
+    if (!SCENE_RE.test(r[2])) continue;
+    const no = m[1] + m[2].slice(0, k) + (r[1] ?? '');
+    const text = r[2].replace(/\.$/, '');
+    return text.endsWith(no) && /\s$/.test(text.slice(0, -no.length)) ? { text: text.slice(0, -no.length).trimEnd(), no } : { text: r[2], no };
+  }
+  return null;
+}
+/** A heading with a number only after it: "INT. DŮM - DEN 7". */
+function headingNumber(t: string): { text: string; no: string } | null {
+  const s = t.length <= SHORT ? withoutMarks(t) : '';
+  const at = s.lastIndexOf(' ');
+  const no = at > 0 ? sceneNumber(s.slice(at + 1)) : undefined;
+  return no !== undefined && SCENE_RE.test(s) ? { text: s.slice(0, at).trimEnd(), no } : null;
+}
+const PAIR = new RegExp(`^(${NO})\\.?\\s+(\\S.*)$`, 'u');
+/** The same number at both ends of a line that is no INT. / EXT.: "3 WIDER 3". */
+export function numberPair(t: string): { text: string; no: string } | null {
+  if (t.length > SHORT) return null;
+  const s = withoutMarks(t).replace(/\.$/, '');
+  const m = PAIR.exec(s);
+  if (!m || !m[2].endsWith(m[1])) return null;
+  const text = m[2].slice(0, -m[1].length);
+  return /\s$/.test(text) && hasLetter(text) ? { text: text.trimEnd(), no: m[1] } : null;
+}
 /** A scene number around a heading: "12 INT. KAVÁRNA - DEN 12" → number and heading. */
 export function splitSceneNumber(t: string): { text: string; no?: string } {
-  if (t.length > SHORT) return { text: t };
-  const m = /^([0-9]{1,4}[A-Z]{0,2}(?:\.[0-9]{1,2})?)\.?\s+(.*?)(?:\s+\1\.?)?\s*\*?$/u.exec(t);
-  if (m && SCENE_RE.test(m[2])) return { text: m[2], no: m[1] };
-  const r = /^(.*?)\s+([0-9]{1,4}[A-Z]{0,2})\.?$/u.exec(t);
-  if (r && SCENE_RE.test(r[1])) return { text: r[1], no: r[2] };
-  return { text: t };
+  return numberedHeading(t) ?? headingNumber(t) ?? { text: t };
+}
+/** A line's text without the scene numbers around it ("12  CONTINUED: (2)  12"). */
+const NO_BEFORE = new RegExp(`^${NO}\\.?\\s+`, 'u');
+const NO_AFTER = new RegExp(`\\s${NO}\\.?$`, 'u');
+const pageCore = (t: string) => (t.length <= SHORT ? withoutMarks(t).replace(NO_BEFORE, '').replace(NO_AFTER, '').trim() : t);
+
+// ------------------------------------------------------------------ page headers and footers (#604)
+
+/** Lines at the top and at the bottom of a page looked at. */
+const EDGE = 4;
+/** „5  CONTINUED: (2)  5“ in front of a header on the same line. */
+const CONTINUED_LEAD = new RegExp(`^(?:${NO}\\.?\\s+)?\\(?CONTINUED\\)?:?(?:\\s*\\(\\d+\\))?(?:\\s+${NO}(?=\\s+\\S))?\\s+`, 'u');
+const COLOURS = /(?:^|[^\p{L}])(?:white|blue|pink|yellow|green|golden(?:rod)?|gold|buff|salmon|cherry|tan|ivory|bíl\p{L}|modr\p{L}|růžov\p{L}|žlut\p{L}|zelen\p{L}|zlat\p{L})(?=[^\p{L}]|$)/giu;
+const MONTH = '(?:ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince|january|february|march|april|may|june|july|august|september|october|november|december)';
+/** A whole date (three numbers, or a month's name and a year): a header's date changes with its revision. */
+const FULL_DATE = new RegExp(`\\d{1,4}\\s?[./-]\\s?\\d{1,2}\\s?[./-]\\s?\\d{1,4}|\\d{1,2}\\.?\\s${MONTH},?\\s\\d{4}|${MONTH}\\s\\d{1,2},?\\s\\d{4}`, 'giu');
+const TIME_UNIT = 'den|day|noc|night|týden|week|měsíc|month|rok|year|hodina|hour';
+/** A numbered day of the story, never a header: "DEN 1", "3. TÝDEN", "1. září". */
+const DAY = new RegExp(`^(?:(?:${TIME_UNIT})\\s\\d+|\\d+\\.?\\s(?:${TIME_UNIT}|${MONTH})|${MONTH}\\s\\d{1,2})[.:]?$`, 'iu');
+const PART_NAME = 'scéna|scene|obraz|záběr|shot|sekvence|sequence|act|akt|dějství|jednání|část|part|kapitola|chapter|epizoda|episode|díl|level|úroveň|mise|mission|výstup|skeč|sketch|blok|panel|kolo|round|pokus|take|sc\\.|obr\\.';
+/** A numbered part of the script, never a header: "SCÉNA 5", "12. OBRAZ", "ACT 2". */
+const PART = new RegExp(`^(?:\\d+[A-Z]?\\.?\\s*)?(?:${PART_NAME})(?:\\s*(?:č\\.\\s*)?\\d+[A-Z]?)?[.:]?$`, 'iu');
+/** Numbers of the story within a line, never a page: "DEN 5 – RÁNO", "Praha, 1. září", "1. 9.", "7:00". */
+const STORY_NUMBER = new RegExp(`(?<!\\p{L})(?:${TIME_UNIT}|${PART_NAME})\\s*(?:č\\.\\s*)?\\d+|(?<!\\d)\\d+\\.\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L})|(?<!\\d)\\d+\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L}|\\s*\\d)|(?<!\\p{L})${MONTH}\\s\\d{1,2}(?!\\d)|\\d{1,2}[:.]\\d{2}(?!\\d)|(?<!\\d)\\d{1,2}\\.\\s?\\d{1,2}\\.`, 'giu');
+/** A short sentence ("Tma.", "Je ticho.") or a place with its time ("KUCHYŇ - DEN"): the script's, however often it repeats. */
+const SCRIPT_LINE = /^\p{L}+(?:\s\p{L}+){0,5}[.!?…]$|(?:\s[-–—]\s|\s?[,/]\s?)(?:den|noc|ráno|večer|odpoledne|soumrak|úsvit|day|night|morning|evening|afternoon|dusk|dawn|later|continuous)\.?$/iu;
+/** One word and a number („LEVEL 3“): a header only when the word is the script's title or a page's. */
+const WORD_NUMBER = /^(\p{L}[\p{L}'’-]*)\s\d+[A-Z]{0,2}$/u;
+const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
+
+/**
+ * The headers, footers and page numbers of printed pages, by their lines from the top (`gap` = a larger space
+ * before the line). A header is a text that repeats at the edge of most pages – numbers and colours of revisions
+ * aside – or names a revision; it may stand under „(CONTINUED)“ or beside it. Taken from the edge inwards only as
+ * far as the page's own lines go, so a line of the script behind the first other one is never touched.
+ * In doubt a line stays: a header left in the script is easily deleted, a lost text is not found by anyone.
+ * `y` = the line's height on the page in lines, up (PDF): a line where the script's text stands on as many
+ * pages as a header is never one. `strict` (a text file, no heights): only what is on most pages, never a revision named once.
+ */
+export function pageFurniture(pages: readonly (readonly { text: string; gap: boolean; y?: number }[])[], strict = false): Set<number>[] {
+  const own = (t: string) => {
+    const s = withoutMarks(t.trim());
+    return s.length > SHORT || PAGE_NOISE.test(pageCore(s)) ? s : s.replace(CONTINUED_LEAD, '');
+  };
+  const used = pages.filter((p) => p.length).length;
+  // A year on a line of its own is a caption, not a page.
+  const isNumber = (t: string) => (PAGE_NUMBER.test(t) || PAGE_LETTER.test(t)) && (used >= 1000 || !/\d{4}/.test(t));
+  const heading = (t: string) => SCENE_RE.test(splitSceneNumber(t).text) || !!numberPair(t);
+  const noise = (t: string) => PAGE_NOISE.test(pageCore(t));
+  const plainOf = (t: string) => t.toUpperCase().replace(COLOURS, ' ').replace(/[()]/g, ' ').replace(/\s+/g, ' ').trim();
+  const dated = (t: string) => t.search(FULL_DATE) >= 0;
+  /** What repeats: the text without its numbers, dates and colours; '' = never a header. */
+  const keyOf = (t: string) => (t.length > 120 || !(hasLetter(t) || dated(t)) || heading(t) || noise(t) || CONTD_RE.test(t) || PART.test(t) || DAY.test(t) || SCRIPT_LINE.test(t) || (isAllCaps(t) && TRANSITION.test(t)) ? '' : t.toUpperCase().replace(COLOURS, ' ').replace(FULL_DATE, ' ').replace(/[()]/g, ' ').replace(/\d+[A-Z]{0,2}(?![\p{L}\d])/gu, '#').replace(/\s+/g, ' ').trim() || (dated(t) ? 'DATE' : ''));
+  const count = new Map<string, number>();
+  const zone = pages.map((p) => p.map((l, i) => (i < EDGE || i >= p.length - EDGE ? own(l.text) : '')));
+  for (const z of zone) for (const k of new Set(z.map((t) => t && keyOf(t)))) if (k) count.set(k, (count.get(k) ?? 0) + 1);
+  /** The same with its numbers and dates: „24. 12. 1942“ is not the header „8/26/98“, „VOJÁK 1“ is not „VOJÁK 2“. */
+  const exactOf = (t: string) => (t && keyOf(t) ? plainOf(t) : '');
+  const exact = new Map<string, number>();
+  for (const z of zone) for (const k of new Set(z.map(exactOf))) if (k) exact.set(k, (exact.get(k) ?? 0) + 1);
+  // Names of characters: mostly with their line right under them – one alone at the end of a page is no footer.
+  const cues = new Map<string, { all: number; said: number }>();
+  for (const p of pages) {
+    p.forEach((l, i) => {
+      const t = l.text.length > SHORT ? '' : withoutMarks(l.text.trim());
+      if (!t || !isAllCaps(cueName(t).replace(/\bMc(?=\p{Lu})/gu, 'MC')) || !exact.has(plainOf(t))) return;
+      const c = cues.get(plainOf(t)) ?? { all: 0, said: 0 };
+      c.all++;
+      // Right under it a line of its own – not another header, a number of the page or a heading; a parenthetical always is.
+      const next = p[i + 1] && !p[i + 1].gap ? withoutMarks(p[i + 1].text.trim()) : '';
+      if (next.startsWith('(') ? !noise(next) : next && !isNumber(next) && !noise(next) && !heading(next) && !((count.get(keyOf(next)) ?? 0) >= used * 0.5)) c.said++;
+      cues.set(plainOf(t), c);
+    });
+  }
+  const isCue = (t: string) => {
+    const c = cues.get(plainOf(t));
+    return !!c && c.said >= 2 && c.said * 2 >= c.all;
+  };
+  // … and on how many pages a lone number stands right behind it (inwards from the edge).
+  const beforeNumber = new Map<string, number>();
+  for (const z of zone) {
+    for (const step of [1, -1]) for (const k of new Set(z.map((t, i) => (isNumber(z[i + step] ?? '') ? exactOf(t) : '')))) if (k) beforeNumber.set(`${step} ${k}`, (beforeNumber.get(`${step} ${k}`) ?? 0) + 1);
+  }
+  /** The page number a header line carries (its last word, else its first) – never a day of a date. */
+  const pageOf = (line: string): number | null => {
+    const t = line.replace(FULL_DATE, ' ').trim();
+    const w = [t.slice(t.lastIndexOf(' ') + 1), t.split(' ', 1)[0]].find(isNumber);
+    const n = w === undefined ? null : /\d+/.exec(w);
+    return n ? Number(n[0]) : null;
+  };
+  // The title when it is one word alone on a line of the title page.
+  const titled = new Set((pages[0] ?? []).some((l) => heading(withoutMarks(l.text.trim()))) ? [] : (pages[0] ?? []).flatMap((l) => (l.text.length > SHORT ? [] : [/^[^\p{L}\d]*(\p{L}[\p{L}'’-]*)[^\p{L}\d]*$/u.exec(l.text)?.[1].toUpperCase() ?? ''])));
+  const numberedWord = (t: string) => {
+    const word = WORD_NUMBER.exec(t)?.[1].toUpperCase();
+    return word !== undefined && !titled.has(word) && !/^(?:PAGE|PG|STRANA|STR|LIST)$/.test(word);
+  };
+  /** Every number of a header line, a date's aside – also „Page 7 of 120“, „- 7 -“. „1. KUCHYŇ“ is a numbered text, not a page. */
+  const numbersOf = (line: string): number[] => {
+    if (numberedWord(line)) return [];
+    const t = line.replace(FULL_DATE, ' ').replace(STORY_NUMBER, ' ').trim().replace(/^\d+\.\s+(?=.*\p{L})/u, '. ');
+    return [...t.matchAll(/(?<!\d|\p{L}\p{L})\d+(?=[A-Z]{0,2}(?![\p{L}\d]))/gu)].map((m) => Number(m[0])).filter((n) => used >= 1000 || n < 1000);
+  };
+  // Texts with a number that goes on with the pages („Mlýn 7.“, 8., 8A.) – not „VOJÁK 1“, „VOJÁK 2“, „VOJÁK 1“.
+  const seen = new Map<string, { page: number; nos: number[] }[]>();
+  zone.forEach((z, page) => {
+    for (const t of z) {
+      const key = t && keyOf(t);
+      const nos = key ? numbersOf(t) : [];
+      if (!key || !nos.length) continue;
+      const at = seen.get(key);
+      if (!at) seen.set(key, [{ page, nos }]);
+      else if (at[at.length - 1].page !== page) at.push({ page, nos });
+    }
+  });
+  const goesOn = (at: { page: number; no: number }[]) => {
+    let on = 0;
+    for (let i = 1; i < at.length; i++) {
+      const d = at[i].no - at[i - 1].no;
+      if (d >= 0 && d <= (at[i].page - at[i - 1].page) * 2) on++;
+    }
+    const [a, z] = [at[0], at[at.length - 1]];
+    return at.length >= 3 && on >= (at.length - 1) * 0.8 && z.no - a.no >= (z.page - a.page) * 0.7;
+  };
+  /** The texts and which of their numbers is the page's. */
+  const running = new Map<string, number>();
+  // The number stands at the same place of the text on every page (a header has a few numbers at most).
+  for (const [key, at] of seen) for (let k = 0; k < Math.min(4, at[0].nos.length); k++) if (goesOn(at.filter((x) => k < x.nos.length).map((x) => ({ page: x.page, no: x.nos[k] })))) if (!running.has(key)) running.set(key, k);
+  const most = (n: number | undefined) => n !== undefined && n >= 4 && n >= used * 0.5;
+  /** A text that is the same on most pages; a revised page may have another date with its colour. */
+  const revisedDate = (t: string) => dated(t) && t.replace(COLOURS, '') !== t;
+  const common = (t: string) => !isCue(t) && (most(exact.get(exactOf(t))) || (revisedDate(t) && most(count.get(keyOf(t)))));
+  /** Whether a line behind a header is one too (by itself, wherever it stands). */
+  const repeats = (t: string): boolean => {
+    const key = t && keyOf(t);
+    return !!key && (common(t) || (running.has(key) && most(count.get(key))) || isRevision(t, count.get(key)!));
+  };
+  /** Whether a line stands apart from the script: a gap between them, at most one other repeated line or its page number before it. */
+  const apart = (p: number, i: number, step: 1 | -1): boolean => {
+    const ls = pages[p];
+    for (let j = i; ; j += step) {
+      const next = j + step;
+      if (next < 0 || next >= ls.length || (step === 1 ? ls[next] : ls[j]).gap) return true;
+      // A number behind it on most pages is the page's – „OLGA“ and her line „12.“ are not.
+      const number = isNumber(zone[p][next]) && most(beforeNumber.get(`${step} ${exactOf(zone[p][i])}`));
+      if (Math.abs(next - i) > 1 || !(number || repeats(zone[p][next]))) return false;
+    }
+  };
+  /** The page number of a line: alone, in a header, or beside „5 CONTINUED:“. */
+  const numberIn = (t: string): number | null => {
+    if (isNumber(t)) return Number(/\d+/.exec(t)![0]);
+    if (noise(t)) {
+      const [a, z] = [t.split(' ', 1)[0], t.slice(t.lastIndexOf(' ') + 1)].map((w) => (isNumber(w) ? Number(/\d+/.exec(w)![0]) : null));
+      return a !== null && z !== a ? z : null;
+    }
+    const slot = t ? running.get(keyOf(t)) : undefined;
+    return slot === undefined ? null : (numbersOf(t)[slot] ?? null);
+  };
+  // Pages numbered at both edges (the printed number and the file's own).
+  const doubled = pages.filter((p, i) => p.length > 1 && numberIn(zone[i][0]) !== null && numberIn(zone[i][p.length - 1]) !== null).length;
+  // The edge that carries the page numbers is read first: a lone number at the other one is the script's.
+  const numbers = (at: (z: string[]) => string | undefined) => zone.filter((z) => isNumber(at(z) ?? '')).length;
+  const below = numbers((z) => z[z.length - 1]) > numbers((z) => z[0]);
+  const twoNumbers = doubled >= 3 && doubled >= used * 0.5;
+  /** Said once is enough for a revision: a date, or a colour with a page number and no other words. */
+  const isRevision = (t: string, n: number): boolean => {
+    if (!REV_HEADER.test(t) || !/\d/.test(t)) return false;
+    const words = t.split(' ').filter((w) => /^\p{Ll}{2,}[.,!?]?$/u.test(w)).length;
+    return n >= 2 || (!/^\p{L}+:/u.test(t) && ((words <= 1 && HEADER_DATE.test(t)) || (!words && pageOf(t) !== null && t.replace(COLOURS, '') !== t)));
+  };
+  // A lone number is a page's where at least half of the pages have their number at that edge, alone or in a header
+  // (page 1 often has none), and it goes between the numbers of the pages around – close to them, or with a gap to the
+  // script. In a script of up to three pages: the page's own order (a title page aside), at the bottom with a gap (a line that is a number
+  // follows its cue without one); a single page of a PDF may have any number with a dot and a gap („300“ is a title).
+  type PageNo = { no: number; letter: boolean } | null;
+  const series = (step: 1 | -1): PageNo[] =>
+    zone.map((z) => {
+      const t = (step === 1 ? z.slice(0, EDGE) : z.slice(-EDGE).reverse()).find((x) => numberIn(x) !== null);
+      return t === undefined ? null : { no: numberIn(t)!, letter: /\d[A-Z]/.test(t) };
+    });
+  const edges = { 1: series(1), [-1]: series(-1) } as Record<1 | -1, PageNo[]>;
+  const numbered = (s: PageNo[]) => { const n = s.filter((x) => x).length; return n >= 2 && n >= (used - 1) * 0.5; };
+  const atEdge = { 1: numbered(edges[1]), [-1]: numbered(edges[-1]) } as Record<1 | -1, boolean>;
+  const isPage = (t: string, p: number, i: number, step: 1 | -1): boolean => {
+    const no = numberIn(t)!;
+    const gap = !!pages[p][step === 1 ? i + 1 : i]?.gap;
+    if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || (p > 0 && no === p) || (used === 1 && !strict && gap && t.endsWith('.')) : (no === p + 1 || (p > 0 && no === p)) && gap);
+    // The same distance from the page's order as on most pages around (up to 3 at each side).
+    const around = [-1, 1].flatMap((dir) => {
+      const xs: number[] = [];
+      for (let q = p + dir; q >= 0 && q < pages.length && xs.length < 3; q += dir) if (edges[step][q]) xs.push(edges[step][q]!.no - q);
+      return xs;
+    });
+    if (around.filter((x) => x === no - p).length * 2 > around.length) return true;
+    let close = gap;
+    for (const dir of [-1, 1]) {
+      let q = p + dir;
+      while (q >= 0 && q < pages.length && !edges[step][q]) q += dir;
+      const x = edges[step][q];
+      if (!x) continue;
+      const d = (x.no - no) * dir;
+      if (d < 0 || (d === 0 && !x.letter && !/\d[A-Z]/.test(t))) return false;
+      if (d <= Math.abs(q - p) * 2) close = true;
+    }
+    return close;
+  };
+  /** `numbered`: the edge had its page number already – a text with another number is no header. */
+  const isHeader = (p: number, i: number, step: 1 | -1, numbered: boolean): boolean => {
+    const t = zone[p][i];
+    const key = keyOf(t);
+    if (!key) return false;
+    const n = count.get(key)!;
+    if (!strict && isRevision(t, n)) return true;
+    if (running.has(key)) return !numbered && (most(n) || (!strict && revisedDate(t) && n >= used * 0.3));
+    // Without a page number: on at least half of the pages and apart from the script.
+    return common(t) && apart(p, i, step);
+  };
+  const found = pages.map((p, pi) => {
+    const out = new Set<number>();
+    // A title page keeps its lines: its date of a revision, the title a header repeats.
+    const title = pi === 0 && !p.some((l) => heading(withoutMarks(l.text.trim())));
+    const first = zone[pi][0] ?? '';
+    // Its first line may be a revision header all the same (an extract starting within a scene).
+    const revised = !strict && title && isRevision(first, count.get(keyOf(first)) ?? 1);
+    let number: number | null = null;
+    const peel = (from: number, step: 1 | -1) => {
+      let here = false;
+      for (let k = 0, i = from; k < EDGE && i >= 0 && i < p.length && !out.has(i); k++, i += step) {
+        const t = zone[pi][i];
+        const no = numberIn(t);
+        if (isNumber(t)) {
+          // One page number, alone or in a header: another one is the script's, unless the page says the same at both edges.
+          if (here || (number !== null && number !== no && !twoNumbers) || !((number === no && (twoNumbers || atEdge[step])) || isPage(t, pi, i, step))) return;
+          out.add(i);
+        } else if (title ? revised && isRevision(t, 1) : isHeader(pi, i, step, here)) out.add(i);
+        else if (!noise(t)) return;
+        if (no !== null) {
+          number ??= no;
+          here = true;
+        }
+      }
+    };
+    if (below) peel(p.length - 1, -1);
+    if (!title || revised) peel(0, 1); // a title may be a number („300“)
+    if (!below) peel(p.length - 1, -1);
+    return out;
+  });
+  outsideText(pages, found, (t) => noise(withoutMarks(t.trim())));
+  return found;
+}
+
+/**
+ * Takes back what stands in the text area of the pages (by `y`): at a height where the script's own first (last) line
+ * stands – or it goes even further – on at least as many pages as have a header there. So a cue on top of a page or a line „12.“
+ * at its end stays, whatever it says. Lines behind the first one taken back stay too.
+ */
+function outsideText(pages: readonly (readonly { text: string; y?: number }[])[], found: Set<number>[], noise: (t: string) => boolean): void {
+  const NEAR = 0.4;
+  // How far the script goes on each page: its first and last line that is not left out.
+  const area = pages.map((p, i) => {
+    const own = p.filter((l, k) => l.y !== undefined && !found[i].has(k) && !noise(l.text)).map((l) => l.y!);
+    return own.length ? { top: own[0], bottom: own[own.length - 1] } : null;
+  });
+  const heights = pages.map((p, i) => [...found[i]].flatMap((k) => p[k].y ?? []));
+  const inText = (y: number, side: 1 | -1) => {
+    let text = 0;
+    let furniture = 0;
+    for (const a of area) if (a && (side === 1 ? a.top >= y - NEAR : a.bottom <= y + NEAR)) text++;
+    for (const hs of heights) if (hs.some((h) => Math.abs(h - y) <= NEAR)) furniture++;
+    return text >= 2 && text >= furniture;
+  };
+  const back = pages.map((p, i) => {
+    const a = area[i];
+    const out: number[] = [];
+    // Nothing else on the page: what stands within the text area both ways.
+    if (!a) return [...found[i]].filter((k) => p[k].y !== undefined && inText(p[k].y!, 1) && inText(p[k].y!, -1));
+    for (const side of [1, -1] as const) {
+      const mine = [...found[i]].filter((k) => p[k].y !== undefined && (side === 1 ? p[k].y! > a.top : p[k].y! < a.bottom)).sort((x, y) => (x - y) * side);
+      const first = mine.findIndex((k) => inText(p[k].y!, side));
+      if (first >= 0) out.push(...mine.slice(first));
+    }
+    return out;
+  });
+  back.forEach((ks, i) => ks.forEach((k) => found[i].delete(k)));
 }
 
 /** The action margin: the smallest indentation used by more than one line (a stray line further left never moves it). */
@@ -128,6 +472,7 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
   const caps = l.caps || isAllCaps(t);
   // A style naming an element (Word) wins – also shot, general text and act break (#297, D-153).
   if (l.hint) return l.hint;
+  if (l.scene) return 'scene';
   const inDialogue = joined && (prev === 'character' || prev === 'parenthetical' || prev === 'dialogue');
   if (r < 12 && SCENE_RE.test(splitSceneNumber(t).text)) return 'scene';
   if (caps && t.length <= 60 && (TRANSITION.test(t) ? r >= 25 || /(?:TO|NA):$/u.test(t) || /^FADE /.test(t) : r >= 40)) return 'transition';
@@ -139,13 +484,21 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
   return 'action';
 }
 
+/** What the import says about the page headers it left out. */
+function headersText(n: number, sample: string): string {
+  const text = sample.length > 80 ? `${clipText(sample, 80).trimEnd()}…` : sample;
+  return `${pluralForm(n, 'Vynechán', 'Vynechány', 'Vynecháno')} ${n} ${pluralForm(n, 'řádek hlavičky nebo patičky', 'řádky hlaviček a patiček', 'řádků hlaviček a patiček')} stran${n > 1 ? ', nejčastěji' : ':'} „${text}“.`;
+}
+
 /**
  * Laid-out lines → script elements. Wrapped lines of one element are joined (a space between, as the page
- * wrapped them); a Word paragraph is always one element. Page numbers, (MORE) and CONTINUED are left out;
+ * wrapped them); a Word paragraph is always one element. Page numbers and headers, (MORE) and CONTINUED are left out;
  * page 1 (or the text before the first heading) without a heading and a cue is the title page.
  */
 export function layoutToScript(input: LayoutLine[]): LayoutScript {
   let dropped = 0;
+  // Headers left out by their wording (numbers aside): the preview shows the most frequent one.
+  const headers = new Map<string, { n: number; text: string }>();
   const pages = new Map<number, LayoutLine[]>();
   for (const l of input) {
     const p = l.page ?? 0;
@@ -156,38 +509,74 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
   /** The first line after a dropped (MORE): a "NAME (CONT'D)" there continues the dialogue. */
   const afterMore = new Set<LayoutLine>();
   let more = false;
-  for (const [p, ls] of pages) {
+  // Page headers of printed pages: found by the PDF reader, else (text with form feeds) here.
+  const printed = [...pages].filter(([p, ls]) => p > 0 && !ls.some((l) => l.para || l.drop !== undefined)).map(([, ls]) => ls);
+  const furniture = new Map(pageFurniture(printed.map((ls) => ls.map((l) => ({ text: l.text, gap: !!l.blank }))), true).map((s, i) => [printed[i], s]));
+  for (const ls of pages.values()) {
     ls.forEach((l, i) => {
       const t = l.text.trim();
-      // "12  CONTINUED: (2)  12" – scene numbers around the page's own lines.
-      const core = t.length <= SHORT ? t.replace(/^\d{1,4}[A-Z]{0,2}\.?\s+/u, '').replace(/\s+\d{1,4}[A-Z]{0,2}\.?$/u, '') : t;
-      // A page number or revision header only as the first or last line of a printed page (a "12." in the text stays).
-      const edge = p > 0 && (i === 0 || i === ls.length - 1) && !l.para;
-      const revHeader = edge && t.length <= 80 && REV_HEADER.test(t) && /\d/.test(t);
-      if (PAGE_NOISE.test(core) || (edge && PAGE_NUMBER.test(t)) || revHeader || (!l.para && /^\*+$/.test(t))) {
+      const core = pageCore(t);
+      if (PAGE_NOISE.test(core) || l.drop || furniture.get(ls)?.has(i) || (!l.para && /^\*+$/.test(t))) {
         dropped++;
+        const bare = withoutMarks(t);
+        if (!PAGE_NOISE.test(core) && !PAGE_NUMBER.test(bare) && !PAGE_LETTER.test(bare) && !/^\*+$/.test(t)) {
+          const key = t.replace(/\d+/g, '#');
+          const h = headers.get(key);
+          if (h) h.n++;
+          else headers.set(key, { n: 1, text: t });
+        }
         if (/^\((?:MORE|VÍCE)\)$/iu.test(core)) more = true;
         // The gap the dropped line left stays a gap.
         if (l.blank && ls[i + 1]) ls[i + 1] = { ...ls[i + 1], blank: true };
         return;
       }
+      if (!l.para) l = { ...l, text: withoutMarks(t) };
       if (more) afterMore.add(l);
       more = false;
       lines.push(l);
     });
   }
+  // ---- scene numbers (#604): a line with the same number at both ends is a heading in a script that numbers its
+  // headings so; a number only after the heading counts when at least half of the headings have one („INT. POKOJ 12“ is a room).
+  let both = 0;
+  let heads = 0;
+  const after: string[] = [];
+  for (const l of lines) {
+    const t = l.text.trim();
+    const pair = l.pair ? null : numberPair(t);
+    if (SCENE_RE.test(l.pair ? '' : l.sceneNo ? t : splitSceneNumber(t).text)) {
+      heads++;
+      if (l.sceneNo || (pair && SCENE_RE.test(pair.text))) both++;
+      else if (!numberedHeading(t)) {
+        const h = headingNumber(t);
+        if (h) after.push(h.no);
+      }
+    }
+  }
+  // Scene numbers go up and none is there twice – „DEN 1“, „DEN 1“, „NOC 2“ are days.
+  const inOrder = after.every((n, i) => !i || Number(/\d+/.exec(n)![0]) >= Number(/\d+/.exec(after[i - 1])![0]));
+  const numberAfter = after.length >= 3 && after.length * 2 >= heads && inOrder && new Set(after).size === after.length;
+  lines.forEach((l, i) => {
+    const t = l.text.trim();
+    const pair = l.pair ? { text: t, no: l.sceneNo! } : l.para || l.hint || l.dual || l.sceneNo ? null : numberPair(t);
+    if (!pair || SCENE_RE.test(pair.text)) return;
+    const next: LayoutLine | null = both >= 2 && (l.pair || isAllCaps(pair.text)) ? { ...l, text: pair.text, sceneNo: pair.no, scene: true, pair: undefined } : l.pair ? { ...l, text: `${pair.no} ${t} ${pair.no}`, sceneNo: undefined, pair: undefined } : null;
+    if (!next) return;
+    if (afterMore.has(l)) afterMore.add(next);
+    lines[i] = next;
+  });
   const margin = lines.length ? marginOf(lines.filter((l) => !l.align && !l.dual)) : 0;
   const m = Number.isFinite(margin) ? margin : 0;
 
   // ---- title page: page 1 without a heading and a cue, or (no pages) what comes before the first heading
-  const firstScene = lines.findIndex((l) => SCENE_RE.test(splitSceneNumber(l.text.trim()).text) && l.indent - m < 12);
+  const firstScene = lines.findIndex((l) => l.scene || (SCENE_RE.test(splitSceneNumber(l.text.trim()).text) && l.indent - m < 12));
   let start = 0;
   let meta: Partial<TitleMeta> = {};
   const paged = lines.some((l) => (l.page ?? 0) > 0);
   // Without pages the script starts at the first heading – or at FADE IN:, ACT ONE … before it.
   const opener = lines.findIndex((l) => {
     const t = l.text.trim();
-    return t.length <= 60 && isAllCaps(t) && (OPENER.test(t) || TRANSITION.test(t));
+    return t.length <= 60 && isAllCaps(t) && (OPENER.test(t) || (TRANSITION.test(t) && !TITLE_LABEL.test(t)));
   });
   const scriptStart = opener >= 0 && (firstScene < 0 || opener < firstScene) ? opener : firstScene;
   const titleEnd = paged ? lines.findIndex((l) => (l.page ?? 0) > 1) : scriptStart;
@@ -261,10 +650,12 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       continue;
     }
     if (type === 'character') lastCue = cueName(text).toUpperCase();
-    if (type === 'scene') {
-      const s = splitSceneNumber(text);
-      text = s.text;
-      if (s.no && !l.sceneNo) l.sceneNo = s.no;
+    if (type === 'scene' && !l.sceneNo) {
+      const s = numberedHeading(text) ?? (numberAfter ? headingNumber(text) : null);
+      if (s) {
+        text = s.text;
+        l.sceneNo = s.no;
+      }
     }
     // A wrapped line of the same element: joined (Word paragraphs never).
     const join = !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
@@ -274,6 +665,8 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     prev = type;
   }
   if (flushDual.length) dualOut();
-  const { sceneLock } = lockFromNumbers(blocks, numbers);
-  return { meta, blocks, sceneLock, dropped };
+  const { sceneLock, note } = lockFromNumbers(blocks, numbers);
+  const left = [...headers.values()];
+  const count = left.reduce((n, h) => n + h.n, 0);
+  return { meta, blocks, sceneLock, dropped, numbersNote: note, headers: count, headersNote: count ? headersText(count, left.reduce((a, b) => (b.n > a.n ? b : a)).text) : null };
 }

@@ -15,7 +15,7 @@ import { cleanTranslation, isLangTag, isNote, trId, TRANSLATION_TEXT_MAX, TRANSL
 import { isOmittedHeading } from './scenes';
 import { STYLE_KINDS } from './textmarks';
 import { stableStringify } from './cloud/engine';
-import { stripInvisible } from './shorttext';
+import { stripInvisible, clipText } from './shorttext';
 import { shortcutLetter } from './keys';
 import { baseLang, systemSpellcheck } from './spell/system';
 
@@ -186,7 +186,7 @@ export function progress(p: Pick<Project, 'translations' | 'blocks'>, l: string)
 }
 
 /** The text of a translation as kept: no invisible characters, within the limit (lines kept). */
-const cleanText = (text: string): string => stripInvisible(text).slice(0, TRANSLATION_TEXT_MAX);
+const cleanText = (text: string): string => clipText(stripInvisible(text), TRANSLATION_TEXT_MAX);
 
 /** Said when a translation can't be kept: the project has too many translations. */
 export const TR_FULL_MSG = `Překlady projektu mají dohromady příliš mnoho textu (nejvýš ${TRANSLATIONS_MAX.toLocaleString('cs')} odstavců a ${TRANSLATIONS_TEXT_TOTAL.toLocaleString('cs')} znaků) – překlad se neuložil. Smažte nejdřív překlad jazyka, který už nepotřebujete.`;
