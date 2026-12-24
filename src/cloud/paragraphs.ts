@@ -186,7 +186,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   let chars = 0;
   /** Characters put in arrived, or anything a shot waits for. */
   let marked = true;
+  const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
+  /** Of every writer: where its characters are in the entries (null = to be read again). */
+  let index: Map<number, [from: number, to: number, key: string][]> | null = null;
   const learn = (key: string) => {
     if (key.startsWith('w:')) {
       marked = true;
@@ -195,6 +198,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const had = known.get(key);
     const raw: unknown = pd().get(key);
     if (had && had.raw === raw) return;
+    index = null;
     if (had) {
       chars -= str(had.raw).length;
       known.delete(key);
@@ -222,11 +226,24 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     readAll();
     return [...(byMap.get(map) ?? [])].map((key) => known.get(key)!.e!).filter(Boolean);
   };
+  /** The entries (written since `s` was as it is) about its paragraph: what it knew of an earlier one is in its text. */
+  const newTo = (s: Shot): Entry[] => {
+    readAll();
+    return [...(byMap.get(s.m) ?? [])].filter((key) => clockOf(key) >= (s.sv[Number(key.split('|')[1])] ?? 0)).map((key) => known.get(key)!.e!);
+  };
+  /** The deletions of the paragraph the character was in (the document may not know its place any more). */
+  const goneWith = (client: number, clock: number): Entry[] => {
+    readAll();
+    if (!index) {
+      index = new Map();
+      for (const [key, { e }] of known) if (e && !e.a) for (const [c, from, len] of e.r) index.set(c, [...(index.get(c) ?? []), [from, from + len, key]]);
+    }
+    return (index.get(client) ?? []).filter(([from, to]) => clock >= from && clock < to).map(([, , key]) => known.get(key)!.e!);
+  };
   const put = (key: string, e: Entry) => {
     pd().set(key, stableStringify(e));
     learn(key);
   };
-  const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const trim = () => {
     if (known.size <= KEEP.n * 1.1 && chars <= KEEP.chars * 1.1) return;
     const today = Math.floor(Date.now() / DAY_MS);
@@ -327,12 +344,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     for (let n = 0; n < 100; n++) {
       const it = itemAt(client, clock);
       const m = paraOf(it?.parent);
-      if (!it || !m) return null;
+      if (it && !m && it.parent instanceof Y.AbstractType && !it.deleted) return null; // (no text of the script)
       // (A character deleted alone keeps its place; one thrown away with the whole text went with it.)
-      if (!it.deleted && !m._item!.deleted) return { yt: it.parent as Y.Text, c: client, k: clock };
-      const went = entriesOf(keyOf(m._item!.id)).filter((e) => placeIn(e.r, client, clock) >= 0);
+      if (it && m && !it.deleted && !m._item!.deleted) return { yt: it.parent as Y.Text, c: client, k: clock };
+      const went = m ? entriesOf(keyOf(m._item!.id)).filter((e) => placeIn(e.r, client, clock) >= 0) : goneWith(client, clock);
       const on = went.find((e) => e.n);
-      if (!on) return went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
+      if (!on) return !it || !m || went.length || m._item!.deleted ? null : { yt: it.parent as Y.Text, c: client, k: clock };
       const next = idAt(on.n!, placeIn(on.r, client, clock))!;
       if (next[0] === client && next[1] === clock) return null;
       [client, clock] = next;
@@ -582,7 +599,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return { text: now, spans: tidy(fromRuns(runs), now.length) };
   };
 
-  const isOwn = (client: number) => anc.isMine(`${client}:0`);
+  /** (Not known who wrote what: told rather than lost – by every such device the same record.) */
+  const isOwn = (client: number) => anc.unknown || anc.isMine(`${client}:0`);
 
   const look = (tr: Y.Transaction) => {
     if (tr.local) {
@@ -614,8 +632,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     Y.iterateDeletedStructs(tr, tr.deleteSet, (it) => {
       const m = it instanceof Y.Item && it.parent === (engine.blocks as unknown) && it.content instanceof Y.ContentType ? it.content.type : null;
       if (!(m instanceof Y.Map)) return;
-      const list = entriesOf(keyOf(it.id as Y.ID));
       const s = shoot(m as Y.Map<unknown>, tr);
+      const list = s ? newTo(s) : [];
       if (s && (!list.length || list.some((e) => has(s, e)))) keep(`s${s.m}`, s);
     });
     // Texts thrown away, their paragraph there.
@@ -736,9 +754,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const it = mc < 0 ? null : itemAt(mc, mk);
     const there = !!it && !it.deleted;
     const thrown = key.includes('|');
-    const list = entriesOf(s.m).filter((e) => (thrown ? e.a : true) && has(s, e));
+    const after = s.over === undefined ? newTo(s) : entriesOf(s.m);
+    const list = after.filter((e) => (thrown ? e.a : true) && has(s, e));
     if (!list.length && s.over === undefined) {
-      if (entriesOf(s.m).length || Date.now() - s.at > WAIT_MS) return end();
+      if (after.length || Date.now() - s.at > WAIT_MS) return end();
       return wrote; // what the deletion knew comes later
     }
     // Which of them threw away the text the edit is in: the one with the characters around it.
