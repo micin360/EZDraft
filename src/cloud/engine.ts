@@ -1296,7 +1296,12 @@ export class SyncEngine {
       const paras = this.concurrent?.paras;
       const since = tr.beforeState.get(this.doc.clientID) ?? 0;
       // An edit of a paragraph moved elsewhere, not merged there yet (#577): first, so this one continues it.
-      if (paras?.waits()) paras.settle();
+      // (Never in the way of writing: a value nobody expected ends only the merging.)
+      try {
+        if (paras?.waits()) paras.settle();
+      } catch (e) {
+        console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
+      }
       if (this.orphans && (order !== this.shadowOrder || dom.some((b) => this.shadowText.get(b.id) !== b.text))) {
         settleOrphans(this.doc);
         this.orphans = false;

@@ -1,6 +1,7 @@
 // Random orders of edits of the script by two and three people (#577 with #614, fixed seeds): written, taken away,
 // split, joined, moved, put into the stash, written over, deleted – also over what has not been read yet. With emoji
 // and without: the copies end the same, no emoji is ever broken, and no word is lost without a record.
+// (Seeds 885101832 and 413307465 for three, 1801396677 with emoji, end with a word twice: a known limit, D-200.)
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
@@ -151,7 +152,12 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       trace?.(`${i}/${x.client}: ${shown(x.p)} gone ${Object.keys(x.e.doc.getMap('cgone').toJSON()).join()} pd ${JSON.stringify(x.e.doc.getMap('pd').toJSON())}`);
     }
   }
+  // Once everything is everywhere, nobody writes any more.
+  const still = all.map((x) => Buffer.from(Y.encodeStateAsUpdate(x.e.doc)).toString('base64'));
+  for (const x of all) for (const y of all) if (x !== y) give(x, y);
+  for (const x of all) x.read();
   const bad = (why: string): Bad => ({ why, s: seed, log: `seed ${seed}: ${log.join(' ; ')} ⇒ ${all.map((x) => shown(x.p)).join(' | ')}` });
+  if (all.some((x, i) => Buffer.from(Y.encodeStateAsUpdate(x.e.doc)).toString('base64') !== still[i])) return bad('píše dál');
   for (const x of all) {
     if (BAD.test(everywhere(x.p))) return bad('neplatný znak');
     if (shown(x.p) !== shown(all[0].p)) return bad('kopie se liší');
@@ -163,11 +169,36 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   for (let c = 0x4e00; once && c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   return null;
 };
+// Orders that once lost something: by how many people, with emoji or without.
+const KEPT: Record<string, number[]> = {
+  no2: [
+    209460, 1441260, 2415297, 2542001, 3793203, 3824879, 3927826, 6179013, 7823974, 8180329, 8322871, 10951979,
+    14347875, 26286981, 38854461, 39797022, 42415247, 53202334, 53307063, 54563811, 108813433, 116458650, 117296482,
+    127769382, 161177933, 182019004, 276170375, 341102355, 386450012, 393781042, 402683007,
+  ],
+  yes2: [
+    1045310, 1156176, 1472936, 3141872, 3539795, 3603147, 4109963, 4965215, 5068162, 8940553, 11094521, 17280287,
+    32465992, 33303824, 85982511, 90381129, 96541448, 145049667, 152904342, 185893977, 186941267, 193643923, 216684303,
+    217626864, 230194344, 266116391, 266640036, 266954223, 279835890, 293136473, 330734184, 336703737, 345500973,
+    372835242, 385402722, 94461041231, 3029167352,
+  ],
+  no3: [
+    15841, 134626, 467224, 1235367, 1908482, 2003510, 3199279, 5281976, 6097633, 18537036, 71739368, 71948826,
+    76452173, 92370981, 92789897, 123894410, 145154397, 180343341, 181390631, 191758802, 195633775, 198670916,
+    204116824, 2065953331,
+  ],
+  yes3: [
+    197978, 1172015, 2304432, 2732058, 3238874, 3658581, 4529671, 4751403, 5765035, 13359356, 27124814, 27525543,
+    44195641, 49327362, 50584110, 59067159, 65246170, 66607647, 77918379, 83992661, 89543298, 94373283, 94989206,
+    114099920, 123684952, 135205142, 150495576, 159502270, 174059601, 185160875,
+  ],
+};
 for (const emoji of [false, true]) {
   for (const [people, runs] of [[2, 1500], [3, 800]] as const) {
     const errs: Bad[] = [];
-    for (let s = 1; s <= runs; s++) {
-      const e = run(s * 48_611 + people, people, emoji);
+    const kept = KEPT[`${emoji ? 'yes' : 'no'}${people}`];
+    for (const seed of [...kept, ...Array.from({ length: runs }, (_, i) => (i + 1) * 48_611 + people)]) {
+      const e = run(seed, people, emoji);
       if (e) errs.push(e);
     }
     const kinds: Record<string, number> = {};

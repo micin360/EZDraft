@@ -1925,13 +1925,13 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     {
       // The name of a long scene.
       const { a, b } = start('Jde k oknu.');
-      change(a.e, (p) => (blk(p, 's1').text = `${'S'.repeat(58)}😀${'T'.repeat(18)}😁 KONEC`));
+      change(a.e, (p) => (blk(p, 's1').text = `${'S'.repeat(58)}😀${'T'.repeat(19)}😁 KONEC`));
       converge(a.e, b.e);
       change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
       change(a.e, (p) => drop(p, 'a2'));
       converge(a.e, b.e);
       const p = a.e.read(base());
-      eq(n('the scene named in a record'), [placeLabel(p, p.mergeConflicts![0]), BAD.test(JSON.stringify(p.mergeConflicts))], [`Akce ve scéně „${'S'.repeat(58)}…“ · text`, false]);
+      eq(n('the scene named in a record'), [placeLabel(p, p.mergeConflicts![0]), BAD.test(Object.values(p.mergeConflicts![0].place ?? {}).join(' ')), p.mergeConflicts!.length], [`Akce ve scéně „${'S'.repeat(58)}…“ · text`, false, 1]);
     }
     {
       // An alternate with half of an emoji (from a file): the script holds „\ufffd“ in its place, it is the same text.
@@ -2125,6 +2125,86 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     converge(a.e, b.e);
     const q = a.e.read(base());
     eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', T[T.length - 2]]], true]);
+  }
+  // Split and joined again, then written over or a word of it deleted: what was taken away never comes back.
+  const back2 = (e: SyncEngine) => splitJoin(e, 3, 'n1');
+  const zpet = (e: SyncEngine) => (set(e, ''), set(e, T));
+  for (const [name, first, then, there] of [
+    ['split, joined, written over × stashed', back2, 'Usne.', (p: Project) => stash(p, 'a2')],
+    ['split, joined, written over × moved', back2, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
+    ['cleared, taken back, written over × moved', zpet, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
+    ['split, joined, a word deleted × moved', back2, 'Jde k.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
+    ['split, joined, a word deleted × stashed', back2, 'Jde k.', (p: Project) => stash(p, 'a2')],
+  ] as const) {
+    const { a, b } = pair(ca, cb);
+    first(a.e);
+    set(a.e, then);
+    change(b.e, there);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(name), [[...p.blocks, ...(p.stash?.paras ?? [])].find((x) => x.id === 'a2')?.text, all(a.e) === all(b.e)], [then, true]);
+  }
+  // Nothing changed in the end; moved there and then put into the stash: the text is there once.
+  for (const [name, f] of [['split, joined', back2], ['cleared, taken back', zpet]] as const) {
+    const { a, b } = pair(ca, cb);
+    f(a.e);
+    change(b.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(b.e, (p) => stash(p, 'a2'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(`${name} × moved, stashed`), [p.stash?.paras.map((x) => x.text), blk(p, 'a2')?.text, all(a.e) === all(b.e)], [[T], undefined, true]);
+  }
+  // Split and joined twice; split by the other one: the end is there once.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 5, 'n1');
+    splitJoin(a.e, 5, 'n3');
+    change(b.e, (p) => {
+      blk(p, 'a2').text = T.slice(0, 3);
+      p.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(3) });
+    });
+    converge(a.e, b.e);
+    eq(n('split and joined twice × split'), [texts(a.e.read(base())).join('').split('oknu').length - 1, all(a.e) === all(b.e)], [1, true]);
+  }
+  // Split and joined here; written over there by someone not here any more: only the new text.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 3, 'n1');
+    set(b.e, 'Usne.');
+    send(b.e, a.e);
+    eq(n('split and joined here × written over there'), blk(a.e.read(base()), 'a2').text, 'Usne.');
+    converge(a.e, b.e);
+    eq(n('… and the same when both are here'), [blk(b.e.read(base()), 'a2').text, all(a.e) === all(b.e)], ['Usne.', true]);
+  }
+  // Split by both; read, its first part moved; there it was joined again meanwhile: the end stays.
+  {
+    const { a, b } = pair(ca, cb);
+    cutAt(a.e, 4, 'n1');
+    cutAt(b.e, 11, 'n2');
+    send(a.e, b.e);
+    change(b.e, (p) => void p.blocks.splice(4, 0, p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => {
+      drop(p, 'n1');
+      blk(p, 'a1').text = S;
+    });
+    converge(a.e, b.e);
+    const now = texts(a.e.read(base())).join(' ');
+    eq(n('split by both, joined again there, its first part moved here'), [now.split('postele').length - 1, now.split('vstane').length - 1, all(a.e) === all(b.e)], [1, 1, true]);
+  }
+  // Two entries of another device that say text of others was taken elsewhere: none of it goes.
+  {
+    const { a, b } = pair(ca, cb);
+    const evil = dev(666);
+    send(a.e, evil.e);
+    const [m, o, q] = ['a1', 'a2', 'a3'].map((id) => a.e.blocks.toArray().find((x) => x.get('id') === id)!);
+    const first = (x: typeof m) => (x.get('text') as Y.Text)._start!.id;
+    const [r, x, y] = [m, o, q].map((z) => [[first(z).client, first(z).clock, 5]]);
+    [x, y].forEach((to, i) => evil.e.doc.getMap<string>('pd').set(`${m._item!.id.client}:${m._item!.id.clock}|666|${i}`, JSON.stringify({ i: 'a1', d: Math.floor(Date.now() / 60_000), r, h: 'x', k: { [r[0][0]]: 1e9 }, v: {}, a: 2, n: to })));
+    const was = texts(b.e.read(base()));
+    send(evil.e, b.e);
+    b.e.read(base());
+    change(b.e, (p) => (blk(p, 'b1').text = 'Nikdo.'));
+    eq(n('places somebody else wrote into are none of a split'), texts(b.e.read(base())).slice(0, 4), was.slice(0, 4));
   }
   // Written, deleted there by a third one: in whatever order the two splits come.
   const ends = ([[0, 1], [1, 0]] as const).map((order) => {
