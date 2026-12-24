@@ -941,6 +941,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         const cand = new Map<string, unknown>(waiting?.others);
         if (prev) cand.set(idKey(verId(prev)), valueOf(prev));
         for (const it of added) cand.set(idKey(verId(it)), valueOf(it));
+        // (All kept, also one replaced within this delivery: a later concurrent edit may start from it.)
+        for (const [id, v] of cand) keep.push({ id, k, v });
         const others = new Map<string, unknown>();
         const covered = new Set(held);
         for (const id of byPlace(type, key, cand.keys())) {
@@ -963,7 +965,6 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           continue;
         }
         pending.set(k, { type, key, where, others });
-        for (const [id, v] of cand) keep.push({ id, k, v });
       }
     }
     anc.keep(keep);
