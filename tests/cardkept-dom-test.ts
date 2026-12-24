@@ -90,7 +90,8 @@ board.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
 board.setVisible(true);
 await settle();
 
-const el = (id: string) => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${id}"], .ab-card[data-id="${id}"]`)!;
+// The view on the screen only (the other one keeps its last drawing, hidden).
+const el = (id: string) => [...host.querySelectorAll<HTMLElement>(`.tl-beat[data-beat="${id}"], .ab-card[data-id="${id}"]`)].find((x) => !x.closest('[hidden]'))!;
 const key = (k: string, o: KeyboardEventInit = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
 const live = () => board['phLive'].textContent;
 const beat = (id: string) => board['data'].beats.find((b: { id: string }) => b.id === id)!;
