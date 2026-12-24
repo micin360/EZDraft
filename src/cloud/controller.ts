@@ -350,10 +350,19 @@ export class CloudController {
     this.renderStatus();
     // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
     connectivity.onChange((on) => {
-      if (on && this.canvasLock() === 'connect') void this.reconnect().catch(() => undefined);
+      if (on && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
     syncQueue.subscribe(() => this.countUnsent());
+  }
+
+  /** Openings running (`openCloud`). */
+  private openings = 0;
+
+  /** The open project is shared by this account and edited here, but its live copy isn't open – the network failed (D-203). */
+  private ownNotLive(): boolean {
+    const share = this.host.project().share;
+    return !!share && !!this.user && share.owner === this.user.uid && !this.session && !this.openings && this.sharingEnds !== this.loads && this.host.mayOpenOwn?.() !== false;
   }
 
   async init() {
@@ -1023,6 +1032,15 @@ export class CloudController {
    * file outside the session are merged in instead of being overwritten).
    */
   async openCloud(pid: string, own = false): Promise<boolean> {
+    this.openings++;
+    try {
+      return await this.openLive(pid, own);
+    } finally {
+      this.openings--;
+    }
+  }
+
+  private async openLive(pid: string, own: boolean): Promise<boolean> {
     if (!this.user) {
       void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
       return false;

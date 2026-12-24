@@ -1685,6 +1685,8 @@ export class ProjectStore {
       if (!join.sure && !(await this.fileShared(loc))) return;
       if (!(await this.editedElsewhere(loc)) || !here()) return;
       const ok = await this.flush(here).catch(() => false);
+      // Renamed by the other window right now: its message comes in a moment (`localMoved` decides for the new path).
+      for (let i = 0; !ok && this.error === FILE_MISSING_MSG && here() && i < 20; i++) await new Promise((r) => setTimeout(r, 100));
       if (!here()) return;
       this.localEdit = key;
       if (!ok || this.pending) {

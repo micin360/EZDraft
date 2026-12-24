@@ -99,7 +99,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[] };
         // „Ukončit sdílení?“ is confirmed; „Zopakovat úklid?“ is left for later.
         const custom = (args.buttons as { OkCancelCustom?: [string, string] } | undefined)?.OkCancelCustom;
         told.push(String(args.message));
-        return custom ? (custom[0] === 'Zopakovat' ? custom[1] : custom[0]) : undefined;
+        return custom ? (custom[0] === 'Zopakovat' ? custom[1] : custom[0]) : args.buttons === 'YesNo' ? 'Yes' : undefined;
       }
       default:
         throw new Error(`neočekávaný příkaz Tauri: ${cmd}`);
@@ -177,7 +177,7 @@ function openWindow(id: string) {
       saveConflictCopy: async () => (w.copies++, { name: 'kopie', content: '' }),
     },
     undefined,
-    { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs: 10_000, readyMs: 10_000, acquireMs: 5000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 5000 },
+    { locks: new ProjectLocks(lh.client(id), lb.client(id), { ackMs: 1500, readyMs: 10_000, acquireMs: 5000, settleMs: 20 }), queue: new SyncQueue(), localIoWaitMs: 5000 },
   );
   const cloud: InstanceType<typeof CloudController> = new CloudController({
     editor: { getBlocks: () => w.shown.blocks, selectionInfo: () => null },
@@ -289,7 +289,7 @@ const TABLE: [Event, Event, End[], string][] = [
   ['take', 'on', ['B'], 'A is read-only: refused there'],
   ['take', 'off', ['B', 'none'], 'ended in A before it was handed over, or B goes on live'],
   ['take', 'take', ['B'], 'taken over once'],
-  ['take', 'rename', ['B'], 'the lock is one, at the path where the file is'],
+  ['take', 'rename', ['A', 'B'], 'one lock, at the path where the file is; asked again when it moved meanwhile'],
   ['take', 'close', ['B', 'free'], 'B gets it with what A saved'],
   ['take', 'net', ['B'], 'the lock needs no network; live from the local copy'],
   ['rename', 'on', ['A', 'none'], 'shared at the new path'],
@@ -425,6 +425,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     return now !== '?' && Date.now() - since > 500;
   }, 6000);
   const got = end();
+  if (got === '?') bad.add(`stav: soubor ${content().share ? 'sdílený' : 'nesdílený'}, zámek ${holder(fileNow()) ?? '–'}, A ${A.w.closed ? 'zavřené' : `${A.st.lockState}${A.live() ? ' živě' : ''}${A.st.pending ? ' neuloženo' : ''}`}, B ${B.st.lockState}${B.live() ? ' živě' : ''}${B.st.pending ? ' neuloženo' : ''}`);
 
   // Whoever may edit goes on typing; what was typed is in the file and in the live copy once
   const on = got === 'B' ? B : got === 'A' || !A.w.closed ? A : B;
@@ -446,12 +447,12 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
     if (!mine().includes(pid)) bad.add('soubor je sdílený, živá kopie není');
   }
   // A closed window can't clean after itself (an unfinished copy is removed later by the account's list).
-  const extra = mine().filter((x) => x !== pid).length;
+  // (The same for one whose making and removing both failed without the network: marked `creating`.)
+  const extra = mine().filter((x) => x !== pid && !cloudDocs.get(`projects/${x}`)?.creating).length;
   if (extra && !A.w.closed) bad.add(`zůstala živá kopie bez projektu (${extra})`);
   for (const f of [name, later, again].map(pathOf)) if (f !== fileNow() && holder(f)) bad.add(`zámek na cestě bez souboru: ${holder(f)}`);
   if (!pid && wins.some((x) => !x.w.closed && x.st.lockState === 'elsewhere')) bad.add('okno je jen pro čtení, i když nikdo neupravuje');
-  if (got === '?') bad.add(`konec: soubor ${pid ? 'sdílený' : 'nesdílený'}, zámek ${holder(fileNow()) ?? '–'}, A ${A.w.closed ? 'zavřené' : `${A.st.lockState}${A.live() ? ' živě' : ''}`}, B ${B.st.lockState}${B.live() ? ' živě' : ''}`);
-  else if (!ends.includes(got)) bad.add(`skončilo jako „${got}“`);
+  if (got !== '?' && !ends.includes(got)) bad.add(`skončilo jako „${got}“`);
   clearInterval(watch);
   for (const x of wins) if (!x.w.closed) x.close();
   return { end: got, bad: [...bad] };
@@ -493,7 +494,7 @@ for (const [a, b, ends, why] of TABLE) {
   const ok = !r.bad.length && r.n === DELAYS.length;
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} #581 ${keyOf(a, b)} [${ends.join(' / ')}]: ${why} (${[...r.ends].join(', ')})`);
-  for (const m of [...new Set(r.bad)].slice(0, 6)) console.log(`     got ${m}`);
+  for (const m of [...new Set(r.bad)].slice(0, 12)) console.log(`     got ${m}`);
 }
 console.log(`${seq} runs in ${Math.round((Date.now() - started) / 1000)} s`);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
