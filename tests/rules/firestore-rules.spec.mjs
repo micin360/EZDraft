@@ -144,6 +144,7 @@ await check('#660: a Správce renames the project, the team told of it', renames
 await check('#660: … the owner too', renames(own), true);
 await check('#660: … an editor does not', renames(edi), false);
 await check('#660: … a viewer neither', renames(rea), false);
+await check('#660: the owner reads that a project has no team', getDoc(doc(own, 'teams/p1')), true);
 await check('people: a Správce may not change the owner', updateDoc(doc(adm, 'projects/q1'), { owner: 'adm' }), false);
 await check('people: a Správce may not change visitors', updateDoc(doc(adm, 'projects/q1'), { visitors: ['adm', 'x'] }), false);
 await check('people: a Správce may not set an unknown link', updateDoc(doc(adm, 'projects/q1'), { link: 'public' }), false);

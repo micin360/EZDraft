@@ -62,7 +62,7 @@ import {
   type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, updateDoc, type QueueItem } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, keysWithPrefix, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, takeDoc, titleKey, titleToldKey, updateDoc, type QueueItem } from '../local/db';
 import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -146,7 +146,7 @@ export interface CloudHost {
   asFileName?(name: string): string;
   /** The own project's file gets the shared title (#660). */
   renameFile?(name: string): void;
-  /** Said without stopping the work (a notice). */
+  /** Said without stopping the work (a notice that stays; not over the Projects page). */
   say?(text: string): void;
   /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
@@ -185,6 +185,8 @@ interface PendingTitle {
 }
 /** Not sent though the device is online (the server doesn't answer): tried again after this. */
 const TITLE_RETRY_MS = 60_000;
+/** … then less and less often, at least this often (a spent daily limit: hours). */
+const TITLE_RETRY_MAX_MS = 30 * 60_000;
 
 export interface SessionInfo {
   pid: string | null;
@@ -1166,8 +1168,9 @@ export class CloudController {
       member: (m: PersonRole | null) => {
         if (current() && this.info && !this.info.local) this.info.member = m;
       },
-      title: (t: string) => {
-        if (current()) this.sharedTitle(t);
+      title: (t: string, asked: number) => {
+        // (Asked before an own name was confirmed: it may be the one before it.)
+        if (current() && asked >= (this.titleConfirmed.get(this.info?.pid ?? '') ?? 0)) this.sharedTitle(t);
       },
       roleChanged: (role: Role) => {
         if (!current()) return;
@@ -1434,7 +1437,6 @@ export class CloudController {
       this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, local: false, ownerName: info.ownerName, member: info.member ?? null };
-      const knownTitle = cached?.info.title;
       this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
@@ -1559,8 +1561,7 @@ export class CloudController {
       this.renderStatus();
       this.renderAccount();
       this.countUnsent(); // what waits from before (another role, no access, offline – #559)
-      // Renamed by a colleague while this device was away (#660).
-      if (own && this.info?.pid === pid && info.title !== knownTitle && this.info.title === info.title) void this.tellRenamed();
+      void this.tellRenamed(); // by a colleague while this device was away (#660)
       return true;
     } catch (e) {
       // A stale opening never touches the newer session or the project open now.
@@ -1904,6 +1905,7 @@ export class CloudController {
     const n = this.accessNotice;
     this.accessNotice = null;
     if (n && n.s === this.session && n.s.noAccess) void notify(n.text);
+    void this.tellRenamed();
   }
 
   /**
@@ -1916,12 +1918,11 @@ export class CloudController {
     const t = title.trim();
     if (!info?.pid || info.local || info.role !== 'owner' || !t) return;
     const { pid } = info;
-    const from = info.title;
     const uid = this.user?.uid;
-    const at = await this.wantedTitle(pid, from);
+    const at = await this.wantedTitle(info);
     if (this.sameName(at, t) || this.user?.uid !== uid) return;
-    if (!this.sameName(at, old)) return this.say(`Soubor je přejmenovaný. Sdílený projekt se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`);
-    await this.setTitle(pid, t, from);
+    if (!this.sameName(at, old)) return this.say(`Projekt je přejmenovaný jen u vás. Sdílený se dál jmenuje ${quoted(at)} – změníte to v dialogu Sdílení.`);
+    await this.setTitle(pid, t, info.title);
   }
 
   // ------------------------------------------------------------------ the shared title (D-183, #660)
@@ -1935,9 +1936,11 @@ export class CloudController {
   /** „Přejmenovat…“ of a Správce: asked for the name, then sent (or kept until it can be). */
   async renameShared(): Promise<void> {
     if (!this.canRenameShared) return;
-    const { pid, title: from } = this.info!;
+    const info = this.info!;
+    const { pid } = info;
     const { accountTurn } = this;
-    const old = await this.wantedTitle(pid!, from);
+    const old = await this.wantedTitle(info);
+    const from = info.title; // the one the user sees
     const name = await promptText('Přejmenovat sdílený projekt', 'Nový název pro všechny (soubor vlastníka se nepřejmenuje)', old, 'Přejmenovat');
     if (!name) return;
     // The question belongs to that project and that account (D-225).
@@ -1958,10 +1961,11 @@ export class CloudController {
     return f(a) === f(b);
   }
 
-  /** The name chosen on this device and not sent yet, otherwise `now`. */
-  private async wantedTitle(pid: string, now: string): Promise<string> {
+  /** The name chosen on this device and not sent yet, otherwise the shared one – also when somebody else gave it another meanwhile. */
+  private async wantedTitle(info: SessionInfo): Promise<string> {
     const uid = this.user?.uid;
-    return (uid && ((await getDoc(titleKey(uid, pid)))?.info as PendingTitle | undefined)?.title) || now;
+    const p = uid && info.pid ? ((await getDoc(titleKey(uid, info.pid)))?.info as PendingTitle | undefined) : undefined;
+    return p?.from.includes(info.title) ? p.title : info.title;
   }
 
   /** The shared project gets `title` instead of `from`: kept on this device first, then sent – now, or once it can be. */
@@ -1988,9 +1992,13 @@ export class CloudController {
   private titlesSent: Promise<void> | null = null;
   private titlesAgain = false;
   private titlesTimer = 0;
+  private titlesWait = TITLE_RETRY_MS;
+  /** When the server last confirmed a name given here, by project. */
+  private titleConfirmed = new Map<string, number>();
 
   /** Sends the shared titles chosen on this device and not sent yet – of the signed-in account, also of projects not open. */
-  private sendTitles(): Promise<void> {
+  private sendTitles(again = false): Promise<void> {
+    this.titlesWait = again ? Math.min(this.titlesWait * 2, TITLE_RETRY_MAX_MS) : TITLE_RETRY_MS;
     this.titlesAgain = true; // chosen while the others are being sent: read once more
     return (this.titlesSent ??= (async () => {
       await null; // `titlesSent` is set before it may end
@@ -2005,8 +2013,9 @@ export class CloudController {
           for (const key of await keysWithPrefix(prefix)) {
             if (this.user?.uid !== user.uid) break;
             if (!(await this.sendTitle(user, key, key.slice(prefix.length)))) left = true;
+            this.titleView?.();
           }
-          if (left) this.titlesTimer = window.setTimeout(() => void this.sendTitles(), TITLE_RETRY_MS);
+          if (left) this.titlesTimer = window.setTimeout(() => void this.sendTitles(true), this.titlesWait);
         }
       } catch {
         /* storage unavailable: nothing is kept there */
@@ -2022,30 +2031,35 @@ export class CloudController {
     if (!p) return true;
     /** Nothing more to send – true for the window that tells of it, and unless another name was chosen meanwhile. */
     const settled = () => takeDoc(key, (row) => (row.info as PendingTitle | undefined)?.id === p.id);
-    const mine = () => this.user?.uid === user.uid;
+    const { accountTurn } = this;
+    const mine = () => this.accountTurn === accountTurn;
     const show = (t: string) => {
       if (mine() && this.info?.pid === pid) this.sharedTitle(t, false);
     };
+    // It may be another project than the open one, and the page over it may hide a notice: said in a dialog, with its name.
+    const refused = async (why: string) => {
+      if ((await settled()) && mine()) void notify(`Sdílený projekt ${quoted(p.from[0])} se nepřejmenoval na ${quoted(p.title)} – ${why}`);
+    };
     try {
       await renameCloudProject(pid, p.title, p.from, user);
+      this.titleConfirmed.set(pid, Date.now());
+      show(p.title); // first: until then the row tells of the name
       await settled();
-      show(p.title);
     } catch (e) {
       if (!mine() || accountChanged(e)) return true; // that account's: sent when it is signed in again
       if (e instanceof TitleTakenError) {
-        const first = await settled();
         show(e.title);
-        if (first && mine()) this.say(`Název ${quoted(p.title)} se nepoužil – sdílený projekt mezitím někdo přejmenoval na ${quoted(e.title)}. Změnit ho můžete znovu.`);
-      } else if (e instanceof NotManagerError || (e as { code?: unknown }).code === 'permission-denied') {
-        if ((await settled()) && mine()) this.say(`Sdílený projekt se nepřejmenoval na ${quoted(p.title)} – už nejste jeho správce.`);
-      } else if (e instanceof SharedGoneError) {
-        if ((await settled()) && mine()) this.say(`Sdílený projekt se nepřejmenoval na ${quoted(p.title)} – jeho sdílení skončilo.`);
-      } else return false;
+        await putDoc({ key: titleToldKey(user.uid, pid), content: e.title }); // told here
+        await refused(`mezitím ho někdo přejmenoval na ${quoted(e.title)}.`);
+      } else if (e instanceof NotManagerError) await refused('už nejste jeho správce.');
+      else if ((e as { code?: unknown }).code === 'permission-denied') await refused('už k tomu nemáte oprávnění.');
+      else if (e instanceof SharedGoneError) await refused('jeho sdílení skončilo.');
+      else return false;
     }
     return true;
   }
 
-  /** The open shared project has this title on the server now; `tell`: the owner whose file has another name is told. */
+  /** The open shared project has this title on the server now; `tell`: the owner who calls it otherwise is told. */
   private sharedTitle(title: string, tell = true) {
     const { info } = this;
     const uid = this.user?.uid;
@@ -2060,24 +2074,38 @@ export class CloudController {
     this.host.stateChanged();
     this.renderStatus();
     this.titleView?.();
-    if (tell && info.role === 'owner') void this.tellRenamed();
+    if (tell) void this.tellRenamed();
   }
 
-  /** The owner is told that the shared project has another name than the file – never while an own name is being sent. */
+  /**
+   * The owner is told – once for each name – that the shared project has another one than here. Never while an own name
+   * is being sent; over the Projects page only when the project is shown again (`projectShown`).
+   */
   private async tellRenamed() {
     const { info } = this;
     const uid = this.user?.uid;
-    const name = this.host.projectName?.();
-    if (!info?.pid || !uid || !name || this.sameName(info.title, name)) return;
-    if (await getDoc(titleKey(uid, info.pid))) return;
-    if (this.info !== info || this.user?.uid !== uid) return;
-    this.say(`Sdílený projekt se teď jmenuje ${quoted(info.title)}. Váš soubor má dál název ${quoted(name)}. V dialogu Sdílení můžete název převzít, nebo vrátit svůj.`);
+    if (!info?.pid || info.local || info.role !== 'owner' || !uid) return;
+    const told = titleToldKey(uid, info.pid);
+    const differs = () => {
+      const name = this.host.projectName?.();
+      return this.info === info && this.user?.uid === uid && !!name && !this.sameName(info.title, name) ? name : '';
+    };
+    if (!differs()) return deleteDocs(told); // the same name again: told of the next one
+    if ((await getDoc(titleKey(uid, info.pid))) || this.host.hubShown?.() || !differs()) return;
+    let fresh = false;
+    const { title } = info;
+    await updateDoc(told, (old) => {
+      fresh = old?.content !== title;
+      return { content: title };
+    });
+    const name = differs();
+    if (fresh && name) this.say(`Sdílený projekt se jmenuje ${quoted(title)}, u vás má název ${quoted(name)}. V dialogu Sdílení můžete název převzít, nebo vrátit svůj.`);
   }
 
   /** The open sharing dialog follows the title. */
   private titleView: (() => void) | null = null;
 
-  /** The name in the sharing dialog: a Správce changes it, the owner whose file has another one chooses. */
+  /** The name in the sharing dialog: a Správce changes it, the owner who calls it otherwise chooses. */
   private titleSection(info: SessionInfo, head: HTMLElement): HTMLElement {
     const box = h('div', 'share-name');
     const text = h('p', 'muted small');
@@ -2085,7 +2113,7 @@ export class CloudController {
     const owner = info.role === 'owner';
     const rename = btn('btn', 'Přejmenovat…');
     rename.addEventListener('click', () => void this.renameShared());
-    const take = btn('btn', 'Přejmenovat i můj soubor');
+    const take = btn('btn', 'Převzít název');
     take.addEventListener('click', () => {
       this.dlg.close();
       this.host.renameFile?.(info.title);
@@ -2106,11 +2134,11 @@ export class CloudController {
     else row.append(rename);
     box.append(text, row);
     const draw = async () => {
-      const wanted = await this.wantedTitle(info.pid!, info.title);
+      const wanted = await this.wantedTitle(info);
       const waits = wanted !== info.title ? `Nový název ${quoted(wanted)} čeká na odeslání.` : '';
       const name = this.host.projectName?.() ?? '';
       const differs = owner && !!name && !this.sameName(info.title, name);
-      const t = [differs && !waits ? `Sdílený projekt má jiný název než váš soubor (${quoted(name)}).` : '', waits].filter(Boolean).join(' ');
+      const t = [differs && !waits ? `U vás má projekt název ${quoted(name)}.` : '', waits].filter(Boolean).join(' ');
       if (text.textContent !== t) text.textContent = t;
       text.hidden = !t;
       row.hidden = owner && (!differs || !!waits);

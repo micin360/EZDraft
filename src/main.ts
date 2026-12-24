@@ -2644,7 +2644,7 @@ const cloud = new CloudController({
     if (store.readOnly) return flashLockBanner();
     void renameProject(name);
   },
-  say: (text) => showNotice(text, 0),
+  say: (text) => showNotice(text, 0, 0, undefined, undefined, true),
   hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
@@ -5627,6 +5627,9 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
+    // A colleague's project: never one hidden under the Projects page, nor over a dialog (#660).
+    const c = keyContext(document, null);
+    if (cloud.isGuest && (c.hubOpen || c.modalOpen)) return;
     void cmdRename();
     return;
   }

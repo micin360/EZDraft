@@ -823,7 +823,7 @@ export async function renameCloudProject(pid: string, title: string, from: reado
   const same = await sameAccount(user.uid);
   const proj = F.doc(db, 'projects', pid);
   const team = F.doc(db, 'teams', pid);
-  await writeNow(
+  const done = writeNow(
     async (tx) => {
       const p = await tx.get(proj);
       if (!p.exists()) throw new SharedGoneError();
@@ -839,6 +839,10 @@ export async function renameCloudProject(pid: string, title: string, from: reado
     SERVER_WAIT_MS,
     same,
   );
+  await done.catch((e) => {
+    same(); // refused because of another account now: not an answer (D-215)
+    throw e;
+  });
 }
 
 export const shareLink = (pid: string) => `aidraft://project/${pid}`;
@@ -902,6 +906,7 @@ export class FirestoreTransport implements Transport {
   private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
     const { db, F } = await firebase();
     // From the server: the project may have been deleted (sharing ended) while we were away.
+    const asked = Date.now();
     let proj;
     try {
       proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
@@ -928,7 +933,9 @@ export class FirestoreTransport implements Transport {
     const member = memberRole(team, this.user);
     if (roleNow !== 'owner') h.member?.(member);
     this.member = member;
-    h.title?.(titleOf(pd.title));
+    // (Renamed between the two reads – both are written at once: read again below.)
+    const late = tsToMs((team as Record<string, unknown>).updatedAt) > tsToMs(pd.updatedAt);
+    if (!late) h.title?.(titleOf(pd.title), asked);
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
@@ -1088,9 +1095,10 @@ export class FirestoreTransport implements Transport {
     let titleRead = 0;
     const readTitle = () => {
       const n = ++titleRead; // only the last one asked counts
+      const at = Date.now();
       const now = () => this.h === h && n === titleRead;
       F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(
-        (d) => now() && d.exists() && h.title?.(titleOf(d.data()?.title)),
+        (d) => now() && d.exists() && h.title?.(titleOf(d.data()?.title), at),
         () => window.setTimeout(() => now() && readTitle(), RECHECK_RETRY_MS),
       );
     };
@@ -1100,6 +1108,7 @@ export class FirestoreTransport implements Transport {
       teamAt = at;
       readTitle();
     };
+    if (late) readTitle();
     // The owner: only for that (one read when it starts, one per change of the people or the title).
     if (roleNow === 'owner') {
       this.unsubs.push(F.onSnapshot(F.doc(db, 'teams', this.pid), (snap) => !snap.metadata.fromCache && snap.exists() && renamed((snap.data() ?? {}) as Record<string, unknown>), () => undefined));
@@ -1150,7 +1159,7 @@ export class FirestoreTransport implements Transport {
             if (snap.metadata.fromCache) return;
             if (!snap.exists()) return this.checkNow();
             const d = (snap.data() ?? {}) as Record<string, unknown>;
-            if (d.owner === pd.owner) h.title?.(titleOf(d.title));
+            if (d.owner === pd.owner) h.title?.(titleOf(d.title), Date.now());
             if (roleOf({ owner: d.owner, link: d.link, visitors: d.visitors }, this.user) === this.role) return;
             if (d.link === 'off') this.settle();
             else this.checkNow();

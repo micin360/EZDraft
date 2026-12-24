@@ -13,8 +13,9 @@ const eq = (name: string, a: unknown, b: unknown) => {
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
+/** The dialogs (an answer the user must see). */
 const alerts: string[] = [];
-for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) t.alert = (m: unknown) => void alerts.push(String(m));
+for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) t.alert = (m: unknown) => void alerts.push(String(m).replace(/[\u2066-\u2069]/g, ''));
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 const { SyncEngine } = await import('../src/cloud/engine');
 const { connectivity } = await import('../src/local/connectivity');
@@ -74,7 +75,7 @@ async function side(user: typeof OWNER) {
   let open: Project = JSON.parse(JSON.stringify(base)) as Project;
   const own = user === OWNER;
   if (!own) delete open.share;
-  const me = { user, own, file: 'Film', said: [] as string[], files: [] as string[], drawn: 0 };
+  const me = { user, own, file: 'Film', hub: false, said: [] as string[], files: [] as string[], drawn: 0 };
   const host = {
     editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
     paperWrap: document.createElement('div'),
@@ -91,6 +92,7 @@ async function side(user: typeof OWNER) {
     currentFile: () => null,
     fileChanged() {},
     saveCurrent: async () => true,
+    hubShown: () => me.hub,
     projectName: () => (own ? me.file : 'nikdy'),
     asFileName: (s: string) => s.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim(),
     renameFile: (n: string) => void me.files.push(n),
@@ -114,7 +116,10 @@ const all = [owner, admin, editor, viewer];
 const title = () => store.get(`projects/${pid}`)?.title;
 const seen = () => all.map((s) => s.priv.info?.title);
 const everywhere = (t: string) => [t, t, t, t];
-const clear = () => all.forEach((s) => ((s.said.length = 0), (s.files.length = 0)));
+const clear = () => {
+  alerts.length = 0;
+  all.forEach((s) => ((s.said.length = 0), (s.files.length = 0)));
+};
 const waits = async (s: Side) => !!(await getDoc(titleKey(s.user.uid, pid)));
 /** „Přejmenovat…“ answered with `name` (`before` runs while the question is open). */
 const rename = async (s: Side, name: string | null, before?: () => unknown) => {
@@ -159,10 +164,10 @@ eq('renamed for everybody', [title(), seen()], ['Noční vlak', everywhere('Noč
 eq('… in the open dialogs', [heading(editor), heading(owner)], ['Sdílet „Noční vlak“', 'Sdílet „Noční vlak“']);
 eq('… remembered for opening without a connection', ((await getDoc(shareKey(VIEWER.uid, pid)))?.info as { info: { title: string } }).info.title, 'Noční vlak');
 eq('… the owner is told, nobody else, the file is not renamed', [owner.said.length, owner.said[0]?.includes('„Noční vlak“') && owner.said[0].includes('„Film“'), admin.said, editor.said, owner.files], [1, true, [], [], []]);
-eq('… and the owner chooses in the dialog', buttons(owner).map((b) => b.textContent), ['Přejmenovat i můj soubor', 'Vrátit můj název']);
+eq('… and the owner chooses in the dialog', buttons(owner).map((b) => b.textContent), ['Převzít název', 'Vrátit můj název']);
 eq('… an editor doesn’t', buttons(editor).length, 0);
 as(OWNER);
-await press(owner, 'Přejmenovat i můj soubor');
+await press(owner, 'Převzít název');
 eq('taken over: the file gets the name, the dialog closes', [owner.files, owner.dlg.open], [['Noční vlak'], false]);
 owner.file = 'Noční vlak';
 await owner.ctrl.renamed('Noční vlak', 'Film');
@@ -206,11 +211,11 @@ await rename(admin, 'Od správce', async () => {
   await settle(8);
   as(ADMIN);
 });
-eq('renamed while the question was open: that one stays, said', [title(), seen(), admin.said.length, admin.said[0]?.includes('„Od vlastníka“'), await waits(admin)], ['Od vlastníka', everywhere('Od vlastníka'), 1, true, false]);
+eq('renamed while the question was open: that one stays, said', [title(), seen(), alerts, await waits(admin)], ['Od vlastníka', everywhere('Od vlastníka'), ['Sdílený projekt „A/B“ se nepřejmenoval na „Od správce“ – mezitím ho někdo přejmenoval na „Od vlastníka“.'], false]);
 clear();
 txBetween.fn = () => void store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'Dřív' });
 await rename(admin, 'Později');
-eq('renamed in the very moment of sending: the same', [title(), admin.priv.info?.title, admin.said.length], ['Dřív', 'Dřív', 1]);
+eq('renamed in the very moment of sending: the same', [title(), admin.priv.info?.title, alerts.length], ['Dřív', 'Dřív', 1]);
 await rename(admin, 'Znovu');
 eq('… chosen again: renamed for everybody', [title(), seen()], ['Znovu', everywhere('Znovu')]);
 
@@ -226,7 +231,7 @@ eq('… said in the dialog', admin.dlg.querySelector('.share-name')!.textContent
 admin.dlg.close();
 clear();
 await net(true);
-eq('online: the last one is sent, for everybody', [title(), seen(), await waits(admin), admin.said], ['Offline 2', everywhere('Offline 2'), false, []]);
+eq('online: the last one is sent, for everybody', [title(), seen(), await waits(admin), admin.said, alerts], ['Offline 2', everywhere('Offline 2'), false, [], []]);
 
 clear();
 txFail.code = 'unavailable';
@@ -239,7 +244,7 @@ txFail.code = null;
 clear();
 await net(false);
 await net(true);
-eq('… its lost answer is no other’s name: the next one is sent', [title(), await waits(admin), admin.said], ['Ještě jiný', false, []]);
+eq('… its lost answer is no other’s name: the next one is sent', [title(), await waits(admin), admin.said, alerts], ['Ještě jiný', false, [], []]);
 
 // ---- the owner without a connection, a Správce meanwhile
 owner.file = 'Ještě jiný';
@@ -257,13 +262,13 @@ await renameCloudProject(pid, 'Správcův', ['Ještě jiný'], ADMIN);
 await settle(8);
 as(OWNER);
 await net(true);
-eq('… the Správce’s name is not overwritten, the owner is told once', [title(), seen(), owner.said.length, owner.said[0]?.includes('„Správcův“'), await waits(owner)], ['Správcův', everywhere('Správcův'), 1, true, false]);
+eq('… the Správce’s name is not overwritten, the owner is told once', [title(), seen(), owner.said, alerts.length, alerts[0]?.includes('„Správcův“'), await waits(owner)], ['Správcův', everywhere('Správcův'), [], 1, true, false]);
 
 // ---- the role lost between the choice and the sending
-for (const [what, lose] of [
-  ['made an editor', () => team({ roles: { ...TEAM.roles, [ADMIN.email]: 'editor' } })],
-  ['refused by the rules', () => void (txFail.code = 'permission-denied')],
-] as [string, () => unknown][]) {
+for (const [what, why, lose] of [
+  ['made an editor', 'už nejste jeho správce', () => team({ roles: { ...TEAM.roles, [ADMIN.email]: 'editor' } })],
+  ['refused by the rules', 'už k tomu nemáte oprávnění', () => void (txFail.code = 'permission-denied')],
+] as [string, string, () => unknown][]) {
   as(ADMIN);
   await team();
   await settle(8);
@@ -273,7 +278,7 @@ for (const [what, lose] of [
   clear();
   await lose();
   await net(true);
-  eq(`${what} before it was sent: nothing changed, said`, [title(), admin.said.length, admin.said[0]?.includes('už nejste jeho správce'), await waits(admin)], ['Správcův', 1, true, false]);
+  eq(`${what} before it was sent: nothing changed, said`, [title(), alerts.length, alerts[0]?.includes('„Správcův“') && alerts[0].includes(why), await waits(admin)], ['Správcův', 1, true, false]);
   txFail.code = null;
 }
 await team();
@@ -298,10 +303,10 @@ as(ADMIN);
 await net(false);
 store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'Cizí' });
 const all2 = [admin2, admin];
-all2.forEach((s) => (s.said.length = 0));
+alerts.length = 0;
 await net(true);
 await settle(20);
-eq('two windows of the account: told once', [title(), all2.reduce((n, s) => n + s.said.length, 0), await waits(admin2)], ['Cizí', 1, false]);
+eq('two windows of the account: told once', [title(), alerts.length, await waits(admin2)], ['Cizí', 1, false]);
 all2.forEach((s) => (s.said.length = 0));
 await rename(admin2, 'Za jiného', () => void admin2.priv.accountTurn++);
 eq('the account changed while the question was open: nothing changed, said', [title(), admin2.said.length], ['Cizí', 1]);
@@ -321,16 +326,72 @@ clear();
 await owner.ctrl.openCloud(pid, true);
 await settle(10);
 eq('… once', owner.said, []);
+// Over the Projects page nothing would be seen: told when the project is shown again.
+clear();
+owner.hub = true;
+as(ADMIN);
+await renameCloudProject(pid, 'Pod Projekty', ['Bez vlastníka'], ADMIN);
+await settle(10);
+eq('renamed while the Projects page is shown: not told under it', [owner.priv.info?.title, owner.said], ['Pod Projekty', []]);
+owner.hub = false;
+as(OWNER);
+owner.ctrl.projectShown();
+await settle(10);
+eq('… but when the project is shown again', [owner.said.length, owner.said[0]?.includes('„Pod Projekty“')], [1, true]);
+owner.ctrl.projectShown();
+await settle(10);
+eq('… once', owner.said.length, 1);
+
+// ---- an own choice waits, and this device knows already that a Správce gave another name
+clear();
+owner.file = 'Pod Projekty';
+await net(false);
+await owner.ctrl.renamed('První volba', 'Pod Projekty');
+owner.file = 'První volba';
+owner.ctrl.openShare();
+await settle(5);
+eq('the own name waits: said in the dialog, nothing to choose', [owner.dlg.querySelector('.share-name')!.textContent!.includes('„⁨První volba⁩“ čeká'), buttons(owner).length], [true, 0]);
+clear();
+as(ADMIN);
+await renameCloudProject(pid, 'Zase správcův', ['Pod Projekty'], ADMIN);
+await settle(10);
+as(OWNER);
+owner.file = 'Druhá volba';
+await owner.ctrl.renamed('Druhá volba', 'První volba');
+eq('the file renamed again: a Správce’s name isn’t replaced, said', [owner.said.length, owner.said[0]?.includes('„Zase správcův“')], [1, true]);
+await net(true);
+eq('… nor by the one that waited', [title(), alerts.length, await waits(owner)], ['Zase správcův', 1, false]);
+eq('… the open dialog says it no more and lets choose', [owner.dlg.querySelector('.share-name')!.textContent!.includes('čeká'), buttons(owner).map((b) => b.textContent)], [false, ['Převzít název', 'Vrátit můj název']]);
+owner.dlg.close();
+
+// ---- renamed between the two reads of a connection (the project, then its team)
+await owner.ctrl.leave();
+clear();
+let gets = 0;
+const { F } = fire;
+const getDocWas = F.getDoc;
+(F as { getDoc: unknown }).getDoc = async (r: { path: string }) => {
+  // The last read of the team before the listeners: that of the connection itself.
+  if (r.path === `teams/${pid}` && ++gets === 2) {
+    store.set(`projects/${pid}`, { ...store.get(`projects/${pid}`), title: 'Mezi čteními', updatedAt: Date.now() + 5 });
+    store.set(`teams/${pid}`, { ...store.get(`teams/${pid}`), updatedAt: Date.now() + 5 });
+  }
+  return getDocWas(r as never);
+};
+await owner.ctrl.openCloud(pid, true);
+await settle(20);
+(F as { getDoc: unknown }).getDoc = getDocWas;
+eq('renamed between the two reads: the new name is shown', [gets >= 2, title(), owner.priv.info?.title], [true, 'Mezi čteními', 'Mezi čteními']);
 
 // ---- the sharing ended meanwhile
 as(ADMIN);
 all2.forEach((s) => (s.said.length = 0));
 await net(false);
 await rename(admin2, 'Konec');
-all2.forEach((s) => (s.said.length = 0));
+alerts.length = 0;
 store.delete(`projects/${pid}`);
 await net(true);
-eq('the sharing ended: said, nothing waits', [admin2.said.concat(admin.said).filter((t) => t.includes('sdílení skončilo')).length, await waits(admin2)], [1, false]);
+eq('the sharing ended: said, nothing waits', [alerts.filter((t) => t.includes('se nepřejmenoval na „Konec“ – jeho sdílení skončilo')).length, await waits(admin2)], [1, false]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
