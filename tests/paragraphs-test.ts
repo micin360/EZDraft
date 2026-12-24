@@ -2144,6 +2144,28 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     eq(n(name), [[...p.blocks, ...(p.stash?.paras ?? [])].find((x) => x.id === 'a2')?.text, all(a.e) === all(b.e)], [then, true]);
   }
+  // Nothing changed in the end; moved there and then put into the stash: the text is there once.
+  for (const [name, f] of [['split, joined', back2], ['cleared, taken back', zpet]] as const) {
+    const { a, b } = pair(ca, cb);
+    f(a.e);
+    change(b.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(b.e, (p) => stash(p, 'a2'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n(`${name} × moved, stashed`), [p.stash?.paras.map((x) => x.text), blk(p, 'a2')?.text, all(a.e) === all(b.e)], [[T], undefined, true]);
+  }
+  // Split and joined twice; split by the other one: the end is there once.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 5, 'n1');
+    splitJoin(a.e, 5, 'n3');
+    change(b.e, (p) => {
+      blk(p, 'a2').text = T.slice(0, 3);
+      p.blocks.splice(3, 0, { id: 'n2', type: 'action', text: T.slice(3) });
+    });
+    converge(a.e, b.e);
+    eq(n('split and joined twice × split'), [texts(a.e.read(base())).join('').split('oknu').length - 1, all(a.e) === all(b.e)], [1, true]);
+  }
   // Split and joined here; written over there by someone not here any more: only the new text.
   {
     const { a, b } = pair(ca, cb);

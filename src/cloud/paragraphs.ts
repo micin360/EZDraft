@@ -238,6 +238,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const splits = new Map<string, Split[]>();
   /** The paragraphs with more of them than one, not looked at yet. */
   const crossed = new Set<string>();
+  /** The ones some of whose characters are still to come. */
+  const partial = new Set<string>();
   const learn = (key: string) => {
     if (key.startsWith('w:')) {
       marked = true;
@@ -310,7 +312,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (went.size) out.push({ key, went });
     }
     out.sort((x, y) => y.went.size - x.went.size || (x.key < y.key ? -1 : 1));
-    if (whole) splits.set(m, out);
+    splits.set(m, out);
+    if (!whole) partial.add(m);
     return out;
   };
   /** Where a character of the paragraph was taken to, the place it stays in first. */
@@ -640,7 +643,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return on([...entriesOf(m), ...goneWith(c, k)].filter((e) => e !== but), c, k).map((from) => {
       let at = from;
       for (let n = 0; n < 100; n++) {
-        const to = on(goneWith(...at), ...at)[0];
+        const to = on([...goneWith(...at), ...entriesOf(m)].filter((e) => e !== but), ...at)[0];
         if (!to) break;
         at = to;
       }
@@ -654,12 +657,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // after they were back: deleted.)
     const { same } = out;
     const stay = new Set<number>();
+    // (In the stash or nowhere: put into a text that has them all.)
+    const inScript = !!s.x && !!e.n && each(e.r).some((_, p) => !!spot(...nowAt(s.m, e, p)));
     for (const [c, from, len] of s.x ?? []) {
       for (let k = from; k < from + len; k++) {
         const p = placeIn(e.r, c, k);
         const to = p < 0 ? [] : trails(s.m, e, c, k);
         // (Neither here any more, its paragraph is gone, nor there: written like any other, it would be lost.)
-        const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length) && (!!alive(a, b) || !e.n || !!alive(...nowAt(s.m, e, p))));
+        const here = to.filter(([a, b]) => s.run.some((x) => x.c === a && b >= x.k && b < x.k + x.s.length) && (!inScript || !!alive(a, b) || !!alive(...nowAt(s.m, e, p))));
         for (const x of here) same.set(x.join(':'), p);
         if (here.length || (to.length && to.every((x) => !within(s.x!, ...x) && !spot(...x) && !goneWith(...x).length))) stay.add(p);
       }
@@ -1025,7 +1030,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
 
   const look = (tr: Y.Transaction) => {
-    if (!tr.local) marks = null; // (a mark may speak of characters that came only now)
+    if (!tr.local) {
+      marks = null; // (a mark may speak of characters that came only now – and so may a split)
+      for (const m of partial) {
+        splits.delete(m);
+        crossed.add(m);
+        marked = true;
+      }
+      partial.clear();
+    }
     if (tr.local) {
       // This device's text of a paragraph, as a whole: a record about it tells no loose pieces. (Also what it merged: a
       // deletion that has not seen that has not seen the edit. Words only taken away change it too.)
@@ -1176,7 +1189,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // The same characters taken elsewhere by two people at once (`splitsOf`): they stay in the first place
     // where they still are. (Only a second one goes, never the last: who deleted the first is not known.)
     for (const m of crossed) {
-      const list = splitsOf(m); // (not kept by it: something is still to come)
+      const list = splitsOf(m);
       if (list.length < 2) continue;
       for (const id of new Set(list.slice(1).flatMap((x) => [...x.went.keys()]))) {
         const to = placesOf(list, id);
@@ -1190,7 +1203,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         for (const x of rest) twice.set(x.join(':'), { at: x, stays });
       }
     }
-    for (const m of crossed) if (splits.has(m)) crossed.delete(m);
+    crossed.clear();
     if (twice.size) {
       // (A footnote on one that goes stands on the one that stays.)
       for (const n of notesAt(doc, (c) => twice.has(c.join(':')))) {
