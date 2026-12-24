@@ -125,13 +125,18 @@ const isName = (t: string) => {
   return t.length <= 60 && /^[\p{L}\d"“„#]/u.test(name) && isAllCaps(name) && !/[.!?:;,…]$/.test(name.replace(/\b(?:JR|SR|DR|ST)\.$/, '')) && !SCENE_RE.test(t);
 };
 
-/** Where the right column of a dual dialogue starts: the last place no piece of the lines goes across. */
+/** Where the right column of a dual dialogue starts: behind the widest space no piece of the lines goes across. */
 function columnStart(rows: Seg[][], cw: number, until: number): number | null {
   const segs = rows.flat();
   let at: number | null = null;
+  let widest = 0;
   for (const { x0 } of segs) {
-    if (x0 > until || (at !== null && x0 <= at)) continue;
-    if (segs.some((s) => s.x1 <= x0) && !segs.some((s) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5)) at = x0;
+    if (x0 > until || segs.some((s) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5)) continue;
+    const space = x0 - Math.max(...segs.map((s) => (s.x0 < x0 - cw * 0.5 ? s.x1 : -Infinity)));
+    if (Number.isFinite(space) && space > widest) {
+      at = x0;
+      widest = space;
+    }
   }
   return at;
 }
@@ -151,6 +156,7 @@ interface Dual {
 function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number, before: Dual | null): Dual | null {
   const inside = (l: RawLine) => (l.segs[0].x0 - margin) / cw >= 2.5;
   const first = raw[i];
+  if (first.segs.length > 20) return null;
   const cues = withExtensions(first.segs);
   const started = cues.length === 2 && inside(first) && cues.every((s) => isName(s.text)) && cues[1].x0 > first.width * 0.45;
   if (!started && !before) return null;
@@ -163,10 +169,10 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   const at: { k: number; segs: Seg[] }[] = started ? [{ k: i, segs: cues }] : [];
   const starts: Seg[] = [];
   let end = started ? i + 1 : i;
-  for (; end < raw.length && raw[end].page === first.page; end++) {
+  for (; end < raw.length && raw[end].page === first.page && at.length < 100; end++) {
     const l = raw[end];
     if (l.drop || isPageNoise(l.text)) continue;
-    if ((l.gap && end > i) || l.sceneNo !== undefined || (l.segs.length < 2 && !inside(l))) break;
+    if ((l.gap && end > i) || l.sceneNo !== undefined || l.segs.length > 20 || (l.segs.length < 2 && !inside(l))) break;
     const segs = l.segs;
     if (started) {
       const next = columnStart([...at.map((x) => x.segs), segs], cw, cues[1].x0 + cw);
