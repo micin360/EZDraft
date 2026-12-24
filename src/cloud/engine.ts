@@ -28,7 +28,7 @@ import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, isLive, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, isLive, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1201,7 +1201,9 @@ export class SyncEngine {
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
-      if (id && !domIds.has(id) && this.shadowIds.has(id)) arr.delete(i, 1);
+      if (!id || domIds.has(id) || !this.shadowIds.has(id)) continue;
+      for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
+      arr.delete(i, 1);
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
     const indexOf = (id: string) => {

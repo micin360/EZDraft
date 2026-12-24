@@ -94,10 +94,12 @@ function liveKey(doc: Y.Doc, id: string): string {
 }
 
 const hasRecords = (doc: Y.Doc, key: string): boolean => anchorOf(doc, key) !== null;
+/** Whether anything of this issue is in the document (one of a deleted paragraph has only its text). */
+const known = (doc: Y.Doc, key: string): boolean => hasRecords(doc, key) || textOf(doc, key) !== undefined;
 /** Whether the footnote is in the document and nobody deleted it (it may be in a paragraph that is gone). */
 export const isLive = (doc: Y.Doc, id: string): boolean => {
   const key = liveKey(doc, id);
-  return key === id || hasRecords(doc, key);
+  return key === id || known(doc, key);
 };
 
 interface Anchor {
@@ -223,16 +225,23 @@ export function notesIn(yt: Y.Text, index?: NoteIndex): { key: string; n: FootNo
   }
   list.sort((a, b) => Number(b.exact) - Number(a.exact) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const taken = new Set<number>();
-  const free = (i: number, blank: boolean) => i >= 0 && i < text.length && !taken.has(i) && (blank || !/\s/.test(text[i]));
+  const free = (i: number, blank: boolean) => i >= 0 && i < text.length && !taken.has(i) && !/[\ud800-\udbff]/.test(text[i]) && (blank || !/\s/.test(text[i]));
   const near = (from: number, blank: boolean) => {
     for (let i = from; i >= 0; i--) if (free(i, blank)) return i;
     for (let i = from + 1; i < text.length; i++) if (free(i, blank)) return i;
     return -1;
   };
   const out: { key: string; n: FootNote; pos: number }[] = [];
+  // Each at its own character first: nobody else's collision moves a footnote away from it.
+  const own = (x: Placed) => x.exact && !taken.has(x.pos) && !!taken.add(x.pos);
+  const home = new Set(list.filter(own));
   for (const x of list) {
+    if (home.has(x)) {
+      out.push({ key: x.key, n: x.n, pos: x.pos });
+      continue;
+    }
     const from = Math.min(x.pos, text.length - 1);
-    let pos = x.exact && free(from, true) ? from : near(from, false);
+    let pos = near(from, false);
     if (pos < 0) pos = near(from, true);
     if (pos < 0) continue; // more footnotes than characters
     taken.add(pos);
@@ -337,27 +346,40 @@ function mark(yt: Y.Text, key: string, pos: number) {
 
 /**
  * A footnote of the local user written: a new one, one whose character is now `c` (at `pos` of the text; -1 = a
- * collaborator deleted that character meanwhile) or one with a new text.
+ * collaborator deleted that character meanwhile, `place` = where it was) or one with a new text.
  */
-export function placeNote(yt: Y.Text, n: FootNote, c: CharId | null, pos: number, had: FootNote | undefined, moved: boolean, ctx: NoteContext): boolean {
+export function placeNote(yt: Y.Text, n: FootNote, c: CharId | null, pos: number, had: FootNote | undefined, moved: boolean, ctx: NoteContext, place = pos): boolean {
   const doc = yt.doc;
   if (!doc) return false;
   const key = liveKey(doc, n.id);
   const seen = had?.text ?? ctx.known?.get(n.id);
   // Deleted by a collaborator, not read here yet: the deletion wins. (One the user hadn't, put back: a new issue.)
-  if (seen !== undefined && key !== n.id && !hasRecords(doc, key)) return false;
+  if (seen !== undefined && key !== n.id && !known(doc, key)) return false;
   let wrote = false;
   if (seen === undefined ? textOf(doc, key) !== n.text : seen !== n.text) {
     texts(doc).set(key, n.text);
     wrote = true;
   }
   if (moved && c) {
-    setAnchor(doc, key, c, blockOf(yt), Math.max(0, pos));
+    setAnchor(doc, key, c, blockOf(yt), Math.max(0, place));
     if (textOf(doc, key) === undefined) texts(doc).set(key + BASE, n.text);
     mark(yt, key, pos);
     wrote = true;
   }
   return wrote;
+}
+
+/**
+ * A paragraph deleted with a footnote: it stands nowhere now, so the paragraph put back without it (from the stash, its
+ * words deleted there) never shows it on another character. Its text stays: Zpět brings the footnote back with the
+ * paragraph, with a collaborator's edit of it, and a copy of the paragraph moved at the same time has its mark.
+ */
+export function leaveNote(doc: Y.Doc, id: string) {
+  const key = liveKey(doc, id);
+  const text = textOf(doc, key);
+  if (!hasRecords(doc, key)) return;
+  if (text === undefined) texts(doc).set(key + BASE, '');
+  for (const k of [key, key + BASE]) anchors(doc).delete(k);
 }
 
 /** A footnote the local user removed from this text (`pos` = where it stood). */
@@ -366,7 +388,7 @@ export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
   if (!doc) return false;
   const key = liveKey(doc, n.id);
   if (ctx.now?.().has(n.id)) return false; // taken to another element (its record follows from there)
-  if (!hasRecords(doc, key)) return false; // deleted by a collaborator already
+  if (!known(doc, key)) return false; // deleted by a collaborator already
   gone(doc).set(key, '1');
   for (const k of [key, key + BASE]) {
     anchors(doc).delete(k);

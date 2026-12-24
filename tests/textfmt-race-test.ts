@@ -183,20 +183,46 @@ for (const ids of [[1, 2], [2, 1]]) {
   [a, b] = start();
   a.note(3, 'm', 'Nová');
   b.edit(0, 4, 'Karel');
-  eq(`D7 ${ids}: put on a character deleted meanwhile – at the nearest place, not lost`, both(a, b).split('[m:Nová]').length, 2);
+  eq(`D7 ${ids}: put on a character deleted meanwhile – at the nearest place, not lost`, /^K[arel]*\[m:Nová\][arel]* sedí/.test(both(a, b)), true);
   [a, b] = start();
   a.note(3, 'p', 'A');
   b.note(3, 'q', 'B');
   eq(`D8 ${ids}: two put after one character – both there`, both(a, b), 'Pet[q:B]r[p:A] sedí.[n:Pozn] Jana čte. / Konec.');
   [a, b] = start();
+  a.edit(0, 0, 'Dnes ');
   a.blocks.reverse();
   a.push();
   b.retext('n', 'Jiná');
-  eq(`D9 ${ids}: the paragraph moved here, the text of the footnote edited there`, both(a, b), 'Konec. / Petr sedí.[n:Jiná] Jana čte.');
+  eq(`D9 ${ids}: the paragraph moved here, the text of the footnote edited there`, both(a, b), 'Konec. / Dnes Petr sedí.[n:Jiná] Jana čte.');
   b.unnote('n');
   a.blocks.reverse();
   a.push();
-  eq(`D10 ${ids}: moved here, deleted there`, both(a, b), 'Petr sedí. Jana čte. / Konec.');
+  eq(`D10 ${ids}: moved here, deleted there`, both(a, b), 'Dnes Petr sedí. Jana čte. / Konec.');
+  [a, b] = start();
+  a.note(2, 'z', 'Z');
+  sync(a, b);
+  a.note(3, 'p', 'A');
+  b.note(3, 'q', 'B');
+  eq(`D11 ${ids}: two after one character never move a third one from its own`, both(a, b), 'Pe[q:B]t[z:Z]r[p:A] sedí.[n:Pozn] Jana čte. / Konec.');
+  // The paragraph put away (the stash) with the footnote, its word deleted there, put back by somebody else later.
+  [a, b] = start();
+  a.blocks.shift();
+  a.marks.delete('a');
+  a.push();
+  sync(a, b);
+  const later = new Copy(7);
+  give(b, later);
+  later.blocks.unshift(B('a', 'Petr. Jana čte.'));
+  later.push();
+  sync(later, a);
+  eq(`D12 ${ids}: its paragraph put back without it – not on another character`, [later.show(), a.show()], ['Petr. Jana čte. / Konec.', 'Petr. Jana čte. / Konec.']);
+  [a, b] = start();
+  a.edit(0, 0, '😀');
+  sync(a, b);
+  a.note(1, 'p', 'A');
+  b.note(1, 'q', 'B');
+  sync(a, b);
+  eq(`D13 ${ids}: two after one emoji – never inside it`, a.spans().filter((m) => m.k === 'footnote').map((m) => [m.n!.id, m.s]), [['p', 1], ['q', 2], ['n', 11]]);
 }
 
 // ---- a document from before the records: { id, text } in the attribute
@@ -402,6 +428,16 @@ for (const ids of [[1, 2], [2, 1]]) {
   Y.applyUpdate(a.e.doc, Y.encodeStateAsUpdate(b.e.doc), NET);
   a.set([]);
   a.read();
+  const [c, d] = team(2, [B('a', 'jedna dva tři')]);
+  c.set([{ s: 6, e: 9, k: 'bold' }]);
+  sync(c, d);
+  d.edit(0, 0, 'X');
+  d.edit(14, 14, 'Y');
+  c.edit(5, 5, 'Q');
+  Y.applyUpdate(c.e.doc, Y.encodeStateAsUpdate(d.e.doc), NET);
+  c.set([]);
+  c.read();
+  eq('H3 … typed here just before', [c.at().text, c.fmt('bold')], ['XjednaQ dva třiY', []]);
   eq('H2 cancelled over a collaborator’s unread edits: cancelled', [a.at().text, a.fmt('bold')], ['Xjedna dva třiY', []]);
 }
 
@@ -424,6 +460,8 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
   const typed = new Set([...all[0].blocks.map((b) => b.text).join('')]);
   const killed = new Set<string>(); // footnotes
   const home = new Map<string, string>(); // footnote -> its character
+  const place = new Map<string, string>(); // … and its paragraph
+  const wrote = new Map<string, Set<string>>(); // … and the texts it was given
   const away = new Set<number>(); // offline
   const taken = new Set<string>(); // characters taken to another paragraph (copied there: new ones)
   const log: string[] = [];
@@ -456,11 +494,14 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       if (mine.some((m) => m.s === at)) continue;
       const id = `n${n++}`;
       home.set(id, b.text[at]);
+      place.set(id, b.id);
+      wrote.set(id, new Set([`t${i}`]));
       log.push(`${w} +${id} za ${b.text[at]}`);
       c.note(at, id, `t${i}`, b.id);
     } else if (op < 0.68 && mine.length) {
       const m = mine[int(mine.length)];
       log.push(`${w} text ${m.n!.id}`);
+      wrote.get(m.n!.id)!.add(`t${i}`);
       c.retext(m.n!.id, `t${i}`);
     } else if (op < 0.76 && mine.length) {
       const m = mine[int(mine.length)];
@@ -495,7 +536,39 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       const v = (w + 1 + int(people - 1)) % people;
       if (away.has(w) || away.has(v)) continue;
       log.push(`${w} -> ${v}`);
-      give(c, all[v]);
+      if (R() < 0.5) {
+        give(c, all[v]);
+        continue;
+      }
+      // Arrived in the middle of an edit there: that one is pushed before the arrived changes are read.
+      const x = all[v];
+      Y.applyUpdate(x.e.doc, Y.encodeStateAsUpdate(c.e.doc, Y.encodeStateVector(x.e.doc)), NET);
+      const xb = x.blocks[int(x.blocks.length)];
+      const xn = x.spans(xb.id).filter((m) => m.k === 'footnote');
+      if (xn.length && R() < 0.4) {
+        const m = xn[int(xn.length)];
+        log.push(`  ${v} -${m.n!.id} nad nepřečteným`);
+        killed.add(m.n!.id);
+        x.unnote(m.n!.id);
+      } else if (xb.text.length && R() < 0.5) {
+        const free = [...xb.text].map((_, k) => k).filter((k) => !xn.some((m) => m.s === k));
+        if (free.length) {
+          const k = free[int(free.length)];
+          const id = `n${n++}`;
+          home.set(id, xb.text[k]);
+          place.set(id, xb.id);
+          wrote.set(id, new Set([`t${i}`]));
+          log.push(`  ${v} +${id} za ${xb.text[k]} nad nepřečteným`);
+          x.note(k, id, `t${i}`, xb.id);
+        }
+      } else {
+        const t = word(1);
+        typed.add(t);
+        const k = int(xb.text.length + 1);
+        log.push(`  ${v} píše ${xb.id}@${k} ${t} nad nepřečteným`);
+        x.edit(k, k, t, xb.id);
+      }
+      x.read();
     }
   }
   // Settled pair by pair, in a random order.
@@ -514,7 +587,10 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
     seen.set(m.n!.id, b.text[m.s]);
   }
   // A paragraph with no more characters than footnotes has no room for another one: it waits in the document.
-  const full = c.blocks.some((b) => b.text.length <= c.spans(b.id).filter((m) => m.k === 'footnote').length);
+  const full = (id: string) => {
+    const b = c.blocks.find((x) => x.id === place.get(id));
+    return !b || b.text.length <= c.spans(b.id).filter((m) => m.k === 'footnote').length;
+  };
   const holds = new Map<string, number>();
   for (const [id, ch] of home) if (!killed.has(id)) holds.set(ch, (holds.get(ch) ?? 0) + 1);
   for (const [id, ch] of home) {
@@ -522,15 +598,16 @@ const run = (seed: number, people: number, structure: boolean): string | null =>
       if (seen.has(id)) return bad(`smazaná ${id} se vrátila`);
       continue;
     }
+    const there = text.includes(ch) && !taken.has(ch);
     if (!seen.has(id)) {
-      if (!structure && !full) return bad(`${id} se ztratila`);
+      if ((!structure || there) && !full(id)) return bad(`${id} se ztratila`);
       continue;
     }
+    const m = c.blocks.flatMap((b) => c.spans(b.id).filter((x) => x.n?.id === id).map((x) => ({ b: b.id, t: x.n!.text })))[0];
+    if (!wrote.get(id)!.has(m.t)) return bad(`${id} má text „${m.t}“`);
+    if (!structure && m.b !== place.get(id)) return bad(`${id} je v ${m.b}`);
     // At its character – unless a collaborator deleted that one meanwhile, or put another footnote there.
-    if (text.includes(ch) && !taken.has(ch) && holds.get(ch) === 1 && seen.get(id) !== ch) {
-      const squatter = [...seen].find(([o, at]) => o !== id && at === ch && home.get(o) !== ch);
-      if (!squatter) return bad(`${id} je u ${seen.get(id)}, ne u ${ch}`);
-    }
+    if (there && holds.get(ch) === 1 && seen.get(id) !== ch) return bad(`${id} je u ${seen.get(id)}, ne u ${ch}`);
   }
   return null;
 };
@@ -606,7 +683,7 @@ for (const each of [1, 2]) {
     }
   }
   console.log(`     ${JSON.stringify([count, first])}`);
-  eq(`M ${each} edits each, formatting next to each other: the same on every copy, no text lost`, [count.differ, count.text], [0, 0]);
+  eq(`M ${each} edits each, formatting next to each other: the same on every copy, no text lost, not more often wrong than D-209 says`, [count.differ, count.text, count.spread + count.returned + count.lost <= (each === 1 ? 73 : 247)], [0, 0, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

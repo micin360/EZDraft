@@ -108,7 +108,7 @@ function pushNotes(yt: Y.Text, base: readonly Span[], local: readonly Span[], at
       // Its character deleted by a collaborator meanwhile: kept at the place it had (or at the end when not known).
       c = pos >= 0 ? shared[pos] : chars?.[l.pos] ?? shared[Math.min(l.pos, shared.length - 1)] ?? null;
     }
-    if (placeNote(yt, l.n, c, pos, b?.n, moved, ctx)) wrote = true;
+    if (placeNote(yt, l.n, c, pos, b?.n, moved, ctx, pos >= 0 ? pos : l.pos)) wrote = true;
   }
   return wrote;
 }
