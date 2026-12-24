@@ -61,6 +61,11 @@ export const MAX_WAIT_S = 60;
 export const IMPORT_MAX_ITEMS = 1000;
 /** At most this much read from Zotero in one action, all answers together. */
 export const ZOTERO_MAX_TOTAL = 100 * 1024 * 1024;
+/** At most this many annotations read from the local program's list (the last changed first). */
+export const LOCAL_ANNOTATIONS_MAX = 20_000;
+/** … and at most this many requests and bytes for that list – the rest of the action has its own share. */
+export const LOCAL_ANNOTATIONS_REQUESTS = 400;
+const LOCAL_ANNOTATIONS_BYTES = ZOTERO_MAX_TOTAL / 2;
 
 // ------------------------------------------------------------------ errors
 
@@ -82,7 +87,9 @@ export type ZoteroErrorKind =
   | 'big-collection'
   | 'server';
 
-const LOCAL_HOW = 'V Zoteru zvolte Úpravy → Nastavení → Pokročilé a zaškrtněte „Povolit jiným aplikacím v tomto počítači komunikovat se Zoterem“.';
+/** Where the local program's connection is turned on – the words of Zotero 11's Czech interface (#589). */
+export const ZOTERO_LOCAL_PATH = '„Úpravy → Nastavení → Pokročilé → Různé → Povolit ostatním aplikacím v tomto počítači komunikovat s Zotero“';
+const LOCAL_HOW = `V Zoteru zapněte ${ZOTERO_LOCAL_PATH}.`;
 
 /** An error of the Zotero connection; its message is fixed Czech text (never a key, never an answer's text). */
 export class ZoteroError extends Error {
@@ -315,9 +322,35 @@ export interface ZoteroQuote {
   text: string;
   quote?: string;
   page?: string;
+  /** From an annotation of an attachment (absent = a note). */
+  ann?: true;
+}
+/** The local program's annotations by their attachment's key, read once for one import (see `quotes`). */
+export interface AnnotationList {
+  byParent?: Map<string, ZoteroQuote[]>;
+  /** Some of them were left out (too many, too big an answer). */
+  cut?: boolean;
 }
 
 const NOT_SOURCES = new Set(['note', 'attachment', 'annotation']);
+
+/**
+ * An item's CSL-JSON: zotero.org sends an object, the local program the text of its export – a JSON list with
+ * the one item (#589; Zotero's server_localAPI.js, `exportItems`). Untrusted like the rest: a broken text or
+ * another shape = none (the source then has its title only); its size is bounded by the answer's limit.
+ */
+function readCsl(v: unknown): Record<string, unknown> | null {
+  let x = v;
+  if (typeof x === 'string') {
+    try {
+      x = JSON.parse(x);
+    } catch {
+      return null;
+    }
+  }
+  if (Array.isArray(x)) x = x.find(isObj);
+  return isObj(x) ? x : null;
+}
 
 /** One item of an answer, checked; null = not an item of Zotero's shape. */
 export function readItem(v: unknown): ZoteroItem | null {
@@ -326,7 +359,7 @@ export function readItem(v: unknown): ZoteroItem | null {
   if (typeof d.itemType !== 'string' || !/^[a-zA-Z]{1,30}$/.test(d.itemType)) return null;
   if (d.key !== undefined && d.key !== v.key) return null;
   const meta = isObj(v.meta) ? v.meta : {};
-  return { key: v.key, ver: v.version, type: d.itemType, children: safeInt(meta.numChildren) ? Math.min(meta.numChildren, 100_000) : 0, data: d, csl: isObj(v.csljson) ? v.csljson : null };
+  return { key: v.key, ver: v.version, type: d.itemType, children: safeInt(meta.numChildren) ? Math.min(meta.numChildren, 100_000) : 0, data: d, csl: readCsl(v.csljson) };
 }
 
 /** A JSON list of Zotero's objects; anything else = not Zotero. */
@@ -362,7 +395,7 @@ export function readQuote(it: ZoteroItem): ZoteroQuote | null {
   const text = plainOf(sv(d.annotationComment), RNOTE_TEXT_MAX);
   if (!quote && !text) return null;
   const page = cleanShortText(sv(d.annotationPageLabel), 40);
-  return { key: it.key, ver: it.ver, title: cleanShortText(quote || text, 80), text, ...(quote ? { quote } : {}), ...(page ? { page } : {}) };
+  return { key: it.key, ver: it.ver, title: cleanShortText(quote || text, 80), text, ...(quote ? { quote } : {}), ...(page ? { page } : {}), ann: true };
 }
 
 /** A regular item as a source; null without a title and an author. */
@@ -627,19 +660,80 @@ export class ZoteroClient {
     return out;
   }
 
-  /** The quotations and notes of an item: its notes and the annotations of its attachments (PDF, EPUB …). */
-  async quotes(lib: string, item: ZoteroItem): Promise<ZoteroQuote[]> {
+  /**
+   * The local program's annotations of a whole library by their attachment: its `items/<attachment>/children`
+   * is empty and an attachment's `numChildren` always 0 (Zotero's item.js, `toResponseJSON`; #589). Read once
+   * into `list`, the last changed first, at most LOCAL_ANNOTATIONS_MAX; what is over a limit is left out and
+   * told (`cut`), never an error of the whole import.
+   */
+  private async localAnnotations(lib: string, list: AnnotationList): Promise<Map<string, ZoteroQuote[]>> {
+    if (list.byParent) return list.byParent;
+    const out = new Map<string, ZoteroQuote[]>();
+    const seen = new Set<string>();
+    const [requests0, bytes0] = [this.requests, this.bytes];
+    let total: number | undefined;
+    /** The hundred read by ten (its whole answer was too big). */
+    let byTen = -1;
+    for (let start = 0; ; ) {
+      const size = byTen === start - (start % 100) ? 10 : 100;
+      if (start >= LOCAL_ANNOTATIONS_MAX || this.requests - requests0 >= LOCAL_ANNOTATIONS_REQUESTS || this.bytes - bytes0 > LOCAL_ANNOTATIONS_BYTES || this.bytes > ZOTERO_MAX_TOTAL * 0.75) {
+        list.cut = true;
+        break;
+      }
+      let page: unknown[] | null = null;
+      try {
+        const r = await this.get(`${this.libPath(lib)}/items`, [['format', 'json'], ['include', 'data'], ['itemType', 'annotation'], ['sort', 'dateModified'], ['direction', 'desc'], ['limit', String(size)], ['start', String(start)]]);
+        if (r.status === 404) break;
+        total = r.total ?? total;
+        page = readList(r.body);
+      } catch (e) {
+        // The list alone too slow or refused (a huge library): told, the sources still come.
+        if (e instanceof ZoteroError && (e.kind === 'timeout' || e.kind === 'server')) {
+          list.cut = true;
+          break;
+        }
+        // One answer too big (long drawings): the same ones again by ten; ten too big are left out and told.
+        if (!(e instanceof ZoteroError) || e.kind !== 'too-big' || this.bytes > ZOTERO_MAX_TOTAL) throw e;
+        if (size === 100) {
+          byTen = start;
+          continue;
+        }
+        list.cut = true;
+      }
+      for (const v of page ?? []) {
+        const x = readItem(v);
+        const parent = x ? sv(x.data.parentItem) : '';
+        if (!x || x.type !== 'annotation' || !ZOTERO_KEY_RE.test(parent) || seen.has(x.key)) continue;
+        seen.add(x.key);
+        const q = readQuote(x);
+        if (!q) continue;
+        const same = out.get(parent);
+        if (same) same.push(q);
+        else out.set(parent, [q]);
+      }
+      if ((page && page.length < size) || (total !== undefined && start + size >= total)) break;
+      start += size;
+    }
+    list.byParent = out;
+    return out;
+  }
+
+  /**
+   * The quotations and notes of an item: its notes and the annotations of its attachments (PDF, EPUB …).
+   * `list` = the local program's annotations, shared by all the items of one import.
+   */
+  async quotes(lib: string, item: ZoteroItem, list: AnnotationList = {}): Promise<ZoteroQuote[]> {
     if (!item.children) return [];
     const out: ZoteroQuote[] = [];
     const kids = await this.pages(`${this.libPath(lib)}/items/${item.key}/children`, [['format', 'json'], ['include', 'data']], 500);
     for (const v of kids.list) {
       const it = readItem(v);
       if (!it) continue;
-      if (it.type === 'attachment' && it.children) {
-        const ann = await this.pages(`${this.libPath(lib)}/items/${it.key}/children`, [['format', 'json'], ['include', 'data']], 2000);
-        for (const a of ann.list) {
-          const x = readItem(a);
-          const q = x && readQuote(x);
+      if (it.type === 'attachment') {
+        const ann = it.children ? (await this.pages(`${this.libPath(lib)}/items/${it.key}/children`, [['format', 'json'], ['include', 'data']], 2000)).list : [];
+        const read = ann.map((a) => readItem(a)).map((x) => x && readQuote(x));
+        const found = !ann.length && this.source === 'local' ? ((await this.localAnnotations(lib, list)).get(it.key) ?? []) : read;
+        for (const q of found) {
           if (q) {
             this.seenItem(lib, q.ver);
             out.push(q);
@@ -666,6 +760,10 @@ export interface ZoteroEntry {
   ref: Omit<Reference, 'id'>;
   quotes: ZoteroQuote[];
   coll?: string;
+  /** Read from the program on this computer. */
+  local?: true;
+  /** Its CSL-JSON was missing or broken: the title only. */
+  part?: true;
   /** Read because the project linked it (an update): gone from the project meanwhile = not added again. */
   was?: boolean;
 }
@@ -690,6 +788,9 @@ const noteContent = (n: ResearchNote) => ({ title: n.title, text: n.text, quote:
 /** The hash of what was written from Zotero (another one = an edit here). */
 export const refSum = (r: Reference): string => valueHash(stableStringify(refContent(r)));
 export const noteSum = (n: ResearchNote): string => valueHash(stableStringify(noteContent(n)));
+
+/** The hash of a source that came with its title only (its CSL-JSON was not read – the local program before #589). */
+const bareSum = (title: string): string => refSum({ id: '', type: 'other', title, authors: [] });
 
 /** The mark of a link: the library's version when it was written (else its item's own version). */
 const markOf = (z: ZoteroLink) => z.lv ?? z.ver;
@@ -720,7 +821,8 @@ export function zoteroLinks(p: Pick<Project, 'research'>): Map<string, { keys: s
  * is of Zotero's content, so a source that differs counts as edited; else a new source. Quotations the same
  * way, per annotation / note; a quotation without a link comes only with a source new in this action, or when
  * Zotero changed it after the source was last written (one the user deleted here doesn't come back). Nothing
- * is ever deleted. `listed` = the collections read whole in this action (only their sources' marks move).
+ * is ever deleted. A source that came with its title only before (#589) is filled in though its version is the
+ * same (one edited here stays), and its annotations come with it. `listed` = the collections read whole in this action (only their sources' marks move).
  * The caller records it as one step of Zpět.
  */
 export function applyZotero(
@@ -749,6 +851,8 @@ export function applyZotero(
     let refId: string | undefined;
     /** A source new in this action (added or linked now): all its quotations come. */
     let fresh = false;
+    /** A source of the title only filled in now, none of whose annotations is here: they come whatever their version. */
+    let late = false;
     let parentMark = 0;
     const i = r.refs.findIndex((x) => linked(x.zotero, e.key));
     if (i >= 0) {
@@ -757,13 +861,24 @@ export function applyZotero(
       refId = cur.id;
       parentMark = markOf(z);
       const coll = z.coll ?? e.coll;
-      if (e.ver > z.ver) {
-        if (refSum(cur) !== z.sum) sum.kept++;
-        else {
-          const base = cleanReference({ ...e.ref, ...(cur.key ? { key: cur.key } : {}), id: cur.id, zotero: undefined });
+      const full = cleanReference({ ...e.ref, ...(cur.key ? { key: cur.key } : {}), id: cur.id, zotero: undefined });
+      const heal = !!full && refSum(full) !== bareSum(full.title) && (z.sum === bareSum(cur.title) || z.sum === bareSum(full.title));
+      // Zotero's same version proves the source was read badly; a newer one only from the local program (zotero.org
+      // sent the highlights then – one deleted here must not come back).
+      late = heal && (e.ver <= z.ver || !!e.local) && !e.quotes.some((q) => q.ann && r.notes.some((n) => linked(n.zotero, q.key)));
+      // A title only (a broken CSL-JSON) never replaces a source that is whole.
+      const poorer = !!e.part && refSum(cur) !== bareSum(cur.title);
+      if ((e.ver > z.ver && !poorer) || heal) {
+        if (refSum(cur) !== z.sum) {
+          if (!heal || refSum(cur) !== refSum(full)) sum.kept++;
+          // The user's edit stays; the hash is now of Zotero's whole content (filled in once only).
+          if (heal) r.refs[i] = { ...cur, zotero: { ...z, sum: refSum(full), ...(coll !== z.coll ? { coll, ...lvFor(coll, z.lv) } : {}) } };
+        } else {
+          // An older state (a Zotero not synced) only adds what is missing: the title stays.
+          const base = full && e.ver < z.ver ? { ...full, title: cur.title } : full;
           // The same content under a newer version (a tag, a collection changed in Zotero): nothing written.
           if (base && refSum(base) !== refSum(cur)) {
-            r.refs[i] = { ...base, zotero: link(e.key, e.ver, refSum(base), coll, z.lv) };
+            r.refs[i] = { ...base, zotero: link(e.key, Math.max(e.ver, z.ver), refSum(base), coll, z.lv) };
             sum.updated++;
           }
         }
@@ -824,10 +939,13 @@ export function applyZotero(
         continue;
       }
       // Read before and not here any more (deleted by the user): not back unless Zotero changed it since.
-      if (!fresh && q.ver <= parentMark) continue;
+      if (!fresh && !(late && q.ann) && q.ver <= parentMark) continue;
       // The same quotation imported from a file before: linked, not added twice; the hash is of Zotero's content.
       const quote = (q.quote ?? '').trim();
-      const same = r.notes.findIndex((n) => !n.zotero && n.ref === refId && (quote ? n.quote === quote : !n.quote && n.text === q.text.trim()));
+      // The one of the same page first; one whose page is that of another highlight with the same words waits for it.
+      const free = (n: ResearchNote) => !n.zotero && n.ref === refId && (quote ? n.quote === quote : !n.quote && n.text === q.text.trim());
+      const paged = quote ? r.notes.findIndex((n) => free(n) && !!q.page && n.page === q.page) : -1;
+      const same = paged >= 0 ? paged : r.notes.findIndex((n) => free(n) && !(quote && n.page && e.quotes.some((o) => o !== q && (o.quote ?? '').trim() === quote && o.page === n.page)));
       if (same >= 0) {
         const cur = r.notes[same];
         // What the user has stays; an empty page / comment gets Zotero's.
@@ -913,9 +1031,10 @@ export async function readEntries(
   coll?: string,
   progress?: (done: number, all: number) => void,
   keep: (it: ZoteroItem) => boolean = () => true,
-): Promise<{ entries: ZoteroEntry[]; skipped: number }> {
+): Promise<{ entries: ZoteroEntry[]; skipped: number; error?: string }> {
   const items = (await client.items(lib, keys)).filter(keep);
   const entries: ZoteroEntry[] = [];
+  const list: AnnotationList = {};
   let skipped = 0;
   let done = 0;
   for (const it of items) {
@@ -925,10 +1044,10 @@ export async function readEntries(
       skipped++;
       continue;
     }
-    entries.push({ key: it.key, ver: it.ver, ref, quotes: await client.quotes(lib, it), ...(coll ? { coll } : {}) });
+    entries.push({ key: it.key, ver: it.ver, ref, quotes: await client.quotes(lib, it, list), ...(coll ? { coll } : {}), ...(client.source === 'local' ? { local: true as const } : {}), ...(it.csl && cslToRef(it.csl) ? {} : { part: true as const }) });
   }
   progress?.(items.length, items.length);
-  return { entries, skipped };
+  return { entries, skipped, ...(list.cut ? { error: 'Zvýraznění v Zoteru je příliš mnoho nebo se je nepodařilo přečíst – některá se nenačetla a aktualizace je už nedoplní (pomůže zdroj smazat a importovat znovu).' } : {}) };
 }
 
 export interface ZoteroUpdateRead {
@@ -975,6 +1094,7 @@ export async function readUpdate(client: ZoteroClient, p: Pick<Project, 'researc
       return !c || it.ver > (colls.get(c) ?? 0);
     };
     const res = await readEntries(client, lib, [...linkedKeys, ...fromColl.keys()], undefined, progress, keep);
+    if (res.error) errors.push(res.error);
     for (const e of res.entries) {
       const c = fromColl.get(e.key);
       if (c) e.coll = c;
