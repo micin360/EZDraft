@@ -3659,6 +3659,9 @@ async function beforeSwitch(): Promise<boolean> {
 function afterOpen() {
   hub.hide();
   showView(state.view);
+  // Opened (never the restore of the start): what the start would show gives way to it (D-214).
+  decided();
+  endStart();
   setDirty(false);
   scheduleAutosave();
   // Own shared project: reconnect to its live copy (not when another window edits it, D-071).

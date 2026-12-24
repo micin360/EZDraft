@@ -177,6 +177,7 @@ eq('a failed command never stops the start', covered(), false);
   const start = main.slice(main.indexOf('beginStart({'));
   const at = (s: string) => start.indexOf(s);
   eq('main.ts: covered before the restore, uncovered after the Projects page is there', at('beginStart({') === 0 && at('opener.restoreLast(') > 0 && at('opener.restoreLast(') < at('hub.show(end.focus)') && at('hub.show(end.focus)') < at('decided();') && at('decided();') < at('if (end.uncover) endStart();'), true);
+  eq('main.ts: a project opened during the start is uncovered, never under the Projects page of a late start', /function afterOpen\(\) \{\n  hub\.hide\(\);\n  showView\(state\.view\);\n[^\n]*\n  decided\(\);\n  endStart\(\);/.test(main.replace(/\r/g, '')), true);
   eq('main.ts: whatever happens, uncovered at the end', /\.finally\(\(\) => \{\n\s*endStart\(\);/.test(start.replace(/\r/g, '')), true);
   const lib = readProjectFile('src-tauri/src/lib.rs').replace(/\r/g, '');
   const windows = readProjectFile('src-tauri/src/windows.rs').replace(/\r/g, '');

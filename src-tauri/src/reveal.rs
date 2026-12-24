@@ -77,9 +77,12 @@ impl Reveals {
         });
     }
 
-    /// `label` has the focus.
+    /// `label` has the focus. WebView2 reports it for a window still hidden too: that one is not in front.
     pub fn focused(&self, label: &str) {
-        lock(&self.0).front = Some(label.to_owned());
+        let mut s = lock(&self.0);
+        if s.shown.contains(label) {
+            s.front = Some(label.to_owned());
+        }
     }
 
     /// The window to focus after `label` is shown: itself – or the shown one in front when that was opened later (the
@@ -87,8 +90,7 @@ impl Reveals {
     pub fn focus_for(&self, label: &str) -> String {
         let mut s = lock(&self.0);
         match &s.front {
-            // Never a window still hidden: WebView2 reports the focus of those too, and focusing one does nothing.
-            Some(f) if s.shown.contains(f) && order(f) > order(label) => f.clone(),
+            Some(f) if order(f) > order(label) => f.clone(),
             _ => {
                 s.front = Some(label.to_owned());
                 label.to_owned()
@@ -286,9 +288,13 @@ mod tests {
         let r = Reveals::default();
         r.focused("w-12");
         assert_eq!(r.focus_for("main"), "main", "one still hidden never takes it");
-        r.force("w-10");
+        for w in ["main", "w-9", "w-10"] {
+            r.force(w);
+        }
         assert_eq!(r.focus_for("w-10"), "w-10");
         assert_eq!(r.focus_for("w-9"), "w-10", "opened earlier, finished later");
+        r.focused("w-12");
+        assert_eq!(r.focus_for("w-9"), "w-10", "a hidden one reporting the focus changes nothing");
         // The user went back to the first window: a new one takes the focus as always.
         r.focused("main");
         assert_eq!(r.focus_for("w-11"), "w-11");
