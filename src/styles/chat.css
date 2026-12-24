@@ -18,7 +18,8 @@
   top: calc(var(--bar-h) + 4px);
   right: 0;
   bottom: 28px;
-  width: min(380px, 100vw);
+  /* and its 1px border: inside the window at 320px too (#582) */
+  width: min(380px, calc(100vw - 1px));
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -206,7 +207,8 @@ button.chat-quote:not(:disabled) {
 .notify-pop {
   position: fixed;
   z-index: 60;
-  width: min(380px, calc(100vw - 16px));
+  /* the two 1px borders are added to it: 8px stay free on both sides of a narrow window (#582) */
+  width: min(380px, calc(100vw - 18px));
   max-height: min(70vh, 560px);
   display: flex;
   flex-direction: column;

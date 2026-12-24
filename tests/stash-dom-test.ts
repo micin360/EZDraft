@@ -8,6 +8,7 @@ const { ScriptEditor } = await import('../src/editor');
 const { StashView } = await import('../src/stashview');
 const { newProject } = await import('../src/types');
 const { itemBlocks, stashItems } = await import('../src/stash');
+const { captureFocus, restoreFocus } = await import('../src/focusreturn');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -222,6 +223,36 @@ const before = texts();
   eq('undo the restore: omitted again', texts()[0], 'OMITTED');
   undo();
   eq('undo the omission: as before', texts(), before);
+}
+
+// ---- #535: the command palette over an open item (its text focused): a change meanwhile never draws the panel
+// again – the item's text (its editor, its caret) stays where the palette gives the focus back.
+{
+  ed.selectRange('a2', 0, 0);
+  view.take();
+  [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Upravit')!.click();
+  await settle();
+  const doc = panel.querySelector<HTMLElement>('.stash-doc')!;
+  const li = doc.parentElement;
+  doc.focus();
+  const held = captureFocus();
+  const pal = document.createElement('dialog');
+  const palInput = document.createElement('input');
+  pal.append(palInput);
+  document.body.append(pal);
+  pal.setAttribute('open', '');
+  palInput.focus();
+  // A collaborator's change (another item renamed) while the palette is open.
+  stashItems(p).slice(-1)[0].title = 'Od kolegy';
+  view.refresh();
+  eq('#535 a change while the palette is open: the panel not drawn again (the item\'s text where it was)', [doc.isConnected, doc.parentElement === li], [true, true]);
+  pal.removeAttribute('open');
+  eq('… the focus back in the item\'s text', [restoreFocus(held), document.activeElement === doc], [true, true]);
+  pal.remove();
+  [...panel.querySelectorAll<HTMLButtonElement>('.stash-actions button')].find((b) => b.textContent === 'Zavřít')?.click();
+  (document.activeElement as HTMLElement | null)?.blur();
+  view.refresh();
+  undo();
 }
 
 // ---- read-only: nothing changes

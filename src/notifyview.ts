@@ -105,6 +105,9 @@ export class NotifyView {
       const t = e.target as Node;
       if (!this.el.contains(t) && !this.anchor?.contains(t)) this.close(false);
     });
+    window.addEventListener('resize', () => {
+      if (this.isOpen) this.place();
+    });
     document.body.append(el);
   }
 
@@ -120,12 +123,22 @@ export class NotifyView {
   open(anchor: HTMLElement) {
     this.anchor = anchor;
     anchor.setAttribute('aria-expanded', 'true');
-    const r = anchor.getBoundingClientRect();
-    this.el.style.top = `${Math.round(r.bottom + 4)}px`;
-    this.el.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
     this.el.hidden = false;
     this.render();
+    this.place();
     this.tabs[this.tab === 'all' ? 0 : 1].focus();
+  }
+
+  /** Under the bell, its right edge at the bell's; never past the window's edges (as contextmenu.ts, #582). */
+  private place() {
+    if (!this.anchor) return;
+    const r = this.anchor.getBoundingClientRect();
+    const w = this.el.offsetWidth;
+    // The bell hidden meanwhile (the bars tucked away in Režim soustředění): the panel stays where it is, inside the window.
+    const shown = r.width > 0;
+    const left = Math.min(shown ? r.right - w : parseFloat(this.el.style.left) || 0, window.innerWidth - w - 8);
+    this.el.style.left = `${Math.max(8, Math.round(left))}px`;
+    if (shown) this.el.style.top = `${Math.round(r.bottom + 4)}px`;
   }
 
   close(focusBack = true) {

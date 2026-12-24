@@ -15,6 +15,7 @@ import { stableStringify } from './cloud/engine';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, setSpellLang, systemSpellcheck } from './spell/system';
+import { typingTarget } from './focusreturn';
 import {
   addItem,
   applyStashStep,
@@ -159,7 +160,8 @@ export class StashView {
     this.applyLang();
     // Typing in the panel (a title, the filter, an item's document): it stays as it is; a document of an item
     // that is gone keeps its text as a new item.
-    const active = document.activeElement;
+    // The palette open over a field counts as typing there (src/focusreturn.ts, #535).
+    const active = typingTarget();
     if (this.doc && !stashOf(this.host.project()).items.some((x) => x.id === this.doc!.id)) this.keepGoneDoc();
     else this.syncDoc();
     if (active && this.panel.contains(active) && active !== this.panel) return;

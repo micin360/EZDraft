@@ -13,7 +13,7 @@ import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
 import { groupMarks } from '../textmarks';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { decideOwner, decideOwnerOf, readPrint, workPrint } from './ownersync';
+import { decideOpened, decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { adoptTokens, CloudUser, connectGoogle, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
@@ -104,8 +104,18 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
+  /** What is typed in the editor goes into `project()` now (it follows 200 ms after the last key). */
+  refresh?(): void;
+  /** Before the open project becomes shared (D-203): only this window edits it from now on. False = another one shares it. */
+  claimShared?(): Promise<boolean>;
+  /** The lock `claimShared` took is still this window's (D-203). Missing = true. */
+  holdsShared?(): boolean;
+  /** The sharing was not turned on after all. */
+  unclaimShared?(): void;
   /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
   shareBlocked?(): string | null;
+  /** The Projects page is shown over the open project (its messages wait until it is shown again, #566). */
+  hubShown?(): boolean;
   /** The open project's name as the owner sees it (file / Drive name) – the shared title (#566); '' = none. */
   projectName?(): string;
   /** `canvasLock()` changed (D-090 (4)). */
@@ -342,10 +352,27 @@ export class CloudController {
     this.renderStatus();
     // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
     connectivity.onChange((on) => {
-      if (on && this.canvasLock() === 'connect') void this.reconnect().catch(() => undefined);
+      if (on && (this.canvasLock() === 'connect' || this.ownNotLive())) void this.reconnect().catch(() => undefined);
     });
     // The open shared project's edits not sent yet: never „synchronizováno“ while they wait (#559).
     syncQueue.subscribe(() => this.countUnsent());
+  }
+
+  /** The work print of the own shared project as it was loaded (what is typed before its shared state is shown is told by it, D-203). */
+  private loadedPrint: { pid: string; print: string } | null = null;
+
+  /** Its own live copy again, unless something is being opened already. */
+  reconnectIdle() {
+    if (!this.openings) void this.reconnect();
+  }
+
+  /** Openings running (`openCloud`). */
+  private openings = 0;
+
+  /** The open project is shared by this account and edited here, but its live copy isn't open – the network failed (D-203). */
+  private ownNotLive(): boolean {
+    const share = this.host.project().share;
+    return !!share && !!this.user && share.owner === this.user.uid && !this.session && !this.openings && this.sharingEnds !== this.loads && this.host.mayOpenOwn?.() !== false;
   }
 
   async init() {
@@ -550,6 +577,11 @@ export class CloudController {
 
   get active(): boolean {
     return !!this.session;
+  }
+
+  /** A colleague's shared project whose shared content is shown now: its id (the guest's card status, #566). */
+  get guestPidShown(): string | null {
+    return this.isGuest && this.loaded ? (this.info?.pid ?? null) : null;
   }
 
   /** Viewing / editing someone else's shared project (it is saved in their copy, not ours). */
@@ -832,12 +864,18 @@ export class CloudController {
           this.setStatus('error', message);
           const title = this.info?.title ? ` „${iso(cleanShortText(this.info.title, 120))}“` : '';
           const kept = s.role === 'viewer' ? '' : '\nCo jste napsali a nestihlo se odeslat, zůstává v tomto zařízení a odešle se, jestli vám přístup k úpravám vrátí. Svou verzi si můžete uložit přes Soubor → Uložit jako.';
-          void notify(`Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`);
+          const text = `Sdílený projekt${title} je teď jen pro čtení.\n${message}${kept}`;
+          // Not shown now (the Projects page over it): said when the user goes back to it, if still so (#566).
+          if (this.host.hubShown?.()) this.accessNotice = { s, text };
+          else void notify(text);
         } else {
+          // The loss never said (the Projects page was shown): its return is not said either.
+          const unseen = this.accessNotice?.s === s;
+          this.accessNotice = null;
           // Connected again: the safe read-only modes stay said (as in `status`); editing is promised only when it is.
           if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
           else this.setStatus('online');
-          if (s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
+          if (!unseen && s.role !== 'viewer' && !this.holdReadOnly && !this.remoteApplyFailed && !this.docTooNew)
             void notify('Přístup ke sdílenému projektu se vrátil – můžete ho znovu upravovat.');
         }
       },
@@ -920,6 +958,7 @@ export class CloudController {
 
   async leave() {
     this.openSeq++; // any opening still waiting is stale now (D-033)
+    this.accessNotice = null;
     const s = this.session;
     if (!s) return;
     clearTimeout(this.dataTimer);
@@ -928,7 +967,18 @@ export class CloudController {
     if (this.canSend) {
       s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
       s.pushData(this.host.project());
-    }
+      // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
+      // – never when a colleague's change arrived that isn't shown here yet.
+      if (this.info?.pid && this.info.role === 'owner') {
+        try {
+          this.host.refresh?.();
+          const print = workPrint(s.peek(this.host.project()));
+          this.loadedPrint = workPrint(this.host.project()) === print ? { pid: this.info.pid, print } : null;
+        } catch {
+          this.loadedPrint = null;
+        }
+      }
+    } else if (this.loaded) this.loadedPrint = null; // it has shown more than was loaded
     this.session = null;
     this.sessionLoads = -1;
     this.unsavedRemote = false;
@@ -1003,6 +1053,15 @@ export class CloudController {
    * file outside the session are merged in instead of being overwritten).
    */
   async openCloud(pid: string, own = false): Promise<boolean> {
+    this.openings++;
+    try {
+      return await this.openLive(pid, own);
+    } finally {
+      this.openings--;
+    }
+  }
+
+  private async openLive(pid: string, own: boolean): Promise<boolean> {
     if (!this.user) {
       void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
       return false;
@@ -1072,7 +1131,7 @@ export class CloudController {
         own && loc ? getDoc(`wrote:${loc}`) : undefined,
       ]);
       if (!live()) return this.stale(s);
-      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow) };
+      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow), loaded: this.loadedPrint?.pid === pid ? this.loadedPrint.print : null };
       if (persisted) {
         // Instant, works offline.
         s.markReady();
@@ -1098,11 +1157,19 @@ export class CloudController {
         this.setStatus('online');
         this.checkWriteLevel(s);
         if (own) {
+          this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
           const file = this.host.project();
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d0 = decideOwnerOf(file, server, keepCanvas, prints);
+          const d1 = decideOpened(file, server, keepCanvas, prints, prints.loaded);
+          // … or only typed on since it was loaded as the shared state is (the sharing turned on just now, D-203).
+          const typedOn = d1 === 'replay' && !this.docTooNew && prints.loaded === workPrint(server);
+          if (typedOn) {
+            s.pushBlocks(file.blocks, groupMarks(file.textMarks));
+            s.pushData(file, keepCanvas);
+          }
+          const d0 = typedOn ? 'same' : d1;
           // A newer app writes it (#140): a copy once per content of the file (never saved from the session).
           const memo = this.docTooNew ? `newercopy:${pid}` : null;
           const filePrint = memo ? workPrint(file) : '';
@@ -1112,7 +1179,14 @@ export class CloudController {
             // The own version as it is now: the open project may change in place while the copy is saved.
             const own = JSON.parse(JSON.stringify(file)) as Project;
             // Kept under the account the opening started with (#115), never one signed in meanwhile.
-            const r = await this.host.saveConflictCopy(file, BOTH_CHANGED, user?.uid ?? null);
+            // Nothing typed meanwhile could be kept: read-only until it is saved.
+            this.host.setReadOnly(true);
+            let r: boolean | { error: string } = false;
+            try {
+              r = await this.host.saveConflictCopy(file, BOTH_CHANGED, user?.uid ?? null);
+            } finally {
+              if (this.session === s) this.host.setReadOnly(role === 'viewer' || !!s.noAccess || this.holdReadOnly || this.remoteApplyFailed || this.docTooNew);
+            }
             const kept = r === true;
             copied = kept;
             if (!live()) return this.stale(s);
@@ -1214,6 +1288,7 @@ export class CloudController {
       void this.leave();
     }
     const pid = p.share?.pid;
+    this.loadedPrint = pid && p.share!.owner === this.user?.uid ? { pid, print: workPrint(p) } : null;
     this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
     if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
@@ -1328,13 +1403,14 @@ export class CloudController {
   private async reconcileOwner(
     s: CollabSession,
     keepCanvas: ReadonlySet<CanvasCollection>,
-    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'>,
+    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'> & { loaded: string | null },
     live: () => boolean,
     uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
+    this.host.refresh?.(); // the last keys typed: never overwritten by what is shown below
     const file = this.host.project();
     const shared = s.peek(file);
-    const d0 = decideOwnerOf(file, shared, keepCanvas, prints);
+    const d0 = decideOpened(file, shared, keepCanvas, prints, prints.loaded);
     // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy,
     // once per content of the file (it is not saved from the session: the next opening finds it the same).
     const memo = this.docTooNew && this.info?.pid ? `newercopy:${this.info.pid}` : null;
@@ -1480,6 +1556,16 @@ export class CloudController {
     );
   }
 
+  /** The lost access of the open project, said while the Projects page was over it: waits for „Pokračovat“. */
+  private accessNotice: { s: CollabSession; text: string } | null = null;
+
+  /** Back to the open project from the Projects page („Pokračovat“): a lost access not said yet is said now. */
+  projectShown() {
+    const n = this.accessNotice;
+    this.accessNotice = null;
+    if (n && n.s === this.session && n.s.noAccess) void notify(n.text);
+  }
+
   /**
    * The owner renamed the open shared project (#566): its shared title follows – the invitations, colleagues'
    * „Sdíleno se mnou“ and the Sharing dialog. Offline: written by Firestore when back online.
@@ -1492,6 +1578,18 @@ export class CloudController {
     void renameCloudProject(info.pid, t).catch(() => undefined);
   }
 
+  /**
+   * Sharing is being turned on / off for the project of this load (`loads`; -1 = none): turned on twice would make
+   * two live copies, turned on while the end of the previous one still runs would lose the lock to it (D-203).
+   */
+  private sharingStarts = -1;
+  private sharingEnds = -1;
+
+  /** The live copy of the open project is being deleted now: its editing isn't handed over until that is done (D-203). */
+  get endingSharing(): boolean {
+    return this.sharingEnds === this.loads;
+  }
+
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
@@ -1501,26 +1599,78 @@ export class CloudController {
     // Edited in another window of this device: shared from there (its file keeps the live copy, D-071).
     if (this.host.mayOpenOwn?.() === false) return void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
     if (this.info && !this.info.local) return this.openShare();
+    if (this.sharingStarts === this.loads) return void notify('Sdílení se právě zapíná – chvíli počkejte.');
+    if (this.sharingEnds === this.loads) return void notify('Sdílení se právě ukončuje – chvíli počkejte.');
+    // Shared already, its live copy only isn't open (being opened, the network failed): opened, never a second one.
+    const share = this.host.project().share;
+    if (share && share.owner === this.user.uid) {
+      if (this.openings) return void notify('Sdílený projekt se právě otevírá – chvíli počkejte.');
+      const at = this.loads;
+      const who = this.user;
+      await this.reconnect();
+      // Another project was opened meanwhile, or another account: never that one shared.
+      if (this.loads !== at || this.user !== who) return;
+      if (this.info && !this.info.local) return this.openShare();
+      if (this.host.project().share) return;
+      // Its live copy is gone (the sharing ended elsewhere): shared anew.
+    }
+    // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
+    // (Only a missing network counts: a server's failure reported before may be over.)
+    if (!connectivity.browser) return void notify('Zapnout sdílení jde jen s připojením k internetu.');
+    const loads = this.loads;
+    this.sharingStarts = loads;
+    let claimed = false;
+    let shared = false;
     try {
       const p = this.host.project();
-      const loads = this.loads;
       const req = this.requests;
+      const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
+      const user = this.user;
+      // Only this window edits it from now on, with what the others saved last (D-203) – before the copy is made of it.
+      if (!((await this.host.claimShared?.()) ?? true)) {
+        if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
+        return;
+      }
+      claimed = true;
+      if (!mine() || this.user !== user) return;
+      this.host.refresh?.(); // the last keys typed
       const eng = new SyncEngine();
       eng.seed(p);
+      // What is typed until the live copy is open is told apart by it (never a conflict copy).
+      const seeded = workPrint(eng.read(p));
       // The project's name (as in the window title and on the Projects page), not the title page's (#566).
       const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
-      const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
+      const state = Y.encodeStateAsUpdate(eng.doc);
+      const pid = await createCloudProject(user, title, state);
       eng.doc.destroy();
+      // The device's copy of it, and what it was made of: also for a window that takes the editing over before it is
+      // open here (what was typed meanwhile goes into it).
+      const at = mine() ? this.host.locKey() : null;
+      if (at) {
+        const info: CloudProjectInfo = { id: pid, title, owner: user.uid, ownerName: user.name, ownerEmail: '', link: 'off', updatedAt: Date.now(), people: [], member: null };
+        await putDoc({ key: copyKey(user.uid, pid), state }).catch(() => undefined);
+        await putDoc({ key: shareKey(user.uid, pid), info: { info, role: 'owner' } }).catch(() => undefined);
+        await putDoc({ key: `synced:${pid}`, content: seeded, version: at }).catch(() => undefined);
+      }
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
-      if (this.loads !== loads || this.requests !== req || this.host.project() !== p) {
+      // The same when another window took the editing over: its file doesn't know of this copy (D-203).
+      const taken = this.host.mayOpenOwn?.() === false || this.host.holdsShared?.() === false;
+      if (!mine() || taken) {
+        if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
+        await deleteDocs(copyKey(user.uid, pid), shareKey(user.uid, pid), `synced:${pid}`).catch(() => undefined);
         await deleteCloudProject(pid).catch(() => undefined);
         return;
       }
-      this.host.setShare({ pid, owner: this.user.uid });
+      shared = true;
+      this.loadedPrint = { pid, print: seeded };
+      this.host.setShare({ pid, owner: user.uid });
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
+    } finally {
+      if (this.sharingStarts === loads) this.sharingStarts = -1;
+      if (claimed && !shared) this.host.unclaimShared?.();
     }
   }
 
@@ -1532,7 +1682,18 @@ export class CloudController {
       'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
     );
     if (!ok) return;
-    const pid = info.pid;
+    // Being handed over to another window right now (D-203): that one shares it from now on.
+    if (this.host.mayOpenOwn?.() === false) return void notify('Úpravy projektu mezitím převzalo jiné okno – ukončete sdílení tam.');
+    const loads = this.loads;
+    this.sharingEnds = loads;
+    try {
+      await this.endSharing(info.pid);
+    } finally {
+      if (this.sharingEnds === loads) this.sharingEnds = -1;
+    }
+  }
+
+  private async endSharing(pid: string) {
     const uid = this.user?.uid;
     if (!uid) return;
     // The live copy is deleted first: only then are the project's share and the local copy dropped –

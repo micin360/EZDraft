@@ -134,6 +134,7 @@ import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
 import { SpellCheck, SPELL_KEYS } from './spell/spellview';
 import { refocusOnPress, trackFocusOrigin } from './spell/userfocus';
+import { captureFocus, releaseFocus, restoreFocus, type FocusReturn } from './focusreturn';
 import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './smarttypeprefs';
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
@@ -1107,6 +1108,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
+  sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
     showView('beats');
@@ -2255,8 +2257,10 @@ const store: ProjectStore = new ProjectStore({
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
   afterHandOver: (): Promise<void> => cloud.leave(),
+  editingBack: () => cloud.reconnectIdle(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
+    if (cloud.endingSharing) return 'V druhém okně se právě ukončuje sdílení projektu – chvíli počkejte.';
     refresh(); // what was typed into the project before it is saved
     return null;
   },
@@ -2447,15 +2451,16 @@ function flashLockBanner() {
 
 /** „Převzít úpravy“ / „Pokračovat v úpravách“: the other window saves, then the project is loaded here again. */
 async function cmdTakeOver() {
-  if (takingOver || store.loc.kind !== 'drive') return;
-  const fileId = store.loc.fileId;
+  const loc = store.loc;
+  const key = store.editKey;
+  if (takingOver || !key || loc.kind === 'memory') return;
   const name = store.name;
   takingOver = true;
   applyReadOnly();
   try {
     let r = await store.takeOver();
     // A window that doesn't answer (frozen, asleep): taken over only when the user confirms it (#53).
-    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.loc.kind === 'drive' && store.loc.fileId === fileId) {
+    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.editKey === key) {
       const force = await ask(
         store.forceAware
           ? 'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.'
@@ -2463,7 +2468,7 @@ async function cmdTakeOver() {
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
-      if (store.loc.kind !== 'drive' || store.loc.fileId !== fileId) return;
+      if (store.editKey !== key) return;
       r = await store.forceTakeOver();
     }
     if (!r.ok) {
@@ -2472,7 +2477,7 @@ async function cmdTakeOver() {
     }
     // What the other window saved is loaded (never this window's older content). Until it is, the
     // project stays read-only ('taking'); not loaded = the lock given up again.
-    const msg = await opener.reloadTakenOver(fileId, name);
+    const msg = await opener.reloadTakenOver(loc.kind === 'drive' ? loc.fileId : loc, name);
     if (msg) void notify(msg);
   } finally {
     takingOver = false;
@@ -2521,14 +2526,20 @@ const cloud = new CloudController({
     if (share) state.project.share = share;
     else delete state.project.share;
     setDirty(true);
+    if (!share) void store.unshared();
   },
   openHub: () => hub.show(),
   // Without a file, an own shared project lives in the window's backup (F6b): writing it is its save (#31).
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  refresh: () => refresh(),
+  claimShared: () => store.claimShared(),
+  holdsShared: () => store.holdsShared,
+  unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
+  hubShown: (): boolean => hub.visible,
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -2674,11 +2685,15 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
-  hidden: () => sprintSayPending(),
+  hidden: () => {
+    sprintSayPending();
+    cloud.projectShown(); // the open project shown again, however the Projects page was left (#566)
+  },
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8) – its live
     // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    cloud.projectShown(); // a lost access said while the Projects page was shown (#566) – before any reconnection
     if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
@@ -2699,6 +2714,8 @@ const hub = new ProjectsHub({
     if (!(await beforeSwitch())) return;
     await cloud.openCloud(pid);
     if (cloud.isGuest) afterOpen();
+    // Its shared content shown now: the script status remembered for its card (#566).
+    if (cloud.guestPidShown) workApp?.remember();
   },
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {
@@ -5271,8 +5288,11 @@ for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]
 const macKeys = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 let palette: CommandPalette | null = null;
 let paletteLoading: Promise<CommandPalette> | null = null;
-/** Where the focus goes back when the palette closes: the caret in the script, else the focused element. */
-let paletteReturn: { range: Range | null; el: HTMLElement | null } = { range: null, el: null };
+/**
+ * Where the focus goes back when the palette closes: the caret in the script, else the focused element with its
+ * caret / selection (#535 – an Odkladiště item or a note's text got its caret at the start by focus() alone).
+ */
+let paletteReturn: { range: Range | null; el: FocusReturn | null } = { range: null, el: null };
 function loadPalette(): Promise<CommandPalette> {
   paletteLoading ??= import('./palette')
     .then(
@@ -5286,13 +5306,15 @@ function loadPalette(): Promise<CommandPalette> {
           const el = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           const sel = window.getSelection();
           const inScript = !!el?.closest('#script') && !!sel?.rangeCount;
-          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el };
+          paletteReturn = { range: inScript ? sel!.getRangeAt(0).cloneRange() : null, el: captureFocus() };
         },
         closed: () => {
           const { range, el } = paletteReturn;
           paletteReturn = { range: null, el: null };
-          if (range && scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreSelection(range);
-          else if (el?.isConnected && el !== document.body) el.focus();
+          if (range && scriptOnScreen(layoutOf(state.view, state.split))) {
+            releaseFocus();
+            editor.restoreSelection(range);
+          } else restoreFocus(el);
         },
         failed: (c, err) => void notify(`Příkaz „${c.label}“ se nepodařilo provést.\n${errMsg(err)}`),
       })),

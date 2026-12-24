@@ -74,6 +74,7 @@ import { fold, insertLink, linkAt, linkResolver, openLink, plainLinks, rememberN
 import { NOTE_TEMPLATES } from './notetemplates';
 import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
+import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
@@ -303,7 +304,9 @@ export class ResearchView {
    * „+ Poznámka“ right after typing a title only finished the title – #486); drawn after the click instead.
    */
   private fieldLeft() {
-    const a = document.activeElement;
+    // The focus in the command palette counts as in the field it comes back to (src/focusreturn.ts, #535): the
+    // field is never drawn again meanwhile – drawn once it is left.
+    const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) return;
     this.history.seal();
     if (!this.pending) return;
@@ -653,7 +656,8 @@ export class ResearchView {
   refresh() {
     this.checkReadme();
     if (!this.visible) return;
-    const a = document.activeElement;
+    // Typing (or the palette open over the field, #535): drawn once the field is left.
+    const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
       return;

@@ -512,6 +512,41 @@ const y = Y.encodeStateAsUpdate(other, sv2);
       await w.t.stop();
       await q.t.stop();
     }
+    // #566 b: the link switched off and on again within the moment – the listeners ended, the access is unchanged:
+    // the session is asked to connect again (here done as the session does: stop, start), so a later change is
+    // heard at once again; asked at most 3 times per 10 minutes.
+    visit('p566g');
+    {
+      const got: string[] = [];
+      let asked = 0;
+      const t = new FirestoreTransport('p566g', userB, false, 'uOwner');
+      const handlers: TransportHandlers = {
+        update() {},
+        peers() {},
+        status() {},
+        access: (e) => void got.push(what(e)),
+        reconnect: () => {
+          asked++;
+          void t.stop().then(() => t.start(handlers, () => new Uint8Array()));
+        },
+      };
+      await t.start(handlers, () => new Uint8Array());
+      await wait(10);
+      await F.updateDoc(project('p566g'), { link: 'off' });
+      await F.updateDoc(project('p566g'), { link: 'view' });
+      await until(() => asked > 0 && docListening() - listening === 1, 8_000);
+      await wait(50);
+      eq('#566 b: off and on again – nothing told, a reconnection asked once, listening again', [got, asked, docListening() - listening], [[], 1, 1]);
+      await F.updateDoc(project('p566g'), { link: 'edit' });
+      eq('#566 b: … a later change is heard at once', await until(() => got.length > 0, 1_000) && got, ['role:editor']);
+      await t.stop();
+      eq('#566 b: stopped – no listener left', docListening(), listening);
+      const r = t as unknown as { reconnects: number[]; dead: boolean; askReconnect(h: TransportHandlers): void };
+      r.reconnects = [Date.now(), Date.now(), Date.now()];
+      r.dead = true;
+      r.askReconnect(handlers);
+      eq('#566 b: the fourth within 10 minutes – not asked', asked, 1);
+    }
     // The project deleted while the link still lets it be read: told at once.
     visit('p566d');
     {

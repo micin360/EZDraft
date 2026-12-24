@@ -480,6 +480,7 @@ export class CollabSession {
           serverRole = r;
         },
         access: (e) => void this.accessChanged(e),
+        reconnect: () => void this.listenAgain(),
         member: (m) => {
           if (!this.stopped) this.ev.member?.(m);
         },
@@ -559,6 +560,15 @@ export class CollabSession {
    * and the local copy stays; tried again after half a minute (the end of sharing finishes in steps), then
    * rarely. Reported while still connecting: handled once connected (start).
    */
+  /** The transport's listeners ended, the access unchanged (#566 b): connected again (as after a lost connection). */
+  private async listenAgain() {
+    if (this.stopped || !this.connected) return;
+    this.connected = false;
+    await this.transport.stop().catch(() => undefined);
+    if (this.stopped) return;
+    void this.connectInBackground();
+  }
+
   private async accessChanged(e: Error) {
     if (this.stopped) return;
     if (!this.connected) {
