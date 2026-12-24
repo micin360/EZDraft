@@ -694,7 +694,7 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   main().querySelector<HTMLButtonElement>('.hub-discard')!.click();
   timers.runHeld(); // the link expires behind the question
   card(old)!.querySelector<HTMLButtonElement>('.hub-backup-confirm button:last-of-type')!.click();
-  eq('#672 expired behind the question: „Zpět“ shows the button, never a dead link', [link(), !!button()], [null, true]);
+  eq('#672 expired behind the question: „Zpět“ shows the button, never a dead link', [link(), !!button(), card(old)!.querySelector('.hub-dl-msg')?.textContent], [null, true, '']);
   for (let i = 0; i < 5; i++) hub['renderLists']();
   eq('#672 the cards drawn before are let go', hub['downloads'].length, 1);
   button()!.click();

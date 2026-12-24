@@ -206,9 +206,9 @@ export function sizeLabel(bytes: number): string {
  * "Stáhnout" whose content has to be read first (IndexedDB). In a browser: the click prepares the file
  * and puts a real link "Uložit soubor (size)" in the button's place, with focus – the user's tap on it
  * downloads. In the desktop app: the save dialog right after preparing. `prepare` returns the file or an
- * error message (said, nothing downloaded).
+ * error message (said, nothing downloaded). `unseen`: the link stopped working while not on the page (nothing is said then).
  */
-export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void): ArmedDownload {
+export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void, unseen?: () => void): ArmedDownload {
   let busy = false;
   let link: HTMLAnchorElement | null = null;
   btn.addEventListener('click', async () => {
@@ -239,7 +239,9 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
       window.setTimeout(() => {
         link = null;
         const had = document.activeElement === a;
+        const shown = a.isConnected;
         a.replaceWith(btn);
+        if (!shown) return unseen?.();
         if (had) btn.focus();
         say('Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.');
       }, ANCHOR_MS);

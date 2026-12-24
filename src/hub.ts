@@ -1468,7 +1468,7 @@ export class ProjectsHub {
     const say = h('p', 'small hub-dl-msg');
     say.setAttribute('role', 'status');
     card.append(say);
-    this.downloads.push({ key, dl: armDownload(b, prepare, (m) => (say.textContent = m)), say });
+    this.downloads.push({ key, dl: armDownload(b, prepare, (m) => (say.textContent = m), () => (say.textContent = '')), say });
     return b;
   }
 
