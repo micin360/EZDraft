@@ -98,7 +98,8 @@ try {
   eq('… the run fails, the first line says it isn’t valid', summary([rs('INVALID', 'failure')], { BASELINE: 'skipped' }), [1, NO, NO, false, ['r INVALID']]);
   eq('web suites failing without a mutation: the same, a Rust result stays', summary([ts('KILLED'), rs('KILLED')], { BASELINE: 'failure' }), [1, NO, NO, false, ['w INVALID', 'r KILLED']]);
   eq('… not finished, or not known', ['cancelled', 'skipped', ''].map((BASELINE) => summary([ts('SURVIVED')], { BASELINE })), Array(3).fill([1, NO, NO, false, ['w INVALID']]));
-  eq('… also when no web mutation has a result', summary([], { BASELINE: 'failure' }).slice(0, 4), [1, NO, NO, false]);
+  eq('… also when no web mutation has a result', ['failure', 'cancelled'].map((BASELINE) => summary([], { BASELINE, TOTAL: '1' }).slice(0, 4)), Array(2).fill([1, NO, NO, false]));
+  eq('one mutation without a result, the others fine: not complete', summary([rs('KILLED')], { TOTAL: '2' }).slice(0, 4), [1, PART, PART, false]);
   eq('one mutation not evaluated: the others are valid, the run is not complete', [summary([ts('INVALID'), rs('KILLED')], { BASELINE: 'success' }), summary([ts('BAD PATTERN')], { BASELINE: 'skipped' })], [[1, PART, PART, false, ['w INVALID', 'r KILLED']], [1, PART, PART, false, ['w BAD PATTERN']]]);
   eq('a bad pattern stays one', summary([ts('BAD PATTERN')], { BASELINE: 'failure' })[4], ['w BAD PATTERN']);
   eq('all evaluated: green, valid', [summary([ts('SURVIVED'), rs('KILLED')], { BASELINE: 'success' }), summary([rs('SURVIVED')], { BASELINE: 'skipped' })], [[0, '', '', true, ['w SURVIVED', 'r KILLED']], [0, '', '', true, ['r SURVIVED']]]);
