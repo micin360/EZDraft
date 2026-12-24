@@ -5,6 +5,7 @@
 import * as Y from 'yjs';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
+import { cycleAlt } from '../src/alts';
 import { newProject, type Block, type Project } from '../src/types';
 
 let fails = 0;
@@ -47,13 +48,13 @@ class Person {
   }
 }
 const give = (from: Person, to: Person) => Y.applyUpdate(to.e.doc, Y.encodeStateAsUpdate(from.e.doc, Y.encodeStateVector(to.e.doc)), REMOTE_ORIGIN);
-const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.id, c.other]).sort()]);
+const shown = (p: Project) => JSON.stringify([p.blocks.map((b) => [b.id, b.text]), (p.stash?.paras ?? []).map((x) => [x.id, x.text]).sort(), (p.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.id, c.other]).sort(), (p.alts ?? []).map((a) => [a.id, a.b, a.type, a.text]).sort()]);
 const everywhere = (p: Project) =>
-  [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
+  [...p.blocks.map((b) => b.text), ...(p.stash?.paras ?? []).map((x) => x.text), ...(p.alts ?? []).map((a) => a.text), ...(p.mergeConflicts ?? []).filter((c) => c.state === 'open').flatMap((c) => [String(c.kept ?? ''), String(c.other ?? '')])].join('\n');
 const LETTER = /[\u4e00-\u9fff]/g;
 
 type Bad = { why: string; log: string; s: number };
-const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void): Bad | null => {
+const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) => void, alts = false): Bad | null => {
   const R = rng(seed);
   const int = (n: number) => Math.floor(R() * n);
   let next = 0x4e00;
@@ -63,6 +64,8 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   const words = (n: number) => Array.from({ length: n }, bit).join('');
   const all = [1, 2, 3].slice(0, people).sort(() => R() - 0.5).map((c) => new Person(c, seed % 2 === 0));
   const start = newProject([{ id: 's', type: 'scene', text: `INT. ${words(2)}` }, ...['a', 'b', 'c', 'd'].map((id): Block => ({ id, type: 'action', text: words(4) }))]);
+  // Two alternates of each paragraph, switched as one more kind of step (#619).
+  if (alts) start.alts = ['a', 'b', 'c', 'd'].flatMap((b) => [0, 1].map((o) => ({ id: `${b}${o}`, b, type: 'action' as const, text: words(3), at: 1, o })));
   all[0].e.seed(start);
   all[0].e.pushData(start);
   for (const x of all) {
@@ -107,6 +110,13 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
       continue;
     }
     w.was = clone(blocks);
+    if (alts && R() < 0.35) {
+      w.was = null;
+      const v = cycleAlt(w.p, b, R() < 0.5 ? 1 : -1, 1000 + i, `x${++ids}`);
+      if (v) Object.assign(b, { type: v.type, text: v.text });
+      if (v) did(`přepne ${b.id}`);
+      continue;
+    }
     const at = cuts(b.text);
     const [x, y] = [at[int(at.length)], at[int(at.length)]].sort((p, q) => p - q);
     if (op < 0.62) {
@@ -169,6 +179,17 @@ const run = (seed: number, people: number, emoji: boolean, trace?: (s: string) =
   for (let c = 0x4e00; once && c < next; c++) if (text.split(String.fromCharCode(c)).length > 2) return bad(`zdvojené ${String.fromCharCode(c)}`);
   return null;
 };
+/** The shortest failed ones, with how they went. */
+const tellBad = (errs: Bad[], again: (s: number, trace: (t: string) => void) => void): string[] => {
+  errs.sort((x, y) => Number(/^zdv/.test(x.why)) - Number(/^zdv/.test(y.why)) || x.log.length - y.log.length);
+  for (const e of errs.slice(0, 1)) again(e.s, (t) => (e.log += `\n${t}`));
+  return errs.slice(0, 12).map((e) => `${e.why} | ${e.log.slice(0, 9000)}`);
+};
+const kindsOf = (errs: readonly Bad[]) => {
+  const kinds: Record<string, number> = {};
+  for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
+  return kinds;
+};
 // Orders that once lost something: by how many people, with emoji or without.
 const KEPT: Record<string, number[]> = {
   no2: [
@@ -201,13 +222,13 @@ for (const emoji of [false, true]) {
       const e = run(seed, people, emoji);
       if (e) errs.push(e);
     }
-    const kinds: Record<string, number> = {};
-    for (const e of errs) kinds[e.why.split(' ')[0]] = (kinds[e.why.split(' ')[0]] ?? 0) + 1;
-    errs.sort((x, y) => Number(/^zdv/.test(x.why)) - Number(/^zdv/.test(y.why)) || x.log.length - y.log.length);
-    // (How the shortest ones went, to be looked into.)
-    for (const e of errs.slice(0, 1)) run(e.s, people, emoji, (t) => (e.log += `\n${t}`));
-    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kinds, ...errs.slice(0, 12).map((e) => `${e.why} | ${e.log.slice(0, 9000)}`)], [{}]);
+    eq(`${people} people, ${emoji ? 'with emoji' : 'letters only'}: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, emoji, t))], [{}]);
   }
+}
+// … with alternates switched in between.
+for (const [people, runs] of [[2, 1200], [3, 800]] as const) {
+  const errs = Array.from({ length: runs }, (_, i) => run((i + 1) * 60_013 + people, people, i % 4 === 0, undefined, true)).filter((e) => !!e);
+  eq(`${people} people, alternates switched too: ${runs} random orders`, [kindsOf(errs), ...tellBad(errs, (s, t) => run(s, people, ((s - people) / 60_013 - 1) % 4 === 0, t, true))], [{}]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
