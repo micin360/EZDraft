@@ -20,6 +20,7 @@ import { iso, stripInvisible } from './shorttext';
 /** Person silhouette for the "use as avatar" button (static markup). */
 const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
+import type { LostEdit } from './goneedit';
 import { ask, notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { showContextMenu } from './contextmenu';
@@ -38,6 +39,8 @@ export interface BibleViewHost {
   openResearchNote?(noteId: string): void;
   /** Citations of research sources in a description (#286, D-194); none = the text as it is. */
   cites?(): CiteFieldHost | undefined;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -129,6 +132,8 @@ export class BibleView {
   /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
   private draft: Draft | null = null;
   private orig: Draft | null = null;
+  /** The project the draft is of. */
+  private draftOf: Project | null = null;
   private saveBar: { bar: HTMLElement } | null = null;
   visible = false;
 
@@ -241,12 +246,25 @@ export class BibleView {
     return d ? this.bible.entities.find((x) => x.id === d.id) : undefined;
   }
 
+  /** The entry being edited was deleted meanwhile: its edited texts are not lost (#571). True = there were some. */
+  private keepGoneDraft(): boolean {
+    const [d, o, p] = [this.draft, this.orig, this.host.project()];
+    if (!d || !o || this.draftOf !== p || this.entityOf(d) || !this.isDirty()) return false;
+    this.draft = this.orig = null;
+    const edited = (['name', 'category', 'description', 'aliases', 'dayRate'] as const).filter((f) => !sameField(d, o, f));
+    // After the change that deleted it is applied whole.
+    setTimeout(() => {
+      if (this.host.project() === p) for (const f of edited) this.host.lost?.('bible', o, f, d[f]);
+    }, 0);
+    return true;
+  }
+
   /** Writes the changed fields into the project. Fields a colleague changed meanwhile and we didn't touch stay theirs. */
   save() {
     const d = this.draft;
     const o = this.orig;
     const e = this.entityOf(d);
-    // #571: the edits of an entry deleted meanwhile are dropped (here and in renderDetail; to be kept as a conflict).
+    if (this.keepGoneDraft()) return this.render();
     if (!d || !o || !e || !this.isDirty()) return;
     // No bidirectional controls or zero-width characters in a name (D-120).
     const name = stripInvisible(d.name).trim();
@@ -467,13 +485,16 @@ export class BibleView {
     const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
     this.saveBar = null;
     if (!e) {
+      this.keepGoneDraft();
       this.draft = this.orig = null;
       d.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
       return;
     }
     const ro = this.host.readOnly();
+    if (this.draft?.id !== e.id) this.keepGoneDraft();
     if (ro || this.draft?.id !== e.id) this.draft = this.orig = null;
     if (!this.draft) {
+      this.draftOf = this.host.project();
       this.draft = toDraft(e, this.bible);
       this.orig = toDraft(e, this.bible);
     } else {

@@ -5,6 +5,7 @@
  * new footnote is removed again (nothing left behind).
  */
 import type { ScriptEditor } from './editor';
+import type { LostEdit } from './goneedit';
 import { FOOTNOTE_MAX } from './textmarks';
 import { FN_CLASS } from './formatdom';
 import { DEFAULT_SCRIPT_LANG } from './scriptlang';
@@ -19,6 +20,8 @@ export interface FootnoteHost {
   showScript(): void;
   /** The script's language (#535): the footnote's text is part of the script; absent = Czech. */
   lang?(): string;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 /** Said when a footnote can't go where the caret is. */
@@ -116,8 +119,10 @@ export class FootnoteBubble {
   /** The script changed by someone else: a bubble whose footnote is gone closes (nothing to write it to). */
   refresh() {
     if (this.cur && !this.markOf(this.cur.id)) {
-      // #571: the text being written is dropped (to be kept as a conflict).
+      // What was being written is not lost (#571).
+      const [c, text] = [this.cur, this.input.value.replace(/\s+/g, ' ').trim()];
       this.cur = null;
+      if (text !== c.text) this.host.lost?.('footnote', c, 'text', text);
       this.el.hidden = true;
     }
   }

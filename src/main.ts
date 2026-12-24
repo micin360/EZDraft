@@ -94,7 +94,8 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
-import { clearDrafts } from './thread';
+import { clearDrafts, goneDrafts } from './thread';
+import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -319,6 +320,11 @@ const footnotes = new FootnoteBubble({
   notify: (msg) => showNotice(msg, 0),
   showScript: () => {
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+  // After the collaborator's change is applied whole (the footnotes are read with the script).
+  lost: (...a) => {
+    const p = state.project;
+    setTimeout(() => state.project === p && lostEdit(...a), 0);
   },
 });
 $('#script').addEventListener('click', (e) => {
@@ -554,6 +560,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   entities: () => state.project.bible.entities,
   cites: () => textCiteHost,
   workUi: () => workApp?.ui,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -611,6 +618,7 @@ const scriptNotes = new ScriptNotes({
   paperWrap: $('#paper-wrap'),
   panel: $('#notes-panel'),
   project: () => state.project,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -718,6 +726,30 @@ function refused(): boolean {
   return true;
 }
 
+/** A text written into an item a collaborator deleted meanwhile (#571, #572): into „Konflikty sloučení“, and said. */
+function lostEdit(...a: Parameters<LostEdit>) {
+  keepGone(
+    {
+      project: () => state.project,
+      change: () => {
+        setDirty(true);
+        scheduleAutosave();
+      },
+      readOnly: isReadOnly,
+      say: (t) => showNotice(t, 0),
+    },
+    ...a,
+  );
+}
+
+/** After collaborators' changes: comments being written to a card or a note that is gone. */
+function keepGoneDrafts() {
+  const p = state.project;
+  const col = (key: string) => (key.startsWith('beat:') ? 'beats' : 'notes');
+  const id = (key: string) => key.slice(key.indexOf(':') + 1);
+  for (const d of goneDrafts((key) => (col(key) === 'beats' ? p.beatBoard.beats : p.notes).some((x) => x.id === id(key)))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
+}
+
 /** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
 function refusedLate() {
   if (store.readOnly) flashLockBanner();
@@ -742,6 +774,7 @@ const bibleView = new BibleView($('#bible-view'), {
       if (state.view === 'research') researchView.focusNote(id);
     }),
   cites: () => textCiteHost,
+  lost: lostEdit,
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -753,6 +786,10 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
+  say: (t) => {
+    showNotice(t, 0);
+    conflictPanel.refresh(); // (the text went into the list of conflicts)
+  },
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
@@ -783,10 +820,12 @@ const budgetView = new BudgetView($('#budget-view'), {
     void bibleView.focus(id);
   },
   openSchedule: () => showView('schedule'),
+  lost: lostEdit,
 }, $('#ctx-budget'));
 
 // Shot list and storyboard (#271, D-144): its own history of Zpět / Znovu.
 const shotView = new ShotView($('#shots-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => {
@@ -807,6 +846,7 @@ const shotView = new ShotView($('#shots-view'), {
 // Research notes, sources and citations (#284, D-149): the Rešerše workspace has its own history of
 // Zpět / Znovu; citations in the script are steps of the script's history (the script stays as it is).
 const researchView = new ResearchView($('#research-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => researchChanged(),
@@ -1001,6 +1041,7 @@ const altsView: AltsView = new AltsView($('#alts-panel'), {
 
 // The stash and omitted scenes (#355, D-173): the Odkladiště panel; its moves are steps of the script's Zpět / Znovu.
 const stashView: StashView = new StashView($('#stash-panel'), {
+  lost: lostEdit,
   editor,
   project: () => state.project,
   refused,
@@ -1136,6 +1177,7 @@ workApp = new WorkApp({
     updateWorkStatus();
   },
   notice: (t) => showNotice(t, 0),
+  lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
   sharedPid: () => cloud.guestPidShown,
@@ -1992,6 +2034,11 @@ function goToConflict(c: MergeConflict) {
       conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
       conflictMarks.paint(currentProject());
     } else editor.focusBlock(b.id);
+  } else if (pl.col === 'footnote') {
+    // A footnote that is back in the script (#571): its paragraph.
+    showView('editor');
+    const m = currentProject().textMarks?.find((x) => x.note?.id === pl.item);
+    if (m) editor.focusBlock(m.blockId);
   } else if (pl.col === 'notes') {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);
@@ -3041,6 +3088,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */

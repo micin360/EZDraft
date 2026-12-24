@@ -1,6 +1,7 @@
 /** Discussion thread (used on beats and ScriptNotes). Comments are signed with the writer's name. */
 import { Comment, uid } from './types';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { typingTarget } from './focusreturn';
 import { stripInvisible } from './shorttext';
 
 export interface ThreadOptions {
@@ -12,6 +13,21 @@ export interface ThreadOptions {
    * list around it (a collaborator's change – #572) never takes the text away.
    */
   draftKey?: string;
+}
+
+/**
+ * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, for
+ * „Konflikty sloučení“ (#572).
+ */
+export function goneDrafts(there: (key: string) => boolean): { key: string; text: string }[] {
+  const at = typingTarget()?.closest<HTMLElement>('.thread-form')?.dataset.draft;
+  const out: { key: string; text: string }[] = [];
+  for (const [key, d] of [...drafts]) {
+    if (key === at || there(key)) continue;
+    drafts.delete(key);
+    if (d.text.trim()) out.push({ key, text: d.text });
+  }
+  return out;
 }
 
 /** Comments being written and not sent yet, by `draftKey` (this window only). */
@@ -68,6 +84,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
 
   const key = opts.draftKey;
   if (key) {
+    form.dataset.draft = key;
     const d = drafts.get(key);
     if (d) {
       ta.value = d.text;

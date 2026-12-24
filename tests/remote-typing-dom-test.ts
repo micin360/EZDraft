@@ -949,5 +949,186 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   host.remove();
 }
 
+// ---- What is written into an item a collaborator deletes meanwhile goes into „Konflikty sloučení“ (#571, #572)
+{
+  const { keepGone } = await import('../src/goneedit');
+  const { DELETED_EDIT_MSG } = await import('../src/conflicts');
+  const told: string[] = [];
+  let ro = false;
+  const lost: import('../src/goneedit').LostEdit = (...a) => void keepGone({ project: () => p, change, readOnly: () => ro, say: (t) => told.push(t) }, ...a);
+  const kept = () => (p.mergeConflicts ?? []).filter((c) => c.kind === 'deleted').map((c) => [c.place?.col, c.place?.field.replace(/\[.*/, ''), c.other]);
+  const fresh = () => {
+    p.mergeConflicts = [];
+    told.length = 0;
+  };
+  fresh();
+  p.shots = [];
+  const sid = addShot(p, 's1', undefined, { name: 'Z', description: 'popis', move: '' }).id;
+  lost('shots', p.shots![0], 'name', 'Z od B');
+  eq('an item that is there: nothing kept', [kept(), told], [[], []]);
+  ro = true;
+  lost('shots', { id: 'pryč' }, 'name', 'X');
+  ro = false;
+  eq('read-only: nothing written', kept(), []);
+
+  // Beat Board: a title, a sequence's name, a comment.
+  {
+    const { BeatBoard } = await import('../src/beatboard');
+    const host = div();
+    const board = new BeatBoard(host, { change, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, lost }, div());
+    const make = (title: string) => newBeat(p.beatBoard, 'lane1', 40, { title }).id;
+    const [x, y] = [make('Mizí'), make('Mizí 2')];
+    p.beatBoard.canvas.seq = { qg: { a: p.beatBoard.acts[0].id, s: 0, l: 5, n: 'Sekv' } };
+    board.load(p.beatBoard);
+    board.setVisible(true);
+    const swap = (edit: (q: Project) => void) => {
+      board.beforeExternal();
+      remote(edit, () => board.refreshExternal());
+    };
+    const drop = (id: string) => swap((q) => (q.beatBoard.beats = q.beatBoard.beats.filter((b) => b.id !== id)));
+    board.revealBeat(x);
+    await settle();
+    const title = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+    title.focus();
+    drop(x);
+    type(title, 'Mizí od B');
+    await leave(title);
+    eq('Beat Board: the title of a deleted card is kept and said', [kept(), told], [[['beats', 'title', 'Mizí od B']], [DELETED_EDIT_MSG]]);
+    fresh();
+    board.revealBeat(y);
+    await settle();
+    const ta = host.querySelector<HTMLTextAreaElement>('.thread-input')!;
+    ta.focus();
+    type(ta, 'komentář B');
+    drop(y);
+    ta.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    eq('… a comment sent to it', kept(), [['beats', 'comments', 'komentář B']]);
+    fresh();
+    (board as unknown as { select(s: unknown): void }).select({ kind: 'seq', id: 'qg' });
+    await settle();
+    const nm = host.querySelector<HTMLInputElement>('.bb-title-input')!;
+    nm.focus();
+    swap((q) => delete q.beatBoard.canvas.seq);
+    type(nm, 'Sekv od B');
+    await leave(nm);
+    eq('… the name of a sequence', kept(), [['bseq', 'n', 'Sekv od B']]);
+    host.remove();
+  }
+  // A comment only being written: taken for the list once nobody writes in it.
+  {
+    const { goneDrafts, renderThread } = await import('../src/thread');
+    const box = div();
+    renderThread(box, { comments: [], onChange: () => {}, draftKey: 'note:nx' });
+    const ta = box.querySelector<HTMLTextAreaElement>('.thread-input')!;
+    ta.focus();
+    type(ta, 'rozepsaná odpověď');
+    const other = (k: string) => k !== 'note:nx';
+    const writing = goneDrafts(other);
+    ta.blur();
+    eq('a comment being written: left alone while written in, then handed over once', [writing, goneDrafts(() => true), goneDrafts(other), goneDrafts(other)], [[], [], [{ key: 'note:nx', text: 'rozepsaná odpověď' }], []]);
+    box.remove();
+  }
+  // Rozpočet, Záběry
+  {
+    const { BudgetView } = await import('../src/budgetview');
+    const { ShotView } = await import('../src/shotview');
+    fresh();
+    const root = div();
+    p.budget.items.push({ ...newItem('crew', { unit: 'day', rate: 1, quantity: 1, description: 'Mizí' }), id: 'GB' });
+    const v = new BudgetView(root, { project: () => p, scenes, change, readOnly: () => false, openInBible: () => {}, openSchedule: () => {}, lost });
+    v.setVisible(true);
+    const desc = root.querySelector<HTMLInputElement>('[data-row="GB"] .budget-desc')!;
+    desc.focus();
+    remote((q) => (q.budget.items = q.budget.items.filter((i) => i.id !== 'GB')), () => v.refresh());
+    type(desc, 'Mizí od B');
+    await leave(desc);
+    eq('Rozpočet: the description of a deleted item', kept(), [['budget', 'description', 'Mizí od B']]);
+    root.remove();
+    fresh();
+    const r2 = div();
+    const s = new ShotView(r2, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, openScene: () => {}, say: () => {}, lost });
+    s.setVisible(true);
+    const d2 = r2.querySelector<HTMLTextAreaElement>(`[data-shot="${sid}"] [data-field="description"]`)!;
+    d2.focus();
+    remote((q) => (q.shots = []), () => s.refresh());
+    type(d2, 'popis od B');
+    await leave(d2);
+    eq('Záběry: the description of a deleted shot', kept(), [['shots', 'description', 'popis od B']]);
+    r2.remove();
+  }
+  // Bible: an entry being edited, the deletion arrives with the focus in it (saved after) and outside it.
+  {
+    const { BibleView } = await import('../src/bibleview');
+    for (const inside of [true, false]) {
+      fresh();
+      const root = div();
+      const e = newEntity('character', 'Mizí');
+      p.bible.entities.push(e);
+      const v = new BibleView(root, { project: () => p, scenes, change, openScene: () => {}, readOnly: () => false, lost } as ConstructorParameters<typeof BibleView>[1], div());
+      v.setVisible(true);
+      await v.focus(e.id);
+      const desc = root.querySelector<HTMLTextAreaElement>('.bible-detail textarea')!;
+      desc.focus();
+      type(desc, 'popis od B');
+      if (!inside) desc.blur();
+      remote((q) => (q.bible.entities = q.bible.entities.filter((x) => x.id !== e.id)), () => v.refresh());
+      if (inside) v.save();
+      await settle();
+      eq(`Bible: the description of a deleted entry (${inside ? 'saved after' : 'drawn again'})`, [kept(), v.isDirty()], [[['bible', 'description', 'popis od B']], false]);
+      root.remove();
+    }
+  }
+  // Rešerše
+  {
+    const { ResearchView } = await import('../src/researchview');
+    const { addNote } = await import('../src/research');
+    fresh();
+    const root = div();
+    const id = addNote(p, { title: 'Mizí' })!.id;
+    const v = new ResearchView(root, { project: () => p, scenes, change, readOnly: () => false, skipped: () => {}, say: () => {}, openScene: () => {}, openEntity: () => {}, openCite: () => {}, lost });
+    v.setVisible(true);
+    v.focusNote(id);
+    await settle();
+    const f = root.querySelector<HTMLTextAreaElement>('[data-field="quote"]')!;
+    f.focus();
+    remote((q) => (q.research!.notes = q.research!.notes.filter((x) => x.id !== id)), () => v.refresh());
+    type(f, 'citát od B');
+    await leave(f);
+    eq('Rešerše: the quotation of a deleted note', kept(), [['rnote', 'quote', 'citát od B']]);
+    root.remove();
+  }
+  // Úkoly
+  {
+    const { WorkView } = await import('../src/workview');
+    fresh();
+    p.work = ensureWork(p);
+    const t = addTask(p.work!, { text: 'Mizí', by: '' })!;
+    const id = (t as unknown as { id?: string }).id ?? p.work!.tasks.find((x) => x.text === 'Mizí')!.id;
+    const v = new WorkView({
+      project: () => p,
+      ui: { work: () => p.work!, me: () => null, people: () => [], askName: async () => null, setMyName: () => {}, addSuggested: () => false, manageStatuses: () => {} },
+      locked: () => null,
+      edit: (f) => !!editWork(p, f),
+      undo: () => {},
+      redo: () => {},
+      scenes: () => [],
+      cards: () => [],
+      refName: () => '',
+      openRef: () => {},
+      say: () => {},
+      lost,
+    });
+    v.open();
+    const f = v.dlg.querySelector<HTMLInputElement>(`[data-key="text-${id}"]`)!;
+    f.focus();
+    type(f, 'Mizí od B');
+    remote((q) => void deleteTask(q.work!, id), () => v.refresh());
+    await leave(f);
+    eq('Úkoly: the text of a deleted task', kept(), [['wtask', 'text', 'Mizí od B']]);
+    v.dlg.close();
+  }
+  fresh();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

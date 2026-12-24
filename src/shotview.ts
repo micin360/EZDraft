@@ -7,6 +7,7 @@
  * the shot, Alt+Delete delete it, Alt+PageUp / Alt+PageDown previous / next scene, Ctrl/⌘+Shift+B table /
  * storyboard, Ctrl/⌘+P PDF of what is shown, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z Zpět / Znovu (outside a field).
  */
+import type { LostEdit } from './goneedit';
 import { SHOT_ANGLES, SHOT_DESC_MAX, SHOTS_MAX, SHOT_SIZES, type Project, type Shot } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -52,6 +53,8 @@ export interface ShotViewHost {
   openScene(sceneId: string): void;
   /** A short message (a shot deleted …). */
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 /** The key hints (one place: tooltips, menu, tests). */
@@ -239,7 +242,7 @@ export class ShotView {
   private set(id: string, f: (s: Shot) => unknown, group?: string) {
     this.edit((p) => {
       const t = shotsOf(p).find((x) => x.id === id);
-      if (t) f(t); // #571: what is typed into a shot deleted meanwhile is dropped (to be kept as a conflict)
+      if (t) f(t); // else deleted meanwhile: kept when the field is left (`lost`, #571)
     }, group);
   }
 
@@ -573,6 +576,7 @@ export class ShotView {
     desc.setAttribute('aria-label', `Popis záběru ${num}`);
     desc.addEventListener('input', () => this.set(s.id, (t) => (t.description = stripInvisible(desc.value)), `desc:${s.id}`));
     followProject(desc, () => now()?.description);
+    for (const [el, field] of [[name, 'name'], [move, 'move'], [desc, 'description']] as const) el.addEventListener('change', () => this.host.lost?.('shots', s, field, el.value));
     return { name, size, angle, move, desc };
   }
 

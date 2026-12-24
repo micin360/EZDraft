@@ -15,6 +15,7 @@
  * (built-in and the project's own); the project's README opens by itself when it is new or changed here.
  * In a note's text Ctrl/⌘+Z / Y are the workspace's history (a link inserted is a step too).
  */
+import type { LostEdit } from './goneedit';
 import { CITE_STYLES, LOCATOR_MAX, NOTE_KINDS, REF_TYPES, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, isNoteKind, type NoteKind, type Citation, type CiteStyle, type Project, type RefName, type Reference, type ResearchLink, type ResearchNote } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -94,6 +95,8 @@ export interface ResearchViewHost {
   /** Zpět / Znovu skipped a step: a collaborator changed it meanwhile. */
   skipped(): void;
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
   openScene(sceneId: string): void;
   openEntity(entityId: string): void;
   /** Shows a citation in the script (selects its text). */
@@ -1409,6 +1412,7 @@ export class ResearchView {
     const wrap = h('article', 'rs-detail');
     wrap.dataset.note = id;
     wrap.dataset.pane = pane;
+    this.keepGoneTexts(wrap, 'rnote', n);
     const set = (patch: Partial<ResearchNote>, group?: string, join = false) => {
       if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
       this.edit((q) => updateNote(q, id, patch), group, join);
@@ -1511,6 +1515,7 @@ export class ResearchView {
       this.typedText = false;
       setTimeout(() => this.visible && text.el === document.activeElement && this.syncTexts(text.el), 0);
     });
+    text.el.addEventListener('blur', () => this.typedText && this.host.lost?.('rnote', n, 'text', text.value));
     if (!ro) this.paintTools(tools, text, id);
     this.wireText(text, id);
     const textField = h('div', 'rs-field wide rs-text-field');
@@ -1671,14 +1676,19 @@ export class ResearchView {
     if (changed.length) this.host.say(`Odkazy na poznámku přepsány v ${changed.length === 1 ? '1 poznámce' : `${changed.length} poznámkách`} (vrátíte je jedním Zpět).`);
   }
 
-  // #571: the text is not kept yet (to be kept as a conflict).
-  /** Typing into an item a collaborator deleted meanwhile: said once, never silently (the field is kept until left). */
+  /** Typing into an item a collaborator deleted meanwhile: said once, never silently; kept as a conflict when the field is left (#571). */
+  private keepGoneTexts(wrap: HTMLElement, col: 'rnote' | 'rref', was: { id: string }) {
+    wrap.addEventListener('change', (e) => {
+      const el = e.target;
+      if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.dataset.field) this.host.lost?.(col, was, el.dataset.field, el.value);
+    });
+  }
   private goneSaid = '';
   private gone(what: 'Poznámku' | 'Zdroj') {
     const key = `${what}:${what === 'Zdroj' ? this.selRef : this.selNote}`;
     if (this.goneSaid === key) return;
     this.goneSaid = key;
-    this.host.say(`${what} mezitím smazal kolega – co píšete, se neuloží. Text si zkopírujte (Ctrl+A, Ctrl+C), než pole opustíte.`);
+    this.host.say(`${what} mezitím smazal kolega – až pole opustíte, najdete svůj text v seznamu Konflikty sloučení.`);
   }
 
   /** The `[[…]]` links of a note's text as chips: a link follows (Shift+klik beside), a missing name offers a new note. */
@@ -1930,6 +1940,7 @@ export class ResearchView {
     const style = citeStyleOf(p);
     const wrap = h('article', 'rs-detail');
     wrap.dataset.ref = id;
+    this.keepGoneTexts(wrap, 'rref', x);
     const set = (patch: Partial<Omit<Reference, 'id'>>, group?: string) => {
       if (!refById(this.host.project(), id)) return void this.gone('Zdroj');
       this.edit((q) => updateRef(q, id, patch), group);

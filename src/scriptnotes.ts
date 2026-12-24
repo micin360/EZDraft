@@ -11,6 +11,7 @@
 import { NoteTag, Project, ScriptNote, uid } from './types';
 import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
 import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
@@ -31,6 +32,8 @@ export interface ScriptNotesHost {
   showPanel(open: boolean): void;
   /** Number of open (unresolved) notes, for the toolbar badge. */
   count(n: number): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 type HighlightCtor = new (...ranges: Range[]) => { add(r: Range): void; priority: number };
@@ -531,7 +534,7 @@ export class ScriptNotes {
           if (text.value !== was.text) now.text = stripInvisible(text.value).trim(); // D-120
           if (tag !== was.tag) now.tag = tag;
           this.active = note.id;
-        } // #571: else deleted meanwhile – the text is dropped (to be kept as a conflict)
+        } else this.host.lost?.('notes', { ...note, text: was.text }, 'text', text.value); // deleted meanwhile (#571)
       } else if (anchor) {
         const n: ScriptNote = {
           id: uid(),
@@ -608,7 +611,7 @@ export class ScriptNotes {
         name.setAttribute('aria-label', 'Název štítku');
         name.addEventListener('input', () => {
           const now = this.tagNow(t.id);
-          if (!now) return; // #571: the name of a deleted tag is dropped (to be kept as a conflict)
+          if (!now) return; // deleted meanwhile (a tag is no item of the conflict list)
           now.name = stripInvisible(name.value); // D-120
           this.host.change();
           this.refresh();

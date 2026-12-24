@@ -1769,8 +1769,12 @@ export function cleanEpisode(v: unknown): EpisodeLink | undefined {
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
-/** 'text' (marked in a longer text) | 'value' (short name / non-text value) | 'image' | 'copy' (a conflict copy of the project); unknown kinds of newer versions are kept. */
-export type ConflictKind = 'text' | 'value' | 'image' | 'copy' | (string & {});
+/**
+ * 'text' (marked in a longer text) | 'value' (short name / non-text value) | 'image' | 'copy' (a conflict copy of the
+ * project) | 'deleted' (an edit of an item a collaborator deleted, #571: `kept` = the item in words, `other` = the
+ * edited text); unknown kinds of newer versions are kept.
+ */
+export type ConflictKind = 'text' | 'value' | 'image' | 'copy' | 'deleted' | (string & {});
 /** Where in the project: collection, item id, field (e.g. blocks / <id> / text, bible / <id> / name, f / meta / title). */
 export interface ConflictPlace {
   col: string;

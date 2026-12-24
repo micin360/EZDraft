@@ -21,6 +21,7 @@ import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { typingTarget } from './focusreturn';
+import type { LostEdit } from './goneedit';
 import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -94,6 +95,8 @@ export interface BeatBoardEvents {
   cites?(): CiteFieldHost | undefined;
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
   workUi?(): WorkUi | undefined;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 /**
@@ -3142,6 +3145,12 @@ export class BeatBoard {
     return f;
   }
 
+  /** A text field of `was`: left after a collaborator deleted the item, what is written there is not lost (#571). */
+  private ofItem<T extends HTMLInputElement | HTMLTextAreaElement>(f: T, col: string, was: { id: string }, field: string): T {
+    f.addEventListener('change', () => this.ev.lost?.(col, was, field, f.value));
+    return f;
+  }
+
   private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {
     const f = h('input', 'bb-field');
     f.type = 'number';
@@ -3188,16 +3197,17 @@ export class BeatBoard {
     // Collaborators' changes replace the beat objects while the inspector may stay open (and
     // focused): every change is written to the CURRENT beat with this id, never to `b`.
     const beatId = b.id;
-    // #571: what is typed into a card deleted meanwhile is dropped (acts, lines and sequences too).
+    // (Deleted meanwhile: nothing here; the texts are kept as a conflict when the field is left – `ofItem`, #571.)
     const live = (f: (x: Beat) => void) => {
       const x = this.beat(beatId);
       if (x) f(x);
     };
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
-    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), () => this.beat(beatId)?.title, false, 'bb-title-input')));
+    parts.push(this.field('Název', this.ofItem(this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), () => this.beat(beatId)?.title, false, 'bb-title-input'), 'beats', b, 'title')));
     let citesOf: CiteField | undefined;
     const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), () => this.beat(beatId)?.text, true, '', () => citesOf?.refresh());
+    this.ofItem(desc, 'beats', b, 'text');
     parts.push(this.field('Popis', desc));
     const cites = this.ev.cites?.();
     if (cites) {
@@ -3354,6 +3364,8 @@ export class BeatBoard {
           const have = new Set(x.comments.map((c) => c.id));
           x.comments = [...x.comments.filter((c) => !removed.has(c.id)), ...shown.filter((c) => !known.has(c.id) && !have.has(c.id))];
         });
+        // The card deleted meanwhile: a comment sent to it is not lost (#571).
+        if (!this.beat(beatId)) for (const c of shown) if (!known.has(c.id)) this.ev.lost?.('beats', b, `comments[${c.id}]`, c.text);
         known = now;
         // Comments are not undoable (a discussion is never undone).
         this.history.absorb(boardEntries(this.data));
@@ -4815,6 +4827,7 @@ export class BeatBoard {
       const now = this.seqRange(id)?.entry;
       return now && (now.n ?? '');
     }, false, 'bb-title-input');
+    this.ofItem(name, 'bseq', { id, ...q }, 'n');
     name.maxLength = SEQ_NAME_MAX * 4; // cut to the limit by the validation as the user sees it
     name.placeholder = 'Bez názvu';
     name.disabled = off;
@@ -4857,7 +4870,7 @@ export class BeatBoard {
     parts.push(
       this.field(
         'Název',
-        this.textInput(
+        this.ofItem(this.textInput(
           a.name,
           (v) => {
             const x = this.data.acts[at()];
@@ -4866,7 +4879,7 @@ export class BeatBoard {
           () => this.data.acts[at()]?.name,
           false,
           'bb-title-input',
-        ),
+        ), 'acts', a, 'name'),
       ),
     );
     parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length)));
@@ -5346,7 +5359,7 @@ export class BeatBoard {
     parts.push(
       this.field(
         'Název',
-        this.textInput(
+        this.ofItem(this.textInput(
           l.name,
           (v) => {
             const x = live();
@@ -5355,7 +5368,7 @@ export class BeatBoard {
           () => live()?.name,
           false,
           'bb-title-input',
-        ),
+        ), 'lanes', l, 'name'),
       ),
     );
     const colorRow = h('div', 'bb-row');

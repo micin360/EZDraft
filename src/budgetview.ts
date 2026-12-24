@@ -14,6 +14,7 @@ import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
+import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 
@@ -24,6 +25,8 @@ export interface BudgetViewHost {
   readOnly(): boolean;
   openInBible(entityId: string): void;
   openSchedule(): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -253,7 +256,7 @@ export class BudgetView {
    */
   private editItem(id: string, f: (it: BudgetItem) => void): boolean {
     const it = this.budget.items.find((x) => x.id === id);
-    if (!it) return false; // #571: what was typed into a deleted item is dropped (to be kept as a conflict)
+    if (!it) return false; // what was typed is kept when the field is left (`lost`, #571)
     f(it);
     return true;
   }
@@ -407,6 +410,7 @@ export class BudgetView {
     // Entered after a collaborator's change: the item as it is now (#572).
     const now = () => this.budget.items.find((x) => x.id === l.id);
     followProject(desc, () => now()?.description);
+    desc.addEventListener('change', () => this.host.lost?.('budget', it, 'description', desc.value));
     item.append(desc);
 
     const unitTd = h('td', 'c-unit');
@@ -435,6 +439,7 @@ export class BudgetView {
     const qtyTd = h('td', 'c-qty');
     const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
       if (this.editItem(l.id, (x) => (x.quantity = n))) this.changed();
+      else this.host.lost?.('budget', it, 'quantity', String(n));
     }, () => {
       const x = now();
       return x?.perShootDay ? shootingDayCount(this.host.project()) : x?.quantity;
@@ -466,6 +471,7 @@ export class BudgetView {
     rateTd.append(
       this.numInput(it.rate, 'Sazba', ro, (n) => {
         if (this.editItem(l.id, (x) => (x.rate = n))) this.changed();
+        else this.host.lost?.('budget', it, 'rate', String(n));
       }, () => now()?.rate),
     );
     const total = h('td', 'c-sum');

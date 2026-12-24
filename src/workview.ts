@@ -7,6 +7,7 @@
 import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
+import type { LostEdit } from './goneedit';
 import { keepWith, redrawAround } from './livefield';
 import type { Project } from './types';
 import {
@@ -56,6 +57,8 @@ export interface WorkViewHost {
   openRef(ref: WorkRef): void;
   /** Says a short message (the app's notice bar, over the dialog). */
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -377,7 +380,8 @@ export class WorkView {
           this.host.say('Úkol bez textu nejde uložit – smažete ho tlačítkem ×.');
           return;
         }
-        // #571: the text of a task deleted meanwhile is dropped (to be kept as a conflict).
+        // Deleted meanwhile: the text is not lost (#571).
+        if (!workOf(this.host.project()).tasks.some((x) => x.id === t.id)) return this.host.lost?.('wtask', t, 'text', text.value);
         this.edit((x) => editTask(x, t.id, { text: text.value }));
       });
       const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));

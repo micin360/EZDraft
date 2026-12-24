@@ -7,6 +7,7 @@
  * Moving into the stash, returning, omitting / restoring a scene, renaming and deleting an item are steps of
  * the script's Zpět / Znovu (D-140): the script's change (if any) and the stash's change together.
  */
+import type { LostEdit } from './goneedit';
 import { uid, type Project } from './types';
 import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
@@ -58,6 +59,8 @@ export interface StashHost {
   /** The stash changed (drawn, saved and sent). */
   changed(): void;
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
   showPanel(open: boolean): void;
   restoreCaret(): void;
   /** The script shown (returning an item needs it). */
@@ -265,7 +268,8 @@ export class StashView {
   }
 
   private rename(id: string, title: string) {
-    // #571: the title of an item gone meanwhile is dropped (its text is kept – keepGoneDoc).
+    // An item gone meanwhile: its title is not lost (#571; its text: keepGoneDoc).
+    if (!stashOf(this.host.project()).items.some((x) => x.id === id)) return this.host.lost?.('stash', { id }, 'title', title);
     this.step((p) => renameItem(p, id, title));
   }
 
