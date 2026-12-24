@@ -354,7 +354,7 @@ interface Settled {
   /** Versions the shown one holds already (nothing to write for them): shown -> them. */
   held: [string, string][];
   /** Items to delete again: only a silent change (a position) was made to them when they were deleted. */
-  deletes: { map: Y.Map<unknown>; key: string }[];
+  deletes: { map: Y.Map<unknown>; key: string; over: string }[];
   /** The parts deleted together with an item that comes back (its version deleted). */
   parts: Set<string>;
 }
@@ -381,7 +381,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
   /** Items edited over their deletion: the version deleted (raw) and the first one after it, by `<collection>/<item>`. */
-  const revived = new Map<string, { col: string; item: string; was: unknown; by: string; over: string; undone: boolean; here: boolean }>();
+  const revived = new Map<string, { col: string; item: string; was: unknown; by: string; over: string; undone: boolean; same: boolean; here: boolean }>();
   /** Parts whose whole may be gone: by `<collection>/<item>`; `*<collection>/<item>` = every part of that whole. */
   const parts = new Set<string>();
 
@@ -685,15 +685,21 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (m && !m.found.some((c) => c.place.field === p.field)) out.gone.add(id);
     }
 
-    for (const { col, item, was, by, over, undone, here } of revived.values()) {
+    for (const { col, item, was, by, over, undone, same, here } of revived.values()) {
       const map = doc.getMap<unknown>(col);
       const now = parse(map.get(item));
-      const b = parse(was);
-      if (now === undefined || b === undefined || !wholeOf(col, now)) continue;
-      const told = toldEdits(col, item, b, now, by, at);
+      const curId = versionId(map, item);
+      if (now === undefined || !curId || !wholeOf(col, now)) continue;
+      // An edit is what it adds to everything the version deleted held: a value the other device merged from there
+      // is none. (The deleted version not known here, though the shown one holds it: the device that deleted it tells.)
+      const base = baseOf({ type: map, key: item, where: { col, item, json: true } }, [curId], over);
+      const b = parse(base?.value ?? (closure([curId]).set.has(over) ? undefined : was));
+      if (b === undefined) continue;
+      // (The deletion taken back, then edited: an ordinary edit.)
+      const told = same ? new Map<string, string>() : toldEdits(col, item, b, now, by, at);
       for (const [id, rec] of told) out.records.set(id, { rec });
       if (told.size && here) out.parts.add(over);
-      if (!told.size && !undone && here && !movedPart(col, b, now) && !out.writes.some((w) => w.map === map && w.key === item)) out.deletes.push({ map, key: item });
+      if (!told.size && !undone && here && !movedPart(col, b, now) && !out.writes.some((w) => w.map === map && w.key === item)) out.deletes.push({ map, key: item, over });
     }
     const items = new Set<string>();
     for (const k of parts) {
@@ -804,7 +810,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         hold(versionId(w.map, w.key)!, w.holds);
       }
       for (const [v, h] of s.held) hold(v, [h]);
-      for (const d of s.deletes) d.map.delete(d.key);
+      for (const d of s.deletes) {
+        // What went with it at the first deletion goes with this one too: back with it when a later edit comes.
+        const ver = versionId(d.map, d.key);
+        const list = anc.get(`p${d.over}`);
+        d.map.delete(d.key);
+        if (ver && list !== undefined) anc.keep([{ id: `p${ver}`, k: 'parts', v: list }]);
+      }
       const recs = doc.getMap<string>('conflicts');
       for (const id of s.gone) {
         recs.delete(id);
@@ -988,13 +1000,17 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           let tail: Y.Item | null = cur;
           while (tail && isNew(tail)) tail = tail.left;
           const had = tail && idKey(verId(tail));
-          if (had && had !== over && was !== undefined && !undone) {
+          const same = v !== undefined && v === was;
+          if (had && had !== over && was !== undefined) {
+            // (A deletion taken back is written over the version deleted: this one was made without knowing it.)
+            undone = same;
             over = had;
             here = anc.deletedHere(had);
             const last = anc.get(had);
-            if (last !== undefined && editedFields(where.col, where.item, parse(was), parse(valueOf(cur))).length) deletedVersion = [had, last];
+            const [w, n] = [parse(was), parse(valueOf(cur))];
+            if (last !== undefined && (editedFields(where.col, where.item, w, n).length || movedPart(where.col, w, n))) deletedVersion = [had, last];
           }
-          if (was !== undefined) revived.set(`${where.col}/${where.item}`, { col: where.col, item: where.item, was, by, over, undone, here });
+          if (was !== undefined) revived.set(`${where.col}/${where.item}`, { col: where.col, item: where.item, was, by, over, undone, same, here });
         }
         // Every version nobody shown holds: those waiting, the one shown before, those that arrived – the last ones.
         const cand = new Map<string, unknown>(waiting?.others);
