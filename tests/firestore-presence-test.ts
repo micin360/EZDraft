@@ -370,12 +370,14 @@ await fast(async () => {
   const big = new Promise<void>((r) => (free = r));
   pipe.gate = big;
   void writes.follow(big, 200_000);
+  const from = performance.now();
   A.type();
   void A.q.flush();
   await wait(5_000);
   eq('P5e behind a large write of another project: no limit, online', [A.st.some((s) => s.refused || !s.online), await queued('p5e')], [false, 1]);
   // Its own time (28 s for 200 kB, here 7) and two waits passed and nothing is confirmed: the limit after all.
   eq('P5e … for longer than the large one may take: the limit, told', await until(() => A.st.at(-1)!.refused?.code === 'resource-exhausted', 25_000), true);
+  within('P5e … not before its time and two waits of the text, ms', performance.now() - from, 55_000, 120_000);
   pipe.gate = null;
   free();
   eq('P5e … then it goes', await until(async () => (await queued('p5e')) === 0, 3_000), true);
