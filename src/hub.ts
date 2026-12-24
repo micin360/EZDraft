@@ -309,6 +309,7 @@ export class ProjectsHub {
       this.recoveryNote = null;
       this.inviteMsg = '';
       this.asking?.abort(); // its answer still on the way (#597)
+      this.invitesGen++; // … also refreshInvites'
       this.cloudWhy = { shared: null, invites: null };
       this.answered.clear();
       this.backupMsg.clear();

@@ -663,6 +663,30 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   c.emit();
   await until(() => cards().length === 3);
   eq('page: … back again – its own lists', [cards(), note()], [ALL, '']);
+  // The invitations being read again (the window came back) when the account changes: answered before the new one's.
+  const real1 = ctrl.listInvites;
+  let old!: () => void;
+  let asks = 0;
+  ctrl.listInvites = function (ear) {
+    if (ear) return real1.call(ctrl, ear);
+    asks++;
+    return new Promise((r) => (old = () => r([{ pid: 'pCizi', title: 'Cizí pozvánka', from: 'a@example.com', at: 1 }])));
+  };
+  (hub as unknown as { invitesReadAt: number }).invitesReadAt = 0;
+  window.dispatchEvent(new Event('focus'));
+  await secs(1);
+  net.how = 'silent';
+  c.user = { ...ME, uid: 'uJiny', email: 'jiny@example.com', name: 'Jiný' };
+  c.emit();
+  await secs(2);
+  old();
+  await secs(1);
+  eq('page: invitations of the previous account answered late – never shown', [asks, cards()], [1, []]);
+  ctrl.listInvites = real1;
+  answer();
+  c.user = ME;
+  c.emit();
+  await until(() => cards().length === 3);
   hub.hide();
 }
 
