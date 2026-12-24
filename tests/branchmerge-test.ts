@@ -390,6 +390,10 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
     const rm = clone(b0);
     rm.revisions.marks = { s2: { set: 1 } } as unknown as typeof rm.revisions.marks;
     eq('#580: …one the branch cleared is gone', Object.keys(partBase(rm, rb).revisions.marks), ['s1']);
+    const nb = clone(b0);
+    nb.textMarks = [{ blockId: 'a3', start: 0, end: 2, kind: 'bold' }];
+    const wholeItem = { parts: { main: [], branch: [B('a3', 'action', 'Prší.')], alts: [] } } as unknown as MergePlan['items'][number];
+    eq('#580: the formatting of a paragraph decided whole is offered again', [partBase(b0, nb).textMarks?.length, partBase(b0, nb, [wholeItem]).textMarks?.length ?? 0], [1, 0]);
     // The base after a merge that left the script out: only the script is offered again.
     const next = partBase(b0, fb);
     eq('#580: the script offered again, the other parts not', [kinds(plan(next, clone(b0), fb)), plan(next, clone(b0), fb).other], [['chg:a1'], []]);

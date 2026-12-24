@@ -150,10 +150,12 @@ export function otherChanges(base: Project, branch: Project, decided: ReadonlySe
  * The base of the next merge after one that left some of the branch's script out (#580): the branch as merged with
  * the script of the earlier base – the script's changes are offered again, the other parts (merged already) not:
  * what the main version deleted or changed in them since then never comes back unseen.
+ * `items`: a paragraph decided whole in the preview is offered again with its footnotes, its text unchanged or not.
  */
-export function partBase(base: Project, branch: Project): Project {
+export function partBase(base: Project, branch: Project, items: readonly MergeItem[] = []): Project {
   const p = clone(branch);
   const same = sameParagraphs(base, branch);
+  for (const it of items) for (const b of it.parts?.branch ?? []) same.delete(b.id);
   p.blocks = clone(base.blocks);
   const marks = [...(base.textMarks ?? []).filter((m) => !same.has(m.blockId)), ...(branch.textMarks ?? []).filter((m) => same.has(m.blockId))];
   if (marks.length) p.textMarks = clone(marks);

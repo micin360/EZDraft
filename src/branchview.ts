@@ -884,7 +884,7 @@ export class BranchView {
       // only what changed since).
       // Zpět gives the record back, the other parts stay merged: the next merge knows it (#580).
       if (plan.other.length) await rememberMergedParts(link.id, at);
-      const moved = moves ? await this.moveBase(src, at, whole ? src.project : partBase(src.base, src.project)) : null;
+      const moved = moves ? await this.moveBase(src, at, whole ? src.project : partBase(src.base, src.project, plan.items)) : null;
       this.host.say(mergedText(src.name, plan, n, archived, moved, orphans, left));
     } finally {
       this.busy = false;
