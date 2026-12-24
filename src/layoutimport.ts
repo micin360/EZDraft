@@ -461,7 +461,7 @@ export function marginOf(lines: readonly { indent: number; text: string }[]): nu
   let all = Infinity;
   for (const [i, n] of counts) {
     all = Math.min(all, i);
-    if (n > Math.max(1, lines.length * 0.02)) used = Math.min(used, i);
+    if (n > Math.max(1, Math.min(5, lines.length * 0.02))) used = Math.min(used, i);
   }
   return Number.isFinite(used) ? used : all;
 }
@@ -482,7 +482,8 @@ function alignPages(lines: LayoutLine[]): void {
   }
   if (pages.size < 3) return;
   const columns = new Set([...counts].filter(([, n]) => n >= all * 0.05).map(([i]) => i));
-  for (const ls of pages.values()) {
+  for (const [page, ls] of pages) {
+    if (page === 1 && !ls.some((l) => SCENE_RE.test(l.text))) continue; // a title page has columns of its own
     const at = ls.filter((l) => !l.dual).map((l) => Math.round(l.indent));
     if (at.length < 10) continue;
     const fit = (by: number) => at.filter((i) => columns.has(i + by));

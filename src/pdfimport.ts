@@ -255,15 +255,13 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
  * The distance of two lines of one paragraph in the whole document (#635) – a page of short elements has more empty
  * lines than others. The distance under names (what they say follows right away), else the smallest usual one.
  */
-function lineHeightOf(pages: readonly TextLine[][], cw: number): number {
+function lineHeightOf(pages: readonly TextLine[][], cw: number, type: number): number {
   const all: number[] = [];
-  const heights: number[] = [];
   const under: number[] = [];
   const start = (l: TextLine) => l.items.reduce((x, it) => Math.min(x, it.x), Infinity);
   const textOf = (l: TextLine) => (l.items.length > 20 ? '' : [...l.items].sort((a, b) => a.x - b.x).map((it) => it.str.trim()).join(' '));
   for (const ls of pages) {
     ls.forEach((l, i) => {
-      heights.push(l.h);
       const next = ls[i + 1];
       if (!next || next.y >= l.y) return;
       all.push(l.y - next.y);
@@ -271,8 +269,7 @@ function lineHeightOf(pages: readonly TextLine[][], cw: number): number {
     });
   }
   if (under.length >= 5) return median(under, 12);
-  const h = median(heights, 12);
-  const usual = all.filter((d) => d >= h * 0.7).sort((a, b) => a - b);
+  const usual = all.filter((d) => d >= type * 0.7).sort((a, b) => a - b);
   for (let i = 0, k = 0; i < usual.length; i++) {
     while (k < usual.length && usual[k] <= usual[i] * 1.1) k++;
     if (k - i >= all.length * 0.15) return usual[(i + k - 1) >> 1];
@@ -298,13 +295,14 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     }
     return joinRaised(found, cw);
   });
-  const lineHeight = lineHeightOf(read, cw) || 12;
+  const typeOf = (ls: readonly TextLine[], dflt: number) => median(ls.map((l) => l.h), dflt);
+  const type = typeOf(read.flat(), 12);
+  const lineHeight = lineHeightOf(read, cw, type) || 12;
   pages.forEach((p, pi) => {
     const lines = read[pi];
-    const deltas = lines.slice(1).map((l, i) => lines[i].y - l.y).filter((d) => d > 0);
-    // A page in a smaller type has its own.
-    const own = median(deltas, lineHeight);
-    const lh = own < lineHeight * 0.85 && own > lineHeight * 0.5 ? own : lineHeight;
+    // A page in a smaller or larger type has its own.
+    const scale = typeOf(lines, type) / type;
+    const lh = Math.abs(scale - 1) > 0.15 ? lineHeight * scale : lineHeight;
     lines.forEach((l, li) => {
       const its = l.items.sort((a, b) => a.x - b.x);
       // Pieces collected in arrays (never a growing string tested again and again – a hostile page has many, G4).
@@ -346,6 +344,13 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
   const left = marginOf(raw.filter((l) => !l.drop).map((l) => ({ indent: l.segs[0].x0 / cw, text: l.segs[0].text })));
   const margin = (Number.isFinite(left) ? left : 0) * cw;
 
+  // Speeches printed on every other line (a sitcom), their names right over them: that space is no empty line.
+  const said = (l: RawLine) => !l.drop && (l.segs[0].x0 - margin) / cw >= 5 && (l.segs[0].x0 - margin) / cw < 20 && !isName(l.text);
+  const spaced = (i: number) => i > 0 && raw[i].page === raw[i - 1].page && said(raw[i]) && said(raw[i - 1]) && raw[i - 1].y - raw[i].y <= lineHeight * 2.2;
+  let [close, wide] = [0, 0];
+  raw.forEach((l, i) => spaced(i) && (l.gap ? wide++ : close++));
+  const everyOther = wide > close * 2;
+
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
   let tries = 0;
@@ -356,7 +361,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     const segs = l.segs;
     const x0 = segs[0].x0;
     const x1 = segs[segs.length - 1].x1;
-    const base = { page: l.page, blank: l.gap, indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}) };
+    const base = { page: l.page, blank: l.gap && !(everyOther && spaced(i)), indent: x0 / cw, drop: l.drop, sceneNo: l.sceneNo, ...(l.pair ? { pair: true } : {}) };
     if (l.drop || isPageNoise(l.text)) {
       out.push({ ...base, text: l.text });
       return;
