@@ -1071,8 +1071,8 @@ export class SyncEngine {
       const rank = (x: (typeof list)[number]) => (put.has(x.id) ? (asPut(x) ? 4 : 2) : 0) + (x.a.src ? 0 : 1);
       const shown: typeof list = [];
       for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
-        // (Of the same text put away by both: words that came to one of them since are its newer version.)
-        const newer = (y: (typeof list)[number]) => asPut(x) && !asPut(y) && put.get(y.id)?.o === put.get(x.id)!.o;
+        // (The same words of the same text put away by both: what came to one of them since makes it the newer version.)
+        const newer = (y: (typeof list)[number]) => asPut(x) && !asPut(y) && put.get(y.id)?.o === put.get(x.id)!.o && put.get(y.id)?.h === put.get(x.id)!.h;
         const first = put.has(x.id) && shown.find((y) => (y.a.type === x.a.type && y.a.text === x.a.text && stableStringify(y.a.fm ?? []) === stableStringify(x.a.fm ?? [])) || newer(y));
         if (first) hide(x.id, out, first.id);
         else shown.push(x);
