@@ -920,6 +920,29 @@ async function main() {
     const p1 = await cut(1_000_000, () => createDriveProject('Velký', text, undefined, { onPending: pend }));
     const p2 = await createDriveProject('Velký', text, undefined, { ids, known: [sum], onPending: pend });
     eq('#654 new project: cut, the next call sends only the rest – one folder, one file, whole', [!!p1.e, drive.parts, p2.name, drive.files.get(p2.file.id)?.content === text, [...drive.files.values()].filter((f) => f.name.startsWith('Velký')).length], [true, ['?', '1000000'], 'Velký', true, 2]);
+
+    // All of it arrived, the answer didn't: the file is looked at before it is taken – trashed or changed since = left alone
+    for (const since of ['nothing', 'trashed', 'edited'] as const) {
+      fresh();
+      ids = undefined;
+      const c1 = await cut(99_000_000, () => createDriveProject('Velký', text, undefined, { onPending: pend }));
+      const f = drive.files.get(ids!.file)!;
+      if (since === 'trashed') f.trashed = true;
+      if (since === 'edited') f.content = project('jinde');
+      const was = JSON.stringify(f);
+      const c2 = await createDriveProject('Velký', text, undefined, { ids, known: [sum], onPending: pend });
+      eq(
+        `#654 new project: arrived whole, ${since} since`,
+        [!!c1.e, c2.file.id === f.id, c2.name, JSON.stringify(f) === was, drive.files.get(c2.file.id)?.content === text, drive.parts.filter((x) => x !== '?').length],
+        since === 'nothing' ? [true, true, 'Velký', true, true, 0] : [true, false, 'Velký (2)', true, true, 1],
+      );
+    }
+    fresh();
+    const made = (t?: string) => createVersionFile('aidraft', 'ver1', 'v', '', { of: 'P1', vid: 'v', sha: 's', kind: 'named', at: '1' }, t ?? text);
+    await cut(99_000_000, () => made());
+    drive.files.get('ver1')!.trashed = true;
+    const tr = await made().then(() => null, (x: unknown) => x as { status?: number });
+    eq('#654 version: arrived whole but trashed since – not taken for sent', [tr?.status, drive.parts], [409, ['?']]);
   }
 
   // ---- the outbox: versions counted apart from changes; a full Drive for versions never refuses the target

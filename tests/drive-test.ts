@@ -524,7 +524,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     await cutOff();
     refuse = { status, times: 9 };
     const r = await up();
-    eq(`… ${status} again – given up, not round and round`, [r.kind, r.status, begun], ['error', status, 2]);
+    eq(`… ${status} again – given up, not round and round`, [r.kind, r.status, driveLasting(r.err), begun], ['error', 0, null, 2]);
     await cutOff();
     refuse = { status, times: 1 };
     made.get('x')!.rev = 2;

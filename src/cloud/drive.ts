@@ -530,6 +530,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   let ask = !!session;
   /** Gone on with after an interruption (of this call or an earlier one). */
   let resumed = ask;
+  const earlier = ask;
   session ??= await begin();
   if (!session) {
     if (simple && n <= SIMPLE_UPLOAD_MAX) return simple();
@@ -549,6 +550,9 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
         const st = await uploadStatus(session.url, n);
         if (st.file) {
           forget();
+          // A new file an earlier call made: it may have been changed or trashed since – looked at as any other
+          // file that is there already (`taken`).
+          if (earlier && resume === 'new') throw new DriveError('Google Disk: soubor už existuje.', 409);
           return st.file;
         }
         same();
@@ -591,7 +595,14 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
     forget();
     // Another file under the ID (409) or a full Drive is no matter of the session.
     const over = e.status === 404 || e.status === 410 || (resumed && e.status !== 409 && !isDriveFull(e));
-    if (!over || again) throw e;
+    if (!over) throw e;
+    if (again) {
+      // The new one is unknown to Drive too, though the file is there: passing (never "the file is gone").
+      if (e.status !== 404 && e.status !== 410) throw e;
+      same();
+      await unmoved();
+      throw new DriveError(e.message, 0);
+    }
     // The session is over (Drive keeps it about a week): one more from the start – what is refused then is refused.
     again = true;
     same();
@@ -767,6 +778,8 @@ async function createOnce(name: string, content: string, tag: string | undefined
       const f = await takenOver(ids.file, folderId, !!known);
       if (!known) return f; // this call's content
       if (!f.sha256Checksum || !known.includes(f.sha256Checksum)) throw new NotOurs();
+      // Whole there already (only the answer was lost): not sent again.
+      if (f.sha256Checksum === (await sha256(content).catch(() => ''))) return f;
       same();
       return updateDriveProject(f.id, content);
     },
