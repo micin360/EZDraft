@@ -361,7 +361,7 @@ Ctrl/⌘+K (písmeno podle rozložení, D-134) nebo tlačítko s lupou v horním
 
 **Postava:** řádek v místě jména je postava, jen když pod ním následuje replika nebo poznámka v závorce, i na další straně nebo za druhým jménem hned pod prvním. Jinak („THE END“, nápis) je to akce, samostatně a na svém místě.
 
-**Okraj a mezery (#635):** okraj děje je tam, kde začíná nejvíc řádků kolem hlaviček scén (bez hlaviček nejmenší odsazení s více než 2 % řádků), takže ho pár očíslovaných záběrů nebo poznámek vlevo neposune. Výška řádku PDF platí pro celý dokument (vzdálenost repliky od jména, jinak nejmenší běžná). Strana vytištěná o pár znaků vedle se srovná s ostatními, jen když pak sedí na nejméně tři jejich sloupce.
+**Okraj a mezery (#635):** okraj děje je tam, kde začíná nejvíc řádků kolem hlaviček scén (bez hlaviček nejmenší odsazení, které má víc než pár řádků), takže ho pár očíslovaných záběrů nebo poznámek vlevo neposune. Výška řádku PDF platí pro celý dokument (vzdálenost repliky od jména, jinak nejmenší běžná); strana v jiném písmu má vlastní a repliky tištěné ob řádek zůstávají jednou replikou. Strana vytištěná o pár znaků vedle se srovná s ostatními, jen když pak sedí na nejméně tři jejich sloupce.
 
 **D-217 – Import PDF: dvojitý dialog jen ze dvou jmen s replikami, jinak řádek zůstává v pořadí; BibTeX: přípona jména za křestním jménem** · 2026-12-24 · platí (rozhodnuto za vlastníka v samostatném režimu k #617 a #615; **upřesňuje D-150 a D-170**) · `src/pdfimport.ts`, `src/layoutimport.ts`, `src/refimport.ts` · issues #615, #617
 

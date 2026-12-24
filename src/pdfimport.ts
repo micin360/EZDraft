@@ -45,6 +45,8 @@ interface RawLine {
   segs: Seg[];
   width: number;
   gap: boolean;
+  /** The distance of two lines of one paragraph on its page. */
+  lh: number;
   /** The line's whole text. */
   text: string;
   /** A page header, footer or number (pageFurniture). */
@@ -324,7 +326,7 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
       for (const s of segs) s.text = s.parts.join('');
       const kept = segs.filter((s) => !(MARKS.test(s.text.trim()) && s.x0 > p.width * 0.75)).map((s) => ({ ...s, text: withoutMarks(s.text.replace(/\s+/g, ' ').trim()) }));
       if (!kept.length) return;
-      raw.push({ page: pi + 1, y: l.y, segs: kept, width: p.width, gap: li > 0 && lines[li - 1].y - l.y > lh * 1.5, text: kept.map((s) => s.text).join(' '), drop: false });
+      raw.push({ page: pi + 1, y: l.y, segs: kept, width: p.width, gap: li > 0 && lines[li - 1].y - l.y > lh * 1.5, lh, text: kept.map((s) => s.text).join(' '), drop: false });
     });
   });
 
@@ -346,10 +348,10 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
 
   // Speeches printed on every other line (a sitcom), their names right over them: that space is no empty line.
   const said = (l: RawLine) => !l.drop && (l.segs[0].x0 - margin) / cw >= 5 && (l.segs[0].x0 - margin) / cw < 20 && !isName(l.text);
-  const spaced = (i: number) => i > 0 && raw[i].page === raw[i - 1].page && said(raw[i]) && said(raw[i - 1]) && raw[i - 1].y - raw[i].y <= lineHeight * 2.2;
+  const spaced = (i: number) => i > 0 && raw[i].page === raw[i - 1].page && said(raw[i]) && said(raw[i - 1]) && raw[i - 1].y - raw[i].y <= raw[i].lh * 2.2;
   let [close, wide] = [0, 0];
   raw.forEach((l, i) => spaced(i) && (l.gap ? wide++ : close++));
-  const everyOther = wide > close * 2;
+  const everyOther = wide >= 3 && wide > close * 2;
 
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
