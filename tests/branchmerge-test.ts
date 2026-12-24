@@ -598,6 +598,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
         'do dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
         'do dalšího, zbytek upraven': () => put([B('v1', 'action', 'Anna rychle přijde.'), B('v3', 'action', 'Karel odejde. Petr tady mlčí.')]),
         'jiný typ, zbytek upraven': (n) => put([B('v1', 'action', 'Anna rychle přijde.'), B(n, 'dialogue', 'Karel odejde.'), src()[1]]),
+        'na konec dalšího, zbytek upraven': () => put([B('v1', 'action', 'Anna rychle přijde.'), B('v3', 'action', 'Petr tady mlčí. Karel odejde.')]),
+        'na konec dalšího': () => put([B('v1', 'action', 'Anna přijde.'), B('v3', 'action', 'Petr tady mlčí. Karel odejde.')]),
         'celý do dalšího': () => put([B('v3', 'action', 'Anna přijde. Karel odejde. Petr tady mlčí.')]),
         'vyjmuto a vloženo': (n) => put([src()[0]], [B(n, 'action', 'Petr tady mlčí.')]),
       };
@@ -698,6 +700,10 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
       const one1 = mk([act('v1', 'Anna přijde. Karel odejde.')]);
       const sp = mk([act('v1', 'Anna přijde.'), B('nn', 'dialogue', 'Karel odejde.')]);
       eq('#580: the same split merged before – nothing to decide', kinds(plan(one1, clone(sp), clone(sp))), []);
+      // Enter before a text the paragraph has twice, the main version unchanged: no conflict.
+      const wait = mk([act('v1', 'Počkej! Kam jdeš? Počkej!')]);
+      const cut = mk([act('v1', 'Počkej! Kam jdeš?'), act('nn', 'Počkej!')]);
+      eq('#580: a repeated text cut out', [plan(wait, clone(wait), cut), plan(wait, clone(cut), cut)].map((p) => [p.items.filter((x) => x.kind === 'conflict').length, words(p.result.blocks.slice(1, -3))]), [[0, 'Počkej! Kam jdeš? Počkej!'], [0, 'Počkej! Kam jdeš? Počkej!']]);
       // Three sentences, each version cut elsewhere: every one once, nothing to decide twice.
       const tri = (l: string[]) => mk(l.map((x, i) => act(i ? `v1${l.length}${x.length}` : 'v1', x)));
       const pt = plan(tri(['Anna přijde domů. Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů.', 'Karel odejde. Petr tady mlčí.']), tri(['Anna přijde domů. Karel odejde.', 'Petr tady mlčí.']));
