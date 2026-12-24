@@ -5321,6 +5321,34 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.type('Před sdílením B.');
     eq('#581 S4: claimed – A already shows what B typed', [await A.st.claimShared(), shows(A, 'Před sdílením B.')], [true, 1]);
   }
+  // Renamed while the sharing is being turned on: not shared then, and the lock doesn't stay at the new path
+  {
+    const path = file('Prejmenovat hned', false);
+    const A = make('SAh');
+    await A.opener.openPath(path);
+    const claiming = A.st.claimShared();
+    await until('A holds the lock', () => A.st.lockState === 'own');
+    await A.st.rename('Prejmenovany hned');
+    eq('#581 S4: renamed while turning the sharing on – not claimed', [await claiming, A.st.name], [false, 'Prejmenovany hned']);
+    await until('the lock given up', () => A.st.lockState === 'none');
+    eq('#581 S4: … no lock left at either path', [A.st.readOnly, editLock(path), editLock(pathOf('Prejmenovany hned'))], [false, null, null]);
+  }
+  // Sharing ended while another window asks for the editing and the save fails: refused, given up after a later save
+  {
+    const path = file('Konec pri predani');
+    const [A, B] = [make('SAq'), make('SBq')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    A.type('Před předáním.');
+    failWrites.add(path);
+    const asking = B.st.takeOver();
+    await until('A hands over', () => A.st.lockState === 'handing');
+    await A.share(false);
+    const r = await asking;
+    failWrites.delete(path);
+    eq('#581 S5: hand-over refused – still held', [r.ok, A.st.lockState], [false, 'own']);
+    eq('#581 S5: … given up with the save that succeeds', [await A.st.save(), shareOf(path), A.st.lockState, editLock(path)], [true, null, 'none', null]);
+  }
   // The file got a new version while this window waited for the lock: read again
   {
     const path = file('Znovu');

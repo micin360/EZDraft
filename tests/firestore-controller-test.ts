@@ -183,6 +183,31 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   await ctrl.startSharing();
   net.browserOnline = true;
   eq('#581: one attempt at a time, none offline', claims, 1);
+  // The lock lost while the live copy was being made (given up, not read-only): not shared either
+  const hs = host as unknown as { holdsShared?: () => boolean };
+  h.claimShared = async () => true;
+  hs.holdsShared = () => false;
+  await ctrl.startSharing();
+  eq('#581: the lock not held any more – not shared, no live copy left', [projects() - before, shares.length - set, open.share ?? null], [0, 0, null]);
+  delete hs.holdsShared;
+  // „Sdílet“ while the end of the previous sharing still deletes: waits for it, no second live copy
+  open = projectOf('pKonec581', 'Končí sdílení');
+  store.set('projects/pKonec581', { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Končí sdílení', stateVersion: 'v0' });
+  priv.info = { pid: 'pKonec581', title: 'Končí sdílení', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+  let deleted!: () => void;
+  gates.deleteDoc = new Promise<void>((r) => (deleted = r));
+  let asked = 0;
+  h.claimShared = async () => (asked++, false);
+  const ends = priv.stopSharing();
+  await wait(30);
+  priv.info = null; // the session has ended, its deletion runs
+  await ctrl.startSharing();
+  const during = asked;
+  deleted();
+  await ends;
+  gates.deleteDoc = null;
+  await ctrl.startSharing();
+  eq('#581: turned on only once the end of the previous sharing is done', [during, asked, open.share ?? null], [0, 1, null]);
   delete m.mayOpenOwn;
   delete h.claimShared;
 }

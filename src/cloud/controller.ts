@@ -106,6 +106,8 @@ export interface CloudHost {
   mayOpenOwn?(): boolean;
   /** Before the open project becomes shared (D-203): only this window edits it from now on. False = another one shares it. */
   claimShared?(): Promise<boolean>;
+  /** The lock `claimShared` took is still this window's (D-203). Missing = true. */
+  holdsShared?(): boolean;
   /** The sharing was not turned on after all. */
   unclaimShared?(): void;
   /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
@@ -1520,8 +1522,12 @@ export class CloudController {
     void renameCloudProject(info.pid, t).catch(() => undefined);
   }
 
-  /** `startSharing` runs: a second one would make a second live copy (and give up the first one's lock, D-203). */
-  private sharingStarts = false;
+  /**
+   * Sharing is being turned on / off for the project of this load (`loads`; -1 = none): turned on twice would make
+   * two live copies, turned on while the end of the previous one still runs would lose the lock to it (D-203).
+   */
+  private sharingStarts = -1;
+  private sharingEnds = -1;
 
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
@@ -1532,16 +1538,17 @@ export class CloudController {
     // Edited in another window of this device: shared from there (its file keeps the live copy, D-071).
     if (this.host.mayOpenOwn?.() === false) return void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
     if (this.info && !this.info.local) return this.openShare();
-    if (this.sharingStarts) return void notify('Sdílení se právě zapíná – chvíli počkejte.');
+    if (this.sharingStarts === this.loads) return void notify('Sdílení se právě zapíná – chvíli počkejte.');
+    if (this.sharingEnds === this.loads) return void notify('Sdílení se právě ukončuje – chvíli počkejte.');
     // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
     // (Only a missing network counts: a server's failure reported before may be over.)
     if (!connectivity.browser) return void notify('Zapnout sdílení jde jen s připojením k internetu.');
-    this.sharingStarts = true;
+    const loads = this.loads;
+    this.sharingStarts = loads;
     let claimed = false;
     let shared = false;
     try {
       const p = this.host.project();
-      const loads = this.loads;
       const req = this.requests;
       const mine = () => this.loads === loads && this.requests === req && this.host.project() === p;
       const user = this.user;
@@ -1561,7 +1568,7 @@ export class CloudController {
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
       // The same when another window took the editing over: its file doesn't know of this copy (D-203).
-      const taken = this.host.mayOpenOwn?.() === false;
+      const taken = this.host.mayOpenOwn?.() === false || this.host.holdsShared?.() === false;
       if (!mine() || taken) {
         if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
         await deleteCloudProject(pid).catch(() => undefined);
@@ -1573,7 +1580,7 @@ export class CloudController {
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
     } finally {
-      this.sharingStarts = false;
+      if (this.sharingStarts === loads) this.sharingStarts = -1;
       if (claimed && !shared) this.host.unclaimShared?.();
     }
   }
@@ -1586,7 +1593,16 @@ export class CloudController {
       'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
     );
     if (!ok) return;
-    const pid = info.pid;
+    const loads = this.loads;
+    this.sharingEnds = loads;
+    try {
+      await this.endSharing(info.pid);
+    } finally {
+      if (this.sharingEnds === loads) this.sharingEnds = -1;
+    }
+  }
+
+  private async endSharing(pid: string) {
     const uid = this.user?.uid;
     if (!uid) return;
     // The live copy is deleted first: only then are the project's share and the local copy dropped –

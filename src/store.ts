@@ -1633,10 +1633,16 @@ export class ProjectStore {
     return false;
   }
 
+  /** The open project may become shared here: a local file's lock is held (`claimShared`; without Web Locks as before). */
+  get holdsShared(): boolean {
+    return !this.locks || this.loc.kind !== 'local' ? !this.readOnly : !!this.localEdit && this.lockState === 'own';
+  }
+
   /** Sharing ended here (D-203): once the file says so too, a local file may be edited in every window again (D-074). */
   async unshared(): Promise<void> {
     const k = this.localEdit;
-    if (!k || this.lockState !== 'own' || this.host.project().share) return;
+    // (Also while handing over: refused, the lock is given up after a later save.)
+    if (!k || (this.lockState !== 'own' && this.lockState !== 'handing') || this.host.project().share) return;
     this.endKey = k; // not saved now: given up after the save that succeeds later
     await this.saveCurrent(() => this.endKey === k && this.localEdit === k && !this.host.project().share);
   }
@@ -2032,6 +2038,7 @@ export class ProjectStore {
   private async handedOver(key: string) {
     this.handing = false;
     if (this.editKey !== key) return;
+    this.endKey = null;
     this.loadedOwn = false;
     this.lockNote = 'handed';
     this.lockFree = false;

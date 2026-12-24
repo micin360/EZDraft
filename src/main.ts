@@ -2524,6 +2524,7 @@ const cloud = new CloudController({
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
   claimShared: () => store.claimShared(),
+  holdsShared: () => store.holdsShared,
   unclaimShared: () => void store.unshared(),
   shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   projectName: () => store.name,
