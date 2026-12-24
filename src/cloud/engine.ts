@@ -119,6 +119,20 @@ export function itemsOf(col: string, key: string, raw: string): string[] {
     return [];
   }
 }
+/** Whether the scene of the strip `raw` has another strip among `strips` (a scene is in one day). */
+export function sceneIn(strips: Iterable<unknown>, raw: string): boolean {
+  const scene = (v: unknown): unknown => {
+    try {
+      return typeof v === 'string' ? (JSON.parse(v) as { sceneId?: unknown }).sceneId : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const id = scene(raw);
+  if (typeof id !== 'string' || !id) return false;
+  for (const v of strips) if (scene(v) === id) return true;
+  return false;
+}
 /** A split item with the addresses of its pictures (only to compare two versions). */
 function withRefs(raw: string, refs: string): string {
   if (!refs) return raw;
@@ -1414,7 +1428,7 @@ export class SyncEngine {
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
         const own = this.wrote.has(k);
         // (A stash paragraph returned to the script goes: never twice.)
-        const of = stay.size && WITH_ITEM.has(col) && !(col === 'sblk' && p.blocks.some((b) => b.id === key)) ? itemsOf(col, key, this.shadowKV.get(k)!) : [];
+        const of = stay.size && WITH_ITEM.has(col) && !(col === 'sblk' && p.blocks.some((b) => b.id === key)) && !(col === 'strips' && sceneIn([...cur].filter(([x]) => x.startsWith('strips/')).map((x) => x[1]), this.shadowKV.get(k)!)) ? itemsOf(col, key, this.shadowKV.get(k)!) : [];
         if (of.some((x) => stay.has(x)) && of.every((x) => stay.has(x) || cur.has(x))) {
           stay.add(k);
           this.shadowKV.delete(k);
@@ -1425,7 +1439,7 @@ export class SyncEngine {
         // Edited by a collaborator since this session saw it (#571, D-199): the edit wins over the deletion, as in a
         // file merge – the next read brings the item back, and the conflict list says why.
         const there = this.map(col).get(key);
-        const seen = this.docSeen.get(k);
+        const seen = this.docSeen.get(k) ?? join?.get(k);
         // (A split item's pictures are apart: a picture changed there is an edit too.)
         const [refsWas, refsNow] = this.concurrent && isImageCollection(col) ? this.refsChanged(col, key) : ['', ''];
         if (this.concurrent && typeof there === 'string' && seen !== undefined && (there !== seen || refsWas !== refsNow)) {

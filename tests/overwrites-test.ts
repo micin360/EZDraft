@@ -13,7 +13,7 @@ import { resolveConflict } from '../src/conflicts';
 import { altsFor, cycleAlt, saveAsAlt, updateAltText } from '../src/alts';
 import { addItem, removeItem } from '../src/stash';
 import { APP_LEVEL } from '../src/caps';
-import { LINES_LEVEL, newProject, type Project } from '../src/types';
+import { LINES_LEVEL, newProject, workPartial, type Project } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -952,7 +952,7 @@ for (const [ca, cb] of [
     ends(n('the common version known to one'), converge(a.e, b.e));
     same(n('the common version known to one'), a.e, b.e);
     const d = day1(a.e.read(base()))!;
-    eq(n('the common version known to one: both edits'), [d.title, d.notes], ['Den A', 'Vzít']);
+    eq(n('the common version known to one: both edits, the false records withdrawn'), [d.title, d.notes, values(a.e.read(base()))], ['Den A', 'Vzít', []]);
   }
   {
     // A strip moved to another day, its old day deleted with its strips.
@@ -1015,8 +1015,77 @@ for (const [ca, cb] of [
     send(b.e, a.e);
     a.e.read(base());
     change(b.e, (p) => tag(p, 1, 'Dvě B'));
-    ends(n('labels of a list'), converge(a.e, b.e));
+    send(b.e, a.e);
     eq(n('labels of a list: the record stays'), open(a.e.read(base())).map((c) => [c.kept, c.other].sort().join(' | ')), ['Kostým | Postava']);
+    change(b.e, (p) => tag(p, 0, 'Kostýmy'));
+    ends(n('labels of a list'), converge(a.e, b.e));
+    eq(n('labels of a list: the record with the final name'), open(a.e.read(base())).map((c) => [c.kept, c.other].sort().join(' | ')), ['Kostýmy | Postava']);
+  }
+  {
+    // Taken back and moved before it is sent: the device that did not delete it leaves it.
+    const { a, b } = pairDev(ca, cb);
+    const card = clone(a.e.read(base()).beatBoard.beats[0]);
+    change(a.e, (p) => (p.beatBoard.beats = []));
+    converge(a.e, b.e);
+    change(a.e, (p) => p.beatBoard.beats.push({ ...card, start: 9 }));
+    ends(n('taken back and moved'), converge(a.e, b.e));
+    eq(n('taken back and moved: there'), b.e.read(base()).beatBoard.beats.map((x) => x.start), [9]);
+  }
+  {
+    // The deleted day edited offline comes back; its scene was put into another day meanwhile and stays there.
+    const p0 = full();
+    p0.schedule.days[0].items.push({ id: 'c1', isBanner: false, sceneId: 's1' } as never);
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => (day1(p)!.notes = 'Vzít'));
+    change(b.e, (p) => {
+      p.schedule.days.shift();
+      p.schedule.days[0].items.push({ id: 'c2', isBanner: false, sceneId: 's1' } as never);
+    });
+    ends(n('a scene in another day meanwhile'), converge(a.e, b.e));
+    same(n('a scene in another day meanwhile'), a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a scene in another day meanwhile: stays there'), p.schedule.days.map((d) => [d.id, d.items.map((x) => x.id)]).sort(), [['d1', ['b1']], ['d2', ['c2']]]);
+    eq(n('a scene in another day meanwhile: one strip of it in the document'), [...a.e.doc.getMap('strips').keys()].sort(), ['b1', 'c2']);
+  }
+  {
+    // Only reordered in its day, removed by the other: stays removed.
+    const p0 = full();
+    p0.schedule.days[0].items.push({ id: 'b2', isBanner: true, bannerKind: 'note', label: 'Přesun' } as never);
+    const { a, b } = pairDev(ca, cb, p0);
+    change(a.e, (p) => day1(p)!.items.reverse());
+    change(b.e, (p) => (day1(p)!.items = []));
+    ends(n('reordered × removed'), converge(a.e, b.e));
+    eq(n('reordered × removed: stays removed'), day1(a.e.read(base()))!.items.length, 0);
+  }
+  {
+    // A strip moved to another day here; edited and then deleted with its day there.
+    const { a, b } = pairDev(ca, cb);
+    change(a.e, (p) => p.schedule.days[1].items.push(p.schedule.days[0].items.pop()!));
+    change(b.e, (p) => ((day1(p)!.items[0] as { label?: string }).label = 'Oběd B'));
+    change(b.e, (p) => p.schedule.days.shift());
+    ends(n('moved × edited and deleted'), converge(a.e, b.e));
+    same(n('moved × edited and deleted'), a.e, b.e);
+    eq(n('moved × edited and deleted: it is in the new day'), a.e.read(base()).schedule.days.map((d) => [d.id, d.items.length]), [['d2', 1]]);
+  }
+  {
+    // An act renamed offline comes back with its sequences and their marks.
+    const { a, b } = pairDev(ca, cb);
+    let q = '';
+    change(a.e, (p) => {
+      q = addSequence(p.beatBoard, p.beatBoard.acts[1].id, 0, 3, 'Útěk')!;
+      p.beatBoard.canvas.work = { ...p.beatBoard.canvas.work, [`q:${q}`]: { w: ['Jana'] } } as never;
+    });
+    converge(a.e, b.e);
+    const marks = a.e.doc.getMap('bwork').size;
+    const act = a.e.read(base()).beatBoard.acts[1].id;
+    change(a.e, (p) => (p.beatBoard.acts[1].title = 'Akt jinak'));
+    change(b.e, (p) => {
+      p.beatBoard.acts = p.beatBoard.acts.filter((x) => x.id !== act);
+      delete p.beatBoard.canvas.seq![q];
+      delete (p.beatBoard.canvas.work as Record<string, unknown> | undefined)?.[`q:${q}`];
+    });
+    ends(n('an act renamed × deleted'), converge(a.e, b.e));
+    eq(n('an act renamed × deleted: back with its sequence and its mark'), [a.e.doc.getMap('acts').has(act), a.e.doc.getMap('bseq').has(q), a.e.doc.getMap('bwork').size], [true, true, marks]);
   }
   {
     // Deleted on both, taken back on one.
@@ -1094,6 +1163,7 @@ for (const [ca, cb] of [
 {
   const { a, b } = pairDev(1, 2);
   const q = a.e.read(base());
+  workPartial.add(q);
   (q.work ??= { statuses: [], marks: {}, tasks: [] } as never).tasks.push({ id: 't1', text: 'Úkol' } as never);
   a.e.pushData(q);
   eq('#573 a task is written', a.e.doc.getMap('wtask').size, 1);

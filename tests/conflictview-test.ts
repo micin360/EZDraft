@@ -356,6 +356,7 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   eq('deleted item: never among the outdated ones', bulkTargets(p, [c], 'stale').length, 0);
   const t = clone(base);
   eq('deleted item: a time typed digit by digit – one record, the last value', [keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '01:00'), keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '12:00'), t.mergeConflicts?.filter((x) => x.state === 'open').map((x) => x.other)], [true, true, ['12:00']]);
+  eq('… back to the first value: that one', [keepDeletedEdit(t, { ...at, field: 'callTime' }, was, '01:00'), t.mergeConflicts?.filter((x) => x.state === 'open').map((x) => x.other)], [true, ['01:00']]);
   eq('an item that is there: nothing recorded', keepDeletedEdit(p, at, was, 'Další'), false);
   // A footnote (#359): no item of its own – in the script's marks, or with a paragraph put away.
   const f = clone(base);

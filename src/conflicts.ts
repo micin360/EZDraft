@@ -471,7 +471,10 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
     // (A new record – the content of one never changes under its id.)
     p.mergeConflicts = p.mergeConflicts!.map((c) => (c === last ? { id: c.id, state: 'gone' } : c));
   }
-  addConflicts(p, [{ ...deletedRecord(place, was, text, valueHash(text)), ...(by ? { by } : {}) }]);
+  const rec = deletedRecord(place, was, text, valueHash(text));
+  // (The same text again after its record gave way to another: a new record, a gone one never opens.)
+  while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
+  addConflicts(p, [{ ...rec, ...(by ? { by } : {}) }]);
   return true;
 }
 

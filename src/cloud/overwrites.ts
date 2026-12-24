@@ -27,7 +27,7 @@
  * long are written without their versions (`cut`), as a merge's.
  */
 import * as Y from 'yjs';
-import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
+import { CONFLICT_COLLECTIONS, COLLECTIONS, itemsOf, sceneIn, stableStringify, WITH_ITEM, type ConcurrentHooks, type SyncEngine } from './engine';
 import { fieldText, mergeItem, overwrittenFields, type Candidate } from '../local/merge';
 import { conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
 import { CONFLICT_LIMITS } from '../types';
@@ -218,14 +218,23 @@ export class Ancestors {
     const gone: string[] = [];
     // Down to nine tenths, so a full store is not trimmed at every edit.
     const over = () => this.rows.size > ANC_MAX * 0.9 || this.chars > ANC_CHARS * 0.9;
+    // The version an own edit started from (the other's one before it) is no part of a series.
+    const start = new Set<string>();
+    const before = new Map<string, string>();
+    for (const [id, r] of this.rows) {
+      const was = before.get(r.k ?? '');
+      if (was !== undefined && !this.isMine(was) && this.isMine(id)) start.add(was);
+      before.set(r.k ?? '', id);
+    }
+    for (const id of before.values()) if (!this.isMine(id)) start.add(id);
     for (const pass of ['typing', 'own', 'any'] as const) { // (a series is one edit, whoever wrote it)
       const last = new Map<string, number>();
       for (const [id, r] of this.rows) {
         if (!over()) break;
-        const before = last.get(r.k ?? '');
+        const last0 = last.get(r.k ?? '');
         last.set(r.k ?? '', r.t);
         if (pass === 'own' && !this.isMine(id)) continue;
-        if (pass === 'typing' && (before === undefined || r.t - before > SERIES_MS)) continue;
+        if (pass === 'typing' && (last0 === undefined || r.t - last0 > SERIES_MS || start.has(id) || id.startsWith('p'))) continue;
         this.chars -= this.size(id);
         this.rows.delete(id);
         gone.push(id);
@@ -277,6 +286,8 @@ const movedPart = (col: string, was: unknown, now: unknown): boolean => {
   const w = WHOLE[col];
   return !!w && (was as Record<string, unknown> | undefined)?.[w.field] !== (now as Record<string, unknown> | undefined)?.[w.field];
 };
+/** Collections whose place in the list is an edit of its own (kept with the item). */
+const PLACED = new Set(['strips', 'sblk']);
 /** The same item but for its place in the list (a deletion taken back writes it anew). */
 const samePlaced = (a: unknown, b: unknown): boolean => {
   const bare = (v: unknown) => {
@@ -509,7 +520,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   /** Items with a record in the document (kept until the records change). */
   let places: Set<string> | null = null;
-  doc.getMap('conflicts').observe(() => void (places = null));
+  /** Records that came from other devices: one written without knowing the common version may be no conflict. */
+  const arrived = new Set<string>();
+  doc.getMap('conflicts').observe((e, tr) => {
+    places = null;
+    if (!tr.local) for (const id of e.keysChanged) arrived.add(id);
+  });
   const recorded = (): Set<string> => {
     if (!places) {
       places = new Set();
@@ -644,6 +660,24 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       else for (const id of got.slice(1)) if (r.others.get(id) !== shown) out.held.push([curId, id]);
     }
 
+    for (const id of arrived) {
+      const rec = parse(recs.get(id)) as RecordLike | undefined;
+      const p = rec?.place;
+      const [kv, ov] = (mv().get(`r:${id}`) ?? '').split(' ');
+      if (rec?.kind !== 'value' || !p || !kv || !ov || p.col === 'blocks' || goneMap.has(id) || resolved.has(id)) continue;
+      const meta = p.col === 'f' && p.item === 'meta' && !doc.getMap('f').has('meta');
+      const where: Where = meta ? { col: 'f', item: 'meta', metaField: p.field, json: true } : { col: p.col, item: p.item, json: true };
+      const type = doc.getMap<unknown>(meta ? 'meta' : p.col);
+      const key = meta ? p.field : p.item;
+      const value = (v: string): unknown => anc.get(v) ?? (versionId(type, key) === v ? type.get(key) : undefined);
+      const [k, o] = [value(kv), value(ov)];
+      if (k === undefined || o === undefined || closure([kv]).set.has(ov) || closure([ov]).set.has(kv)) continue;
+      if (fieldOf(where, k, p.field) !== rec.kept || fieldOf(where, o, p.field) !== rec.other) continue;
+      const base = baseOf({ type, key, where }, [kv], ov);
+      const m = base && mergeVersions(where, base.value, k, o);
+      if (m && !m.found.some((c) => c.place.field === p.field)) out.gone.add(id);
+    }
+
     for (const { col, item, was, by, over, undone, here } of revived.values()) {
       const map = doc.getMap<unknown>(col);
       const now = parse(map.get(item));
@@ -693,13 +727,16 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   };
 
   /** What was deleted in one step with an item (its version `id`), which now comes back: as it was then. */
-  const restoreParts = (id: string) => {
+  const restoreParts = (id: string, deep = 0) => {
     const list = parse(anc.get(`p${id}`));
     if (!Array.isArray(list)) return;
-    for (const [col, key, v] of list as [string, string, string][]) {
+    for (const [col, key, v, version] of list as [string, string, string, string][]) {
       const map = doc.getMap<unknown>(col);
       if (map.has(key) || (col === 'sblk' && blockIds().has(key))) continue;
+      // (A scene put into another day meanwhile stays there.)
+      if (col === 'strips' && sceneIn(map.values(), v)) continue;
       map.set(key, v);
+      if (deep < 3) restoreParts(version, deep + 1); // its own parts (the marks of a sequence)
     }
   };
   const blockIds = () => new Set(engine.blocks.toArray().map((m) => (m instanceof Y.Map ? m.get('id') : undefined)));
@@ -741,7 +778,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     ancestors: anc,
     peek: () => new Map([...settle().records].map(([id, { rec }]) => [id, rec])),
     settle: () => {
-      if (!pending.size && !revived.size && !parts.size) return false;
+      if (!pending.size && !revived.size && !parts.size && !arrived.size) return false;
       const s = settle();
       // The versions merged stay known: they are a later concurrent edit's common versions.
       const keep: { id: string; k: string; v: unknown }[] = [];
@@ -754,6 +791,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       pending.clear();
       revived.clear();
       parts.clear();
+      arrived.clear();
       for (const w of s.writes) {
         w.map.set(w.key, w.value);
         hold(versionId(w.map, w.key)!, w.holds);
@@ -849,14 +887,15 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const blocks: unknown = engine.blocks;
     const keep: { id: string; k: string; v: unknown }[] = [];
     const goneItems = new Map<string, string>();
-    const goneParts: [string, string, string][] = [];
+    /** Collection, key, value and version. */
+    const goneParts: [string, string, string, string][] = [];
     // Items deleted (not written over): their last version – an edit made without knowing continues it.
     Y.iterateDeletedStructs(tr, tr.deleteSet, (x) => {
       if (!(x instanceof Y.Item) || x.parentSub === null || !(x.parent instanceof Y.AbstractType) || x.parent._map.get(x.parentSub) !== x) return;
       const name = names.get(x.parent);
       if (name !== undefined && (WITH_ITEM.has(name) || (REF_COLLECTIONS as readonly string[]).includes(name))) {
         const v = valueOf(x);
-        if (typeof v === 'string') goneParts.push([name, x.parentSub, v]);
+        if (typeof v === 'string') goneParts.push([name, x.parentSub, v, idKey(verId(x))]);
       }
       const where = placeOf(blocks, names, x.parent, x.parentSub);
       if (!where) return;
@@ -866,7 +905,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (Object.values(WHOLE).some((w) => w.col === where.col)) parts.add(`*${where.col}/${where.item}`);
     });
     // What went with an item in the same step: back with it when its edit brings it back.
-    const withItem = new Map<string, [string, string, string][]>();
+    const withItem = new Map<string, typeof goneParts>();
     for (const part of goneParts) {
       const [col, key, v] = part;
       const of = (REF_COLLECTIONS as readonly string[]).includes(col) ? [`${col === 'bimg' ? 'bible' : col === 'beatimg' ? 'beats' : 'shots'}/${key}`] : itemsOf(col, key, v);
@@ -898,7 +937,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (!it.deleted || Y.isDeleted(tr.deleteSet, it.id)) prev = it;
           break;
         }
-        const waiting = pending.get(k);
+        const marked = pending.get(k);
+        const waiting = marked?.others.size ? marked : undefined;
         // An ordinary later edit: written over the version shown.
         if (prev && !waiting && added.length === 1 && cur === added[0] && cur.origin && Y.compareIDs(cur.origin, verId(prev))) {
           // An item with a record: it may be the rest of a series the record has a part of.
@@ -934,7 +974,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const [client, clock] = by.split(':').map(Number);
           const firstItem = structAt(doc, Y.createID(client, clock));
           const v = firstItem && valueOf(firstItem);
-          undone = v === undefined || v === was || samePlaced(v, was);
+          undone = v === undefined || v === was || (!PLACED.has(where.col) && samePlaced(v, was));
           if (was !== undefined) revived.set(`${where.col}/${where.item}`, { col: where.col, item: where.item, was, by, over, undone, here });
         }
         // Every version nobody shown holds: those waiting, the one shown before, those that arrived – the last ones.
@@ -961,7 +1001,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           if (!mine(theirs, held) && !mine(held, theirs)) others.delete(id); // the devices that wrote them see to it
         }
         if (!others.size) {
-          pending.delete(k);
+          if (recorded().has(`${where.col}/${where.item}`)) pending.set(k, { type, key, where, others });
+          else pending.delete(k);
           continue;
         }
         pending.set(k, { type, key, where, others });
