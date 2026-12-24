@@ -17,9 +17,12 @@ const calls: string[] = [];
 /** What the page looked like when the window was asked for. */
 const coveredAt: boolean[] = [];
 const covered = () => !!document.getElementById('start-cover');
+/** How long a native dialog waits for its answer. */
+let answerAfter = 0;
 const invoke = async (cmd: string) => {
   if (cmd === 'window_ready') coveredAt.push(covered());
   calls.push(cmd);
+  if (cmd.startsWith('plugin:dialog') && answerAfter) await tick(answerAfter);
   return cmd.startsWith('plugin:dialog') ? 'Ok' : null;
 };
 for (const o of [globalThis, win] as unknown as Record<string, unknown>[]) o.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 0 };
@@ -144,10 +147,11 @@ eq('a failed command never stops the start', covered(), false);
 {
   const heard = () => [...document.querySelectorAll('.sr-say [data-say] > *')].map((x) => x.textContent);
   const wait = () => tick(SAY_DELAY * 2 + 60);
-  const start = (desktop: boolean, safety?: number) => {
+  // (Shown by the app itself only where that is tested – never because the machine is slow.)
+  const start = (desktop: boolean, safety = 60_000) => {
     fresh();
     startAnnouncer();
-    beginStart({ desktop, limit: 60_000, late: () => undefined, invoke: invoke as never, ...(safety === undefined ? {} : { safety }) });
+    beginStart({ desktop, limit: 60_000, late: () => undefined, invoke: invoke as never, safety });
   };
   start(true);
   announce('Program minule spadl.');
@@ -205,11 +209,14 @@ eq('a failed command never stops the start', covered(), false);
   };
   const text = () => document.querySelector('#start-cover span')?.textContent;
   const told: unknown[] = [];
+  /** What the cover said each time the window was asked for. */
+  const saidAt: unknown[] = [];
   const inv = (async (cmd: string, args?: unknown) => {
+    saidAt.push(text());
     calls.push(cmd);
     told.push(args);
   }) as never;
-  const go = (limit = 60_000, locks: ReturnType<FakeLockHub['client']> | null = hub.client('me')) => beginStart({ desktop: true, limit, late: () => void late++, invoke: inv, locks });
+  const go = (limit = 60_000, locks: ReturnType<FakeLockHub['client']> | null = hub.client('me')) => beginStart({ desktop: true, limit, safety: 60_000, late: () => void late++, invoke: inv, locks });
   /** Another window's question; answered by the returned function. */
   const other = () => {
     let answer!: () => void;
@@ -223,13 +230,15 @@ eq('a failed command never stops the start', covered(), false);
   const q = ask('Otevřít?');
   await tick(150);
   eq('another window asks: this one waits, says so, stays covered and hidden, its start is not late', [calls, text(), starting(), late], [[], 'Čeká se na odpověď v jiném okně…', true, 0]);
+  // The answer takes longer than the limit (as on a slow machine): what the cover said is read as the window is shown.
+  answerAfter = 120;
   answer();
   await q;
+  answerAfter = 0;
   await settle();
-  eq('… its turn: shown, asked', [calls[0], calls[1]?.startsWith('plugin:dialog'), text()], ['window_ready', true, 'Otevírám…']);
+  eq('… its turn: what it opens said again before it is shown, then asked', [calls[0], saidAt[0], calls[1]?.startsWith('plugin:dialog')], ['window_ready', 'Otevírám…', true]);
   eq('… then the focus given back, the next window may ask', [calls.at(-1), told.at(-1), hub.holder(START_QUESTION)], ['window_ready', { answered: true }, undefined]);
-  await tick(150);
-  eq('… and the limit holds again', late, 1);
+  eq('… and the limit holds again, from its turn on', [late, covered()], [1, false]);
 
   cover();
   answer = other();
