@@ -100,6 +100,7 @@ const work = new WorkApp({
 });
 const editor = new Proxy({ getBlocks: () => project.blocks } as Record<string, unknown>, { get: (o, k) => (k in o ? o[k as string] : () => undefined) });
 const notes = new ScriptNotes({ editor: editor as never, paperWrap: document.getElementById('paper')!, panel: document.getElementById('panel')!, project: () => project, change() {}, showPanel() {}, count() {} });
+(notes as unknown as { refresh(): void }).refresh = () => undefined; // (the panel needs the whole editor – not the matter here)
 const dlg = () => document.querySelector<HTMLDialogElement>('.sn-dialog')!;
 const openNote = () => {
   (notes as unknown as { openNoteDialog(n: null, a: unknown): void }).openNoteDialog(null, { blockId: 'b1', start: 0, end: 1, quote: 'x' });
