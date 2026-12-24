@@ -212,6 +212,11 @@
   background: var(--success);
 }
 
+/* What the server said of the sharing (#588): takes no place when there is nothing to say. */
+.cloud-dialog .share-state {
+  margin: 0;
+}
+
 /* People of a shared project (D-183). */
 .people {
   display: grid;
