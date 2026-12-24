@@ -4,6 +4,7 @@
 // read once, uploads gathered (at most one per 60 s, only real changes, read-merge-write), permission-denied = the
 // device's only without errors, offline = waits.
 import './offline-setup';
+import { consentKey, memoKey, notifyKeys, placeKey, projectIds, voicesKey } from '../src/projectkey';
 import { newMessage, sendMessage } from '../src/chat';
 import { ACCOUNT_KEY, NotifyStore, OPENED_KEY, PENDING_KEY, PULL_AGAIN_MS, PUSH_DELAY_MS, RETRY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
 import {
@@ -15,7 +16,6 @@ import {
   mergeProj,
   mergeStates,
   notificationsOf,
-  projectKey,
   readAll,
   readUpTo,
   sameSync,
@@ -96,13 +96,18 @@ eq('without a name of mine: no mentions or replies told apart', notificationsOf(
 
 // ---- states
 {
-  eq('a key: the project id, the shared id, a Drive file, a file here', [
-    projectKey(p, 'pid1', 'drive:F'),
-    projectKey({ ...p, share: { pid: 'S', owner: 'o' } }, null, 'drive:F'),
-    projectKey(p, null, 'drive:F'),
-    projectKey(p, null, 'local:C:/x.aidraft'),
-    projectKey(p, null, null),
-  ], ['p:pid1', 's:S', 'd:F', 'l:local:C:/x.aidraft', null]);
+  // The keys (#591, projectkey.ts): one place for all that is kept per project.
+  const withPid = { ...p, meta: { ...p.meta, pid: 'pid12345' } } as Project;
+  const owned = { ...withPid, share: { pid: 'S', owner: 'o' } } as Project;
+  const all = (x: Project, loc: string | null, guest: string | null = null) => {
+    const ids = projectIds(x, loc, guest);
+    return [notifyKeys(ids), memoKey(ids), voicesKey(ids), consentKey(ids), placeKey(ids)];
+  };
+  eq('keys: a file without an id', all(p, 'local:C:/x.aidraft'), [['l:local:C:/x.aidraft'], 'local:C:/x.aidraft', null, 'local:C:/x.aidraft', 'local:C:/x.aidraft']);
+  eq('keys: a Drive file with an id', all(withPid, 'drive:F'), [['p:pid12345', 'd:F'], 'pid12345', 'pid12345', 'drive:F', 'drive:F']);
+  eq('keys: the owner of a shared project', all(owned, 'drive:F'), [['s:S', 'p:pid12345', 'd:F'], 'pid12345', 'pid12345', 'share:S', 'drive:F']);
+  eq('keys: its guest – the same notifications\' key, with and without an id', [all(p, null, 'S'), all(withPid, null, 'S')], [[['s:S'], 'share:S', 'share:S', 'share:S', 'share:S'], [['s:S', 'p:pid12345'], 'pid12345', 'pid12345', 'share:S', 'share:S']]);
+  eq('keys: not saved, not shared = none; the consent never by the id (a copy has the same)', [all(p, null), all(withPid, null)[3]], [[[], null, null, null, null], null]);
   const a = { r: 10, m: 'all' as const, t: 5 };
   const b = { r: 7, m: 'none' as const, t: 9 };
   eq('merge: the later read mark, the later change’s mute', mergeProj(a, b), { r: 10, m: 'none', t: 9 });
@@ -264,6 +269,24 @@ void (async () => {
   store7.set('p:mine9', { r: 5, m: 'all', t: now });
   await run(PUSH_DELAY_MS);
   eq('account B: A’s marks dropped here and never uploaded to B', [store7.get('p:secretA'), Object.keys(remotes.u9 as object), store7.get('l:here')?.r, localStorage.getItem(ACCOUNT_KEY)], [undefined, ['p:mine9'], 3, 'u9']);
+  // carry (#591): the project's key changed.
+  {
+    localStorage.removeItem(STATE_KEY);
+    const st = new NotifyStore({ ...backend, user: () => null }, () => undefined, clock);
+    st.ensure('d:F', baseline(50));
+    st.carry('d:F', 'p:x', false);
+    eq('carry: a baseline goes along (still not a change of the user)', st.get('p:x'), baseline(50));
+    st.set('d:F', { r: 80, m: 'none', t: 5 });
+    st.carry('d:F', 'p:x', false);
+    eq('carry: a real state wins over a baseline', st.get('p:x'), { r: 80, m: 'none', t: 5 });
+    st.set('d:F', { r: 99, m: 'all', t: 9 });
+    st.carry('d:F', 'p:x', false);
+    eq('carry: a real state stays (an older key)', st.get('p:x'), { r: 80, m: 'none', t: 5 });
+    st.carry('d:F', 'p:x', true);
+    eq('carry: the same project until now – merged', st.get('p:x'), { r: 99, m: 'all', t: 9 });
+    st.carry('d:none', 'p:x', true);
+    eq('carry: nothing to carry – nothing changed', [st.get('p:x')?.r, st.get('d:none')], [99, undefined]);
+  }
   // Opened one by one: on the device only.
   store.markOpened('c:x');
   eq('opened on this device', new NotifyStore(backend, () => undefined, clock).opened.has('c:x'), true);

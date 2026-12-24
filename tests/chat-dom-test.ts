@@ -131,6 +131,7 @@ eq('Esc closes the panel', panel.hidden, true);
 const list: Notif[] = notificationsOf(p, me);
 let mute: MuteLevel = 'all';
 let read = false;
+let noKey: string | null = null;
 const opened: string[] = [];
 const bell = document.createElement('button');
 document.body.append(bell);
@@ -138,6 +139,7 @@ const center = new NotifyView({
   list: () => list,
   unread: () => !read,
   mute: () => mute,
+  blocked: () => noKey,
   setMute: (m) => (mute = m),
   readAll: () => {
     read = true;
@@ -157,6 +159,12 @@ readBtn.click();
 eq('all read, „Vrátit“ offered', [read, readBtn.textContent, rows().some((r) => r.classList.contains('unread'))], [true, 'Vrátit', false]);
 readBtn.click();
 eq('„Vrátit“ takes it back', [read, readBtn.textContent], [false, 'Označit vše jako přečtené']);
+noKey = 'Projekt ještě není uložený.';
+center.refresh();
+eq('no key (#591): the button off and says why', [readBtn.disabled, readBtn.title], [true, noKey]);
+noKey = null;
+center.refresh();
+eq('… with a key it works again', [readBtn.disabled, readBtn.title.startsWith('Označit všechna')], [false, true]);
 const sel = pop.querySelector<HTMLSelectElement>('.notify-mute select')!;
 sel.value = 'mine';
 sel.dispatchEvent(new Event('change'));

@@ -102,7 +102,8 @@ import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaStep, type MetaValues } from './titlepage';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
-import { cleanPageLock, metaWithPid, newPid, projectPid, STANDARD_GEOMETRY } from './types';
+import { cleanPageLock, metaWithPid, newPid, STANDARD_GEOMETRY } from './types';
+import { consentKey, memoKey, placeKey, projectIds, voicesKey } from './projectkey';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -272,6 +273,8 @@ const scriptImageUi: ScriptImages = new ScriptImages({
 let workApp: WorkApp | undefined;
 /** Chat, notifications, progress reports and writing reminders (#357, D-182). */
 let chatApp: ChatApp | undefined;
+/** What the open project is known by (#591, projectkey.ts): every key of what is kept per project is made from it. */
+const openIds = () => projectIds(state.project, store.locKey, cloud.guestPidShown);
 
 // Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
 const findBar = new FindBar({
@@ -792,7 +795,7 @@ const researchView = new ResearchView($('#research-view'), {
     if (at) editor.selectRange(c.blockId, at.start, at.end);
   },
   // Visited notes and the README read are kept per project on the device (D-176).
-  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => memoKey(openIds()),
   showWorkspace: () => switchWorkspace('research'),
   // Pictures in notes (#352 part B): the project's pictures, one map with the script's (D-177).
   images: () => state.project.scriptImages,
@@ -824,7 +827,7 @@ const translationView = new TranslationView($('#translation-view'), {
     cmdExport();
   },
   // The consent to machine translation is kept per project on the device (D-196).
-  projectKey: () => projectPid(state.project) ?? store.locKey ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => consentKey(openIds()),
 }, $('#ctx-translation'));
 
 /** Research changed (a note, a source, a citation): drawn, saved and sent. */
@@ -1139,7 +1142,7 @@ chatApp = new ChatApp({
   recordSide: (side) => editor.recordSide(side),
   notice: (t) => showNotice(t, 0),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
-  locKey: () => locKeyOf(store.loc),
+  ids: () => openIds(),
   openNote: (id) => void switchWorkspace('editor').then(() => scriptNotes.reveal(id)),
   openCard: (id) => {
     showView('beats');
@@ -1356,10 +1359,11 @@ const tableRead = new TableReadView({
   blockEl: (id) => editor.blockEl(id),
   // A shared project without an id uses its share id: no write of `f/meta` (one value in a live session –
   // a collaborator's title edit at the same moment must never be lost to it).
-  projectKey: () => projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null),
+  projectKey: () => voicesKey(openIds()),
   ensureProjectKey: () => {
-    const have = projectPid(state.project) ?? (state.project.share ? `share:${state.project.share.pid}` : null);
-    if (have || isReadOnly()) return have;
+    const have = voicesKey(openIds());
+    // Never written into a colleague's project (#591): its key is the shared id.
+    if (have || cloud.isGuest || isReadOnly()) return have;
     const pid = newPid();
     // An invisible change of the metadata: saved and shared as usual, no step of Zpět / Znovu.
     state.project.meta = metaWithPid(state.project.meta, pid);
@@ -1391,7 +1395,8 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // The history's „Projekt“ is the project's name as the status bar and the hub show it, not the title
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(store.locKey ? { place: store.locKey } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
+  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2509,10 +2514,14 @@ const cloud = new CloudController({
     cloudReadOnly = ro;
     applyReadOnly();
   },
-  stateChanged: () => updateTitle(),
+  stateChanged: () => {
+    updateTitle();
+    chatApp?.keyChanged();
+  },
   setShare: (share) => {
     if (share) state.project.share = share;
     else delete state.project.share;
+    chatApp?.keyChanged();
     setDirty(true);
   },
   openHub: () => hub.show(),
@@ -4376,7 +4385,7 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
 
 const SIDES_KEY = 'aidraft.sides';
 /** The sides choice is remembered per project on this device (by its location; an unsaved one shares one). */
-const sidesProject = () => store.locKey ?? 'memory';
+const sidesProject = () => placeKey(openIds()) ?? 'memory';
 const sidesState: { pick: SidesPick; chars: SidesCharacter[]; scenes: SceneInfo[] } = { pick: { characters: [], added: [], removed: [] }, chars: [], scenes: [] };
 
 function readSidesRaw(): string | null {

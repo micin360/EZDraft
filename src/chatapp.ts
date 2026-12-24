@@ -8,13 +8,14 @@ import type { StepSide } from './editor';
 import { getAuthor, setAuthor } from './identity';
 import { registerCommands } from './commands';
 import type { MenuItem } from './contextmenu';
-import { projectPid, uid, type Project } from './types';
+import { notifyKeys, type ProjectIds } from './projectkey';
+import { uid, type Project } from './types';
 import type { WorkPerson } from './workdata';
 import { knownPeople, personOf } from './work';
 import type { ChatQuote } from './chatdata';
 import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, newMessage, ownsProject, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
 import { ChatView, CHAT_KEYS } from './chatview';
-import { badgeCount, baseline, isUnread, kindText, notificationsOf, projectKey, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
+import { badgeCount, baseline, isUnread, kindText, notificationsOf, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
 import { firestoreBackend, NotifyStore, STATE_KEY } from './cloud/notifysync';
 import {
@@ -58,7 +59,8 @@ export interface ChatAppHost {
   recordSide(side: StepSide): void;
   notice(text: string): void;
   prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
-  locKey(): string | null;
+  /** What the open project is known by (projectkey.ts). */
+  ids(): ProjectIds;
   openNote(id: string): void;
   openCard(id: string): void;
   openTasks(): void;
@@ -69,6 +71,8 @@ export interface ChatAppHost {
 
 /** How long „Označit vše jako přečtené“ waits before uploading (its Zpět is offered 10 s). */
 export const UNDO_READ_MS = 12_000;
+/** Nothing to mark or mute: the project has no key (not saved, not shared). */
+export const NO_KEY = 'Projekt ještě není uložený – oznámení půjde označit a ztlumit po uložení.';
 /** A shared project with no colleague's change since opening: the weekly report waits at most this long. */
 export const SHARED_WAIT_MS = 120_000;
 export const UNDO_SKIPPED = 'Zprávu mezitím změnil kolega (nebo ji z historie vytlačily novější) – zůstala beze změny.';
@@ -105,6 +109,8 @@ export class ChatApp {
   private list: Notif[] = [];
   private known = new Set<string>();
   private listFor: Project | null = null;
+  /** The key the open project had until now (`guest` = as a colleague's project). */
+  private keyed: { p: Project; k: string; guest: boolean } | null = null;
   private timer = 0;
   private daily: DailyLog;
   private dailyTimer = 0;
@@ -134,6 +140,7 @@ export class ChatApp {
       unread: (n) => isUnread(n, this.state(), this.store.opened),
       mute: () => this.state()?.m ?? 'all',
       setMute: (m) => this.setMute(m),
+      blocked: () => (this.key() ? null : NO_KEY),
       readAll: () => this.readAll(),
       open: (n) => this.openNotif(n),
       progress: () => this.progress.open(),
@@ -291,8 +298,37 @@ export class ChatApp {
   // ------------------------------------------------------------------ notifications
 
   private key(): string | null {
+    return notifyKeys(this.host.ids())[0] ?? null;
+  }
+
+  /**
+   * The key now, with the state brought along when the own project's key changed (shared, sharing ended, an id
+   * made, its file moved – #591). A colleague's project has one key, its shared id: nothing goes into it or
+   * out of it (an own copy may carry the same `meta.pid` – another project).
+   */
+  private settledKey(): string | null {
     const p = this.host.project();
-    return projectKey(p, projectPid(p), this.host.locKey());
+    const [k, ...older] = notifyKeys(this.host.ids());
+    if (!k) return null;
+    const was = this.keyed?.p === p ? this.keyed : null;
+    const guest = !!this.host.guest?.();
+    if (was?.k === k && was.guest === guest) return k;
+    this.keyed = { p, k, guest };
+    if (guest) return k;
+    const from = was && !was.guest && was.k !== k ? was.k : null;
+    if (from) this.store.carry(from, k, true);
+    for (const x of older) this.store.carry(x, k, false);
+    // The numbers of the last report too (what changed since it).
+    const snaps = parseSnaps(readJson(SNAP_KEY));
+    const old = [from, ...older].find((x) => x && snaps[x]);
+    if (old && !snaps[k]) writeJson(SNAP_KEY, parseSnaps({ ...snaps, [k]: snaps[old] }));
+    return k;
+  }
+
+  /** The project may be known by another key now (shared, sharing ended, a colleague's project shown): redrawn. */
+  keyChanged() {
+    const was = this.keyed?.p === this.host.project() ? this.keyed.k : null;
+    if (this.key() !== was) this.refresh();
   }
 
   private state(): ProjState | undefined {
@@ -301,15 +337,19 @@ export class ChatApp {
   }
 
   private setMute(m: MuteLevel) {
-    const k = this.key();
-    if (!k) return this.host.notice('Projekt ještě není uložený – ztlumení půjde nastavit po uložení.');
+    const k = this.settledKey();
+    if (!k) {
+      this.host.notice(NO_KEY);
+      return this.center.refresh(); // the choice goes back to what applies
+    }
     const s = this.store.get(k) ?? baseline(Date.now());
     this.store.set(k, { ...s, m, t: Date.now() });
     this.update(false);
   }
 
   private readAll(): (() => void) | null {
-    const k = this.key();
+    const p = this.host.project();
+    const k = this.settledKey();
     if (!k) return null;
     const before = this.store.get(k);
     if (!this.list.some((n) => isUnread(n, before, this.store.opened))) return null;
@@ -321,9 +361,16 @@ export class ChatApp {
     this.store.hold(UNDO_READ_MS);
     this.update(false);
     return () => {
-      if (before) this.store.undoTo(k, { ...before, t: Date.now() });
+      // The project may have got another key meanwhile (it was just shared): the marks went there.
+      const to = (this.host.project() === p ? this.settledKey() : null) ?? k;
+      if (before) this.store.undoTo(to, { ...before, t: Date.now() });
       this.update(false);
     };
+  }
+
+  /** The command (menu, palette): what happened is said – also why nothing can be marked. */
+  private readAllSaid() {
+    this.host.notice(!this.key() ? NO_KEY : this.readAll() ? 'Oznámení jsou přečtená.' : 'Žádná nepřečtená oznámení.');
   }
 
   private openNotif(n: Notif) {
@@ -347,7 +394,7 @@ export class ChatApp {
 
   /** What is read one by one, with nothing unread before it, moves the read mark – so the other devices know too. */
   private advanceRead() {
-    const k = this.key();
+    const k = this.settledKey();
     const s = this.state();
     if (!k || !s) return;
     const now = Date.now();
@@ -385,7 +432,7 @@ export class ChatApp {
   private update(popUps: boolean) {
     const p = this.host.project();
     const list = notificationsOf(p, this.me());
-    const k = this.key();
+    const k = this.settledKey();
     if (k) this.store.ensure(k, baseline(Date.now()));
     const s = k ? this.store.get(k) : undefined;
     // New ones (not when the project was just opened – those were there before): a message for the personal ones.
@@ -427,7 +474,7 @@ export class ChatApp {
   // ------------------------------------------------------------------ progress, the weekly report, the reminder
 
   private snapNow(): void {
-    const k = this.key();
+    const k = this.settledKey();
     if (!k) return;
     const snaps = parseSnaps(readJson(SNAP_KEY));
     snaps[k] = this.snap();
@@ -441,7 +488,7 @@ export class ChatApp {
 
   private reportFor(from: number, to: number, mine: boolean): string {
     const p = this.host.project();
-    const k = this.key();
+    const k = this.settledKey();
     const prev = mine && k ? parseSnaps(readJson(SNAP_KEY))[k] : undefined;
     return reportText({
       title: p.meta.title,
@@ -538,7 +585,7 @@ export class ChatApp {
     return [
       { label: 'Chat', action: () => this.chat.open() },
       { label: 'Oznámení', action: () => this.openCenter() },
-      { label: 'Označit všechna oznámení jako přečtená', action: () => void (this.readAll() ? this.host.notice('Oznámení jsou přečtená.') : this.host.notice('Žádná nepřečtená oznámení.')) },
+      { label: 'Označit všechna oznámení jako přečtená', action: () => this.readAllSaid() },
       { label: 'Přehled postupu a připomínky psaní…', action: () => this.progress.open() },
     ];
   }
@@ -552,7 +599,7 @@ export class ChatApp {
     registerCommands([
       { id: 'chat.open', label: 'Chat projektu', group: 'Spolupráce', keywords: 'zprávy konverzace message chat tým', run: () => this.chat.open() },
       { id: 'notify.open', label: 'Oznámení', group: 'Spolupráce', keywords: 'zvoneček notifikace zmínky odpovědi notifications', run: () => this.openCenter() },
-      { id: 'notify.readAll', label: 'Označit všechna oznámení jako přečtená', group: 'Spolupráce', keywords: 'přečteno notifikace', run: () => void (this.readAll() ? this.host.notice('Oznámení jsou přečtená.') : this.host.notice('Žádná nepřečtená oznámení.')) },
+      { id: 'notify.readAll', label: 'Označit všechna oznámení jako přečtená', group: 'Spolupráce', keywords: 'přečteno notifikace', run: () => this.readAllSaid() },
       { id: 'progress.open', label: 'Přehled postupu a připomínky psaní', group: 'Spolupráce', keywords: 'report pokrok statistika připomínka reminder', run: () => this.progress.open() },
       { id: 'chat.reply', label: 'Chat: odpovědět na vybranou zprávu', group: 'Spolupráce', keys: CHAT_KEYS.reply, keywords: 'citovat reply', enabled: () => !this.blocked(), run: () => this.chat.replyCurrent() },
       { id: 'chat.delete', label: 'Chat: smazat vybranou zprávu', group: 'Spolupráce', keys: CHAT_KEYS.del, keywords: 'odstranit delete', enabled: () => !this.blocked(), run: () => this.chat.deleteCurrent() },

@@ -12,6 +12,8 @@ export interface NotifyViewHost {
   unread(n: Notif): boolean;
   mute(): MuteLevel;
   setMute(m: MuteLevel): void;
+  /** Why nothing can be marked or muted now (the project has no key), else null. */
+  blocked?(): string | null;
   /** Marks all read; returns how to take it back (null = nothing was unread). */
   readAll(): (() => void) | null;
   open(n: Notif): void;
@@ -192,8 +194,9 @@ export class NotifyView {
     const list = this.tab === 'all' ? all : all.filter(isPersonal);
     const unread = all.filter((n) => this.host.unread(n)).length;
     this.readBtn.textContent = this.undoRead ? 'Vrátit' : 'Označit vše jako přečtené';
-    this.readBtn.title = this.undoRead ? 'Vrátit oznámení mezi nepřečtená, jak byla' : 'Označit všechna oznámení tohoto projektu jako přečtená (ve všech vašich zařízeních po přihlášení)';
-    this.readBtn.disabled = !this.undoRead && !unread;
+    const why = this.host.blocked?.() ?? null;
+    this.readBtn.title = why && !this.undoRead ? why : this.undoRead ? 'Vrátit oznámení mezi nepřečtená, jak byla' : 'Označit všechna oznámení tohoto projektu jako přečtená (ve všech vašich zařízeních po přihlášení)';
+    this.readBtn.disabled = !this.undoRead && (!!why || !unread);
     const items = list.map((n) => {
       const li = h('li');
       const b = h('button', 'notify-item');
