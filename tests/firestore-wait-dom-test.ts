@@ -668,7 +668,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   let old!: () => void;
   let asks = 0;
   ctrl.listInvites = function (ear) {
-    if (ear) return real1.call(ctrl, ear);
+    if (ear) return new Promise(() => undefined); // the new account's own answer never comes
     asks++;
     return new Promise((r) => (old = () => r([{ pid: 'pCizi', title: 'Cizí pozvánka', from: 'a@example.com', at: 1 }])));
   };
