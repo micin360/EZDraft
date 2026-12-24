@@ -36,9 +36,9 @@ export const AFTER_WRITE_MS = 1_000;
 
 /**
  * `choose`: called at the click, returns what writes the choice (`expected` = what the link may be now, as the
- * user saw it). `unseen`: a choice failed after the dialog was closed – never only written into it.
+ * user saw it) and says false when a newer choice replaced it (nothing written). `unseen`: a choice failed after the dialog was closed – never only written into it.
  */
-export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) => Promise<void>, unseen?: (message: string) => void): LiveView<LinkAccess> {
+export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) => Promise<boolean | void>, unseen?: (message: string) => void): LiveView<LinkAccess> {
   const el = document.createElement('fieldset');
   const legend = document.createElement('legend');
   legend.textContent = 'Kdo má odkaz, může';
@@ -48,13 +48,12 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   const say = document.createElement('p');
   say.className = 'acc-error';
   say.setAttribute('role', 'alert');
-  say.hidden = true;
 
   /** As last seen on the server; null = not known. */
   let server: LinkAccess | null = null;
   /** The user's choice being written (or just written); null = the server's state is shown. */
   let want: LinkAccess | null = null;
-  let save: (expected: LinkAccess[]) => Promise<void> = async () => {};
+  let save: (expected: LinkAccess[]) => Promise<boolean | void> = async () => {};
   /** What the link may be now as the user saw it when choosing – never what came since and isn't shown yet. */
   let saw: LinkAccess[] = [];
   /** The last choice written here, until the server's state is seen after it; null = none. */
@@ -93,7 +92,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
   const choose = async (v: LinkAccess) => {
     if (server === null) return paint();
     clearTimeout(timer);
-    saw = want === null ? (mine === null ? [server] : [server, mine]) : [...saw, want];
+    saw = want === null ? (mine === null ? [server] : [server, mine]) : busy ? [...saw, want] : [want];
     want = v;
     save = choice(v);
     paint();
@@ -108,9 +107,10 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       run = save;
       seen = false as boolean; // set by `show` meanwhile
       failed = null;
-      say.hidden = true;
+      say.textContent = '';
       try {
-        await run(saw);
+        // Written: only that is what a choice waiting may still find there.
+        if ((await run(saw)) !== false) saw = [wrote];
         mine = server === wrote ? null : wrote;
       } catch (e) {
         failed = e ?? new Error('');
@@ -121,7 +121,6 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
     if (failed) {
       const text = `Nastavení odkazu se nepodařilo uložit. ${firestoreErrText(failed) ?? (failed instanceof Error ? failed.message : String(failed))}`;
       say.textContent = text;
-      say.hidden = false;
       failedFor = wrote;
       if (!el.isConnected || el.closest('dialog')?.open === false) unseen?.(text);
       return settled();
@@ -167,7 +166,7 @@ export function linkSection(choice: (v: LinkAccess) => (expected: LinkAccess[]) 
       seen = true;
       state.textContent = '';
       if (!busy) mine = null;
-      if (!busy && now === failedFor) say.hidden = true;
+      if (!busy && now === failedFor) say.textContent = '';
       if (busy) paint();
       else settled();
     },

@@ -494,7 +494,8 @@ host.close();
   const saves: string[] = [];
   let hold: Promise<void> | null = null;
   let failWith: unknown = null;
-  const v = linkSection((x) => async () => {
+  const v = linkSection((x) => async (expected) => {
+    allowed.push(expected);
     saves.push(x);
     await hold;
     if (failWith) throw failWith;
@@ -502,7 +503,8 @@ host.close();
   document.body.append(v.el);
   const radio = (x: string) => v.el.querySelector<HTMLInputElement>(`input[value="${x}"]`)!;
   const now = () => [...v.el.querySelectorAll('input')].map((r) => (r.disabled ? '-' : r.checked ? r.value : '')).join('');
-  const err = () => { const p = v.el.querySelector<HTMLElement>('.acc-error')!; return p.hidden ? '' : p.textContent!; };
+  const err = () => v.el.querySelector('.acc-error')!.textContent!;
+  const allowed: string[][] = [];
   eq('#588 link not known: nothing checked, nothing to choose, said', [now(), v.el.querySelector('input:checked') === null, v.el.textContent!.includes('Zjišťuji')], ['---', true, true]);
   radio('off').click();
   await settle();
@@ -557,6 +559,30 @@ host.close();
   eq('#588 link: a refused write – the server’s state again, said in Czech', [now(), err().includes('nepodařilo uložit'), /Missing/.test(err())], ['view', true, false]);
   v.show('off');
   eq('#588 link: the server has it after all – the failure is taken back', err(), '');
+  // What the link may be when a choice is written: what the user saw at the click, never a state that came since.
+  failWith = null;
+  hold = new Promise((r) => (release = r));
+  radio('view').click();
+  await settle();
+  v.show('view');
+  v.show('off'); // somebody else switched it off right after
+  release();
+  hold = null;
+  await settle();
+  allowed.length = 0;
+  radio('edit').click();
+  await settle();
+  eq('#588 link: chosen while the own choice is still shown – the new state isn’t taken as seen', allowed, [['view']]);
+  v.show('view');
+  allowed.length = 0;
+  hold = new Promise((r) => (release = r));
+  radio('edit').click();
+  await settle();
+  radio('view').click();
+  release();
+  hold = null;
+  await settle();
+  eq('#588 link: a waiting choice expects only what was written before it', allowed, [['view'], ['edit']]);
   v.el.remove();
 }
 

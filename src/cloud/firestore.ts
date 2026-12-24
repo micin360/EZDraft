@@ -432,11 +432,11 @@ const linkChoice = new Map<string, number>();
  * A choice of what the link allows, numbered when it is made (#588); the returned function writes it and resolves
  * only once the SERVER has it. A transaction, never the device's write queue: offline it fails (said) instead of
  * waiting unseen and being sent some time later. Never written over something newer: a newer choice of this
- * window replaces it (resolves quietly – that one says how it ended), one given up after the time limit isn't tried
+ * window replaces it (resolves to false – that one says how it ended), one given up after the time limit isn't tried
  * again, and the link is only switched on (or changed) if the server still has one of `expected` – what the user
  * saw. Somebody else's „Nikdo“ in between stays. „Nikdo“ itself is always written. +1 read.
  */
-export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly LinkAccess[]) => Promise<void> {
+export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly LinkAccess[]) => Promise<boolean> {
   const n = (linkChoice.get(pid) ?? 0) + 1;
   linkChoice.set(pid, n);
   const replaced = () => linkChoice.get(pid) !== n;
@@ -456,9 +456,11 @@ export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly 
         return true;
       });
       if (!(await raceTimeout(done, LINK_WRITE_MS))) throw new Error('Server změnu včas nepotvrdil – ověřte v dialogu Sdílení, jak je odkaz nastavený.');
+      return true;
     } catch (e) {
       over = true;
       if (!replaced()) throw e;
+      return false;
     }
   };
 }
@@ -467,7 +469,7 @@ export function chooseLink(pid: string, link: LinkAccess): (expected?: readonly 
 const linkOf = (v: unknown): LinkAccess => (v === 'view' || v === 'edit' ? v : 'off');
 
 /** Sets what the link allows, whatever it was (chooseLink). */
-export const setLinkAccess = (pid: string, link: LinkAccess): Promise<void> => chooseLink(pid, link)();
+export const setLinkAccess = (pid: string, link: LinkAccess): Promise<boolean> => chooseLink(pid, link)();
 
 /** Why a part of the sharing's state can't be read now: `offline` = only the device's memory answers. */
 export type SharingUnread = 'offline' | 'denied' | 'gone' | 'error';

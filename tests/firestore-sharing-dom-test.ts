@@ -7,7 +7,7 @@ import * as Y from 'yjs';
 import { auth, bytes, cache, denyRead, docListened, docListening, firebase, reads, rules, store, tellDocs, txBetween, txFail, txGate } from './fakes/firebase';
 import { SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
-import { shareKey, putDoc } from '../src/local/db';
+import { db as dbg, shareKey, putDoc } from '../src/local/db';
 import { newProject, type Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -371,6 +371,7 @@ eq('dialogs closed: nothing is followed any more', docListening(), idle);
   store.set(`teams/${pid}`, { people: [], roles: {}, joined: [], declined: [] });
   connectivity.report(false);
   await putDoc({ key: shareKey(ADMIN.uid, pid), info: { info: { id: pid, title: 'Film', owner: OWNER.uid, ownerName: 'Alena', link: 'edit', updatedAt: 0, people: [], member: 'admin' }, role: 'editor' } });
+  console.log('DEBUG', await dbg.docs.toArray().then((r) => r.map((x) => [x.key, x.state?.length, Object.keys(x)]), (e) => String(e)));
   const opened = await who.ctrl.openCloud(pid);
   eq('opened offline, remembered as a Správce', [opened, offered(), alerts.splice(0)], [true, true, []]);
   connectivity.report(true);
