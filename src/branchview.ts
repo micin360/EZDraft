@@ -6,6 +6,7 @@
  * are merged as they are and go back only by restoring the version kept before the merge (said in the preview).
  * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
  */
+import { announce } from './announce';
 import { NewerVersion } from './caps';
 import { altEntries, applyAltStep, diffAlts } from './alts';
 import {
@@ -158,8 +159,6 @@ export class BranchView {
     close.addEventListener('click', () => d.close());
     head.append(title, close);
     this.status = h('p', 'brn-status');
-    this.status.setAttribute('role', 'status');
-    this.status.setAttribute('aria-live', 'polite');
     this.body = h('div', 'brn-body');
     const note = h(
       'p',
@@ -174,8 +173,12 @@ export class BranchView {
     this.preview.addEventListener('keydown', (e) => this.previewKey(e));
   }
 
+  /** The summary of the merge's preview as last drawn. */
+  private sumSaid = '';
+
   private say(text: string) {
     this.status.textContent = text;
+    announce(text);
   }
 
   /** Soubor › Větve › Větve… */
@@ -402,6 +405,7 @@ export class BranchView {
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
     this.source = { project: branch, name: link.name, key };
     this.plan = plan;
+    this.sumSaid = '';
     this.choices = new Map();
     if (this.el.open) this.el.close();
     this.drawPreview();
@@ -420,8 +424,10 @@ export class BranchView {
     head.append(title);
     d.append(head);
     const sum = h('p', 'mrg-summary');
-    sum.setAttribute('role', 'status');
     sum.textContent = `Scénář: ${itemsSummary(plan.items)}.`;
+    // Drawn anew after every choice: what the choice changed is said (#598), never the opening state.
+    if (this.sumSaid && this.sumSaid !== sum.textContent) announce(sum.textContent);
+    this.sumSaid = sum.textContent;
     d.append(sum);
     // The other parts: merged as they are – and how they go back (Q1 B of the owner, 2026-12-22).
     const other = h('p', 'mrg-other');

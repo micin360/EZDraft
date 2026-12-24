@@ -5,6 +5,7 @@
  *
  * The dialog only collects and checks the options; the export itself is the caller's (`run`).
  */
+import { announce } from './announce';
 import type { PageSize } from './types';
 import {
   cleanExportOptions,
@@ -152,6 +153,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
     pagesInput.setCustomValidity(msg);
     pagesError.textContent = msg;
     pagesError.hidden = !msg;
+    announce(msg, { urgent: true });
     if (msg) pagesInput.setAttribute('aria-invalid', 'true');
     else pagesInput.removeAttribute('aria-invalid');
   }

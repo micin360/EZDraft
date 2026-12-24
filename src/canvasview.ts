@@ -10,6 +10,7 @@
  * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
  * changed. One SVG layer under the cards draws the causal links of stage 2 (D-111).
  */
+import { LiveLine } from './announce';
 import { shortcutLetter } from './keys';
 import { Beat, BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
@@ -242,7 +243,7 @@ export class CanvasView {
   /** Bar of the locked canvas (D-090 (4)). */
   private lockEl: HTMLElement;
   private emptyEl: HTMLElement;
-  private live: HTMLElement;
+  private live: LiveLine;
   private cards = new Map<string, CardNode>();
   private bandsSig = '';
   private lay: Layout | null = null;
@@ -282,12 +283,10 @@ export class CanvasView {
     this.hintEl = h('div', 'cv-hint');
     this.hintEl.hidden = true;
     this.lockEl = h('div', 'cv-lock');
-    this.lockEl.setAttribute('role', 'status');
     this.lockEl.hidden = true;
     this.emptyEl = h('div', 'cv-empty');
     this.emptyEl.hidden = true;
-    this.live = h('div', 'cv-live');
-    this.live.setAttribute('aria-live', 'polite');
+    this.live = new LiveLine('cv-live');
 
     // Floating controls (D-058)
     this.hud = h('div', 'cv-hud');
@@ -318,7 +317,7 @@ export class CanvasView {
     this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn, this.moreBtn);
     this.helpEl = this.buildHelp();
 
-    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.laneTip, this.live);
+    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.laneTip, this.live.el);
 
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
@@ -1399,7 +1398,7 @@ export class CanvasView {
       if (was) this.say('Plátno je odemčené.');
       return;
     }
-    // Locked: said too – a status region filled while it appears is often not read.
+    // Locked: said too (the bar is no live region: one that appears with its text is not read).
     if (!was) this.say(lock.text);
     this.lockEl.replaceChildren(h('span', 'cv-lock-text', lock.text));
     if (lock.action) {

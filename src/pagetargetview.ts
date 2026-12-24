@@ -3,6 +3,7 @@
  * automaticky“ and „Obnovit standard“. Every change is one step of Zpět / Znovu (the host records it);
  * the logic is in pagelayout.ts. Not modal for the data: the numbers follow the script while it is open.
  */
+import { announce } from './announce';
 import {
   describeGeometry,
   fitLayout,
@@ -84,7 +85,7 @@ export class PageTargetView {
           <button type="button" class="btn" data-act="set">Nastavit cíl</button>
           <button type="button" class="btn" data-act="clear">Zrušit cíl</button>
         </div>
-        <p id="pt-err" class="pt-err" role="alert" hidden></p>
+        <p id="pt-err" class="pt-err" hidden></p>
         <p class="pt-layout"></p>
         <p class="muted small">Přizpůsobení mírně mění jen horní okraj (0,75–1,25″), dolní okraj (0,5–1,25″) a řádkování (5,7–6,3 řádku na palec, ± 5 %); šířky prvků, zalomení řádků ani písmo se nemění. Platí pro editor, tisk a PDF, Sides, osnovu, statistiky i osminy v natáčecím plánu; stopáž se počítá podle standardních stran.</p>
         <div class="dlg-actions">
@@ -196,6 +197,7 @@ export class PageTargetView {
     if (!Number.isInteger(n) || n < 1 || n > TARGET_MAX) {
       this.err.textContent = `Zadejte celé číslo od 1 do ${TARGET_MAX}.`;
       this.err.hidden = false;
+      announce(this.err.textContent, { urgent: true });
       this.input.setAttribute('aria-invalid', 'true');
       return;
     }

@@ -9,6 +9,7 @@
  * and „Napsat e-mail“ opens the inviter's mail program (nothing is sent by the app).
  * #588: the list follows the server while the dialog is open (`live`); until it is known nothing is claimed.
  */
+import { announce } from '../announce';
 import { stripInvisible } from '../shorttext';
 import { AFTER_WRITE_MS, type NotKnown } from './linkview';
 import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
@@ -102,7 +103,6 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
   say.setAttribute('role', 'alert');
   const undo = h('div', 'people-undo');
   undo.hidden = true;
-  undo.setAttribute('role', 'status');
   const state = h('p', 'muted small share-state');
   state.setAttribute('role', 'status');
   let busy = false;
@@ -155,6 +155,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       // Put back = invited again: only the person accepts (D-191).
       else if (statusOf(p) !== 'pending') say.textContent = `${p.email} dostal(a) novou pozvánku – projekt uvidí, až ji přijme.`;
     });
+    announce(undo.textContent ?? '');
     undo.append(back);
     undo.hidden = false;
     back.focus();

@@ -3,6 +3,7 @@
  * (in the computer or on Google Drive), open projects from Documents/AIDraft, Google Drive,
  * projects shared with me and other recent files.
  */
+import { announce } from './announce';
 import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo, Invitation } from './cloud/firestore';
@@ -179,6 +180,7 @@ export class ProjectsHub {
   private recoveryNote: string | null = null;
   /** Messages shown in a backup's card (by id) until the list is drawn again. */
   private backupMsg = new Map<string, string>();
+  private msgSaid = new Map<string, string>();
   /** A backup action is running (the cards' buttons are disabled). */
   private backupBusy = false;
   /** Every read of the backup list: only the newest result is shown (#67). */
@@ -631,6 +633,7 @@ export class ProjectsHub {
     const lists = this.body.querySelector<HTMLElement>('.hub-lists');
     if (!lists) return;
     this.answerBtns.clear();
+    this.sayMsgs();
     const c = this.host.cloud;
     const store = this.host.store;
     const out: HTMLElement[] = [];
@@ -914,7 +917,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(b.id);
     if (msg) {
       const p = h('p', 'hub-error small', msg);
-      p.setAttribute('role', 'alert');
       card.append(p);
     }
     const actions = h('div', 'hub-backup-actions');
@@ -975,7 +977,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(id);
     if (msg) {
       const p = h('p', 'hub-error small', msg);
-      p.setAttribute('role', 'alert');
       card.append(p);
     }
     const actions = h('div', 'hub-backup-actions');
@@ -1261,10 +1262,21 @@ export class ProjectsHub {
       body.append(img);
     } else {
       const miss = h('p', 'small hub-dthumb-missing', value === null ? 'Uložená verze už tu není.' : 'Obrázek nejde zobrazit (není to podporovaný obrázek).');
-      miss.setAttribute('role', 'status');
       body.append(miss);
+      announce(miss.textContent ?? '');
     }
     b.setAttribute('aria-expanded', 'true');
+  }
+
+  private clearMsgs() {
+    this.backupMsg.clear();
+    this.msgSaid.clear();
+  }
+
+  /** The cards' messages for screen readers: each one once – the cards are drawn anew at every change (#598). */
+  private sayMsgs() {
+    for (const [id, m] of this.backupMsg) if (this.msgSaid.get(id) !== m) announce(m, { urgent: true });
+    this.msgSaid = new Map(this.backupMsg);
   }
 
   private note(id: string, m: string | null) {
@@ -1275,7 +1287,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(id);
     if (!msg) return;
     const p = h('p', 'hub-error small', msg);
-    p.setAttribute('role', 'alert');
     card.append(p);
   }
 
@@ -1310,7 +1321,7 @@ export class ProjectsHub {
   private async recoveryAction(id: string, run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     this.recoveryNote = null;
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
@@ -1341,7 +1352,7 @@ export class ProjectsHub {
   private async rescuedAction(id: string, run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1399,7 +1410,7 @@ export class ProjectsHub {
   private async backupAction(id: string, act: 'restore' | 'download' | 'discard', run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1456,7 +1467,7 @@ export class ProjectsHub {
   private async recheckRestore(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
     ++this.backupsGen;
     const next = await this.host.backups().catch(() => null);
@@ -1486,7 +1497,7 @@ export class ProjectsHub {
   private async recheckDiscard(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
     const ids = this.backups.map((x) => x.id);
     ++this.backupsGen;

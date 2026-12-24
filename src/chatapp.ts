@@ -4,6 +4,7 @@
  * the chat and the writing reminder. main.ts gives what it owns (the project, read-only, the account, the
  * editor's history for the project option, opening places); everything else is here.
  */
+import { announce } from './announce';
 import type { StepSide } from './editor';
 import { getAuthor, setAuthor } from './identity';
 import { registerCommands } from './commands';
@@ -571,7 +572,8 @@ export class ChatApp {
     this.reminderBar?.remove();
     const bar = (this.reminderBar = document.createElement('div'));
     bar.className = 'reminder-bar';
-    bar.setAttribute('role', 'status');
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Připomínka psaní');
     const p = document.createElement('span');
     p.textContent = text;
     const btn = (label: string, fn: () => void, cls = 'btn') => {
@@ -593,6 +595,7 @@ export class ChatApp {
       btn('Zavřít', () => undefined),
     );
     document.body.append(bar);
+    announce(text);
   }
 
   // ------------------------------------------------------------------ menus and the palette

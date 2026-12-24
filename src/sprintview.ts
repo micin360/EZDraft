@@ -11,6 +11,7 @@
  * taken by a window started next: the one that opens its project (#532), else the first one after a while –
  * without counting that window's project; the history is one for the device (`storage` events keep it current).
  */
+import { announce } from './announce';
 import {
   activeMs,
   addRecord,
@@ -195,7 +196,7 @@ export class SprintView {
             <label class="sp-field"><input type="number" name="words" min="1" max="${WORDS_MAX}" step="1" inputmode="numeric" aria-label="Cíl sprintu – počet slov" aria-describedby="sp-err"> slov</label>
             <button type="button" class="btn" data-act="words">Spustit</button>
           </div>
-          <p id="sp-err" class="sp-err" role="alert" hidden></p>
+          <p id="sp-err" class="sp-err" hidden></p>
           <p class="muted small">Počítají se slova a strany přibylé ve scénáři od začátku sprintu (smazané se odečtou). Sprint a historie zůstávají jen v tomto zařízení, do projektu se neukládají.</p>
         </div>
         <label class="sp-pref"><input type="checkbox" name="liveWords"> Zobrazovat počet slov ve stavové liště</label>
@@ -813,6 +814,7 @@ export class SprintView {
     const e = this.dlg.querySelector<HTMLElement>('.sp-err')!;
     e.textContent = msg;
     e.hidden = !msg;
+    announce(msg, { urgent: true });
     if (!msg) for (const n of ['minutes', 'words'] as const) this.field(n).removeAttribute('aria-invalid');
   }
 

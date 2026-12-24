@@ -4,6 +4,7 @@
  * project's own statuses (name + colour, order). Every change is one step of the editor's Zpět / Znovu (the
  * host records it, as the colours' – D-147); a text is committed when its field is left or Enter is pressed.
  */
+import { showNote } from './announce';
 import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { shortcutLetter } from './keys';
 import type { Project } from './types';
@@ -105,7 +106,6 @@ export class WorkView {
     const t = h('h2', '', 'Úkoly a stavy');
     t.id = 'dlg-work-title';
     this.lock = h('p', 'colors-lock');
-    this.lock.setAttribute('role', 'status');
     this.lock.hidden = true;
     this.body = h('div', 'wk-body');
     const actions = h('div', 'dlg-actions');
@@ -184,9 +184,9 @@ export class WorkView {
     this.body.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus();
   }
 
-  private menu(anchor: HTMLElement, items: MenuItem[]) {
+  private menu(anchor: HTMLElement, label: string, items: MenuItem[]) {
     const r = anchor.getBoundingClientRect();
-    showContextMenu(r.left, r.bottom + 4, items, { opener: anchor });
+    showContextMenu(r.left, r.bottom + 4, items, { opener: anchor, label });
   }
 
   private render(force = false) {
@@ -203,8 +203,7 @@ export class WorkView {
     }
     this.shown = sig;
     const why = this.host.locked();
-    this.lock.hidden = !why;
-    this.lock.textContent = why ?? '';
+    showNote(this.lock, why);
     const focusKey = active && this.body.contains(active) ? active.dataset.key : undefined;
     const ro = this.ro();
 
@@ -214,6 +213,7 @@ export class WorkView {
     const st = statusOf(w, sm?.s);
     const stBtn = menuButton(btn('btn small-btn wk-pick', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav scénáře'));
     stBtn.dataset.key = 'script-status';
+    stBtn.setAttribute('aria-label', `Stav: ${st ? statusName(st) : 'Bez stavu'}`);
     if (st) {
       stBtn.classList.add('wk-has-status');
       stBtn.style.setProperty('--c', st.color);
@@ -222,6 +222,7 @@ export class WorkView {
     stBtn.addEventListener('click', () =>
       this.menu(
         stBtn,
+        'Stav scénáře',
         statusItems(this.host.ui, sm?.s, (c) => {
           // A suggested status is added in the same step as the mark (one Zpět).
           let id = '';
@@ -237,8 +238,9 @@ export class WorkView {
     );
     const aBtn = menuButton(btn('btn small-btn wk-pick', `${sm?.a ? personLabel(sm.a, me) : 'Nikomu'} ▾`, 'Komu je scénář přiřazený'));
     aBtn.dataset.key = 'script-assign';
+    aBtn.setAttribute('aria-label', `Přiřazeno: ${sm?.a ? personLabel(sm.a, me) : 'Nikomu'}`);
     aBtn.disabled = ro;
-    aBtn.addEventListener('click', () => this.menu(aBtn, assignItems(this.host.ui, sm?.a, (x) => this.edit((y) => setWorkMark(y, SCRIPT_KEY, { a: x }), x ? `Scénář přiřazen: ${x.n}.` : 'Přiřazení scénáře zrušeno.'))));
+    aBtn.addEventListener('click', () => this.menu(aBtn, 'Přiřazeno', assignItems(this.host.ui, sm?.a, (x) => this.edit((y) => setWorkMark(y, SCRIPT_KEY, { a: x }), x ? `Scénář přiřazen: ${x.n}.` : 'Přiřazení scénáře zrušeno.'))));
     head.append(h('span', 'wk-label', 'Scénář:'), h('span', 'muted small', 'stav'), stBtn, h('span', 'muted small', 'přiřazeno'), aBtn);
 
     // Tabs
@@ -340,8 +342,9 @@ export class WorkView {
       const who = menuButton(btn('btn small-btn wk-pick', `${t.a ? personLabel(t.a, me) : 'Nikomu'} ▾`, 'Komu je úkol přiřazený'));
       if (isMine(t.a, me)) who.classList.add('mine');
       who.dataset.key = `who-${t.id}`;
+      who.setAttribute('aria-label', `Přiřazeno: ${t.a ? personLabel(t.a, me) : 'Nikomu'}`);
       who.disabled = ro;
-      who.addEventListener('click', () => this.menu(who, assignItems(this.host.ui, t.a, (x) => this.edit((y) => editTask(y, t.id, { a: x }), x ? `Úkol přiřazen: ${x.n}.` : 'Přiřazení úkolu zrušeno.'))));
+      who.addEventListener('click', () => this.menu(who, 'Přiřazeno', assignItems(this.host.ui, t.a, (x) => this.edit((y) => editTask(y, t.id, { a: x }), x ? `Úkol přiřazen: ${x.n}.` : 'Přiřazení úkolu zrušeno.'))));
       const due = h('input', 'hub-input wk-due');
       due.type = 'date';
       due.value = t.due ?? '';
@@ -353,7 +356,7 @@ export class WorkView {
       const refName = t.ref ? this.host.refName(t.ref) : '';
       const ref = menuButton(btn('btn small-btn wk-pick', t.ref ? `→ ${refName || 'smazané'} ▾` : 'Odkaz ▾', 'Na co úkol odkazuje (scéna nebo kartička)'));
       ref.dataset.key = `ref-${t.id}`;
-      ref.addEventListener('click', () => this.menu(ref, this.refItems(t.id, t.ref, ro)));
+      ref.addEventListener('click', () => this.menu(ref, 'Odkaz úkolu', this.refItems(t.id, t.ref, ro)));
       const up = btn('btn small-btn', '↑', 'Posunout výš');
       up.dataset.key = `up-${t.id}`;
       const down = btn('btn small-btn', '↓', 'Posunout níž');
@@ -377,7 +380,6 @@ export class WorkView {
       list.append(li);
     }
     const count = h('p', 'muted small wk-count', shown.length ? `${tasksWord(shown.length)}${shown.length !== w.tasks.length ? ` z ${w.tasks.length}` : ''}` : w.tasks.length ? 'Filtru neodpovídá žádný úkol.' : 'Zatím žádné úkoly.');
-    count.setAttribute('role', 'status');
     panel.append(add, seg, count, list);
   }
 

@@ -9,6 +9,7 @@
  *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
+import { announce } from '../announce';
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
 import { groupMarks } from '../textmarks';
@@ -240,6 +241,8 @@ export class CloudController {
   private dataTimer = 0;
   private status: 'online' | 'offline' | 'error' = 'online';
   private statusMsg = '';
+  /** The error said last to screen readers. */
+  private errorSaid = '';
   /** Technical detail of the status (shown as a tooltip). */
   private statusDetail = '';
   /** Why the last read of collaborators' changes failed; null when it succeeded (cleared by the next successful read). */
@@ -1764,6 +1767,12 @@ export class CloudController {
     this.statusMsg = message ?? '';
     this.statusDetail = detail ?? '';
     this.renderStatus();
+    // An error of the shared project: said once, until it is online again (#598).
+    if (s === 'online') this.errorSaid = '';
+    else if (s === 'error' && this.info && this.statusMsg !== this.errorSaid) {
+      this.errorSaid = this.statusMsg;
+      announce(`Sdílený projekt – chyba: ${this.statusMsg}`, { urgent: true });
+    }
   }
 
   /** Edits of the open shared project this device has not sent yet (this account's, #559). */
