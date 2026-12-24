@@ -20,7 +20,8 @@ for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
   t.alert = (m: unknown) => void alerts.push(String(m));
   t.confirm = () => true;
 }
-// Loaded only now: Dexie takes the window's IndexedDB when it is loaded.
+// fake-indexeddb gives it to the window only; Dexie takes the global one when it is loaded (so the app only now).
+for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 const { SyncEngine } = await import('../src/cloud/engine');
 const { connectivity } = await import('../src/local/connectivity');
 const { putDoc, shareKey } = await import('../src/local/db');
