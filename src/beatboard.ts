@@ -588,13 +588,18 @@ export class BeatBoard {
     if (this.visible) this.render();
   }
 
+  /** Why and what to do is in the bar of the canvas: only there above, elsewhere the way to it (#598). */
+  private lockedText(what = 'Plátno') {
+    return `${what} je zatím zamčené – ${this.mode === 'canvas' ? 'podrobnosti v pruhu nahoře' : 'proč a co s tím, najdete v zobrazení Plátno'}.`;
+  }
+
   private lockedAt = 0;
   private lockedAttempt() {
     // Once per 4 s – a held arrow key or a drag must not repeat it over and over.
     const now = Date.now();
     if (now - this.lockedAt < 4000) return;
     this.lockedAt = now;
-    this.showNotice('Plátno je zatím zamčené – podrobnosti v pruhu nahoře.');
+    this.showNotice(this.lockedText());
   }
 
   /** Entries of the canvas (positions, types, links): frozen while it is locked. */
@@ -3161,7 +3166,7 @@ export class BeatBoard {
       b.setAttribute('aria-label', CARD_TYPE_LABELS[t]); // the visible word (#130); the key in the tooltip
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
-      if (this.canvasLock) b.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (this.canvasLock && !this.readOnly) b.title = this.lockedText(); // (read-only: no bar on the canvas)
       b.addEventListener('click', () => this.setTypes(ids, t));
       group.append(b);
     });
@@ -3528,7 +3533,7 @@ export class BeatBoard {
       const ok = btn('btn small-btn', '+ Další scéna');
       const full = more.length >= SCENE_LIST_MAX;
       add.disabled = ok.disabled = locked || full || add.options.length <= 1;
-      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (locked) ok.title = this.lockedText();
       else if (full) ok.title = `Kartička může mít nejvýš ${SCENE_LIST_MAX} dalších scén.`;
       ok.addEventListener('click', () => {
         const id = add.value;
@@ -3594,7 +3599,7 @@ export class BeatBoard {
     });
     followProject(inp, () => (this.beat(beatId) ? chronoLabel(this.data, beatId) : undefined));
     sec.append(this.field('Štítek v ději', inp));
-    if (locked && !ro) sec.append(h('p', 'muted small', 'Pořadí v ději je zatím zamčené – podrobnosti v pruhu nahoře.'));
+    if (locked && !ro) sec.append(h('p', 'muted small', this.lockedText('Pořadí v ději')));
     return sec;
   }
 
@@ -4284,7 +4289,7 @@ export class BeatBoard {
       b.dataset.tagKey = tagKey;
       b.setAttribute('aria-label', `${field}: ${label.replace(' ▾', '')}`); // „Bez stavu“ alone doesn't say of what (#598)
       b.disabled = this.readOnly;
-      if (locked) b.title = `${title}\nPlátno je zatím zamčené – podrobnosti v pruhu nahoře.`;
+      if (locked && !this.readOnly) b.title = `${title}\n${this.lockedText()}`;
       b.addEventListener('click', () => {
         if (locked) return this.lockedAttempt();
         const r = b.getBoundingClientRect();
@@ -4387,7 +4392,7 @@ export class BeatBoard {
     if (!b) return sec;
     const ro = this.readOnly;
     const locked = !!this.canvasLock;
-    const lockNote = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+    const lockNote = this.lockedText();
     const t = tagsOf(this.data, beatId) ?? {};
     const chipOf = (label: string, color: string | null, remove: (() => void) | null, removeName: string, key: string) => {
       const chip = h('span', 'bb-tag-chip');
@@ -4452,7 +4457,7 @@ export class BeatBoard {
       bt.dataset.tagKey = `v:${v}`;
       if (v) bt.dataset.v = v;
       bt.disabled = ro;
-      if (locked) bt.title = `${bt.title}\n${lockNote}`;
+      if (locked && !ro) bt.title = `${bt.title}\n${lockNote}`;
       bt.addEventListener('click', () => {
         if (!on) this.setValues([beatId], v);
       });
@@ -4467,7 +4472,7 @@ export class BeatBoard {
     for (const r of STORY_ROLES) role.append(new Option(r.label, r.id, false, r.id === t.r));
     if (t.r && !STORY_ROLES.some((r) => r.id === t.r)) role.append(new Option(roleLabel(t.r), t.r, false, true));
     role.disabled = ro;
-    if (locked) role.title = lockNote;
+    if (locked && !ro) role.title = lockNote;
     role.addEventListener('change', () => {
       if (!this.tagEdit((d) => setRole(d, beatId, role.value), `Strukturní role: ${roleLabel(role.value).toLowerCase() || 'žádná'}.`, 'role')) role.value = tagsOf(this.data, beatId)?.r ?? '';
     });
@@ -4620,7 +4625,7 @@ export class BeatBoard {
       to.addEventListener('focus', fill); // kept while all around it was drawn again: the cards there are now
       const ok = btn('btn small-btn', 'Přidat vazbu');
       kind.disabled = to.disabled = ok.disabled = locked;
-      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      if (locked) ok.title = this.lockedText();
       ok.addEventListener('click', () => {
         if (!to.value) return to.focus();
         const k = kind.value as LinkKind;
@@ -5227,13 +5232,14 @@ export class BeatBoard {
   /**
    * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its content when the menu offering it
    * opened: a card or a scene a collaborator added, or a card they wrote into since, never goes unseen (#575).
+   * `say` = where a refusal is said.
    */
-  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
-    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
+  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>, say = (text: string) => this.showNotice(text)) {
+    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return say('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
-    if (this.readOnly) return this.showNotice(NOW_READONLY); // since its menu opened
-    if (!this.lane(id)) return this.showNotice('Linku mezitím smazal kolega.');
-    if (moveTo && !this.lane(moveTo)) return this.showNotice('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
+    if (this.readOnly) return say(NOW_READONLY); // since its menu opened
+    if (!this.lane(id)) return say('Linku mezitím smazal kolega.');
+    if (moveTo && !this.lane(moveTo)) return say('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
     if (this.data.lanes.length <= 1 || moveTo === id) return;
     this.record();
     // Its cards placed by hand on the canvas go with them into the target's band, as with a new line
@@ -5258,7 +5264,7 @@ export class BeatBoard {
    * without asking). Moving takes both along (the scenes through the line's aliases); deleting deletes the
    * cards, the scenes keep their text and show no line. One undo step either way.
    */
-  private laneDeleteItems(id: string): MenuItem[] | null {
+  private laneDeleteItems(id: string, say?: (text: string) => void): MenuItem[] | null {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
     const scenes = this.sceneCount(id);
     if (!count && !scenes) return null;
@@ -5267,13 +5273,13 @@ export class BeatBoard {
     return [
       ...this.data.lanes
         .filter((x) => x.id !== id)
-        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
+        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id, undefined, say) })),
       { separator: true, label: '' },
       {
         label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
         hint: scenes ? 'scény zůstanou bez linky' : undefined,
         danger: true,
-        action: () => this.dropLane(id, null, seen),
+        action: () => this.dropLane(id, null, seen, say),
       },
     ];
   }
@@ -5313,9 +5319,12 @@ export class BeatBoard {
     this.setLane([beatId], laneId);
   }
 
-  /** Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. */
-  lineDeleteMenu(id: string): MenuItem[] | null {
-    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id);
+  /**
+   * Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. `say` =
+   * the caller says a refusal in its own view (said here too, it would be read twice – #598).
+   */
+  lineDeleteMenu(id: string, say?: (text: string) => void): MenuItem[] | null {
+    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id, say);
   }
 
   /** Deletes a line (nothing in it, or after `lineDeleteMenu`); false = refused (the last line, read-only). */

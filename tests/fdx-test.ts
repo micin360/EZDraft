@@ -231,8 +231,8 @@ const xmlOf = (nums: string[]) =>
   const rt = (m: Partial<ReturnType<typeof emptyMeta>>) => parseFdx(toFdx({ ...emptyMeta(), ...m }, [{ id: 's', type: 'scene', text: 'INT. A' }])).meta;
   eq('no title, author only: no title invented', rt({ author: 'Petr' }), { credit: 'Scénář', author: 'Petr' });
   eq('no author, a source: the source stays the source', rt({ title: 'Dům', source: 'Podle povídky' }), { title: 'Dům', credit: 'Scénář', source: 'Podle povídky' });
-  eq('no credit: title and author', rt({ title: 'Dům', credit: '', author: 'Petr' }), { title: 'Dům', author: 'Petr' });
-  eq('a title starting with "By" stays a title', rt({ title: 'By the Sea', credit: '' }), { title: 'By the Sea' });
+  eq('no credit: title and author', rt({ title: 'Dům', credit: '', author: 'Petr' }), { title: 'Dům', author: 'Petr', credit: '' });
+  eq('a title starting with "By" stays a title', rt({ title: 'By the Sea', credit: '' }), { title: 'By the Sea', credit: '' });
   eq('plural of the note', [importNote({ meta: {}, blocks: [], sceneLock: null, numbered: 0, scenes: 0, unknown: 3 }), importNote({ meta: {}, blocks: [], sceneLock: null, numbered: 0, scenes: 0, unknown: 7 })], ['3 odstavce neznámého typu jsou ve scénáři jako akce.', '7 odstavců neznámého typu je ve scénáři jako akce.']);
   throws('too many elements', () => parseXml('<r>' + '<a/>'.repeat(FDX_LIMITS.nodes) + '</r>'), 'příliš mnoho prvků');
   throws('too many paragraphs', () => parseFdx('<FinalDraft><Content>' + '<Paragraph/>'.repeat(FDX_LIMITS.paragraphs + 1) + '</Content></FinalDraft>'), 'příliš mnoho odstavců');
@@ -468,13 +468,64 @@ const xmlOf = (nums: string[]) =>
   const over = page({ ...full, contact: names(70, 'Řádek') });
   eq('#622: longer than a page – no text lost, no empty lines but one', [over.filter((r) => /^Řádek/.test(r.text)).length, over.filter((r) => !r.text).length], [70, 1]);
 
-  // Read back: the same as from the lines with text alone.
-  const lean = (x: string) => x.replace(/ {6}<Paragraph [^>]*>(?:(?!<\/Paragraph>).)*<Text><\/Text><\/Paragraph>\n/g, '');
-  for (const [name, m] of [['full', full], ['no title', { author: 'Eva' }], ['contacts only', { credit: '', contact: 'Praha\n123' }], ['long', { ...full, contact: names(25, 'Řádek') }]] as const) {
-    const x = xmlOf(m);
-    eq(`#622: read back the same as without the empty paragraphs (${name})`, [x.length > lean(x).length, parseFdx(x).meta], [true, parseFdx(lean(x)).meta]);
+  // ---- read back into the same fields (#627, D-223)
+  const ORDER = ['title', 'subtitle', 'credit', 'author', 'source', 'draftDate', 'contact', 'contactR'] as const;
+  const fields = (m: Partial<ReturnType<typeof emptyMeta>>) => ORDER.map((k) => m[k] ?? '');
+  // As „Importovat scénář…“ does it: over the meta of a new project.
+  const back = (m: Partial<ReturnType<typeof emptyMeta>>) => fields({ ...emptyMeta(), ...parseFdx(xmlOf(m)).meta });
+  const same = (name: string, m: Partial<ReturnType<typeof emptyMeta>>) => eq(`#627: ${name}`, back(m), fields({ ...emptyMeta(), ...m }));
+  same('the whole title page there and back', full);
+  same('contacts, authors and a source of more lines', { ...full, author: 'Eva Malá\nIvo Velký', source: 'Podle povídky\nJana Nového', contact: 'Eva Malá\n\nPraha\neva@example.com', contactR: 'Agentura Potok\n\nDlouhá 1\n+420 123 456 789' });
+  same('a right contact with an empty line inside, no date', { ...full, contactR: 'Agentura Potok\n\nPraha', draftDate: '' });
+  eq('#627: a date that does not read as one stays in the right contact', back({ ...full, draftDate: 'pro Evu' }).slice(5), ['', 'Praha\n123', 'Agentura\n\npro Evu']);
+  eq('#627: no credit, two lines under the title: a source only when it reads as one', [back({ ...full, credit: '', subtitle: '' }).slice(0, 5), back({ ...full, credit: '', source: '' }).slice(0, 5)], [['Dům', '', '', 'Eva', 'Podle povídky'], ['Dům', 'Drama', '', 'Eva', '']]);
+  same('a right contact alone is no date', { ...full, contactR: 'Agentura', draftDate: '' });
+  same('a right contact whose last line is a date', { ...full, contactR: 'Agentura\n1. 2. 2026', draftDate: '' });
+  same('a date alone', { ...full, contactR: '', draftDate: 'prosinec 2026' });
+  same('a credit in other words', { ...full, credit: 'Napsala a nakreslila' });
+  same('…and no subtitle: known by the empty lines above it', { ...full, subtitle: '', credit: 'Napsala a nakreslila', source: '' });
+  same('the title moved up, no credit: the first line is the title', { title: 'Dům', credit: '', source: 'Podle povídky', contact: names(36, 'Řádek') });
+  same('a subtitle that starts like a credit or a source', { ...full, subtitle: 'Podle skutečných událostí' });
+  same('no title', { ...full, title: '' });
+  same('a long contact, the title moved up', { ...full, contact: names(25, 'Řádek') });
+  same('a page too full for empty lines', { ...full, author: names(10, 'Autor'), contact: names(30, 'Řádek') });
+  same('longer than a page', { ...full, contact: names(70, 'Řádek') });
+  same('too full, no credit and no title page fields but a title and authors', { title: 'Dům', credit: '', author: names(60, 'Autor') });
+  same('longer than a page: a source of two lines, a title that reads as a credit', { ...full, title: 'Autorka', subtitle: '', credit: 'Napsala', source: 'Podle povídky\nJana Nového', contact: names(70, 'Řádek') });
+  same('the title moved up, no title: the credit is no title', { author: 'Eva', contact: names(36, 'Řádek') });
+  eq('#627: a title of two lines (one line after the import), two authors', back({ title: 'Balada\no mlýně', author: 'Eva Malá\nIvo Velký' }).slice(0, 5), ['Balada o mlýně', '', 'Scénář', 'Eva Malá\nIvo Velký', '']);
+  // Every choice of filled fields. Without a credit nothing in the file says which field one line under the title is.
+  const wrong: string[] = [];
+  let tried = 0;
+  for (let mask = 1; mask < 256; mask++) {
+    const m = { ...emptyMeta(), credit: '', ...Object.fromEntries(ORDER.flatMap((k, i) => (mask & (1 << i) ? [[k, k === 'credit' ? 'Napsala' : full[k]]] : []))) };
+    if (!m.credit && m.subtitle && !m.author) continue;
+    if (!xmlOf(m).includes('<TitlePage>')) continue;
+    tried++;
+    if (JSON.stringify(back(m)) !== JSON.stringify(fields(m))) wrong.push(ORDER.filter((k) => m[k]).join('+'));
   }
-  eq('#622: read back word for word', [parseFdx(xmlOf({ title: 'Dům & <syn>', author: 'Eva', draftDate: '1. 2. 2026', contact: 'Praha\n\n123' })).meta], [{ title: 'Dům & <syn>', credit: 'Scénář', author: 'Eva', draftDate: '1. 2. 2026', contact: 'Praha\n123' }]);
+  eq('#627: every choice of filled fields', [tried, wrong], [222, []]);
+  // The same on a page that moves the title up, and on one with no room for empty lines.
+  for (const n of [36, 70]) {
+    const bad: string[] = [];
+    for (let mask = 0; mask < 32; mask++) {
+      const m = { ...emptyMeta(), title: 'Dům', credit: 'Napsala', contact: names(n, 'Řádek'), ...Object.fromEntries((['subtitle', 'author', 'source', 'draftDate', 'contactR'] as const).flatMap((k, i) => (mask & (1 << i) ? [[k, full[k]]] : []))) };
+      if (JSON.stringify(back(m)) !== JSON.stringify(fields(m))) bad.push(ORDER.filter((k) => m[k]).join('+'));
+    }
+    eq(`#627: every choice of fields beside a contact of ${n} lines`, bad, []);
+  }
+  eq('#627: a subtitle with no credit and no author – read as the author', back({ title: 'Dům', subtitle: 'Drama', credit: '' }), ['Dům', '', '', 'Drama', '', '', '', '']);
+
+  // Files of other programs: the empty lines and the alignment decide.
+  const tp = (...ls: [string, string][]) => parseFdx(`<FinalDraft><Content/><TitlePage><Content>${ls.map(([a, t]) => `<Paragraph Alignment="${a}"><Text>${xmlText(t)}</Text></Paragraph>`).join('')}</Content></TitlePage></FinalDraft>`).meta;
+  const C = 'Center';
+  const R = 'Right';
+  eq('#627: a subtitle under an empty line', tp([C, 'Balada'], [C, 'o mlýně'], [C, ''], [C, 'Drama'], [C, 'z hor'], [C, ''], [C, 'Written by'], [C, ''], [C, 'Olga']), { title: 'Balada o mlýně', subtitle: 'Drama z hor', credit: 'Written by', author: 'Olga' });
+  eq('#627: the right block, the date in it', tp([C, 'Mlýn'], [C, 'by'], [C, 'Olga'], ['Left', 'olga@example.com'], [R, 'Agentura Potok'], [R, 'May 5, 2026'], [R, 'Praha']), { title: 'Mlýn', credit: 'by', author: 'Olga', draftDate: 'May 5, 2026', contact: 'olga@example.com', contactR: 'Agentura Potok\nPraha' });
+  eq('#627: a right text above the title that is no date – in the contact', tp([R, 'Studio Potok'], [C, 'Mlýn'], [C, 'by'], [C, 'Olga'], [R, 'Agentura']), { title: 'Mlýn', credit: 'by', author: 'Olga', contact: 'Studio Potok', contactR: 'Agentura' });
+  eq('#627: the same without a credit line', tp([R, 'Studio Potok'], [C, 'Mlýn'], [C, 'Olga'], [R, 'Agentura']), { title: 'Mlýn', author: 'Olga', contact: 'Studio Potok', contactR: 'Agentura' });
+  eq('#627: what reads as a date', ['5. května 2026', 'December 2026', '2026', 'Final', 'First Draft', 'Druhá verze', 'Shooting Script', '12/2026', 'Blue Revisions', 'Rev. 3', 'Draft, May 2026', 'Second Draft – 5/5/2026', '3. verze – květen 2026', 'Agentura', 'Májová 2026', 'Dům 1984', 'Draft House Productions'].map((d) => tp([C, 'Mlýn'], [R, d]).draftDate ?? '–'), ['5. května 2026', 'December 2026', '2026', 'Final', 'First Draft', 'Druhá verze', 'Shooting Script', '12/2026', 'Blue Revisions', 'Rev. 3', 'Draft, May 2026', 'Second Draft – 5/5/2026', '3. verze – květen 2026', '–', '–', '–', '–']);
+  eq('#622: read back word for word', [parseFdx(xmlOf({ title: 'Dům & <syn>', author: 'Eva', draftDate: '1. 2. 2026', contact: 'Praha\n\n123' })).meta], [{ title: 'Dům & <syn>', credit: 'Scénář', author: 'Eva', draftDate: '1. 2. 2026', contact: 'Praha\n\n123' }]);
   eq('#622: an empty title page still not written', ['', '  '].map((t) => xmlOf({ title: t, contact: t }).includes('TitlePage')), [false, false]);
 }
 
