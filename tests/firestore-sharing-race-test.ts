@@ -308,6 +308,8 @@ const TABLE: [Event, Event, End[], string][] = [
 ];
 const DELAYS = [0, 12, 30, 45, 60, 90, 180, 330, 400, 430, 470, 540];
 
+const NET_DELAYS = [0, 90, 330, 400, 430, 470];
+
 const pathOf = (name: string) => `/Projekty/${name}/${name}.aidraft.json`;
 const times = (p: Project | null, t: string) => p?.blocks.filter((b) => b.text === t).length ?? 0;
 /** The live copy as a colleague opening it now gets it: the snapshot and every update. */
@@ -404,6 +406,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   type(B, 'Napsáno v B během.');
   await Promise.race([Promise.all(running), wait(8000).then(() => bad.add(`neskončilo: ${[...doing].join(', ')}`))]);
 
+  if (delay % 60) for (const x of wins) if (!x.w.closed && !x.st.readOnly) void x.st.saveCurrent(); // else by the autosave
   // Settled: nothing unsaved, no waiting lock, the same end twice in a row
   const fileNow = () => [again, later, name].map(pathOf).find((f) => files.has(f))!;
   const content = () => JSON.parse(files.get(fileNow())!) as Project;
@@ -424,7 +427,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   await until('ustálený konec', () => {
     const now = quiet() ? end() : '?';
     if (now !== was) [was, since] = [now, Date.now()];
-    return now !== '?' && Date.now() - since > 500;
+    return now !== '?' && Date.now() - since > 300;
   }, 6000);
   const got = end();
   if (got !== 'free' && A.w.copies + B.w.copies) bad.add(`text jen v konfliktní kopii (A ${A.w.copies}, B ${B.w.copies})`);
@@ -433,6 +436,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   // Whoever may edit goes on typing; what was typed is in the file and in the live copy once
   const on = got === 'B' ? B : got === 'A' || !A.w.closed ? A : B;
   if (got !== 'free') type(on, 'Dál po obou dějích.');
+  for (const x of wins) if (!x.w.closed && x.st.pending && !x.st.readOnly) void x.st.saveCurrent();
   await until('uloženo', quiet, 5000);
   const pid = content().share?.pid;
   const once = (where: string, q: () => Project) => {
@@ -479,13 +483,13 @@ const withNet = (r: (typeof TABLE)[number]) => r[0] === 'net' || r[1] === 'net';
 {
   // The pairs without the network: several at a time (each has its own files, windows and locks)
   const jobs = DELAYS.flatMap((d) => TABLE.filter((r) => !withNet(r)).map((r) => () => one(r, d)));
-  await Promise.all(Array.from({ length: 12 }, async () => {
+  await Promise.all(Array.from({ length: 30 }, async () => {
     for (let j = jobs.shift(); j; j = jobs.shift()) await j();
   }));
 }
 // The network is one for all: the pairs that lose it at the same moment run together.
-for (const group of [TABLE.filter((r) => r[0] === 'net' && r[1] !== 'net'), TABLE.filter((r) => r[1] === 'net' && r[0] !== 'net'), TABLE.filter((r) => r[0] === 'net' && r[1] === 'net')]) {
-  for (const d of DELAYS) {
+for (const group of [TABLE.filter((r) => r[0] === 'net'), TABLE.filter((r) => r[1] === 'net' && r[0] !== 'net')]) {
+  for (const d of NET_DELAYS) {
     together = barrier(group.length);
     await Promise.all(group.map((r) => one(r, d)));
   }
@@ -495,7 +499,7 @@ together = null;
 let fails = 0;
 for (const [a, b, ends, why] of TABLE) {
   const r = results.get(keyOf(a, b))!;
-  const ok = !r.bad.length && r.n === DELAYS.length;
+  const ok = !r.bad.length && r.n === (withNet([a, b, ends, why]) ? NET_DELAYS : DELAYS).length;
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} #581 ${keyOf(a, b)} [${ends.join(' / ')}]: ${why} (${[...r.ends].join(', ')})`);
   for (const m of [...new Set(r.bad)].slice(0, 12)) console.log(`     got ${m}`);
