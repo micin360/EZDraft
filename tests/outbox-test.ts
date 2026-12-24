@@ -1022,6 +1022,7 @@ let accountNow = false;
   eq('#645 the waiting edits: their project named', now(), [1, [['yjs', 'p645', 'Film „A“']]]);
   all.length = 0;
   setCurrentAccount('u2');
+  V.q.accountChanged(); // (the app's one is told by the controller)
   eq('#645 another account: the name gone at once', [all.length > 0, all.some((s) => s.waitingFor.some((w) => w.title))], [true, false]);
   await wait(50);
   await V.q.flush();

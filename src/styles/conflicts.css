@@ -296,18 +296,19 @@
   max-height: 40dvh;
   overflow-y: auto;
 }
-/* A dialog tall enough to reach under the bar (its height: --notice-h, noticehost.ts) ends above it. */
-dialog:not(.palette):has(> .notice.in-dialog:not([hidden])) {
+/* A dialog tall enough to reach under the bar ends above it (`--notice-h` = its height, `under-notice` = the dialog
+   it is shown over: noticehost.ts). */
+dialog[open].under-notice:not(.palette) {
   max-height: calc(100dvh - 2 * var(--notice-h, 0px) - 32px);
 }
 @media (max-width: 600px), (max-height: 600px) {
-  dialog:not(.palette):has(> .notice.in-dialog:not([hidden])) {
+  dialog[open].under-notice:not(.palette) {
     bottom: var(--notice-h, 0px);
     max-height: calc(100dvh - var(--notice-h, 0px) - 16px);
   }
 }
 @media not all and (pointer: coarse) {
-  dialog.palette:has(> .notice.in-dialog:not([hidden])) {
+  dialog.palette[open].under-notice {
     max-height: min(70dvh, 560px, calc(88dvh - var(--notice-h, 0px) - 8px));
   }
 }

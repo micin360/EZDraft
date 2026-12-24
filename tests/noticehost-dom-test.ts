@@ -173,9 +173,30 @@ host.disconnect();
     }
   };
   const h2 = new NoticeHost(bar);
-  Object.defineProperty(bar, 'offsetHeight', { configurable: true, value: 62 });
+  let height = 62;
+  Object.defineProperty(bar, 'offsetHeight', { configurable: true, get: () => height });
   fire();
-  eq('#645 the height of the bar for the styles', [seen.length === 1 && seen[0] === bar, document.documentElement.style.getPropertyValue('--notice-h')], [true, '62px']);
+  const varH = () => document.documentElement.style.getPropertyValue('--notice-h');
+  const under = () => [...document.querySelectorAll('.under-notice')].map((d) => d.id);
+  eq('#645 the height of the bar for the styles', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, '62px', []]);
+  const x = dialog('dlg-x');
+  x.showModal();
+  await settle();
+  eq('#645 shown over a dialog: that one marked', under(), ['dlg-x']);
+  const y = dialog('dlg-y');
+  y.showModal();
+  await settle();
+  eq('#645 … a second one over it: only the top one', under(), ['dlg-y']);
+  height = 0; // the bar hidden
+  fire();
+  eq('#645 the bar closed: none marked', [varH(), under()], ['0px', []]);
+  height = 40;
+  fire();
+  eq('#645 shown again in the open dialog', [varH(), under()], ['40px', ['dlg-y']]);
+  y.close();
+  x.close();
+  await settle();
+  eq('#645 the dialogs closed: none marked', under(), []);
   h2.disconnect();
   G.ResizeObserver = before;
 }

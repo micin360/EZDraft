@@ -3,7 +3,7 @@
  * page inert – the bar under it is neither seen nor closable (a popover over the dialog stays inert too; what
  * screen readers hear: announce.ts). While a modal dialog is open, the bar is moved into the topmost one (drawn at
  * the bottom of the window as before) and back to its place when the last one closes. Its height is told to the
- * styles (`--notice-h`): a tall dialog ends above it (#645).
+ * styles (`--notice-h`, `under-notice`): a tall dialog ends above it (#645).
  */
 
 export interface NoticeHostOpts {
@@ -63,6 +63,8 @@ export class NoticeHost {
   private home: Node;
   private next: Node | null;
   private modals = new ModalStack();
+  /** The dialog marked `under-notice`. */
+  private under: HTMLDialogElement | null = null;
   private obs: MutationObserver;
 
   constructor(
@@ -76,7 +78,7 @@ export class NoticeHost {
     // `open` of any dialog, and dialogs (or the one holding the bar) added or removed.
     this.obs.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
     if (typeof ResizeObserver !== 'undefined')
-      new ResizeObserver(() => document.documentElement.style.setProperty('--notice-h', `${bar.offsetHeight}px`)).observe(bar, { box: 'border-box' });
+      new ResizeObserver(() => this.fit()).observe(bar, { box: 'border-box' });
     this.update();
   }
 
@@ -103,9 +105,21 @@ export class NoticeHost {
       // Back to its place – also when the dialog holding it was taken out of the page (never lost with it).
       else this.home.insertBefore(this.bar, this.next && this.next.parentNode === this.home ? this.next : null);
       this.bar.classList.toggle('in-dialog', !!target);
+      this.fit();
       this.opts.moved?.(!!target);
     }
     if (was !== this.modalOpen) this.opts.modal?.(!was);
+  }
+
+  /** The bar's height for the styles, and the dialog it is shown over marked (#645). */
+  private fit() {
+    const h = this.bar.offsetHeight; // 0 = hidden
+    document.documentElement.style.setProperty('--notice-h', `${h}px`);
+    const under = h ? this.modals.top : null;
+    if (under === this.under) return;
+    this.under?.classList.remove('under-notice');
+    under?.classList.add('under-notice');
+    this.under = under;
   }
 
   disconnect() {
