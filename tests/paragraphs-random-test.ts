@@ -167,7 +167,7 @@ for (const emoji of [false, true]) {
   for (const [people, runs] of [[2, 8000], [3, 5000]] as const) {
     const errs: Bad[] = [];
     for (let s = 1; s <= runs; s++) {
-      const e = run(s * 48_611 + people, people, emoji);
+      const e = run(s * 27_644_437 + people, people, emoji);
       if (e) errs.push(e);
     }
     const kinds: Record<string, number> = {};
