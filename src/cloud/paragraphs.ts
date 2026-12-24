@@ -1044,11 +1044,17 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!v || isDone(done, k, !v.now)) continue;
         const now = cur(k);
         if (now === v.now) continue;
+        // (An earlier version of the same edit, put there by another device: no change of the other one's.)
+        const last = y?._map.get(k);
+        const earlier = s.v[k]!.ch.some(([c, , to, value]) => {
+          const mark = obj(pd().get(`w:${s.m}|${k}|${c}:${to}`));
+          return !!mark && (last && mark.at ? mark.at === verOf(last) : value === now);
+        });
         // Not changed by the other one – neither before the move nor since; or nothing is there.
-        if (!now || (v.free && (v.base === null ? fresh(k) : now === v.base))) {
+        if (!now || (v.free && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
           write(k, v.now);
-          const last = y?._map.get(k);
-          pd().set(done, last && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(last) }) : '{}');
+          const put = y?._map.get(k);
+          pd().set(done, put && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(put) }) : '{}');
           wrote = true;
         } else if (k !== 'dual' && k !== 'img') {
           const [id, rec] = conflictRecord({ kind: 'value', place: { ...place, field: k }, kept: now, other: v.now }, new Date().toISOString());
