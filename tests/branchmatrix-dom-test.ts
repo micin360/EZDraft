@@ -99,12 +99,13 @@ function wanted(main: Project, h: Change, v: Change, c: Pick3): Wanted {
     }
   } else {
     if (v.text && plainly()) out[at('x')].text = 'Odstavec V.';
-    if (v.move && v.move !== h.move && !h.del && plainly()) place(out.splice(at('x'), 1)[0]);
+    if (v.move && v.move !== h.move && !h.del && !(v.move === 'nahoru' && h.delP) && plainly()) place(out.splice(at('x'), 1)[0]);
   }
-  if (v.syn && !h.del && !h.syn && plainly()) out[at('x')].syn = 'Synopse V';
+  // Both changed the synopsis: both versions in it and a record in the list of conflicts (as elsewhere in the project).
+  if (v.syn && !h.del && plainly()) out[at('x')].syn = h.syn ? 'Synopse H ⟦druhá verze: Synopse V⟧' : 'Synopse V';
   if (v.del && !h.del) {
-    // Changed or moved in the main version: decided as a conflict, „Obojí“ keeps it.
-    const take = h.text || h.move ? c === 'Větev' : c !== 'Hlavní';
+    // Changed or moved down in the main version: decided as a conflict, „Obojí“ keeps it (moved up: „Smazáno ve větvi“).
+    const take = h.text || h.move === 'dolů' ? c === 'Větev' : c !== 'Hlavní';
     hows.push(take ? 'script' : 'main');
     if (take) out.splice(at('x'), 1);
   }
@@ -119,7 +120,7 @@ function wanted(main: Project, h: Change, v: Change, c: Pick3): Wanted {
     blocks: out.map((b) => `${b.id}: ${b.text}${b.syn ? ` [${b.syn}]` : ''}`),
     alts,
     how: hows.includes('alt') ? 'alt' : hows.includes('script') ? 'script' : hows.length ? 'main' : null,
-    anyOrder: (!!h.move && !!v.move && h.move !== v.move) || (!!h.fresh && !!v.fresh),
+    anyOrder: (!!h.move && !!v.move && h.move !== v.move) || (!!v.fresh && (!!h.fresh || !!h.move)),
   };
 }
 

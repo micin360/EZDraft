@@ -331,7 +331,12 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   for (const [id, kind] of conflicts) if (kind === 'mainDeleted') push({ id, kind: 'conflict', conflict: kind, branch: Br.get(id) }, posAfter(branchOrder, id), Br.get(id), branchOrder.indexOf(id));
   // Moves: paragraphs both have, out of the main version's order (the longest common order stays).
   const common = main.blocks.filter((m) => RI.has(m.id) && conflicts.get(m.id) !== 'branchDeleted');
-  const keep = lis(common.map((m) => RI.get(m.id)!));
+  // A paragraph in conflict last: of two that changed places it is the moved one – decided with its own choice (#580).
+  const free = common.map((m, k) => ({ k, at: RI.get(m.id)!, con: conflicts.has(m.id) }));
+  const plain0 = free.filter((x) => !x.con);
+  const long = lis(plain0.map((x) => x.at));
+  const keep = new Set(plain0.filter((_, i) => long.has(i)).map((x) => x.k));
+  for (const x of free) if (x.con && free.every((y) => !keep.has(y.k) || y.k < x.k === y.at < x.at)) keep.add(x.k);
   common.forEach((m, k) => {
     if (keep.has(k)) return;
     const con = conflicts.has(m.id) && items.find((x) => x.id === m.id && x.kind === 'conflict');
@@ -562,12 +567,17 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
           setMarks(it.id, plan.branch);
         } else {
           if (c === 'both') alt(it.branch);
-          // The main version's paragraph as it is there – also its synopsis, colour … and its place (#580).
+          // „Hlavní verze“: the paragraph as it is there – also its synopsis, colour … and its place (#580).
           if (it.inside) remove(it.id);
-          else if (it.main && it.moved) {
-            remove(it.id);
-            insertMain.push(it.main);
-          } else if (it.main) replace(it.main);
+          else {
+            // „Obojí“: the rest (synopsis, colour …) as merged, the place the main version's.
+            if (it.main && c !== 'both') replace(it.main);
+            const cur = it.moved && out.find((x) => x.id === it.id);
+            if (cur) {
+              out.splice(out.indexOf(cur), 1);
+              insertMain.push(cur);
+            }
+          }
         }
       } else if (it.branch && it.conflict === 'mainDeleted') {
         if (c === 'branch') insertBranch.push(it.branch);

@@ -32,6 +32,7 @@ import {
   type StaleBase,
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
+import { findMarkers } from './conflicts';
 import { errText } from './local/access';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
@@ -164,13 +165,17 @@ export function outcomeText(it: MergeItem, c: Choice): string {
   if (how === 'alt' && v) out.push(stop(`Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${says(v)}`));
   if ((it.kind === 'chg' || it.conflict === 'both') && m && v && !it.inside) {
     const rest = [
-      (m.synopsis ?? '') !== (v.synopsis ?? '') && 'synopse',
+      (m.synopsis ?? '') !== (v.synopsis ?? '') && (findMarkers(v.synopsis ?? '').length ? 'synopse (obě verze, konflikt v seznamu Konflikty sloučení)' : 'synopse'),
       (m.color ?? '') !== (v.color ?? '') && 'barva',
       (m.dual ?? 0) !== (v.dual ?? 0) && 'dvojitý dialog',
       (m.img ? imageKey(m.img) : '') !== (v.img ? imageKey(v.img) : '') && 'obrázek',
-      it.moved && 'místo ve scénáři',
     ].filter(Boolean);
-    if (rest.length) out.push(`Podle ${how === 'script' ? 'větve' : 'hlavní verze'} bude i: ${rest.join(', ')}.`);
+    // „Obojí“ keeps the main version's text and place, the rest comes merged.
+    const place = it.moved ? ['místo ve scénáři'] : [];
+    const own = how === 'main' ? [...rest, ...place] : how === 'alt' ? place : [];
+    const theirs = how === 'script' ? [...rest, ...place] : how === 'alt' ? rest : [];
+    if (theirs.length) out.push(`Podle větve bude i: ${theirs.join(', ')}.`);
+    if (own.length) out.push(`Podle hlavní verze bude i: ${own.join(', ')}.`);
   }
   return out.join(' ');
 }
