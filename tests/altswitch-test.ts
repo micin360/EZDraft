@@ -609,6 +609,34 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
         meet(sv, order, each);
         const svp = read(sv[2]);
         eq(n('saved and switched by one, written into by a third one: all there'), [[blk(svp).text, ...alts(svp)].sort(), recs(svp)], [[O, V[0], V[1], 'Jde pomalu k oknu.'].sort(), []]);
+        // Put away by both, taken back by one, the third one's words come only now: they are in the script.
+        const back = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        change(back[0], take('v0'));
+        change(back[1], take('v0'));
+        settle(back[0], back[1]);
+        change(back[same ? 0 : 1], takeText(O));
+        change(back[2], type('Jde pomalu k oknu.'));
+        meet(back, order, each);
+        const bp = read(back[2]);
+        eq(n('put away by both and taken back, written into by a third one'), [blk(bp).text, alts(bp).sort(), recs(bp)], ['Jde pomalu k oknu.', [V[0], V[1]].sort(), []]);
+        // Taken back, written into and put away once more: both words are at that version.
+        const once = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        for (const f of [take('v0'), takeText(O), type('Jde k oknu rychle.'), takeText(V[0])]) change(once[0], f);
+        change(once[2], type('Jde pomalu k oknu.'));
+        meet(once, order, each);
+        const op = read(once[2]);
+        eq(n('put away again with another word, written into the first by a third one'), [blk(op).text, alts(op).sort(), recs(op)], [V[0], ['Jde pomalu k oknu rychle.', V[1]].sort(), []]);
+        // The alternate put away was written anew, the same words saved by hand: that one stays as it is.
+        const hand = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        change(hand[0], take('v0'));
+        change(hand[0], (p) => {
+          p.alts!.find((a) => a.text === O)!.text = 'Něco jiného.';
+          p.alts!.push(alt('ruka', O, 7));
+        });
+        change(hand[2], type('Jde pomalu k oknu.'));
+        meet(hand, order, each);
+        const hp = read(hand[2]);
+        eq(n('saved by hand after the switch: never written into'), [hp.alts!.find((a) => a.id === 'ruka')?.text, count(hp, 'pomalu') > 0], [O, true]);
         const j = three((p) => {
           blk(p, 'a1').text += O;
           p.blocks.splice(2, 1);
