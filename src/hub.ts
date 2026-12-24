@@ -3,6 +3,7 @@
  * (in the computer or on Google Drive), open projects from Documents/AIDraft, Google Drive,
  * projects shared with me and other recent files.
  */
+import { announce } from './announce';
 import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo, Invitation } from './cloud/firestore';
@@ -31,7 +32,8 @@ import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { getSetting } from './settings';
-import { hubStatusNames } from './hubstatus';
+import { personSlot } from './accountkeys';
+import { hubStatusNames, statusesOf } from './hubstatus';
 
 export interface HubHost {
   cloud: CloudController;
@@ -199,6 +201,7 @@ export class ProjectsHub {
   private recoveryNote: string | null = null;
   /** Messages shown in a backup's card (by id) until the list is drawn again. */
   private backupMsg = new Map<string, string>();
+  private msgSaid = new Map<string, string>();
   /** A backup action is running (the cards' buttons are disabled). */
   private backupBusy = false;
   /** Every read of the backup list: only the newest result is shown (#67). */
@@ -749,7 +752,7 @@ export class ProjectsHub {
     open.addEventListener('click', () => void this.host.openFile());
     tools.append(search, open);
     // The script's status as this device last saw it (#348, D-174): only when some project has one.
-    const names = hubStatusNames(getSetting('hubStatus'));
+    const names = hubStatusNames(this.statuses());
     if (this.statusQ && !names.includes(this.statusQ)) this.statusQ = '';
     if (names.length) {
       const st = h('select', 'hub-input hub-status-filter');
@@ -782,15 +785,20 @@ export class ProjectsHub {
     this.renderLists();
   }
 
+  /** The scripts' statuses this account saw here. */
+  private statuses() {
+    return statusesOf(getSetting('hubStatus'), personSlot());
+  }
+
   private matches(s: string, key?: string | null): boolean {
     const q = this.query.trim().toLocaleLowerCase('cs');
-    if (this.statusQ && (!key || getSetting('hubStatus')[key]?.n !== this.statusQ)) return false;
+    if (this.statusQ && (!key || this.statuses()[key]?.n !== this.statusQ)) return false;
     return !q || s.toLocaleLowerCase('cs').includes(q);
   }
 
   /** The script's status at a project (#348, D-174), as this device remembers it; null = none. */
   private statusBadge(key: string | null | undefined): HTMLElement | null {
-    const map = getSetting('hubStatus');
+    const map = this.statuses();
     const st = key && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
     if (!st) return null;
     const b = h('span', 'hub-badge hub-status');
@@ -830,6 +838,7 @@ export class ProjectsHub {
     const lists = this.body.querySelector<HTMLElement>('.hub-lists');
     if (!lists) return;
     this.answerBtns.clear();
+    this.sayMsgs();
     const c = this.host.cloud;
     const store = this.host.store;
     const out: HTMLElement[] = [];
@@ -845,7 +854,6 @@ export class ProjectsHub {
     if (this.recoveryNote) {
       const note = h('p', 'hub-note small', this.recoveryNote);
       note.id = 'hub-recovery-note';
-      note.setAttribute('role', 'status');
       note.tabIndex = -1;
       out.push(note);
     }
@@ -973,9 +981,9 @@ export class ProjectsHub {
       sec.classList.add('hub-invites');
       if (this.inviteMsg) {
         const note = h('p', 'small hub-invite-msg', this.inviteMsg);
-        note.setAttribute('role', 'status');
-        note.tabIndex = -1;
-        sec.querySelector('h2')?.after(note);
+        const head = sec.querySelector('h2')!;
+        head.tabIndex = -1;
+        head.after(note);
       }
       out.push(sec);
     }
@@ -1116,7 +1124,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(b.id);
     if (msg) {
       const p = h('p', 'hub-error small', msg);
-      p.setAttribute('role', 'alert');
       card.append(p);
     }
     const actions = h('div', 'hub-backup-actions');
@@ -1177,7 +1184,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(id);
     if (msg) {
       const p = h('p', 'hub-error small', msg);
-      p.setAttribute('role', 'alert');
       card.append(p);
     }
     const actions = h('div', 'hub-backup-actions');
@@ -1227,6 +1233,7 @@ export class ProjectsHub {
   /** A message above the lists (a colleague's project closed on signing out, D-204). */
   tell(text: string) {
     this.recoveryNote = text;
+    announce(text); // the line comes with its text (#598); after an action on a card the focus reads it instead
     if (this.visible) this.renderLists();
   }
 
@@ -1475,10 +1482,21 @@ export class ProjectsHub {
       body.append(img);
     } else {
       const miss = h('p', 'small hub-dthumb-missing', value === null ? 'Uložená verze už tu není.' : 'Obrázek nejde zobrazit (není to podporovaný obrázek).');
-      miss.setAttribute('role', 'status');
       body.append(miss);
+      announce(miss.textContent ?? '');
     }
     b.setAttribute('aria-expanded', 'true');
+  }
+
+  private clearMsgs() {
+    this.backupMsg.clear();
+    this.msgSaid.clear();
+  }
+
+  /** The cards' messages for screen readers: each one once – the cards are drawn anew at every change (#598). */
+  private sayMsgs() {
+    for (const [id, m] of this.backupMsg) if (this.msgSaid.get(id) !== m) announce(m);
+    this.msgSaid = new Map(this.backupMsg);
   }
 
   private note(id: string, m: string | null) {
@@ -1489,7 +1507,6 @@ export class ProjectsHub {
     const msg = this.backupMsg.get(id);
     if (!msg) return;
     const p = h('p', 'hub-error small', msg);
-    p.setAttribute('role', 'alert');
     card.append(p);
   }
 
@@ -1524,7 +1541,7 @@ export class ProjectsHub {
   private async recoveryAction(id: string, run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     this.recoveryNote = null;
     const same = this.accountIs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
@@ -1560,7 +1577,7 @@ export class ProjectsHub {
     if (this.backupBusy) return;
     const same = this.accountIs();
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1621,7 +1638,7 @@ export class ProjectsHub {
   private async backupAction(id: string, act: 'restore' | 'download' | 'discard', run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
     try {
       await run();
@@ -1678,7 +1695,7 @@ export class ProjectsHub {
   private async recheckRestore(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
     ++this.backupsGen;
     const next = await this.host.backups().catch(() => null);
@@ -1708,7 +1725,7 @@ export class ProjectsHub {
   private async recheckDiscard(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
-    this.backupMsg.clear();
+    this.clearMsgs();
     for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
     const ids = this.backups.map((x) => x.id);
     ++this.backupsGen;
@@ -1855,11 +1872,13 @@ export class ProjectsHub {
       this.invites = this.invites.filter((x) => x.pid !== v.pid);
     }
     if (this.visible) {
+      // Said here, once – the lists are drawn twice; the focus waits at the heading above it (#598).
+      announce(this.inviteMsg);
       this.renderLists();
-      this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+      this.body.querySelector<HTMLElement>('.hub-invites h2')?.focus();
       await this.reload();
     }
-    this.body.querySelector<HTMLElement>('.hub-invite-msg')?.focus();
+    this.body.querySelector<HTMLElement>('.hub-invites h2')?.focus();
   }
 
   /** „Opustit projekt“ in a shared project's menu (D-191): asked first; the lists are read again. */

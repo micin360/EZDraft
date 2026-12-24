@@ -58,6 +58,16 @@ export async function takeLaunch(desktop: boolean, invoke: Invoke = tauriInvoke)
   }
 }
 
+/** The chosen theme for the desktop app: the colour of its windows, also at the next start (D-214, src-tauri/src/reveal.rs). */
+export async function tellTheme(desktop: boolean, theme: string, invoke: Invoke = tauriInvoke): Promise<void> {
+  if (!desktop) return;
+  try {
+    await invoke<void>('theme_set', { theme });
+  } catch {
+    /* an older app: the system's colour */
+  }
+}
+
 /** Nové okno: a further window with the Hub – or with `file` (absolute). Throws what failed (the caller tells it). */
 export async function openNewWindow(invoke: Invoke = tauriInvoke, file: string | null = null): Promise<void> {
   await invoke<void>('new_window', { file });
@@ -122,6 +132,31 @@ export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; 
     hub: !userOpened && !s.collab,
     open: plan.open,
     newWindow: !!plan.open && (userOpened || (s.restored === true && s.keep)),
+  };
+}
+
+/** What the page does once the start is decided (D-214). */
+export interface StartEnd {
+  /** The Projects page, the open project, or nothing (the user is elsewhere already). */
+  readonly show: 'hub' | 'project' | 'nothing';
+  /** The Projects page takes the focus – not when it was shown already (the limit of the start). */
+  readonly focus: boolean;
+  readonly newWindow: boolean;
+  /** Uncovered now; false = after the project file opened here (the Projects page doesn't flash before it). */
+  readonly uncover: boolean;
+}
+
+/** `late`: the Projects page was shown by the limit of the start; left since = the user stays where they went. */
+export function endOfStart(next: AfterRestore, s: { restored: boolean | 'stale'; showingSample: boolean; late: boolean; hubVisible: boolean }): StartEnd {
+  const wentOn = s.late && !s.hubVisible;
+  const stays = wentOn || (s.restored === 'stale' && !s.showingSample);
+  const newWindow = next.newWindow || (!!next.open && wentOn);
+  return {
+    show: stays ? 'nothing' : next.hub ? 'hub' : 'project',
+    focus: !s.late,
+    newWindow,
+    // An import has its preview over the Projects page.
+    uncover: next.open?.how !== 'open' || newWindow,
   };
 }
 

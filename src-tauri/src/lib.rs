@@ -2,6 +2,7 @@ mod crashlog;
 mod libraries;
 mod localfile;
 mod mt;
+mod reveal;
 mod secrets;
 mod updates;
 mod windows;
@@ -25,7 +26,9 @@ pub fn run() {
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
         .manage(updates::Updates::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail, secrets::secret_set, secrets::secret_delete, secrets::secret_has, zotero::zotero_get, mt::mt_translate]);
+        .manage(reveal::Reveals::default())
+        .manage(reveal::ThemePref::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove, update_status, update_check, update_install, update_restart_cancel, crash_take, crash_clear, open_mail, secrets::secret_set, secrets::secret_delete, secrets::secret_has, zotero::zotero_get, mt::mt_translate, reveal::window_ready, reveal::theme_set]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -38,7 +41,12 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(reveal::on_event);
+
     let builder = builder.setup(|app| {
+        // The theme chosen in the last run: the window's colour before the page can tell it (D-214).
+        app.state::<reveal::ThemePref>().load(app.path().app_config_dir().ok().map(|d| d.join(reveal::FILE)));
         // A panic is written down on this device (D-184); the page takes it in at the next start.
         if let Ok(dir) = app.path().app_local_data_dir() {
             crashlog::install_hook(dir.join(crashlog::DIR), app.package_info().version.to_string());
@@ -60,6 +68,7 @@ pub fn run() {
         {
             if let Some(win) = app.get_webview_window(windows::MAIN) {
                 fit_to_work_area(&win);
+                reveal::prepare(&win);
             }
             // `tauri dev` runs no installer: the scheme registered for this build (Windows, for the current user).
             #[cfg(debug_assertions)]
@@ -75,8 +84,13 @@ pub fn run() {
         Ok(())
     });
 
+    #[allow(unused_mut)]
+    let mut context: tauri::Context = tauri::generate_context!();
+    // Hidden until the page has something to show (D-214); further windows copy these settings.
+    #[cfg(desktop)]
+    reveal::hide_at_first(context.config_mut());
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running AIDraft")
         // Every window closed: a downloaded update is installed now (D-184).
         .run(|app, event| {

@@ -38,11 +38,13 @@ import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
-import { authorTag } from './identity';
-import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
+import { lastAccount, nameOfAccount, setAccountSource } from './accountkeys';
+import { authorTag, noteAccount } from './identity';
+import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
+import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -53,6 +55,8 @@ import { parseFountain } from './fountain';
 import { groupMarks } from './textmarks';
 import { FdxError, fdxLeftOut, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, confirmOpenSize, downloadNow, downloadText, FileKind, fileText, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { announce, OnceSaid, startAnnouncer } from './announce';
+import { blockNativeMenu } from './nativemenu';
 import { barPart, NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, nextRev, tooNewJson, withContentLevelJson, withWriteLevel, writeLevelOf } from './caps';
@@ -129,7 +133,8 @@ import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
-import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, endOfStart, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
+import { beginStart, decided, endStart } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -160,7 +165,12 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 // Look first (issue #81): the chosen theme and the line icons of the static markup.
 // The error log (D-184): the page's errors from here on, kept on this device only.
 captureErrors();
-initTheme();
+// Before anything can be said: the regions screen readers listen to (#598, D-211).
+startAnnouncer();
+if (isTauri()) blockNativeMenu();
+/** The save error for screen readers (updateTitle). */
+const saveError = new OnceSaid({ urgent: true });
+initTheme((pref) => void tellTheme(isTauri(), pref));
 applyIcons();
 
 const ZOOM_KEY = 'aidraft.zoom';
@@ -1125,7 +1135,7 @@ const branchView: BranchView = new BranchView({
     updateBranchStatus();
   },
   author: () => authorTag() ?? '',
-  say: (t) => showNotice(t, 0),
+  say: (t, urgent) => (urgent ? showUrgent(t) : showNotice(t, 0)),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
 });
@@ -1192,7 +1202,7 @@ workApp = new WorkApp({
   notice: (t) => showNotice(t, 0),
   lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
-  locKey: () => locKeyOf(store.loc),
+  locKey: () => (store.accountLocked ? null : locKeyOf(store.loc)), // (another account's Drive project: not this one's)
   sharedPid: () => cloud.guestPidShown,
   openScene: (id) => openSceneEnd(id),
   openCard: (id) => {
@@ -1210,6 +1220,8 @@ function updateWorkStatus() {
   el.hidden = !w?.statuses.length && !st;
   el.textContent = st ? `Stav: ${st.name || 'Bez názvu'}` : 'Bez stavu';
   el.style.setProperty('--c', st?.color ?? 'transparent');
+  // Its name says what it is (#598) – „Bez stavu“ alone doesn't.
+  el.setAttribute('aria-label', `Stav: ${st ? st.name || 'Bez názvu' : 'Bez stavu'}`);
   el.title = 'Stav scénáře – kliknutím změníte (úkoly a stavy: Soubor › Úkoly a stavy…)';
 }
 document.getElementById('st-work')?.addEventListener('click', (e) => workApp?.scriptStatusMenu(e.currentTarget as HTMLElement));
@@ -1420,7 +1432,7 @@ const sprintView = new SprintView(
   {
     flush: () => refresh(),
     // A newer sprint message replaces an older one, shown or waiting (#491: never a stale one later).
-    say: (t, stay) => sprintSay(t, !!stay),
+    say: (t, stay, urgent) => sprintSay(t, !!stay, !!urgent),
     save: async (name, text) => {
       try {
         await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -1867,7 +1879,7 @@ np('#notice-download').addEventListener('click', () => {
   if (!d) return;
   downloadNow(d.name, d.content);
   np('#notice-download').textContent = 'Stáhnout znovu';
-  np('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
+  noticeSay(`Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`);
 });
 
 // A backup with changes that aren't in its file (#66): its content opened unsaved (the file untouched) …
@@ -1890,7 +1902,7 @@ np('#notice-backup-open').addEventListener('click', async () => {
   else if (notices.shown?.backup === b) {
     // Not opened (changed or taken meanwhile): said here, the backup is on the start page – not offered again.
     if (msg) {
-      np('#notice-text').textContent = msg;
+      noticeSay(msg, true);
       const open = np<HTMLButtonElement>('#notice-backup-open');
       open.hidden = true;
       np('#notice-later').focus();
@@ -1902,10 +1914,10 @@ np('#notice-backup-download').addEventListener('click', async () => {
   const b = notices.shown?.backup;
   if (!b) return;
   const r = backupFile(b.id);
-  const say = (m: string) => {
-    if (notices.shown?.backup === b) np('#notice-text').textContent = m;
+  const say = (m: string, urgent = false) => {
+    if (notices.shown?.backup === b) noticeSay(m, urgent);
   };
-  if (typeof r === 'string') return say(r);
+  if (typeof r === 'string') return say(r, true);
   if (!isTauri()) {
     downloadNow(r.name, r.content);
     return say(`Záloha se stahuje jako soubor „${safeFileName(r.name)}“. Zůstává i na úvodní stránce.`);
@@ -1913,7 +1925,7 @@ np('#notice-backup-download').addEventListener('click', async () => {
   try {
     if (await saveFile(r.name, r.content, r.filter)) say(`Uloženo: ${safeFileName(r.name)}. Záloha zůstává i na úvodní stránce.`);
   } catch (e) {
-    say(`Zálohu se nepodařilo uložit: ${errMsg(e)}`);
+    say(`Zálohu se nepodařilo uložit: ${errMsg(e)}`, true);
   }
 });
 // … or left for the start page (the Hub shows it; startup doesn't open it again).
@@ -1930,42 +1942,40 @@ function noticeCountdown() {
   const n = notices.shown;
   if (n && !noticeBar.hidden && !sticky(n) && !noticeHost.modalOpen) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
-// The bar over a modal dialog (#320): moved into it while it is open – seen, read out and closable there.
-const noticeHost = new NoticeHost(noticeBar, {
-  modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()),
-  moved: () => {
-    // Said again where it is now (a live region moved is not read out by itself).
-    const n = notices.shown;
-    if (!n || noticeBar.hidden) return;
-    np('#notice-text').textContent = '';
-    requestAnimationFrame(() => (np('#notice-text').textContent = notices.shown?.text ?? n.text));
-  },
-});
+// The bar over a modal dialog (#320): moved into it while it is open – seen and closable there.
+const noticeHost = new NoticeHost(noticeBar, { modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()) });
+/** The bar's words, seen and said – once, wherever the bar is or moves to (#598). */
+function noticeSay(text: string, urgent = false) {
+  np('#notice-text').textContent = text;
+  announce(text, { urgent });
+}
 /**
  * A sprint's message while the app starts or on the start page (a window after a restart begins there – #532)
  * waits until the project is shown: the message bar is under the page, and a project opened would drop it unseen.
  */
-let sprintPending: { text: string; stay: boolean } | null = null;
+let sprintPending: { text: string; stay: boolean; urgent: boolean } | null = null;
 let sprintStarting = true;
-function sprintSay(text: string, stay: boolean) {
-  if (sprintStarting || document.body.classList.contains('hub-open')) sprintPending = { text, stay };
-  else showNotice(text, 0, 0, undefined, undefined, stay, false, 'sprint');
+function sprintSay(text: string, stay: boolean, urgent = false) {
+  if (sprintStarting || document.body.classList.contains('hub-open')) sprintPending = { text, stay, urgent };
+  else showNotice(text, 0, 0, undefined, undefined, stay, false, 'sprint', urgent);
 }
 function sprintSayPending() {
   const p = sprintPending;
   sprintPending = null;
-  if (p) sprintSay(p.text, p.stay);
+  if (p) sprintSay(p.text, p.stay, p.urgent);
 }
 /** The window no longer holds its sprint (#555): its messages – waiting or shown – are no longer true. */
 function sprintUnsay() {
   sprintPending = null;
   if (notices.forget('sprint')) hideNotice();
 }
-function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string) {
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false, kind?: string, urgent = !!download) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread
   // (one of the same kind, #491: the newer one replaces it).
-  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}) }) === 'show') renderNotice(notices.shown!);
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}), ...(kind ? { kind } : {}), ...(urgent ? { urgent } : {}) }) === 'show') renderNotice(notices.shown!);
 }
+/** Work not saved or data lost: as any message, read out at once by screen readers (#598). */
+const showUrgent = (text: string, stay = false) => showNotice(text, 0, 0, undefined, undefined, stay, false, undefined, true);
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
 const olderPending = new OlderPending(() => store.locKey);
 const showOlder = (loc: string) => showNotice(olderNoticeText(loc, olderPending.lost(loc)), 0, 0, undefined, undefined, false, true);
@@ -1975,7 +1985,7 @@ onOlderVersionSaved((loc, lost) => {
   if (olderPending.told(loc, lost)) showOlder(loc);
   else if (olderPending.isUp(loc) && olderPending.lost(loc).length > had) {
     // The only message with „Jak aktualizovat“ is this one (one per project at a time).
-    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') np('#notice-text').textContent = notices.shown!.text;
+    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') noticeSay(notices.shown!.text);
   }
 });
 function renderNotice(n: Notice) {
@@ -2000,9 +2010,7 @@ function renderNotice(n: Notice) {
   // One main action per bar: the download when there is one.
   show.classList.toggle('primary', !n.download && !n.backup);
   noticeBar.hidden = false;
-  // Set after showing it, so screen readers announce it.
-  // (Its text possibly replaced meanwhile – a later save told more, #149.)
-  requestAnimationFrame(() => (np('#notice-text').textContent = notices.shown?.text ?? n.text));
+  noticeSay(n.text, !!n.urgent);
   // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
   noticeBar.classList.toggle('keep', sticky(n));
   noticeCountdown();
@@ -2366,7 +2374,7 @@ const store: ProjectStore = new ProjectStore({
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
-    showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
+    showUrgent('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.');
   },
   // A merge with Drive could not be shown (D-096): what is shown is an unsaved project now; the merged
   // version goes to Drive (nothing of the other device is overwritten).
@@ -2472,12 +2480,7 @@ function renderLockBanner() {
     btn.title = web ? 'Načte stránku znovu – s nejnovější verzí EZDraftu.' : 'Otevře stránku s verzemi EZDraftu v prohlížeči.';
     btn.hidden = false;
     btn.disabled = false;
-    const wasHidden = bar.hidden;
-    bar.hidden = false;
-    lockText = text;
-    const el = $('#lock-text');
-    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
-    else if (el.textContent !== text) el.textContent = text;
+    lockSay(text, newer === 'found');
     return;
   }
   btn.removeAttribute('aria-label');
@@ -2485,12 +2488,7 @@ function renderLockBanner() {
   if (!takingOver && store.accountLocked) {
     const text = 'Tento projekt z Google Disku patří účtu, který tu teď není přihlášený. Přihlaste se tím účtem (vpravo nahoře), nebo projekt uložte jinam přes Soubor → Uložit jako.';
     btn.hidden = true;
-    const wasHidden = bar.hidden;
-    bar.hidden = false;
-    lockText = text;
-    const el = $('#lock-text');
-    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
-    else if (el.textContent !== text) el.textContent = text;
+    lockSay(text);
     return;
   }
   if (!takingOver && (s === 'none' || s === 'own')) {
@@ -2522,15 +2520,19 @@ function renderLockBanner() {
   btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
   btn.hidden = s === 'handing' && !takingOver;
   btn.disabled = takingOver;
-  const wasHidden = bar.hidden;
-  bar.hidden = false;
-  lockText = text;
-  const el = $('#lock-text');
-  // Set after showing it, so screen readers announce it – the text current then (never an older one).
-  if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
-  else if (el.textContent !== text) el.textContent = text;
+  lockSay(text, !takingOver && (s === 'taking' || store.lockNote === 'lost'));
 }
-let lockText = '';
+/** The banner's words, for this project – said when they appear or change (#598), not at every redraw. */
+let lockSaid = '';
+function lockSay(text: string, urgent = false) {
+  const bar = $('#lock-banner');
+  const now = `${store.locKey ?? ''}\n${text}`;
+  const fresh = bar.hidden || lockSaid !== now;
+  lockSaid = now;
+  bar.hidden = false;
+  $('#lock-text').textContent = text;
+  if (fresh) announce(text, { urgent });
+}
 
 let flashTimer = 0;
 function flashLockBanner() {
@@ -2712,7 +2714,11 @@ const cloud = new CloudController({
 // Versions of Drive projects on the owner's Drive (#184, D-125): one window at a time per version (never two files).
 syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
+// The sign-in still being restored (a network that does not answer – #606): the account that stayed signed in.
+setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : wasSignedIn() ? lastAccount() : null));
+
 // Background sync status (outbox + connection) in the status bar.
+const refusedSaid = new OnceSaid({ urgent: true });
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
@@ -2739,6 +2745,9 @@ syncQueue.subscribe((s) => {
           : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
   const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
+  // Refused for good: said once, until all is sent (#598).
+  if (refused) refusedSaid.tell(refused, refused.replace(/^⚠ /, ''));
+  else if (s.online && !s.pending) refusedSaid.reset();
   if (el.dataset.sig !== sig) {
     el.dataset.sig = sig;
     el.textContent = text;
@@ -3078,6 +3087,10 @@ function updateTitle() {
   st.textContent = cloud.isGuest ? '' : store.statusText();
   st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
   st.hidden = !st.textContent;
+  // „⚠ Neuloženo“ in the status bar: said once, until the project is saved (each retry fails the same, #598).
+  if (store.error) {
+    if (!cloud.isGuest) saveError.tell(store.error, `Neuloženo: ${store.error}`);
+  } else if (!store.pending) saveError.reset();
 }
 
 /** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
@@ -3397,7 +3410,7 @@ const writer: BackupWriter = new BackupWriter({
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
-  quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
+  quotaFull: () => showUrgent('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).'),
   attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
@@ -3460,7 +3473,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
     scheduleAutosave();
   }
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || '', !!access), 0, 0, undefined, undefined, true);
+  if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' ? null : opened.data.guestPid;
@@ -3659,6 +3672,9 @@ async function beforeSwitch(): Promise<boolean> {
 function afterOpen() {
   hub.hide();
   showView(state.view);
+  // Opened (never the restore of the start): what the start would show gives way to it (D-214).
+  decided();
+  endStart();
   setDirty(false);
   scheduleAutosave();
   // Own shared project: reconnect to its live copy (not when another window edits it, D-071).
@@ -3721,7 +3737,7 @@ async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: 
   const r = await addVersion({ proj, title: projectName(), name, kind, reason, content: s.content, stats: s.stats, owner }, Date.now(), toDrive);
   if (r.kind === 'full' && !versionClock.fullSaid) {
     versionClock.fullSaid = true;
-    showNotice('Úložiště v tomto zařízení je téměř plné – automatické verze projektu se teď neukládají. Smažte nepotřebné verze (Soubor → Verze projektu…) nebo si projekt stáhněte jako soubor.', 0);
+    showUrgent('Úložiště v tomto zařízení je téměř plné – automatické verze projektu se teď neukládají. Smažte nepotřebné verze (Soubor → Verze projektu…) nebo si projekt stáhněte jako soubor.');
   }
   return r;
 }
@@ -3755,7 +3771,11 @@ window.setTimeout(() => {
   void pruneAll();
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
+cloud.subscribe(() => settingsAccountChanged()); // also „nobody“ answered for a sign-in being restored (#606)
 onAccountChange(() => {
+  noteAccount(); // each account its own name, sprints and settings of them (#606)
+  settingsAccountChanged();
+  sprintView.accountChanged();
   versionsDialog.refresh();
   scriptCheck.refresh(true); // the hidden findings belong to the account (D-123)
 });
@@ -5916,6 +5936,18 @@ updateTypeIndicator('scene');
 sprintView.init();
 // Updates, „Co je nového“ after an update and errors since the last start (D-184).
 startDesktopShell();
+// Covered until it is decided what is opened (#602, D-214): the Projects page or a file, never the empty editor.
+// A start that takes too long (a hung sign-in) or fails shows the Projects page.
+const collabTest = new URLSearchParams(location.search).has('collab');
+let startLate = false;
+beginStart({
+  desktop: desktopWindows,
+  late: () => {
+    if (collabTest) return;
+    startLate = true;
+    if (!hub.visible) void hub.show();
+  },
+});
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   // What this window was opened for (D-161): a further window restores only its own project after a
@@ -5945,24 +5977,26 @@ void (async () => {
   if (restored === true && !store.readOnly) void cloud.reconnect();
   // The user is already in a project they opened (a backup let go because the account changed while it
   // was being opened leaves the sample: the Hub is shown then).
-  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: new URLSearchParams(location.search).has('collab'), keep: state.dirty || restoredNote !== null });
-  if (restored !== 'stale' || writer.showingSample) {
-    // Start page (not in the two-window collaboration test mode)
-    if (next.hub) hub.show();
-    else {
-      editor.focusStart();
-      showRestoredNote();
-    }
+  const next = afterRestore(plan, { restored, showingSample: writer.showingSample, collab: collabTest, keep: state.dirty || restoredNote !== null });
+  const end = endOfStart(next, { restored, showingSample: writer.showingSample, late: startLate, hubVisible: hub.visible });
+  // Start page (not in the two-window collaboration test mode)
+  if (end.show === 'hub') void hub.show(end.focus);
+  else if (end.show === 'project') {
+    editor.focusStart();
+    showRestoredNote();
   }
+  decided();
+  if (end.uncover) endStart();
   // The other windows the last run ended with (#369, the first window of a start): each in a new window.
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
-    const room = reopenRoom(!!next.open && next.newWindow);
+    const room = reopenRoom(end.newWindow);
     void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
-  if (next.open) await openLaunched(next.open, next.newWindow);
+  if (next.open) await openLaunched(next.open, end.newWindow);
 })().finally(() => {
+  endStart();
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();

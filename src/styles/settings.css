@@ -38,6 +38,10 @@
   border-top: 1px solid var(--border);
   padding-bottom: max(14px, env(safe-area-inset-bottom));
 }
+.set-foot .btn {
+  flex: none;
+  white-space: nowrap; /* the note beside it wraps, never „Hotovo“ (#602) */
+}
 .set-body {
   overflow-y: auto;
   padding: 4px 20px 12px;

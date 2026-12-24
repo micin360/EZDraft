@@ -1,14 +1,14 @@
 /**
  * The message bar over modal dialogs (#320): a modal dialog is in the top layer and makes the rest of the
- * page inert – the bar under it is neither seen, read by screen readers nor closable (a popover over the
- * dialog stays inert too). While a modal dialog is open, the bar is moved into the topmost one (drawn at
+ * page inert – the bar under it is neither seen nor closable (a popover over the dialog stays inert too; what
+ * screen readers hear: announce.ts). While a modal dialog is open, the bar is moved into the topmost one (drawn at
  * the bottom of the window as before) and back to its place when the last one closes.
  */
 
 export interface NoticeHostOpts {
   /** A modal dialog opened (`true`, the first one) or the last one closed (`false`). */
   modal?(open: boolean): void;
-  /** The bar moved (into a dialog or back): its message is said again there. */
+  /** The bar moved (into a dialog or back). */
   moved?(inDialog: boolean): void;
 }
 
@@ -31,6 +31,23 @@ function openModals(): HTMLDialogElement[] {
   return modal.length ? modal : open;
 }
 
+/** The open modal dialogs in the order they opened, kept by `update()` – the last one is on top. */
+export class ModalStack {
+  private stack: HTMLDialogElement[] = [];
+
+  get top(): HTMLDialogElement | null {
+    return this.stack[this.stack.length - 1] ?? null;
+  }
+
+  /** As it is now: closed or removed ones leave; newly opened ones go on top (in document order when several at once). */
+  update(): HTMLDialogElement | null {
+    const open = openModals();
+    this.stack = this.stack.filter((d) => open.includes(d));
+    for (const d of open) if (!this.stack.includes(d)) this.stack.push(d);
+    return this.top;
+  }
+}
+
 /**
  * A part of the bar (#491), found in the bar itself: a dialog holding it that is re-rendered or taken out of
  * the page takes the bar out with it until `update()` brings it back – a lookup in the page misses it then.
@@ -44,8 +61,7 @@ export function barPart<T extends HTMLElement = HTMLElement>(bar: HTMLElement, s
 export class NoticeHost {
   private home: Node;
   private next: Node | null;
-  /** Open modal dialogs in the order they opened (the last one is on top). */
-  private stack: HTMLDialogElement[] = [];
+  private modals = new ModalStack();
   private obs: MutationObserver;
 
   constructor(
@@ -63,12 +79,12 @@ export class NoticeHost {
 
   /** A modal dialog is open now (the bar's countdown waits for it). */
   get modalOpen(): boolean {
-    return this.stack.length > 0;
+    return !!this.modals.top;
   }
 
   /** The dialog holding the bar now, or null (at its place). */
   get dialog(): HTMLDialogElement | null {
-    return this.stack[this.stack.length - 1] ?? null;
+    return this.modals.top;
   }
 
   /**
@@ -76,12 +92,8 @@ export class NoticeHost {
    * observer runs only after the task that re-rendered or removed the dialog holding it).
    */
   update() {
-    const open = openModals();
-    const was = this.stack.length > 0;
-    // Closed or removed ones leave; newly opened ones go on top (in document order when several at once).
-    this.stack = this.stack.filter((d) => open.includes(d));
-    for (const d of open) if (!this.stack.includes(d)) this.stack.push(d);
-    const target = this.dialog;
+    const was = this.modalOpen;
+    const target = this.modals.update();
     const now: Node = target ?? this.home;
     if (this.bar.parentNode !== now) {
       if (target) target.append(this.bar);
@@ -90,7 +102,7 @@ export class NoticeHost {
       this.bar.classList.toggle('in-dialog', !!target);
       this.opts.moved?.(!!target);
     }
-    if (was !== this.stack.length > 0) this.opts.modal?.(!was);
+    if (was !== this.modalOpen) this.opts.modal?.(!was);
   }
 
   disconnect() {

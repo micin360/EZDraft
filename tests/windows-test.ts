@@ -10,7 +10,7 @@ import { BackupData, END_BURST_MS, endedWith, OPEN_PREFIX, slotKey, WindowBackup
 import { lockName } from '../src/local/projectlock';
 // The import-only types (src/importcmd.ts IMPORT_ONLY – not loaded here: it pulls the PDF worker in).
 const IMPORT_ONLY = /\.(pdf|docx|dotx|md|markdown)$/i;
-import { afterRestore, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenRoom, reopenWindows, RESTORE_WINDOWS, startPlan, takeLaunch, type Invoke } from '../src/windows';
+import { afterRestore, endOfStart, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenRoom, reopenWindows, RESTORE_WINDOWS, startPlan, takeLaunch, type Invoke } from '../src/windows';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -98,6 +98,22 @@ eq('W3 the import-only types are those of importcmd.ts', readFileSync('src/impor
   eq('W3b stale but still the sample: the Hub, the file here', afterRestore(file, s({ restored: 'stale' })), { hub: true, open: file.open, newWindow: false });
   eq('W3b the collaboration test mode: no Hub', afterRestore(none, s({ collab: true })).hub, false);
   eq('W3b keep without a file: nothing to open', afterRestore(none, s({ restored: true, keep: true })), { hub: true, open: null, newWindow: false });
+}
+
+// ------------------------------------------------------------------ W3c – the decided start (#602, D-214)
+{
+  const open = startPlan({ file: '/d/Film.json', backup: null, fresh: false }, IMPORT_ONLY).open;
+  const imp = startPlan({ file: '/d/a.pdf', backup: null, fresh: false }, IMPORT_ONLY).open;
+  const n = (o: object = {}) => ({ hub: true, open: null, newWindow: false, ...o }) as ReturnType<typeof afterRestore>;
+  const s = (o: object = {}) => ({ restored: false, showingSample: true, late: false, hubVisible: false, ...o }) as Parameters<typeof endOfStart>[1];
+  eq('W3c the usual start: the Hub with the focus, uncovered', endOfStart(n(), s()), { show: 'hub', focus: true, newWindow: false, uncover: true });
+  eq('W3c a project file here: covered until it is open', endOfStart(n({ open }), s()), { show: 'hub', focus: true, newWindow: false, uncover: false });
+  eq('W3c an import: its preview over the Hub', endOfStart(n({ open: imp }), s()).uncover, true);
+  eq('W3c the file in a new window: uncovered here', endOfStart(n({ open, newWindow: true }), s()), { show: 'hub', focus: true, newWindow: true, uncover: true });
+  eq('W3c the user opened a project meanwhile: nothing shown over it', endOfStart(n({ hub: false }), s({ restored: 'stale', showingSample: false })).show, 'nothing');
+  eq('W3c the collaboration test mode: the project', endOfStart(n({ hub: false }), s()).show, 'project');
+  eq('W3c late, the Hub still up: shown again without taking the focus', endOfStart(n(), s({ late: true, hubVisible: true })), { show: 'hub', focus: false, newWindow: false, uncover: true });
+  eq('W3c late, the Hub left: the user stays, the file in a new window', endOfStart(n({ open }), s({ restored: true, showingSample: false, late: true })), { show: 'nothing', focus: false, newWindow: true, uncover: true });
 }
 
 // ------------------------------------------------------------------ W4 – backups of further windows

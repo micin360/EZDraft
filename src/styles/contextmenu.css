@@ -33,6 +33,10 @@
 .ctx-item:active {
   background: var(--bg-active);
 }
+/* its named group of items (#598): the layout of the menu itself */
+.ctx-group {
+  display: grid;
+}
 /* keyboard focus: fill + ring inside the item (it used to be the fill only, issue #81) */
 .ctx-item:focus-visible {
   background: var(--bg-hover);

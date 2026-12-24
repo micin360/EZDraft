@@ -203,7 +203,7 @@ const lockedSay = () => locked()?.querySelector('[role=status]')?.textContent ??
   sec.refresh?.();
   await settle(20);
   const items = () => [...el.querySelectorAll<HTMLElement>('li.set-lib')].map((li) => li.textContent);
-  const status = () => el.querySelector('[role=status]')!.textContent;
+  const status = () => el.querySelector('p.small:last-child')!.textContent;
   eq('the heading', el.querySelector('h3')?.textContent, 'Knihovny projektů');
   eq('the list, a folder not there now marked', items(), ['D:\\KnihovnaOdebrat', 'E:\\Odpojenáteď nedostupnáOdebrat']);
   eq('Odebrat names its folder', [...el.querySelectorAll('li.set-lib button')].map((b) => b.getAttribute('aria-label')), ['Odebrat knihovnu D:\\Knihovna', 'Odebrat knihovnu E:\\Odpojená']);

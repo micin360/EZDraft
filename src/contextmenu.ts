@@ -144,12 +144,18 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   menu.className = 'ctx-menu';
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', name);
+  // NVDA reads a menu's items, never the menu's own name: the group around them says it (#598, D-211).
+  const group = document.createElement('div');
+  group.className = 'ctx-group';
+  group.setAttribute('role', name === 'Nabídka' ? 'none' : 'group');
+  if (name !== 'Nabídka') group.setAttribute('aria-label', name);
+  menu.append(group);
   for (const it of items) {
     if (it.separator) {
       const s = document.createElement('div');
       s.className = 'ctx-sep';
       s.setAttribute('role', 'separator');
-      menu.append(s);
+      group.append(s);
       continue;
     }
     const b = document.createElement('button');
@@ -199,7 +205,7 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
         if (e.pointerType === 'mouse') removeLevels(level + 1);
       });
     }
-    menu.append(b);
+    group.append(b);
   }
   // Opened from a modal dialog: inside it (the top layer), else the page under the dialog is inert and covers it.
   // (Its opener, else the focused element: a right click or Shift+F10 in the dialog; a submenu next to its root.)

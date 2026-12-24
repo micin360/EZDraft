@@ -18,6 +18,8 @@ export interface Notice {
   stay?: boolean;
   /** An older app saved the project (#127): the bar offers how to update. */
   update?: boolean;
+  /** Work not saved or data lost: read out at once by screen readers (#598). */
+  urgent?: boolean;
   /** Messages of one kind (a writing sprint's, #491): a newer one replaces the older one, shown or waiting. */
   kind?: string;
 }
