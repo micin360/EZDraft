@@ -535,6 +535,35 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const r = read(b);
     eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
   }
+  for (const again of [false, true]) {
+    // Taken in where it was moved to as well, then away from it and thrown away – without reading in between.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(b, take('v0'));
+    if (again) change(b, (p) => p.blocks.push(...p.blocks.splice(p.blocks.findIndex((x) => x.id === 'a2'), 1)));
+    change(a, take('v0'));
+    send(a, b);
+    const p = read(b);
+    eq(n('taken in there as well: no alternate of it'), [...b.e.doc.getMap<string>('alt').values()].filter((x) => x.includes(V[0])).length, 0);
+    take('v1')(p);
+    push(b, p);
+    p.alts = p.alts!.filter((x) => x.text !== V[0]);
+    push(b, p);
+    settle(a, b);
+    eq(n('… thrown away there since: it never comes again'), [alts(read(b)).includes(V[0]), all(a) === all(b)], [false, true]);
+  }
+  for (const seen of [false, true]) {
+    // Both heard of at once by a third one: moved, taken in there and moved once more – and the switch before the move.
+    const [a, b, c] = start(seedOf(abc()), ca, cb, 3);
+    change(a, take('v0'));
+    const end = (p: Project) => p.blocks.push(...p.blocks.splice(p.blocks.findIndex((x) => x.id === 'a2'), 1));
+    for (const f of [(p: Project) => p.blocks.unshift(...p.blocks.splice(2, 1)), take('v0'), end]) change(b, f);
+    send(a, c);
+    if (seen) read(c);
+    send(b, c);
+    const p = read(c);
+    eq(n('in the script after all: no alternate of it'), [blk(p).text, alts(p).filter((t) => t === V[0]).length], [V[0], 0]);
+  }
   {
     // … with a word written into it since, the one who switched back later.
     const [a, b] = start(seedOf(abc()), ca, cb);
@@ -749,6 +778,7 @@ const nextId = () => `x${((++made * 7919) % 46_656).toString(36).padStart(3, '0'
 const lost: { kind: string; steps: number; trace: string[] }[] = [];
 /** How many runs ended with something in „Konflikty sloučení“. */
 const told: Record<string, number> = {};
+const needless: string[] = [];
 const random = (s: number, devices: number, words: boolean, moves = false) => {
   seed = s * 7919 + devices;
   made = s;
@@ -824,6 +854,7 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p), ...recs(p).map((r) => r[4] ?? '')].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
+  if (recs(p).length) needless.push(`${recs(p).every((r) => (String(r[4]).match(/slovo\d+/g) ?? []).every((w) => new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts])))} ${devices} ${moves} ${JSON.stringify([log, recs(p), blk(p).text, alts(p)])}`);
   if (recs(p).length) told[`${devices} ${words} ${moves}`] = (told[`${devices} ${words} ${moves}`] ?? 0) + 1;
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
   if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
@@ -840,6 +871,8 @@ for (const kind of new Set(lost.map((x) => x.kind))) {
   for (const x of lost.filter((x) => x.kind === kind).sort((a, b) => a.steps - b.steps).slice(0, 4)) console.log(`FAIL how it went: ${x.trace.join('\n     ')}`);
 }
 // (Words that could not be put where they belong are told – seldom.)
+console.log(`FAIL needless ${needless.filter((x) => x.startsWith('true')).length} of ${needless.length}`);
+for (const v of ['true', 'false']) for (const x of needless.filter((y) => y.startsWith(v)).sort((a, b) => a.length - b.length).slice(0, 6)) console.log(`FAIL ${x}`);
 for (const [kind, n] of Object.entries(told)) eq(`random runs with a record, ${kind}: few`, n <= 30 ? 'few' : n, 'few');
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

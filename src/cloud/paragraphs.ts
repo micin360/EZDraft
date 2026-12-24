@@ -782,11 +782,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const e = known.get(key)!.e!;
         const s = e.s!;
         if (pd().has(BACK + key) || isOver(key) || wentWith(map) === key) continue;
-        // (Taken in where the paragraph is now already.)
-        if ([...(byId.get(e.i) ?? [])].some((x) => x !== key && known.get(x)!.e!.s?.g === s.g && shownBy(x) === x && mapAt(mapOf(x)))) continue;
-        // (Taken in there by another one too, given back already: thrown away later, it never comes for this one.)
+        // (In the script where the paragraph is now, or taken in by another one too and given back already: thrown away
+        // later, it never comes for this one.)
         const put = putIds(e.i);
-        if ([...alts.entries()].some(([x, raw]) => put.has(x) && isVersion(obj(raw), e.i, s.g))) {
+        const now = engine.blocks.toArray().find((x) => str((x as Y.Map<unknown>).get('id')) === e.i) as Y.Map<unknown> | undefined;
+        const yt = now?.get('text');
+        const here = now && yt instanceof Y.Text ? versionHash(str(now.get('type')), yt.toString(), spansRecord(readSpans(yt), yt.length)) : '';
+        const taken = [...(byId.get(e.i) ?? [])].some((x) => x !== key && known.get(x)!.e!.s?.g === s.g && shownBy(x) === x && mapAt(mapOf(x)));
+        if (taken || here === s.g || [...alts.entries()].some(([x, raw]) => put.has(x) && isVersion(obj(raw), e.i, s.g))) {
           pd().set(BACK + key, '1');
           wrote = true;
           continue;
@@ -2126,7 +2129,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (fm) next[F] = fm;
         else delete next[F];
       } else if (!asIs) {
-        const rest = notes.filter(([id]) => col !== 'sblk' || !inStash(x, noteOf.get(id)));
+        const rest = notes.filter(([id]) => col === 'stash' || !inStash(x, noteOf.get(id)));
         if (rest.length) set(rest);
         // (Typed again as it was, but there it is no more: another device took it away with an older edit.)
         const again = same && valueHash(text) === e!.h && written.some((p) => isOwn(p.c) && !was.includes(p.s.trim()));
