@@ -12,6 +12,8 @@ import type { Invoke } from './windows';
 export const START_LIMIT_MS = 12_000;
 
 let running = false;
+/** What a start that ends undecided does (its limit, a failure); null = decided. */
+let undecided: (() => void) | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** The desktop window not asked to be shown yet; null = shown, or nothing to show (the browser). */
 let reveal: (() => Promise<void>) | null = null;
@@ -20,9 +22,10 @@ let shown: Promise<void> = Promise.resolve();
 /** Whether the start still covers the page. */
 export const starting = (): boolean => running;
 
-/** The start begins; `late` runs when it takes longer than `limit` – before the cover goes. */
+/** The start begins; `late` runs when it takes longer than `limit`, or fails before it is `decided` – before the cover goes. */
 export function beginStart(o: { desktop: boolean; late: () => void; limit?: number; invoke?: Invoke }): void {
   running = true;
+  undecided = o.late;
   document.getElementById('start-cover')?.setAttribute('data-live', '');
   reveal = o.desktop
     ? async () => {
@@ -34,13 +37,7 @@ export function beginStart(o: { desktop: boolean; late: () => void; limit?: numb
         }
       }
     : null;
-  timer = setTimeout(() => {
-    try {
-      o.late();
-    } finally {
-      endStart();
-    }
-  }, o.limit ?? START_LIMIT_MS);
+  timer = setTimeout(endStart, o.limit ?? START_LIMIT_MS);
 }
 
 /** The desktop window shown now (once) – also with the page still covered, for a question asked during the start. */
@@ -51,11 +48,22 @@ export function showWindow(): Promise<void> {
   return shown;
 }
 
+/** What the page shows is decided (a file may still be opening): from now on the end only uncovers. */
+export function decided(): void {
+  undecided = null;
+}
+
 /** What is opened is on the page: uncovered and its window shown. Later calls do nothing. */
 export function endStart(): void {
   if (!running) return;
   running = false;
   clearTimeout(timer);
-  document.getElementById('start-cover')?.remove();
-  void showWindow();
+  const late = undecided;
+  undecided = null;
+  try {
+    late?.();
+  } finally {
+    document.getElementById('start-cover')?.remove();
+    void showWindow();
+  }
 }

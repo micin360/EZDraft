@@ -135,6 +135,31 @@ export function afterRestore(plan: StartPlan, s: { restored: boolean | 'stale'; 
   };
 }
 
+/** What the page does once the start is decided (D-214). */
+export interface StartEnd {
+  /** The Projects page, the open project, or nothing (the user is elsewhere already). */
+  readonly show: 'hub' | 'project' | 'nothing';
+  /** The Projects page takes the focus – not when it was shown already (the limit of the start). */
+  readonly focus: boolean;
+  readonly newWindow: boolean;
+  /** Uncovered now; false = after the project file opened here (the Projects page doesn't flash before it). */
+  readonly uncover: boolean;
+}
+
+/** `late`: the Projects page was shown by the limit of the start; left since = the user stays where they went. */
+export function endOfStart(next: AfterRestore, s: { restored: boolean | 'stale'; showingSample: boolean; late: boolean; hubVisible: boolean }): StartEnd {
+  const wentOn = s.late && !s.hubVisible;
+  const stays = wentOn || (s.restored === 'stale' && !s.showingSample);
+  const newWindow = next.newWindow || (!!next.open && wentOn);
+  return {
+    show: stays ? 'nothing' : next.hub ? 'hub' : 'project',
+    focus: !s.late,
+    newWindow,
+    // An import has its preview over the Projects page.
+    uncover: next.open?.how !== 'open' || newWindow,
+  };
+}
+
 /**
  * The start of a window. The file comes after the restore: a backup with unsaved work is never let go for
  * it (the open project is saved before the file is opened, or the user is asked – as Otevřít…).
