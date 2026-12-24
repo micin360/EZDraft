@@ -151,8 +151,8 @@ export function outcomeText(it: MergeItem, c: Choice): string {
 }
 
 /** „změny z větve ve scénáři: 2, jen jako alternativa: 1, ponechaná hlavní verze: 1“ */
-const countsText = (n: Record<Outcome, number>): string =>
-  [`změny z větve ve scénáři: ${n.script}`, n.alt && `jen jako alternativa: ${n.alt}`, n.main && `ponechaná hlavní verze: ${n.main}`].filter(Boolean).join(', ');
+const countsText = (n: Record<Outcome, number>, script = true): string =>
+  [script && `změny z větve ve scénáři: ${n.script}`, n.alt && `jen jako alternativa: ${n.alt}`, n.main && `ponechaná hlavní verze: ${n.main}`].filter(Boolean).join(', ');
 
 /** What a merge did, exactly (#580): merged only when something of the branch is in the project's own text or parts. */
 function mergedText(name: string, plan: MergePlan, n: Record<Outcome, number>, archived: boolean, moved: string | null): string {
@@ -160,7 +160,7 @@ function mergedText(name: string, plan: MergePlan, n: Record<Outcome, number>, a
     ? `Větev „${name}“ je sloučená, scénář beze změny.`
     : n.script
       ? `Větev „${name}“ je sloučená – ${countsText(n)}.`
-      : `Do scénáře se z větve „${name}“ nic nedostalo – ${countsText(n)}.${plan.other.length ? ' Ostatní části projektu jsou sloučené.' : ''}`;
+      : `Do scénáře se z větve „${name}“ nic nedostalo – ${countsText(n, false)}.${plan.other.length ? ' Ostatní části projektu jsou sloučené.' : ''}`;
   return [
     head,
     n.alt ? 'Text z větve najdete u odstavce v panelu Alternativy.' : '',
