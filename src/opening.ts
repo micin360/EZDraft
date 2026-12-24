@@ -13,10 +13,11 @@ import { currentAccount, legacyOwner } from './local/db';
 import { addProjectCopy } from './local/devicecopies';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
-import { BackupData, Taken, WindowBackups } from './local/backup';
+import { BackupData, Taken, TRY_AGAIN, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
 import { isForbidden, type AccessGate } from './local/access';
+import { inBrackets } from './neterror';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -115,7 +116,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'> & Partial<Pick<WindowBackups, 'keepAndLeave'>>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark'>>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'> & Partial<Pick<ProjectStore, 'baseMark' | 'error'>>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -128,11 +129,22 @@ export interface BackupWriterHost {
   copyOwner?(): string | null;
   /** The shared project without a file now holds this content (F6b). */
   noteFile(key: string, content: string): void;
-  /** The browser storage is full (said once). */
-  quotaFull(): void;
+  /**
+   * Work that is nowhere else could not be backed up (said once): 'unsaved' – a project without a file; 'failed' –
+   * changes that could not be saved into their file either (#652). Never for a saved project.
+   */
+  quotaFull(what: Unkept): void;
   attempts: Pick<OpenAttempts, 'midSwitch' | 'generation'>;
   timers?: { set(fn: () => void, ms: number): number; clear(id: number): void };
 }
+
+export type Unkept = 'unsaved' | 'failed';
+
+/** What is not backed up and what to do (#652). */
+export const unkeptMessage = (what: Unkept): string =>
+  what === 'failed'
+    ? 'Poslední změny se nepodařilo uložit do projektu ani zálohovat v tomto zařízení (úložiště je plné nebo nedostupné). Nezavírejte aplikaci a uložte projekt jinam přes Soubor → Uložit jako, jinak se změny ztratí.'
+    : 'Projekt se nepodařilo zálohovat v tomto zařízení (úložiště je plné nebo nedostupné) a není nikde uložený. Uložte ho přes Soubor → Uložit jako – při neočekávaném ukončení by se jinak ztratil.';
 
 /**
  * Which backup this is: new with every project loaded (a downloaded file opened, a failed opening …),
@@ -150,6 +162,8 @@ export class BackupWriter {
   showingSample = false;
   /** The browser storage was full: said once (until a backup fits again). */
   private quotaWarned = false;
+  /** The last backup could not hold the content of the project shown (#652). */
+  private unkept = false;
   /** `pending` as written into the backup last. */
   private writtenPending = false;
   private timer = 0;
@@ -189,6 +203,23 @@ export class BackupWriter {
   /** Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073). */
   storeChanged() {
     if (this.h.store.pending !== this.writtenPending) this.schedule();
+    this.tellUnkept();
+  }
+
+  /**
+   * Not backed up (#652): said once, and only while the work is nowhere else. A project with a file is being saved
+   * at that moment – said only when saving fails too; a joined project is in its account's shared copy.
+   */
+  private tellUnkept() {
+    const h = this.h;
+    if (!this.unkept || this.quotaWarned) return;
+    const what: Unkept | null =
+      h.store.loc.kind !== 'memory' ? (h.store.pending && h.store.error ? 'failed' : null)
+      : !h.guestPid() && (h.dirty() || this.key()) ? 'unsaved'
+      : null;
+    if (!what) return;
+    this.quotaWarned = true;
+    h.quotaFull(what);
   }
 
   /** The backup of a colleague's project as it is now (D-204); null = nothing to keep (a newer app's version). */
@@ -275,6 +306,8 @@ export class BackupWriter {
   /** Another project loaded: another backup (and never the sample's). */
   projectLoaded() {
     this.held = null;
+    this.unkept = false;
+    this.quotaWarned = false;
     this.taken = null;
     this.mayGo = false;
     this.id = newBackupId();
@@ -331,6 +364,7 @@ export class BackupWriter {
       return false;
     }
     const gen = h.attempts.generation;
+    const id = this.id;
     const project = h.project();
     const key = this.key();
     const pending = h.store.pending;
@@ -350,12 +384,15 @@ export class BackupWriter {
       pending,
       ...(base ? { base } : {}),
     });
-    if (r === 'quota' && !this.quotaWarned) {
-      this.quotaWarned = true;
-      h.quotaFull();
+    // Another project loaded meanwhile: nothing is said (or taken back) about it.
+    if (id === this.id && r !== 'off') {
+      this.unkept = r === 'quota';
+      // Its place says „pending“: written again once saved.
+      if (r === 'quota') this.writtenPending = pending;
+      if (r === 'quota') this.tellUnkept();
+      else this.quotaWarned = false;
     }
     if (r !== 'ok') return false;
-    this.quotaWarned = false;
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
@@ -377,6 +414,15 @@ export function keptNote(title: string): string {
   return `Záloha projektu „${title || 'Bez názvu'}“ obsahuje změny, které nejsou v souboru. Otevřel jsem soubor. Zálohu můžete otevřít jako neuložený projekt, stáhnout, nebo nechat na úvodní stránce.`;
 }
 
+/** The project was opened without its last changes – they could not be backed up (#652). */
+export function lostNote(title: string): string {
+  return `Projekt „${title || 'Bez názvu'}“ jsem otevřel tak, jak byl naposledy uložený. Záloha změn, které se před ukončením ještě neuložily, chybí – zkontrolujte poslední úpravy.`;
+}
+
+/** A backup whose content is missing (#652). */
+export const contentMissing = (why: 'place' | 'gone' | 'unread'): string =>
+  why === 'unread' ? 'Obsah zálohy teď nejde z úložiště tohoto zařízení přečíst. Zkuste to za chvíli znovu.' : 'Obsah zálohy v tomto zařízení už není.';
+
 export function restoreMessage(t: Taken): string {
   return t.info.locKey
     ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
@@ -388,7 +434,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string; /** Opened from its file, its last changes were not backed up (#652). */ lost?: boolean };
 
 /** How a backup is opened. */
 export interface BackupOpenOpts {
@@ -487,7 +533,7 @@ export interface LeaveHost {
 }
 
 export const unsavedSwitchQuestion = (error: string | null) =>
-  `Poslední změny se nepodařilo uložit${error ? ` (${error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
+  `Poslední změny se nepodařilo uložit${error ? ` (${inBrackets(error)})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`;
 
 /**
  * Saves the open project and leaves its live session before another project is opened. False = stay
@@ -512,7 +558,7 @@ export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
 
 export interface OpenerHost {
   store: ProjectStore;
-  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported'>>;
+  backups: Pick<WindowBackups, 'start' | 'take' | 'list'> & Partial<Pick<WindowBackups, 'supported' | 'unopened'>>;
   attempts: OpenAttempts;
   writer: BackupWriter;
   /** Loads a project into the app (may fail midway – the editor, the UI). */
@@ -547,9 +593,11 @@ export interface OpenerHost {
 }
 
 /** Not opened because access to the file was not confirmed; the backup stays (#115). */
-export const ACCESS_KEPT = 'K souboru zálohy nebyl potvrzen přístup – nic se neotevřelo. Záloha zůstala na úvodní stránce; obnovte ji znovu a přístup potvrďte, nebo ji stáhněte.';
+export const ACCESS_KEPT = 'K souboru projektu nebyl potvrzen přístup – nic se neotevřelo. Projekt najdete na úvodní stránce; zkuste ho otevřít znovu a přístup potvrďte.';
 /** The same where access can't be confirmed (iPadOS, Android). */
-export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru zálohy – nic se neotevřelo. Záloha zůstala na úvodní stránce, kde ji můžete stáhnout.';
+export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru projektu – nic se neotevřelo. Záloha zůstala na úvodní stránce, kde ji můžete stáhnout.';
+/** … and the backup holds only where the project is (#652). */
+export const ACCESS_PLACE_NO_GATE = 'Aplikace nemá přístup k souboru projektu – nic se neotevřelo. Soubor zůstal beze změny.';
 
 /** A file's content parsed before anything is switched (#229). */
 export type PreparedContent = { kind: 'import'; project: Project; name: string; note: string | null } | { kind: 'project'; project: Project };
@@ -608,8 +656,10 @@ export class ProjectOpener {
       const access = await this.backupAccess(taken.data, true, () => !overtaken()).finally(off);
       if (access === 'none' || overtaken()) {
         taken.abandon();
+        if (overtaken()) return { r: 'stale', note: null };
+        this.h.backups.unopened?.(taken.info.id, true);
         // Told once the Hub is shown: why the last project did not open (G4 C8).
-        return overtaken() ? { r: 'stale', note: null } : { r: false, note: this.accessKept() };
+        return { r: false, note: this.accessKept(taken.data) };
       }
       // From here on it doesn't wait for the next start: a project the app can't live through is not opened at every one.
       taken.opening?.();
@@ -618,24 +668,28 @@ export class ProjectOpener {
       const onDiffers = this.h.backups.supported === false ? 'unsaved' : 'file';
       const force = taken.foreign ? 'foreign' : access === 'denied' ? 'access' : undefined;
       const o = await this.openBackup(taken, release, { force, onDiffers });
+      // Told now: the backup says it no more.
+      if (o.r === true && o.lost) this.h.writer.schedule();
+      // Offered again on the Projects page, and at the next start (#656).
+      if (o.r === false) this.h.backups.unopened?.(taken.info.id, true);
       const title = taken.data.name || taken.info.title;
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, title, !!this.h.access)
         : taken.foreign ? detachedMessage('foreign', title)
         : o.kept ? keptNote(title)
+        : o.lost ? lostNote(title)
         : !taken.own && o.used ? restoreMessage(taken)
         : null;
       // Kept: told with its actions once shown (and then left for the Hub – #66).
       if (o.r === true && o.kept) return { r: o.r, note, kept: { id: taken.info.id, at: taken.info.at } };
       // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
-      return o.r === true && (o.detached || taken.foreign) ? { r: o.r, note, stay: true } : { r: o.r, note };
+      return o.r === true && (o.detached || taken.foreign || o.lost) ? { r: o.r, note, stay: true } : { r: o.r, note };
     } finally {
       release();
     }
   }
 
-  /** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
   /**
    * Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was).
    * `release` ends holding the window's backup back: as soon as another project is opened meanwhile, the
@@ -660,8 +714,18 @@ export class ProjectOpener {
   }
 
   /** Why a backup was not opened (#115): confirming access is offered only where it can be. */
-  private accessKept(): string {
-    return this.h.access ? ACCESS_KEPT : ACCESS_KEPT_NO_GATE;
+  private accessKept(data: BackupData): string {
+    return this.h.access ? ACCESS_KEPT : data.project ? ACCESS_KEPT_NO_GATE : ACCESS_PLACE_NO_GATE;
+  }
+
+  /** Where to try a project that could not be opened again (#656): without Web Locks nothing is listed. */
+  private tryAgain(): string {
+    return this.h.backups.supported === false ? 'Zkuste to za chvíli znovu – znovu načtěte stránku.' : `Zkuste to za chvíli znovu na úvodní stránce tlačítkem „${TRY_AGAIN}“.`;
+  }
+
+  /** The backup holds unsaved work that can be opened (a big project's may be missing, #652). */
+  private work(data: BackupData): boolean {
+    return !!data.project && !!(data.pending || data.dirty);
   }
 
   /**
@@ -676,7 +740,7 @@ export class ProjectOpener {
     const { join } = await import('@tauri-apps/api/path');
     const a = await this.h.access.file(await join(l.dir, l.file), { auto, still }).catch(() => ({ kind: 'cancel' }) as const);
     if (a.kind === 'same') return 'ok';
-    return data.pending || data.dirty ? 'denied' : 'none';
+    return this.work(data) ? 'denied' : 'none';
   }
 
   /**
@@ -693,7 +757,7 @@ export class ProjectOpener {
       return 'ok';
     } catch (e) {
       if (!(e instanceof LargeFileDeclined)) return 'ok'; // read (and failing) as before
-      return data.pending || data.dirty ? 'declined' : 'none';
+      return this.work(data) ? 'declined' : 'none';
     }
   }
 
@@ -702,7 +766,8 @@ export class ProjectOpener {
     const { store } = this.h;
     let kept = false;
     let detached: Detached | null = null;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached });
+    let lost = false;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached, ...(lost ? { lost } : {}) });
     /**
      * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
      * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
@@ -716,7 +781,11 @@ export class ProjectOpener {
     /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
     const fromFile = (content: string) => {
       const p = normalizeProject(JSON.parse(content));
-      if (data.pending) {
+      if (data.pending && !data.project) {
+        // Its content can't be read now: kept for later. Not there at all: said.
+        kept = data.missing === 'unread';
+        lost = !kept;
+      } else if (data.pending) {
         try {
           kept = !sameContent(p, normalizeProject(data.project));
         } catch {
@@ -731,7 +800,7 @@ export class ProjectOpener {
      * file or a backup that isn't a project: the file is opened as before.
      */
     const accept =
-      opts.onDiffers === 'unsaved' && data.pending
+      opts.onDiffers === 'unsaved' && data.pending && data.project
         ? (content: string) => {
             try {
               return sameContent(normalizeProject(JSON.parse(content)), normalizeProject(data.project));
@@ -750,6 +819,17 @@ export class ProjectOpener {
       this.h.attempts.fail(o);
       return res(false);
     }
+    // Without its content (#652) there is nothing to open instead of the file – and nothing may take the place of a
+    // content that only can't be read now.
+    const missing = data.project ? null : (data.missing ?? 'gone');
+    if (missing && (loc.kind === 'memory' || opts.force || (missing === 'unread' && data.pending && opts.onDiffers === 'unsaved'))) {
+      this.h.attempts.fail(o);
+      const why =
+        opts.force === 'foreign' && missing !== 'unread' ? `Projekt „${name}“ může mít ještě otevřený jiné okno aplikace, proto jsem ho neotevřel. Zavřete ostatní okna a otevřete ho znovu.`
+        : contentMissing(missing);
+      return { ...res(false), why };
+    }
+    let failed: unknown = null;
     try {
       if (opts.force && loc.kind !== 'memory') detached = opts.force;
       else if (loc.kind === 'local' && isTauri()) {
@@ -764,12 +844,12 @@ export class ProjectOpener {
       if (detached) {
         /* not read: opened unsaved below */
       } else if (loc.kind === 'drive' && !backupIsMine()) {
-        if (!data.pending && !data.dirty) {
+        if (!this.work(data)) {
           this.h.attempts.fail(o); // nothing bound or loaded: the open project stays as it was
           return res(false);
         }
         detached = 'account';
-      } else if (loc.kind === 'drive' && (await store.droppedAt(loc.fileId)) >= Math.max(1, data.at ?? 0)) {
+      } else if (loc.kind === 'drive' && !missing && (await store.droppedAt(loc.fileId)) >= Math.max(1, data.at ?? 0)) {
         // Its unsent changes were discarded after this backup (#78): never bound to the file again
         // (offline it would be queued again) – opened unsaved.
         detached = 'discarded';
@@ -791,6 +871,8 @@ export class ProjectOpener {
       }
     } catch (e) {
       kept = false;
+      lost = false;
+      failed = e;
       if (this.h.attempts.overtaken(o, e)) return res('stale');
       // Its changes aren't in the file (#66): nothing was bound – the backup is opened unsaved.
       if (e instanceof Declined) detached = 'differs';
@@ -801,17 +883,17 @@ export class ProjectOpener {
       // A file above 200 MB the user chose not to open (#219): never bound to it – the backup is opened
       // unsaved when it holds unsaved work, else nothing is opened (it stays in the Hub).
       else if (loc.kind === 'local' && e instanceof LargeFileDeclined) {
-        if (!data.pending && !data.dirty) {
+        if (!this.work(data)) {
           this.h.attempts.fail(o);
-          return { ...res(false), why: e.message + ' Záloha zůstala na úvodní stránce.' };
+          return { ...res(false), why: `${e.message} Projekt můžete zkusit otevřít znovu na úvodní stránce.` };
         }
         detached = 'large';
       } else if (loc.kind === 'local' && isForbidden(e)) {
         // Access to the file missing (#115): never bound to a file that can't be read or written. With
         // unsaved work the backup is opened unsaved; without, nothing is opened (it stays in the Hub).
-        if (!data.pending && !data.dirty) {
+        if (!this.work(data)) {
           this.h.attempts.fail(o);
-          return { ...res(false), why: this.accessKept() };
+          return { ...res(false), why: this.accessKept(data) };
         }
         detached = 'access';
       }
@@ -822,9 +904,25 @@ export class ProjectOpener {
     // version of it: the backup is never bound to the file instead – what it was made from isn't known here,
     // it could go over a newer version (#117). Not opened: it stays in the Hub, to be restored again (or
     // downloaded). Nothing of it on the device (offline, never opened here): bound as before.
+    // What to say follows where the work is (#656): in the backup, or saved on this device already.
     if (loc.kind === 'drive' && !detached && backupIsMine() && (await store.heldOnDevice(loc.fileId))) {
+      if (!o.still()) return res('stale');
       this.h.attempts.fail(o);
-      return { ...res(false), why: 'Zálohu projektu z Google Disku se teď nepodařilo obnovit – projekt nešel otevřít (například se právě odesílá). Záloha zůstala na úvodní stránce; zkuste ji obnovit znovu za chvíli.' };
+      const cant = `Projekt „${name}“ z Google Disku se teď nepodařilo otevřít (například se právě odesílá).`;
+      const where = this.work(data) ? 'Vaše neuložené změny jsou v záloze.' : missing === 'unread' ? 'Zálohu posledních změn teď nejde z úložiště tohoto zařízení přečíst.' : data.pending ? 'Poslední změny před ukončením se nepodařilo zálohovat.' : 'Vaše změny jsou uložené v tomto zařízení.';
+      return { ...res(false), why: [cant, where, this.tryAgain()].filter(Boolean).join(' ') };
+    }
+    // Only where it is was backed up (#652) and it can't be opened from there: nothing else to show.
+    if (missing) {
+      this.h.attempts.fail(o);
+      const from = loc.kind === 'drive' ? 'z Google Disku' : 'ze souboru';
+      const reason =
+        detached === 'gone' ? 'Soubor na Disku nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup).'
+        : detached === 'damaged' ? 'Soubor není platný projekt (je poškozený nebo ho změnil jiný program).'
+        : detached === 'device' ? 'Úložiště v zařízení teď nejde přečíst.'
+        : failed ? this.h.errMsg(failed)
+        : '';
+      return { ...res(false), why: [`Projekt „${name}“ se nepodařilo znovu otevřít ${from}.`, reason, this.tryAgain()].filter(Boolean).join(' ') };
     }
     try {
       const p = normalizeProject(data.project);
@@ -907,7 +1005,13 @@ export class ProjectOpener {
     // Not what the user was told about any more (another window wrote it meanwhile): the Hub shows it as it is.
     if (opts.at !== undefined && t.info.at !== opts.at) {
       t.abandon();
-      return { msg: 'Záloha se mezitím změnila. Najdete ji na úvodní stránce.' };
+      return { msg: t.info.unsaved || !t.info.locKey ? 'Záloha se mezitím změnila. Najdete ji na úvodní stránce.' : 'Záloha se mezitím změnila – projekt se v jejím okně uložil, nebo tam byl otevřený jiný.' };
+    }
+    // A big project's content (#652): said why there is none; the backup stays as it is.
+    // (Gone, but it has a file: that is opened, the missing changes are said.)
+    if (t.data.missing === 'unread' || (t.data.missing === 'gone' && (unsaved || !t.info.locKey))) {
+      t.abandon();
+      return { msg: contentMissing(t.data.missing) };
     }
     // A backup of the project open until now must not land while the backup is being opened (or be
     // written after it is adopted as the restored project's – #68): held until it is decided.
@@ -917,7 +1021,7 @@ export class ProjectOpener {
       const access = unsaved ? 'ok' : await this.backupAccess(t.data, false);
       if (access === 'none') {
         t.abandon();
-        return { msg: this.accessKept() };
+        return { msg: this.accessKept(t.data) };
       }
       // Its file above 200 MB (#219): asked before the open project is left (a live session is never left
       // for an opening the user then cancels). Declined: opened unsaved with unsaved work, else not opened.
@@ -941,7 +1045,11 @@ export class ProjectOpener {
         release,
         unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
       );
-      if (o.r !== true) return { msg: o.r === 'stale' ? null : (o.why ?? 'Zálohu se nepodařilo otevřít.') };
+      if (o.r !== true) {
+        if (o.r === false) this.h.backups.unopened?.(id);
+        const other = t.data.loc?.kind === 'drive' && (!currentAccount() || (typeof t.data.uid === 'string' && t.data.uid !== currentAccount()));
+        return { msg: o.r === 'stale' ? null : (o.why ?? (other ? 'Projekt z Google Disku otevřete po přihlášení účtem, pod kterým jste ho měli otevřený.' : 'Zálohu se nepodařilo otevřít.')) };
+      }
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };
     } finally {

@@ -173,6 +173,29 @@ export const asked = { n: 0 };
 /** Runs after each document a transaction reads. */
 export const afterTxGet: { fn: ((path: string) => void) | null } = { fn: null };
 let auto = 0;
+/**
+ * The SDK's one line of writes (setDoc, updateDoc, deleteDoc, batches), used while `ms` or `gate` is set: each is
+ * confirmed `ms` after the one before it, none while `gate` waits (the daily limit). `log` = every write sent.
+ */
+export const pipe: { ms: number; gate: Promise<void> | null; log: { paths: string[]; at: number; done: number }[] } = { ms: 0, gate: null, log: [] };
+let lineEnd: Promise<void> = Promise.resolve();
+const slow = () => !!(pipe.ms || pipe.gate); // (otherwise written at once, without a turn of the loop)
+const line = async (paths: string[]) => {
+  const entry = { paths, at: performance.now(), done: 0 };
+  pipe.log.push(entry);
+  if (slow()) {
+    lineEnd = lineEnd.then(async () => {
+      if (pipe.ms) await new Promise((r) => setTimeout(r, pipe.ms));
+      await pipe.gate;
+    });
+    await lineEnd;
+  }
+  entry.done = performance.now();
+};
+/** On: listeners of a project's presence are told of changed and deleted documents too (as the real ones are). */
+export const livePresence = { on: false };
+/** Another device's write. */
+export const put = (path: string, d: Data | null) => apply([d ? { op: 'set', ref: ref(path), d } : { op: 'delete', ref: ref(path) }]);
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
 const snap = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => store.get(path) ?? {}, exists: () => store.has(path) });
@@ -220,7 +243,8 @@ function apply(ops: Op[]) {
   }
   for (const l of [...listeners]) {
     const mine = added.filter((p) => parent(p) === l.col && matches(store.get(p) ?? {}, l.where));
-    if (mine.length) l.fn(qsnap(l.col, mine, l.where));
+    const changed = livePresence.on && l.col.endsWith('/presence') && ops.some((o) => parent(o.ref.path) === l.col);
+    if (mine.length || changed) l.fn(qsnap(l.col, mine, l.where));
   }
   const written = new Set(ops.map((o) => o.ref.path));
   for (const l of [...docListeners]) if (written.has(l.path)) tellDoc(l);
@@ -246,6 +270,7 @@ function matches(d: Data, w?: Where) {
 const F = {
   collection: (_db: unknown, ...p: string[]): Col => ({ col: p.join('/') }),
   doc: (a: unknown, ...p: string[]): Ref => ref(p.length ? p.join('/') : `${(a as Col).col}/auto${++auto}`),
+  waitForPendingWrites: async () => undefined,
   documentId: () => '__name__',
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
   query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),
@@ -326,6 +351,8 @@ const F = {
       commit: async () => {
         const how = check(ops);
         if (how === 'hang') await new Promise<void>((r) => (held.release = r));
+        if (slow()) await line(ops.map((o) => o.ref.path));
+        else line(ops.map((o) => o.ref.path));
         apply(ops);
         if (how === 'after') throw new Error('network timeout – server did not confirm the write');
       },
@@ -373,15 +400,21 @@ const F = {
   },
   setDoc: async (r: Ref, d: Data) => {
     if (net.how !== 'ok') await server('resource-exhausted');
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'set', ref: r, d }]);
   },
   updateDoc: async (r: Ref, d: Data) => {
     if (net.how !== 'ok') await server('resource-exhausted');
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'update', ref: r, d }]);
   },
   deleteDoc: async (r: Ref) => {
     await server('resource-exhausted');
     await gates.deleteDoc;
+    if (slow()) await line([r.path]);
+    else line([r.path]);
     apply([{ op: 'delete', ref: r }]);
   },
   serverTimestamp: () => Date.now(),
@@ -392,9 +425,28 @@ const F = {
 
 export const bytes = (u: Uint8Array) => F.Bytes.fromUint8Array(u);
 /** Firebase Auth's calls (`firebase/auth`), set by the suite that needs them (tests/firestore-account-test.ts). */
-export const authApi: Record<string, unknown> = {};
+export const authApi: Record<string, unknown> = {
+  beforeAuthStateChanged: (_a: unknown, cb: (u: unknown) => unknown) => {
+    before.push(cb);
+    return () => void before.splice(before.indexOf(cb), 1);
+  },
+};
+const before: ((u: unknown) => unknown)[] = [];
+/** As in Firebase, right before `u` becomes the signed-in account (the suite then sets it): it may be refused. */
+export async function becomes(u: unknown): Promise<void> {
+  for (const cb of [...before]) {
+    try {
+      await cb(u);
+    } catch {
+      throw Object.assign(new Error('Login blocked by user-provided method'), { code: 'auth/login-blocked' });
+    }
+  }
+}
+/** How many are asked now (none may stay behind). */
+export const askedBefore = () => before.length;
 /** The Auth instance the calls get (its languageCode and currentUser). */
 export const authInstance: Record<string, unknown> = {
+  authStateReady: async () => undefined,
   get currentUser() {
     return auth.uid ? { uid: auth.uid } : null;
   },

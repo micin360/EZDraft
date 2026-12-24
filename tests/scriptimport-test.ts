@@ -485,6 +485,8 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   // The title page by its credit line (#601, #604), the same rule as in an FDX; the numbers said in the preview.
   const t = page([...line(500, [38, 'MLÝN']), ...line(488, [32, 'Díl 1 - "2:15"']), ...line(464, [30, 'Written by Olga Malá']), ...line(100, [15, 'olga@example.com'])]);
   const b = page([...line(740, [72, '1.']), ...line(700, [10, '7'], [15, 'INT. MLÝN - DEN'], [76, '7']), ...line(676, [15, 'INT. DVŮR - DEN']), ...line(652, [15, 'Ticho.'])]);
+  const lost = await parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.7') }, 'auto', { pdfPages: () => Promise.reject(new TypeError('Failed to fetch')) }).catch((e: Error) => e.message);
+  eq('#645 no connection while reading: in Czech', lost, 'Soubor se nepodařilo přečíst: Nepodařilo se spojit se serverem. Zkontrolujte připojení k internetu a zkuste to znovu.');
   const r = await parseImport({ name: 'a.pdf', bytes: enc('%PDF-1.7') }, 'auto', { pdfPages: async () => [t, b] });
   eq('PDF: title, credit and author by the credit line', r.meta, { title: 'MLÝN Díl 1 - "2:15"', credit: 'Written by', author: 'Olga Malá', contact: 'olga@example.com' });
   eq('PDF: the preview says how many scenes have no number', r.notes.some((n) => n.startsWith('Číslo v souboru nemá 1 z 2 scén')), true);

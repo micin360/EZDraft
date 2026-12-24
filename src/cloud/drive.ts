@@ -12,11 +12,12 @@ import { driveToken } from './auth';
 import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
+import { fromDrive } from '../neterror';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const FIELDS = 'id,name,modifiedTime,appProperties,parents,version';
+const FIELDS = 'id,name,modifiedTime,appProperties,parents,version,headRevisionId';
 export const PROJECT_EXT = '.aidraft.json';
 
 /**
@@ -28,7 +29,7 @@ const READ_MS = 120_000;
 const READ_IDLE_MS = 30_000;
 /** Simple / multipart uploads accept at most 5 MB (Drive): above this only a resumable upload. */
 export const SIMPLE_UPLOAD_MAX = 4 * 1024 * 1024;
-/** Above this a resumable upload: a timed-out attempt goes on from what Drive received. */
+/** Above this a resumable upload: an interrupted attempt goes on from what Drive received. */
 export const RESUMABLE_FROM = 1024 * 1024;
 /** Upload deadline by size: 60 s + 1 s per 25 kB (≥ 25 kB/s), at most 5 min (a resumable one goes on after it). */
 export const uploadMs = (bytes: number, max = 300_000) => Math.min(max, 60_000 + Math.ceil(bytes / 25_000) * 1000);
@@ -48,6 +49,51 @@ export interface DriveFile {
   parents?: string[];
   /** Drive's monotonically increasing file version (changes with every write). */
   version?: string;
+  /** The revision holding the file's content (a rename or another change of metadata keeps it). */
+  headRevisionId?: string;
+}
+
+/** Where a file on Drive is (#641, D-230): its version, the revision of its content, and what its last writers marked on it. */
+export interface DriveState {
+  version: string;
+  rev?: string;
+  props: Record<string, string>;
+}
+/** As driveFileVersion (one request, the same refusal above the cap), with the marks (D-230). */
+export async function driveFileState(id: string): Promise<DriveState> {
+  const r = await gfetch(`${API}/files/${id}?fields=version,size,headRevisionId,appProperties`, {}, json<{ version?: string; size?: string; headRevisionId?: string; appProperties?: Record<string, string> }>);
+  if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
+  return { version: String(r.version ?? ''), ...(r.headRevisionId ? { rev: r.headRevisionId } : {}), props: r.appProperties ?? {} };
+}
+
+/** Where a file's content is: its revision (a version alone also grows without a write). */
+export const drivePlace = (s: { rev?: string; version: string }): string => s.rev || s.version;
+
+/** An earlier content of a file Drive keeps (about 30 days, at most 100). */
+export interface DriveRevision {
+  id: string;
+  size?: string;
+  modifiedTime?: string;
+}
+/** The file's revisions. Their order says nothing about the order of writes (seen on the real Drive, D-230). */
+export async function driveRevisions(id: string): Promise<DriveRevision[]> {
+  const out: DriveRevision[] = [];
+  let page = '';
+  for (let i = 0; i < 10; i++) {
+    const r = await gfetch(
+      `${API}/files/${encodeURIComponent(id)}/revisions?pageSize=1000&fields=nextPageToken,revisions(id,size,modifiedTime)${page ? `&pageToken=${q(page)}` : ''}`,
+      {},
+      json<{ revisions?: DriveRevision[]; nextPageToken?: string }>,
+    );
+    if (Array.isArray(r.revisions)) out.push(...r.revisions.filter((x) => typeof x?.id === 'string'));
+    if (!r.nextPageToken) break;
+    page = r.nextPageToken;
+  }
+  return out;
+}
+/** A revision's content (never past the cap, as every content read). */
+export function readDriveRevision(id: string, rev: string): Promise<string> {
+  return gfetch(`${API}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(rev)}?alt=media`, {}, boundedText(DRIVE_READ_MAX), READ_MS, { idleMs: READ_IDLE_MS });
 }
 
 /**
@@ -137,6 +183,19 @@ interface GOpts {
 }
 
 /**
+ * The address of an upload session lets anybody go on with it: never in a message (the desktop's HTTP client
+ * writes the address into its own), and so never in the outbox, the status bar or a log.
+ */
+const hideUpload = (m: string) => m.replace(/[a-z]+:\/\/[^\s"'<>()]*(?:\/upload\/drive\/|upload_id=)[^\s"'<>()]*/gi, 'Google Disk').replace(/upload_id(?:=|%3D)[^\s"'<>()&]*/gi, 'upload_id');
+function withoutAddress(e: unknown): unknown {
+  const m = e instanceof Error ? e.message : typeof e === 'string' ? e : '';
+  const clean = hideUpload(m);
+  if (clean === m) return e;
+  // A new one: the stack of the old one has the message too.
+  return Object.assign(new Error(clean), e instanceof Error ? { name: e.name } : {});
+}
+
+/**
  * One Drive request within `ms`: the token, the answer and reading its body (`read`) – a body that
  * stops arriving times out too. Late = DriveTimeout, also when a step ignores the abort signal.
  */
@@ -163,7 +222,7 @@ async function gfetch<T>(url: string, init: RequestInit, read: Read<T>, ms = MET
     return await Promise.race([req, late]);
   } catch (e) {
     // The HTTP plugin rejects an aborted request with Error('Request cancelled'), not AbortError.
-    throw timedOut ? new DriveTimeout(timedOut) : e;
+    throw timedOut ? new DriveTimeout(timedOut) : fromDrive(withoutAddress(e));
   } finally {
     clearTimeout(timer);
   }
@@ -178,6 +237,7 @@ async function attempt<T>(
   tick: () => void,
   accept?: (status: number) => boolean,
 ): Promise<T> {
+  const uid = currentAccount();
   const token = await driveToken();
   // In Tauri the request goes through the HTTP plugin (no CORS, no webview cookies).
   const f = isTauri() ? (await import('@tauri-apps/plugin-http')).fetch : window.fetch.bind(window);
@@ -185,6 +245,8 @@ async function attempt<T>(
   if (res.status === 401 && retry) {
     await res.body?.cancel().catch(() => undefined);
     await driveToken(true, token);
+    // Another account signed in meanwhile: this one's request never goes with its token.
+    if (currentAccount() !== uid) throw new DriveAccountChanged();
     return attempt(url, init, read, signal, false, tick, accept);
   }
   if (!res.ok && !accept?.(res.status)) {
@@ -203,7 +265,7 @@ async function attempt<T>(
     }
     // The account's storage is full (#185): said plainly – Drive's own message is English.
     if (reason === DRIVE_FULL_REASON) throw new DriveError(DRIVE_FULL_MSG, res.status, reason);
-    throw new DriveError(`Google Disk: ${msg}`, res.status, reason);
+    throw new DriveError(`Google Disk: ${hideUpload(msg.slice(0, 500))}`, res.status, reason);
   }
   tick(); // the answer came: an idle deadline counts from now
   return read(res, tick);
@@ -289,6 +351,13 @@ export class DriveTooLarge extends DriveError {
       0,
       DRIVE_TOO_LARGE_REASON,
     );
+  }
+}
+
+/** The file changed on Drive while its upload was interrupted (#654): nothing finished – its marks (D-230) are made again for what is there now. */
+export class DriveMoved extends DriveError {
+  constructor() {
+    super('Projekt na Google Disku se během přerušeného nahrávání změnil – uloží se znovu.', 0);
   }
 }
 
@@ -388,64 +457,177 @@ function multipart(meta: object, content: string): { body: string; type: string 
   };
 }
 
+/** What an interrupted upload may go on with later: a new file, or a file still at `pos` (`now` asks Drive). */
+type Resume = { pos: string; now: () => Promise<string> } | 'new';
 /**
- * A resumable upload session (metadata first, then the content): a timed-out attempt goes on from what
- * Drive received (asked with `Content-Range: bytes *\/N`). `simple`: used when the session's address
+ * Unfinished upload sessions of this run (#654): what exactly is being sent (the account, the file and where it was
+ * on Drive, the metadata with its marks, the content) → the session's address. Anything different = another key, so a
+ * new upload. In memory only – the address is never stored; after a restart the upload begins again.
+ * `best`: the most bytes Drive said it has; `idle`: calls in a row that ended without getting further.
+ */
+interface Session {
+  url: string;
+  best: number;
+  idle: number;
+}
+const sessions = new Map<string, Session>();
+const SESSIONS_MAX = 16;
+/** So many calls in a row without progress (Drive busy, no answer in time) = the session is broken: a new one. */
+const SESSION_IDLE_MAX = 5;
+/** Refusals that say nothing about the session: sign-in, too many requests. */
+const notOfSession = (e: DriveError) => e.status === 401 || e.status === 429 || (e.status === 403 && DRIVE_RATE_REASONS.includes(e.reason));
+/** Drive's word that the session is over: another refusal than a passing one. */
+const endsSession = (e: unknown): e is DriveError => e instanceof DriveError && e.status >= 400 && e.status < 500 && e.status !== 408 && !notOfSession(e);
+
+/**
+ * A resumable upload session (metadata first, then the content): an interrupted attempt (timed out, the
+ * connection lost) goes on from what Drive received (asked with `Content-Range: bytes *\/N`) – at once, or, with
+ * `resume`, by the next call with exactly the same upload while Drive keeps the session. The metadata is the
+ * session's from its beginning: a file changed meanwhile is never finished with it (DriveMoved). A session Drive
+ * doesn't know any more (404, 410; any refusal of one gone on with) = one new from the start. `simple`: used when the session's address
  * can't be read (the web: CORS) and the content fits a simple upload. `url` without uploadType.
  */
-async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>): Promise<DriveFile> {
+async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>, resume?: Resume): Promise<DriveFile> {
   const same = sameAccount();
+  const uid = currentAccount();
   const bytes = encode(content);
   const n = bytes.length;
-  const session = await gfetch(
-    `${url}${url.includes('?') ? '&' : '?'}uploadType=resumable`,
-    {
-      method,
-      headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json', 'X-Upload-Content-Length': String(n) },
-      body: JSON.stringify(meta),
-    },
-    async (r) => {
-      const at = driveSession(r.headers.get('Location'));
-      await nothing(r);
-      return at;
-    },
-  );
+  // No SHA-256 here (an insecure page) = only within this call.
+  const sum = resume ? await sha256(content).catch(() => '') : '';
+  const key = resume && sum ? JSON.stringify([uid, method, url, resume === 'new' ? '' : resume.pos, meta, n, sum]) : '';
+  const begin = async (): Promise<Session | null> => {
+    same();
+    const at = await gfetch(
+      `${url}${url.includes('?') ? '&' : '?'}uploadType=resumable`,
+      {
+        method,
+        headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json', 'X-Upload-Content-Length': String(n) },
+        body: JSON.stringify(meta),
+      },
+      async (r) => {
+        const to = driveSession(r.headers.get('Location'));
+        await nothing(r);
+        return to;
+      },
+    );
+    same(); // never another account's session under this one's key
+    if (!at) return null;
+    const s: Session = { url: at, best: 0, idle: 0 };
+    if (key) {
+      sessions.set(key, s);
+      for (const k of sessions.keys()) if (sessions.size > SESSIONS_MAX) sessions.delete(k);
+    }
+    return s;
+  };
+  const forget = () => void sessions.delete(key);
+  /** The marks sent with the session's beginning are of the file as it was then. */
+  const unmoved = async () => {
+    if (!resume || resume === 'new' || (await resume.now()) === resume.pos) return;
+    forget();
+    throw new DriveMoved();
+  };
+  let session = sessions.get(key) ?? null;
+  /** Drive is asked how much it has first. */
+  let ask = !!session;
+  /** Gone on with after an interruption (of this call or an earlier one). */
+  let resumed = ask;
+  const earlier = ask;
+  session ??= await begin();
   if (!session) {
     if (simple && n <= SIMPLE_UPLOAD_MAX) return simple();
     throw new DriveUploadNotStarted();
   }
   let from = 0;
   let stuck = 0;
+  let gotOn = false;
+  let again = false;
+  /** What interrupted the last attempt of this call. */
+  let cause: unknown;
   for (;;) {
-    same();
+    same(); // the status query carries the token too
+    let e: unknown;
     try {
+      if (ask) {
+        const st = await uploadStatus(session.url, n);
+        if (st.file) {
+          forget();
+          // A new file an earlier call made: it may have been changed or trashed since – looked at as any other
+          // file that is there already (`taken`).
+          if (earlier && resume === 'new') throw new DriveError('Google Disk: soubor už existuje.', 409);
+          return st.file;
+        }
+        same();
+        await unmoved();
+        same();
+        // Drive's count is what counts (even below what was sent); never past the last byte.
+        const got = Math.min(Math.max(st.got, 0), n - 1);
+        // Progress = more than ever before (a count going up and down isn't).
+        if (got > session.best) {
+          session.best = got;
+          session.idle = stuck = 0;
+          gotOn = true;
+        } else if (cause && ++stuck >= 3) {
+          // No progress three times in a row: given up for now; what Drive has stays for the next call.
+          if (!session.best) forget();
+          throw cause;
+        }
+        from = got;
+        ask = false;
+      }
       const part: Record<string, string> = from ? { 'Content-Range': `bytes ${from}-${n - 1}/${n}` } : {};
-      return await gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
-    } catch (e) {
-      if (!(e instanceof DriveTimeout)) throw e;
-      same(); // the status query carries the token too
-      // How much Drive has: 308 + Range "bytes=0-<last>", or the finished file (it completed meanwhile).
-      const st = await gfetch(
-        session,
-        { method: 'PUT', headers: { 'Content-Range': `bytes */${n}` } },
-        async (r) => {
-          if (r.status !== 308) return { file: (await r.json()) as DriveFile, got: n };
-          const range = r.headers.get('Range');
-          await nothing(r);
-          return { file: null, got: range ? Number(/bytes=0-(\d+)/.exec(range)?.[1] ?? -1) + 1 : 0 };
-        },
-        META_MS,
-        { accept: (s) => s === 308 },
-      );
-      if (st.file) return st.file;
-      // No progress three times in a row: given up (the outbox tries again later).
-      // Drive's count is what counts (even below what was sent); never past the last byte.
-      const got = Math.min(Math.max(st.got, 0), n - 1);
-      if (got > from) stuck = 0;
-      else if (++stuck >= 3) throw e;
-      from = got;
+      const file = await gfetch(session.url, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
+      forget();
+      return file;
+    } catch (x) {
+      e = x;
     }
+    if (e instanceof DriveMoved || e instanceof DriveAccountChanged) throw e;
+    if (!ask && (e instanceof DriveTimeout || !(e instanceof DriveError))) {
+      // Interrupted while sending: Drive may have a part of it, or all.
+      cause = e;
+      ask = resumed = true;
+      continue;
+    }
+    if (!endsSession(e)) {
+      // Kept for the next call – but not for ever when Drive itself (not the connection) lets it nowhere.
+      if (!gotOn && (stuck >= 3 || (e instanceof DriveError && !notOfSession(e))) && ++session.idle >= SESSION_IDLE_MAX) forget();
+      throw e;
+    }
+    forget();
+    // Another file under the ID (409) or a full Drive is no matter of the session.
+    const over = e.status === 404 || e.status === 410 || (resumed && e.status !== 409 && !isDriveFull(e));
+    if (!over) throw e;
+    if (again) {
+      // The new one is unknown to Drive too, though the file is there: passing (never "the file is gone").
+      if (e.status !== 404 && e.status !== 410) throw e;
+      same();
+      await unmoved();
+      throw new DriveError(e.message, 0);
+    }
+    // The session is over (Drive keeps it about a week): one more from the start – what is refused then is refused.
+    again = true;
+    same();
+    await unmoved();
+    session = await begin();
+    if (!session) throw new DriveUploadNotStarted();
+    [from, stuck, cause, ask, resumed, gotOn] = [0, 0, undefined, false, false, false];
   }
+}
+
+/** How much of an upload Drive has: 308 + Range "bytes=0-<last>", or the finished file (it completed meanwhile). */
+function uploadStatus(session: string, n: number): Promise<{ file: DriveFile | null; got: number }> {
+  return gfetch(
+    session,
+    { method: 'PUT', headers: { 'Content-Range': `bytes */${n}` } },
+    async (r) => {
+      if (r.status !== 308) return { file: (await r.json()) as DriveFile, got: n };
+      const range = r.headers.get('Range');
+      await nothing(r);
+      return { file: null, got: range ? Number(/bytes=0-(\d+)/.exec(range)?.[1] ?? -1) + 1 : 0 };
+    },
+    META_MS,
+    { accept: (s) => s === 308 },
+  );
 }
 
 export async function listDriveProjects(): Promise<DriveFile[]> {
@@ -592,11 +774,13 @@ async function createOnce(name: string, content: string, tag: string | undefined
     return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
   };
   const file = await taken(
-    () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
+    () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple, 'new') : simple()),
     async () => {
       const f = await takenOver(ids.file, folderId, !!known);
       if (!known) return f; // this call's content
       if (!f.sha256Checksum || !known.includes(f.sha256Checksum)) throw new NotOurs();
+      // Whole there already (only the answer was lost): not sent again.
+      if (f.sha256Checksum === (await sha256(content).catch(() => ''))) return f;
       same();
       return updateDriveProject(f.id, content);
     },
@@ -604,19 +788,30 @@ async function createOnce(name: string, content: string, tag: string | undefined
   return { file, folderId, name: fileTitle(file.name) };
 }
 
-/** Overwrites the content (name stays). */
-export async function updateDriveProject(id: string, content: string): Promise<DriveFile> {
+/**
+ * Overwrites the content (name stays). `props`: marks set by the same request (D-230; null = removed,
+ * the ones not named stay) – Drive applies them together with the content, a resumable upload when it is finished.
+ * `pos`: where the file is (drivePlace) – an interrupted large upload then goes on by the next same call (#654), only
+ * while the file is still there.
+ */
+export async function updateDriveProject(id: string, content: string, props?: Record<string, string | null>, pos?: string): Promise<DriveFile> {
   const n = utf8Bytes(content);
   // Above the cap nothing is sent (#192): the file on Drive stays as it was, readable by every device.
   if (n > DRIVE_READ_MAX) throw new DriveTooLarge(true);
-  const simple = () =>
-    gfetch(
+  const meta = props ? { appProperties: props } : {};
+  const simple = () => {
+    if (props) {
+      const m = multipart(meta, content);
+      return gfetch(`${UPLOAD}/files/${id}?uploadType=multipart&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
+    }
+    return gfetch(
       `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content },
       json<DriveFile>,
       uploadMs(n),
     );
-  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', {}, content, simple) : simple();
+  };
+  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', meta, content, simple, pos ? { pos, now: async () => drivePlace(await driveFileState(id)) } : undefined) : simple();
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {
@@ -818,7 +1013,7 @@ export async function createVersionFile(
   };
   same();
   // resumable() is typed for project files; the fields asked here are the version file's
-  const upload = () => resumable(`${UPLOAD}/files?fields=${VFIELDS}`, 'POST', meta, content, simple as unknown as () => Promise<DriveFile>) as unknown as Promise<DriveVersionFile>;
+  const upload = () => resumable(`${UPLOAD}/files?fields=${VFIELDS}`, 'POST', meta, content, simple as unknown as () => Promise<DriveFile>, 'new') as unknown as Promise<DriveVersionFile>;
   return taken<DriveVersionFile>(
     () => (n > RESUMABLE_FROM ? upload() : simple()),
     async () => {

@@ -36,6 +36,7 @@ import {
 import { altBlocks, applyMerge, choicesOf, defaultChoice, itemsSummary, keptChoices, notMerged, outcomeOf, partBase, planAgain, usedChoices, type AgainPlan, type Choice, type MergeItem, type MergePlan, type Outcome } from './branchmerge';
 import { findMarkers } from './conflicts';
 import { errText } from './local/access';
+import { damagedFileText, inBrackets } from './neterror';
 import { localLockKey } from './local/projectlock';
 import { imageKey } from './scriptimages';
 import { sameContent } from './local/merge';
@@ -465,8 +466,8 @@ export class BranchView {
     let branch: Project;
     try {
       branch = normalizeProject(JSON.parse(content));
-    } catch {
-      return this.say('Vybraný soubor není projekt EZDraftu.');
+    } catch (e) {
+      return this.say(damagedFileText(e) ?? 'Vybraný soubor není projekt EZDraftu.');
     }
     if (!branch.branch) return this.say('Vybraný projekt není větev – chybí mu odkaz na hlavní verzi a stav, ze kterého vznikl, takže ho sloučit nejde. Porovnat ho můžete jako verzi (Soubor › Verze projektu › Importovat verzi ze souboru).');
     if (r && branch.branch.id !== r.id && !(await this.host.confirm(`Vybraný soubor je větev „${branch.branch.name}“, ne „${r.name}“. Sloučit ji i tak?`, 'Sloučit'))) return;
@@ -749,7 +750,7 @@ export class BranchView {
     try {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
-      return stays(`soubor větve se nepodařilo uložit (${errText(e)})`);
+      return stays(`soubor větve se nepodařilo uložit (${inBrackets(errText(e))})`);
     }
     if (r === 'written' || r === 'raced') {
       // The base of the merge before (the file's until now) stays on this device: when this merge is undone in
@@ -758,7 +759,7 @@ export class BranchView {
       if (old.mt !== undefined) await keepMergedBase(old.id, old.mt, old.base);
     }
     if (r === 'written') return null;
-    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
+    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení. Větev teď otevřete, ať EZDraft jeho změny doplní, a zkontrolujte je (předchozí verze souboru najdete v historii verzí na Google Disku).';
     return stays(
       r === 'changed'
         ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'

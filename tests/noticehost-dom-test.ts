@@ -150,12 +150,55 @@ host.disconnect();
   eq('a shown message counts through the same place (no other 8 s timer)', [/function renderNotice[\s\S]*?noticeCountdown\(\);\n\}/.test(m), (m.match(/setTimeout\(hideNotice/g) ?? []).length], [true, 1]);
   eq('its words shown and said in one place (#598), the bar itself no live region', [/function noticeSay\(text: string, urgent = false\) \{\n  np\('#notice-text'\)\.textContent = text;\n  announce\(text, \{ urgent \}\);\n\}/.test(m), (m.match(/'#notice-text'\)\.textContent =/g) ?? []).length], [true, 1]);
   eq('a message that stays is marked (its close waits for the dialog)', /noticeBar\.classList\.toggle\('keep', sticky\(n\)\)/.test(m), true);
-  eq('in a dialog: kept in view at its bottom; the actions for the app wait; one that stays can’t be closed there', [/\.notice\.in-dialog \{[^}]*position: sticky;[^}]*bottom:/.test(css), /\.notice\.in-dialog \.btn:not\(#notice-close\),\s*\.notice\.in-dialog\.keep #notice-close \{\s*display: none;/.test(css)], [true, true]);
+  eq('in a dialog: at the bottom of the window, out of the dialog’s layout (#645); the actions for the app wait; one that stays can’t be closed there', [/\.notice\.in-dialog \{[^}]*position: fixed;\s*inset: auto 0 0;/.test(css) && !/\.notice\.in-dialog \{[^}]*margin:/.test(css), /\.notice\.in-dialog \.btn:not\(#notice-close\),\s*\.notice\.in-dialog\.keep #notice-close \{\s*display: none;/.test(css)], [true, true]);
   const html = readProjectFile('index.html');
   for (const id of ['notice', 'lock-banner']) {
     const tag = html.match(new RegExp(`<div id="${id}"[^>]*>`))![0];
     eq(`#${id}: a named group, not a live region (hidden before its message it is never read, #598)`, [/role="group"/.test(tag), /aria-label="[^"]+"/.test(tag), /aria-live|role="(status|alert)"/.test(tag)], [true, true, false]);
   }
+}
+
+// #645: the bar's height told to the styles (a tall dialog ends above it).
+{
+  const G = globalThis as unknown as { ResizeObserver?: unknown };
+  const before = G.ResizeObserver;
+  let fire: () => void = () => undefined;
+  const seen: unknown[] = [];
+  G.ResizeObserver = class {
+    constructor(f: () => void) {
+      fire = f;
+    }
+    observe(el: unknown) {
+      seen.push(el);
+    }
+  };
+  const h2 = new NoticeHost(bar);
+  let height = 62;
+  Object.defineProperty(bar, 'offsetHeight', { configurable: true, get: () => height });
+  fire();
+  const varH = () => document.documentElement.style.getPropertyValue('--notice-h');
+  const under = () => [...document.querySelectorAll('.under-notice')].map((d) => d.id);
+  eq('#645 the height of the bar for the styles', [seen.length === 1 && seen[0] === bar, varH(), under()], [true, '62px', []]);
+  const x = dialog('dlg-x');
+  x.showModal();
+  await settle();
+  eq('#645 shown over a dialog: that one marked', under(), ['dlg-x']);
+  const y = dialog('dlg-y');
+  y.showModal();
+  await settle();
+  eq('#645 … a second one over it: only the top one', under(), ['dlg-y']);
+  height = 0; // the bar hidden
+  fire();
+  eq('#645 the bar closed: none marked', [varH(), under()], ['0px', []]);
+  height = 40;
+  fire();
+  eq('#645 shown again in the open dialog', [varH(), under()], ['40px', ['dlg-y']]);
+  y.close();
+  x.close();
+  await settle();
+  eq('#645 the dialogs closed: none marked', under(), []);
+  h2.disconnect();
+  G.ResizeObserver = before;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

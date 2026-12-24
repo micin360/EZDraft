@@ -325,6 +325,42 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const p = a.e.read(base());
     eq(n('dual, colour and synopsis × moved'), [blk(p, 'a1').dual, blk(p, 'a1').color ?? '', ['Večer', 'Poledne'].every((v) => blk(p, 's1').synopsis === v || (p.mergeConflicts ?? []).some((c) => c.kept === v || c.other === v)), all(a.e) === all(b.e)], [1, '', true, true]);
   }
+  // The other one had a first version of the synopsis; two more of the same writer, joined into one by the time it is read.
+  for (const inOne of [false, true]) {
+    const { a, b } = pair(ca, cb);
+    change(a.e, (p) => (blk(p, 's1').synopsis = 'Ve'));
+    converge(a.e, b.e);
+    change(b.e, (p) => (blk(p, 's1').synopsis = 'Zde'));
+    a.out.length = 0;
+    change(a.e, (p) => (blk(p, 's1').synopsis = 'Večer'));
+    change(a.e, (p) => p.blocks.splice(0, 4, p.blocks[2], p.blocks[3], p.blocks[0], p.blocks[1]));
+    if (inOne) send(a.e, b.e);
+    else for (const u of a.out) Y.applyUpdate(b.e.doc, u, REMOTE_ORIGIN);
+    b.e.read(base());
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const kept = [blk(p, 's1').synopsis, ...(p.mergeConflicts ?? []).flatMap((c) => [c.kept, c.other])];
+    eq(n(`synopsis over an older version × changed and moved${inOne ? ', in one update' : ''}`), [['Zde', 'Večer'].filter((v) => !kept.includes(v)), all(a.e) === all(b.e)], [[], true]);
+  }
+  // A word written into the end of a split paragraph and put into the new one; the splitter, who still has it in the
+  // first part, moves that part.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => (blk(p, 'a1').text = 'Petr vstane z velké postele.'));
+    change(a.e, (p) => {
+      blk(p, 'a1').text = 'Petr';
+      p.blocks.splice(2, 0, { id: 'n1', type: 'action', text: 'vstane z postele.' });
+    });
+    const split = Y.encodeStateAsUpdate(a.e.doc);
+    send(b.e, a.e);
+    a.e.read(base());
+    Y.applyUpdate(b.e.doc, split, REMOTE_ORIGIN);
+    b.e.read(base());
+    change(a.e, down);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a word in the end × split, the first part moved'), [texts(p).join('|').split('velké').length - 1, all(a.e) === all(b.e)], [1, true]);
+  }
   // Only words taken away from a deleted paragraph: nothing to keep.
   {
     const { a, b } = pair(ca, cb);

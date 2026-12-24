@@ -244,8 +244,10 @@ for (const colleague of [false, true]) {
     titles()[0].focus();
     type(titles()[0], `Jiný ${how}`);
     const button = panel.querySelector<HTMLElement>('.stash-actions button')!;
+    const item = (x: Element | null) => [x?.closest<HTMLElement>('.stash-item')?.dataset.id, x?.textContent];
+    const its = item(button);
     await move(titles()[0], button);
-    eq('… -> its button', [button.isConnected, document.activeElement === button], [true, true]);
+    eq('… -> its button (drawn again, the focus stays – #653)', item(document.activeElement), its);
   }
   const last = titles()[0];
   last.focus();
