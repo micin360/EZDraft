@@ -405,8 +405,9 @@ signIn(B);
   bar.append(chip);
   document.body.append(bar);
   let w = 100;
+  let confirming: () => void = () => undefined;
   const view = () => {
-    const x: InstanceType<typeof SprintView> = new SprintView({ flush: () => x.report({ key: sprintKey(project), title: 'Film', words: w, eighths: 8 }), say() {}, save: async () => undefined, confirm: async () => true }, chip, bar);
+    const x: InstanceType<typeof SprintView> = new SprintView({ flush: () => x.report({ key: sprintKey(project), title: 'Film', words: w, eighths: 8 }), say() {}, save: async () => undefined, confirm: async () => (confirming(), true) }, chip, bar);
     return x;
   };
   let v = view();
@@ -434,7 +435,11 @@ signIn(B);
   signIn(B);
   await (v as unknown as { clearHistory(): Promise<void> }).clearHistory();
   signIn(A);
-  eq('B deletes only B’s history', [localStorage.getItem(`${HISTORY_KEY}:uB`), v.records.length], [null, 2]);
+  confirming = () => signIn(B);
+  await (v as unknown as { clearHistory(): Promise<void> }).clearHistory();
+  confirming = () => undefined;
+  signIn(A);
+  eq('B deletes only B’s history (nor A’s, asked before B signed in)', [localStorage.getItem(`${HISTORY_KEY}:uB`), v.records.length], [null, 2]);
   // Another window: the same sprint ended there, its history changed there.
   signIn(B);
   v.start({ kind: 'time', minutes: 15 });
@@ -542,6 +547,7 @@ signIn(B);
   const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
   eq('main.ts: the signed-in account, its name', main.includes('setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : wasSignedIn() ? lastAccount() : null));'), true);
   eq('main.ts: another account’s Drive project gives no status', main.includes('locKey: () => (store.accountLocked ? null : locKeyOf(store.loc)),'), true);
+  eq('main.ts: the settings follow the answer „nobody“ too', main.includes('cloud.subscribe(() => settingsAccountChanged());'), true);
   eq('hub.ts: the statuses of the person now', readFileSync('src/hub.ts', 'utf8').includes("statusesOf(getSetting('hubStatus'), personSlot())"), true);
   eq('main.ts: told when the account changes', /onAccountChange\(\(\) => \{\n  noteAccount\(\);[^\n]*\n  settingsAccountChanged\(\);\n  sprintView\.accountChanged\(\);/.test(main), true);
 }

@@ -749,7 +749,7 @@ export class SprintView {
     const n = this.history.length;
     const key = personKey(HISTORY_KEY);
     const ok = await this.host.confirm('Vymazat historii sprintů?', `${n === 1 ? 'Smaže se 1 záznam' : n <= 4 ? `Smažou se ${n} záznamy` : `Smaže se ${n} záznamů`} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
-    if (!ok) return;
+    if (!ok || key !== personKey(HISTORY_KEY)) return; // (another account signed in while asked: neither's goes)
     writeKey(key, null);
     this.history = this.ownHistory();
     this.render();

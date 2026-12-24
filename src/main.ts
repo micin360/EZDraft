@@ -3758,6 +3758,7 @@ window.setTimeout(() => {
   void pruneAll();
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
+cloud.subscribe(() => settingsAccountChanged()); // also „nobody“ answered for a sign-in being restored (#606)
 onAccountChange(() => {
   noteAccount(); // each account its own name, sprints and settings of them (#606)
   settingsAccountChanged();
