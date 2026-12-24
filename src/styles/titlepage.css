@@ -20,6 +20,7 @@
 }
 .tp-credit {
   margin-top: calc(var(--line) * 4);
+  white-space: pre-wrap;
 }
 .tp-author,
 .tp-source {
@@ -114,6 +115,18 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+/* As high as its lines (rows), a long line scrolls as in an input */
+.tpv-lines {
+  resize: none;
+  white-space: pre;
+  overflow: hidden auto;
+}
+/* One line in the middle as in an input, on touch too (without lh the padding of the dialog's fields) */
+@supports (height: 1lh) {
+  .tpv-lines {
+    padding-block: calc((var(--ctl-h) - 1lh - 2px) / 2);
+  }
 }
 .tpv-hf-grid {
   display: grid;
