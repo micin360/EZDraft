@@ -94,8 +94,8 @@ interface Shot {
   fn?: NoteAt[];
   /** Characters taken away from it here (seen as deleted): client, clock, how many. */
   x?: Ids;
-  /** Its other values: now ('' and `del` = cleared), its versions from the newest one. */
-  v: Partial<Record<Key, { now: string; del?: true; ch: Version[] }>>;
+  /** Its other values: now ('' and `del` = cleared), its versions from the newest one; `apart` = the ones it was written without. */
+  v: Partial<Record<Key, { now: string; del?: true; ch: Version[]; apart?: number[] }>>;
   at: number;
   /** Told already: the record's ids. */
   told?: string[];
@@ -592,7 +592,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const value = lastOf(y) ?? anc.get(verOf(y));
         ch.push([y.id.client, y.id.clock, y.id.clock + y.length - 1, value === undefined ? null : str(value)]);
       }
-      if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch } : { now: '', del: true, ch };
+      // (Each one says which it was written over: a collaborator's one written at the same time is none of those.)
+      const over = new Set<string>();
+      for (let y = it; y && over.size < 200; y = y.origin ? itemAt(y.origin.client, y.origin.clock) : null) over.add(`${y.id.client}:${y.id.clock}`);
+      const apart = it ? ch.flatMap(([c, k], i) => (over.has(`${c}:${k}`) ? [] : [i])) : [];
+      if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch, ...(apart.length ? { apart } : {}) } : { now: '', del: true, ch };
     }
     let scene = '';
     for (let it: Y.Item | null = m._item.left; it && !scene; it = it.left) {
@@ -619,9 +623,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
   /**
    * A value written (cleared) here the deletion had not seen: `base` = the last version both had (null = its value is
-   * not known), `free` = the other one has not changed it since.
+   * not known), `free` = the other one has not changed it since; `apart` = this one was written without knowing it.
    */
-  const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean } | null => {
+  const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean; apart?: boolean } | null => {
     const v = s.v[key];
     if (!v?.ch.length) return null;
     const [at, k] = (e.v[key] ?? ':').split(':').map((x) => (x ? Number(x) : -1));
@@ -634,7 +638,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!unread(e, v.ch[0][0], v.ch[0][2])) return null;
     const seen = v.ch.find(([c, from]) => !unread(e, c, from));
     const base = seen ? seen[3] : '';
-    return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0) };
+    return base === v.now ? null : { now: v.now, id, base, free: !!e.u || (seen ? holds(seen) : at < 0), apart: !!seen && !!v.apart?.includes(v.ch.indexOf(seen)) };
   };
 
   /** Where the character of the paragraph `m` was taken to (a split, a join after it), as far as the entries (but one) say: the ends. */
@@ -1431,8 +1435,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
           const mark = obj(pd().get(`w:${s.m}|${k}|${c}:${to}`));
           return !!mark && (last && mark.at ? mark.at === verOf(last) : value === now);
         });
+        // (Both written at once, both heard of only now: the two to choose from – unless they are in the list already.)
+        const chosen = !v.apart || [...conflicts.values()].some((raw) => {
+          const x = obj(raw);
+          const at = x?.place as { col?: unknown; item?: unknown; field?: unknown } | undefined;
+          return x?.kind === 'value' && at?.col === 'blocks' && at.item === s.id && at.field === k && [x.kept, x.other].includes(now) && [x.kept, x.other].includes(v.now);
+        });
         // Not changed by the other one – neither before the move nor since; or nothing is there.
-        if (!now || (v.free && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
+        if (!now || (v.free && chosen && (earlier || (v.base === null ? fresh(k) : now === v.base)))) {
           write(k, v.now);
           const put = y?._map.get(k);
           pd().set(done, put && y?._item ? stableStringify({ m: keyOf(y._item.id), at: verOf(put) }) : '{}');

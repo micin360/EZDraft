@@ -124,7 +124,7 @@ for (const [ca, cb] of [
         eq(n, [p.blocks.map((x) => x.id), blk(p, 'a1').text, recs(p)], [['s1', 'a2', 'a3', 'a1', 's2', 'b1'], 'Petr rychle vstane z postele.', []]));
       run('the one passed by edited × moved down', (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'), (p) => p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]), (p, n) =>
         eq(n, [p.blocks.map((x) => x.id), blk(p, 'a2').text, recs(p)], [['s1', 'a2', 'a3', 'a1', 's2', 'b1'], 'Jde pomalu k oknu.', []]));
-      run('words taken away × moved', (p) => (blk(p, 'a2').text = 'Jde.'), (p) => p.blocks.splice(1, 2, p.blocks[2], p.blocks[1]), (p, n) => eq(n, [blk(p, 'a2').text, recs(p)], ['Jde.', []]));
+      run('words taken away × moved', (p) => (blk(p, 'a2').text = 'Jde.'), (p) => p.blocks.unshift(...p.blocks.splice(2, 1)), (p, n) => eq(n, [blk(p, 'a2').text, recs(p)], ['Jde.', []]));
       run('edited × moved and edited elsewhere in it', (p) => (blk(p, 'a1').text = 'Petr rychle vstane z postele.'), (p) => {
         blk(p, 'a1').text = 'Petr vstane z postele a jde.';
         p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0]);
@@ -309,7 +309,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
-    change(a.e, (p) => p.blocks.unshift(p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => p.blocks.push(p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
@@ -2213,7 +2213,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     c.e.read(base());
     change(a.e, (p) => stash(p, 'a2'));
     send(a.e, c.e);
-    c.e.read(base());
+    eq(n('a clearing put into the stash by a third one'), c.e.read(base()).stash?.paras.map((x) => x.text), ['']);
     set(b.e, T);
     converge(a.e, b.e, c.e);
     const p = b.e.read(base());
@@ -2229,7 +2229,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, (p) => (blk(p, 'a2').text = 'Usne.'));
     send(a.e, b.e);
     b.e.read(base());
-    change(a.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(a.e, (p) => void p.blocks.unshift(...p.blocks.splice(2, 1)));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], ['Usne.Venku prší.', true]);
@@ -2239,9 +2239,9 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   const zpet = (e: SyncEngine) => (set(e, ''), set(e, T));
   for (const [name, first, then, there] of [
     ['split, joined, written over × stashed', back2, 'Usne.', (p: Project) => stash(p, 'a2')],
-    ['split, joined, written over × moved', back2, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
-    ['cleared, taken back, written over × moved', zpet, 'Usne.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
-    ['split, joined, a word deleted × moved', back2, 'Jde k.', (p: Project) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0])],
+    ['split, joined, written over × moved', back2, 'Usne.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
+    ['cleared, taken back, written over × moved', zpet, 'Usne.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
+    ['split, joined, a word deleted × moved', back2, 'Jde k.', (p: Project) => void p.blocks.unshift(...p.blocks.splice(2, 1))],
     ['split, joined, a word deleted × stashed', back2, 'Jde k.', (p: Project) => stash(p, 'a2')],
   ] as const) {
     const { a, b } = pair(ca, cb);
@@ -2256,7 +2256,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   for (const [name, f] of [['split, joined', back2], ['cleared, taken back', zpet]] as const) {
     const { a, b } = pair(ca, cb);
     f(a.e);
-    change(b.e, (p) => void p.blocks.splice(1, 0, p.blocks.splice(2, 1)[0]));
+    change(b.e, (p) => void p.blocks.unshift(...p.blocks.splice(2, 1)));
     change(b.e, (p) => stash(p, 'a2'));
     converge(a.e, b.e);
     const p = a.e.read(base());
