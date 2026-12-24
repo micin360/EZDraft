@@ -1148,6 +1148,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const away = thrown && !there && !on ? obj(doc.getMap<string>('sblk').get(s.id)) : null;
     const homeText = () => (there ? textOf(mc, mk) : on ? String(on.get('text') ?? '') : str(away?.text));
     const home = thrown && (there || on || away) ? { col: away ? 'sblk' : 'blocks', text: homeText() } : null;
+    /** Whether anything is written there beside the edit itself (its letters go from there, `clear`). */
+    const hasText = (): boolean => {
+      const c = there ? it.content : null;
+      const yt = c instanceof Y.ContentType && c.type instanceof Y.Map ? (c.type as Y.Map<unknown>).get('text') : null;
+      if (!(yt instanceof Y.Text)) return !!home?.text;
+      return idsOf(yt).some(([c, from, len]) => Array.from({ length: len }, (_, i) => from + i).some((k) => !unread(e, c, k) || !s.run.some((p) => p.c === c && k >= p.k && k < p.k + p.s.length)));
+    };
     // The other way round: written over here, moved there with an edit not seen here. The new text goes there, all of the
     // other one into the list.
     const over = e && m && !thrown ? entriesOf(s.m).filter((x) => x.a && !x.n && e.r.some(([c, from, len]) => x.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)) && !s.run.some((p) => placeIn(x.r, p.c, p.k) >= 0)) : [];
@@ -1197,7 +1204,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
       return [[id, stableStringify(rec)]];
     };
-    for (const x of e && !home?.text ? newNotes(s, e) : []) {
+    for (const x of e && !(home && hasText()) ? newNotes(s, e) : []) {
       if (!noteNow(doc, x.key, x.text)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
