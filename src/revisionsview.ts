@@ -3,9 +3,11 @@
  * project's colour list (add, rename, recolour, move, remove, the industry order back) and locked pages.
  * Every change is one step of the script's Zpět / Znovu (the host's `step`).
  */
-import type { Project } from './types';
+import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
 import { formatDate } from './identity';
@@ -45,10 +47,28 @@ function btn(text: string, cls = 'btn', title?: string): HTMLButtonElement {
 
 export class RevisionsView {
   private dlg: HTMLDialogElement;
+  /** A change came while a name was being written: drawn after the field is left (#572). */
+  private pending = false;
+  /** A button is being pressed: the redraw waits for its click. */
+  private pressed = false;
 
   constructor(private host: RevisionsViewHost) {
     this.dlg = h('dialog', 'rev-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
+    this.dlg.addEventListener('focusout', () =>
+      setTimeout(() => this.drawPending(), 0),
+    );
+    this.dlg.addEventListener('pointerdown', () => (this.pressed = true), true);
+    for (const up of ['pointerup', 'pointercancel'])
+      document.addEventListener(
+        up,
+        () => {
+          if (!this.pressed) return;
+          this.pressed = false;
+          setTimeout(() => this.drawPending(), 0); // after the click
+        },
+        true,
+      );
     document.body.append(this.dlg);
   }
 
@@ -56,9 +76,24 @@ export class RevisionsView {
     return this.dlg.open;
   }
 
-  /** Redrawn when open (after Zpět / Znovu or a collaborator's change). */
+  /** What waited for a field or a click is drawn. */
+  private drawPending() {
+    if (this.pending && !this.pressed && this.dlg.open && !this.writing()) this.render();
+  }
+
+  /** A name being written (its text is saved when the field is left). */
+  private writing(): boolean {
+    const a = typingTarget();
+    return a instanceof HTMLInputElement && a.type === 'text' && this.dlg.contains(a);
+  }
+
+  /** Redrawn when open (after Zpět / Znovu or a collaborator's change); a name being written is never taken away. */
   refresh() {
-    if (this.dlg.open) this.render();
+    if (!this.dlg.open) return;
+    if (this.writing()) {
+      this.pending = true;
+      syncActive(this.dlg);
+    } else this.render();
   }
 
   open() {
@@ -71,7 +106,52 @@ export class RevisionsView {
     this.render();
   }
 
+  /** The revisions as the project has them now (#572: a collaborator's edit replaces them while the dialog is open). */
+  private get rs() {
+    return this.host.project().revisions;
+  }
+
+  /** Changes a revision found by its id; deleted meanwhile = nothing (#571: a name being written is dropped). */
+  private editRevision(id: string, f: (r: Revision) => void) {
+    this.change(() => {
+      const x = this.rs.list.find((r) => r.id === id);
+      if (!x) return;
+      settleColors(this.rs);
+      f(x);
+    });
+  }
+
+  /**
+   * Where the colour `c` drawn at place `i` is in the list now (the colours have no ids): the same one wherever it
+   * is, else at its place recoloured, or renamed – then only in a list of the `drawn` length: colours just added
+   * share one paper, and in place of a deleted one stands its neighbour; -1 = gone.
+   */
+  private placeOf(c: RevColor, i: number, drawn: number): number {
+    const list = paletteOf(this.rs);
+    const same = (x: RevColor | undefined) => !!x && x.name === c.name && x.paper === c.paper;
+    if (same(list[i])) return i;
+    const at = list.findIndex(same);
+    if (at >= 0) return at;
+    const x = list[i];
+    if (!x) return -1;
+    const named = list.findIndex((y) => y.name === c.name);
+    if (named >= 0) return named;
+    const renamed = x.paper === c.paper && list.length === drawn;
+    return renamed ? i : -1;
+  }
+
+  /**
+   * Changes the colour list as the project has it now. `c` = the colour the control was drawn for, `i` its place
+   * then: found again wherever it is (the colours have no ids), renamed or recoloured at its place; gone = nothing.
+   */
+  private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0, drawn = 0) {
+    const at = c ? this.placeOf(c, i, drawn) : i;
+    if (at < 0) return this.render();
+    this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
+  }
+
   private render() {
+    this.pending = false;
     const p = this.host.project();
     const rs = p.revisions;
     const ro = this.host.readOnly();
@@ -115,7 +195,7 @@ export class RevisionsView {
     // A working note is no part of the script (#341, D-165): its marks aren't counted.
     const notes = new Set(this.host.project().blocks.filter((b) => b.type === 'note').map((b) => b.id));
     for (const [id, br] of Object.entries(rs.marks)) if (!notes.has(id)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
-    rs.list.forEach((r, i) => {
+    rs.list.forEach((r) => {
       const look = revisionLook(rs, r);
       const row = h('div', 'rev-item' + (r.id === rs.current ? ' current' : ''));
       row.setAttribute('role', 'listitem');
@@ -123,31 +203,31 @@ export class RevisionsView {
       color.type = 'color';
       color.value = look.color.paper;
       color.disabled = ro;
-      color.dataset.key = `rc${i}`;
+      color.dataset.key = `rc-${r.id}`;
       color.title = `Barva revize ${look.name}`;
       color.setAttribute('aria-label', color.title);
       color.style.borderColor = look.color.mark;
       color.addEventListener('change', () =>
-        this.change(() => {
-          settleColors(rs);
-          const x = rs.list[i];
-          if (x) x.color = { ...makeColor(x.color?.name ?? look.color.name, color.value), name: x.color?.name ?? look.color.name };
+        this.editRevision(r.id, (x) => {
+          x.color = { ...makeColor(x.color?.name ?? look.color.name, color.value), name: x.color?.name ?? look.color.name };
         }),
       );
       const name = h('input', 'rev-name');
       name.value = look.name;
       name.maxLength = REV_COLOR_NAME_MAX;
       name.disabled = ro;
-      name.dataset.key = `rn${i}`;
+      name.dataset.key = `rn-${r.id}`;
       name.setAttribute('aria-label', 'Název revize');
       name.addEventListener('change', () =>
-        this.change(() => {
-          settleColors(rs);
-          const x = rs.list[i];
+        this.editRevision(r.id, (x) => {
           const v = name.value.trim();
-          if (x && v) x.name = v;
+          if (v) x.name = v;
         }),
       );
+      followProject(name, () => {
+        const x = this.rs.list.find((y) => y.id === r.id);
+        return x && revisionLook(this.rs, x).name;
+      });
       const state = r.locked ? 'uzamčená' : r.id === rs.current ? (rs.active ? 'právě se píše' : 'otevřená (režim vypnutý)') : '';
       row.append(color, name, h('span', 'muted small', [formatDate(r.date), `${counts.get(r.id) ?? 0} úprav`, state].filter(Boolean).join(' · ')));
       list.append(row);
@@ -173,7 +253,6 @@ export class RevisionsView {
     palBox.append(h('summary', '', `Pořadí barev (${pal.length})`));
     palBox.append(h('p', 'muted small', 'Barvy dalších revizí v tomto pořadí; první je původní verze. Už začaté revize si barvu nechají.'));
     const plist = h('ol', 'rev-pal-list');
-    const setList = (next: typeof pal) => this.change(() => setPalette(rs, next));
     pal.forEach((c, i) => {
       const li = h('li', 'rev-pal-item');
       const col = h('input', 'rev-color');
@@ -183,7 +262,7 @@ export class RevisionsView {
       col.dataset.key = `pc${i}`;
       col.title = `Barva ${c.name}`;
       col.setAttribute('aria-label', col.title);
-      col.addEventListener('change', () => setList(paletteEdits.update(pal, i, makeColor(c.name, col.value))));
+      col.addEventListener('change', () => this.editPalette((l, k) => paletteEdits.update(l, k, makeColor(l[k].name, col.value)), c, i, pal.length));
       const nm = h('input', 'rev-name');
       nm.value = c.name;
       nm.maxLength = REV_COLOR_NAME_MAX;
@@ -192,21 +271,22 @@ export class RevisionsView {
       nm.setAttribute('aria-label', `Název ${i + 1}. barvy`);
       nm.addEventListener('change', () => {
         const v = nm.value.trim();
-        if (v && v !== c.name) setList(paletteEdits.update(pal, i, { ...c, name: makeColor(v, c.paper).name }));
+        if (v && v !== c.name) this.editPalette((l, k) => paletteEdits.update(l, k, { ...l[k], name: makeColor(v, l[k].paper).name }), c, i, pal.length);
         else nm.value = c.name;
       });
+      followProject(nm, () => paletteOf(this.rs)[this.placeOf(c, i, pal.length)]?.name);
       const up = btn('↑', 'btn small', `Posunout ${c.name} výš`);
       up.disabled = ro || i === 0;
       up.dataset.key = `pu${i}`;
-      up.addEventListener('click', () => setList(paletteEdits.move(pal, i, -1)));
+      up.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, -1), c, i, pal.length));
       const down = btn('↓', 'btn small', `Posunout ${c.name} níž`);
       down.disabled = ro || i === pal.length - 1;
       down.dataset.key = `pd${i}`;
-      down.addEventListener('click', () => setList(paletteEdits.move(pal, i, 1)));
+      down.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.move(l, k, 1), c, i, pal.length));
       const del = btn('×', 'btn small', `Odebrat ${c.name}`);
       del.disabled = ro || pal.length <= 2;
       del.dataset.key = `px${i}`;
-      del.addEventListener('click', () => setList(paletteEdits.remove(pal, i)));
+      del.addEventListener('click', () => this.editPalette((l, k) => paletteEdits.remove(l, k), c, i, pal.length));
       li.append(col, nm, up, down, del);
       plist.append(li);
     });
@@ -215,11 +295,11 @@ export class RevisionsView {
     const add = btn('+ Přidat barvu');
     add.disabled = ro || pal.length >= REV_PALETTE_MAX;
     add.dataset.key = 'padd';
-    add.addEventListener('click', () => setList(paletteEdits.add(pal, makeColor(`Barva ${pal.length + 1}`, '#e0e0e0'))));
+    add.addEventListener('click', () => this.editPalette((l) => paletteEdits.add(l, makeColor(`Barva ${l.length + 1}`, '#e0e0e0'))));
     const reset = btn('Obnovit průmyslové pořadí');
     reset.disabled = ro || isDefaultPalette(pal);
     reset.title = REVISION_COLORS.map((c) => c.name).join(' → ');
-    reset.addEventListener('click', () => setList(REVISION_COLORS.map((c) => ({ ...c }))));
+    reset.addEventListener('click', () => this.editPalette(() => REVISION_COLORS.map((c) => ({ ...c }))));
     palActions.append(add, h('span', 'spacer'), reset);
     palBox.append(palActions);
     form.append(palBox);
