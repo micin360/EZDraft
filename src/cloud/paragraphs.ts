@@ -595,9 +595,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         ch.push([y.id.client, y.id.clock, y.id.clock + y.length - 1, value === undefined ? null : str(value)]);
       }
       // (Each one says which it was written over: a collaborator's one written at the same time is none of those.)
-      const over = new Set<string>();
-      for (let y = it; y && over.size < 200; y = y.origin ? itemAt(y.origin.client, y.origin.clock) : null) over.add(`${y.id.client}:${y.id.clock}`);
-      const apart = it ? ch.flatMap(([c, k], i) => (over.has(`${c}:${k}`) ? [] : [i])) : [];
+      // (Up to which one, too: later versions of the same writer may have been joined to it since.)
+      const over = new Map<string, number>();
+      for (let y = it, to = y ? y.id.clock + y.length - 1 : 0; y && over.size < 200; ) {
+        over.set(`${y.id.client}:${y.id.clock}`, to);
+        const o: Y.ID | null = y.origin;
+        [y, to] = [o && itemAt(o.client, o.clock), o?.clock ?? 0];
+      }
+      const apart = it ? ch.flatMap(([c, k, to], i) => ((over.get(`${c}:${k}`) ?? -1) >= to ? [] : [i])) : [];
       if (ch.length) v[key] = it ? { now: str(lastOf(it)), ch, ...(apart.length ? { apart } : {}) } : { now: '', del: true, ch };
     }
     let scene = '';
@@ -625,7 +630,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
   /**
    * A value written (cleared) here the deletion had not seen: `base` = the last version both had (null = its value is
-   * not known), `free` = the other one has not changed it since; `apart` = this one was written without knowing it.
+   * not known), `free` = the other one has not changed it since; `apart` = this one was written
+   * without knowing it (or over a merge of the two, with a value both devices chose).
    */
   const newValue = (s: Shot, e: Entry, key: Key): { now: string; id: string; base: string | null; free: boolean; apart?: boolean } | null => {
     const v = s.v[key];
@@ -694,8 +700,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
     }
     // (Taken away as one of two copies put in at once, the other one is here: that is no word taken away.)
-    // (Nor one put in elsewhere from here: of the two places it is in `settle` chooses – cut out in one of them, taken
-    // for the second copy in the other one, it would be nowhere.)
+    // (Nor a copy put in elsewhere again from here: of the two places it is in `settle` chooses – cut out in one of
+    // them, taken for the second copy in the other one, it would be nowhere. A character written here is no copy:
+    // `settle` does not know its place, it is cut out.)
     const { root, list, again } = s.x ? copies() : { root: (x: string) => x, list: new Map<string, unknown>(), again: new Set<string>() };
     const twin = new Set(list.size ? s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j) => root(`${p.c}:${p.k + j}`))) : []);
     // (Taken elsewhere by a split known here before: no word deleted. Which of the two places it stays in: `settle`.)
@@ -713,7 +720,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const first = (c: number, k: number) => went.has(`${c}:${k}`);
     let n = 0;
-    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !again.has(`${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
+    for (const [c, from, len] of e.r) for (let k = from; k < from + len; k++, n++) if (s.x && within(s.x, c, k) && !twin.has(root(`${c}:${k}`)) && !(again.has(`${c}:${k}`) && root(`${c}:${k}`) !== `${c}:${k}`) && !first(c, k) && !stay.has(n)) out.cut.push(n);
     return out;
   };
 
