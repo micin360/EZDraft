@@ -450,7 +450,10 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
     ['wtask', 'k1', 'done', '', 'ne'],
     ['wtask', 'k1', 'a', '{"n":"Jana","u":"u1"}', 'Jana'],
     ['wst', 'st1', 'color', '#2FBF71', 'zelená (#2fbf71)'],
-    ['f', 'rev', 'palette', '[{"mark":"#111111","name":"Bílá","paper":"#ffffff"},{"mark":"#222222","name":"Modrá","paper":"#aaccff"}]', 'Bílá, Modrá'],
+    ['f', 'rev', 'palette', '[{"mark":"#111111","name":"Bílá","paper":"#ffffff"},{"mark":"#222222","name":"Modrá","paper":"#aaccff"}]', 'Bílá (#ffffff / #111111), Modrá (#aaccff / #222222)'],
+    ['f', 'meta', 'author', '"Kolektiv"', '"Kolektiv"'],
+    ['f', 'meta', 'author', 'true', 'true'],
+    ['bible', 'e1', 'category', '"Zbraň"', '"Zbraň"'],
     ['rref', 'f1', 'x', '{"n":"Jana","jiné":1}', '{"n":"Jana","jiné":1}'],
   ];
   for (const [col, item, field, v, want] of all) eq(`#618 words: ${col}.${field} „${v}“`, w(col, item, field, v), want);

@@ -67,7 +67,9 @@ function namesOf(x: unknown): string | null {
   const s = (k: string) => (typeof o[k] === 'string' ? (o[k] as string).trim() : '');
   // (Only of these: an object with anything else is not told by a part of it.)
   if (Object.keys(o).some((k) => !['n', 'u', 'family', 'given', 'literal', 'name', 'paper', 'mark'].includes(k))) return null;
-  return s('n') || s('name') || s('literal') || [s('given'), s('family')].filter(Boolean).join(' ') || null;
+  // (Two palettes may differ in a colour alone.)
+  if (s('name')) return [s('paper'), s('mark')].some(Boolean) ? `${s('name')} (${[s('paper'), s('mark')].filter(Boolean).join(' / ')})` : s('name');
+  return s('n') || s('literal') || [s('given'), s('family')].filter(Boolean).join(' ') || null;
 }
 
 /** A value of a known field in words; undefined = the field has none (the general rules decide). */
@@ -146,9 +148,9 @@ export function shownVersion(p: Project, c: MergeConflict, v: string): string {
   if (v === '' && pl.col !== 'f' && !itemThere(p, pl)) return '';
   // (The place of a whole value is its item: „lock“, „pageSize“ …)
   const field = pl.field.replace(/^.*\./, '').replace(/\[.*$/, '') || pl.item;
-  if (TEXTS.has(field)) return v;
-  // (A text against no value – one side cleared it – is recorded as JSON, with its quotes.)
-  if (/^".*"$/s.test(v)) {
+  if (TEXTS.has(field) || (pl.col === 'f' && pl.item === 'meta' && field !== 'hfFirst')) return v;
+  // (A revision against none is recorded as JSON, with its quotes. Never a text the user wrote.)
+  if (field === 'current' && /^".*"$/.test(v)) {
     try {
       v = JSON.parse(v) as string;
     } catch {
