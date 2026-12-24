@@ -1129,6 +1129,27 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return { left, text: now, spans: tidy(out, now.length) };
   };
 
+  /**
+   * The text `e` threw away, taken in again since (`e.n`), written into and put away once more (#619): as if `e` had
+   * thrown away that one – its characters by the ids they have in `e`.
+   */
+  const putAgain = (e: Entry, id: string): Entry[] => {
+    const out: Entry[] = [];
+    let last = e;
+    for (let i = 0; i < 20 && last.n; i++) {
+      const { r, n } = last;
+      const q: Entry | undefined = [...(byId.get(id) ?? [])].map((key) => known.get(key)!.e!).find((x) => x.a === 1 && x.r.some(([c, from, len]) => n.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len)));
+      if (!q) break;
+      const ids: Ids = [];
+      for (const [c, from, len] of q.r) for (let k = from; k < from + len; k++) {
+        const p = placeIn(n, c, k);
+        addId(ids, ...(p < 0 ? [c, k] as [number, number] : idAt(r, p)!), 1);
+      }
+      out.push((last = { ...q, r: ids, k: e.k }));
+    }
+    return out;
+  };
+
   /** (Not known who wrote what: told rather than lost – by every such device the same record.) */
   const isOwn = (client: number) => anc.unknown || anc.isMine(`${client}:0`);
 
@@ -1423,11 +1444,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       list.push(gone);
     }
     // Which of them threw away the text the edit is in: the one with the characters around it.
+    // (Typed on at once: the words known there and those that are not may be one piece.)
     const near = (e: Entry): boolean => s.run.some((p, i) => unread(e, p.c, p.k) && [s.run[i - 1], s.run[i + 1]].some((x) => x && [0, x.s.length - 1].some((j) => placeIn(e.r, x.c, x.k + j) >= 0)))
+      || s.run.some((p) => !unread(e, p.c, p.k) && unread(e, p.c, p.k + p.s.length - 1) && placeIn(e.r, p.c, e.k[p.c] - 1) >= 0)
       || s.run.some((p) => Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)) && placeIn(e.r, p.c, p.k) >= 0)
       || (s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len));
     const lives = (e: Entry) => !!e.n && !!spot(...idAt(e.n, 0)!);
-    const e = list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
+    // (Its entry names the very text that was here.)
+    const named = thrown && s.y ? list.filter((x) => x.o === s.y) : [];
+    const e = named.find(lives) ?? named[0] ?? list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
     // (What someone else wrote is told by their device; not heard of from it for a while, by this one.)
     const late = Date.now() - s.at > LATE_MS;
     const may = (client: number) => late || isOwn(client);
@@ -1654,20 +1679,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || within(ranges, p.c, p.k + j)));
     };
     /** A text kept as a value: merged in, or the two to choose from. */
-    const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>): boolean => {
+    const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>, by = e, mine = by && by !== e ? mergeOf(s, by) : m): boolean => {
       const [T, F] = col === 'stash' ? ['heading', 'hfm'] : ['text', 'fm'];
       const was = str(x[T]);
-      const asIs = !!e && valueHash(was) === e.h && was.length === total(e.r);
+      const asIs = !!by && valueHash(was) === by.h && was.length === total(by.r);
       if (!asIs && others && was !== text) return false;
       const next: Record<string, unknown> = { ...x };
-      if (m && merges && asIs) {
-        const c = compose(was, cleanSpans(x[F], was.length), m, taken, e!.r, (n) => around(s, e!, n));
+      if (mine && merges && asIs) {
+        const c = compose(was, cleanSpans(x[F], was.length), mine, taken, by!.r, (n) => around(s, by!, n));
         // (They stand in the stash now: deleted there, they never come back with the paragraph.)
         leave(taken.filter((n) => !c.left.includes(n)));
         set(c.left.flatMap(noteRecord));
         // (Which words are in it now: whoever wrote them needs not tell them.)
-        if (col === 'alt' && m.put.size && written.some((p) => isOwn(p.c)) && !said.has(s.id)) said.set(s.id, 'text');
-        for (const list of m.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length }));
+        if (col === 'alt' && mine.put.size && written.some((p) => isOwn(p.c)) && !said.has(s.id)) said.set(s.id, 'text');
+        for (const list of mine.put.values()) for (const p of list) pd().set(`${IN_TEXT}${p.c}:${p.k + p.s.length - 1}`, JSON.stringify({ n: p.s.length }));
         if (theirs.length) tellOver(col, item, was, c.text);
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
@@ -1717,10 +1742,11 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // (Kept as an alternate before it was written over: the edit belongs there too.)
     if (thrown && e) {
       const alts = doc.getMap<string>('alt');
-      for (const [id, raw] of [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1))) {
+      const list = [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1));
+      for (const by of [e, ...putAgain(e, s.id)]) for (const [id, raw] of list) {
         const a = obj(raw);
-        if (a?.b !== s.id || (valueHash(str(a.text)) !== e.h && a.text !== text)) continue;
-        if (!into('alt', id, a)) return wait();
+        if (a?.b !== s.id || (valueHash(str(a.text)) !== by.h && a.text !== text)) continue;
+        if (!into('alt', id, a, by)) return wait();
         // (Put away by two at once: the same version twice, the edit belongs to both.)
         const was = versionHash(str(a.type), str(a.text), a.fm);
         if (alts.get(id) !== raw) for (const [x, r] of [...alts.entries()]) {
