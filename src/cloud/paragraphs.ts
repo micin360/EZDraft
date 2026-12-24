@@ -810,6 +810,30 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         wrote = true;
       }
     }
+    // Taken in again meanwhile by who did not know the new text of its footnote, written there (#631): the footnote in the
+    // script has it, the alternate is that very version – never both.
+    const byPara = new Map<string, [string, Record<string, unknown>][]>();
+    for (const [x, raw] of withSwitch.size ? alts.entries() : []) {
+      const a = raw.includes('"footnote"') ? obj(raw) : null;
+      if (a) byPara.set(str(a.b), [...(byPara.get(str(a.b)) ?? []), [x, a]]);
+    }
+    for (const map of byPara.size ? withSwitch : []) {
+      const m = mapAt(map);
+      const key = m && m.parent === engine.blocks ? switchOn(m) : null;
+      const yt = m?.get('text');
+      if (!m || !key || !(yt instanceof Y.Text)) continue;
+      const { q, ty, g } = known.get(key)!.e!.s!;
+      const id = str(m.get('id'));
+      let here: string | undefined;
+      for (const [x, a] of byPara.get(id) ?? []) {
+        const put = str(a.type) === ty && valueHash(wellFormed(str(a.text))) === q && !isVersion(a, id, g) ? putIds(id).get(x) : undefined;
+        if (!put || put.some((f) => f.c)) continue;
+        here ??= versionHash(str(m.get('type')), yt.toString(), spansRecord(readSpans(yt), yt.length));
+        if (!isVersion(a, id, here)) continue;
+        alts.delete(x);
+        wrote = true;
+      }
+    }
     return wrote;
   };
   /**
@@ -1913,7 +1937,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     const drop = (ids: readonly string[] = []) => {
       for (const id of ids) {
-        if (!conflicts.has(id) || needed.has(id)) continue;
+        // (Nor one another edit of the paragraph has told: a footnote that went on with it.)
+        if (!conflicts.has(id) || needed.has(id) || shots().some(([k, o]) => k !== key && o.told?.includes(id))) continue;
         conflicts.delete(id);
         doc.getMap<string>('cgone').set(id, '{}');
         doc.getMap<string>(MERGED_MAP).set(`x:${id}`, '1');
