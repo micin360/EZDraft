@@ -32,6 +32,7 @@ import { fieldText, mergeItem, otherFormat, otherNotes, overwrittenFields, type 
 import { conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
 import { CONFLICT_LIMITS } from '../types';
 import { REF_COLLECTIONS } from './doclayout';
+import { noteNow, placedNotes } from './noterecords';
 import { watchParagraphs } from './paragraphs';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
@@ -747,10 +748,12 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
     const it = map._map.get(key);
     return it ? idKey(verId(it)) : null;
   };
+  /** An edited text of a footnote that is in the script now with that very text (its paragraph or alternate is back there, #631): nothing to tell or bring back. */
+  const stands = (c: Candidate): boolean => c.place.col === 'footnote' && placedNotes(doc).has(c.place.item) && noteNow(doc, c.place.item, '')?.text === c.kept;
   /** The records of an edit of a deleted item (`by` = the version that brought it back: the same on every device). */
   const toldEdits = (col: string, item: string, was: unknown, now: unknown, by: string, at: string) => {
     const out = new Map<string, string>();
-    const list = editedFields(col, item, was, now);
+    const list = editedFields(col, item, was, now).filter((c) => !stands(c));
     // (The formatting is told only when there is nothing else to say.)
     for (const c of list.length > 1 ? list.filter((x) => x.kept !== FORMAT) : list) {
       const { id, state: _s, ...rec } = deletedRecord(c.place, c.place.col === 'footnote' ? { id: c.place.item, text: c.kept } : was, IMAGE_FIELD.test(c.place.field) ? '(obrázek)' : c.kept, by, at);
@@ -920,7 +923,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
             for (const id of others) {
               const other = r.others.get(id);
               const base = baseOf(r, got, id);
-              const same = (v: unknown) => v !== undefined && !editedFields(where.col, where.item, parse(v), parse(other)).length;
+              const same = (v: unknown) => v !== undefined && !editedFields(where.col, where.item, parse(v), parse(other)).filter((c) => !stands(c)).length;
               if (same(base ? base.value : last) || same(last)) continue;
               const m = value !== undefined && base ? mergeVersions(where, base.value, value, other) : null;
               for (const c of m ? m.found : value === undefined ? [] : fieldsOf(where, value, other)) found.push({ c, of: [got.length > 1 ? holder(c, c.kept) : curId, id] });

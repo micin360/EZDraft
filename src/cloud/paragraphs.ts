@@ -1566,10 +1566,29 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         if (!anc.keptAt(`s${s.m}|${k}`) && isOf(s, e) && has(s, e) && !isKept(s, e)) anc.keepAt(`s${s.m}|${k}`, s);
       }
       const run = notThrown(s);
-      // (A footnote of a text put away as an alternate went there: never here too, #631.)
-      const put = new Set(shots().flatMap(([k, o]) => (k.startsWith(`s${s.m}|`) && known.get(k.slice(s.m.length + 2))?.e?.a === 1 ? (o.fn ?? []).map((n) => n.key) : [])));
-      const fn = (s.fn ?? []).filter((n) => !put.has(n.key));
-      if (fn.length < (s.fn?.length ?? 0) || total(run.map((p) => [p.c, p.k, p.s.length])) < total(s.run.map((p) => [p.c, p.k, p.s.length]))) anc.keepAt(key, { ...s, run, fn });
+      if (total(run.map((p) => [p.c, p.k, p.s.length])) < total(s.run.map((p) => [p.c, p.k, p.s.length]))) anc.keepAt(key, { ...s, run });
+    }
+    // A footnote has one place (#631): it stayed in the paragraph when its text was cleared or written over, and went with
+    // the first text put away as an alternate – or with the paragraph.
+    const owners = new Map<string, string>();
+    const list = shots().flatMap(([key, s]) => {
+      const e = key.includes('|') ? known.get(key.slice(s.m.length + 2))?.e : null;
+      return s.fn?.length && s.over === undefined && (e || !key.includes('|')) ? [{ key, s, e }] : [];
+    });
+    const rank = (x: (typeof list)[number], n: NoteAt) => (x.e ? (x.e.a === 1 && newNotes(x.s, x.e).includes(n) ? (n.p ? 1 : 0) : 3) : 2);
+    for (const x of list) for (const n of x.s.fn!) {
+      const k = `${x.s.m} ${n.key}`;
+      const had = list.find((y) => y.key === owners.get(k));
+      const than = had ? rank(had, had.s.fn!.find((y) => y.key === n.key)!) - rank(x, n) || clockOf(had.key) - clockOf(x.key) : 1;
+      if (than > 0) owners.set(k, x.key);
+    }
+    for (const { key, s, e } of list) {
+      // (Of several texts written over one after another each says it alike.)
+      const fn = s.fn!.filter((n) => {
+        const own = owners.get(`${s.m} ${n.key}`)!;
+        return own === key || (!!e && e.a !== 1 && list.some((x) => x.key === own && x.e && x.e.a !== 1));
+      });
+      if (fn.length < s.fn!.length) anc.keepAt(key, { ...s, fn });
     }
   };
   /**
