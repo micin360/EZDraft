@@ -23,7 +23,7 @@ import { CONFLICT_LIMITS } from '../types';
 import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord } from './overwrites';
-import { carryNote, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt } from './noterecords';
+import { carryNote, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
 import { attrsFormat } from './textfmt';
 
 /** The document's map of what the deletions of paragraphs knew. */
@@ -363,7 +363,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     // (Its footnotes are records of their own: which versions of them were seen.)
     const r0 = idsOf(yt);
-    for (const n of notesAt(doc, ([c, at]) => within(r0, c, at))) for (const by of [n.by, n.textBy]) if (by) saw(by[0]);
+    for (const n of notesAt(doc, ([c, at]) => within(r0, c, at))) for (const by of noteWriters(doc, n.key)) saw(by);
     const text = yt.toString();
     const key = `${keyOf(m._item.id)}|${doc.clientID}|${Y.getState(doc.store, doc.clientID)}`;
     const r = r0;
@@ -787,18 +787,28 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     return true;
   };
+  /** The other one's characters (their places in `e.r`) around the one of a footnote, the nearest first: that one was deleted. */
+  const around = (s: Shot, e: Entry, n: NoteAt): number[] => {
+    const all: [number, number][] = s.run.flatMap((p) => Array.from({ length: p.s.length }, (_, j): [number, number] => [p.c, p.k + j]));
+    const i = all.findIndex(([c, k]) => c === n.c[0] && k === n.c[1]);
+    if (i < 0) return [];
+    return all.map(([c, k], j) => ({ at: placeIn(e.r, c, k), d: j <= i ? i - j : j - i + all.length })).filter((x) => x.at >= 0).sort((a, b) => a.d - b.d).map((x) => x.at);
+  };
   /** The footnotes written there stand after the same characters again (where `apply` left them). */
-  const carry = (s: Shot, e: Entry) => {
+  const carry = (s: Shot, e: Entry): NoteAt[] => {
+    const left: NoteAt[] = [];
     for (const n of newNotes(s, e)) {
       const p = placeIn(e.r, ...n.c);
       const { root, list } = copies();
       const at: [number, number][] = p >= 0 && e.n ? [idAt(e.n, p)!] : list.get(root(`${n.c[0]}:${n.c[1]}`)) ?? [];
-      const to = at.map((c) => alive(...c)).find(Boolean);
+      const to = at.map((c) => alive(...c)).find(Boolean) ?? (e.n ? around(s, e, n).map((q) => alive(...idAt(e.n!, q)!)).find(Boolean) : null);
       if (to) carryNote(doc, n.key, n.c, to.yt, [to.c, to.k], n.text);
+      else left.push(n);
     }
+    return left; // (nothing of the paragraph is left)
   };
   /** The same into a text kept as a value (a stash paragraph, an alternate): `text` is still the one that went. */
-  const compose = (text: string, spans: readonly Span[], m: Merge, notes: Shot['fn'] = [], r: Ids = []): { text: string; spans: Span[] } => {
+  const compose = (text: string, spans: readonly Span[], m: Merge, notes: NoteAt[] = [], r: Ids = [], by: (n: NoteAt) => number[] = () => []): { text: string; spans: Span[]; left: NoteAt[] } => {
     const f = formats(text, spans);
     const runs: Run[] = [];
     /** Where in the new text each of the footnotes is. */
@@ -812,7 +822,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     };
     const cut = new Set(m.cut);
     add(-1);
+    const index: number[] = [];
     for (let p = 0; p < text.length; p++) {
+      index.push(len());
       for (const n of notes) if (placeIn(r, ...n.c) === p) at.set(n, len());
       if (!cut.has(p)) runs.push({ t: text[p], f: m.fmt.has(p) ? { ...f[p], ...attrsFormat(m.fmt.get(p)) } : f[p] });
       add(p);
@@ -821,22 +833,25 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const out = tidy(fromRuns(runs), now.length);
     // The footnotes: one already there gets its text, another one its character – or the nearest free one.
     const free = (i: number) => i >= 0 && i < now.length && !/[\s\ud800-\udbff]/.test(now[i]) && !out.some((x) => x.k === 'footnote' && x.s === i);
+    const left: NoteAt[] = [];
     for (const n of notes) {
+      if (!at.has(n)) for (const p of by(n).slice(0, 1)) at.set(n, index[p]);
       const fn = noteNow(doc, n.key, n.text);
       const has = fn && out.findIndex((x) => x.k === 'footnote' && x.n?.id === fn.id);
-      if (!fn || !at.has(n)) continue;
+      if (!fn) continue;
       if (typeof has === 'number' && has >= 0) {
         out[has] = { ...out[has], n: fn };
         continue;
       }
-      let [i, j] = [at.get(n)!, at.get(n)!];
+      let [i, j] = [at.get(n) ?? 0, at.get(n) ?? 0];
       if (/[\ud800-\udbff]/.test(now[i] ?? '')) i = j = i + 1;
       while (i >= 0 && !free(i)) i--;
       while (j < now.length && !free(j)) j++;
       const to = i >= 0 ? i : j;
       if (to < now.length) out.push({ s: to, e: to + 1, k: 'footnote', n: fn });
+      else left.push(n);
     }
-    return { text: now, spans: tidy(out, now.length) };
+    return { left, text: now, spans: tidy(out, now.length) };
   };
 
   /** (Not known who wrote what: told rather than lost – by every such device the same record.) */
@@ -1071,16 +1086,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     const notes: [string, string][] = [];
     let others = !same && !own && !late && s.over === undefined && written.length > 0;
     // (Of a text thrown away: the footnote stays in the paragraph, at the nearest place – unless nothing is written there.)
-    for (const x of e && !(thrown && there && textOf(mc, mk)) ? newNotes(s, e) : []) {
+    const noteRecord = (x: NoteAt): [string, string][] => {
       const n = noteNow(doc, x.key, x.text);
-      if (!n) continue;
+      if (!n) return [];
+      const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
+      return [[id, stableStringify(rec)]];
+    };
+    for (const x of e && !(thrown && there && textOf(mc, mk)) ? newNotes(s, e) : []) {
+      if (!noteNow(doc, x.key, x.text)) continue;
       // (Who wrote what is not known there: the footnote, or only its text.)
       if (!may((unread(e, ...x.by) ? x.by : x.textBy!)[0])) {
         others ||= !own;
         continue;
       }
-      const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
-      if (!notes.some(([x]) => x === id)) notes.push([id, stableStringify(rec)]);
+      notes.push(...noteRecord(x));
     }
     /** What was put elsewhere (told) goes from the text it was written into, if that one is there. */
     const clear = (all: boolean) => {
@@ -1144,7 +1163,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // In the script: where its characters are now.
     if (m && e && apply(s, e, m)) {
       wrote = true;
-      carry(s, e);
+      const left = carry(s, e);
+      if (!live.has(s.id)) set(left.flatMap(noteRecord)); // (else they stand in the paragraph)
       clear(true);
       const to = paraOf(spot(...idAt(e.n!, 0)!)?.yt);
       if (to && str(to.get('id')) === s.id) values({ col: 'blocks', item: s.id }, (k) => str(to.get(k)), (k, v) => (v ? to.set(k, k === 'dual' ? 1 : v) : to.delete(k)), moved(to), to);
@@ -1181,9 +1201,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!asIs && others && was !== text) return false;
       const next: Record<string, unknown> = { ...x };
       if (m && merges && asIs) {
-        const c = compose(was, cleanSpans(x[F], was.length), m, taken, e!.r);
+        const c = compose(was, cleanSpans(x[F], was.length), m, taken, e!.r, (n) => around(s, e!, n));
         // (They stand in the stash now: deleted there, they never come back with the paragraph.)
-        for (const n of taken) leaveNote(doc, n.key.split('~')[0]);
+        for (const n of taken) if (!c.left.includes(n)) leaveNote(doc, n.key.split('~')[0]);
+        set(c.left.flatMap(noteRecord));
         const fm = spansRecord(c.spans, c.text.length);
         next[T] = c.text;
         if (fm) next[F] = fm;

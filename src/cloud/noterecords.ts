@@ -436,6 +436,12 @@ export function notesAt(doc: Y.Doc, of: (c: CharId) => boolean, seen: (it: Y.Ite
   }
   return out;
 }
+/** Everyone who wrote a version of the footnote's records. */
+export function noteWriters(doc: Y.Doc, key: string): Set<number> {
+  const out = new Set<number>();
+  for (const m of [anchors(doc), texts(doc)]) for (const k of [key, key + BASE]) for (let it: Y.Item | null = m._map.get(k) ?? null; it; it = it.left) out.add(it.id.client);
+  return out;
+}
 /** The footnote of a key as it is now; null = deleted. */
 export function noteNow(doc: Y.Doc, key: string, text: string): FootNote | null {
   return gone(doc).has(key) ? null : cleanFootNote({ id: idOf(key), text: textOf(doc, key) ?? text });
