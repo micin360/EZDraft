@@ -13,7 +13,7 @@ import { ScriptEditor } from './editor';
 import type { SmartOptions } from './smarttype';
 import { withKeys } from './commands';
 import { stableStringify } from './cloud/engine';
-import { onceLeft } from './leftbehind';
+import { afterClick, focusView, onceLeft } from './leftbehind';
 import { followProject, syncActive } from './livefield';
 import { isOmittedHeading } from './scenes';
 import { scriptLang } from './scriptlang';
@@ -114,6 +114,9 @@ export class StashView {
   private saving = false;
   /** The one editor of the small documents (made once – an item opened loads into it). */
   private docEditor: { editor: ScriptEditor; root: HTMLElement } | null = null;
+  /** The panel is to be drawn again, but a field in it is being written in, or an item dragged. */
+  private pending = false;
+  private dragging = false;
 
   constructor(
     private panel: HTMLElement,
@@ -125,6 +128,12 @@ export class StashView {
       this.open(false);
       this.host.restoreCaret();
     });
+    // A key held on „Smazat“ never goes on to the button that got the focus after it (#653).
+    panel.addEventListener('keydown', (e) => {
+      if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLButtonElement) e.preventDefault();
+    });
+    // What waited for a field: drawn once it is left (#653), never under the click that left it.
+    panel.addEventListener('focusout', () => setTimeout(() => this.pending && afterClick(() => this.drawPending()), 0));
     // An item dragged onto the script goes back where it is dropped.
     const root = host.editor.root;
     root.addEventListener('dragover', (e) => {
@@ -136,6 +145,7 @@ export class StashView {
       const id = e.dataTransfer?.getData(STASH_DRAG);
       if (!id) return;
       e.preventDefault();
+      this.dragging = false;
       this.returnItem(id, host.editor.pointAt(e.clientX, e.clientY));
     });
   }
@@ -143,6 +153,7 @@ export class StashView {
   open(v: boolean) {
     if (!v) this.closeDoc();
     this.isOpen = v;
+    this.pending = this.dragging = false;
     this.host.showPanel(v);
     if (v) this.render();
   }
@@ -172,8 +183,20 @@ export class StashView {
     else this.syncDoc();
     // A title just left (its `change` renames the item): once the focus is where it goes (#636).
     if (onceLeft(this.panel, () => this.refresh())) return;
-    if (active && this.panel.contains(active) && active !== this.panel) return syncActive(this.panel);
-    this.render();
+    this.pending = true;
+    if (this.written(active)) return syncActive(this.panel);
+    // A button with the focus is no reason to wait (#653: the deleted item stayed under its „Smazat“).
+    afterClick(() => this.drawPending());
+  }
+
+  /** Something is being written there (a title, the filter, an item's document), or the palette is open over the panel. */
+  private written(a: Element | null): boolean {
+    if (!a || a === this.panel || !this.panel.contains(a)) return false;
+    return a !== document.activeElement || a.matches('input') || !!this.doc?.root.contains(a) || !!this.docEditor?.root.contains(a);
+  }
+
+  private drawPending() {
+    if (this.pending && this.isOpen && !this.dragging && !this.written(typingTarget())) this.render();
   }
 
   /** The headings of omitted scenes marked in the script. */
@@ -266,7 +289,8 @@ export class StashView {
     return pts ? pts.b : null;
   }
 
-  private remove(id: string) {
+  private remove(id: string, del: HTMLElement) {
+    del.focus(); // (Safari gives a clicked button no focus: the neighbour is found from it)
     if (this.doc?.id === id) this.closeDoc(false);
     if (this.step((p) => removeItem(p, id))) this.host.say('Položka je smazaná. Zpět ji vrátí (Ctrl+Z).');
   }
@@ -372,6 +396,9 @@ export class StashView {
     const ro = this.host.readOnly();
     const focus = document.activeElement as HTMLElement | null;
     const keepFilter = focus?.classList.contains('stash-filter');
+    this.pending = false;
+    const back = this.focusPlace();
+    const scroll = this.panel.querySelector('.stash-list')?.scrollTop ?? 0;
     const openId = this.doc?.id ?? null;
     // The open document is kept as it is (its editor and caret) – moved into the new list.
     const docRoot = this.doc?.root ?? null;
@@ -379,6 +406,7 @@ export class StashView {
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Odkladiště'), h('span', 'spacer'));
     const close = btn('btn icon panel-close', '×', 'Zavřít panel (Esc)');
+    close.dataset.act = 'close';
     close.addEventListener('click', () => {
       this.open(false);
       this.host.restoreCaret();
@@ -387,6 +415,7 @@ export class StashView {
 
     const bar = h('div', 'stash-bar');
     const take = btn('btn stash-take', 'Odložit výběr', 'Přesunout výběr ve scénáři do odkladiště', STASH_KEYS.take);
+    take.dataset.act = 'take';
     take.disabled = ro;
     take.addEventListener('mousedown', (e) => e.preventDefault()); // the script keeps its selection
     take.addEventListener('click', () => this.take());
@@ -405,10 +434,41 @@ export class StashView {
     this.renderList(list, p, ro, openId, docRoot);
     const help = h('p', 'stash-help', 'Položku vrátíte do scénáře tlačítkem (na místo kurzoru) nebo ji přetáhněte do textu. Vypustit scénu jde z menu scény v panelu scén nebo z palety (Ctrl+K).');
     this.panel.replaceChildren(head, bar, list, help);
+    list.scrollTop = scroll;
     if (keepFilter) {
       filter.focus();
       filter.setSelectionRange(filter.value.length, filter.value.length);
-    }
+    } else back?.();
+  }
+
+  private itemsDrawn(): HTMLElement[] {
+    return [...this.panel.querySelectorAll<HTMLElement>('.stash-item')];
+  }
+
+  /**
+   * Where the focus is in the panel now; the result puts it back after drawing: on the same button – or, its item
+   * gone, on the neighbour (the next one, else the one before), else on the panel itself (#653, as #620).
+   */
+  private focusPlace(): (() => void) | null {
+    const a = document.activeElement;
+    if (!(a instanceof HTMLElement) || a === this.panel || !this.panel.contains(a)) return null;
+    const act = a.dataset.act;
+    const drawn = this.itemsDrawn();
+    const at = drawn.findIndex((x) => x.contains(a));
+    const id = drawn[at]?.dataset.id;
+    const near = [...drawn.slice(at + 1), ...drawn.slice(0, Math.max(at, 0)).reverse()].map((x) => x.dataset.id);
+    return () => {
+      const now = this.itemsDrawn();
+      const item = (i: string | undefined) => now.find((x) => x.dataset.id === i);
+      const same = id === undefined ? this.panel : item(id);
+      const to = act && same?.querySelector<HTMLButtonElement>(`[data-act="${act}"]`);
+      if (to && !to.disabled) return to.focus({ preventScroll: true });
+      // „Upravit“ of the neighbour: a second press of „Smazat“ never deletes the next one, Ctrl+Z is the script's.
+      const next = same && id !== undefined ? same : id === undefined ? undefined : near.map(item).find(Boolean);
+      const edit = next?.querySelector<HTMLElement>('[data-act="toggle"]');
+      if (edit) edit.focus();
+      else focusView(this.panel, 'Odkladiště');
+    };
   }
 
   private renderList(list: HTMLElement, p: Project, ro: boolean, openId: string | null, docRoot: HTMLElement | null) {
@@ -435,6 +495,11 @@ export class StashView {
         e.dataTransfer.setData(STASH_DRAG, it.id);
         e.dataTransfer.setData('text/plain', itemLabel(p, it));
         e.dataTransfer.effectAllowed = 'move';
+        this.dragging = true; // (its grip taken away, the drag would end)
+      });
+      grip.addEventListener('dragend', () => {
+        this.dragging = false;
+        this.drawPending();
       });
       const title = h('input', 'bible-input stash-title');
       title.value = it.title;
@@ -455,16 +520,19 @@ export class StashView {
       const acts = h('div', 'stash-actions');
       const isOpen = openId === it.id;
       const toggle = btn('btn', isOpen ? 'Zavřít' : 'Upravit', isOpen ? 'Zavřít text položky' : 'Otevřít text položky k úpravám');
+      toggle.dataset.act = 'toggle';
       toggle.setAttribute('aria-expanded', String(isOpen));
       // Restored in place only while its heading reads OMITTED (a rewritten heading is never overwritten).
       const restore = !!it.omit && p.blocks.some((b) => b.id === it.omit && isOmittedHeading(b));
       const back = btn('btn', restore ? 'Obnovit scénu' : 'Vrátit do scénáře', restore ? 'Vrátit obsah scény na její místo s původním záhlavím' : 'Vložit položku do scénáře na místo kurzoru (nebo ji přetáhněte do textu)');
+      back.dataset.act = 'back';
       back.disabled = ro;
       back.addEventListener('mousedown', (e) => e.preventDefault()); // the caret in the script stays
       back.addEventListener('click', () => this.returnItem(it.id));
       const del = btn('btn danger', 'Smazat', it.omit && restore ? 'Smazat položku (vypuštěná scéna zůstane ve scénáři jako OMITTED); Zpět ji vrátí' : 'Smazat položku; Zpět ji vrátí');
+      del.dataset.act = 'del';
       del.disabled = ro;
-      del.addEventListener('click', () => this.remove(it.id));
+      del.addEventListener('click', () => this.remove(it.id, del));
       acts.append(toggle, back, del);
       const top = h('div', 'stash-top');
       top.append(grip, title);

@@ -15,7 +15,7 @@ Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, I
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
 const { VersionsDialog, summaryText, versionLabel, WHY } = await import('../src/versionsview');
-const { addVersion, deleteVersion, listVersions, nameVersion, readVersion } = await import('../src/local/versions');
+const { addVersion, deleteVersion, listVersions, nameVersion, readVersionOrWhy } = await import('../src/local/versions');
 const { db } = await import('../src/local/db');
 
 let fails = 0;
@@ -89,7 +89,7 @@ const dlg = new VersionsDialog({
   importFile: async () => '',
   read: async (key) => {
     if (gate) await gate;
-    return readVersion(key, null);
+    return readVersionOrWhy(key, null);
   },
   restore: async (v, content) => {
     restored.push({ title: v.title, content });
@@ -179,6 +179,35 @@ eq('the version just saved: the same script', [status(), summaryText({ scenes: [
 btn('Obnovit jako nový projekt')!.click();
 await settle(30);
 eq('restore gets the version content and closes', [restored.length, restored[0]?.title, dlg.el.open], [1, 'Film', false]);
+
+// ---- a version whose row is cut short is damaged, not deleted (#659)
+{
+  await dlg.open();
+  const it = $$('.ver-item')[0];
+  it.click();
+  const key = it.dataset.key!;
+  const row = (await db.docs.get(key))!;
+  const said = async (what: string) => {
+    btn(what)!.click();
+    await settle(30);
+    return status();
+  };
+  const all = async () => [await said('Porovnat s aktuálním'), await said('Obnovit jako nový projekt'), await said('Stáhnout')];
+  const before = restored.length;
+  const damaged = 'Verze je v zařízení poškozená nebo neúplná, a tak ji nejde přečíst. Zkuste jinou verzi nebo zálohu.';
+  await db.docs.put({ key, content: '{"blocks":[{"id', updatedAt: row.updatedAt });
+  eq('#659 cut short: said as damaged – compared, restored, downloaded', [await all(), restored.length, dlg.el.open], [[damaged, damaged, damaged], before, true]);
+  await db.docs.delete(key);
+  const gone = 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
+  eq('#659 its row gone: as before', [await all(), restored.length], [[gone, gone, gone], before]);
+  await db.docs.put(row);
+  const table = db.docs as unknown as { get?: unknown };
+  table.get = () => Promise.reject(new Error('storage'));
+  const failed = await readVersionOrWhy(key, null).catch(() => 'thrown');
+  delete table.get;
+  eq('#659 a storage error: read as gone, never thrown', failed, 'gone');
+  dlg.el.close();
+}
 
 // ---- keep (name) an automatic version
 await dlg.open();

@@ -26,6 +26,8 @@ import {
   utf8Bytes,
   DriveError,
   DriveGone,
+  DriveMoved,
+  drivePlace,
   DriveTooLarge,
   driveFileState,
   driveFileVersion,
@@ -245,8 +247,8 @@ async function fsMtime(path: string): Promise<string> {
 export interface DriveIO {
   version(id: string): Promise<string>;
   read(id: string): Promise<string>;
-  /** `props`: the marks written with the content (D-230). */
-  upload(id: string, content: string, props?: Record<string, string | null>): Promise<{ version?: string; headRevisionId?: string; appProperties?: Record<string, string> }>;
+  /** `props`: the marks written with the content (D-230); `pos`: the file's place they are made for (an interrupted upload goes on only there, #654). */
+  upload(id: string, content: string, props?: Record<string, string | null>, pos?: string): Promise<{ version?: string; headRevisionId?: string; appProperties?: Record<string, string> }>;
   /** The version with the marks of the last writers (D-230); none = a Drive without them (nothing told about overwriting). */
   state?(id: string): Promise<DriveState>;
   /** The file's earlier contents Drive keeps, and one of them. */
@@ -349,11 +351,14 @@ const DRIVE_DAMAGED_RETRY_MS = 5 * 60_000;
  * the device is replaced by it and it is never replaced automatically – unsent changes wait.
  */
 export class DriveDamaged extends Refused {
-  constructor(when: 'open' | 'deliver') {
+  /** `other`: opened, and it is readable JSON of something else (#659). */
+  constructor(when: 'open' | 'other' | 'deliver') {
     super(
       when === 'open'
         ? `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
-        : `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
+        : when === 'other'
+          ? `Soubor na Google Disku jde přečíst, ale není platný projekt EZDraftu (nejspíš ho přepsal jiný program). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
+          : `Soubor projektu na Google Disku není platný projekt (je poškozený, prázdný, nebo ho přepsal jiný program) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
       DRIVE_DAMAGED_RETRY_MS,
       'soubor na Google Disku je poškozený – změny čekají v zařízení',
     );
@@ -984,6 +989,18 @@ async function deliverDriveRound(
     }
     return { done: true, upload: base!.content!, queued: [] };
   }
+  // Drive has exactly this content (an upload whose answer never came, #654) and its marks name everything this
+  // work contains: done, not sent again.
+  const onDrive = marked && !!at.info && !at.info.raw && pos.marks!.head?.h === at.info.h && at.version === pos.version ? at.info : null;
+  if (onDrive && !unrecorded && !queued.length && upload === content && at.content === upload && Object.entries(have).every(([x, y]) => covers(onDrive.seen, x, y.n, y.h))) {
+    if (await putBase(fileId, a, at, push(), { key: verifyPrefix(a.uid) + fileId, content: onDrive.h })) await deleteDocs(driveSentKey(a.uid, fileId));
+    await recordWrote(`drive:${fileId}`, upload);
+    if (notes.length) {
+      await deleteDocs(`cnote:drive:${fileId}`);
+      pendingNotes.delete(fileId);
+    }
+    return { done: true, upload, queued };
+  }
   // (A merge was shown right when it was recorded – onMerged above, D-037 K0: from then on every save
   // of the open project contains it; nothing that can wait on the network comes between.)
   // Changed on Drive since it was read (another device wrote): not overwritten – merged again (#28).
@@ -994,8 +1011,12 @@ async function deliverDriveRound(
     // An own write that isn't in this one (another window's, not found any more) keeps its mark: written as another writer.
     const w = freeWriter(pos.marks, a.uid, ownWriter(a.uid), (x) => covers(have, x.w, x.n, x.h) || made.includes(x.h));
     const h = await contentId(upload);
-    const n = nextN(w, pos.marks, have);
-    const line = { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
+    // The write noted last, tried again with nothing learned since: the same one, its number and marks too – so an
+    // interrupted upload can go on (#654). Never once the file has that number (it got there, whatever came then).
+    const last = sentV && !sentV.raw && sentV.h === h ? sentV.seen[w] : undefined;
+    const retry = !!last && covers(sentV!.seen, w, last.n, h) && nextN(w, pos.marks) <= last.n && Object.entries(have).every(([x, y]) => sentV!.seen[x]?.n === y.n && sentV!.seen[x].h === y.h);
+    const n = retry ? last!.n : nextN(w, pos.marks, have);
+    const line = retry ? { h, seen: sentV!.seen, anc: sentV!.anc } : { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
     mine = { ...line, props: writeMarks(pos.marks, w, { ...line, n, size: utf8Bytes(upload) }) };
   }
   // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
@@ -1013,7 +1034,14 @@ async function deliverDriveRound(
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
-  const f = mine ? await io.upload(fileId, upload, mine.props) : await io.upload(fileId, upload);
+  let f: Awaited<ReturnType<DriveIO['upload']>>;
+  try {
+    f = mine ? await io.upload(fileId, upload, mine.props, drivePlace(pos)) : await io.upload(fileId, upload);
+  } catch (e) {
+    // Another device wrote while the upload was interrupted: merged first, as when it is seen before uploading.
+    if (e instanceof DriveMoved) return { done: false, next: recorded, queued };
+    throw e;
+  }
   const after = mine && f.appProperties ? parseMarks(f.appProperties) : null;
   // Another device's write came right after this one: its version is not this content's – read next time.
   const ours = !after?.head || after.head.h === mine!.h;
@@ -1623,6 +1651,14 @@ function tryParse(s: string): Project | null {
     return null;
   }
 }
+function isJson(s: string): boolean {
+  try {
+    JSON.parse(s);
+    return true;
+  } catch {
+    return false;
+  }
+}
 /** One damaged content of one file (asked once each). */
 const damagedKey = (d: FileDamaged) => `${d.where}|${d.token.mtime}|${d.token.len}|${d.token.hash}`;
 /** The local time as a file name part: 2026-12-01 14-03-22. */
@@ -1778,7 +1814,9 @@ async function recordDriveMerge(
  * The write of `rewriteAt` with its marks (D-230): a write of another device it went over is brought back from
  * the file's revisions, merged in and written again.
  */
-async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string, next: string, line: Lineage, marks: Marks): Promise<'written' | 'raced'> {
+async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string, next: string, line: Lineage, at: DrivePos & { marks: Marks }): Promise<'written' | 'raced' | 'changed'> {
+  let { marks } = at;
+  let place = drivePlace(at);
   const versions = new Map([[line.h, read]]);
   // Overwritten before this write: not its doing (the next device that saves the project brings them back).
   const before = new Set(overwritten(marks, line.seen).map((s) => s.h));
@@ -1794,8 +1832,9 @@ async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string,
       const w = freeWriter(marks, uid, writerId(deviceId, uid, 'rewrite'), (x) => covers(has, x.w, x.n, x.h));
       const n = nextN(w, marks, seen);
       seen = joinSeen({ [w]: { n, h } }, seen);
-      up = await io.upload(id, cur, writeMarks(marks, w, { h, seen, anc, n, size: utf8Bytes(cur) }));
+      up = await io.upload(id, cur, writeMarks(marks, w, { h, seen, anc, n, size: utf8Bytes(cur) }), place);
     } catch (e) {
+      if (!round && e instanceof DriveMoved) return 'changed';
       if (!round) throw e;
       return 'raced';
     }
@@ -1821,6 +1860,7 @@ async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string,
       const now = await drivePos(io, id);
       if (now.marks?.head?.h !== h || currentAccount() !== uid) return 'raced';
       marks = now.marks;
+      place = drivePlace(now);
     } catch {
       return 'raced';
     }
@@ -2151,6 +2191,8 @@ export class ProjectStore {
    * content is shown (it has nothing of the newer app's), kept on the device / as a copy – never written there.
    */
   private newerAt = new Set<string>();
+  /** The last new Drive project that wasn't finished: what was shown and the stamp it was sent with (#654). */
+  private triedCreate: { uid: string; name: string; shown: string; rev: NonNullable<Project['rev']> } | null = null;
 
   /**
    * A newer EZDraft wrote the project (#128, D-099) – read-only: 'opened' = what is shown is its version
@@ -4254,7 +4296,7 @@ export class ProjectStore {
         const next = change(content);
         if (next === null) return 'left';
         if (movedOn(before, await drivePos(io, id)) || currentAccount() !== uid) return 'changed';
-        if (got.line && before.marks && uid) return await rewriteMarked(io, id, uid, content, next, got.line, before.marks);
+        if (got.line && before.marks && uid) return await rewriteMarked(io, id, uid, content, next, got.line, { ...before, marks: before.marks });
         await io.upload(id, next);
         return 'written';
       };
@@ -4359,12 +4401,17 @@ export class ProjectStore {
   /** A new Drive project with the open project; bound only while `still()` holds (F8). */
   async createDrive(name: string, still?: () => boolean): Promise<void> {
     const p = { ...this.host.project() };
+    const shown = JSON.stringify(p);
+    const tried = this.triedCreate;
+    // Tried again with nothing changed since: the same stamp, so the same content – an interrupted upload goes on (#654).
+    const again = tried && tried.uid === currentAccount() && tried.name === name && tried.shown === shown;
     // The shown project stamped only once bound to the new file (#128: a newer app's stays read-only when this fails).
-    p.rev = nextRev(p);
+    p.rev = again ? tried.rev : nextRev(p);
     const content = JSON.stringify(p);
     // Under the signed-in account (D-080) – without one nothing is created.
     const uid = currentAccount();
     if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
+    this.triedCreate = { uid, name, shown, rev: p.rev };
     // An earlier attempt under this name that did not finish (timed out, offline): its IDs again, so
     // what it made on Drive is taken over instead of a second "<name> (2)" (D-082).
     // Drive itself overwrites the earlier file only while it holds what those attempts sent.
@@ -4393,6 +4440,7 @@ export class ProjectStore {
         // Known on this device before the lock is let go: a leftover record is never used for it.
         await putDocs({ key: driveBaseKey(uid, made.file.id), content, version: made.file.version ?? '' }, { key: driveCacheKey(uid, made.file.id), content });
         await deleteDocs(pendingKey).catch(() => undefined);
+        this.triedCreate = null;
         return made;
       } catch (e) {
         // A lasting refusal (bad or gone IDs, no permission): forgotten; a passing failure keeps them (Drive may have made something).
@@ -4583,7 +4631,7 @@ export class ProjectStore {
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
       } else if (damaged) {
-        throw new DriveDamaged('open');
+        throw new DriveDamaged(isJson(r.content) ? 'other' : 'open');
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content, a))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first

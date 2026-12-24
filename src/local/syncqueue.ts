@@ -22,6 +22,13 @@ import { lockApiFrom, lockName, type LockApi } from './projectlock';
  */
 export type QueueHandler = (items: QueueItem[], ack: (seqs: number[]) => Promise<void>) => Promise<void>;
 
+/** Firestore's daily limit is used up (also judged so by the transport: nothing is confirmed any more). */
+export const LIMIT = 'resource-exhausted';
+/** The refusals below in short: the status bar's text after „Neodesláno – “. */
+const REFUSED_SHORT: Record<string, string> = {
+  'invalid-argument': 'server odmítl příliš velkou změnu sdíleného projektu',
+  [LIMIT]: 'nejspíš je vyčerpaný denní limit cloudu, změny se odešlou později',
+};
 /**
  * Rejections the server repeats whatever the connection (too large a write, the free daily quota used
  * up): never reported as offline, retried after a long pause, nothing is removed (#61).
@@ -50,7 +57,8 @@ export class Refused extends Error {
 
 /** Thrown by a handler when the target can't be reached right now (not counted as a failure). */
 export class NotReady extends Error {
-  constructor(msg = 'Cíl zatím není připojený.') {
+  /** `again`: what is left may go at once. */
+  constructor(msg = 'Cíl zatím není připojený.', readonly again = false) {
     super(msg);
   }
 }
@@ -241,7 +249,7 @@ export class SyncQueue {
         this.refusedBy.delete(t);
         this.retryAt.delete(t);
         this.backoffs.delete(t);
-        this.status.refused = this.refusedBy.values().next().value ?? null;
+        this.status.refused = this.firstRefused();
       }
     } catch {
       /* ignore */
@@ -280,9 +288,39 @@ export class SyncQueue {
     return true;
   }
 
+  /**
+   * The server confirmed a write (#649): no daily limit any more, whatever was refused for it goes now – not after its
+   * half hour, whether or not its project is still open.
+   */
+  limitOver() {
+    this.confirmations++;
+    const freed = [...this.refusedBy].filter(([, r]) => r.code === LIMIT).map(([t]) => t);
+    if (!freed.length) return;
+    for (const t of freed) {
+      this.refusedBy.delete(t);
+      this.retryAt.delete(t);
+      this.backoffs.delete(t);
+    }
+    this.status.refused = this.firstRefused();
+    this.status.lastError = null;
+    this.emit();
+    this.wakes++;
+    this.dirty = true;
+    this.schedule(0);
+  }
+
+  /** Counts limitOver(): one that came just as a delivery was refused for the limit is not missed. */
+  private confirmations = 0;
+
   /** The code a target is refused for, if any. */
   refusedAs(kind: QueueKind, key: string): string | undefined {
     return this.refusedBy.get(`${kind}\u0000${key}`)?.code;
+  }
+
+  /** The refusal to be told: Drive's first – the user can do something about it. */
+  private firstRefused() {
+    const all = [...this.refusedBy.values()];
+    return all.find((r) => r.kind !== 'yjs') ?? all[0] ?? null;
   }
 
   /** When retryRefused last started a try (0 = never). */
@@ -390,7 +428,7 @@ export class SyncQueue {
     }
     for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
     for (const t of [...this.refusedBy.keys()]) if (!lanes.has(t)) this.refusedBy.delete(t);
-    this.status.refused = this.refusedBy.values().next().value ?? null;
+    this.status.refused = this.firstRefused();
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     const now = Date.now();
     for (const [t, groups] of lanes) {
@@ -449,20 +487,29 @@ export class SyncQueue {
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    const out: { refusal?: Refused } = {};
+    const out: { refusal?: Refused; confirmations?: number; again?: boolean } = {};
     let next = 0;
     try {
       for (const group of groups) {
         const { kind, key } = group[0];
         const h = this.handlers.get(kind);
+        out.again = false;
         const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
-          waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
+          if (!out.again) waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
         }
         else if (r === 'busy') busy = true;
         else if (r === 'failed') failed = true;
         else if (r === 'refused') refused = failed = true;
+      }
+      // The server confirmed a write between the refusal and now: the limit it was refused for is over.
+      const over = out.refusal?.code === LIMIT && out.confirmations !== this.confirmations;
+      if (over) {
+        out.refusal = undefined;
+        refused = failed = false;
+        notReady = true;
+        this.wakes++;
       }
       // Its retry decided BEFORE the target stops counting as being delivered: a pass in between (a timer,
       // a new item) never finds it free with no retry time – a refused target would be tried again at once
@@ -473,7 +520,8 @@ export class SyncQueue {
         const [kind, key] = t.split('\u0000') as [QueueKind, string];
         this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
       } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
-      this.status.refused = this.refusedBy.values().next().value ?? null;
+      else if (waiting && this.refusedBy.get(t)?.kind === 'yjs') this.refusedBy.delete(t); // its project was closed: that is what it waits for now
+      this.status.refused = this.firstRefused();
       this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
       if (failed) {
         const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
@@ -509,7 +557,7 @@ export class SyncQueue {
    * Delivers a target's items of one account under the target's lock, with the items queued NOW
    * (another window may have sent some).
    */
-  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused }): Promise<Result> {
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused; confirmations?: number; again?: boolean }): Promise<Result> {
     const go = async (): Promise<Result> => {
       const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items, out) : 'ok';
@@ -527,7 +575,7 @@ export class SyncQueue {
     return r ?? go();
   }
 
-  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused } = {}): Promise<Result> {
+  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused; confirmations?: number; again?: boolean } = {}): Promise<Result> {
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
@@ -535,7 +583,14 @@ export class SyncQueue {
       connectivity.report(true);
       return 'ok';
     } catch (e) {
-      if (e instanceof NotReady) return 'notReady';
+      if (e instanceof NotReady) {
+        out.again = e.again; // (goes at once: not said to wait for its project)
+        if (e.again) {
+          this.wakes++;
+          this.dirty = true;
+        }
+        return 'notReady';
+      }
       if (e instanceof Refused) {
         // The target answered (e.g. Drive with a damaged file): the connection is fine – nothing is removed.
         this.status.lastError = e.message;
@@ -548,6 +603,9 @@ export class SyncQueue {
       if (REFUSED[code]) {
         // The server answered: the connection is fine, the write is not – nothing is removed.
         this.status.lastError = REFUSED[code];
+        // The reason stays said while it waits (#649).
+        out.refusal = new Refused(REFUSED[code], REFUSED_RETRY_MS, REFUSED_SHORT[code], code === LIMIT ? code : '');
+        out.confirmations = this.confirmations;
         connectivity.report(true);
         await this.countAttempt(items, e instanceof Error ? e.message : String(e));
         return 'refused';

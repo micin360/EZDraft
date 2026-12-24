@@ -46,10 +46,11 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
+import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
@@ -139,8 +140,9 @@ import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startO
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
-import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep } from './opening';
+import { bigBackups } from './local/bigbackup';
+import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
+import { BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -841,8 +843,7 @@ const budgetView = new BudgetView($('#budget-view'), {
   },
   readOnly: isReadOnly,
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   openSchedule: () => showView('schedule'),
   lost: lostEdit,
@@ -880,8 +881,7 @@ const researchView = new ResearchView($('#research-view'), {
   say: (t) => showNotice(t, 0),
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   openEntity: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   openBeat: (id) => reveal({ kind: 'beat', id }, 'beats'),
   openCite: (c) => {
@@ -1621,8 +1621,7 @@ const breakdown: SceneBreakdown = new SceneBreakdown($('#breakdown-panel'), {
   exportSheet: (kind, id) => void exportBreakdownSheet(kind, id),
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   showPanel: (open) => {
     $('#breakdown-panel').hidden = !open;
@@ -1648,8 +1647,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
   },
   openInBible: (id) => {
-    showView('bible');
-    void bibleView.focus(id);
+    void openBibleEntry(id);
   },
   showPanel: (open) => {
     $('#check-panel').hidden = !open;
@@ -1915,7 +1913,8 @@ np('#notice-backup-open').addEventListener('click', async () => {
 np('#notice-backup-download').addEventListener('click', async () => {
   const b = notices.shown?.backup;
   if (!b) return;
-  const r = backupFile(b.id);
+  const now = backupFile(b.id);
+  const r = now instanceof Promise ? await now : now;
   const say = (m: string, urgent = false) => {
     if (notices.shown?.backup === b) noticeSay(m, urgent);
   };
@@ -2070,10 +2069,9 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     const n = state.project.notes.find((x) => x.id === pl.item);
     if (n) editor.focusBlock(n.blockId);
-  } else if (pl.col === 'bible' || pl.col === 'blinks') {
-    showView('bible');
-    if (pl.col === 'bible') void bibleView.focus(pl.item);
-  } else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
+  } else if (pl.col === 'bible') void openBibleEntry(pl.item);
+  else if (pl.col === 'blinks') showView('bible');
+  else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
   else if (pl.col === 'budget') showView('budget');
   else if (pl.col === 'shots') {
     showView('shots');
@@ -2261,8 +2259,8 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
-  } catch {
-    return 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
@@ -2830,6 +2828,7 @@ const hub = new ProjectsHub({
       : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
+  sampleShown: () => writer.showingSample && !state.dirty,
   openSettings: () => openSettings(),
   // The start page left: a sprint's message kept for then is shown (#532).
   hidden: () => {
@@ -2982,8 +2981,8 @@ async function openAsUnsaved(content: string, title: string, owner: string | nul
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
-  } catch {
-    return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
+  } catch (e) {
+    return damagedFileText(e, DAMAGED_COPY) ?? 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
   const account = currentAccount();
   if (!(await beforeSwitch()) || currentAccount() !== account) return null;
@@ -3393,8 +3392,10 @@ const backups = new WindowBackups({
   keepAside: async (d) => {
     const p = JSON.parse(JSON.stringify(d.project)) as Project;
     delete p.share;
-    return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: true })) !== null;
+    return (await addProjectCopy({ uid: asideUid(d), pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: !!d.owner })) !== null;
   },
+  // A project too big for localStorage (#652).
+  big: bigBackups(),
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3410,7 +3411,7 @@ const writer: BackupWriter = new BackupWriter({
   guestPid: () => cloud.shownGuestPid,
   copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
-  quotaFull: () => showUrgent('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).'),
+  quotaFull: (what) => showUrgent(unkeptMessage(what), true),
   attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
@@ -3476,6 +3477,7 @@ async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number 
   // Opened unsaved: the advice to save it elsewhere stays until closed (#66).
   if (opened.detached) showUrgent(detachedMessage(opened.detached, opened.data.name || '', !!access), true);
   else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
+  else if (opened.lost) showUrgent(lostNote(opened.data.name || ''), true);
   // A copy opened over its file (#66) is never joined to the shared project it came from.
   const pid = opened.detached === 'differs' ? null : opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
@@ -3496,10 +3498,15 @@ async function downloadBackup(id: string): Promise<Prepared | string> {
   return backupFile(id);
 }
 
-/** A backup's project as a file (read right away: a download from the message bar happens in the click). */
-function backupFile(id: string): Prepared | string {
+/** A backup's project as a file (read right away: a download from the message bar happens in the click – a big one's content is read first). */
+function backupFile(id: string): Prepared | string | Promise<Prepared | string> {
   const data = backups.read(id);
+  if (typeof data?.big === 'string') return backups.readFull(id).then((d) => fileOfBackup(id, d));
+  return fileOfBackup(id, data);
+}
+function fileOfBackup(id: string, data: BackupData | null): Prepared | string {
   if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
+  if (!data.project) return data.missing === 'unread' ? contentMissing('unread') : data.missing ? contentMissing('gone') : 'Záloha obsahuje jen umístění projektu – otevřete ho tlačítkem Obnovit.';
   return projectFile(JSON.stringify(data.project, null, 2), `${describeBackup(id, data).title || 'Bez názvu'} (záloha)`);
 }
 
@@ -3821,7 +3828,7 @@ async function importVersionFile(): Promise<string | null> {
     }
   } catch (e) {
     if (e instanceof FdxError) return e.message;
-    return 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
+    return damagedFileText(e) ?? 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
   }
   delete p.share;
   const name = cleanShortText(projectNameFromFile(f.name.replace(/\.fdx$/i, '')), 80) || 'Ze souboru';
@@ -3836,7 +3843,7 @@ const versionsDialog = new VersionsDialog({
   textMarks: () => editor.getTextMarks(),
   saveNamed: (name) => keepVersion('named', 'manual', name),
   importFile: () => importVersionFile(),
-  read: (key) => readVersion(key, currentAccount()),
+  read: (key) => readVersionOrWhy(key, currentAccount()),
   restore: async (v, content) => {
     if (tooNewJson(content)) return 'Tuto verzi uložila novější verze EZDraftu – otevřete ji tam, nebo ji stáhněte a otevřete po aktualizaci.';
     let p: Project;
@@ -5086,9 +5093,16 @@ async function revealIn(t: RevealTarget, place: View) {
     else if (t.kind === 'line') beatBoard.showLine(t.id);
     else beatBoard.revealBeat(t.id);
   } else if (place === 'bible') {
-    if (state.view !== 'bible') showView('bible');
-    void bibleView.focus(t.id);
+    void openBibleEntry(t.id);
   }
+}
+
+/** An entry of the Bible shown; unsaved edits of another one are asked about before the workspace changes (#655). */
+async function openBibleEntry(id: string) {
+  // (Deleted meanwhile: only the Bible is shown, nothing is left for it.)
+  if (state.project.bible.entities.some((e) => e.id === id) && !(await bibleView.mayShow(id))) return;
+  if (state.view !== 'bible') showView('bible');
+  void bibleView.focus(id);
 }
 setRevealer((t, place) => void revealIn(t, place));
 // A scene's menus also lead to its cards and Bible entries (#193).
@@ -5616,6 +5630,11 @@ window.addEventListener('keydown', (e) => {
       const dir = e.shiftKey ? -1 : 1;
       void checkFromAnywhere(() => spell.start(dir));
     }
+    return;
+  }
+  // A question with choices is open (chooseAction): no command starts under it, nor the browser's own (#655).
+  if (document.querySelector('.choose-dialog[open]')) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && ['s', 'o', 'n', 'p', 'e', 'k'].includes(shortcutLetter(e) ?? '')) e.preventDefault();
     return;
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {

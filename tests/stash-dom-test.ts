@@ -7,7 +7,7 @@ import { settle } from './dom-setup';
 const { ScriptEditor } = await import('../src/editor');
 const { StashView } = await import('../src/stashview');
 const { newProject } = await import('../src/types');
-const { itemBlocks, stashItems } = await import('../src/stash');
+const { addItem, itemBlocks, removeItem, stashItems } = await import('../src/stash');
 const { captureFocus, restoreFocus } = await import('../src/focusreturn');
 type Project = import('../src/types').Project;
 
@@ -253,6 +253,178 @@ const before = texts();
   (document.activeElement as HTMLElement | null)?.blur();
   view.refresh();
   undo();
+}
+
+// ---- #653: a deleted item goes at once, though its button has the focus; the focus on the neighbour or the panel
+{
+  for (const it of [...stashItems(p)]) removeItem(p, it.id);
+  const add = (text: string) => {
+    const r = addItem(p, [{ id: `n-${text}`, type: 'action', text }]);
+    if ('error' in r) throw new Error(r.error);
+  };
+  for (const x of ['Jedna', 'Dva', 'Tři', 'Čtyři']) add(x);
+  view.refresh();
+  const li = (text: string) => [...panel.querySelectorAll<HTMLElement>('.stash-item')].find((x) => x.querySelector('.stash-preview')?.textContent === text);
+  const shown = () => [...panel.querySelectorAll('.stash-item .stash-preview')].map((x) => x.textContent);
+  const act = (text: string, a: string) => li(text)!.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!;
+  /** The item and the button with the focus. */
+  const at = () => {
+    const a = document.activeElement as HTMLElement;
+    return a === panel ? 'panel' : [a.closest('.stash-item')?.querySelector('.stash-preview')?.textContent, a.dataset.act ?? a.className];
+  };
+  const order = shown();
+  eq('(four items)', order.length, 4);
+  const [first, second, third, last] = order as string[];
+  said.length = 0;
+  act(second, 'del').focus();
+  act(second, 'del').click();
+  eq('#653 the middle one deleted: gone from the screen at once', shown(), [first, third, last]);
+  eq('… the focus on the next one, not on its „Smazat“', at(), [third, 'toggle']);
+  eq('… said as before, nothing of a collaborator', said, ['Položka je smazaná. Zpět ji vrátí (Ctrl+Z).']);
+  undo();
+  eq('… Zpět: back on the screen (the caret in the script, as every Zpět)', [shown(), root.contains(document.activeElement)], [order, true]);
+  act(last, 'del').focus();
+  act(last, 'del').click();
+  eq('#653 the last one: the focus on the one before', [shown(), at()], [[first, second, third], [third, 'toggle']]);
+  undo();
+  (document.activeElement as HTMLElement).blur();
+  act(first, 'del').click(); // a button the click gives no focus (Safari)
+  eq('#653 the first one, clicked without the focus: the next one', [shown(), at()], [[second, third, last], [second, 'toggle']]);
+  redo();
+  undo();
+  eq('(all back)', shown(), order);
+  // Gone from elsewhere with the focus on its button: the neighbour too.
+  act(first, 'back').focus();
+  const [kept, id] = [JSON.stringify(p.stash), li(first)!.dataset.id!];
+  removeItem(p, id);
+  view.refresh();
+  eq('#653 deleted by a collaborator under a focused button: the neighbour', [shown(), at()], [[second, third, last], [second, 'toggle']]);
+  p.stash = JSON.parse(kept);
+  view.refresh();
+  // Only one shown by the filter: no neighbour, the panel.
+  const filter = panel.querySelector<HTMLInputElement>('.stash-filter')!;
+  filter.focus();
+  filter.value = second;
+  filter.dispatchEvent(new Event('input'));
+  act(second, 'del').focus();
+  act(second, 'del').click();
+  eq('#653 none left (filtered): the focus on the panel', [shown(), at(), panel.querySelector<HTMLInputElement>('.stash-filter')!.value], [[], 'panel', second]);
+  undo();
+  const f2 = panel.querySelector<HTMLInputElement>('.stash-filter')!;
+  f2.value = '';
+  f2.dispatchEvent(new Event('input'));
+  // A change from elsewhere with a button focused: drawn, the focus on the same button.
+  act(third, 'back').focus();
+  removeItem(p, li(first)!.dataset.id!);
+  view.refresh();
+  eq('#653 a change from elsewhere under a focused button: drawn, the same button', [shown(), at()], [[second, third, last], [third, 'back']]);
+  // Closing an item keeps the focus on its button.
+  act(second, 'toggle').click();
+  await settle();
+  const open = panel.querySelector<HTMLElement>('.stash-doc')!.closest('.stash-item')!.querySelector<HTMLButtonElement>('[data-act="toggle"]')!;
+  open.focus();
+  open.click();
+  eq('#653 „Zavřít“ keeps the focus on „Upravit“', at(), [second, 'toggle']);
+
+  // What is being written is never drawn again: a title, the filter, an open item – what came waits for its end.
+  const outside = document.createElement('button');
+  document.body.append(outside);
+  add('Pět');
+  view.refresh();
+  for (const what of ['title', 'filter', 'doc'] as const) {
+    const n = shown().length;
+    if (what === 'doc') {
+      act(third, 'toggle').click();
+      await settle();
+    }
+    const el = what === 'title' ? li(third)!.querySelector<HTMLInputElement>('.stash-title')! : what === 'filter' ? panel.querySelector<HTMLInputElement>('.stash-filter')! : panel.querySelector<HTMLElement>('.stash-doc')!;
+    const place = el.parentElement;
+    el.focus();
+    if (what === 'title') (el as HTMLInputElement).value = 'Rozepsaný ná';
+    add(`Od kolegy ${what}`);
+    view.refresh();
+    await settle();
+    eq(`#653 ${what}: being written in, never drawn again`, [el.isConnected, el.parentElement === place, document.activeElement === el, panel.querySelectorAll('.stash-item').length], [true, true, true, n]);
+    if (what === 'title') eq('… the text written stays', (el as HTMLInputElement).value, 'Rozepsaný ná');
+    outside.focus();
+    await settle();
+    eq(`#653 ${what} left: what came is drawn`, [panel.querySelectorAll('.stash-item').length, document.activeElement === outside], [n + 1, true]);
+  }
+  // A title only focused shows what a collaborator wrote.
+  {
+    const title = li(third)?.querySelector<HTMLInputElement>('.stash-title') ?? panel.querySelector<HTMLInputElement>('.stash-title')!;
+    title.focus();
+    const id = title.closest<HTMLElement>('.stash-item')!.dataset.id;
+    stashItems(p).find((x) => x.id === id)!.title = 'Název od kolegy';
+    view.refresh();
+    eq('#653 a title only focused: the same field, with the collaborator’s text', [title.isConnected, title.value], [true, 'Název od kolegy']);
+    outside.focus();
+    await settle();
+  }
+  // The palette open over a button: it comes back to it.
+  {
+    const btn = act(second, 'back');
+    btn.focus();
+    const held = captureFocus();
+    const pal = document.createElement('dialog');
+    const input = pal.appendChild(document.createElement('input'));
+    document.body.append(pal);
+    pal.setAttribute('open', '');
+    input.focus();
+    add('Pod paletou');
+    view.refresh();
+    pal.removeAttribute('open');
+    eq('#653 the palette over a button: not drawn under it, the focus back', [restoreFocus(held), document.activeElement === btn], [true, true]);
+    pal.remove();
+    outside.focus();
+    await settle();
+  }
+  // A held key goes on to no other button.
+  {
+    const key = (repeat: boolean) => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+      act(second, 'toggle').dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    eq('#653 Enter held: only its first press counts', [key(false), key(true)], [false, true]);
+  }
+  // The space bar down on a button: its click comes with the release.
+  {
+    const btn = act(second, 'back');
+    btn.focus();
+    btn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    add('Při mezerníku');
+    view.refresh();
+    const still = btn.isConnected;
+    // The mouse pressed meanwhile: the key's release alone draws nothing.
+    btn.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    btn.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }));
+    await settle();
+    eq('… nor under the mouse still pressed', btn.isConnected, true);
+    btn.dispatchEvent(new Event('pointerup', { bubbles: true }));
+    await settle();
+    eq('#653 the space bar held: drawn after its release', [still, btn.isConnected], [true, false]);
+  }
+  // Never under a press: the button would be another one and its click lost.
+  const b = act(second, 'del');
+  b.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  add('Při stisku');
+  view.refresh();
+  eq('#653 a change while a button is pressed: not drawn under it', b.isConnected, true);
+  b.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  await settle();
+  eq('… drawn after the release', [b.isConnected, shown().includes('Při stisku')], [false, true]);
+  // Nor while an item is dragged: its grip taken away would end the drag.
+  const grip = li(second)!.querySelector<HTMLElement>('.stash-grip')!;
+  const start = new Event('dragstart', { bubbles: true });
+  Object.defineProperty(start, 'dataTransfer', { value: { setData: () => {} } });
+  grip.dispatchEvent(start);
+  add('Při tažení');
+  view.refresh();
+  eq('#653 a change while an item is dragged: not drawn', [grip.isConnected, shown().includes('Při tažení')], [true, false]);
+  grip.dispatchEvent(new Event('dragend', { bubbles: true }));
+  eq('… drawn after it', shown().includes('Při tažení'), true);
+  outside.remove();
 }
 
 // ---- read-only: nothing changes
