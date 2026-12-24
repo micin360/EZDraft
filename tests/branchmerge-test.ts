@@ -342,9 +342,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('#580: a deleted paragraph still there', missing({}, (p) => void p.blocks.push(B('a3', 'action', 'Prší.'))), ['del:a3']);
   eq('#580: an alternate keeps the branch\'s formatting and footnotes', (() => {
     const fb = clone(br);
-    fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }, { blockId: 'd1', start: 3, end: 5, kind: 'footnote', note: { id: 'n1', text: 'Pozn.' } }];
+    fb.textMarks = [{ blockId: 'd1', start: 0, end: 2, kind: 'bold' }, { blockId: 'd1', start: 4, end: 5, kind: 'footnote', note: { id: 'n1', text: 'Pozn.' } }];
     return applyMerge(plan(b0, main, fb), new Map(), 1000, () => 'alt-new').alts?.[0]?.fm;
-  })(), [{ s: 0, e: 2, k: 'bold' }, { s: 3, e: 5, k: 'footnote', n: { id: 'n1', text: 'Pozn.' } }]);
+  })(), [{ s: 0, e: 2, k: 'bold' }, { s: 4, e: 5, k: 'footnote', n: { id: 'n1', text: 'Pozn.' } }]);
   {
     const mv = clone(b0);
     mv.blocks.push(mv.blocks.splice(1, 1)[0]);
