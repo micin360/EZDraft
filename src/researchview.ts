@@ -79,7 +79,7 @@ import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { followProject, movedCaret, syncActive } from './livefield';
-import { focusView, LeftBehind } from './leftbehind';
+import { focusView, LeftBehind, leavingField } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -302,7 +302,7 @@ export class ResearchView {
     // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
     // while it is shown (#304); never in another field, a dialog, a menu or the hub.
     document.addEventListener('keydown', (e) => this.onPageKey(e));
-    root.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
+    for (const x of [root, bar]) x?.addEventListener('focusout', () => setTimeout(() => this.fieldLeft(), 0));
     // A press of the mouse (a finger) in progress: its click comes only after the release (#486).
     document.addEventListener('pointerdown', () => (this.pressed = true), true);
     const released = () => {
@@ -330,9 +330,17 @@ export class ResearchView {
     // The focus in the command palette counts as in the field it comes back to (src/focusreturn.ts, #535): the
     // field is never drawn again meanwhile – drawn once it is left.
     const a = typingTarget();
-    if (a && this.root.contains(a) && a.matches(FIELD)) return;
+    if (a && this.root.contains(a) && a.matches(FIELD)) {
+      // Into another field: what came on the way is in the fields (#636).
+      if (this.pending) {
+        syncActive(this.root);
+        this.syncTexts(a);
+      }
+      return;
+    }
     this.history.seal();
-    if (!this.pending) return;
+    // (A list of the bar just opened by the click would be closed: drawn once it is left.)
+    if (!this.pending || (a?.matches('select') && this.bar?.contains(a))) return;
     if (this.pressed) {
       this.afterPress = () => this.fieldLeft();
       return;
@@ -681,6 +689,11 @@ export class ResearchView {
 
   /** Data changed elsewhere (sync, Zpět in the editor). Typing in a field is never interrupted. */
   refresh() {
+    // The focus between two fields (a title's `change` finishes its rename): decided once it arrives (#636).
+    if (this.visible && leavingField(this.root)) {
+      this.pending = true;
+      return;
+    }
     this.checkReadme();
     if (!this.visible) return;
     if (this.left.mark()) return;

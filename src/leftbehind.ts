@@ -39,6 +39,13 @@ const FOCUSABLE = 'input, textarea, select, button, a[href], [tabindex]:not([tab
 // A press of the mouse (a finger) in progress: its click comes after the release – nothing is drawn under it (#486).
 let pressed = false;
 let after: (() => void)[] = [];
+/**
+ * The field the focus is just leaving (#636): a browser sends its `change` and `blur` while nothing has the focus
+ * yet. A view drawn in them replaces the field (the button) the focus is on its way to – the click or Tab ends
+ * nowhere and what is typed is lost.
+ */
+let leaving: Element | null = null;
+const nowhere = () => !document.activeElement || document.activeElement === document.body;
 if (typeof document !== 'undefined') {
   document.addEventListener('pointerdown', () => (pressed = true), true);
   const released = () => {
@@ -50,6 +57,32 @@ if (typeof document !== 'undefined') {
   };
   document.addEventListener('pointerup', released, true);
   document.addEventListener('pointercancel', released, true);
+  const leave = (e: Event) => {
+    const el = e.target;
+    if (!(el instanceof HTMLElement) || !el.matches(FIELD) || !nowhere()) return;
+    leaving = el;
+    // The focus arrives in the same task.
+    setTimeout(() => leaving === el && (leaving = null), 0);
+  };
+  document.addEventListener('change', leave, true);
+  document.addEventListener('blur', leave, true);
+}
+
+/** The focus is on its way from a field of `root` to another place: nothing in it is drawn now (`focusout` follows). */
+export const leavingField = (root: Element): boolean => !!leaving && nowhere() && root.contains(leaving);
+
+const waiting = new WeakSet<Element>();
+/** As `leavingField`; `draw` runs once the focus has arrived (after the click, when the mouse moved it). */
+export function onceLeft(root: Element, draw: () => void): boolean {
+  if (!leavingField(root)) return false;
+  if (waiting.has(root)) return true;
+  waiting.add(root);
+  const now = () => {
+    waiting.delete(root);
+    draw();
+  };
+  setTimeout(() => (pressed ? void after.push(now) : now()), 0);
+  return true;
 }
 
 /** What in `el` takes the focus (itself first). */

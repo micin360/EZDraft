@@ -7,6 +7,7 @@ import type { Project, RevColor, Revision } from './types';
 import { REV_COLOR_NAME_MAX, REV_PALETTE_MAX } from './types';
 import type { Revisions } from './revisions';
 import { typingTarget } from './focusreturn';
+import { leavingField } from './leftbehind';
 import { followProject, syncActive } from './livefield';
 import { isDefaultPalette, makeColor, paletteEdits, paletteOf, nextRevision, revisionLook, setPalette, settleColors } from './revpalette';
 import { REVISION_COLORS } from './types';
@@ -81,16 +82,16 @@ export class RevisionsView {
     if (this.pending && !this.pressed && this.dlg.open && !this.writing()) this.render();
   }
 
-  /** A name being written (its text is saved when the field is left). */
+  /** A name being written (its text is saved when the field is left), a colour being picked. */
   private writing(): boolean {
     const a = typingTarget();
-    return a instanceof HTMLInputElement && a.type === 'text' && this.dlg.contains(a);
+    return a instanceof HTMLInputElement && (a.type === 'text' || a.type === 'color') && this.dlg.contains(a);
   }
 
   /** Redrawn when open (after Zpět / Znovu or a collaborator's change); a name being written is never taken away. */
   refresh() {
     if (!this.dlg.open) return;
-    if (this.writing()) {
+    if (this.writing() || leavingField(this.dlg)) {
       this.pending = true;
       syncActive(this.dlg);
     } else this.render();
@@ -103,7 +104,13 @@ export class RevisionsView {
 
   private change(f: () => void) {
     if (this.host.step(f)) this.host.changed();
-    this.render();
+    this.draw();
+  }
+
+  /** Drawn now, or once the focus has arrived where it goes (#636: its field would be replaced under the click). */
+  private draw() {
+    if (leavingField(this.dlg)) this.pending = true;
+    else this.render();
   }
 
   /** The revisions as the project has them now (#572: a collaborator's edit replaces them while the dialog is open). */
@@ -146,7 +153,7 @@ export class RevisionsView {
    */
   private editPalette(f: (list: RevColor[], at: number) => RevColor[], c?: RevColor, i = 0, drawn = 0) {
     const at = c ? this.placeOf(c, i, drawn) : i;
-    if (at < 0) return this.render();
+    if (at < 0) return this.draw();
     this.change(() => setPalette(this.rs, f(paletteOf(this.rs), at)));
   }
 
