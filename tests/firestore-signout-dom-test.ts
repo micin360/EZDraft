@@ -2,6 +2,7 @@
 // asked of. Another one signed in from another window meanwhile is never signed out, nor is anything of it changed.
 import './dom-setup';
 import 'fake-indexeddb/auto';
+import { readFileSync } from 'node:fs';
 import { auth, authApi, authInstance } from './fakes/firebase';
 
 (import.meta as unknown as { env?: Record<string, string> }).env = { VITE_FIREBASE_API_KEY: 'k', VITE_FIREBASE_PROJECT_ID: 'p' };
@@ -259,12 +260,45 @@ eq('another account before the question: not asked, it stays', [asks.length, ...
   await wait(300);
   const esc = new Event('cancel', { cancelable: true });
   busy()?.dispatchEvent(esc);
-  const seen = [busy()?.open, busy()?.textContent, esc.defaultPrevented, ctrl.signingOut];
+  let keys = 0;
+  const heard = () => void keys++;
+  window.addEventListener('keydown', heard);
+  busy()?.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }));
+  window.removeEventListener('keydown', heard);
+  const seen = [busy()?.open, busy()?.textContent, esc.defaultPrevented, ctrl.signingOut, keys];
   busy()?.close();
   await wait();
   seen.push(busy()?.open);
   await p;
-  eq('„Odhlašuji…“ covers the window, Esc does not close it; then it is gone', [seen, busy(), ctrl.signingOut, ...state()], [[true, 'Odhlašuji…', true, true, true], null, false, ['out uA'], null, null, []]);
+  eq('„Odhlašuji…“ covers the window, Esc does not close it; then it is gone', [seen, busy(), ctrl.signingOut, ...state()], [[true, 'Odhlašuji…', true, true, 0, true], null, false, ['out uA'], null, null, []]);
+  // The project is left slowly (offline): covered until Firebase has signed out.
+  await begin(false);
+  const leaves = ctrl.leave;
+  const works = authApi.signOut as () => Promise<void>;
+  const at: unknown[] = [];
+  const look = () => void at.push([busy()?.open, ctrl.signingOut]);
+  ctrl.leave = async () => {
+    await wait(50);
+    look();
+  };
+  authApi.signOut = async () => {
+    look();
+    await works();
+  };
+  await signOut();
+  authApi.signOut = works;
+  eq('… until the account is signed out', [at, busy(), ctrl.signingOut, ...state()], [[[true, true], [true, true]], null, false, ['out uA'], null, null, []]);
+  await begin(false);
+  ctrl.leave = async () => {
+    throw new Error('leave');
+  };
+  const failed = await signOut().then(() => '', (e: Error) => e.message);
+  ctrl.leave = leaves;
+  eq('… never left covered by an error', [failed, busy(), ctrl.signingOut], ['leave', null, false]);
+  // The app itself (main.ts can't run here): asks again after the Bible's question, the window isn't closed meanwhile.
+  const main = readFileSync('src/main.ts', 'utf8');
+  eq('main.ts: the account checked right after the Bible’s question', /if \(!\(await bibleView\.confirmLeave\(\)\) \|\| !\(await seen\(\)\)\) return false;/.test(main), true);
+  eq('main.ts: the window is not closed while signing out', [/'beforeunload', [\s\S]{0,250}\|\| cloud\.signingOut\) && !isTauri\(\)\) e\.preventDefault\(\);/.test(main), /onCloseRequested\(async \(e\) => \{[^{]*if \(cloud\.signingOut\) \{\s*e\.preventDefault\(\);/.test(main)], [true, true]);
   // A message stopped the window while it waited: Firebase stood still too.
   await begin(false);
   const q = signOut();

@@ -2215,16 +2215,21 @@ export class CloudController {
       const yes = await chooseAction('Odhlásit se?', text, [{ value: 'out', label: 'Odhlásit se' }], 'Zrušit', this.accountEnd.signal);
       if (!yes) return void other();
     }
+    // Nothing is written meanwhile into what will be closed, and the window stays open until it is done.
+    let uncover: (() => void) | null = null;
+    const cover = (on: boolean) => {
+      uncover?.();
+      uncover = on ? waitingModal('Odhlašuji…') : null;
+      this.signingOut = on;
+    };
     const seen = async () => {
-      const done = waitingModal('Odhlašuji…'); // nothing is written meanwhile into what will be closed
-      this.signingOut = true;
+      cover(true);
       for (let i = 0; i < 3; i++) {
         const from = Date.now();
         await new Promise((r) => setTimeout(r, ACCOUNT_SEEN_MS));
         if (Date.now() - from < 1.5 * ACCOUNT_SEEN_MS) break; // longer = the window stood still (a message), Firebase too
       }
-      this.signingOut = false;
-      done();
+      cover(false); // a question may follow
     };
     await seen();
     if (other()) return;
@@ -2239,10 +2244,18 @@ export class CloudController {
       };
       if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown(), still)) ?? true)) return void other();
       if (other()) return;
-      told = await this.closeShared();
-    } else await this.leave();
-    // Firebase may know of another account a moment before the app is told.
-    if (!(await signOutUser(uid).catch(() => true))) {
+    }
+    let out: boolean;
+    cover(true);
+    try {
+      if (owner) told = await this.closeShared();
+      else await this.leave(); // (offline it waits for the server a moment)
+      // Firebase may know of another account a moment before the app is told.
+      out = await signOutUser(uid).catch(() => true);
+    } finally {
+      cover(false);
+    }
+    if (!out) {
       told?.();
       return void notify(NOT_SIGNED_OUT);
     }

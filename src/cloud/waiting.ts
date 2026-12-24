@@ -47,7 +47,12 @@ export function waitingModal(text: string): () => void {
     d.remove();
   };
   d.addEventListener('cancel', (e) => e.preventDefault()); // Esc
-  // (Esc again closes it in spite of that.)
+  // The app's shortcuts neither.
+  d.addEventListener('keydown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  // (Esc again closes it in spite of that; so does closing a colleague's project, which closes every dialog.)
   d.addEventListener('close', () => {
     if (lines.has(done)) d.showModal();
   });
