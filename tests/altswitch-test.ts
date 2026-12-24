@@ -548,6 +548,36 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const r = read(b);
     eq(n(`moved, the version put away thrown away by ${who}`), [blk(r).text, alts(r).sort(), recs(r), all(a) === all(b)], [V[0], (who === 'the one who switched' ? [V[1]] : [O, V[1]]).sort(), [], true]);
   }
+  for (const who of ['the one who moved it', 'the one who switched']) {
+    // … written anew there.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    const edit = (p: Project) => void (p.alts!.find((x) => x.text === O)!.text = 'Něco jiného.');
+    if (who === 'the one who switched') change(a, edit);
+    send(a, b);
+    if (who === 'the one who moved it') change(b, edit);
+    settle(a, b);
+    const r = read(b);
+    eq(n(`moved, the version put away written anew by ${who}`), [blk(r).text, alts(r).sort(), all(a) === all(b)], [V[0], [...(who === 'the one who switched' ? [] : [O]), 'Něco jiného.', V[1]].sort(), true]);
+  }
+  {
+    // Put away by both, hidden while in the script here; switched on and thrown away, the move heard of only then.
+    const [a, b, d] = start(seedOf(abc()), ca * 2, cb * 2, 6);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    change(d, take('v0'));
+    settle(a, d);
+    change(d, takeText(O));
+    const p = read(d);
+    takeText(V[1])(p);
+    push(d, p);
+    p.alts = p.alts!.filter((x) => x.text !== O);
+    push(d, p);
+    send(b, d);
+    const r = read(d);
+    eq(n('thrown away by the one who switched, one of the same hidden: gone'), [blk(r).text, alts(r).includes(O)], [V[1], false]);
+  }
   for (const c of [3, 0.5]) {
     // … put away by two at once (one of the two is not shown), or by one who switched there, back and on.
     const [a, b, d] = start(seedOf(abc()), ca * 2, cb * 2, c * 2);

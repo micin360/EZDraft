@@ -915,11 +915,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     return (by) => {
       const alts = doc.getMap<string>('alt');
       const p = x.s?.p;
-      // (Thrown away by a collaborator who had that version in the script: from there it goes among the alternates now.)
+      const holds = (raw: string | undefined) => raw !== undefined && valueHash(wellFormed(str(obj(raw)?.text))) === x.h;
+      // (Thrown away or written anew by a collaborator who had that version in the script: from there it goes among the alternates now.)
       // (Of all those the version was put away as: switched there and back, or by another one at once too.)
       const thrown = [...(byId.get(id) ?? [])].some((k) => {
         const e = known.get(k)!.e!;
-        return !!e.s?.p && e.h === x.h && !alts.has(e.s.p) && engine.sawAlt(e.s.p);
+        return !!e.s?.p && e.h === x.h && !holds(alts.get(e.s.p)) && holds(engine.sawAlt(e.s.p));
       });
       if (!thrown && !m.put.size && !m.cut.length && !m.fmt.size && !notes.length) return;
       const a = p ? obj(alts.get(p)) : null;

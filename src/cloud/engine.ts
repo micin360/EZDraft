@@ -1089,12 +1089,14 @@ export class SyncEngine {
   /** The version of an alternate went or was edited here: so did the others of the same (unless a collaborator edited one). */
   private dropTwins(id: string) {
     for (const [x, raw] of this.altTwins.get(id) ?? []) if (this.map('alt').get(x) === raw) this.map('alt').delete(x);
+    const gone = new Set((this.altTwins.get(id) ?? []).map(([x]) => x));
+    for (const [b, list] of this.altInScript) this.altInScript.set(b, list.filter(([x]) => !gone.has(x)));
     this.altTwins.delete(id);
   }
 
-  /** Whether the alternate was there at the last read (shown or as the same as another one), or written since (not thrown away here). */
-  sawAlt(id: string): boolean {
-    return this.docSeen.has(`alt/${id}`) || [this.altTwins, this.altInScript].some((twins) => [...twins.values()].some((list) => list.some(([x]) => x === id)));
+  /** The alternate as it was at the last read (shown or as the same as another one), or written since; undefined = none, or thrown away here. */
+  sawAlt(id: string): string | undefined {
+    return this.docSeen.get(`alt/${id}`) ?? [this.altTwins, this.altInScript].flatMap((twins) => [...twins.values()].flat()).find(([x]) => x === id)?.[1];
   }
   /** The alternate shown instead of `id` when a colleague's switch put the same version away too (#619); null = none (never one the user saved). */
   altTwin(id: string): string | null {
