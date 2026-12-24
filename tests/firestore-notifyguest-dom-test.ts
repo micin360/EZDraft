@@ -24,7 +24,7 @@ window.alert = (m?: unknown) => {
 const { CloudController } = await import('../src/cloud/controller');
 const { ChatApp, NO_KEY } = await import('../src/chatapp');
 const { SyncEngine } = await import('../src/cloud/engine');
-const { STATE_KEY } = await import('../src/cloud/notifysync');
+const { keyOf, NOBODY, STATE_KEY } = await import('../src/cloud/notifysync');
 const { newMessage, sendMessage } = await import('../src/chat');
 const { setAuthor } = await import('../src/identity');
 const { connectivity } = await import('../src/local/connectivity');
@@ -359,7 +359,8 @@ for (const role of ['owner', 'admin', 'editor', 'viewer'] as Role[]) {
   eq('no key: the mute says why and goes back', [notices.at(-1), sel.value], [NO_KEY, 'all']);
   (app.menu().find((m) => m.label.startsWith('Označit všechna')) as { action(): void }).action();
   eq('no key: the command says why too', [notices.length, notices.at(-1), JSON.stringify(st().state) === states], [2, NO_KEY, true]);
-  eq('the device keeps the states', Object.keys(JSON.parse(localStorage.getItem(STATE_KEY)!) as object).sort(), ['d:F', 'l:local:C:/o2', 'p:ownid123', 's:G1', 's:G2', 's:O1', 's:S1', 's:S2']);
+  const kept = (k: string) => Object.keys(JSON.parse(localStorage.getItem(k)!) as object);
+  eq('the device keeps the states', [...new Set([...kept(STATE_KEY), ...kept(keyOf(STATE_KEY, NOBODY))])].sort(), ['d:F', 'l:local:C:/o2', 'p:ownid123', 's:G1', 's:G2', 's:O1', 's:S1', 's:S2']);
 }
 
 // ---- main.ts: every key from the one place, nothing written into a colleague's project

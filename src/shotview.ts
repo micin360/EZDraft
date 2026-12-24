@@ -7,6 +7,7 @@
  * the shot, Alt+Delete delete it, Alt+PageUp / Alt+PageDown previous / next scene, Ctrl/⌘+Shift+B table /
  * storyboard, Ctrl/⌘+P PDF of what is shown, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z Zpět / Znovu (outside a field).
  */
+import type { LostEdit } from './goneedit';
 import { SHOT_ANGLES, SHOT_DESC_MAX, SHOTS_MAX, SHOT_SIZES, type Project, type Shot } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -34,6 +35,8 @@ import { showableImage } from './imagedata';
 import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
 import { pageKeyFree } from './workspaces';
@@ -50,6 +53,8 @@ export interface ShotViewHost {
   openScene(sceneId: string): void;
   /** A short message (a shot deleted …). */
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 /** The key hints (one place: tooltips, menu, tests). */
@@ -152,7 +157,7 @@ export class ShotView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        const a = document.activeElement;
+        const a = typingTarget(); // the palette open over a field: still in it (#535)
         if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
           this.history.seal();
           if (this.pending) this.render();
@@ -180,10 +185,11 @@ export class ShotView {
   /** Data changed elsewhere (the script, sync). Typing in a field is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    const a = document.activeElement;
+    const a = typingTarget();
     // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
     if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
       this.pending = true;
+      syncActive(this.root);
       this.paintNumbers();
       return;
     }
@@ -236,7 +242,7 @@ export class ShotView {
   private set(id: string, f: (s: Shot) => unknown, group?: string) {
     this.edit((p) => {
       const t = shotsOf(p).find((x) => x.id === id);
-      if (t) f(t);
+      if (t) f(t); // else deleted meanwhile: kept when the field is left (`lost`, #571)
     }, group);
   }
 
@@ -289,6 +295,9 @@ export class ShotView {
     const same = list.filter((s) => s.sceneId === sceneId);
     const k = same.findIndex((s) => s.id === id);
     const next = same[k + 1] ?? same[k - 1];
+    // What is being typed is saved first: a field taken away with its shot is no text into a deleted one (#571).
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && this.root.contains(a)) a.blur();
     this.edit((p) => deleteShot(p, id));
     this.host.say(`Záběr ${nums.get(id) ?? ''} smazán. Vrátíte ho přes Zpět (Ctrl+Z).`);
     this.render();
@@ -300,6 +309,7 @@ export class ShotView {
     void pickImages(900, false)
       .then(([img]) => {
         if (!img) return;
+        if (!shotsOf(this.host.project()).some((x) => x.id === id)) return this.host.say('Záběr mezitím někdo smazal – obrázek se nevložil.');
         this.edit((p) => {
           const s = shotsOf(p).find((x) => x.id === id);
           if (s) s.image = img;
@@ -510,6 +520,8 @@ export class ShotView {
 
   /** The editable fields of a shot (shared by the table and the storyboard). */
   private fields(s: Shot, num: string, ro: boolean) {
+    // Entered after a collaborator's change: the shot as it is now (#572).
+    const now = () => shotsOf(this.host.project()).find((x) => x.id === s.id);
     const name = h('input', 'bible-input shot-name');
     name.dataset.field = 'name';
     name.value = s.name;
@@ -518,6 +530,7 @@ export class ShotView {
     name.disabled = ro;
     name.setAttribute('aria-label', `Název záběru ${num}`);
     name.addEventListener('input', () => this.set(s.id, (t) => (t.name = stripInvisible(name.value)), `name:${s.id}`));
+    followProject(name, () => now()?.name);
 
     const select = (field: 'size' | 'angle', list: readonly { id: string; label: string; hint?: string }[], label: string) => {
       const sel = h('select', 'bible-input shot-sel');
@@ -538,6 +551,7 @@ export class ShotView {
       sel.addEventListener('change', () => {
         this.set(s.id, (t) => (t[field] = sel.value));
       });
+      followProject(sel, () => now()?.[field]);
       return sel;
     };
     const size = select('size', SHOT_SIZES, 'Velikost');
@@ -553,6 +567,7 @@ export class ShotView {
     move.setAttribute('aria-label', `Pohyb kamery záběru ${num}`);
     move.title = 'Pohyb kamery (vyberte nebo napište)';
     move.addEventListener('input', () => this.set(s.id, (t) => (t.move = stripInvisible(move.value)), `move:${s.id}`));
+    followProject(move, () => now()?.move);
 
     const desc = h('textarea', 'bible-input shot-desc');
     desc.dataset.field = 'description';
@@ -563,6 +578,8 @@ export class ShotView {
     desc.disabled = ro;
     desc.setAttribute('aria-label', `Popis záběru ${num}`);
     desc.addEventListener('input', () => this.set(s.id, (t) => (t.description = stripInvisible(desc.value)), `desc:${s.id}`));
+    followProject(desc, () => now()?.description);
+    for (const [el, field] of [[name, 'name'], [move, 'move'], [desc, 'description']] as const) el.addEventListener('change', () => this.host.lost?.('shots', s, field, el.value));
     return { name, size, angle, move, desc };
   }
 

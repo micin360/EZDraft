@@ -244,5 +244,22 @@ bd.refresh(true);
 eq('read-only: the mode does not start, no mode button', [mode.active, panel.querySelector('.bd-mode-btn'), said.pop()?.includes('jen pro čtení')], [false, null, true]);
 eq('the script’s text never changed', text(), original);
 
+// „Odebrat ze scény“ of a panel drawn before a collaborator's paragraphs (#575): the marks of that scene, not of its old place.
+{
+  const { removeFromScene } = await import('../src/breakdowntags');
+  const q = newProject([
+    { id: 'x1', type: 'scene', text: 'INT. A' },
+    { id: 'xa', type: 'action', text: 'pistole' },
+    { id: 'x2', type: 'scene', text: 'INT. B' },
+    { id: 'xb', type: 'action', text: 'pistole' },
+  ]);
+  const m = (id: string, blockId: string) => ({ id, blockId, start: 0, end: 7, quote: 'pistole', entityId: 'e' });
+  q.bible.marks = [m('m1', 'xa'), m('m2', 'xb'), m('m3', 'xc')];
+  const old = getScenes(q.blocks)[1];
+  q.blocks = [q.blocks[0], { id: 'xn', type: 'action', text: 'nové' }, { id: 'xc', type: 'action', text: 'pistole' }, ...q.blocks.slice(1)];
+  removeFromScene(q, old, 'e');
+  eq('#575: the marks of the scene meant go, the other scene keeps its own', q.bible.marks?.map((x) => x.id), ['m1', 'm3']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

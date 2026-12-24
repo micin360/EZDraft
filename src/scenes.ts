@@ -254,6 +254,26 @@ export function moveScene(blocks: Block[], from: number, to: number): Block[] {
   return [...preamble, ...chunks.flatMap((c, i) => [...c, ...gaps[i]])];
 }
 
+/**
+ * Moves scene `id` next to scene `targetId` (`after` = behind it, else in front) in the script as it is now
+ * (#575: the list it was moved in may be older – a collaborator's scenes added meanwhile change the positions,
+ * never the ids). null = one of them is no longer in the script.
+ */
+export function moveSceneTo(blocks: Block[], id: string, targetId: string, after: boolean): Block[] | null {
+  const scenes = getScenes(blocks);
+  const from = scenes.findIndex((s) => s.id === id);
+  const t = scenes.findIndex((s) => s.id === targetId);
+  if (from < 0 || t < 0) return null;
+  if (from === t) return blocks;
+  return moveScene(blocks, from, after ? (from < t ? t : t + 1) : from < t ? t - 1 : t);
+}
+
+/** Puts new blocks in front of scene `beforeId` (null = at the end of the script); null = that scene is gone (#575). */
+export function insertBefore(blocks: Block[], beforeId: string | null, add: Block[]): Block[] | null {
+  const at = beforeId === null ? blocks.length : blocks.findIndex((b) => b.id === beforeId && b.type === 'scene');
+  return at < 0 ? null : [...blocks.slice(0, at), ...add, ...blocks.slice(at)];
+}
+
 /** Removes a scene (its heading and everything up to the next heading or act break). */
 export function deleteScene(blocks: Block[], index: number): Block[] {
   const s = getScenes(blocks)[index];

@@ -39,7 +39,7 @@ import { anchorCite } from './research';
 import { rebaseOrder } from './shots';
 import { stableStringify } from './cloud/engine';
 import { cleanShortText, stripInvisible } from './shorttext';
-import type { SceneInfo } from './scenes';
+import { getScenes, type SceneInfo } from './scenes';
 import { BD_DICTIONARY } from './breakdowndict';
 
 // ------------------------------------------------------------------ categories
@@ -345,9 +345,11 @@ export function entityScenes(p: Pick<Project, 'blocks' | 'bible'>, e: BibleEntit
 }
 
 /** Removes an entity from a scene: its link and its marks in the scene (one step for the host). */
-export function removeFromScene(p: Pick<Project, 'blocks' | 'bible'>, scene: SceneInfo, entityId: string): boolean {
+export function removeFromScene(p: Pick<Project, 'blocks' | 'bible'>, scene: Pick<SceneInfo, 'id'>, entityId: string): boolean {
   const bible = p.bible;
-  const where = blockScenes(p, [scene]);
+  // The scene as the script has it now (#575): a panel or a menu drawn before a collaborator's paragraphs knows its old place.
+  const now = getScenes(p.blocks).find((s) => s.id === scene.id);
+  const where = blockScenes(p, now ? [now] : []);
   const before = bible.links.length + (bible.marks?.length ?? 0);
   bible.links = bible.links.filter((l) => !(l.sceneId === scene.id && l.entityId === entityId));
   if (bible.marks) {

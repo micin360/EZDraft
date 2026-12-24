@@ -1716,6 +1716,81 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
     ends(n(what), converge(w.e, b.e));
     same(n(what), w.e, b.e);
   }
+  // The other window's edit comes with the queue and the item is deleted here before it is read (#600): it is there or told.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const w = dev(cb + 10);
+    send(a.e, w.e);
+    w.e.read(base());
+    change(a.e, (p) => (card(p)!.text = 'Zavřené okno'));
+    change(w.e, (p) => (card(p)!.text = 'Toto okno'));
+    const p = clone(w.e.read(base()));
+    w.anc.wroteAs(ca);
+    send(a.e, w.e);
+    p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1');
+    w.e.pushData(p);
+    ends(n('deleted over an unread edit of a closed window'), converge(w.e, b.e));
+    const q = w.e.read(base());
+    eq(n('deleted over an unread edit of a closed window: not lost'), JSON.stringify([card(q)?.text, (q.mergeConflicts ?? []).filter((c) => c.state === 'open').map((c) => [c.kept, c.other])]).includes('Zavřené okno'), true);
+    same(n('deleted over an unread edit of a closed window'), w.e, b.e);
+  }
+  // A synopsis written over two unread ones, a collaborator's and one of a window closed since (#600): each is somewhere.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const w = dev(cb + 10);
+    send(a.e, w.e);
+    const p = clone(w.e.read(base()));
+    change(a.e, (q) => (q.blocks[0].synopsis = 'Zavřené okno'));
+    change(b.e, (q) => (q.blocks[0].synopsis = 'Kolega'));
+    w.anc.wroteAs(ca);
+    send(a.e, w.e);
+    send(b.e, w.e);
+    p.blocks[0].synopsis = 'Toto okno';
+    w.e.pushBlocks(p.blocks);
+    w.e.pushData(p);
+    ends(n('a synopsis over two unread ones'), converge(w.e, b.e));
+    const q = w.e.read(base());
+    const texts = [q.blocks[0].synopsis, ...open(q).flatMap((c) => [c.kept, c.other])];
+    eq(n('a synopsis over two unread ones: none lost'), ['Zavřené okno', 'Kolega', 'Toto okno'].filter((x) => !texts.includes(x)), []);
+  }
+  // A version too long to be kept, edited and deleted in a window closed since; here the long part was taken away – back
+  // to what the version before it was (#600): the card stays.
+  {
+    const { a, b } = pairDev(ca, cb);
+    const w = dev(cb + 10);
+    send(a.e, w.e);
+    w.e.read(base());
+    const was = card(w.e.read(base()))!.text;
+    change(b.e, (p) => (card(p)!.text = 'x'.repeat(300_100)));
+    converge(a.e, b.e, w.e);
+    change(a.e, (p) => (card(p)!.title = 'Okno 1'));
+    change(a.e, (p) => (p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')));
+    change(w.e, (p) => (card(p)!.text = was));
+    w.anc.wroteAs(ca);
+    send(a.e, w.e);
+    eq(n('a long version deleted in a window closed since: the edit here stays'), card(w.e.read(base()))?.text, was);
+  }
+  // Three devices, a record whose reason is gone when it comes (#600): withdrawn once, not again and again.
+  {
+    // (The third client between, below and above the two.)
+    for (const cc of [15, 5, 25]) {
+      const { a: x, b: y } = pairDev(ca * 10, cb * 10);
+      const z = dev(cc);
+      send(x.e, z.e);
+      z.e.read(base());
+      const gone = (p: Project) => void (p.beatBoard.beats = p.beatBoard.beats.filter((c) => c.id !== 'k1'));
+      change(x.e, gone);
+      change(y.e, (p) => (card(p)!.title = 'Nový název'));
+      for (const d of [x, z]) (send(y.e, d.e), d.e.read(base()));
+      change(y.e, gone);
+      change(z.e, (p) => (card(p)!.text = 'Třetí'));
+      send(z.e, y.e);
+      change(y.e, (p) => (card(p) ? (card(p)!.text = 'Druhý') : undefined));
+      ends(n('a record without a reason'), converge(x.e, y.e, z.e));
+      eq(n(`a record without a reason: withdrawn once (${x.e.doc.getMap('cgone').size})`), x.e.doc.getMap('cgone').size <= 5, true);
+      same(n('a record without a reason'), x.e, z.e);
+    }
+  }
   // Cleared over an unread edit, resolved, and the same once more: told again.
   {
     const { a, b } = pairDev(ca, cb);
