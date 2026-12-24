@@ -152,7 +152,7 @@ const PART = new RegExp(`^(?:\\d+[A-Z]?\\.?\\s*)?(?:${PART_NAME})(?:\\s*(?:č\\.
 /** Numbers of the story within a line, never a page: "DEN 5 – RÁNO", "Praha, 1. září", "1. 9.", "7:00". */
 const STORY_NUMBER = new RegExp(`(?<!\\p{L})(?:${TIME_UNIT}|${PART_NAME})\\s*(?:č\\.\\s*)?\\d+|(?<!\\d)\\d+\\.\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L})|(?<!\\d)\\d+\\s(?:${TIME_UNIT}|${PART_NAME}|${MONTH})(?!\\p{L}|\\s*\\d)|(?<!\\p{L})${MONTH}\\s\\d{1,2}(?!\\d)|\\d{1,2}[:.]\\d{2}(?!\\d)|(?<!\\d)\\d{1,2}\\.\\s?\\d{1,2}\\.`, 'giu');
 /** A short sentence ("Tma.", "Je ticho.") or a place with its time ("KUCHYŇ - DEN"): the script's, however often it repeats. */
-const SCRIPT_LINE = /^\p{L}+(?:\s\p{L}+){0,5}[.!?…]$|\s[-–—]\s(?:den|noc|ráno|večer|odpoledne|soumrak|úsvit|day|night|morning|evening|afternoon|dusk|dawn|later|continuous)\.?$/iu;
+const SCRIPT_LINE = /^\p{L}+(?:\s\p{L}+){0,5}[.!?…]$|(?:\s[-–—]\s|\s?[,/]\s?)(?:den|noc|ráno|večer|odpoledne|soumrak|úsvit|day|night|morning|evening|afternoon|dusk|dawn|later|continuous)\.?$/iu;
 /** One word and a number („LEVEL 3“): a header only when the word is the script's title or a page's. */
 const WORD_NUMBER = /^(\p{L}[\p{L}'’-]*)\s\d+[A-Z]{0,2}$/u;
 const HEADER_DATE = /\d{1,4}\s?[./-]\s?\d{1,2}(?:\s?[./-]\s?\d{1,4})?/u;
@@ -186,10 +186,28 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   /** The same with its numbers and dates: „24. 12. 1942“ is not the header „8/26/98“, „VOJÁK 1“ is not „VOJÁK 2“. */
   const exactOf = (t: string) => (t && keyOf(t) ? plainOf(t) : '');
   const exact = new Map<string, number>();
+  for (const z of zone) for (const k of new Set(z.map(exactOf))) if (k) exact.set(k, (exact.get(k) ?? 0) + 1);
+  // Names of characters: mostly with their line right under them – one alone at the end of a page is no footer.
+  const cues = new Map<string, { all: number; said: number }>();
+  for (const p of pages) {
+    p.forEach((l, i) => {
+      const t = l.text.length > SHORT ? '' : withoutMarks(l.text.trim());
+      if (!t || /\d/.test(t) || !isAllCaps(t) || !exact.has(plainOf(t))) return;
+      const c = cues.get(plainOf(t)) ?? { all: 0, said: 0 };
+      c.all++;
+      // Right under it a line of its own – not another header, a number of the page or a name.
+      const next = p[i + 1] && !p[i + 1].gap ? withoutMarks(p[i + 1].text.trim()) : '';
+      if (next && !isNumber(next) && !heading(next) && !((count.get(keyOf(next)) ?? 0) >= used * 0.5)) c.said++;
+      cues.set(plainOf(t), c);
+    });
+  }
+  const isCue = (t: string) => {
+    const c = cues.get(plainOf(t));
+    return !!c && c.said >= 2 && c.said * 2 >= c.all;
+  };
   // … and on how many pages a lone number stands right behind it (inwards from the edge).
   const beforeNumber = new Map<string, number>();
   for (const z of zone) {
-    for (const k of new Set(z.map(exactOf))) if (k) exact.set(k, (exact.get(k) ?? 0) + 1);
     for (const step of [1, -1]) for (const k of new Set(z.map((t, i) => (isNumber(z[i + step] ?? '') ? exactOf(t) : '')))) if (k) beforeNumber.set(`${step} ${k}`, (beforeNumber.get(`${step} ${k}`) ?? 0) + 1);
   }
   /** The page number a header line carries (its last word, else its first) – never a day of a date. */
@@ -199,8 +217,8 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
     const n = w === undefined ? null : /\d+/.exec(w);
     return n ? Number(n[0]) : null;
   };
-  // Words of the first page (its title) – not those with a number beside them.
-  const titled = new Set((pages[0] ?? []).flatMap((l) => (l.text.length > SHORT || /\d/.test(l.text) ? [] : (l.text.toUpperCase().match(/\p{L}+/gu) ?? []))));
+  // The title when it is one word alone on a line of the title page.
+  const titled = new Set((pages[0] ?? []).some((l) => heading(withoutMarks(l.text.trim()))) ? [] : (pages[0] ?? []).flatMap((l) => (l.text.length > SHORT ? [] : [/^[^\p{L}\d]*(\p{L}[\p{L}'’-]*)[^\p{L}\d]*$/u.exec(l.text)?.[1].toUpperCase() ?? ''])));
   const numberedWord = (t: string) => {
     const word = WORD_NUMBER.exec(t)?.[1].toUpperCase();
     return word !== undefined && !titled.has(word) && !/^(?:PAGE|PG|STRANA|STR|LIST)$/.test(word);
@@ -239,7 +257,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const most = (n: number | undefined) => n !== undefined && n >= 4 && n >= used * 0.5;
   /** A text that is the same on most pages; a revised page may have another date with its colour. */
   const revisedDate = (t: string) => dated(t) && t.replace(COLOURS, '') !== t;
-  const common = (t: string) => most(exact.get(exactOf(t))) || (revisedDate(t) && most(count.get(keyOf(t))));
+  const common = (t: string) => !isCue(t) && (most(exact.get(exactOf(t))) || (revisedDate(t) && most(count.get(keyOf(t)))));
   /** Whether a line behind a header is one too (by itself, wherever it stands). */
   const repeats = (t: string): boolean => {
     const key = t && keyOf(t);
@@ -281,7 +299,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   // A lone number is a page's where at least half of the pages have their number at that edge, alone or in a header
   // (page 1 often has none), and it goes between the numbers of the pages around – close to them, or with a gap to the
   // script. In a script of up to three pages: the page's own order (a title page aside), at the bottom with a gap (a line that is a number
-  // follows its cue without one); a single page of a PDF may have any number with a gap.
+  // follows its cue without one); a single page of a PDF may have any number with a dot and a gap („300“ is a title).
   type PageNo = { no: number; letter: boolean } | null;
   const series = (step: 1 | -1): PageNo[] =>
     zone.map((z) => {
@@ -294,7 +312,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   const isPage = (t: string, p: number, i: number, step: 1 | -1): boolean => {
     const no = numberIn(t)!;
     const gap = !!pages[p][step === 1 ? i + 1 : i]?.gap;
-    if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || (p > 0 && no === p) || (used === 1 && !strict && gap) : (no === p + 1 || (p > 0 && no === p)) && gap);
+    if (!atEdge[step]) return used <= 3 && (step === 1 ? no === p + 1 || (p > 0 && no === p) || (used === 1 && !strict && gap && t.endsWith('.')) : (no === p + 1 || (p > 0 && no === p)) && gap);
     // The same distance from the page's order as on most pages around (up to 3 at each side).
     const around = [-1, 1].flatMap((dir) => {
       const xs: number[] = [];
