@@ -70,6 +70,7 @@ Object.assign(authApi, {
   ),
   linkWithPopup: async (u: unknown) => {
     google = true;
+    current = fbUser(A); // read again with Google among its providers
     return { user: u };
   },
 });
