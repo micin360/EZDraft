@@ -279,6 +279,8 @@ export interface AccessIO {
   explain(text: string, pickLabel: string): Promise<boolean>;
   /** The open dialog (a file, or a folder – recursively); null = cancelled. */
   pick(o: { defaultPath: string; directory: boolean }): Promise<string | null>;
+  /** Runs the whole question when it is its turn (windows starting together ask one after another – #629); missing = at once. */
+  turn?<T>(ask: () => Promise<T>): Promise<T>;
 }
 
 const keyOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
@@ -302,43 +304,57 @@ export class AccessGate {
     return next;
   }
 
+  private turn<T>(ask: () => Promise<T>): Promise<T> {
+    return this.io.turn ? this.io.turn(ask) : ask();
+  }
+
   /** A project file: `same` = reachable now; `other` = the user picked another file (never bound to the original path). */
-  file(path: string, o: { auto: boolean }): Promise<FileAccess> {
+  async file(path: string, o: { auto: boolean; /** Still wanted? (asked late, in its turn) */ still?: () => boolean }): Promise<FileAccess> {
+    // Reachable: never behind a question about another file (it may wait for another window, #629).
+    if (await this.io.can(path)) return { kind: 'same' };
     return this.serial(async () => {
-      if (await this.io.can(path)) return { kind: 'same' } as const;
+      if (await this.io.can(path)) return { kind: 'same' } as const; // (allowed by the question before it)
       const key = keyOf(path);
       if (o.auto && this.declined.has(key)) return { kind: 'cancel' } as const;
-      const ok = await this.io.explain(
-        `Soubor „${nameOf(path)}“ je mimo složky Dokumenty, Plocha a Stažené soubory. Aby ho aplikace mohla otevřít a ukládat, potvrďte k němu po spuštění jednou přístup: v dalším okně ho vyberte.\n\n${shownPath(path)}`,
-        'Vybrat soubor…',
-      );
-      const picked = ok ? await this.io.pick({ defaultPath: path, directory: false }) : null;
-      if (ok && (await this.io.can(path))) {
-        this.declined.delete(key);
-        return { kind: 'same' } as const;
-      }
-      this.declined.add(key);
-      return picked ? ({ kind: 'other', path: picked } as const) : ({ kind: 'cancel' } as const);
+      return this.turn(async () => {
+        if (await this.io.can(path)) return { kind: 'same' } as const; // (allowed while waiting)
+        if (o.still && !o.still()) return { kind: 'cancel' } as const;
+        const ok = await this.io.explain(
+          `Soubor „${nameOf(path)}“ je mimo složky Dokumenty, Plocha a Stažené soubory. Aby ho aplikace mohla otevřít a ukládat, potvrďte k němu po spuštění jednou přístup: v dalším okně ho vyberte.\n\n${shownPath(path)}`,
+          'Vybrat soubor…',
+        );
+        const picked = ok ? await this.io.pick({ defaultPath: path, directory: false }) : null;
+        if (ok && (await this.io.can(path))) {
+          this.declined.delete(key);
+          return { kind: 'same' } as const;
+        }
+        this.declined.add(key);
+        return picked ? ({ kind: 'other', path: picked } as const) : ({ kind: 'cancel' } as const);
+      });
     });
   }
 
   /** A folder (renaming a project, a network folder): true = reachable now (the folder or one above it picked). */
-  folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
+  async folder(dir: string, o: { auto: boolean; why: string }): Promise<boolean> {
+    if (await this.io.can(dir)) return true;
     return this.serial(async () => {
       if (await this.io.can(dir)) return true;
       const key = keyOf(dir);
       if (o.auto && this.declined.has(key)) return false;
-      const ok = await this.io.explain(
-        `Složka „${nameOf(dir)}“ je mimo Dokumenty, Plochu a Stažené soubory. Aby ${o.why}, potvrďte k ní po spuštění jednou přístup: v dalším okně ji vyberte.\n\n${shownPath(dir)}`,
-        'Vybrat složku…',
-      );
-      if (ok) await this.io.pick({ defaultPath: dir, directory: true });
-      if (ok && (await this.io.can(dir))) {
-        this.declined.delete(key);
-        return true;
-      }
-      this.declined.add(key);
-      return false;
+      return this.turn(async () => {
+        if (await this.io.can(dir)) return true;
+        const ok = await this.io.explain(
+          `Složka „${nameOf(dir)}“ je mimo Dokumenty, Plochu a Stažené soubory. Aby ${o.why}, potvrďte k ní po spuštění jednou přístup: v dalším okně ji vyberte.\n\n${shownPath(dir)}`,
+          'Vybrat složku…',
+        );
+        if (ok) await this.io.pick({ defaultPath: dir, directory: true });
+        if (ok && (await this.io.can(dir))) {
+          this.declined.delete(key);
+          return true;
+        }
+        this.declined.add(key);
+        return false;
+      });
     });
   }
 }

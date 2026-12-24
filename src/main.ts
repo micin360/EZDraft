@@ -133,8 +133,8 @@ import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
 import { IMPORT_BUSY } from './importbusy';
-import { afterRestore, endOfStart, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
-import { beginStart, decided, endStart } from './startcover';
+import { afterRestore, endOfStart, frontWatcher, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, tellTheme, type StartPlan } from './windows';
+import { askFirst, beginStart, decided, endStart, heldUntilShown, inTurn, startOver } from './startcover';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -2311,6 +2311,7 @@ const access: AccessGate | null =
           const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru', filters });
           return typeof r === 'string' ? r : null;
         },
+        turn: inTurn, // the whole of it, with picking the file
       })
     : null;
 
@@ -3422,6 +3423,7 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p) => loadProject(p),
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
+  startLeft: () => startOver(true),
   // An opening that left the live session and then failed or was overtaken (#229): joined again.
   rejoin: () => {
     if (!store.readOnly) void cloud.reconnect();
@@ -5885,6 +5887,14 @@ window.addEventListener('beforeunload', (e) => {
   if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();
 });
 
+// The desktop windows note when they are in front: the next start restores the last one of them in front (#629).
+if (desktopWindows) {
+  const cameInFront = frontWatcher({ held: heldUntilShown, hasFocus: () => document.hasFocus(), note: (at) => backups.inFront(at) });
+  window.addEventListener('focus', cameInFront);
+  // The first window has the focus from its beginning.
+  setTimeout(cameInFront);
+}
+
 if (isTauri()) {
   void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
     getCurrentWindow().onCloseRequested(async (e) => {
@@ -5943,6 +5953,7 @@ const collabTest = new URLSearchParams(location.search).has('collab');
 let startLate = false;
 beginStart({
   desktop: desktopWindows,
+  locks: desktopWindows ? lockApiFrom(window) : null,
   late: () => {
     if (collabTest) return;
     startLate = true;
@@ -5962,6 +5973,8 @@ void (async () => {
     } catch {
       /* the sprint never stops the start */
     }
+    // (Also the one for a file the app was started with, opened beside a restored project – #629.)
+    if (l.fresh && !l.backup) askFirst();
     return startPlan(l, IMPORT_ONLY);
   });
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount(), planned.then((p) => p.restore));
@@ -5988,16 +6001,18 @@ void (async () => {
   }
   decided();
   if (end.uncover) endStart();
-  // The other windows the last run ended with (#369, the first window of a start): each in a new window.
+  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
+  if (next.open) await openLaunched(next.open, end.newWindow);
+  // The other windows the last run ended with (#369, the first window of a start): each in a new window, behind this
+  // one – and only after what the file asked (#629).
   // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
   if (desktopWindows) {
     const room = reopenRoom(end.newWindow);
     void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
-  // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
-  if (next.open) await openLaunched(next.open, end.newWindow);
 })().finally(() => {
   endStart();
+  startOver();
   // Started (or failed to): a sprint's message is shown now, or when the start page is left (#532).
   sprintStarting = false;
   if (!hub.visible) sprintSayPending();
