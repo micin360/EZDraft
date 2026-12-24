@@ -7,6 +7,7 @@ import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import type { Span } from '../src/textmarks';
 import { cycleAlt, saveAsAlt } from '../src/alts';
 import { placeLabel } from '../src/conflicts';
+import { cpuMs } from './cputime';
 import { newProject, type Project } from '../src/types';
 
 let fails = 0;
@@ -344,11 +345,46 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n('written on over an unread deletion: one record'), recs(a.e.read(base())), [['deleted', 'a2', 'text', 'Jde pomalu']]);
   }
 }
+// Long offline, the deletion's text put aside meanwhile: the edit is not lost.
+for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
+  for (const deleted of [false, true]) {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), (blk(p, 's1').synopsis = 'Ráno')));
+    change(a.e, (p) => (deleted ? drop(p, 'a1') : p.blocks.splice(3, 0, p.blocks.splice(1, 1)[0])));
+    for (let i = 0; i < 400; i++) change(a.e, (p) => p.blocks.splice(-1, 1, { id: `n${i}`, type: 'action', text: `Nový ${i}.` }));
+    eq(`clients ${ca}/${cb}: its text is put aside`, [...a.e.doc.getMap<string>('pd').values()].some((v) => v.includes('"i":"a1"') && !v.includes('"t":')), true);
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(`clients ${ca}/${cb}: edited, 400 deletions later, ${deleted ? 'deleted' : 'moved'}`, [blk(p, 'a1')?.text, blk(p, 's1').synopsis, recs(p), all(a.e) === all(b.e)], deleted ? [undefined, 'Ráno', [['deleted', 'a1', 'text', 'Petr rychle vstane z postele.']], true] : ['Petr rychle vstane z postele.', 'Ráno', [], true]);
+  }
+}
+// A whole script deleted in one step: in a moment, and an edit in it is told.
+{
+  const [a, b] = [dev(1), dev(2)];
+  const big = newProject(Array.from({ length: 4000 }, (_, i) => ({ id: `x${i}`, type: i % 20 ? ('action' as const) : ('scene' as const), text: `Odstavec číslo ${i} s nějakým textem.` })));
+  a.e.seed(big);
+  a.e.pushData(big);
+  send(a.e, b.e);
+  a.e.read(base());
+  b.e.read(base());
+  change(b.e, (p) => ((blk(p, 'x7').text += ' A něco navíc.'), (blk(p, 'x3990').text += ' A konec.')));
+  const p = clone(a.e.read(base()));
+  p.blocks = p.blocks.slice(0, 1);
+  const t0 = cpuMs();
+  push(a.e, p);
+  const took = cpuMs() - t0;
+  eq(`4000 paragraphs deleted at once in under 3 s (${Math.round(took)} ms)`, took < 3000, true);
+  const bytes = [...a.e.doc.getMap<string>('pd').values()].reduce((n, v) => n + v.length, 0);
+  eq(`… the map stays under 800 kB (${bytes} characters)`, bytes < 800_000, true);
+  converge(a.e, b.e);
+  eq('… and the edits in it are told', recs(b.e.read(base())).map((r) => r[1]).sort(), ['x3990', 'x7']);
+}
 // The map of deletions stays small; what another device wrote there never throws and changes nothing.
 {
   const { a, b } = pair(1, 2);
   for (let i = 0; i < 400; i++) change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
-  eq('400 moves: at most 300 deletions kept', a.e.doc.getMap('pd').size, 300);
+  const full = [...a.e.doc.getMap<string>('pd').values()].filter((v) => v.includes('"t":')).length;
+  eq('400 moves: the text of about 300 kept, of the others what they had seen', [full >= 300 && full <= 330, a.e.doc.getMap('pd').size], [true, 400]);
   converge(a.e, b.e);
   const m = a.e.blocks.toArray().find((x) => x.get('id') === 'a1')!._item!.id;
   const good = JSON.parse(a.e.doc.getMap<string>('pd').values().next().value!) as Record<string, unknown>;

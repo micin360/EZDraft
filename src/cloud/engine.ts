@@ -1244,17 +1244,39 @@ export class SyncEngine {
     const domIds = new Set(dom.map((b) => b.id));
     /** The heading of the scene the element at `i` is in. */
     const sceneAt = (i: number): string => {
-      for (let j = i; j >= 0; j--) if (arr.get(j) instanceof Y.Map && arr.get(j).get('type') === 'scene') return mapText(arr.get(j));
+      for (let j = i; j >= 0; j--) {
+        const m: unknown = arr.get(j);
+        if (m instanceof Y.Map && m.get('type') === 'scene') return mapText(m as Y.Map<unknown>);
+      }
       return '';
+    };
+    /**
+     * The elements before the deletions, with the nearest one that stays on either side – looked up once: a whole script
+     * may be deleted in one step.
+     */
+    let around: { prev: string[]; next: string[]; texts: Map<string, string>; scenes: string[] } | null = null;
+    const near = () => {
+      if (around) return around;
+      const list = arr.toArray();
+      const stays = list.map((m) => (domIds.has(blockId(m)) ? blockId(m) : ''));
+      const [prev, next, scenes] = [[] as string[], [] as string[], [] as string[]];
+      for (let j = 0, last = '', scene = ''; j < list.length; j++) {
+        prev.push(last);
+        if (stays[j]) last = stays[j];
+        if (list[j] instanceof Y.Map && list[j].get('type') === 'scene') scene = mapText(list[j]);
+        scenes.push(scene);
+      }
+      for (let j = list.length - 1, last = ''; j >= 0; j--) {
+        next[j] = last;
+        if (stays[j]) last = stays[j];
+      }
+      return (around = { prev, next, scenes, texts: new Map(dom.map((b) => [b.id, b.text])) });
     };
     /** The neighbour that took the text of the element at `i` over (joined by Backspace / Delete). */
     const joinedTo = (i: number, text: string): string | undefined => {
       if (!text.trim()) return undefined;
-      for (const step of [-1, 1]) {
-        let j = i + step;
-        while (j >= 0 && j < arr.length && !domIds.has(blockId(arr.get(j)))) j += step;
-        const id = j >= 0 && j < arr.length ? blockId(arr.get(j)) : '';
-        const now = id && dom.find((b) => b.id === id)?.text;
+      for (const id of [near().prev[i], near().next[i]]) {
+        const now = id && near().texts.get(id);
         if (now && now.includes(text) && !(this.shadowText.get(id) ?? '').includes(text)) return id;
       }
       return undefined;
@@ -1267,7 +1289,7 @@ export class SyncEngine {
         const m = arr.get(i);
         const had = this.shadowText.get(id);
         const there = mapText(m);
-        const scene = sceneAt(i);
+        const scene = near().scenes[i];
         const joined = had === undefined ? undefined : joinedTo(i, had);
         this.concurrent.gone(m, id, { scene, joined });
         // A collaborator's edit of it not read yet (#577): told, or merged where the paragraph went.

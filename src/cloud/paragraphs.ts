@@ -27,8 +27,11 @@ import { attrsFormat, insertRuns, pushFormat, readSpans } from './textfmt';
 
 /** The document's map of what the deletions of paragraphs knew. */
 export const GONE_PARAS = 'pd';
-/** Kept at most: deletions, characters of them all, days. The oldest go first. */
-const KEEP = { n: 300, chars: 200_000, days: 90 };
+/**
+ * Kept at most: deletions with their text, characters of them all, deletions at all, days. The oldest go first: they lose
+ * their text (what they had seen stays, so an edit they had not is still found), then they go whole.
+ */
+const KEEP = { n: 300, chars: 200_000, all: 4000, days: 90 };
 const DAY_MS = 86_400_000;
 /** How long a copy of a paragraph (or its deletion taken back) may come after the deletion. */
 const LATER_MS = 600_000;
@@ -41,9 +44,9 @@ interface Entry {
   /** The paragraph's id and the day (UTC) it was deleted. */
   i: string;
   d: number;
-  /** Its text, the ids of the characters (client, clock, how many) and the formatting. */
-  t: string;
-  r: [number, number, number][];
+  /** Its text, the ids of the characters (client, clock, how many) and the formatting; undefined = too old, put aside. */
+  t?: string;
+  r?: [number, number, number][];
   f?: Span[];
   /** How far the writers of the paragraph were seen: client -> its next clock. */
   k: Record<string, number>;
@@ -93,10 +96,15 @@ const count = (v: unknown): v is number => typeof v === 'number' && Number.isSaf
 /** An entry from the document (another device's word): null = not a valid one. */
 function entryOf(raw: unknown): Entry | null {
   const x = obj(raw);
-  if (!x || typeof x.i !== 'string' || !x.i || typeof x.t !== 'string' || x.t.length > KEEP.chars || !count(x.d) || !Array.isArray(x.r)) return null;
-  const r = x.r as unknown[];
-  if (!r.every((p): p is [number, number, number] => Array.isArray(p) && p.length === 3 && p.every(count))) return null;
-  if (r.reduce((n, p) => n + p[2], 0) !== x.t.length) return null;
+  if (!x || typeof x.i !== 'string' || !x.i || !count(x.d)) return null;
+  let text: Pick<Entry, 't' | 'r' | 'f'> = {};
+  if (x.t !== undefined || x.r !== undefined) {
+    if (typeof x.t !== 'string' || x.t.length > KEEP.chars || !Array.isArray(x.r)) return null;
+    const r = x.r as unknown[];
+    if (!r.every((p): p is [number, number, number] => Array.isArray(p) && p.length === 3 && p.every(count))) return null;
+    if (r.reduce((n, p) => n + p[2], 0) !== x.t.length) return null;
+    text = { t: x.t, r, f: cleanSpans(x.f, x.t.length) };
+  }
   const k = x.k && typeof x.k === 'object' && !Array.isArray(x.k) ? Object.entries(x.k) : null;
   if (!k || !k.every(([, v]) => count(v))) return null;
   const m: Entry['m'] = {};
@@ -104,9 +112,7 @@ function entryOf(raw: unknown): Entry | null {
   return {
     i: x.i,
     d: x.d,
-    t: x.t,
-    r,
-    f: cleanSpans(x.f, x.t.length),
+    ...text,
     k: Object.fromEntries(k) as Record<string, number>,
     m,
     ...(typeof x.s === 'string' ? { s: x.s } : {}),
@@ -138,6 +144,9 @@ function putInto(e: Edit, there: string, spans: readonly Span[]): { text: string
   return { text: m.text, spans: tidy(mergeSpans(to(e.baseFm, e.base), to(spans, there), to(fm, e.text), m.text), m.text.length), found: m.found };
 }
 
+/** An entry without its text: what the deletion had seen, no more. */
+const slim = (e: Entry): Entry => ({ i: e.i, d: e.d, k: e.k, m: {}, ...(e.j ? { j: e.j } : {}), ...(e.a ? { a: e.a } : {}) });
+
 export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: readonly unknown[]) {
   const doc = engine.doc;
   const pd = () => doc.getMap<string>(GONE_PARAS);
@@ -146,6 +155,45 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   const told = new Map<string, Pending>();
 
   // ---------------------------------------------------------------- the deleting side
+
+  /** What the map holds, counted once in a transaction (a whole script may be deleted in one). */
+  let held: { tr: unknown; n: number; full: number; chars: number } | null = null;
+  const size = () => {
+    if (!held || !doc._transaction || held.tr !== doc._transaction) {
+      held = { tr: doc._transaction, n: 0, full: 0, chars: 0 };
+      for (const raw of pd().values()) grown(held, raw);
+    }
+    return held;
+  };
+  const grown = (h: { n: number; full: number; chars: number }, raw: unknown) => {
+    h.n++;
+    if (typeof raw !== 'string' || !raw.includes('"t":')) return;
+    h.full++;
+    h.chars += raw.length;
+  };
+  /** Over a limit by a tenth: down to it (not at every step). */
+  const trim = (today: number) => {
+    const h = size();
+    if (h.n <= KEEP.all * 1.1 && h.full <= KEEP.n * 1.1 && h.chars <= KEEP.chars * 1.1) return;
+    // (Two of one day: in the order they were written, which the map keeps.)
+    const list = [...pd().entries()].map(([key, raw]) => ({ key, raw, e: entryOf(raw) })).sort((a, b) => (b.e?.d ?? 0) - (a.e?.d ?? 0) || order(b.key) - order(a.key));
+    let [n, full, chars] = [0, 0, 0];
+    for (const x of list) {
+      if (!x.e || n >= KEEP.all || x.e.d < today - KEEP.days) {
+        pd().delete(x.key);
+        continue;
+      }
+      n++;
+      if (x.e.t === undefined) continue;
+      if (full < KEEP.n && chars + str(x.raw).length <= KEEP.chars) {
+        full++;
+        chars += str(x.raw).length;
+      } else pd().set(x.key, stableStringify(slim(x.e)));
+    }
+    held = null;
+  };
+  /** The clock the entry was written at (its place in time among one device's entries). */
+  const order = (key: string): number => (pd() as unknown as { _map: Map<string, Y.Item> })._map.get(key)?.id.clock ?? 0;
 
   /** Called in the transaction, before the paragraph `m` is deleted (`swap`: before its text is replaced by an alternate). */
   const gone = (m: Y.Map<unknown>, id: string, about: { scene?: string; joined?: string; swap?: boolean } = {}) => {
@@ -164,21 +212,16 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       else r.push([it.id.client, it.id.clock, it.length]);
     }
     for (const it of m._map.values()) saw(it.id.client);
-    if (t.length > KEEP.chars) return;
     const values: Entry['m'] = {};
     for (const key of KEYS) if (str(m.get(key))) values[key] = str(m.get(key));
     const f = readSpans(yt);
     const today = Math.floor(Date.now() / DAY_MS);
     const e: Entry = { i: id, d: today, t, r, ...(f.length ? { f } : {}), k: seen, m: values, ...(about.scene ? { s: about.scene.slice(0, 80) } : {}), ...(about.joined ? { j: about.joined } : {}), ...(about.swap ? { a: 1 } : {}) };
-    const old = [...pd().entries()].map(([key, raw]) => ({ key, raw, d: entryOf(raw)?.d ?? 0 })).sort((a, b) => a.d - b.d);
-    let [n, chars] = [old.length + 1, old.reduce((s, x) => s + str(x.raw).length, 0) + t.length];
-    for (const x of old) {
-      if (n <= KEEP.n && chars <= KEEP.chars && x.d >= today - KEEP.days) break;
-      pd().delete(x.key);
-      n--;
-      chars -= str(x.raw).length;
-    }
-    pd().set(`${m._item.id.client}:${m._item.id.clock}|${doc.clientID}${about.swap ? `|${Y.getState(doc.store, doc.clientID)}` : ''}`, stableStringify(e));
+    const h = size();
+    const raw = stableStringify(e);
+    grown(h, raw);
+    pd().set(`${m._item.id.client}:${m._item.id.clock}|${doc.clientID}${about.swap ? `|${Y.getState(doc.store, doc.clientID)}` : ''}`, raw);
+    trim(today);
   };
 
   // ---------------------------------------------------------------- the writing side
@@ -191,11 +234,12 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (!p.swap) told.delete(p.id);
   };
 
-  /** What the deletion `e` of the paragraph `m` did not know, as the document was before the transaction. */
-  const unseen = (e: Entry, m: Y.Map<unknown>, tr: Y.Transaction) => {
+  /** What the deletion `d` of the paragraph `m` did not know, as the document was before the transaction. */
+  const unseen = (d: Entry, m: Y.Map<unknown>, tr: Y.Transaction) => {
+    let e = d as Entry & Required<Pick<Entry, 't' | 'r'>>;
     const before = (it: Y.Item) => it.id.clock < (tr.beforeState.get(it.id.client) ?? 0);
     const visible = (it: Y.Item) => before(it) && (!it.deleted || Y.isDeleted(tr.deleteSet, it.id));
-    const own = (client: number, clock: number) => clock >= (e.k[client] ?? 0) && anc.isMine(`${client}:${clock}`);
+    const own = (client: number, clock: number) => clock >= (d.k[client] ?? 0) && anc.isMine(`${client}:${clock}`);
     /** The place of a character in the text the deletion knew. */
     const place = (client: number, clock: number): number => {
       let at = 0;
@@ -213,12 +257,27 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const was = e.m[key] ?? '';
       if (mine) {
         const now = str(lastOf(mine));
-        if (now !== was) keys[key] = { was: mine === last ? was : null, now };
+        // (The deletion's text put aside, its values with it: what this side wrote is a change.)
+        if (now !== was || d.t === undefined) keys[key] = { was: mine === last ? was : null, now };
       } else if (was && last && before(last) && !visible(last)) keys[key] = { was, now: '' };
     }
     const yt = m._map.get('text');
     const text = yt ? lastOf(yt) : undefined;
     if (!(text instanceof Y.Text)) return { keys, edit: null, chars: new Set<string>() };
+    if (d.t === undefined) {
+      // The deletion's text was put aside: the paragraph as it is here, without what the deletion had not seen.
+      let t = '';
+      const r: [number, number, number][] = [];
+      for (const it of itemsOf(plain(text))) {
+        if (!visible(it) || !(it.content instanceof Y.ContentString)) continue;
+        for (let j = 0; j < it.length; j++) {
+          if (own(it.id.client, it.id.clock + j)) continue;
+          t += it.content.str[j];
+          r.push([it.id.client, it.id.clock + j, 1]);
+        }
+      }
+      e = { ...d, t, r };
+    }
     const cut = new Set<number>();
     const put = new Map<number, { c: string; f: Format }[]>();
     const chars = new Set<string>();
@@ -284,8 +343,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (e.a ? !live : live || !Y.isDeleted(tr.deleteSet, (it as Y.Item).id)) continue;
       const { keys, edit, chars } = unseen(e, m as Y.Map<unknown>, tr);
       if (e.a) {
-        if (edit && edit.text !== edit.base) add({ id: e.i, edits: [edit], keys: {}, type: e.m.type ?? '', scene: e.s ?? '', swap: { map: m as Y.Map<unknown>, chars, t: e.t } });
-      } else if (edit || Object.keys(keys).length) add({ id: e.i, edits: edit ? [edit] : [], keys, type: e.m.type ?? '', scene: e.s ?? '', ...(e.j ? { joined: e.j } : {}) });
+        if (edit && edit.text !== edit.base) add({ id: e.i, edits: [edit], keys: {}, type: e.m.type ?? '', scene: e.s ?? '', swap: { map: m as Y.Map<unknown>, chars, t: edit.base } });
+      } else if (edit || Object.keys(keys).length) add({ id: e.i, edits: edit ? [edit] : [], keys, type: e.m.type ?? str(lastOf((m as Y.Map<unknown>)._map.get('type') ?? (it as Y.Item))), scene: e.s ?? '', ...(e.j ? { joined: e.j } : {}) });
     }
   };
 
@@ -344,6 +403,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     pending = new Map();
     const at = new Date().toISOString();
     const records = new Map<string, string>();
+    let joins: Map<string, string> | null = null;
+    /** The paragraph `id` was joined to. */
+    const joinedTo = (id: string): string | undefined => (joins ??= new Map([...pd().values()].map(entryOf).flatMap((e) => (e?.j ? [[e.i, e.j] as [string, string]] : [])))).get(id);
     let wrote = false;
     const set = ([id, rec]: [string, string]) => records.set(id, rec);
     const drop = (ids: readonly string[]) => {
@@ -446,7 +508,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       // Joined to a neighbour: its text is a part of that paragraph now (which may have been joined further).
       let into = p.joined;
-      for (let n = 0; into && !live.has(into) && n < 10; n++) into = [...pd().values()].map(entryOf).find((e) => e !== null && e.i === into && !!e.j)?.j;
+      for (let n = 0; into && !live.has(into) && n < 10; n++) into = joinedTo(into);
       const target = into ? live.get(into)?.get('text') : undefined;
       if (into && target instanceof Y.Text) {
         const was = target.toString();
@@ -490,8 +552,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   doc.on('afterTransaction', (tr: Y.Transaction) => {
     try {
       look(tr);
-    } catch {
-      /* never in the way of applying the other device's edits */
+    } catch (err) {
+      // Never in the way of applying the other device's edits.
+      console.error('paragraphs: an edit of a deleted paragraph was not read', err);
     }
   });
   return { settle, lost, gone };
