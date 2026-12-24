@@ -8,9 +8,13 @@ import { BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUn
 import type { SceneInfo } from './scenes';
 import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, entityDays, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
-import { ask, notify, saveTextFile } from './fileio';
+import { notify, saveTextFile } from './fileio';
+import { askDelete, goesOn } from './askdelete';
 import { errText } from './local/access';
 import { withoutMarkers } from './conflicts';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
+import type { LostEdit } from './goneedit';
 import { iso, stripInvisible } from './shorttext';
 import { reveal } from './navigate';
 
@@ -21,6 +25,8 @@ export interface BudgetViewHost {
   readOnly(): boolean;
   openInBible(entityId: string): void;
   openSchedule(): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -57,7 +63,7 @@ export class BudgetView {
     root.classList.add('budget');
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+        if (this.pending && !this.root.contains(typingTarget())) this.render();
       }, 0),
     );
   }
@@ -74,12 +80,30 @@ export class BudgetView {
   /** Data changed elsewhere (schedule, Bible, sync). Typing in the table is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    if (this.root.contains(document.activeElement)) {
+    // (Also with the command palette open over a field, #535.)
+    if (this.root.contains(typingTarget())) {
       this.pending = true;
+      syncActive(this.root);
+      this.syncPerDay();
       this.update();
       return;
     }
     this.render();
+  }
+
+  /** „× natáčecí dny“ as the items have it now (#572): the box, and the quantity it counts – locked, or free again. */
+  private syncPerDay() {
+    const ro = this.host.readOnly();
+    for (const it of this.budget.items) {
+      const row = this.root.querySelector<HTMLElement>(`[data-row="${CSS.escape(it.id)}"]`);
+      const box = row?.querySelector<HTMLInputElement>('.budget-perday input');
+      const qty = row?.querySelector<HTMLInputElement>('.budget-num');
+      if (!box || !qty || box.checked === !!it.perShootDay) continue;
+      box.checked = !!it.perShootDay;
+      if (qty === typingTarget()) continue; // being written in
+      qty.disabled = ro || box.checked;
+      qty.value = formatNumber(box.checked ? shootingDayCount(this.host.project()) : it.quantity);
+    }
   }
 
   /** `print`: as exported – notes without conflict markers (D-063). */
@@ -225,6 +249,18 @@ export class BudgetView {
 
   // ------------------------------------------------------------------ tables
 
+  /**
+   * Edits an item as the project has it now (#572, as the Natáčení in #564): a collaborator's edit replaces the
+   * budget while the table is still being written (the re-render waits) – never the object of the last render,
+   * which nothing saves any more. False = deleted meanwhile, nothing written.
+   */
+  private editItem(id: string, f: (it: BudgetItem) => void): boolean {
+    const it = this.budget.items.find((x) => x.id === id);
+    if (!it) return false; // what was typed is kept when the field is left (`lost`, #571)
+    f(it);
+    return true;
+  }
+
   private categoryEl(cat: BudgetCategoryId, name: string, hint: string, lines: BudgetLine[], ro: boolean): HTMLElement {
     const sec = h('section', 'budget-card budget-cat');
     sec.dataset.cat = cat;
@@ -270,8 +306,10 @@ export class BudgetView {
     return sec;
   }
 
-  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void): HTMLInputElement {
+  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void, now: () => number | undefined, was: [col: string, item: { id: string }, field: string]): HTMLInputElement {
     const inp = h('input', 'bible-input budget-num');
+    // Its item deleted meanwhile: what was typed is not lost (#571) – once, when the field is left.
+    inp.addEventListener('change', () => this.host.lost?.(...was, inp.value));
     inp.inputMode = 'decimal';
     inp.value = formatNumber(value);
     inp.disabled = ro;
@@ -285,6 +323,14 @@ export class BudgetView {
       const n = parseAmount(inp.value);
       if (n !== null) inp.value = formatNumber(n);
     });
+    followProject(
+      inp,
+      () => {
+        const n = now();
+        return n === undefined ? undefined : formatNumber(n);
+      },
+      () => inp.classList.remove('invalid'),
+    );
     return inp;
   }
 
@@ -320,7 +366,10 @@ export class BudgetView {
         else delete e.dayRate;
         e.updatedAt = Date.now();
         this.changed();
-      }),
+      }, () => {
+        const e = this.host.project().bible.entities.find((x) => x.id === a.entityId);
+        return e && (e.dayRate ?? 0);
+      }, ['bible', { id: a.entityId, name: l.description } as { id: string }, 'dayRate']),
     );
     const total = h('td', 'c-sum');
     total.dataset.total = l.id;
@@ -328,7 +377,12 @@ export class BudgetView {
     if (!ro) {
       const x = btn('banner-del', '×', `Odebrat denní sazbu – ${l.description}`);
       x.addEventListener('click', async () => {
-        if (!(await ask(`Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`))) return;
+        const answer = await askDelete({
+          now: () => this.host.project().bible.entities.find((y) => y.id === a.entityId)?.dayRate,
+          text: () => `Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`,
+          readOnly: () => this.host.readOnly(),
+        });
+        if (!goesOn(answer, notify)) return;
         const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
         if (e) delete e.dayRate;
         this.host.change();
@@ -352,9 +406,13 @@ export class BudgetView {
     desc.disabled = ro;
     desc.setAttribute('aria-label', 'Popis položky');
     desc.addEventListener('input', () => {
-      it.description = stripInvisible(desc.value); // D-120
-      this.host.change();
+      // D-120
+      if (this.editItem(l.id, (x) => (x.description = stripInvisible(desc.value)))) this.host.change();
     });
+    // Entered after a collaborator's change: the item as it is now (#572).
+    const now = () => this.budget.items.find((x) => x.id === l.id);
+    followProject(desc, () => now()?.description);
+    desc.addEventListener('change', () => this.host.lost?.('budget', it, 'description', desc.value));
     item.append(desc);
 
     const unitTd = h('td', 'c-unit');
@@ -363,22 +421,30 @@ export class BudgetView {
     unit.disabled = ro;
     unit.setAttribute('aria-label', 'Jednotka');
     unit.addEventListener('change', () => {
-      it.unit = unit.value as BudgetUnit;
-      if (it.unit !== 'day' && it.perShootDay) {
-        delete it.perShootDay;
+      let perDayOff = false;
+      const ok = this.editItem(l.id, (x) => {
+        x.unit = unit.value as BudgetUnit;
+        perDayOff = x.unit !== 'day' && !!x.perShootDay;
+        if (perDayOff) delete x.perShootDay;
+      });
+      if (!ok) return;
+      if (perDayOff) {
         this.host.change();
         this.render();
         return;
       }
       this.changed();
     });
+    followProject(unit, () => now()?.unit);
     unitTd.append(unit);
 
     const qtyTd = h('td', 'c-qty');
     const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
-      it.quantity = n;
-      this.changed();
-    });
+      if (this.editItem(l.id, (x) => (x.quantity = n))) this.changed();
+    }, () => {
+      const x = now();
+      return x?.perShootDay ? shootingDayCount(this.host.project()) : x?.quantity;
+    }, ['budget', it, 'quantity']);
     qtyTd.append(qty);
     if (it.unit === 'day') {
       const lab = h('label', 'budget-perday');
@@ -387,12 +453,14 @@ export class BudgetView {
       cb.checked = !!it.perShootDay;
       cb.disabled = ro;
       cb.addEventListener('change', () => {
-        if (cb.checked) it.perShootDay = true;
-        else {
-          delete it.perShootDay;
-          it.quantity = shootingDayCount(this.host.project());
-        }
-        this.host.change();
+        const ok = this.editItem(l.id, (x) => {
+          if (cb.checked) x.perShootDay = true;
+          else {
+            delete x.perShootDay;
+            x.quantity = shootingDayCount(this.host.project());
+          }
+        });
+        if (ok) this.host.change();
         this.render();
       });
       lab.append(cb, ' × natáčecí dny');
@@ -403,9 +471,8 @@ export class BudgetView {
     const rateTd = h('td', 'c-rate');
     rateTd.append(
       this.numInput(it.rate, 'Sazba', ro, (n) => {
-        it.rate = n;
-        this.changed();
-      }),
+        if (this.editItem(l.id, (x) => (x.rate = n))) this.changed();
+      }, () => now()?.rate, ['budget', it, 'rate']),
     );
     const total = h('td', 'c-sum');
     total.dataset.total = l.id;
@@ -413,7 +480,7 @@ export class BudgetView {
     if (!ro) {
       const x = btn('banner-del', '×', 'Smazat položku');
       x.addEventListener('click', () => {
-        this.budget.items = this.budget.items.filter((y) => y.id !== it.id);
+        this.budget.items = this.budget.items.filter((y) => y.id !== l.id);
         this.host.change();
         this.render();
       });

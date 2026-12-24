@@ -7,11 +7,13 @@ import { isWorkspaceId } from './workspaces';
 
 export interface SidebarEvents {
   select(id: string): void;
-  /** Scene indices (see moveScene). */
-  move(from: number, to: number): void;
-  remove(index: number): void;
-  /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
-  insert(index: number): void;
+  /** Moves scene `id` next to scene `targetId`: behind it (`after`) or in front (ids, never places – #575). */
+  move(id: string, targetId: string, after: boolean): void;
+  remove(id: string): void;
+  /** The project can only be read now: the menu's changes are offered as unavailable. */
+  readOnly?(): boolean;
+  /** Inserts a new scene in front of scene `beforeId` (null = at the end). */
+  insert(beforeId: string | null): void;
   /**
    * Beat Board cards linked to a scene, in story order (D-112); `line` = the card's line when it differs
    * from the scene's (D-132: shown, never forced).
@@ -46,6 +48,8 @@ export class Sidebar {
   private plot: PlotLine[] = [];
   private visible: SceneInfo[] = [];
   private activeIndex = -1;
+  /** What came during a drag (#575): drawn when it ends – the scenes being dragged keep their places until then. */
+  private waiting: [SceneInfo[], PlotLine[], number] | null = null;
 
   constructor(host: HTMLElement, private ev: SidebarEvents) {
     host.innerHTML = `
@@ -77,7 +81,7 @@ export class Sidebar {
       const t = e.target as HTMLElement;
       const add = t.closest<HTMLElement>('.scene-add');
       if (add) {
-        this.ev.insert(Number(add.dataset.before));
+        this.ev.insert(this.scenes[Number(add.dataset.before)]?.id ?? null);
         return;
       }
       const beat = t.closest<HTMLElement>('.scene-beat');
@@ -91,10 +95,10 @@ export class Sidebar {
       const pos = this.visible.findIndex((s) => s.index === idx);
       const scene = this.scenes[idx];
       if (t.closest('.up')) {
-        if (pos > 0) this.ev.move(idx, this.visible[pos - 1].index);
+        if (pos > 0) this.ev.move(scene.id, this.visible[pos - 1].id, false);
         if (scene) this.ev.select(scene.id);
       } else if (t.closest('.down')) {
-        if (pos >= 0 && pos < this.visible.length - 1) this.ev.move(idx, this.visible[pos + 1].index);
+        if (pos >= 0 && pos < this.visible.length - 1) this.ev.move(scene.id, this.visible[pos + 1].id, true);
         if (scene) this.ev.select(scene.id);
       } else if (!t.closest('.reorder')) {
         // Anywhere on the card (top bar included) opens the scene, not just the text button.
@@ -114,11 +118,16 @@ export class Sidebar {
       },
       onDrop: (fp, tp) => {
         const s = this.visible[fp];
-        const to = this.visible[tp]?.index;
-        if (s && to !== undefined && s.index !== to) {
-          this.ev.move(s.index, to);
+        const to = this.visible[tp];
+        if (s && to && s !== to) {
+          this.ev.move(s.id, to.id, tp > fp);
           this.ev.select(s.id);
         }
+      },
+      onEnd: () => {
+        const w = this.waiting;
+        this.waiting = null;
+        if (w) this.update(...w);
       },
       onPress: (pos, x, y) => {
         const s = this.visible[pos];
@@ -136,6 +145,7 @@ export class Sidebar {
   }
 
   private openMenu(s: SceneInfo, x: number, y: number) {
+    const ro = this.ev.readOnly?.() ?? false;
     const items: MenuItem[] = [{ label: 'Přejít na scénu', action: () => this.ev.select(s.id) }, ...revealMenu({ kind: 'scene', id: s.id }, ['editor', currentView()])];
     // The scene's plot line where the Nástěnka isn't shown (Editor, Beat Board; #195). A line that is
     // gone counts as none.
@@ -144,6 +154,7 @@ export class Sidebar {
       const cur = this.plot.some((p) => p.id === s.color) ? s.color : undefined;
       items.push({
         label: 'Dějová linka',
+        disabled: ro,
         submenu: [
           ...this.plot.map((p): MenuItem => ({ label: `${p.id === cur ? '✓ ' : ''}${p.name || 'Dějová linka'}`, action: () => p.id !== cur && set(s.id, p.id) })),
           { separator: true, label: '' },
@@ -151,18 +162,22 @@ export class Sidebar {
         ],
       });
     }
-    items.push(...(this.ev.lineFix?.(s.id) ?? []));
+    items.push(...(this.ev.lineFix?.(s.id) ?? []).map((i) => (ro && !i.separator ? { ...i, disabled: true } : i)));
     items.push(...(this.ev.workMenus?.(s.id) ?? []));
     items.push(...(this.ev.stashMenu?.(s.id) ?? []));
-    items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) });
+    items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, disabled: ro, action: () => this.ev.remove(s.id) });
     showContextMenu(x, y, items);
   }
 
   update(scenes: SceneInfo[], plot: PlotLine[], activeIndex: number) {
+    if (isSorting(this.list)) {
+      this.waiting = [scenes, plot, activeIndex]; // drawn after the drag
+      return;
+    }
+    this.waiting = null;
     this.scenes = scenes;
     this.plot = plot;
     this.activeIndex = activeIndex;
-    if (isSorting(this.list)) return; // re-rendered after the drop
     this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
     this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
     this.fillWork();

@@ -61,6 +61,8 @@ export class ScriptColorsView {
   private undone = 0;
   /** A rule's text being committed in place: the host's redraw after the step waits (#309). */
   private inPlace = false;
+  /** The rules are being drawn (a field taken out of the page loses the focus – that commits nothing). */
+  private drawing = false;
 
   constructor(private host: ScriptColorsHost) {
     this.rulesDlg = this.dialog('dlg-hrules', 'Barvy záhlaví scén', 'Záhlaví scény dostane barvu prvního pravidla, které mu odpovídá. Velká a malá písmena ani diakritika se nerozlišují.');
@@ -267,7 +269,7 @@ export class ScriptColorsView {
       // typing lands on that button, never on a redrawn one).
       // The step's redraw by the host (colours changed) waits too (#309): the change comes on the pointer
       // going down on ✕ / ↑ / ↓ (the field loses focus), and a redrawn row would swallow that click.
-      text.addEventListener('change', () => {
+      const commit = () => {
         if (this.ro()) return;
         this.inPlace = true;
         let ok: boolean;
@@ -283,6 +285,13 @@ export class ScriptColorsView {
         text.dataset.saved = now.text;
         count.textContent = now.text.trim() ? scenesWord(heads.filter((t) => ruleMatches(now, t)).length) : '—';
         this.shown = this.sig(this.rulesDlg);
+      };
+      // #571: the text of a rule deleted meanwhile is dropped (to be kept as a conflict).
+      text.addEventListener('change', commit);
+      // Text put back after a collaborator's change drew the row again (refresh) is no typing for the browser –
+      // no `change` would come and it would be lost when the field is left (#572).
+      text.addEventListener('blur', () => {
+        if (!this.drawing && text.value !== text.dataset.saved) commit();
       });
       const up = btn('btn icon-only', '↑', `Posunout pravidlo ${i + 1} výš`);
       up.dataset.focus = `u:${r.id}`;
@@ -301,7 +310,9 @@ export class ScriptColorsView {
       row.append(sw, field, text, count, up, down, del);
       return row;
     });
+    this.drawing = true;
     this.rulesList.replaceChildren(...(rows.length ? rows : [h('p', 'muted', 'Zatím žádné pravidlo. Například: Denní doba obsahuje NOC → tmavě modrá.')]));
+    this.drawing = false;
     const add = this.rulesDlg.querySelector<HTMLButtonElement>('[data-add]');
     if (add) add.disabled = ro;
     this.shown = this.sig(this.rulesDlg);

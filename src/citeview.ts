@@ -175,9 +175,16 @@ export class CiteMarks {
     const quote = (c?.quote ?? anchor?.quote ?? '').trim();
     pickSource(this.host.project(), { edit: !!c, quote, ref: c?.ref, locator: c?.locator }, (r) => {
       this.dlg = null;
-      if (r) {
-        if (c) this.host.step((q) => updateCite(q, c.id, { ref: r.ref, locator: r.locator }));
-        else if (anchor) this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));
+      // The project as it is now (#575): the source, the citation or its paragraph may be gone since the dialog opened.
+      const p = this.host.project();
+      if (r && !refById(p, r.ref)) this.host.say('Zdroj mezitím někdo smazal – citace se nezměnila.');
+      else if (r && c) {
+        if (!researchOf(p).cites.some((x) => x.id === c.id)) this.host.say('Citaci mezitím někdo odstranil – nic se nezměnilo.');
+        // Only what was changed here: the other field may be a collaborator's.
+        else this.host.step((q) => updateCite(q, c.id, { ...(r.ref !== c.ref ? { ref: r.ref } : {}), ...(r.locator !== (c.locator ?? '') ? { locator: r.locator } : {}) }));
+      } else if (r && anchor) {
+        if (!this.host.editor.getBlocks().some((b) => b.id === anchor.blockId)) this.host.say('Odstavec, ke kterému citace patří, mezitím někdo smazal – citace se nevložila.');
+        else this.host.step((q) => !!addCite(q, anchor, r.ref, r.locator || undefined));
       }
       this.host.editor.restoreCaret();
     }, (d) => (this.dlg = d));

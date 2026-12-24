@@ -218,9 +218,10 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
         const sel = roleSelect(p.role, `Role – ${p.email}`);
         sel.addEventListener('change', async () => {
           let gone = false as boolean;
+          const to = sel.value as PersonRole; // as chosen now, not when the server answers
           const ok = await write((now) => {
             gone = !now.some((q) => q.email === p.email);
-            return withRole(now, p.email, sel.value as PersonRole);
+            return withRole(now, p.email, to);
           });
           if (ok && gone) say.textContent = `${p.email} mezitím ze seznamu odebral někdo jiný.`;
         });
@@ -289,7 +290,9 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     const role = roleSelect('editor', 'Role nového člověka');
     const go = btn('btn', 'Přidat');
     const doAdd = async () => {
-      const email = normEmail(input.value);
+      const typed = input.value;
+      const email = normEmail(typed);
+      const as = role.value as PersonRole; // as chosen now, not when the server answers
       if (!fresh) return void (await write((now) => now)); // says why
       const why = addError(list, email, opts.ownEmails);
       if (why) {
@@ -300,10 +303,11 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       let late = null as string | null;
       const ok = await write((now) => {
         late = addError(now, email, opts.ownEmails);
-        return late ? now : withPerson(now, email, role.value as PersonRole);
+        return late ? now : withPerson(now, email, as);
       });
       if (!ok) return;
       if (late) return void (say.textContent = late);
+      if (input.value !== typed) return; // the next e-mail is being written already
       input.value = '';
       input.focus();
     };
