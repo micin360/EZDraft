@@ -483,6 +483,8 @@ const xmlOf = (nums: string[]) =>
   same('a right contact whose last line is a date', { ...full, contactR: 'Agentura\n1. 2. 2026', draftDate: '' });
   same('a date alone', { ...full, contactR: '', draftDate: 'prosinec 2026' });
   same('a credit in other words', { ...full, credit: 'Napsala a nakreslila' });
+  same('…and no subtitle: known by the empty lines above it', { ...full, subtitle: '', credit: 'Napsala a nakreslila', source: '' });
+  same('the title moved up, no credit: the first line is the title', { title: 'Dům', credit: '', source: 'Podle povídky', contact: names(36, 'Řádek') });
   same('a subtitle that starts like a credit or a source', { ...full, subtitle: 'Podle skutečných událostí' });
   same('no title', { ...full, title: '' });
   same('a long contact, the title moved up', { ...full, contact: names(25, 'Řádek') });
