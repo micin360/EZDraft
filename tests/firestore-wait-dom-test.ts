@@ -1,7 +1,8 @@
 // #597 (D-208): the server refuses (the daily limit), is silent, answers after 15 s, or the device is offline – the
 // real Projects page and CloudController over the in-memory Firestore. Every action ends or says what it waits
-// for; what „failed“ never goes through later. The app's times run 100× faster here (20 s = 200 ms).
+// for; what „failed“ never goes through later. The suite moves the clock itself (./clock): no time depends on the machine.
 import './dom-setup';
+import { startClock } from './clock';
 import 'fake-indexeddb/auto';
 import * as Y from 'yjs';
 import { afterTxGet, answer, asked, asking, docGate, auth, bytes, commitHook, held, memory, net, reads, rules, store, unavailable } from './fakes/firebase';
@@ -15,19 +16,16 @@ const eq = (name: string, a: unknown, b: unknown) => {
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
-const real = globalThis.setTimeout;
-const fast = ((f: () => void, ms = 0, ...a: unknown[]) => real(f, ms >= 200 ? ms / 100 : ms, ...a)) as typeof setTimeout;
+const clock = startClock();
+const { go } = clock;
 const alerts: string[] = [];
 for (const t of [globalThis, window] as unknown as Record<string, unknown>[]) {
-  t.setTimeout = fast;
-  t.clearTimeout = globalThis.clearTimeout;
   t.alert = (m: unknown) => void alerts.push(String(m));
   t.confirm = () => true;
 }
 for (const k of Object.getOwnPropertyNames(window).filter((x) => /^(indexedDB|IDB)/.test(x))) (globalThis as unknown as Record<string, unknown>)[k] = (window as unknown as Record<string, unknown>)[k];
 /** `s` seconds of the app. */
-/** `secs(1)` = what is under way settles: longer, so a slow machine makes it too. */
-const secs = (s: number) => new Promise<void>((r) => real(r, s === 1 ? 40 : s * 10));
+const secs = (s: number) => clock.advance(s * 1000);
 const until = async (f: () => unknown, s = 60) => {
   for (let i = 0; i < s * 2 && !f(); i++) await secs(0.5);
   return !!f();
@@ -129,11 +127,11 @@ const ALL = ['Podle e-mailu', 'Pozvání', 'Přes odkaz'];
 // ------------------------------------------------------------------ the Projects page
 {
   reset();
-  await hub.show();
+  await go(hub.show());
   eq('page: the server answers – everything, nothing said', [cards(), note(), asking.size], [ALL, '', 0]);
   hub.hide();
   const n = reads.list;
-  await hub.show();
+  await go(hub.show());
   eq('page: four questions per look (three for the projects, one for the invitations)', reads.list - n, 4);
   hub.hide();
 }
@@ -190,7 +188,7 @@ for (const full of [false, true]) {
   eq(`page left while waiting, ${mem}: nothing asked any more`, [asking.size, reads.list - n], [0, 0]);
   // Offline: nothing asked; back online asked by itself.
   reset();
-  if (full) await putDoc({ key: shareKey(ME.uid, LINKED), info: { info: { id: LINKED, title: 'Přes odkaz', owner: 'uX', ownerName: 'Ota', ownerEmail: '', link: 'edit', updatedAt: 1, people: [], member: null }, role: 'editor' } });
+  if (full) await go(putDoc({ key: shareKey(ME.uid, LINKED), info: { info: { id: LINKED, title: 'Přes odkaz', owner: 'uX', ownerName: 'Ota', ownerEmail: '', link: 'edit', updatedAt: 1, people: [], member: null }, role: 'editor' } }));
   network(false);
   n = reads.list;
   void hub.show();
@@ -200,7 +198,7 @@ for (const full of [false, true]) {
   await secs(2);
   eq(`page, back online, ${mem}: filled by itself`, [cards(), note()], [ALL, '']);
   hub.hide();
-  await db.docs.clear();
+  await go(db.docs.clear());
 }
 // The project of an accepted invitation can't be read after the lists were: never silently missing.
 {
@@ -218,28 +216,27 @@ for (const full of [false, true]) {
 
 // ------------------------------------------------------------------ actions
 type How = 'refuse' | 'silent' | 'late' | 'offline';
-/** Runs `act` with the server so; how long until something was said, what was said at the end. */
+/** Runs `act` with the server so; how long until something was said (`soon`: 2 s at most), what was said at the end. */
 async function run(how: How, act: () => Promise<unknown>) {
   alerts.length = 0;
   net.how = how === 'refuse' ? 'refuse' : how === 'offline' ? 'ok' : 'silent';
   if (how === 'offline') network(false);
-  const t0 = Date.now();
-  let first = 0;
+  const t0 = clock.now();
+  let first = -1;
   let ended = false;
   let error = '';
   let shown = '';
   const p = act().then(() => undefined, (e: unknown) => void (error = e instanceof Error ? e.message : String(e))).then(() => (ended = true));
-  const later = how === 'late' ? real(answer, 150) : undefined;
-  while (!ended && Date.now() - t0 < 3_000) {
-    if (!first && (says() || alerts.length)) first = Date.now() - t0;
+  const later = how === 'late' ? setTimeout(answer, 15_000) : undefined;
+  const look = () => {
+    if (first < 0 && (says() || alerts.length)) first = clock.now() - t0;
     shown ||= says();
-    await new Promise<void>((r) => real(r, 2));
-  }
-  await p;
+  };
+  await go(p, look, 300_000).catch((e: Error) => void (error = e.message)); // never ended: `ended` stays false
   clearTimeout(later);
-  const took = (Date.now() - t0) / 10;
+  const took = (clock.now() - t0) / 1000;
   if (how === 'offline') network(true);
-  return { ended, took, shown, said: error || alerts.join('\n'), left: says(), soon: !first ? took < 5 : first / 10 < 5 };
+  return { ended, took, shown, said: error || alerts.join('\n'), left: says(), soon: (first < 0 ? took : first / 1000) <= 2 };
 }
 
 const mine = () => [...store].filter(([k, d]) => /^projects\/[^/]+$/.test(k) && d.owner === ME.uid);
@@ -253,11 +250,11 @@ for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
     eq(`sharing on, ${how}: ended with why, not shared`, [r.ended, /zůstává nesdílený|jen s připojením/.test(r.said), how === 'offline' || LIMIT.test(r.said), open.share ?? null, r.soon, r.took < 25, r.left], [true, true, true, null, true, true, '']);
     answer();
     await secs(25);
-    eq(`sharing on, ${how}: nothing of it on the server or in the device, also once it answers`, [[...store.keys()].filter((k) => mine().some(([m]) => k.startsWith(m))), await db.docs.count()], [[], 0]);
-    await ctrl.startSharing();
+    eq(`sharing on, ${how}: nothing of it on the server or in the device, also once it answers`, [[...store.keys()].filter((k) => mine().some(([m]) => k.startsWith(m))), await go(db.docs.count())], [[], 0]);
+    await go(ctrl.startSharing());
     eq(`sharing on, ${how}: the next try makes one copy`, [mine().length, mine()[0]?.[0] === `projects/${open.share?.pid}`], [1, true]);
   }
-  await ctrl.stopSharing();
+  await go(ctrl.stopSharing());
   eq(`sharing on, ${how}: ended again`, [mine().length, open.share ?? null], [0, null]);
 }
 // Silent from each of the three writes on, answering only after the clean-up gave up too: the late write goes through.
@@ -290,9 +287,9 @@ for (const at of [1, 2, 3]) {
       eq(`late write ${at}: written after all (${there}) – the Projects page removes it`, [there, mine().length, [...store.keys()].some((k) => /\/state\//.test(k) && !k.includes('597'))], [1, 0, false]);
       hub.hide();
     } else {
-      await ctrl.startSharing();
+      await go(ctrl.startSharing());
       eq(`late write ${at}: written after all (${there}) – the next try leaves just its own copy`, [there, mine().length, mine()[0]?.[0] === `projects/${open.share?.pid}`], [1, 1, true]);
-      await ctrl.stopSharing();
+      await go(ctrl.stopSharing());
     }
   }
 }
@@ -301,11 +298,11 @@ for (const at of [1, 2, 3]) {
 for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
   for (const copy of [false, true]) {
     reset();
-    await db.docs.clear();
+    await go(db.docs.clear());
     open = newProject();
     if (copy) {
-      await ctrl.openCloud(LINKED);
-      await ctrl.leave();
+      await go(ctrl.openCloud(LINKED));
+      await go(ctrl.leave());
       open = newProject();
     }
     const r = await run(how, () => ctrl.openCloud(LINKED));
@@ -314,17 +311,25 @@ for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
     else if (how === 'late') eq('open, answers after 15 s: opened, said meanwhile', [opened, r.said, r.shown], [true, '', 'Otevírám sdílený projekt – čekám na server…']);
     else eq(`open, ${how}: ended with why`, [r.ended, opened, how === 'offline' ? /Jste offline/.test(r.said) : LIMIT.test(r.said) && /zatím v zařízení/.test(r.said), r.soon, r.took < 25, r.left], [true, false, true, true, true, '']);
     answer();
-    await ctrl.leave();
+    await go(ctrl.leave());
   }
 }
 // Leaving an open one never waits for the server.
 {
   reset();
-  await db.docs.clear();
-  await ctrl.openCloud(LINKED);
+  await go(db.docs.clear());
+  await go(ctrl.openCloud(LINKED));
   const r = await run('silent', () => ctrl.leave());
   eq('leaving the open project, silent: ends', [r.ended, r.took < 5], [true, true]);
   answer();
+  // Another one opened from it: the time of leaving it counts too.
+  await go(db.docs.clear());
+  open = newProject();
+  await go(ctrl.openCloud(LINKED));
+  const o = await run('silent', () => ctrl.openCloud(BY_MAIL));
+  eq('another project opened from an open one, silent: said within 2 s, ended with why', [o.soon, o.shown, o.ended, LIMIT.test(o.said), o.took < 25, o.left], [true, 'Otevírám sdílený projekt – čekám na server…', true, true, true, '']);
+  answer();
+  await go(ctrl.leave());
 }
 
 // Invitations, leaving a project, ending sharing, people
@@ -345,24 +350,24 @@ for (const [name, act, done] of answers) {
 }
 for (const how of ['refuse', 'silent', 'late', 'offline'] as How[]) {
   reset();
-  await db.docs.clear();
+  await go(db.docs.clear());
   open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
-  await ctrl.startSharing();
+  await go(ctrl.startSharing());
   const r = await run(how, () => ctrl.stopSharing());
   if (how === 'late') eq('sharing off, answers after 15 s: ended, said meanwhile', [mine().length, open.share ?? null, /Ukončuji/.test(r.shown)], [0, null, true]);
   else {
     eq(`sharing off, ${how}: ended with why, still shared`, [r.ended, how === 'offline' ? /jen s připojením/.test(r.said) : LIMIT.test(r.said), !!open.share, r.soon, r.took < 25], [true, true, true, true, true]);
     answer();
     await secs(5);
-    await ctrl.stopSharing();
+    await go(ctrl.stopSharing());
     eq(`sharing off, ${how}: ended once it answers`, [mine().length, open.share ?? null], [0, null]);
   }
 }
 for (const how of ['refuse', 'silent', 'late'] as How[]) {
   reset();
-  await db.docs.clear();
+  await go(db.docs.clear());
   open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
-  await ctrl.startSharing();
+  await go(ctrl.startSharing());
   await until(() => !/Zjišťuji/.test(dlg.textContent ?? ''));
   const add = async (label: string, email?: string) => {
     if (email) dlg.querySelector<HTMLInputElement>('.people-input')!.value = email;
@@ -401,7 +406,7 @@ for (const how of ['refuse', 'silent', 'late'] as How[]) {
     await secs(2);
     eq(`link, ${how}: not switched on later`, mine()[0]?.[1].link, 'off');
   }
-  await ctrl.stopSharing();
+  await go(ctrl.stopSharing());
 }
 
 // Found by the independent check (G4)
@@ -465,28 +470,26 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   const p = ctrl.answerInvite(INVITED, 'joined').then(() => '', (e: Error) => e.message);
   await secs(1);
   held.release();
-  eq('invitation, sent twice and refused then: not confirmed, never „už neplatí“', /včas nepotvrdil/.test(await p), true);
+  eq('invitation, sent twice and refused then: not confirmed, never „už neplatí“', /včas nepotvrdil/.test(await go(p)), true);
   commitHook.fn = null;
 }
 {
   // A colleague's open project that could not be left: it stays as it is on the screen, said that it isn't connected.
   reset();
-  await db.docs.clear();
+  await go(db.docs.clear());
   for (const how of ['refuse', 'silent'] as const) {
-    await ctrl.openCloud(BY_MAIL);
-    const r = await run(how, async () => {
-      const p = ctrl.leaveShared(BY_MAIL);
-      p.catch(() => undefined); // awaited below
-      await secs(3);
-      open.blocks.push({ id: 'typed', type: 'action', text: 'Psáno mezitím.' });
-      await p;
+    await go(ctrl.openCloud(BY_MAIL));
+    const r = await run(how, () => {
+      setTimeout(() => open.blocks.push({ id: 'typed', type: 'action', text: 'Psáno mezitím.' }), 3000);
+      return ctrl.leaveShared(BY_MAIL);
     });
+    await secs(3); // refused: it ended before
     answer();
     await secs(30);
     eq(`open project not left, ${how}: said why and that it isn't connected, what was typed stays`, [(how === 'refuse' ? LIMIT : /včas nepotvrdil/).test(r.said), /odpojený/.test(r.said), open.blocks.some((b) => b.id === 'typed'), locked, ctrl.active], [true, true, true, false, false]);
   }
   // Something else opened meanwhile: that stays.
-  await ctrl.openCloud(BY_MAIL);
+  await go(ctrl.openCloud(BY_MAIL));
   net.how = 'silent';
   const end = ctrl.leaveShared(BY_MAIL).catch(() => undefined);
   await secs(3);
@@ -494,16 +497,16 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   await secs(10);
   net.how = 'ok';
   answer();
-  await other;
-  await end;
+  await go(other);
+  await go(end);
   await secs(5);
   eq('project being left, another one opened meanwhile: that one stays', [ctrl.active, ctrl.info?.pid, locked], [true, LINKED, false]);
-  await ctrl.leave();
+  await go(ctrl.leave());
   // Left: what is shown can be edited (and saved as an own copy).
   reset();
-  await db.docs.clear();
-  await ctrl.openCloud(BY_MAIL);
-  await ctrl.leaveShared(BY_MAIL);
+  await go(db.docs.clear());
+  await go(ctrl.openCloud(BY_MAIL));
+  await go(ctrl.leaveShared(BY_MAIL));
   eq('project left: not locked', [locked, ctrl.active], [false, false]);
   // The connection lost after each of its two writes: refused when sent again.
   for (const at of [1, 2]) {
@@ -518,7 +521,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     const p = ctrl.leaveShared(BY_MAIL).then(() => '', (e: Error) => e.message);
     await secs(1);
     if (at === 1) held.release();
-    const said = await p;
+    const said = await go(p);
     commitHook.fn = null;
     afterTxGet.fn = null;
     if (at === 1) eq('leaving, the first write sent twice: goes on, left', [said, (store.get(`teams/${BY_MAIL}`)!.joined as string[]).includes(ME.email)], ['', false]);
@@ -572,7 +575,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
 {
   // The device's storage full: the unfinished copy is removed all the same.
   reset();
-  await db.docs.clear();
+  await go(db.docs.clear());
   open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
   const set = localStorage.setItem;
   localStorage.setItem = () => {
@@ -580,20 +583,20 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   };
   let k = 0;
   commitHook.fn = () => (++k === 3 ? 'denied' : 'ok');
-  await ctrl.startSharing();
+  await go(ctrl.startSharing());
   commitHook.fn = null;
   eq('sharing failed with the storage full: nothing left on the server', [open.share ?? null, await until(() => !mine().length)], [null, true]);
   localStorage.setItem = set;
   // Remembered while a write could still come, forgotten after it.
   reset();
   commitHook.fn = () => 'denied';
-  await ctrl.startSharing();
+  await go(ctrl.startSharing());
   commitHook.fn = null;
   await secs(2);
   const kept = abandoned(ME.uid).size > 0;
   const now = Date.now;
   Date.now = () => now() + 11 * 60_000;
-  await hub.show();
+  await go(hub.show());
   hub.hide();
   Date.now = now;
   eq('a failed sharing: remembered for ten minutes, then forgotten', [kept, abandoned(ME.uid).size], [true, 0]);
@@ -601,10 +604,10 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
 {
   // People: the server silent only from the second read on; the dialog closed meanwhile.
   reset();
-  await db.docs.clear();
+  await go(db.docs.clear());
   alerts.length = 0;
   open = newProject([{ id: 'm1', type: 'action', text: 'Moje.' }]);
-  await ctrl.startSharing();
+  await go(ctrl.startSharing());
   await until(() => !/Zjišťuji/.test(dlg.textContent ?? ''));
   afterTxGet.fn = () => {
     afterTxGet.fn = null;
@@ -618,7 +621,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   answer();
   await secs(2);
   eq('person added, silent from the second read: said though the dialog is closed, never written later', [/včas nepotvrdil/.test(alerts.join()), store.has(`teams/${open.share?.pid}`)], [true, false]);
-  await ctrl.stopSharing();
+  await go(ctrl.stopSharing());
 }
 {
   // The SDK busy with something else: what the device remembers comes only after the first word.
@@ -630,7 +633,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   const told: unknown[] = [];
   const end = new AbortController();
   const list = askLists(F as never, [{ q: {} as never }], async ([d]) => d as unknown[], { signal: end.signal, told: (l, why) => void told.push([l.length, why]) });
-  await list;
+  await go(list);
   on({ docs: [1], metadata: { fromCache: true } });
   await secs(1);
   on({ docs: [1, 2], metadata: { fromCache: false } });
@@ -639,7 +642,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   told.length = 0;
   const other = askLists(F as never, [{ q: {} as never }], async ([d]) => d as unknown[], { signal: end.signal, told: (l, why) => void told.push([l.length, why]) });
   err(Object.assign(new Error('x'), { code: 'internal' }));
-  await other;
+  await go(other);
   eq('list: another failure – not taken for the limit nor waited for', [told, stopped], [[[0, 'failed']], 2]);
 }
 
