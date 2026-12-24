@@ -61,7 +61,7 @@ import {
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyCopyKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
-import { syncQueue } from '../local/syncqueue';
+import { LIMIT, syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
@@ -986,7 +986,7 @@ export class CloudController {
   /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
   localEdit() {
     if (!this.canSend) return;
-    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
   }
 
   /** Anything in the project changed. */
@@ -995,7 +995,7 @@ export class CloudController {
     clearTimeout(this.dataTimer);
     this.dataTimer = window.setTimeout(() => {
       if (!this.canSend) return;
-      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+      this.session?.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
       this.session?.pushData(this.host.project());
     }, 150);
   }
@@ -1074,7 +1074,7 @@ export class CloudController {
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
-          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+          s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
           s.pushData(this.host.project());
         }
         // Incoming: read and shown also while the session is still being opened.
@@ -1231,7 +1231,7 @@ export class CloudController {
     // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
     // or older than the shared one – never send it.
     if (this.canSend) {
-      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+      s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.(), () => this.host.project().alts);
       s.pushData(this.host.project());
       // Joined again later (the end of the sharing failed, the network): only what is typed until then is new (D-203)
       // – never when a colleague's change arrived that isn't shown here yet.
@@ -2092,6 +2092,8 @@ export class CloudController {
 
   /** Edits of the open shared project this device has not sent yet (this account's, #559). */
   private unsentHere = 0;
+  /** … because the cloud's daily limit is most likely used up (#649). */
+  private limitHere = false;
   private unsentTimer = 0;
 
   /** Counts them again (shortly after the queue changed; one local query) and shows the status when it changed. */
@@ -2100,8 +2102,11 @@ export class CloudController {
     this.unsentTimer = window.setTimeout(async () => {
       const pid = this.info && !this.info.local ? this.info.pid : null;
       const n = pid ? await this.unsentFor(pid).catch(() => 0) : 0;
-      if ((this.info && !this.info.local ? this.info.pid : null) !== pid || n === this.unsentHere) return;
+      if ((this.info && !this.info.local ? this.info.pid : null) !== pid) return;
+      const limit = !!pid && n > 0 && syncQueue.refusedAs('yjs', pid) === LIMIT;
+      if (n === this.unsentHere && limit === this.limitHere) return;
       this.unsentHere = n;
+      this.limitHere = limit;
       this.renderStatus();
     }, 250);
   }
@@ -2111,6 +2116,7 @@ export class CloudController {
     if (!this.info) {
       el.hidden = true;
       this.unsentHere = 0;
+      this.limitHere = false;
       return;
     }
     const role = this.info.role === 'viewer' || this.session?.noAccess ? 'jen pro čtení' : this.info.role === 'owner' ? 'sdílíte' : 'úpravy';
@@ -2124,7 +2130,7 @@ export class CloudController {
         ? n
           ? this.info.role === 'viewer' || this.session?.noAccess
             ? `neodesláno – ${waits} (vidíte ${n === 1 ? 'ji jen vy, odešle' : 'je jen vy, odešlou'} se, až budete mít právo úprav)`
-            : waits
+            : waits + (this.limitHere ? ' (nejspíš je vyčerpaný denní limit cloudu)' : '')
           : 'synchronizováno'
         : this.status === 'offline'
           ? 'offline – změny se odešlou po připojení'
@@ -2132,7 +2138,7 @@ export class CloudController {
     el.hidden = false;
     el.textContent = `👥 ${where} · ${role} · ${st}`;
     el.title = this.statusDetail;
-    el.dataset.state = this.status;
+    el.dataset.state = this.status === 'online' && this.limitHere ? 'offline' : this.status; // (its warning colour)
   }
 
   /** Items for the "Soubor" menu. */

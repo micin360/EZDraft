@@ -38,7 +38,10 @@ const FIELD = 'input:not([type="checkbox"]):not([type="button"]), textarea, sele
 const FOCUSABLE = 'input, textarea, select, button, a[href], [tabindex]:not([tabindex="-1"])';
 
 // A press of the mouse (a finger) in progress: its click comes after the release – nothing is drawn under it (#486).
-let pressed = false;
+let pointer = false;
+// The space bar presses a button (a check box) too: its click comes when the key is released (#653).
+let space = false;
+const pressed = () => pointer || space;
 let after: (() => void)[] = [];
 /**
  * The field the focus is just leaving (#636): a browser sends its `change` and `blur` while nothing has the focus
@@ -48,16 +51,28 @@ let after: (() => void)[] = [];
 let leaving: Element | null = null;
 const nowhere = () => !document.activeElement || document.activeElement === document.body;
 if (typeof document !== 'undefined') {
-  document.addEventListener('pointerdown', () => (pressed = true), true);
+  document.addEventListener('pointerdown', () => (pointer = true), true);
   const released = () => {
-    pressed = false;
+    // (What finds the other one still pressed waits again.)
     const list = after;
     after = [];
     // The click is dispatched right after the release, before any timer.
     if (list.length) setTimeout(() => list.forEach((f) => f()), 0);
   };
-  document.addEventListener('pointerup', released, true);
-  document.addEventListener('pointercancel', released, true);
+  const up = () => {
+    pointer = false;
+    released();
+  };
+  document.addEventListener('pointerup', up, true);
+  document.addEventListener('pointercancel', up, true);
+  document.addEventListener('keydown', (e) => e.key === ' ' && e.target instanceof HTMLElement && e.target.matches('button, input[type="checkbox"]') && (space = true), true);
+  const spaceUp = () => {
+    if (!space) return;
+    space = false;
+    released();
+  };
+  document.addEventListener('keyup', (e) => (e.key === ' ' || e.code === 'Space') && spaceUp(), true);
+  window.addEventListener('blur', spaceUp);
   const leave = (e: Event) => {
     const el = e.target;
     if (!(el instanceof HTMLElement) || !el.matches(FIELD) || !nowhere()) return;
@@ -74,9 +89,9 @@ export const leavingField = (root: Element): boolean => !!leaving && nowhere() &
 
 /** Runs `draw` now, or after the click in progress and the menu it opened: neither loses its button (#486, #636). */
 export function afterClick(draw: () => void): void {
-  if (pressed) after.push(() => afterClick(draw));
+  if (pressed()) after.push(() => afterClick(draw));
   // (A menu closed by a press beside it: that click counts too.)
-  else afterMenu(() => (pressed ? void after.push(() => afterClick(draw)) : draw()));
+  else afterMenu(() => (pressed() ? void after.push(() => afterClick(draw)) : draw()));
 }
 
 const waiting = new WeakSet<Element>();
@@ -197,7 +212,7 @@ export class LeftBehind {
   private leave(from: HTMLElement, field: Element | null, within: boolean): boolean {
     const g = this.gone.get(from);
     if (!g) return false;
-    if (pressed) {
+    if (pressed()) {
       after.push(() => this.leave(from, field, within));
       return false;
     }
