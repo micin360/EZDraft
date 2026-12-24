@@ -262,6 +262,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       if (!deps.pdfPages) throw new ImportError('PDF tu teď nejde načíst.');
       const pages = await deps.pdfPages(src.bytes);
       const r = layoutToScript(pdfLines(pages));
+      if (r.numbersNote) notes.push(r.numbersNote);
       if (!r.blocks.length) throw new ImportError('V PDF není žádný text – je to nejspíš sken (obrázky stránek). Text ze skenu import nerozpozná.');
       if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`);
       return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout: true, modes: false, revisions: null, scriptNotes: [] };
@@ -271,6 +272,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const layout = mode === 'layout' || (mode === 'auto' && d.laidOut);
       if (layout) {
         const r = layoutToScript(d.lines);
+        if (r.numbersNote) notes.push(r.numbersNote);
         return { format, meta: r.meta, ...finishMarked(r.blocks, undefined, d.runs), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
       // Word's own formatting only (D-175): asterisks in its text stay text.
@@ -288,6 +290,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const layout = mode === 'layout' || (mode === 'auto' && looksLaidOut(lines));
       if (layout) {
         const r = layoutToScript(lines);
+        if (r.numbersNote) notes.push(r.numbersNote);
         if (r.dropped) notes.push(`${plural(r.dropped, 'řádek stránky vynechán', 'řádky stránek vynechány', 'řádků stránek vynecháno')} (čísla stran, MORE, CONTINUED).`);
         return { format, meta: r.meta, blocks: finish(r.blocks), sceneLock: r.sceneLock, notes, layout, modes: true, revisions: null, scriptNotes: [] };
       }
@@ -336,7 +339,8 @@ export function applyImported(p: Project, extra: { revisions: RevisionState | nu
       .map((n): ScriptNote => {
         const t = text.get(n.blockId)!;
         const start = Math.min(n.start ?? 0, t.length);
-        const end = Math.min(n.end ?? t.length, t.length, start + 500);
+        // The start of a long element; a part the file marks as a whole (up to a page of text).
+        const end = Math.min(n.end ?? t.length, t.length, start + (n.end === undefined ? 500 : 3000));
         return { id: uid(), blockId: n.blockId, start, end, quote: t.slice(start, end), tag: n.tag ?? '', text: n.text, author: n.author || author || 'Import', created: n.created ?? created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
       });
   }

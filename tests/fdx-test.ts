@@ -105,11 +105,14 @@ const xmlOf = (nums: string[]) =>
 {
   const doc = (nums: (string | null)[]) =>
     `<FinalDraft><Content>${nums.map((n, i) => `<Paragraph Type="Scene Heading"${n === null ? '' : ` Number="${n}"`}><Text>INT. ${i}</Text></Paragraph>`).join('')}</Content></FinalDraft>`;
-  const some = parseFdx(doc(['1', null, '3']));
-  eq('some numbered: not locked', [some.sceneLock, some.numbered, some.scenes], [null, 2, 3]);
-  eq('some numbered: told', importNote(some), 'Čísla scén ze souboru mělo 2 z 3 scén – čísla nejsou zamčená, scény se číslují 1, 2, 3 …');
-  const dup = parseFdx(doc(['1', '1']));
-  eq('duplicate numbers: not locked, told', [dup.sceneLock, importNote(dup)?.includes('opakovala')], [null, true]);
+  const labels = (p: ReturnType<typeof parseFdx>) => [...sceneLabels(p.blocks, p.sceneLock ?? undefined).values()];
+  const some = parseFdx(doc(['5', null, '7', null, null]));
+  eq('some numbered: the numbers of the file stay, the others follow the scene before (#604)', [labels(some), some.numbered, some.scenes], [['5', '5A', '7', '7A', '7B'], 2, 5]);
+  eq('some numbered: told how many are missing', importNote(some), 'Číslo v souboru nemají 3 z 5 scén – čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A).');
+  const gap = parseFdx(doc(['1', null, '3']));
+  eq('some numbered as they would be anyway: not locked, told', [gap.sceneLock, labels(gap), importNote(gap)], [null, ['1', '2', '3'], 'Číslo v souboru nemá 1 z 3 scén – scény se číslují 1, 2, 3 ….']);
+  const dup = parseFdx(doc(['1', '1', '4']));
+  eq('duplicate numbers: the first keeps it, told', [labels(dup), importNote(dup)?.includes('(z toho 1 má číslo, které už má jiná scéna)')], [['1', '1A', '4'], true]);
   eq('letters kept (12A, A1)', Object.values(parseFdx(doc(['12', '12A', 'A13'])).sceneLock?.numbers ?? {}), ['12', '12A', 'A13']);
   // Production numbers only (PM 2026-12-17): plain 1 … N in order is used, not locked.
   const plain = parseFdx(doc(['1', '2', '3']));
@@ -295,6 +298,11 @@ const xmlOf = (nums: string[]) =>
   eq('a type that is a tag: the tag, not in the text', ['Character', 'postava', 'DIALOGUE', 'Structure', 'constructor'].map((t) => { const n = first(one(`Name="" Type="${t}"`, 'x')); return [n?.tag ?? null, n?.text]; }), [['tcharacter', 'x'], ['tcharacter', 'x'], ['tdialog', 'x'], ['tstructure', 'x'], [null, 'Typ: constructor\nx']]);
   eq('a name without a text is a note', first(one('Name="Delší" Type=""', ''))?.text, 'Delší');
   const empty = one('Name="" Type="" Color="#FFFF00000000"', '  ');
+  const spaced = one('', ` ${'ž'.repeat(FDX_NOTE_CHARS + 2_000)}`);
+  eq('a long note with spaces around: cut and said', [first(spaced)?.text.length, spaced.noteLoss?.cut], [FDX_NOTE_CHARS, 1]);
+  const named = one(`Name="${'n'.repeat(FDX_NOTE_CHARS + 1)}"`, 'x');
+  eq('a name over the limit: cut and said', [first(named)?.text.length, named.noteLoss?.cut], [FDX_NOTE_CHARS, 1]);
+  eq('the name stays first when the text starts with it', first(one('Name="Ahoj" Type="Joke"', 'Ahoj', 'víc'))?.text, 'Ahoj\nTyp: Joke\nvíc');
   eq('an empty note is left out, not counted, nothing said', [empty.scriptNotes, importNote(empty)], [undefined, null]);
   const typed = one('Name="" Type="Joke"', '');
   eq('only a type: left out and said', [typed.scriptNotes, importNote(typed)], [undefined, '1 poznámka ScriptNotes bez textu i názvu (jen typ) je vynechaná.']);
@@ -329,6 +337,12 @@ const xmlOf = (nums: string[]) =>
   const only = parseFdx(file('', `<ScriptNotes>${note('', 'sama')}</ScriptNotes>`));
   eq('a file of notes only: an empty element holds them', [shape(only.blocks), by(only)], [[['action', '']], [['', 'sama']]]);
 
+  const br = parseFdx(file('<Paragraph Type="Scene Heading"><Text>INT. A\n\nDEN</Text></Paragraph><Paragraph Type="Action"><Text>Ticho.</Text></Paragraph>', `<ScriptNotes>${note('Range="5,14"', 'x')}</ScriptNotes>`));
+  eq('a range from a heading with joined line breaks: the whole heading', [by(br)[0][0], part(br)[0]], ['INT. A DEN', null]);
+  const crowd = parseFdx(file('<ScriptNote/>'.repeat(200_000) + `<Paragraph><DualDialogue>${'<ScriptNote/>'.repeat(200_000)}</DualDialogue></Paragraph><Paragraph><Text>a</Text></Paragraph>`));
+  eq('hundreds of thousands of empty notes: the file is read', [crowd.blocks.length, crowd.scriptNotes], [1, undefined]);
+  eq('the export writes no notes', toFdx(emptyMeta(), p.blocks).includes('ScriptNote'), false);
+
   // A hostile file: counted and cut, never refused for its notes, quickly.
   const t0 = cpuMs();
   const many = parseFdx(file('<Paragraph/>'.repeat(20_000) + `<Paragraph><Text>a</Text>${note('', 'x').repeat(FDX_NOTES_MAX - 1)}</Paragraph>`, `<ScriptNotes>${note('Range="0,999999999"', 'y').repeat(3)}</ScriptNotes>`));
@@ -351,11 +365,24 @@ const xmlOf = (nums: string[]) =>
   eq('a date and a contact above the credit are no title', tp(['Right', '17. 12. 2026'], ['Left', 'olga@example.com'], [C, 'Mlýn'], [C, 'Napsala'], [C, 'Olga']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga', draftDate: '17. 12. 2026', contact: 'olga@example.com' });
   eq('a heading „Scénář“ above the title is not the credit of it', tp([C, 'SCÉNÁŘ'], [C, 'Mlýn'], [C, 'Napsala'], [C, 'Olga']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga' });
   eq('two authors on their own lines', tp([C, 'Mlýn'], [C, 'by'], [C, 'Olga'], [C, '&'], [C, 'Ivo'], [C, 'Podle hry']), { title: 'Mlýn', credit: 'by', author: 'Olga & Ivo', source: 'Podle hry' });
-  // Without such a line, or without an author below it: as before.
+  eq('the name on the line of the credit', [tp([C, 'MLÝN'], [C, 'Díl 1 – „2:15“'], [C, 'Written by Olga Malá']), tp([C, 'Mlýn'], [C, 'by O. B. Malá'], ['Right', 'Verze 2']), tp([C, 'Mlýn'], [C, 'Napsala: Olga Malá'])], [
+    { title: 'MLÝN Díl 1 – „2:15“', credit: 'Written by', author: 'Olga Malá' },
+    { title: 'Mlýn', credit: 'by', author: 'O. B. Malá', draftDate: 'Verze 2' },
+    { title: 'Mlýn', credit: 'Napsala', author: 'Olga Malá' },
+  ]);
+  eq('a title with the word „by“ is no credit', [tp([C, 'By the Sea'], [C, 'Olga Malá']), tp([C, 'Vlak'], [C, 'by Night'], [C, 'Written by'], [C, 'Olga'])], [{ title: 'By the Sea', author: 'Olga Malá' }, { title: 'Vlak by Night', credit: 'Written by', author: 'Olga' }]);
+  eq('a corner text and a right one above the title are no title', tp(['Left', 'Studio Potok'], [C, 'Mlýn'], ['Right', 'Final'], [C, 'Napsala'], [C, 'Olga']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga', draftDate: 'Final', contact: 'Studio Potok' });
+  eq('a centred date above the credit is the draft date', tp([C, 'Mlýn'], [C, '17. 12. 2026'], [C, 'Napsala'], [C, 'Olga'], [C, 'Podle hry']), { title: 'Mlýn', credit: 'Napsala', author: 'Olga', source: 'Podle hry', draftDate: '17. 12. 2026' });
+  // Without such a line, or without an author at it: as before.
   eq('no credit line: the centred lines in order', tp([C, 'Mlýn'], [C, 'Olga Malá'], [C, 'Podle povídky'], ['Right', 'Verze 2']), { title: 'Mlýn', author: 'Olga Malá', source: 'Podle povídky', draftDate: 'Verze 2' });
-  eq('the credit with the name on one line: as before', tp([C, 'Mlýn'], [C, 'Napsala Olga Malá']), { title: 'Mlýn', credit: 'Napsala Olga Malá' });
   eq('a credit with no author below: as before', tp([C, 'Mlýn'], [C, 'Olga Malá'], [C, 'scénář'], ['Left', 'olga@example.com']), { title: 'Mlýn', author: 'Olga Malá', source: 'scénář', contact: 'olga@example.com' });
-  eq('a title that is a word of a credit', tp([C, 'Play'], [C, 'by'], [C, 'Olga']), { title: 'Play', credit: 'by', author: 'Olga' });
+  eq('the kind of the work under the author', tp([C, 'Mlýn'], [C, 'Olga Malá'], [C, 'Scénář'], [C, '2026']), { title: 'Mlýn', author: 'Olga Malá', source: 'Scénář 2026' });
+  const back = (m: Partial<ReturnType<typeof emptyMeta>>) => parseFdx(toFdx({ ...emptyMeta(), ...m }, [{ id: 's', type: 'scene', text: 'INT. A' }])).meta;
+  eq('our own export without an author: the contact and the date stay', [back({ title: 'Mlýn', contact: 'Agentura Potok\nPraha' }), back({ title: 'Mlýn', draftDate: 'prosinec 2026' })], [
+    { title: 'Mlýn', credit: 'Scénář', contact: 'Agentura Potok\nPraha' },
+    { title: 'Mlýn', credit: 'Scénář', draftDate: 'prosinec 2026' },
+  ]);
+  eq('a title that is a word of a credit', [tp([C, 'Play'], [C, 'by'], [C, 'Olga']), tp([C, 'Autorka'], [C, 'Napsala'], [C, 'Olga'])], [{ title: 'Play', credit: 'by', author: 'Olga' }, { title: 'Autorka', credit: 'Napsala', author: 'Olga' }]);
 }
 
 // ---- export settings (#335, D-162): Courier Final Draft 12 pt, the standard tab stops, still readable back

@@ -68,6 +68,8 @@ export interface ParsedFdx {
   sceneLock: SceneLock | null;
   /** Every scene was numbered 1, 2, … N in order: the same numbers come out unlocked, nothing to say. */
   plainNumbers?: boolean;
+  /** What to say about the scene numbers (some missing or repeated), else null. */
+  numbersNote?: string | null;
   /** Scenes with a number in the file (shown when not all had one). */
   numbered: number;
   scenes: number;
@@ -375,20 +377,31 @@ function noteTime(s: string | undefined): string | undefined {
 const noteColored = (c = ''): boolean => /^#[0-9a-f]+$/i.test(c) && !/^#(0+|f+)$/i.test(c);
 
 /** The lines of a note, read only as far as the limit (never megabytes joined, never a refused file). */
-function noteText(n: XNode): string {
+function noteText(n: XNode): { body: string; cut: boolean } {
+  // Read a bit more than is kept: what is cleaned away never makes a shortened note look whole.
+  const max = FDX_NOTE_CHARS * 2;
   const lines: string[] = [];
   let size = 0;
+  let cut = false;
   for (const p of kids(n, 'Paragraph')) {
+    if (size > max) {
+      cut = true;
+      break;
+    }
     let line = '';
     for (const c of p.children) {
       if (typeof c === 'string' || c.name !== 'Text') continue;
-      for (const t of c.children) if (typeof t === 'string' && line.length <= FDX_NOTE_CHARS) line += t.slice(0, FDX_NOTE_CHARS + 1);
+      for (const t of c.children) {
+        if (typeof t !== 'string') continue;
+        const room = max - line.length;
+        if (t.length > room) cut = true;
+        if (room > 0) line += t.slice(0, room);
+      }
     }
     lines.push(line);
     size += line.length + 1;
-    if (size > FDX_NOTE_CHARS * 2) break;
   }
-  return stripInvisible(cleanRun(lines.join('\n'))).trim();
+  return { body: stripInvisible(cleanRun(lines.join('\n'))).trim(), cut };
 }
 
 /** The ScriptNotes under a node, not inside one another; `skip` = an element not entered. */
@@ -465,10 +478,7 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
   const locate = (r: [number, number]): NoteSpot | null => {
     if (r[1] > r[0]) {
       const i = placeAt(full, r[0]);
-      for (const p of [full[i], full[i + 1]]) {
-        const range = p && rangeOf(p, r[0] - p.start, r[1] - p.start);
-        if (range) return { p, range };
-      }
+      for (const p of [full[i], full[i + 1]]) if (p && r[0] < p.start + p.len && r[1] > p.start) return { p, range: rangeOf(p, r[0] - p.start, r[1] - p.start) };
     }
     const i = placeAt(places, r[0]);
     const p = places[i];
@@ -481,10 +491,11 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
     return { p, range: rangeOf(p, r[0] - p.start, r[1] - p.start) ?? (r[1] <= p.len ? rangeOf(p, r[0], r[1]) : undefined) };
   };
   const add = (n: XNode, home?: Place) => {
-    const name = cleanShortText(n.attrs.Name ?? '', 300);
-    const type = cleanShortText(n.attrs.Type ?? '', 100);
-    const body = noteText(n);
-    if (!body && !name) {
+    // Never shortened on their own: the whole text of the note is, and that is said.
+    const name = cleanShortText(n.attrs.Name ?? '', FDX_NOTE_CHARS);
+    const type = cleanShortText(n.attrs.Type ?? '', FDX_NOTE_CHARS);
+    const { body: read, cut } = noteText(n);
+    if (!read && !name) {
       if (type) loss.bare++;
       return;
     }
@@ -493,13 +504,11 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
       return;
     }
     const tag = type ? noteTag(type) : undefined;
-    // The name once, when the text is it or starts with it as its first line.
-    const named = !name || body === name || body.startsWith(`${name}\n`);
-    let text = [named ? '' : name, type && !tag ? `Typ: ${type}` : '', body].filter(Boolean).join('\n');
-    if (text.length > FDX_NOTE_CHARS) {
-      loss.cut++;
-      text = text.slice(0, FDX_NOTE_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-    }
+    // The name once, when the text is it or has it as its first line.
+    const body = read === name ? '' : name && read.startsWith(`${name}\n`) ? read.slice(name.length + 1) : read;
+    const whole = [name, type && !tag ? `Typ: ${type}` : '', body].filter(Boolean).join('\n');
+    const text = whole.length > FDX_NOTE_CHARS ? whole.slice(0, FDX_NOTE_CHARS).replace(/[\uD800-\uDBFF]$/, '') : whole;
+    if (cut || text.length < whole.length) loss.cut++;
     const r = noteRange(n);
     let spot = home ? within(home, r) : r && locate(r);
     if (!spot) {
@@ -540,52 +549,80 @@ export const SCENE_NO = /^[0-9A-Z][0-9A-Z.-]{0,9}$/;
 
 const CREDIT_WORDS = String.raw`written\s+by|screenplay\s+by|teleplay\s+by|story\s+by|by|scénář|napsal[a]?|autor`;
 const CREDIT = new RegExp(`^(${CREDIT_WORDS})(?=[\\s:]|$)`, 'iu');
+const BY = String.raw`(?:written|created|screenplay|teleplay|story)\s+(?:and|&)\s+(?:directed|created|written|produced|teleplay|screenplay|story)\s+by|(?:written|created|story)\s+by|(?:an?\s+)?(?:original\s+)?(?:screenplay|teleplay|script|play)\s+by`;
+const NAPSAL = String.raw`napsal[/(]a\)?|napsal[ai]?\s+a\s+režíroval[ai]?|scénář\s+napsal[ai]?|napsal[ai]?`;
+/** The kind of work: a credit only with a name under it in the same column. */
+const KIND = String.raw`scénář(?:\s+a\s+režie)?|autorka|autoři|autor|screenplay|teleplay`;
 /** A whole line that is only a credit ("Written by", "Scénář:") – no title then. */
-const CREDIT_ONLY = new RegExp(
-  `^(${CREDIT_WORDS}|(written|created|screenplay|teleplay|story)\\s+(and|&)\\s+(directed|created|written|produced|teleplay|screenplay|story)\\s+by|created\\s+by|(an?\\s+)?(original\\s+)?(screenplay|teleplay|script|play)\\s+by|screenplay|teleplay|napsali|napsal[/(]a\\)?|autorka|autoři|scénář\\s+(napsal[ai]?|a\\s+režie)|napsal[ai]?\\s+a\\s+režíroval[ai]?)\\s*:?$`,
-  'iu',
-);
+const CREDIT_ONLY = new RegExp(`^(?:${BY}|by|${NAPSAL}|${KIND})\\s*:?$`, 'iu');
+const KIND_ONLY = new RegExp(`^(?:${KIND})\\s*:?$`, 'iu');
+/** A credit with the name on its line ("Written by Olga Malá"). */
+const CREDIT_NAME = new RegExp(`^(${BY}|by|${NAPSAL})(?:\\s*:\\s*|\\s+)(\\S.*)$`, 'iu');
 /** The words between two authors on a line of their own. */
 const AND = /^(and|&|a)$/iu;
 /** An address, a phone or a web page: neither a title nor an author. */
 const CONTACT = /@|https?:|www\.|^\+?[\d\s()./-]{7,}$/iu;
+/** Never a name: a number (a date, an address) or a word of a draft. */
+const NO_NAME = /\d|\b(?:draft|version)\b|^(?:verze|revize)(?=\s|$)/iu;
+
+/** "Written by Olga Malá" → credit and name; "By the Sea", "By Night" is no credit. */
+function creditName(t: string): { credit: string; author: string } | null {
+  const m = CREDIT_NAME.exec(t);
+  if (!m || !/^\p{Lu}/u.test(m[2]) || /^(?:the|an?|my|your)\s/iu.test(m[2]) || NO_NAME.test(m[2])) return null;
+  if (/^by$/iu.test(m[1]) && !/\s/.test(m[2])) return null;
+  return { credit: m[1], author: m[2] };
+}
 const SOURCE = /^(based\s+on|adapted\s+from|from\s+the|podle|na\s+motivy|námět)(?=[\s:]|$)/iu;
 const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)(?=[\s:]).*\d)/iu;
 
 /**
- * A title page with a line that is only a credit ("by", "Napsal", #601): the title is all above it, the author
- * the line below it, whatever their alignment (dates and contacts aside). `used` = the lines taken. Null = no
- * such line, or none with an author below it (then the centered lines decide as before).
+ * A title page with a credit line ("by", "Napsal", #601, #604): the title is all above it, the author the line
+ * below it (or the name on it), whatever their alignment. Not in the title: a date, a contact, a corner text
+ * (right-aligned, or beside the edge above the first centered line). `used` = the lines taken. Null = no such
+ * line, or none with an author (then the centered lines decide as before).
  */
-function byCredit(ls: { text: string }[]): { meta: Partial<TitleMeta>; used: Set<number> } | null {
-  // A short line only (the patterns never run over a crafted long one).
-  const credit = ls.map((l) => l.text.length <= 100 && CREDIT_ONLY.test(l.text));
+function byCredit(ls: { align: string; text: string }[]): { meta: Partial<TitleMeta>; used: Set<number> } | null {
+  const center = (i: number) => !ls[i].align || ls[i].align === 'Center';
+  // Short lines only (the patterns never run over a crafted long one).
+  const short = ls.map((l) => (l.text.length <= 120 ? l.text : ''));
+  const only = short.map((t) => CREDIT_ONLY.test(t));
+  const named = short.map((t, i) => (only[i] ? null : creditName(t)));
   const aside = (t: string) => DATE.test(t.slice(0, 200)) || CONTACT.test(t.slice(0, 200));
-  const author = (i: number) => i < ls.length && !credit[i] && !SOURCE.test(ls[i].text) && !aside(ls[i].text);
-  const title = ls.findIndex((l, i) => !credit[i] && !aside(l.text));
-  // The first credit under the title („SCÉNÁŘ / Dům / Napsal / Eva“); without a title the first line.
-  let at = credit.findIndex((c, i) => c && title >= 0 && title < i && author(i + 1));
-  if (at < 0) at = credit[0] && author(1) ? 0 : -1;
-  if (at < 0) return null;
-  const used = new Set([at, at + 1]);
-  const above: string[] = [];
-  for (let i = 0; i < at; i++) {
-    if (!credit[i] && aside(ls[i].text)) continue;
-    used.add(i);
-    if (!credit[i]) above.push(ls[i].text);
-  }
-  const by = [ls[at + 1].text];
+  const author = (i: number, at: number) =>
+    i < ls.length && !only[i] && !named[i] && !SOURCE.test(ls[i].text) && !aside(ls[i].text) && !NO_NAME.test(ls[i].text.slice(0, 200)) && !(KIND_ONLY.test(short[at]) && center(at) && !center(i));
+  const first = ls.findIndex((l, i) => !only[i] && !named[i] && !aside(l.text));
+  const at = [
+    // The first credit under the title („SCÉNÁŘ / Dům / Napsal / Eva“).
+    ls.findIndex((_, i) => first >= 0 && first < i && (named[i] ? true : only[i] && author(i + 1, i))),
+    // A title that is a word of a credit („Autorka / Napsala / Eva“); no title at all.
+    ls.findIndex((_, i) => i > 0 && only[i] && author(i + 1, i)),
+    only[0] && author(1, 0) ? 0 : -1,
+  ].find((i) => i >= 0);
+  if (at === undefined) return null;
+  const used = new Set([at]);
+  let over: number[] = [];
+  for (let i = 0; i < at; i++) if (!only[i] && !named[i] && !aside(ls[i].text)) over.push(i);
+  if (over.length) {
+    const top = over.find(center);
+    if (top !== undefined) over = over.filter((i) => i >= top && ls[i].align !== 'Right');
+    for (let i = 0; i < at; i++) if (only[i]) used.add(i); // a heading „SCÉNÁŘ“ above the title
+  } else for (let i = 0; i < at; i++) if (only[i]) over.push(i);
+  for (const i of over) used.add(i);
+  const by = [named[at]?.author ?? ls[at + 1].text];
+  let next = at + 1;
+  if (!named[at]) used.add(next++);
   // „Eva / a / Petr“: both.
-  for (let i = at + 2; AND.test(ls[i]?.text ?? '') && author(i + 1); i += 2) {
-    by.push(ls[i].text, ls[i + 1].text);
-    used.add(i).add(i + 1);
+  for (; AND.test(ls[next]?.text ?? '') && author(next + 1, at); next += 2) {
+    by.push(ls[next].text, ls[next + 1].text);
+    used.add(next).add(next + 1);
   }
-  return { meta: { ...(above.length ? { title: above.join(' ') } : {}), credit: ls[at].text, author: by.join(' ') }, used };
+  const title = over.map((i) => ls[i].text).join(' ');
+  return { meta: { ...(title ? { title } : {}), credit: named[at]?.credit ?? ls[at].text, author: by.join(' ') }, used };
 }
 
 /**
  * Title page paragraphs → title, credit, author, source, date, contact (heuristics, cleaned – D-120).
- * A line that is only a credit decides the title and the author (byCredit); else by the alignment. Centered lines: the title, the credit ("Written by", "Scénář" …) and the author after it (without a
+ * A credit line decides the title and the author (byCredit); else by the alignment. Centered lines: the title, the credit ("Written by", "Scénář" …) and the author after it (without a
  * credit: the author), then the source. Other lines: a date (or the first right-aligned line) is the
  * draft date, the rest is the contact.
  */
@@ -593,13 +630,16 @@ export function titleMeta(lines: { align: string; text: string }[]): Partial<Tit
   const ls = lines.map((l) => ({ align: l.align, text: l.text.trim() })).filter((l) => l.text);
   const credited = byCredit(ls);
   const rest = credited ? ls.filter((_, k) => !credited.used.has(k)) : ls;
-  const center = rest.filter((l) => !l.align || l.align === 'Center').map((l) => l.text);
-  const other = rest.filter((l) => l.align && l.align !== 'Center');
+  const centered = (l: { align: string; text: string }) => !l.align || l.align === 'Center';
+  // Beside a known author a centered date is the draft's, not a source.
+  const dated = (l: { text: string }) => !!credited && DATE.test(l.text);
+  const center = rest.filter((l) => centered(l) && !dated(l)).map((l) => l.text);
+  const other = rest.filter((l) => !centered(l) || dated(l));
   const meta: Partial<TitleMeta> = { ...credited?.meta };
   let i = 0;
   if (!credited) {
-    if (center[i] && !CREDIT_ONLY.test(center[i])) meta.title = center[i++];
-    if (center[i] && (CREDIT.test(center[i]) || CREDIT_ONLY.test(center[i]))) meta.credit = center[i++];
+    if (center[i] && !CREDIT_ONLY.test(center[i].slice(0, 200))) meta.title = center[i++];
+    if (center[i] && (CREDIT.test(center[i]) || CREDIT_ONLY.test(center[i].slice(0, 200)))) meta.credit = center[i++];
     if (center[i] && !SOURCE.test(center[i])) meta.author = center[i++];
   }
   const contact: string[] = [];
@@ -648,7 +688,7 @@ export function parseFdx(src: string): ParsedFdx {
       // A note beside the speeches: at the first of them.
       const beside = [...notesIn(p, 'DualDialogue'), ...kids(dual, 'ScriptNote')];
       const at = blocks[first]?.id;
-      if (at === undefined) stray.push(...beside);
+      if (at === undefined) for (const n of beside) stray.push(n);
       else if (beside.length) inside.set(at, [...beside, ...(inside.get(at) ?? [])]);
       const cue = blocks.slice(first).filter((b) => b.type === 'character')[1];
       if (cue) cue.dual = 1;
@@ -689,12 +729,13 @@ export function parseFdx(src: string): ParsedFdx {
     blocks.push(b);
   };
   for (const p of kids(content, 'Paragraph')) visit(p);
-  stray.push(...kids(content, 'ScriptNote'));
+  // One by one: a hostile file may have more of them than a call takes.
+  for (const n of kids(content, 'ScriptNote')) stray.push(n);
   // A file of notes only: an empty element to hold them.
   if (!blocks.length && notesIn(fd).length) visit({ name: 'Paragraph', attrs: {}, children: [] });
   const { notes, loss } = readNotes(fd, content, places, inside, stray);
 
-  const { sceneLock, plain } = lockFromNumbers(blocks, numbers);
+  const { sceneLock, plain, note: numbersNote } = lockFromNumbers(blocks, numbers);
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
@@ -705,6 +746,7 @@ export function parseFdx(src: string): ParsedFdx {
     blocks,
     sceneLock,
     plainNumbers: plain,
+    numbersNote,
     numbered,
     scenes,
     unknown,
@@ -758,24 +800,39 @@ export function fdxLayout(fd: XNode): { format?: StoredFormat; other: boolean } 
 }
 
 /**
- * Scene numbers read from an imported file (block id → number, only valid ones): locked only when every
- * scene has a unique production number (D-122) – plain 1, 2, … N in order comes out the same unlocked.
+ * Scene numbers read from an imported file (block id → number, only valid ones): production numbers are
+ * locked (D-122), plain 1, 2, … N in order come out the same unlocked. A scene without a number, or with one
+ * another scene has already, gets a number after the scene before it (12A, `sceneLabels`) – the numbers of the
+ * file stay (D-212) and `note` says how many are missing.
  */
-export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>): { sceneLock: SceneLock | null; plain: boolean } {
+export function lockFromNumbers(blocks: Block[], numbers: Record<string, string>): { sceneLock: SceneLock | null; plain: boolean; note: string | null } {
   const scenes = blocks.filter((b) => b.type === 'scene');
-  const numbered = scenes.filter((b) => own(numbers, b.id)).length;
-  const unique = new Set(scenes.filter((b) => own(numbers, b.id)).map((b) => numbers[b.id])).size === numbered;
-  const all = scenes.length > 0 && numbered === scenes.length && unique;
+  const kept: Record<string, string> = {};
+  const seen = new Set<string>();
+  let repeated = 0;
+  for (const b of scenes) {
+    if (!own(numbers, b.id)) continue;
+    if (seen.has(numbers[b.id])) repeated++;
+    else {
+      seen.add(numbers[b.id]);
+      kept[b.id] = numbers[b.id];
+    }
+  }
+  if (!seen.size) return { sceneLock: null, plain: false, note: null };
   // Plain 1, 2, … N in order is what any program numbers automatically: used as is (the same numbers
   // come out unlocked). Only production numbers are frozen: letters (12A, A1, 12.1), gaps or another order.
-  const plain = all && scenes.every((b, i) => numbers[b.id] === String(i + 1));
-  return { sceneLock: all && !plain ? { locked: true, numbers } : null, plain };
+  const plain = !repeated && scenes.every((b, i) => !own(kept, b.id) || kept[b.id] === String(i + 1));
+  const missing = scenes.length - seen.size;
+  const note = missing
+    ? `Číslo v souboru ${pluralForm(missing, 'nemá', 'nemají', 'nemá')} ${missing} z ${scenes.length} scén${repeated ? ` (z toho ${repeated} ${pluralForm(repeated, 'má', 'mají', 'má')} číslo, které už má jiná scéna)` : ''} – ${plain ? 'scény se číslují 1, 2, 3 …' : 'čísla ze souboru zůstala, chybějící se doplnila podle předchozí scény (např. 12A)'}.`
+    : null;
+  return { sceneLock: plain ? null : { locked: true, numbers: kept }, plain, note };
 }
 
 /** What the import should tell the user (null = nothing). */
 export function importNote(p: ParsedFdx): string | null {
   const parts: string[] = [];
-  if (p.numbered > 0 && !p.sceneLock && !p.plainNumbers) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} ${p.scenes === 1 ? 'scény' : 'scén'}${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
+  if (p.numbersNote) parts.push(p.numbersNote);
   if (p.format) parts.push(`Úprava ze souboru: šablona formátu ${formatSpec(p.format).name} (změníte ji v Soubor › Stránky › Šablona formátu).`);
   else if (p.otherLayout) parts.push('Úprava prvků v souboru neodpovídá filmu (např. divadelní hra) – šablonu formátu zvolíte v Soubor › Stránky › Šablona formátu.');
   if (p.unknown > 0) parts.push(p.unknown === 1 ? '1 odstavec neznámého typu je ve scénáři jako akce.' : `${p.unknown} ${p.unknown < 5 ? 'odstavce' : 'odstavců'} neznámého typu ${p.unknown < 5 ? 'jsou' : 'je'} ve scénáři jako akce.`);
