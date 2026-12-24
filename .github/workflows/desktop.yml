@@ -344,6 +344,16 @@ jobs:
             // WebView2 takes the port from this policy; it ignores the environment variable in a process with
             // administrator rights, which this machine's are. Only here, only for the app, removed after each start.
             const POLICY = 'HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+            /** The app gives a start up after 12 s and shows the same page (src/startcover.ts); a page's own answer
+                has no limit in Playwright, so a hung one would hold the step until its end without `explain`. */
+            const START_LIMIT = 12_000;
+            const within = (what, answer, ms = 30_000) =>
+              Promise.race([answer, sleep(ms).then(() => { throw new Error(`${what}: bez odpovědi do ${ms / 1000} s`); })]);
+            /** The app's own error log (src/crashlog.ts): it keeps also what happened before this script connected. */
+            const noErrors = async (page, name, when) => {
+              const log = JSON.parse((await within(`${name}: záznam chyb`, page.evaluate(() => localStorage.getItem('aidraft.crashlog')))) || '[]');
+              if (log.length) throw new Error(`${name}: ${when} aplikace zapsala chybu: ${log[0].message}`);
+            };
             async function start(exe, name, port) {
               if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('zásada v registru se mění jen na stroji GitHubu');
               run('reg', ['add', POLICY, '/v', path.basename(exe), '/t', 'REG_SZ', '/d', `--remote-debugging-port=${port}`, '/f']);
@@ -365,30 +375,43 @@ jobs:
                   if (!page) await sleep(1000);
                 }
                 if (!page) throw new Error(`${name}: stránka aplikace nenalezena`);
+                const errors = [];
+                page.on('pageerror', (e) => /^ResizeObserver loop/.test(e.message) || errors.push(e.message));
+                let first;
                 try {
-                  await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
                   await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 60_000 });
+                  // From the page's own beginning; when the cover was gone before the script connected, it is the most
+                  // the start can have taken.
+                  first = Math.round(await within(`${name}: doba startu`, page.evaluate(() => Date.now() - performance.timeOrigin)));
+                  await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
                   await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
                 } finally {
                   await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
                 }
                 if (!fs.existsSync(path.join(out, `${name}.png`))) throw new Error(`${name}: snímek se nepovedl`);
-                // A start that hangs or fails ends on the same page (after 12 s, src/startcover.ts): the second one, with
-                // everything loaded already, must be quick and without an error, and the app's own commands answer.
-                const errors = [];
-                page.on('pageerror', (e) => errors.push(e.message));
+                // A start that hangs or fails ends on the same page: the first one, on a clean profile, and the second one
+                // must be quick and without an error, and the app's own commands answer. The lists of projects are
+                // filled in after the cover is gone, hence the pauses.
+                if (first >= START_LIMIT) throw new Error(`${name}: první start se zasekl (${first} ms)`);
+                await sleep(3000);
+                await noErrors(page, name, 'při prvním startu');
                 const from = Date.now();
                 await page.reload({ timeout: 30_000 });
                 await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 30_000 });
                 const took = Date.now() - from;
                 await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
-                await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('library_list'));
-                if (errors.length) throw new Error(`${name}: chyba stránky při startu: ${errors[0]}`);
-                if (took > 10_000) throw new Error(`${name}: start se zasekl (${took} ms)`);
+                if (took >= START_LIMIT) throw new Error(`${name}: druhý start se zasekl (${took} ms)`);
+                // An older version without this command (#368) answers that it doesn't know it: an answer all the same.
+                const refused = await within(`${name}: příkaz library_list`, page.evaluate(() => window.__TAURI_INTERNALS__.invoke('library_list').then(() => '', (e) => String(e) || 'chyba')));
+                if (/library_list not found/i.test(refused)) say(`${name}: starší verze bez příkazu library_list (#368), aplikace ale odpovídá`);
+                else if (refused) throw new Error(`${name}: příkaz library_list selhal: ${refused}`);
                 let shown = '';
                 for (let i = 0; i < 15 && !(shown = windowShown(app.pid)); i++) await sleep(1000);
                 if (!shown) throw new Error(`${name}: stránka je připravená, ale okno se neukázalo`);
-                say(`${name}: okno (${shown}) a úvodní stránka se ukázaly, druhý start ${took} ms (${await page.title()}, ${page.url()})`);
+                await sleep(3000);
+                await noErrors(page, name, 'po druhém startu');
+                if (errors.length) throw new Error(`${name}: chyba stránky: ${errors[0]}`);
+                say(`${name}: okno (${shown}) a úvodní stránka se ukázaly, první start do ${first} ms, druhý ${took} ms (${await within(`${name}: název stránky`, page.title())}, ${page.url()})`);
               } catch (e) {
                 explain(name, app.pid);
                 throw e;

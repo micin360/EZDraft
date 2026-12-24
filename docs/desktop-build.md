@@ -81,6 +81,6 @@ Použij jen jeden z instalátorů. MSI spuštěné po instalaci z NSIS převezme
 
 Otisky po stažení ověříš příkazem `Get-FileHash <soubor>`.
 
-Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na okno s úvodní stránkou, stránku ještě jednou načte (start nesmí uváznout ani skončit chybou) a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná.
+Po uložení artefaktu běh na stejném počítači GitHubu spustí přenosnou verzi a pak aplikaci z instalátoru NSIS, počká na okno s úvodní stránkou, stránku ještě jednou načte (ani první, ani druhý start nesmí uváznout a záznam chyb aplikace musí zůstat prázdný) a uloží snímky do artefaktu `ezdraft-windows-<commit>-release-check`. MSI jen tiše nainstaluje a ověří, že je aplikace na místě. Když tahle zkouška selže, běh je červený, soubory ale zůstanou ke stažení. Příčinu ukáže krok „Start the app“; soubory pak nevydávej, dokud není jasná. U starší verze (vstup `ref` před 22. 12. 2026) bez příkazu `library_list` to zkouška jen napíše do souhrnu běhu a kvůli tomu nezčervená.
 
 Pozor: běžná verze pracuje se stejnými daty (`org.aidraft.app`) jako nainstalovaná aplikace. Na ruční testy používej zkušební build.
