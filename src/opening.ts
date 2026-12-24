@@ -1091,7 +1091,7 @@ export class ProjectOpener {
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       if (parsed.textMarks) p.textMarks = parsed.textMarks; // formatting (#353)
       if (parsed.format) p.pageLayout = { ...STANDARD_GEOMETRY, format: parsed.format }; // the file's format template (#356)
-      applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: [] }); // revision marks (#301)
+      applyImported(p, { revisions: parsed.revisions ?? null, scriptNotes: parsed.scriptNotes ?? [] }); // revision marks (#301), ScriptNotes (#601)
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
     }

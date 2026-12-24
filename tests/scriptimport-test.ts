@@ -388,6 +388,23 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   eq('fountain notes left out on request (the working notes too)', [left.notes.length, left.blocks.some((b) => b.type === 'note')], [0, false]);
 }
 
+{
+  // The ScriptNotes of an FDX (#601, D-212): with their part of the text, tag, author and time.
+  const sn = (a: string, t: string) => `<ScriptNote ${a}><Paragraph><Text>${t}</Text></Paragraph></ScriptNote>`;
+  const FDX = `<FinalDraft><Content><Paragraph Type="Action">${sn('Type="Joke" DateTime="20220511T204924"', 'vtip')}<Text>Olga čeká.</Text></Paragraph><Paragraph Type="Action"><Text>${'x'.repeat(600)}</Text>${sn('', 'dlouhý')}</Paragraph></Content><ScriptNotes>${sn('Range="5,9" Type="Question" WriterName="Ivo"', 'proč?')}</ScriptNotes></FinalDraft>`;
+  const r = await parseImport({ name: 'a.fdx', bytes: enc(FDX) });
+  eq('fdx notes: counted for the preview', r.scriptNotes.length, 3);
+  const p = importedProject(r, undefined, 'Eva');
+  eq('fdx notes → ScriptNotes (validated)', p.notes.map((n) => [n.text, n.start, n.end, n.quote.length < 20 ? n.quote : n.quote.length, n.tag, n.author, n.draft]), [
+    ['Typ: Joke\nvtip', 0, 10, 'Olga čeká.', '', 'Eva', 'Import ze souboru'],
+    ['proč?', 5, 9, 'čeká', 'tquestion', 'Ivo', 'Import ze souboru'],
+    ['dlouhý', 0, 500, 500, '', 'Eva', 'Import ze souboru'],
+  ]);
+  eq('fdx notes: the time from the file', p.notes[0].created, new Date(2022, 4, 11, 20, 49, 24).toISOString());
+  eq('fdx notes: the script without them', p.blocks.map((b) => b.text.slice(0, 12)), ['Olga čeká.', 'xxxxxxxxxxxx']);
+  eq('fdx notes left out on request', importedProject(r, { revisions: true, notes: false }).notes.length, 0);
+}
+
 // ------------------------------------------------------------------ G4 findings
 
 {

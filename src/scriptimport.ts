@@ -9,7 +9,7 @@
  * `docx.ts` and `fdx.ts` have one place each to extend).
  */
 import { readDocx } from './docx';
-import { FdxError, importNote, looksLikeFdx, parseFdx } from './fdx';
+import { FdxError, importNote, looksLikeFdx, parseFdx, type ImportedNote } from './fdx';
 import { parseFountain } from './fountain';
 import { layoutToScript, looksLaidOut, textLines } from './layoutimport';
 import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
@@ -76,8 +76,8 @@ export interface ImportResult {
   modes: boolean;
   /** Revision sets marked in an FDX (#301), else null. */
   revisions: RevisionState | null;
-  /** Fountain notes `[[ ]]` with their element (#301). */
-  scriptNotes: { blockId: string; text: string }[];
+  /** Fountain notes `[[ ]]` (#301) and the ScriptNotes of an FDX (#601) with their element. */
+  scriptNotes: ImportedNote[];
   /** Formatting of the text (#353, D-175): FDX runs, Fountain emphasis, a Word document's runs. */
   textMarks?: TextMark[];
   /** The format template an FDX's element settings are exactly (#356, D-178); none = a film. */
@@ -256,7 +256,7 @@ export async function parseImport(src: ImportSource, mode: TextMode = 'auto', de
       const p = parseFdx(decodeText(src.bytes));
       const note = importNote(p);
       if (note) notes.push(note);
-      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: [], ...(p.format ? { template: p.format } : {}) };
+      return { format, meta: p.meta, ...finishMarked(p.blocks, p.textMarks), sceneLock: p.sceneLock, notes, layout: false, modes: false, revisions: p.revisions ?? null, scriptNotes: p.scriptNotes ?? [], ...(p.format ? { template: p.format } : {}) };
     }
     if (format === 'pdf') {
       if (!deps.pdfPages) throw new ImportError('PDF tu teď nejde načíst.');
@@ -317,10 +317,11 @@ export interface ImportPick {
 
 /**
  * Revisions and notes of an import added to a new project (before it is validated): revision marks as the
- * file had them, notes as ScriptNotes on their whole element (quote = its start), signed with the writer's
- * name, draft „Import ze souboru“, no tag.
+ * file had them, notes as ScriptNotes on their whole element (quote = its start) or on the part the file marks,
+ * signed with the note's author, else the writer's name, draft „Import ze souboru“; the tag and the time of an
+ * FDX's note (#601), else no tag and now.
  */
-export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: { blockId: string; text: string }[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
+export function applyImported(p: Project, extra: { revisions: RevisionState | null; scriptNotes: ImportedNote[] }, pick: ImportPick = { revisions: true, notes: true }, author = getAuthor()): void {
   if (pick.revisions && extra.revisions) p.revisions = extra.revisions;
   // Notes left out: the working notes too (Fountain [[ ]] alone on a line, #341, D-165) – never the whole script.
   if (!pick.notes && p.blocks.some((b) => b.type === 'note')) {
@@ -334,8 +335,9 @@ export function applyImported(p: Project, extra: { revisions: RevisionState | nu
       .filter((n) => text.has(n.blockId))
       .map((n): ScriptNote => {
         const t = text.get(n.blockId)!;
-        const end = Math.min(t.length, 500);
-        return { id: uid(), blockId: n.blockId, start: 0, end, quote: t.slice(0, end), tag: '', text: n.text, author: author || 'Import', created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
+        const start = Math.min(n.start ?? 0, t.length);
+        const end = Math.min(n.end ?? t.length, t.length, start + 500);
+        return { id: uid(), blockId: n.blockId, start, end, quote: t.slice(start, end), tag: n.tag ?? '', text: n.text, author: n.author || author || 'Import', created: n.created ?? created, draft: IMPORTED_NOTE_DRAFT, resolved: false, replies: [] };
       });
   }
 }
