@@ -693,7 +693,8 @@ for (const devices of [2, 3]) {
 for (const kind of new Set(lost.map((x) => x.kind))) {
   for (const x of lost.filter((x) => x.kind === kind).sort((a, b) => a.steps - b.steps).slice(0, 4)) console.log(`FAIL how it went: ${x.trace.join('\n     ')}`);
 }
-console.log(`FAIL runs with a record: ${JSON.stringify(told)}`);
+// (Words that could not be put where they belong are told – seldom.)
+for (const [kind, n] of Object.entries(told)) eq(`random runs with a record, ${kind}: few`, n <= 30 ? 'few' : n, 'few');
 console.log(`${checks} checks`);
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);

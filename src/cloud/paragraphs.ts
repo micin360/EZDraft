@@ -728,17 +728,20 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     readAll();
     return idsPut([...(byId.get(id) ?? [])].flatMap((key) => {
       const e = known.get(key)!.e!;
-      return e.s ? [[key, e.s.p, e.o, e.h, e.s.c === 1] as const] : [];
+      return e.s ? [[key, e.s.p, e.o, e.h] as const] : [];
     }));
   };
   /** Before words are written into the alternate `alt` (`raw`): the version the user had saved stays as one of its own. */
   const keepSaved = (id: string, alt: string, raw: string) => {
-    const from = putIds(id).get(alt);
-    const a = from?.saved ? obj(raw) : null;
-    if (!from || !a || valueHash(wellFormed(str(a.text))) !== from.h) return;
-    const mark = `${BACK}${from.map}|c|${from.o || alt}`;
+    const a = obj(raw);
+    const h = valueHash(wellFormed(str(a?.text)));
+    // (The paragraph may have moved on since: the entry that put those very words away.)
+    const from = [...(byId.get(id) ?? [])].filter((key) => known.get(key)!.e!.s?.c && known.get(key)!.e!.s!.p === alt && known.get(key)!.e!.h === h).sort()[0];
+    if (!from) return;
+    const of = known.get(from)!.e!.o ?? alt;
+    const mark = `${BACK}${mapOf(from)}|c|${of}`;
     if (pd().has(mark)) return;
-    const own = conflictId(['saved', id, from.o || alt]).replace(/^mc/, 'as');
+    const own = conflictId(['saved', id, of]).replace(/^mc/, 'as');
     doc.getMap<string>('alt').set(own, stableStringify({ ...a, id: own }));
     pd().set(mark, '1');
   };
