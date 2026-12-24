@@ -750,7 +750,7 @@ export class CloudController {
     // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
     // what was typed since.
     const { loads } = this;
-    const apart = () => (wasOpen && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Chcete-li v něm pokračovat, otevřete ho znovu ze seznamu „Sdíleno se mnou“.' : '');
+    const apart = () => (wasOpen && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Co v něm teď napíšete, si uložte přes Soubor → Uložit jako. Kolegův projekt znovu otevřete ze seznamu „Sdíleno se mnou“, pokud v něm ještě je.' : '');
     try {
       if (wasOpen) await this.leave();
       await leaveProject(user, pid)

@@ -398,9 +398,10 @@ export class ProjectsHub {
     const f = document.activeElement;
     const inLists = !!lists && !!f && lists.contains(f);
     const label = inLists ? f!.getAttribute('aria-label') : null;
-    this.paintNote(); // true at once, whatever keeps the lists
     // A control without a name would lose the focus, a question open in a card its answer: drawn once it is left.
     this.redrawDue = this.pressed || (inLists && !label) || !!lists?.querySelector('.hub-backup-confirm');
+    // Said at once whatever keeps the lists; it stays while they do – and nothing moves under a press.
+    if (!this.pressed && (!this.redrawDue || this.cloudUnread())) this.paintNote();
     if (this.redrawDue) return false;
     // More of them may have the same name („Další akce“): the one in the same place.
     const named = () => Array.from(this.body.querySelectorAll<HTMLElement>('.hub-lists [aria-label]')).filter((e) => e.getAttribute('aria-label') === label && !e.closest('[hidden]'));

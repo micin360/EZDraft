@@ -420,7 +420,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   const before = [cards().includes('Pozvání'), document.activeElement === held1];
   document.querySelector<HTMLElement>('.hub-search')!.focus();
   await secs(1);
-  eq('page: answered with the focus on a card – the note gone at once, the lists once it is left', [note1, before, cards()], [true, [false, true], ALL]);
+  eq('page: answered with the focus on a card – the note stays with the lists, both follow once it is left', [note1, before, cards(), note()], [false, [false, true], ALL, '']);
   hub.hide();
   // Back online while the lists are still being read: asked after it.
   reset();
@@ -474,6 +474,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
     await ctrl.openCloud(BY_MAIL);
     const r = await run(how, async () => {
       const p = ctrl.leaveShared(BY_MAIL);
+      p.catch(() => undefined); // awaited below
       await secs(3);
       open.blocks.push({ id: 'typed', type: 'action', text: 'Psáno mezitím.' });
       await p;
@@ -560,7 +561,7 @@ const card = (t: string) => [...document.querySelectorAll<HTMLButtonElement>('.h
   pressed.dispatchEvent(new Event('pointerdown', { bubbles: true }));
   answer();
   await secs(1);
-  const kept = pressed.isConnected;
+  const kept = pressed.isConnected && !!note();
   window.dispatchEvent(new Event('pointerup'));
   await until(() => !pressed.isConnected);
   eq('page: answered during a press – drawn after it', [kept, cards()], [true, ALL]);
