@@ -8,7 +8,7 @@
  * with „Zahrnout poznámky“ they are RIS `N1` / BibTeX `annote` fields; each highlighted quotation becomes a
  * research note of its own (quote, page, comment).
  */
-import { cleanReference, cleanResearchNote, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference } from './types';
+import { cleanReference, cleanResearchNote, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference, type ResearchNote } from './types';
 import { cleanShortText } from './shorttext';
 import { ensureResearch, fold, newNote, newRef } from './research';
 
@@ -146,7 +146,7 @@ export function pageOf(cite: string): string | undefined {
 }
 
 /** A whole date (with a time) in brackets, as Zotero writes under a note's heading – not „(1984)“ nor „(1914-1918)“. */
-const DATE = String.raw`\(\d{1,4}[./-]\s?\d{1,2}[./-]\s?\d{1,4}[\d\s.:,/-]*(?:[AP]M)?\)`;
+const DATE = String.raw`\(\d{1,4}[./-]\s?\d{1,2}[./-]\s?\d{1,4}(?:[\s,][\d\s.:,/-]*(?:[AP]M)?)?\)`;
 const DATE_RE = new RegExp(`^${DATE}$`, 'i');
 /** Only the heading itself: a sentence starting with „Poznámky“ is a note. */
 const HEADING_RE = new RegExp(String.raw`^(?:extracted annotations|annotations|anotace|poznámky|notes)\s*(?::\s*)?(?:${DATE})?$`, 'i');
@@ -225,7 +225,7 @@ function cslNames(v: unknown): RefName[] {
 /** A CSL date as text: the year of `issued`, or a full date (YYYY-MM-DD) of `accessed`. */
 function cslDate(v: unknown, full: boolean): string {
   if (Array.isArray(v)) return v.length ? cslDate(v[0], full) : '';
-  if (!v || typeof v !== 'object') return sv(v);
+  if (!v || typeof v !== 'object') return full ? sv(v) : /\d{4}/.exec(sv(v))?.[0] ?? sv(v);
   const o = v as Record<string, unknown>;
   const dp = o['date-parts'];
   // [[2020, 5]], also without the outer list.
@@ -706,24 +706,48 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
   const r = ensureResearch(p);
   const sum: ImportSummary = { added: 0, updated: 0, skipped: 0, quotes: 0, errors: [...parsed.errors] };
   let full = false;
-  /** Notes of this import: the same words on another page of one source are another quotation. */
-  const addedNow = new Set<string>();
+  /** Notes of the project a quotation of this file is (each only once). */
+  const claimed = new Set<string>();
   const addQuotes = (refId: string | undefined, quotes: ImportedQuote[]) => {
+    // Written as they would be (cleaned, cut to the limits), so that a long one is found again too.
+    const seen = new Set<string>();
+    const news: ResearchNote[] = [];
     for (const q of quotes) {
-      if (r.notes.length >= RESEARCH_NOTES_MAX) {
-        full = true;
-        return;
-      }
       const quote = q.quote.trim();
       if (!quote && !q.text) continue;
       const title = cleanShortText(quote || q.text || '', 80);
       const n = cleanResearchNote(newNote({ title, text: q.text ?? '', ...(refId ? { ref: refId } : {}), ...(quote ? { quote } : {}), ...(q.page ? { page: q.page } : {}) }, now));
-      if (!n) continue;
-      // Imported again (the same file): a quotation – or a note without one – the source has already is skipped.
-      // Compared as it is written (cleaned, cut to the limits), else a long one would come twice.
-      if (r.notes.some((x) => x.ref === n.ref && (n.quote ? x.quote === n.quote && (!addedNow.has(x.id) || (x.page === n.page && x.text === n.text)) : !x.quote && x.text.trim() === n.text.trim()))) continue;
+      const id = n && JSON.stringify([n.quote ?? '', n.quote ? n.page ?? '' : '', n.text.trim()]);
+      if (!n || !id || seen.has(id)) continue;
+      seen.add(id);
+      news.push(n);
+    }
+    // Imported again: a quotation – or a note without one – the source has already is skipped. Each is one note
+    // of the project: the same page and comment first, then the page, then the words alone (a page changed
+    // here) – so the same words on two pages are two quotations.
+    const had = new Set<ResearchNote>();
+    const same: ((x: ResearchNote, n: ResearchNote) => boolean)[] = [
+      (x, n) => (n.quote ? x.quote === n.quote && x.page === n.page && x.text.trim() === n.text.trim() : !x.quote && x.text.trim() === n.text.trim()),
+      (x, n) => !!n.quote && x.quote === n.quote && x.page === n.page,
+      (x, n) => !!n.quote && x.quote === n.quote,
+    ];
+    const mine = r.notes.filter((x) => x.ref === refId);
+    for (const is of same) {
+      for (const n of news) {
+        const x = had.has(n) ? undefined : mine.find((y) => !claimed.has(y.id) && is(y, n));
+        if (!x) continue;
+        claimed.add(x.id);
+        had.add(n);
+      }
+    }
+    for (const n of news) {
+      if (had.has(n)) continue;
+      if (r.notes.length >= RESEARCH_NOTES_MAX) {
+        full = true;
+        return;
+      }
       r.notes.push(n);
-      addedNow.add(n.id);
+      claimed.add(n.id);
       sum.quotes++;
     }
   };
@@ -756,7 +780,14 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
     }
     addQuotes(id, item.quotes);
   }
-  for (const q of parsed.quotes) addQuotes(refForCite(r.refs, q.cite), [q]);
+  const byRef = new Map<string | undefined, ImportedQuote[]>();
+  for (const q of parsed.quotes) {
+    const id = refForCite(r.refs, q.cite);
+    const list = byRef.get(id);
+    if (list) list.push(q);
+    else byRef.set(id, [q]);
+  }
+  for (const [id, list] of byRef) addQuotes(id, list);
   if (full) sum.errors.push('Rešerše je plná (nejvýš 5000 zdrojů a 5000 poznámek) – zbytek souboru se nenačetl.');
   return sum;
 }

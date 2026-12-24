@@ -725,6 +725,15 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     };
     const res3 = await readEntries(new ZoteroClient(first, 'local'), 'u', ['BOOK0001']);
     eq('local: the first page too big – read by ten, all come', [res3.entries[0].quotes.map((q) => q.key), res3.error], [['ANNO0001', 'ANNO0002', 'NOTE0001'], undefined]);
+    for (const kind of ['timeout', 'server'] as const) {
+      const bad: ZoteroTransport = async (s, path, q) => {
+        if (new Map(q).get('itemType')) throw new ZoteroError(kind);
+        return inner.t(s, path, q);
+      };
+      const r6 = await readEntries(new ZoteroClient(bad, 'local'), 'u', ['BOOK0001']);
+      eq('local: the list fails (' + kind + ') – the source comes, told', [r6.entries[0].quotes.length, !!r6.error], [1, true]);
+    }
+    await rejects('… the program closed meanwhile: an error', () => readEntries(new ZoteroClient(async (s, path, q) => { if (new Map(q).get('itemType')) throw new ZoteroError('not-running'); return inner.t(s, path, q); }, 'local'), 'u', ['BOOK0001']), 'not-running');
     // Every answer too big / heavy: the list ends by its own limits, the import goes on.
     let asked = 0;
     const never: ZoteroTransport = async (s, path, q) => {
@@ -825,6 +834,12 @@ const book = (key: string, version: number, title: string, extra: Partial<FItem>
     const told = serve(files.local);
     const [cutUp] = await readUpdate(new ZoteroClient(async (s, path, q) => { if (new Map(q).get('itemType')) throw new ZoteroError('too-big'); return told.t(s, path, q); }, 'local'), same);
     eq('… an update tells what was left out', /některá se nenačetla/.test(cutUp.error ?? ''), true);
+    // The same words on two pages; the file's quotation of page 1 is linked to the highlight of page 1.
+    const two: Project = newProject([{ id: 'a', type: 'action', text: 'x' }]);
+    applyImport(two, parseCslJson(JSON.stringify([{ title: 'Dvě', author: [{ family: 'Nová' }], note: '„Ano.“ (Nová, 2020, s. 1)' }])));
+    const ano = (key: string, page: string) => ({ key, ver: 9, title: 'Ano.', text: '', quote: 'Ano.', page, ann: true as const });
+    applyZotero(two, 'u', [{ key: 'BOOK0001', ver: 10, ref: { type: 'other', title: 'Dvě', authors: [{ family: 'Nová' }] }, quotes: [ano('ANNO0009', '9'), ano('ANNO0001', '1')] }], undefined, 10);
+    eq('the same words on two pages: each its own, the file\'s linked by its page', researchOf(two).notes.map((n) => [n.page, n.zotero?.key]), [['1', 'ANNO0001'], ['9', 'ANNO0009']]);
     // A highlight already here (a title-only source read well): the other, deleted one stays deleted.
     const had = await old();
     const hz = researchOf(had);

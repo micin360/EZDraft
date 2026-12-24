@@ -237,6 +237,16 @@ const MD = `# Anotace
   const twice = parseImport('@book{a, title={T}, annote={„Ano.“ (X, 2020, s. 1)}, annote={„Ano.“ (X, 2020, s. 9)}, note={„Ano.“ (X, 2020, s. 9)}}', 'bibtex');
   const t = newProject();
   eq('the same words on two pages: two quotations, imported again none', [applyImport(t, twice).quotes, applyImport(t, twice).quotes, researchOf(t).notes.map((n) => n.page)], [2, 0, ['1', '9']]);
+  // A new highlight of the same words comes with the next export, whatever its order; a page changed here isn't doubled.
+  const q1 = '„Ano.“ (X, 2020, s. 1)';
+  const q9 = '„Ano.“ (X, 2020, s. 9)';
+  const next = newProject();
+  const imp = (...notes: string[]) => applyImport(next, parseCslJson(JSON.stringify([{ title: 'T', note: notes }]))).quotes;
+  eq('… one more in the next export: added, then none', [imp(q1), imp(q9, q1), imp(q9, q1), researchOf(next).notes.map((n) => n.page)], [1, 1, 0, ['1', '9']]);
+  researchOf(next).notes[0].page = '2';
+  eq('… a page changed here: not added again', imp(q9, q1), 0);
+  eq('CSL: a date as a text – its year', one({ issued: '2020-05-01' }).ref.year, '2020');
+  eq('an ISBN in brackets is no date', parseNoteText('(978-80-200-0000-0)'), [{ quote: '', text: '(978-80-200-0000-0)' }]);
   eq('… a heading with its date in brackets', parseNoteText('Annotations (3/4/2026, 1:00:00 PM)\nText'), [{ quote: '', text: 'Text' }]);
 }
 

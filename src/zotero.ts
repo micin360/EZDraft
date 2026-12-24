@@ -676,7 +676,7 @@ export class ZoteroClient {
     let byTen = -1;
     for (let start = 0; ; ) {
       const size = byTen === start - (start % 100) ? 10 : 100;
-      if (start >= LOCAL_ANNOTATIONS_MAX || this.requests - requests0 >= LOCAL_ANNOTATIONS_REQUESTS || this.bytes - bytes0 > LOCAL_ANNOTATIONS_BYTES) {
+      if (start >= LOCAL_ANNOTATIONS_MAX || this.requests - requests0 >= LOCAL_ANNOTATIONS_REQUESTS || this.bytes - bytes0 > LOCAL_ANNOTATIONS_BYTES || this.bytes > ZOTERO_MAX_TOTAL * 0.75) {
         list.cut = true;
         break;
       }
@@ -687,6 +687,11 @@ export class ZoteroClient {
         total = r.total ?? total;
         page = readList(r.body);
       } catch (e) {
+        // The list alone too slow or refused (a huge library): told, the sources still come.
+        if (e instanceof ZoteroError && (e.kind === 'timeout' || e.kind === 'server')) {
+          list.cut = true;
+          break;
+        }
         // One answer too big (long drawings): the same ones again by ten; ten too big are left out and told.
         if (!(e instanceof ZoteroError) || e.kind !== 'too-big' || this.bytes > ZOTERO_MAX_TOTAL) throw e;
         if (size === 100) {
@@ -937,7 +942,10 @@ export function applyZotero(
       if (!fresh && !(late && q.ann) && q.ver <= parentMark) continue;
       // The same quotation imported from a file before: linked, not added twice; the hash is of Zotero's content.
       const quote = (q.quote ?? '').trim();
-      const same = r.notes.findIndex((n) => !n.zotero && n.ref === refId && (quote ? n.quote === quote : !n.quote && n.text === q.text.trim()));
+      // The one of the same page first; one whose page is that of another highlight with the same words waits for it.
+      const free = (n: ResearchNote) => !n.zotero && n.ref === refId && (quote ? n.quote === quote : !n.quote && n.text === q.text.trim());
+      const paged = quote ? r.notes.findIndex((n) => free(n) && !!q.page && n.page === q.page) : -1;
+      const same = paged >= 0 ? paged : r.notes.findIndex((n) => free(n) && !(quote && n.page && e.quotes.some((o) => o !== q && (o.quote ?? '').trim() === quote && o.page === n.page)));
       if (same >= 0) {
         const cur = r.notes[same];
         // What the user has stays; an empty page / comment gets Zotero's.
@@ -1039,7 +1047,7 @@ export async function readEntries(
     entries.push({ key: it.key, ver: it.ver, ref, quotes: await client.quotes(lib, it, list), ...(coll ? { coll } : {}), ...(client.source === 'local' ? { local: true as const } : {}), ...(it.csl && cslToRef(it.csl) ? {} : { part: true as const }) });
   }
   progress?.(items.length, items.length);
-  return { entries, skipped, ...(list.cut ? { error: 'Zvýraznění v Zoteru je příliš mnoho nebo jsou příliš velká – některá se nenačetla.' } : {}) };
+  return { entries, skipped, ...(list.cut ? { error: 'Zvýraznění v Zoteru je příliš mnoho nebo se je nepodařilo přečíst – některá se nenačetla a aktualizace je už nedoplní (pomůže zdroj smazat a importovat znovu).' } : {}) };
 }
 
 export interface ZoteroUpdateRead {
