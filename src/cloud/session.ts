@@ -41,7 +41,7 @@ const CHUNK_BYTES = 700_000;
  * viewer's session never delivers: the items stay queued for a session that may – issue #59) and its
  * account (only that account's items are delivered – issue #63).
  */
-export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string };
+export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string; /** A client whose edits are this device's. */ wrote?: (client: number) => void };
 const live = new Map<string, LiveSession>();
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -113,7 +113,10 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
       for (const o of out) {
         if (!ids.includes(o.id) || applied.has(o.id)) continue;
         applied.add(o.id);
-        if (now) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
+        if (!now) continue;
+        // (Another window of this device made some of them: they are this device's edits.)
+        for (const c of clientsOf([o.update])) now.wrote?.(c);
+        Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
       }
     };
     // Each confirmed commit removes its items from the queue at once: a failure later in a large
@@ -161,6 +164,20 @@ syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
 const mine = (i: QueueItem, uid: string) => itemOwner(i) === uid;
 
 // ------------------------------------------------------------------ session
+
+/** The clients whose edits the updates bring. */
+function clientsOf(updates: readonly unknown[]): Set<number> {
+  const out = new Set<number>();
+  for (const u of updates) {
+    if (!(u instanceof Uint8Array)) continue;
+    try {
+      for (const c of Y.parseUpdateMeta(u).to.keys()) out.add(c);
+    } catch {
+      /* unreadable: the delivery sees to it */
+    }
+  }
+  return out;
+}
 
 let ancestorsCleaned = false;
 /** The kept versions of projects not opened any more: after ANC_DAYS too, once per start of the application. */
@@ -283,16 +300,8 @@ export class CollabSession {
 
   /** The clients that wrote the edits still waiting to be sent: this device's (also an earlier version's). */
   private async queuedClients(): Promise<Set<number>> {
-    const out = new Set<number>();
-    for (const i of await syncQueue.pendingFor('yjs', this.pid!)) {
-      if (!mine(i, this.uid) || !(i.payload instanceof Uint8Array)) continue;
-      try {
-        for (const c of Y.parseUpdateMeta(i.payload).to.keys()) out.add(c);
-      } catch {
-        /* unreadable: the delivery sees to it */
-      }
-    }
-    return out;
+    const items = await syncQueue.pendingFor('yjs', this.pid!);
+    return clientsOf(items.filter((i) => mine(i, this.uid)).map((i) => i.payload));
   }
 
   private get queued(): boolean {
@@ -396,7 +405,7 @@ export class CollabSession {
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
-    const ok = await updateDoc(copyKey(this.uid, this.pid), (old) => {
+    const write = (beside: boolean) => updateDoc(copyKey(this.uid, this.pid!), (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
@@ -404,11 +413,13 @@ export class CollabSession {
         const state = Y.mergeUpdates([mine, Y.diffUpdate(old.state, sv)]);
         merged = true;
         // (This window's own state beside: opened, the two are compared as two devices' edits – `loadPersisted`.)
-        return { state, version: tag, info: { own: mine } };
+        return { state, version: tag, ...(beside ? { info: { own: mine } } : {}) };
       } catch {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }
     });
+    // (No room for both: the copy itself matters more.)
+    const ok = (await write(true)) || (merged && (await write(false)));
     if (ok) this.rowTag = merged ? null : tag;
     return ok;
   }
@@ -544,7 +555,7 @@ export class CollabSession {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid });
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid, wrote: (c) => this.ancestors?.wroteAs(c) });
       this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();

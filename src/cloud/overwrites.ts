@@ -833,8 +833,9 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const field = placeField(next);
           const origin = originOf(where, x, field, value);
           if (recordsAt(p.col, p.item).some(([y, had]) => had.kind === 'deleted' && had.place?.field === field && !out.gone.has(y) && aboutOf(y, item)[0] === origin)) continue;
-          // (Withdrawn before only as told twice: told again.)
-          out.records.set(recordId(id), { rec: next, about: `${origin} ${d} ${item}` });
+          // (Withdrawn before only as told twice: told again – or being withdrawn in this very step.)
+          const own = recordId(id);
+          out.records.set(out.gone.has(own) ? conflictId([own, 'again']) : own, { rec: next, about: `${origin} ${d} ${item}` });
         }
       }
     };
@@ -1418,8 +1419,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   // ---------------------------------------------------------------- what a transaction brought
 
   /**
-   * Deletions of another window of this device (closed offline, met in the stored copy): nobody else sees to an edit
-   * made here without knowing one – the window that deleted the item is gone.
+   * Deletions of another window of this device (met in the stored copy, or in the edits sent for a window closed
+   * since): nobody else sees to an edit made here without knowing one – the window that deleted the item is gone.
    */
   const otherWindow = (tr: Y.Transaction) => {
     for (const k of tr.changed.get(mv() as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? []) {
@@ -1431,11 +1432,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const map = doc.getMap<unknown>(col);
       const tip = map.has(key) ? versionId(map, key) : null;
       const over = m.v[0];
-      const was = anc.get(over);
-      if (!tip || tip === over || was === undefined || !anc.deletedHere(over) || revived.has(item) || knewDeletion(item, tip, over)) continue;
+      const exact = anc.get(over);
+      // (A version only that window had: what it was made from.)
+      const was = exact ?? [...closure([over]).set].map((x) => anc.get(x)).find((v) => v !== undefined);
+      if (!tip || tip === over || was === undefined || revived.has(item) || knewDeletion(item, tip, over)) continue;
       const { set } = closure([tip]);
       // Its last value there is merged too; the first version written without knowing it names the record.
-      if (!set.has(over)) {
+      if (exact !== undefined && !set.has(over)) {
         const where: Where = { col, item: key, json: true };
         const k0 = placeKey(where);
         const r = pending.get(k0) ?? { type: map as unknown as Y.AbstractType<unknown>, key, where, others: new Map<string, unknown>() };
@@ -1504,6 +1507,13 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       if (tr.local && where.json) anc.deleted(idKey(verId(x)));
       if (Object.values(WHOLE).some((w) => w.col === where.col)) parts.add(`*${where.col}/${where.item}`);
     });
+    // … and items another window of this device deleted, here since written over without knowing it.
+    for (const k of watched ? tr.changed.get(mv() as unknown as Y.AbstractType<Y.YEvent<Y.AbstractType<unknown>>>) ?? [] : []) {
+      if (k === null || !k.startsWith('g:')) continue;
+      const item = k.slice(2, k.lastIndexOf('|'));
+      const m = marksOf('g', item).find((x) => x.key === k);
+      if (m && m.client !== String(doc.clientID) && anc.isMine(`${m.client}:0`) && !goneItems.has(item)) goneItems.set(item, m.v[0]);
+    }
     // What went with an item in the same step: back with it when its edit brings it back.
     const withItem = new Map<string, typeof goneParts>();
     for (const part of goneParts) {

@@ -1695,6 +1695,27 @@ for (const [ca, cb] of [[1, 2], [2, 1]]) {
       eq(n(`${what}: opened again`), [card(y.e.read(base()))?.title, open(y.e.read(base())).length], ['Potom', 1]);
     }
   }
+  // … one of them deleted the card and a day and was closed, the other one lives on and gets it with the queue it sends:
+  // back with their parts, told. (What only the closed window had is not known here.)
+  for (const edited of [false, true]) {
+    const p0 = full();
+    p0.beatBoard.canvas.type = { k1: 'note' };
+    const { a, b } = pairDev(ca, cb, p0);
+    const w = dev(cb + 10, new Map(a.rows));
+    send(a.e, w.e);
+    w.e.read(base());
+    if (edited) change(a.e, (p) => ((card(p)!.title = 'Okno 1'), (p.schedule.days[0].title = 'Okno 1')));
+    change(a.e, (p) => ((p.beatBoard.beats = p.beatBoard.beats.filter((x) => x.id !== 'k1')), delete p.beatBoard.canvas.type!.k1, p.schedule.days.shift()));
+    change(w.e, (p) => ((card(p)!.text = 'Okno 2'), (p.schedule.days[0].notes = 'Okno 2')));
+    w.anc.wroteAs(ca); // (`yjsDelivery`: the clients of what it sends)
+    send(a.e, w.e);
+    const p = w.e.read(base());
+    const what = `${edited ? 'edited and deleted' : 'deleted'} in a window closed since`;
+    eq(n(what), [card(p)?.text, p.beatBoard.canvas.type?.k1, p.schedule.days.map((d) => [d.id, d.notes, d.items.length])], ['Okno 2', 'note', [['d1', 'Okno 2', 1], ['d2', '', 0]]]);
+    eq(n(`${what}: told`), open(p).map((c) => [c.kind, c.place?.field, c.other]).sort(), [['deleted', 'notes', 'Okno 2'], ['deleted', 'text', 'Okno 2']]);
+    ends(n(what), converge(w.e, b.e));
+    same(n(what), w.e, b.e);
+  }
   // Cleared over an unread edit, resolved, and the same once more: told again.
   {
     const { a, b } = pairDev(ca, cb);
