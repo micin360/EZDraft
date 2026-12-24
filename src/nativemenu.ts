@@ -17,7 +17,7 @@ export function hasTextMenu(target: EventTarget | null): boolean {
   return !!box && box.getAttribute('contenteditable') !== 'false';
 }
 
-/** Everywhere else no native menu. While capturing: also where the app's own handler stops the event. */
-export function blockNativeMenu(doc: Document = document): void {
-  doc.addEventListener('contextmenu', (e) => void (hasTextMenu(e.target) || e.preventDefault()), true);
+/** Everywhere else no native menu. Last on the event's way: the app's own menus look whether it was taken before them. */
+export function blockNativeMenu(win: Window = window): void {
+  win.addEventListener('contextmenu', (e) => void (hasTextMenu(e.target) || e.preventDefault()));
 }

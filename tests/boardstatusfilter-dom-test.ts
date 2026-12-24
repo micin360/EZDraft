@@ -248,7 +248,7 @@ eq('+ Beat under „Stav: Hotovo“: the card made, selected and shown, the filt
   (board['notice'] as HTMLElement).textContent?.startsWith('Nová kartička nemá stav vybraný ve filtru'),
 ], [true, true, true, '', '', true]);
 // The screen reader hears the filter is off too – never the words of the filter that was (manual test of #551).
-eq('+ Beat under the filter: the screen reader hears „Filtr stavu vypnut“ as after a reveal', live(), 'Filtr stavu vypnut – zobrazeny kartičky všech stavů.');
+eq('+ Beat under the filter: the notice says it, the live line only forgets the old filter (never both, #598)', live(), '');
 // … under „Bez stavu“ it is shown anyway: the filter stays.
 await filter('-');
 const before2 = new Set(cur().beats.map((b) => b.id));

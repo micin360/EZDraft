@@ -1795,7 +1795,7 @@ export class BeatBoard {
       );
     }
     this.swapView(this.timelineHost, [sc]);
-    sc = this.timelineHost.querySelector<HTMLElement>('.tl-scroll')!;
+    sc = this.timelineHost.querySelector<HTMLDivElement>('.tl-scroll')!;
     this.scroll = sc;
     if (keep) {
       sc.scrollLeft = keep.l;
@@ -1861,7 +1861,7 @@ export class BeatBoard {
     help.append(h('p', '', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text} – vůči vyprávění scénáře`));
     this.timelineHost.classList.add('is-chrono');
     this.swapView(this.timelineHost, [help, sc]);
-    sc = this.timelineHost.querySelector<HTMLElement>('.tl-scroll')!;
+    sc = this.timelineHost.querySelector<HTMLDivElement>('.tl-scroll')!;
     this.scroll = sc;
     if (keep) {
       sc.scrollLeft = keep.l;

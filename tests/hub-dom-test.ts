@@ -177,7 +177,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
   eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
-  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('[role="alert"]')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
+  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('.hub-error')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
 }
 
 // ---- Zahodit: asked in the card, „Zpět“ (the safe choice) focused; Zpět gives the focus back
@@ -240,7 +240,7 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
   [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
   await settle();
-  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('[role="alert"]')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
+  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('.hub-error')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
   eq('… the card’s first action focused', focused(), 'button.btn.primary "Náhled"');
   deleteResult = 'deleted';
 }

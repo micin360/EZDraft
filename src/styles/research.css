@@ -734,8 +734,15 @@
 .zt-more {
   align-self: flex-start;
 }
+/* Empty: still in the accessibility tree, so that the first message is announced (#598) */
 .zt-status:empty {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 .zt-key {
   display: flex;

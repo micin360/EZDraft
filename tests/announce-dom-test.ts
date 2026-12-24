@@ -144,8 +144,17 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
 // ---- no message in the app is a live region hidden until its text comes
 {
   const src = (dir: string): string[] => readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => `${dir}/${f}`);
-  const alerts = [...src('src'), ...src('src/cloud')].filter((f) => /role[='", ]+alert|'alert'/.test(readProjectFile(f)));
-  eq('no role=alert left in the code: urgent messages go through announce()', alerts, []);
+  // An element that is a live region by itself is made without its text and never hidden: „role … status“ on one
+  // that `hidden` is set on is what #598 was about.
+  const hiddenLive: string[] = [];
+  for (const f of [...src('src'), ...src('src/cloud'), ...src('src/spell')]) {
+    const s = readProjectFile(f);
+    for (const x of s.matchAll(/([\w.]+)\.setAttribute\('(?:role', '(?:status|alert)|aria-live)'/g)) if (s.includes(`${x[1]}.hidden = `)) hiddenLive.push(`${f} ${x[1]}`);
+    for (const x of s.matchAll(/<[^>]*(?:aria-live|role="(?:status|alert)")[^>]*>/g)) if (/\shidden/.test(x[0])) hiddenLive.push(`${f} ${x[0]}`);
+  }
+  eq('no live region in the code that is shown and hidden', hiddenLive, []);
+  const css = ['cloud', 'findbar', 'research', 'palette', 'conflicts'].map((n) => readProjectFile(`src/styles/${n}.css`)).join('\n');
+  eq('empty status lines stay in the accessibility tree', ['acc-error', 'find-status', 'zt-status', 'pal-status', 'cf-dev-msg'].map((c) => /display: none/.test(css.match(new RegExp(`\\.${c}:empty \\{[^}]*\\}`))?.[0] ?? 'display: none')), [false, false, false, false, false]);
   eq('index.html: no live region that starts hidden', [...readProjectFile('index.html').matchAll(/<[^>]*(?:aria-live|role="(?:status|alert|log)")[^>]*>/g)].map((m) => m[0]).filter((t) => /\shidden/.test(t)), []);
   const m = readProjectFile('src/main.ts');
   eq('the app: the announcer started, the native menu off in the desktop app only', [/^startAnnouncer\(\);$/m.test(m), /^if \(isTauri\(\)\) blockNativeMenu\(\);$/m.test(m)], [true, true]);
@@ -166,14 +175,12 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   };
   eq('off (the web): the browser\'s menu everywhere', [open('p'), open('s')], [true, true]);
   blockNativeMenu();
-  // Also where the app's own code stops the event on its way.
-  at('b').addEventListener('contextmenu', (e) => e.stopPropagation());
   eq('on: never outside text, also with Shift', [open('p'), open('b'), open('c'), open('p', true)], [false, false, false, false]);
   eq('on: in text it stays (Shift + right click: spelling, D-129)', [open('t'), open('s'), open('s', true)], [true, true, true]);
-  let own = 0;
-  at('p').addEventListener('contextmenu', () => own++);
+  const own: boolean[] = [];
+  at('p').addEventListener('contextmenu', (e) => own.push(e.defaultPrevented));
   open('p');
-  eq('the app\'s own menu still gets the event', own, 1);
+  eq('the app\'s own menu gets the event untouched (the Beat Board opens none for one already taken)', own, [false]);
   box.remove();
 }
 
