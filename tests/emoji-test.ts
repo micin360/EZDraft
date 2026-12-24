@@ -316,6 +316,17 @@ for (const [people, runs] of [[2, 600], [3, 400]]) {
     applyImported(q, { revisions: null, scriptNotes: [{ blockId: 'a', text: 'n' }] }, { revisions: false, notes: true }, 'A');
     eq('L13 an imported note on a long paragraph', [q.notes[0].end, BAD.test(q.notes[0].quote)], [499, false]);
   }
+  {
+    // A note on a part of its paragraph (FDX, #601): the ends never inside an emoji; the part's own limit.
+    const part = (text: string, start: number, end: number) => {
+      const q = { ...newProject(), blocks: [B('a', text)] };
+      applyImported(q, { revisions: null, scriptNotes: [{ blockId: 'a', text: 'n', start, end }] }, { revisions: false, notes: true }, 'A');
+      return [q.notes[0].start, q.notes[0].end, q.notes[0].quote.length > 9 ? BAD.test(q.notes[0].quote) : q.notes[0].quote];
+    };
+    eq('L14 an imported note on a part', [part('a😀b', 2, 4), part('a😀b', 0, 2), part('a😀b', 1, 3), part('Petr sedí.', 5, 9), part(long(3000), 0, 3003)], [[1, 4, '😀b'], [0, 3, 'a😀'], [1, 3, '😀'], [5, 9, 'sedí'], [0, 2999, false]]);
+    const x = parseFdx(`<?xml version="1.0"?><FinalDraft DocumentType="Script" Version="5"><Content><Paragraph Type="Action"><ScriptNote ID="1"><Paragraph><Text>${long(10_000)}</Text></Paragraph></ScriptNote><Text>Petr.</Text></Paragraph></Content></FinalDraft>`);
+    eq('L15 a long note of Final Draft', [x.scriptNotes?.[0].text.length, BAD.test(x.scriptNotes?.[0].text ?? '')], [9_999, false]);
+  }
   // The caret of a field after a collaborator's edit.
   eq('L12 the caret never inside an emoji', [movedCaret('abc', '😀', 1), movedCaret('😀 ahoj', '😁 ahoj', 2), movedCaret('ab', 'aXb', 2), movedCaret('abcd', 'aXYd', 2)], [0, 2, 3, 2]);
 }

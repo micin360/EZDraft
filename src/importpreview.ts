@@ -105,7 +105,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       }
     }
 
-    // Revisions (FDX) and notes (Fountain [[ ]]) – each can be left out (on by default).
+    // Revisions (FDX) and notes (Fountain [[ ]], the ScriptNotes of an FDX) – each can be left out (on by default).
     const extras = el('div', 'ip-extras');
     const check = (label: string) => {
       const lab = el('label', 'ip-check');
@@ -159,7 +159,7 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
       const sn = result.scriptNotes.length;
       const wn = result.blocks.filter((b) => b.type === 'note').length;
       const n = sn + wn;
-      noteBox.span.textContent = `Importovat poznámky [[ ]]: ${[wn ? `${plural(wn, ...TYPE_PLURALS.note)} ve scénáři` : '', sn ? `${sn} jako ScriptNotes na okraji` : ''].filter(Boolean).join(', ')}`;
+      noteBox.span.textContent = `Importovat poznámky${result.format === 'fdx' ? '' : ' [[ ]]'}: ${[wn ? `${plural(wn, ...TYPE_PLURALS.note)} ve scénáři` : '', sn ? `${sn} jako ScriptNotes na okraji` : ''].filter(Boolean).join(', ')}`;
       noteBox.lab.hidden = !n;
       extras.hidden = !revs && !n;
     };

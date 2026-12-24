@@ -85,7 +85,13 @@ function incLetters(s: string): string {
 /** Label for a new scene inserted after `prev` ("5" -> "5A", "5A" -> "5B", "A1" -> "B1"). */
 function labelAfter(prev: string, used: Set<string>): string {
   const m = LETTERS.exec(prev);
-  if (!m) return labelBefore('1', used);
+  if (!m) {
+    // A number of another form ("12.1", "12-15"): its own letters after it ("12.1A").
+    const [, base, letters] = /^(.*?)([A-Z]*)$/.exec(prev)!;
+    let s = incLetters(letters);
+    while (used.has(base + s)) s = incLetters(s);
+    return base + s;
+  }
   const [, pre, n, suf] = m;
   let cand: string;
   if (pre && !suf) {
