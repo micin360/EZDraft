@@ -615,6 +615,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   const refused = await up();
   handler = h2;
   eq('#654: 401 also with a new token – an error, the session stays', [refused.kind, refused.status, (await up()).kind, sent, begun], ['error', 401, 'ok', ['?', '1500001'], 1]);
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid: 'uT' }));
 
   // A connection cut again and again: goes on while Drive has more each time, given up after 3 without progress
   reset();

@@ -5759,6 +5759,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // #654: nothing changed since = byte for byte the same content (an interrupted upload goes on); a change, another
   // name or after a finished one = its own stamp
   {
+    const n0 = n;
+    n = 100; // its own IDs
     const work = projectNamed('Velký', 'Text.');
     const qw = new ProjectStore({ project: () => work, changed() {}, setRev() {}, applyMerged() {} }, io);
     const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -5779,7 +5781,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const revs = contents.map((x) => JSON.stringify((JSON.parse(x) as { rev: unknown }).rev));
     eq('#654 create by hand: the same content again until something changes or it is finished', [contents[1] === contents[0], contents[2].includes('Změna.'), contents[3] === contents[2], new Set(revs).size], [true, true, true, 4]);
     await deleteDocs('pending:drive:uT');
-    seen.length = 0;
+    n = n0;
   }
 
   // Another name, IDs gone on Drive (409) or refused for good (403), a day later, a file this device
