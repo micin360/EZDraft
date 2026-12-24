@@ -1381,7 +1381,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
     eq('#584 web: Uložit jako downloads a copy – still the colleague’s project of its account', [await saveAs(), saved.length, W.store.locKey, W.w.copyOwner], [true, 1, null, 'uT']);
     (W.backups as unknown as { doWrite(): Promise<string> }).doWrite = async () => 'quota';
     const add = db.docs.add.bind(db.docs);
-    db.docs.add = (() => Promise.reject(new Error('plno'))) as typeof db.docs.add;
+    db.docs.add = (() => Promise.reject(new Error('plno'))) as unknown as typeof db.docs.add;
     let asked = 0;
     let answer = false;
     const ask = async () => (asked++, answer);
