@@ -9,6 +9,7 @@ import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
+import { LeftBehind } from './leftbehind';
 import { keepWith, redrawAround } from './livefield';
 import type { Project } from './types';
 import {
@@ -104,6 +105,9 @@ export class WorkView {
   /** A new task being written (#572): kept when the dialog is drawn again (a collaborator's change). */
   private newText = '';
 
+  /** A task / status deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
+
   constructor(private host: WorkViewHost) {
     const d = (this.dlg = h('dialog', 'work-dialog'));
     d.id = 'dlg-work';
@@ -121,6 +125,25 @@ export class WorkView {
     actions.append(close);
     form.append(t, this.lock, this.body, actions);
     d.append(form);
+    const parts = (x: HTMLElement) => x.dataset.item!.split(/:(.*)/s);
+    this.left = new LeftBehind({
+      root: this.body,
+      items: () => this.body.querySelectorAll<HTMLElement>('[data-item]'),
+      key: (x) => x.dataset.item!,
+      there: (x) => {
+        const w = workOf(this.host.project());
+        const [kind, id] = parts(x);
+        return (kind === 'task' ? w.tasks : w.statuses).some((y) => y.id === id);
+      },
+      project: () => this.host.project(),
+      draw: () => {
+        this.shown = '';
+        this.render();
+      },
+      drawsAround: true,
+      home: () => this.focus(this.tab === 'tasks' ? 'new-task' : 'add-status'),
+      writing: (el) => el instanceof HTMLInputElement && this.writing(el),
+    });
     d.addEventListener('keydown', (e) => this.onKey(e));
     d.addEventListener('close', () => {
       this.done = 0;
@@ -204,6 +227,7 @@ export class WorkView {
   }
 
   private render(force = false) {
+    if (!force && this.left.mark()) return;
     const p = this.host.project();
     const w = workOf(p);
     const me = this.host.ui.me();
@@ -289,7 +313,7 @@ export class WorkView {
       // Its task is gone or filtered out: drawn once the field is left.
       if (this.writing(stays)) {
         this.shown = '';
-        stays.addEventListener('blur', () => this.refresh(), { once: true });
+        if (!this.left.holds(stays)) stays.addEventListener('blur', () => this.refresh(), { once: true });
         return;
       }
     }
@@ -363,6 +387,7 @@ export class WorkView {
     const today = todayIso();
     for (const t of shown) {
       const li = h('li', 'wk-task' + (t.done ? ' done' : '') + (overdue(t, today) ? ' overdue' : ''));
+      li.dataset.item = `task:${t.id}`;
       const cb = h('input');
       cb.type = 'checkbox';
       cb.checked = !!t.done;
@@ -454,6 +479,7 @@ export class WorkView {
     list.setAttribute('aria-label', 'Stavy projektu');
     w.statuses.forEach((s, i) => {
       const li = h('li', 'wk-status-row');
+      li.dataset.item = `status:${s.id}`;
       li.style.setProperty('--c', s.color);
       const color = h('input', 'wk-color');
       color.type = 'color';
@@ -470,7 +496,11 @@ export class WorkView {
       name.disabled = ro;
       name.dataset.key = `name-${s.id}`;
       name.setAttribute('aria-label', 'Název stavu');
-      name.addEventListener('change', () => this.edit((x) => editStatus(x, s.id, { name: name.value })));
+      name.addEventListener('change', () => {
+        // Deleted meanwhile: the name is not lost (#620, as a task's text).
+        if (!workOf(this.host.project()).statuses.some((x) => x.id === s.id)) return this.host.lost?.('wst', s, 'name', name.value);
+        this.edit((x) => editStatus(x, s.id, { name: name.value }));
+      });
       const uses = statusUses(p, s.id);
       const up = btn('btn small-btn', '↑', 'Posunout výš');
       up.dataset.key = `sup-${s.id}`;

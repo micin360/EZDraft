@@ -79,6 +79,7 @@ import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
 import { followProject, movedCaret, syncActive } from './livefield';
+import { focusView, LeftBehind } from './leftbehind';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -283,6 +284,23 @@ export class ResearchView {
     private bar?: HTMLElement,
   ) {
     root.classList.add('research');
+    const keyOf = (x: HTMLElement) => (x.dataset.note ? `note:${x.dataset.note}` : x.dataset.ref ? `ref:${x.dataset.ref}` : `${this.tab === 'refs' ? 'ref' : 'note'}:${x.dataset.id}`);
+    this.left = new LeftBehind({
+      root,
+      items: () => root.querySelectorAll<HTMLElement>('[data-note], [data-ref]'),
+      list: () => root.querySelectorAll<HTMLElement>('.rs-item[data-id]'),
+      key: keyOf,
+      there: (x) => {
+        const [kind, id] = [keyOf(x).split(':')[0], x.dataset.note ?? x.dataset.ref ?? x.dataset.id!];
+        return !!(kind === 'ref' ? refById(this.host.project(), id) : noteById(this.host.project(), id));
+      },
+      project: () => this.host.project(),
+      draw: () => {
+        this.history.seal();
+        this.render();
+      },
+      home: () => focusView(root, 'Rešerše'),
+    });
     root.addEventListener('keydown', (e) => this.onKey(e));
     bar?.addEventListener('keydown', (e) => this.onKey(e));
     // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
@@ -302,6 +320,8 @@ export class ResearchView {
     document.addEventListener('pointercancel', released, true);
   }
 
+  /** A note / source deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
   private pressed = false;
   private afterPress: (() => void) | null = null;
 
@@ -667,6 +687,7 @@ export class ResearchView {
   refresh() {
     this.checkReadme();
     if (!this.visible) return;
+    if (!this.own && this.left.mark()) return;
     // Typing (or the palette open over the field, #535): drawn once the field is left.
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
@@ -727,10 +748,20 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     this.step(this.history.redo(this.host.project()));
   }
+  /** Saved after an edit made here. It draws the view again too: an item deleted here is not a collaborator's (#620). */
+  private own = false;
+  private changed() {
+    this.own = true;
+    try {
+      this.host.change();
+    } finally {
+      this.own = false;
+    }
+  }
   private step(r: 'ok' | 'skipped' | 'none') {
     if (r === 'none') return;
     if (r === 'skipped') this.host.skipped();
-    else this.host.change();
+    else this.changed();
     this.render();
   }
 
@@ -750,7 +781,7 @@ export class ResearchView {
       const r = readmeNote(p);
       const key = this.memoKey();
       if (r && key && s.after.has(`note:${r.id}`)) setNoteMemo(key, { readme: r.updated });
-      this.host.change();
+      this.changed();
     }
     return !!s;
   }

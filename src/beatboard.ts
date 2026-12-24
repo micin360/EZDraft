@@ -25,6 +25,7 @@ import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sh
 import { typingTarget } from './focusreturn';
 import type { LostEdit } from './goneedit';
 import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
+import { LeftBehind } from './leftbehind';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -426,6 +427,16 @@ export class BeatBoard {
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     this.buildSheet();
+    this.left = new LeftBehind({
+      root: this.inspector,
+      items: () => (this.insBody.childElementCount ? [this.inspector] : []),
+      key: () => `${this.sel?.kind ?? ''}:${this.sel?.id ?? ''}`,
+      there: () => !!this.selected(),
+      project: () => this.ev.cites?.()?.project() ?? {},
+      draw: () => this.renderInspector(),
+      drawsAround: true,
+      home: () => this.host.focus({ preventScroll: true }),
+    });
     body.append(main, this.inspector);
     this.notice = h('div', 'bb-notice');
     this.notice.setAttribute('role', 'group');
@@ -3060,12 +3071,16 @@ export class BeatBoard {
    */
   private refreshInspector() {
     const a = typingTarget();
-    if (!a || !this.insBody.contains(a)) {
-      if (!a || !this.inspector.contains(a)) this.renderInspector();
+    if (!a || !this.inspector.contains(a)) {
+      this.renderInspector();
       return;
     }
-    // Its item is gone: what is written there stays on the screen (#571).
-    if (!this.selected()) return;
+    // Its item is gone: what is written there stays on the screen (#571) until the field is left (#620).
+    if (!this.selected()) {
+      this.left.mark();
+      return;
+    }
+    if (!this.insBody.contains(a)) return;
     const field = keptPart(a);
     if (field) syncActive(this.inspector);
     const live = this.insBody;

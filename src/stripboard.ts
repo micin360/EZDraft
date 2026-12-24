@@ -29,6 +29,7 @@ import { notify } from './fileio';
 import { askDelete, goesOn } from './askdelete';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
+import { focusView, LeftBehind } from './leftbehind';
 import { stripInvisible } from './shorttext';
 import { flash, revealMenu, showFound } from './navigate';
 import { DELETED_EDIT_MSG, keepDeletedEdit } from './conflicts';
@@ -82,6 +83,8 @@ export class Stripboard {
   private bankEl!: HTMLElement;
   private daysEl!: HTMLElement;
   private facts = new Map<string, SceneFacts>();
+  /** A day / strip deleted (a strip sent back to the bank) by a collaborator under the caret (#620). */
+  private left: LeftBehind;
   /** The scene of the script's caret (see `follow`). */
   private current: string | null = null;
 
@@ -103,6 +106,18 @@ export class Stripboard {
         if (this.place(item.dataset.id!, item.dataset.scene, to.dataset.list!, index)) this.host.change();
         this.render();
       },
+    });
+    this.left = new LeftBehind({
+      root,
+      items: () => root.querySelectorAll<HTMLElement>('.sched-day, .strip'),
+      key: (x) => (x.dataset.day ? `day:${x.dataset.day}` : `strip:${x.dataset.id}`),
+      there: (x) =>
+        x.dataset.day
+          ? !!this.dayNow(x.dataset.day)
+          : !!this.stripNow(x.dataset.id!) || (x.dataset.id === x.dataset.scene && this.host.scenes().some((s) => s.id === x.dataset.scene)),
+      project: () => this.host.project(),
+      draw: () => this.render(),
+      home: () => focusView(root, 'Natáčení'),
     });
     // Re-render postponed while someone typed in a field of the board.
     root.addEventListener('focusout', () =>
@@ -143,6 +158,7 @@ export class Stripboard {
     if (!this.visible) return;
     if (this.dnd.isDragging() || this.root.contains(typingTarget())) {
       this.pending = true;
+      if (!this.dnd.isDragging() && this.left.mark()) return;
       syncActive(this.root);
       return;
     }

@@ -15,6 +15,7 @@ import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
 import { typingTarget } from './focusreturn';
 import { followProject, syncActive } from './livefield';
+import { focusView, LeftBehind } from './leftbehind';
 import { iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
@@ -137,6 +138,9 @@ export class BibleView {
   private saveBar: { bar: HTMLElement } | null = null;
   visible = false;
 
+  /** The open entry deleted by a collaborator under the caret (#620). */
+  private left: LeftBehind;
+
   constructor(
     private root: HTMLElement,
     private host: BibleViewHost,
@@ -144,6 +148,21 @@ export class BibleView {
     bar?: HTMLElement,
   ) {
     root.classList.add('bible');
+    const there = (id: string | undefined) => this.bible.entities.some((e) => e.id === id);
+    this.left = new LeftBehind({
+      root,
+      items: () => (this.detailEl.querySelector('.bible-detail-head') ? [this.detailEl] : []),
+      list: () => this.listEl.querySelectorAll<HTMLElement>('.bible-item'),
+      key: (x) => `entity:${(x === this.detailEl ? this.selected : x.dataset.id) ?? ''}`,
+      there: (x) => there((x === this.detailEl ? this.selected : x.dataset.id) ?? undefined),
+      project: () => this.host.project(),
+      draw: () => {
+        if (!this.listEl.contains(document.activeElement)) this.renderList(); // (else the focus would be lost)
+        this.renderDetail();
+      },
+      drawsAround: true,
+      home: () => focusView(root, 'Bible'),
+    });
     this.tabsEl = h('div', 'bible-tabs');
     this.tabsEl.setAttribute('role', 'tablist');
     const tools = h('div', 'bible-tools');
@@ -217,9 +236,11 @@ export class BibleView {
   /** Script / data changed elsewhere – refresh without disturbing what is being typed. */
   refresh() {
     if (!this.visible) return;
+    const drawn = this.left.mark(); // before the list is drawn: the neighbours are in it
     this.renderTabs();
     this.renderCategories();
     this.renderSuggestions();
+    if (drawn) return;
     this.renderList();
     if (!this.detailEl.contains(typingTarget()) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
     else syncActive(this.detailEl);
@@ -326,6 +347,8 @@ export class BibleView {
       this.draft = this.orig = null;
       return true;
     }
+    // Deleted meanwhile: nothing to ask, its texts are kept in the conflicts (#620).
+    if (this.keepGoneDraft(true)) return true;
     const e = this.entityOf(this.draft);
     const save = await ask(`„${iso(e?.name ?? '')}“ má neuložené změny. Uložit je?`, { ok: 'Uložit', cancel: 'Zahodit' });
     if (save) {
@@ -451,6 +474,7 @@ export class BibleView {
       ...list.map((e) => {
         const n = scenesOf(e, this.bible, scenes).length;
         const item = btn('bible-item' + (e.id === this.selected ? ' selected' : ''), '');
+        item.dataset.id = e.id;
         item.setAttribute('role', 'listitem');
         const text = h('span', 'bible-item-text');
         const bdLabel = e.kind === 'location' ? '' : catInfo(catOf(e, this.bible), this.bible)?.label ?? '';
