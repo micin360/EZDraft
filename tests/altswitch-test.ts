@@ -702,6 +702,17 @@ for (const cs of [[1, 2, 3], [3, 2, 1], [2, 3, 1], [1, 3, 2]]) {
           const shown = [...(how === 'moved' ? [blk(q).text] : []), ...alts(q)];
           eq(n(`… ${how}, and back`), [V[0], V[1]].map((v) => shown.filter((t) => t === v).length), [1, 1]);
         }
+        // … thrown away then by the one who has it back: it does not come again with the other two.
+        const td = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
+        for (const d of td.slice(0, 2)) change(d, take('v0'));
+        change(td[2], (p) => p.blocks.splice(2, 1));
+        for (const i of order) if (i !== 2) {
+          send(td[i], td[2]);
+          if (each) read(td[2]);
+        }
+        change(td[2], (p) => (p.alts = p.alts!.filter((x) => x.text !== V[0])));
+        settle(...td);
+        eq(n('taken in by two, deleted by a third one, thrown away there: gone'), [...td[0].e.doc.getMap<string>('alt').values()].filter((x) => x.includes(V[0])).length, 0);
         // The version saved after it was taken back, a third one's words into the first.
         const kept = start(seedOf([alt('v0', V[0], 0), alt('v1', V[1], 1)]), ...cs);
         change(kept[0], take('v0'));
@@ -854,7 +865,7 @@ const random = (s: number, devices: number, words: boolean, moves = false) => {
   eq(`${n}: no two texts joined`, joined, []);
   if (!words) eq(`${n}: every version once, no record`, [[blk(p).text, ...alts(p)].sort(), recs(p)], [[...versions].sort(), []]);
   else eq(`${n}: every version and every word is there`, [versions.filter((v) => ![blk(p).text, ...alts(p), ...recs(p).map((r) => r[4] ?? '')].some((t) => clean(t) === v)), typed.filter((w) => !new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts, recs(p)])))], [[], []]);
-  if (recs(p).length) needless.push(`${recs(p).every((r) => (String(r[4]).match(/slovo\d+/g) ?? []).every((w) => new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts])))} ${devices} ${moves} ${JSON.stringify([log, recs(p), blk(p).text, alts(p)])}`);
+  if (recs(p).length) needless.push(`${recs(p).every((r) => (String(r[4]).match(/slovo\d+/g) ?? []).every((w) => new RegExp(`${w}(?!\\d)`).test(JSON.stringify([p.blocks, p.alts]))))} ${devices} ${moves} ${JSON.stringify([log, recs(p), blk(p).text, alts(p)])}`);
   if (recs(p).length) told[`${devices} ${words} ${moves}`] = (told[`${devices} ${words} ${moves}`] ?? 0) + 1;
   eq(`${n}: nothing waits`, list.map((d) => [...d.rows.values()].filter((x) => x.id.startsWith('s') && !(x.v as { told?: unknown }).told).length), list.map(() => 0));
   if (fails > failed) lost.push({ kind: `${devices} ${words} ${moves}`, steps, trace: [n, ...trace] });
