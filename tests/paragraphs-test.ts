@@ -1641,7 +1641,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     eq(n('the new text put there by two at once'), [blk(p, 'a2').text, recs(p), same(a, b), same(a, c)], ['Usne.', [], true, true]);
   }
   // A footnote on a word written there × written over (or taken back) and put into the stash, read after it all.
-  for (const [how, then] of [['written over', 'Usne.'], ['taken back', 'Jde k oknu.']] as const) {
+  for (const spot of [5, 2]) for (const [how, then] of [['written over', 'Usne.'], ['taken back', 'Jde k oknu.']] as const) {
     for (const third of [false, true]) {
       for (const mode of ['at once', 'queued'] as Mode[]) {
         const { a, b } = pair(ca, cb);
@@ -1652,8 +1652,8 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
           change(b.e, slowly);
           send(b.e, c.e);
           c.e.read(base());
-          write(b.e, { a2: [note(5)] });
-        } else write(b.e, { a2: [note(5)] }, slowly);
+          write(b.e, { a2: [note(spot)] });
+        } else write(b.e, { a2: [note(spot)] }, slowly);
         a.out.length = 0;
         for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = then), (p: Project) => stash(p, 'a2')]) change(a.e, f);
         if (third) {
@@ -1665,9 +1665,75 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         const p = a.e.read(base());
         const at = [...(p.stash?.paras ?? []).flatMap((x) => (x.fm ?? []).filter((m) => m.n).map((m) => `${x.text.slice(0, m.e)} ${m.n!.text}`)), ...(p.mergeConflicts ?? []).filter((x) => x.place?.col === 'footnote').map((x) => `${x.id} ${x.kept} ${x.other}`)];
         if (at.length !== 1) console.log(`     ${JSON.stringify(at)}`);
-        eq(n(`a word with a footnote × ${how}, put into the stash, ${mode}${third ? ', a third one first' : ''}`), [at.length, places(p, 'pomalu').length, same(a, b)], [1, 1, true]);
+        eq(n(`a word and a footnote at ${spot} × ${how}, put into the stash, ${mode}${third ? ', a third one first' : ''}`), [at.length, places(p, 'pomalu').length, same(a, b)], [1, 1, true]);
       }
     }
+  }
+  // Only a footnote, or a new text of one, × the line written over, then deleted or put into the stash.
+  for (const [how, f] of [['deleted', (p: Project) => drop(p, 'a2')], ['put into the stash', (p: Project) => stash(p, 'a2')], ['left there', () => undefined]] as const) {
+    for (const mode of ['at once', 'queued'] as Mode[]) {
+      const { a, b } = pair(ca, cb);
+      write(b.e, { a2: [note(2)] });
+      a.out.length = 0;
+      change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+      change(a.e, f);
+      deliver(a, b, mode);
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      const [at, told] = [JSON.stringify([p.stash, p.textMarks]).split('dvora').length - 1, places(p, 'dvora').length];
+      eq(n(`only a footnote × written over, ${how}, ${mode}`), [at + told, how === 'deleted' ? told : 1, same(a, b)], [1, 1, true]);
+    }
+  }
+  {
+    const { a, b } = pair(ca, cb);
+    write(a.e, { a2: [note(2, 'n1', 'Starý text')] });
+    converge(a.e, b.e);
+    write(b.e, { a2: [note(2, 'n1', 'Okno do dvora')] });
+    change(a.e, (p) => {
+      stash(p, 'a2');
+      p.stash!.paras[0].fm = [{ s: 2, e: 3, k: 'footnote', n: { id: 'n1', text: 'Starý text' } }] as never;
+    });
+    change(a.e, (p) => (p.stash!.paras[0].text = 'Jde k oknu a stojí.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    eq(n('a new text of a footnote × put into the stash and edited there'), [JSON.stringify(p.stash).includes('dvora') || places(p, 'dvora').length === 1, same(a, b)], [true, true]);
+  }
+  // The writer goes on right after characters the other ones have read; a third device merges it into the stash.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(7);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k oknu. A'));
+    converge(a.e, b.e, c.e);
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde k oknu. A stojí.'));
+    send(b.e, c.e);
+    c.e.read(base());
+    change(a.e, (p) => (blk(p, 'a2').text = 'Jde rychle k oknu. A'));
+    change(a.e, (p) => stash(p, 'a2'));
+    converge(a.e, c.e);
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('gone on after read characters, put into the stash by a third one'), [p.stash?.paras?.map((x) => x.text), recs(p), same(a, b)], [['Jde rychle k oknu. A stojí.'], [], true]);
+  }
+  // A third device put a part of the edit into the stash; its writer wrote more since.
+  {
+    const { a, b } = pair(ca, cb);
+    const c = dev(7);
+    send(a.e, c.e);
+    c.e.read(base());
+    change(b.e, slowly);
+    send(b.e, c.e);
+    c.e.read(base());
+    change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu a zpět.'));
+    a.out.length = 0;
+    for (const f of [(p: Project) => void (blk(p, 'a2').text = ''), (p: Project) => void (blk(p, 'a2').text = 'Jde k oknu.'), (p: Project) => stash(p, 'a2')]) change(a.e, f);
+    for (const u of a.out) Y.applyUpdate(c.e.doc, u, REMOTE_ORIGIN);
+    converge(a.e, c.e);
+    deliver(a, b, 'queued');
+    converge(a.e, b.e, c.e);
+    const p = a.e.read(base());
+    eq(n('a part of it put into the stash by a third one, more written since'), [p.stash?.paras?.[0].text, places(p, 'a zpět').length, same(a, b)], ['Jde pomalu k oknu.', 1, true]);
   }
   // Only a footnote, the line cleared (told), then deleted: its text alone is told.
   {

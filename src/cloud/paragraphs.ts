@@ -546,8 +546,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     if (s.run.some((p) => unread(e, p.c, p.k + p.s.length - 1) || Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)))) return true;
     // (Only what was taken away here: characters of elsewhere an entry speaks of are none of this paragraph's.)
     if ((s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len))) return true;
-    // (Of a text thrown away: its footnotes stay in the paragraph – if anything is written there.)
-    if ((!e.a || e.n || !textOf(...(s.m.split(':').map(Number) as [number, number]))) && newNotes(s, e).length) return true;
+    // (Of a text thrown away: its footnotes stay in the paragraph, if anything is written there – and if it does not go on.)
+    if (newNotes(s, e).length) return true;
     return !e.a && KEYS.some((key) => !!newValue(s, e, key));
   };
   const newNotes = (s: Shot, e: Entry) => (s.fn ?? []).filter((n) => unread(e, ...n.by) || (!!n.textBy && unread(e, ...n.textBy)));
@@ -1198,7 +1198,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     // time to tell it.)
     const notes: [string, string][] = [];
     /** Of which footnote each of the records is. */
-    const noteOf = new Map<string, string>();
+    const noteOf = new Map<string, { id: string; text: string }>();
     let others = !same && !own && !late && s.over === undefined && written.length > 0;
     // (Of a text thrown away: the footnote stays in the paragraph, at the nearest place – unless nothing is written there.)
     const noteRecord = (x: NoteAt): [string, string][] => {
@@ -1207,10 +1207,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       const { id, state: _s, ...rec } = deletedRecord({ col: 'footnote', item: n.id, field: 'text' }, n, n.text, s.m);
       return [[id, stableStringify(rec)]];
     };
-    // (In the stash: it stands there already, or the shot of the paragraph's going puts it there.)
-    const inStash = (x: Record<string, unknown>, id: string | undefined) => cleanSpans(x.fm, str(x.text).length).some((y) => y.k === 'footnote' && y.n?.id === id);
-    const goesOn = (x: NoteAt) => !!(anc.keptAt(`s${s.m}`) as Shot | undefined)?.fn?.some((y) => y.key === x.key);
-    const untold = !e || (home && !away && hasText()) || asItWas ? [] : newNotes(s, e).filter((x) => !away || !(inStash(away, noteNow(doc, x.key, x.text)?.id) || goesOn(x)));
+    // (In the stash: it stands there already with this text, or the shot of the paragraph's going puts it there.)
+    const inStash = (x: Record<string, unknown>, n: { id: string; text: string } | null | undefined) => !!n && cleanSpans(x.fm, str(x.text).length).some((y) => y.k === 'footnote' && y.n?.id === n.id && y.n.text === n.text);
+    const goesOn = (x: NoteAt) => {
+      const o = anc.keptAt(`s${s.m}`) as Shot | undefined;
+      return !!o && !o.told && !!o.fn?.some((y) => y.key === x.key);
+    };
+    const untold = !e || (home && !away && hasText()) || asItWas ? [] : newNotes(s, e).filter((x) => !away || !(inStash(away, noteNow(doc, x.key, x.text)) || goesOn(x)));
     for (const x of untold) {
       const now = noteNow(doc, x.key, x.text);
       if (!now) continue;
@@ -1221,7 +1224,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       }
       for (const r of noteRecord(x)) {
         notes.push(r);
-        noteOf.set(r[0], now.id);
+        noteOf.set(r[0], now);
       }
     }
     /** What was put elsewhere (told) goes from the text it was written into, if that one is there. */
@@ -1327,7 +1330,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const [c, last] = k.slice(IN_TEXT.length).split(':').map(Number);
         if (count(n) && count(c) && count(last) && n > 0 && n <= last + 1) ranges.push([c, last + 1 - n, n]);
       }
-      return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => within(ranges, p.c, p.k + j)));
+      return written.length > 0 && written.every((p) => [...p.s.split('').keys()].every((j) => !unread(e, p.c, p.k + j) || within(ranges, p.c, p.k + j)));
     };
     /** A text kept as a value: merged in, or the two to choose from. */
     const into = (col: 'sblk' | 'alt' | 'stash', item: string, x: Record<string, unknown>): boolean => {
