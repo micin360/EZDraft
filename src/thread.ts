@@ -1,6 +1,6 @@
 /** Discussion thread (used on beats and ScriptNotes). Comments are signed with the writer's name. */
 import { Comment, uid } from './types';
-import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { formatDate, getAuthor, giveAuthor, nowIso } from './identity';
 import { stripInvisible } from './shorttext';
 
 export interface ThreadOptions {
@@ -58,8 +58,13 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
     const text = stripInvisible(ta.value).trim(); // D-120: line breaks kept
     if (!text) return ta.focus();
     if (nameInput) {
-      if (!nameInput.value.trim()) return nameInput.focus();
-      setAuthor(nameInput.value);
+      if (!nameInput.value.trim() && !getAuthor()) return nameInput.focus();
+      giveAuthor(nameInput.value);
+    } else if (!getAuthor()) {
+      // Another account signed in since it was drawn, without a name: asked now, the text stays.
+      renderThread(host, opts);
+      host.querySelector<HTMLTextAreaElement>('.thread-input')!.value = ta.value;
+      return host.querySelector<HTMLInputElement>('.thread-name')?.focus();
     }
     opts.comments.push({ id: uid(), author: getAuthor(), text, created: nowIso() });
     opts.onChange();

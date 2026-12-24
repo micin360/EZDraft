@@ -10,7 +10,7 @@
  */
 import { NoteTag, Project, ScriptNote, uid } from './types';
 import type { ScriptEditor } from './editor';
-import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { formatDate, getAuthor, giveAuthor, nowIso } from './identity';
 import { renderThread } from './thread';
 import { ask, notify } from './fileio';
 import { iso, stripInvisible } from './shorttext';
@@ -472,7 +472,14 @@ export class ScriptNotes {
     form.onsubmit = (e) => {
       const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
       if (submitter?.value !== 'save') return;
-      if (!authorRow.hidden && author.value.trim()) setAuthor(author.value);
+      if (!authorRow.hidden && author.value.trim()) giveAuthor(author.value);
+      else if (authorRow.hidden && !note && !getAuthor()) {
+        // Another account signed in since it was opened, without a name: asked now.
+        e.preventDefault();
+        author.value = '';
+        authorRow.hidden = false;
+        return author.focus();
+      }
       if (note) {
         note.text = stripInvisible(text.value).trim(); // D-120
         note.tag = tag;

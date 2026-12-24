@@ -52,6 +52,7 @@ import {
   type SprintGoal,
   type SprintRecord,
 } from './sprint';
+import { personKey } from './accountkeys';
 import { getSetting, onSetting, setSetting } from './settings';
 import { registerCommands } from './commands';
 import { pluralForm } from './workspacestatus';
@@ -104,6 +105,19 @@ function readKey(key: string): string | null {
     return null;
   }
 }
+/** The ids of all sprints ended on this device, of every account (#606). */
+function endedIds(): Set<string> {
+  const out = new Set<string>();
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k === HISTORY_KEY || k?.startsWith(`${HISTORY_KEY}:`)) for (const r of parseHistory(readKey(k))) out.add(r.id);
+    }
+  } catch {
+    /* no storage */
+  }
+  return out;
+}
 /** The keys of running sprints stored on this device (all windows'). */
 function activeKeys(): string[] {
   const out: string[] = [];
@@ -140,6 +154,8 @@ export class SprintView {
   private now: () => number;
   /** This window (#488): its sprint is stored under its own key, never another window's. */
   private readonly owner = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  /** Where the running sprint's record goes: the history of the person who began it. */
+  private sprintOf = personKey(HISTORY_KEY);
   private readonly ownKey = `${ACTIVE_KEY}:${this.owner}`;
   private readonly freeKey = `${ACTIVE_KEY}:free:${this.owner}`;
   /** A sprint held here without its project (#532): the window that opens its project takes it from here. */
@@ -255,7 +271,7 @@ export class SprintView {
     onSetting('statusWords', () => this.applyPref());
     this.applyPref();
     window.addEventListener('storage', (e) => {
-      if (e.key === null || e.key === this.ownKey || e.key === this.foreignKey || e.key === HISTORY_KEY) this.reload();
+      if (e.key === null || e.key === this.ownKey || e.key === this.foreignKey || e.key.startsWith(HISTORY_KEY)) this.reload();
       if (e.key === null || (e.key.startsWith(`${ACTIVE_KEY}:foreign:`) && e.key !== this.foreignKey)) this.heldNear = this.heldElsewhere();
     });
     // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later. The window
@@ -267,9 +283,21 @@ export class SprintView {
     document.addEventListener('visibilitychange', () => this.storeSeen(true));
   }
 
+  /** The history of the person now (an account of its own – #606). */
+  private own(): SprintRecord[] {
+    return parseHistory(readKey(personKey(HISTORY_KEY)));
+  }
+
+  /** Another account is signed in: its history. A sprint running goes to whoever was here when it began. */
+  accountChanged() {
+    if (!this.active) this.sprintOf = personKey(HISTORY_KEY);
+    this.history = this.own();
+    this.render();
+  }
+
   /** At the start of the app: the sprint and the history of this device; a sprint left running is paused. */
   init() {
-    this.history = parseHistory(readKey(HISTORY_KEY));
+    this.history = this.own();
     this.look();
     this.heldNear = this.heldElsewhere();
     this.paint();
@@ -435,6 +463,7 @@ export class SprintView {
       this.measuring = null;
     }
     const now = this.now();
+    this.sprintOf = personKey(HISTORY_KEY);
     this.active = startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
     this.result = null;
     writeKey(GOAL_KEY, JSON.stringify(goal));
@@ -516,15 +545,16 @@ export class SprintView {
         return;
       }
       // Another window ended it already (its storage event not here yet): its record is taken, said there.
-      const kept = parseHistory(readKey(HISTORY_KEY));
-      if (!stored && kept.some((x) => x.id === this.active!.id)) {
-        this.history = kept;
+      if (!stored && endedIds().has(this.active.id)) {
+        this.history = this.own();
         this.active = null;
         return;
       }
       const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
-      this.history = addRecord(parseHistory(readKey(HISTORY_KEY)), r);
-      const ok = writeKey(HISTORY_KEY, JSON.stringify(this.history));
+      const list = addRecord(parseHistory(readKey(this.sprintOf)), r);
+      const ok = writeKey(this.sprintOf, JSON.stringify(list));
+      this.history = this.sprintOf === personKey(HISTORY_KEY) ? list : this.own();
+      this.sprintOf = personKey(HISTORY_KEY);
       this.active = null;
       writeKey(this.myKey, null);
       this.foreign = false;
@@ -614,7 +644,7 @@ export class SprintView {
   /** Another window changed the history (or took this window's sprint – it was not seen for minutes). */
   private reload() {
     if (this.ending) return;
-    this.history = parseHistory(readKey(HISTORY_KEY));
+    this.history = this.own();
     const a = parseActive(readKey(this.myKey));
     const had = !!this.active;
     // The same sprint keeps this window's base (its project); gone from its key = taken by another window.
@@ -634,7 +664,7 @@ export class SprintView {
    */
   private find(which: (s: ActiveSprint) => boolean, held = false, onlyHeld = false): { key: string; sprint: ActiveSprint } | null {
     const now = this.now();
-    const ended = new Set(parseHistory(readKey(HISTORY_KEY)).map((r) => r.id));
+    const ended = endedIds();
     let best: { key: string; sprint: ActiveSprint } | null = null;
     for (const key of activeKeys()) {
       if (key === this.ownKey || key === this.foreignKey) continue;
@@ -716,10 +746,11 @@ export class SprintView {
   private async clearHistory() {
     if (!this.history.length) return this.host.say('Historie sprintů je prázdná.');
     const n = this.history.length;
+    const key = personKey(HISTORY_KEY);
     const ok = await this.host.confirm('Vymazat historii sprintů?', `${n === 1 ? 'Smaže se 1 záznam' : n <= 4 ? `Smažou se ${n} záznamy` : `Smaže se ${n} záznamů`} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
     if (!ok) return;
-    this.history = [];
-    writeKey(HISTORY_KEY, null);
+    writeKey(key, null);
+    this.history = this.own();
     this.render();
     this.host.say('Historie sprintů je vymazaná.');
   }

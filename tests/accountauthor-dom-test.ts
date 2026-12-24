@@ -1,0 +1,341 @@
+// #606 (D-213): accounts taking turns on one device – each signs with its own name: a chat message, a ScriptNote,
+// a reply, an assignment; there and back, without the network; with one account nothing changes. The settings show
+// and change the name of the account signed in. The writing progress, the sprints and the statuses seen likewise.
+import { settle } from './dom-setup';
+import { readFileSync } from 'node:fs';
+const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
+if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { FIRST_KEY, nameOfAccount, personKey, setAccountSource } = await import('../src/accountkeys');
+const { authorTag, getAuthor, noteAccount, setAuthor } = await import('../src/identity');
+const { ChatApp } = await import('../src/chatapp');
+const { WorkApp } = await import('../src/workapp');
+const { assignItems } = await import('../src/workmenus');
+const { ScriptNotes } = await import('../src/scriptnotes');
+const { renderThread } = await import('../src/thread');
+const { openSettings, settingsAccountChanged } = await import('../src/settingsview');
+const { getSetting, setSetting, storageChanged } = await import('../src/settings');
+const { hubStatusNames, statusesOf } = await import('../src/hubstatus');
+const { personSlot } = await import('../src/accountkeys');
+const { SprintView, HISTORY_KEY, sprintKey } = await import('../src/sprintview');
+const { DAILY_KEY } = await import('../src/progress');
+const { setCurrentAccount } = await import('../src/local/db');
+const { addStatus, ensureWork, setWorkMark } = await import('../src/work');
+const { newProject } = await import('../src/types');
+type WorkPerson = import('../src/workdata').WorkPerson;
+type Comment = import('../src/types').Comment;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+type User = { uid: string; name: string };
+const A: User = { uid: 'uA', name: 'Anna z Googlu' };
+const B: User = { uid: 'uB', name: 'Bob' };
+/** An account without a name: the app shows its e-mail. */
+const C: User = { uid: 'uC', name: 'c@example.com' };
+let user: User | null = null;
+let project = newProject();
+let asked: string[] = [];
+let answer: string | null = null;
+let changes: () => void = () => undefined;
+const prompt = async (title: string) => (asked.push(title), answer);
+const start = () => setAccountSource(() => (user ? { uid: user.uid, name: nameOfAccount(user) } : null));
+/** As the app does it (main.ts – checked below). */
+const signIn = (u: User | null) => {
+  user = u;
+  setCurrentAccount(u?.uid ?? null);
+  noteAccount();
+  settingsAccountChanged();
+  changes();
+};
+
+localStorage.clear();
+document.body.innerHTML = '<button id="btn-chat"></button><span id="chat-count" hidden></span><button id="btn-notify"></button><span id="notify-count" hidden></span><div id="paper"></div><div id="panel"></div>';
+localStorage.setItem('aidraft.author', 'Anna');
+storageChanged('aidraft.author');
+start();
+const chat = new ChatApp({
+  project: () => project,
+  readOnly: () => null,
+  user: () => user,
+  guest: () => false,
+  peers: () => [],
+  changed() {},
+  recordSide() {},
+  notice() {},
+  prompt,
+  ids: () => ({ pid: 'film12345', share: null, loc: 'local:C:/film' }),
+  openNote() {},
+  openCard() {},
+  openTasks() {},
+  startSprint() {},
+  numbers: () => ({ pages: 1, scenes: 1, words: 10 }),
+});
+const work = new WorkApp({
+  project: () => project,
+  scenes: () => [],
+  readOnly: () => null,
+  uid: () => user?.uid ?? null,
+  peers: () => [],
+  recordSide() {},
+  undo() {},
+  redo() {},
+  changed() {},
+  notice() {},
+  prompt,
+  locKey: () => 'drive:F1',
+  openScene() {},
+  openCard() {},
+});
+const editor = new Proxy({ getBlocks: () => project.blocks } as Record<string, unknown>, { get: (o, k) => (k in o ? o[k as string] : () => undefined) });
+const notes = new ScriptNotes({ editor: editor as never, paperWrap: document.getElementById('paper')!, panel: document.getElementById('panel')!, project: () => project, change() {}, showPanel() {}, count() {} });
+const dlg = () => document.querySelector<HTMLDialogElement>('.sn-dialog')!;
+const openNote = () => {
+  (notes as unknown as { openNoteDialog(n: null, a: unknown): void }).openNoteDialog(null, { blockId: 'b1', start: 0, end: 1, quote: 'x' });
+  dlg().querySelector<HTMLTextAreaElement>('textarea')!.value = 'Poznámka';
+};
+/** „Uložit“; true = the dialog closes. */
+const saveNote = () => {
+  let kept = false;
+  dlg().querySelector('form')!.onsubmit!({ submitter: { value: 'save' }, preventDefault: () => (kept = true) } as never);
+  if (!kept) dlg().removeAttribute('open');
+  return !kept;
+};
+const thread = document.createElement('div');
+document.body.append(thread);
+const comments: Comment[] = [];
+const openThread = () => renderThread(thread, { comments, onChange() {} });
+const reply = (name?: string) => {
+  if (name !== undefined) thread.querySelector<HTMLInputElement>('.thread-name')!.value = name;
+  thread.querySelector<HTMLTextAreaElement>('.thread-input')!.value = 'Odpověď';
+  thread.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+};
+const say = (t = 'Ahoj') => (chat as unknown as { send(t: string, q: null): Promise<boolean> }).send(t, null);
+/** Everything a person signs: [message, its account, note, reply, assignment, its account, conflicts]. */
+const signs = async () => {
+  await say();
+  const m = project.chat!.at(-1)!;
+  openNote();
+  saveNote();
+  openThread();
+  reply();
+  let to: WorkPerson | null = null;
+  assignItems(work.ui, undefined, (x) => (to = x))[0].action!();
+  await settle();
+  const w = to as WorkPerson | null;
+  return [m.a, m.u ?? null, project.notes.at(-1)!.author, comments.at(-1)!.author, w?.n, w?.u ?? null, authorTag()];
+};
+const all = (n: string, u: string | null) => [n, u, n, n, n, u, n];
+
+// ---- one account: as before
+eq('no account: the device’s name', await signs(), all('Anna', null));
+signIn(A);
+eq('the first account takes the name the device has (not the one of its account)', await signs(), all('Anna', 'uA'));
+setAuthor('Anna Nová');
+eq('… changed: stored where it was', [localStorage.getItem('aidraft.author'), localStorage.getItem('aidraft.author:uA')], ['Anna Nová', null]);
+signIn(null);
+eq('… and signed out it is the same', await signs(), all('Anna Nová', null));
+setAuthor('Anna');
+signIn(A);
+eq('… also changed signed out', await signs(), all('Anna', 'uA'));
+
+// ---- another account: its own name, there and back
+signIn(null);
+signIn(B);
+eq('B: the name of its account, never A’s', await signs(), all('Bob', 'uB'));
+setAuthor('Bob Druhý');
+eq('… changed', await signs(), all('Bob Druhý', 'uB'));
+signIn(A);
+eq('A again: A’s', await signs(), all('Anna', 'uA'));
+signIn(B);
+eq('B again: B’s', await signs(), all('Bob Druhý', 'uB'));
+signIn(null);
+eq('signed out: the device’s', await signs(), all('Anna', null));
+setAuthor('Kdokoli');
+signIn(A);
+eq('the device’s name changed signed out: A’s stays', await signs(), all('Anna', 'uA'));
+setAuthor('Anna A.');
+signIn(null);
+eq('… and A’s change stays A’s', getAuthor(), 'Kdokoli');
+eq('the older messages, notes and replies are unchanged', [project.chat![0].a, project.notes[0].author, comments[0].author], ['Anna', 'Anna', 'Anna']);
+
+// ---- an account without a name: asked, never offered another's or its e-mail
+asked = [];
+signIn(C);
+eq('C has no name', [getAuthor(), authorTag() ?? null], ['', null]);
+answer = null;
+eq('… a message is not sent without one', [await say(), asked.length], [false, 1]);
+openNote();
+const row = () => dlg().querySelector<HTMLElement>('.sn-dlg-author')!;
+eq('… a note asks, with an empty field', [row().hidden, row().querySelector('input')!.value], [false, '']);
+dlg().removeAttribute('open');
+openThread();
+eq('… a reply asks, with an empty field', thread.querySelector<HTMLInputElement>('.thread-name')?.value, '');
+eq('… an assignment asks', assignItems(work.ui, undefined, () => undefined)[0].label, 'Já… (nastavit své jméno)');
+answer = 'Cyril';
+await say();
+eq('… given once, used everywhere', await signs(), all('Cyril', 'uC'));
+eq('names an account does not have', [nameOfAccount({ name: 'c@example.com' }), nameOfAccount({ name: 'Uživatel' }), nameOfAccount({ name: ' Eva ' })], ['', '', 'Eva']);
+
+// ---- something open while the account changes
+const D: User = { uid: 'uD', name: 'Uživatel' };
+signIn(A);
+openNote();
+openThread();
+signIn(D);
+const n = project.notes.length;
+const c = comments.length;
+eq('opened under A, saved under D without a name: a note asks and keeps the text', [saveNote(), project.notes.length === n, row().hidden, row().querySelector('input')!.value, dlg().querySelector('textarea')!.value], [false, true, false, '', 'Poznámka']);
+reply();
+eq('… a reply too', [comments.length === c, thread.querySelector<HTMLInputElement>('.thread-name')?.value, thread.querySelector('textarea')!.value], [true, '', 'Odpověď']);
+signIn(B);
+row().querySelector('input')!.value = 'Dana';
+thread.querySelector<HTMLInputElement>('.thread-name')!.value = 'Dana';
+saveNote();
+reply('Dana');
+eq('… a name given for D never becomes B’s', [getAuthor(), project.notes.at(-1)!.author, comments.at(-1)!.author], ['Bob Druhý', 'Bob Druhý', 'Bob Druhý']);
+
+// ---- the settings
+openSettings();
+const field = document.querySelector<HTMLInputElement>('.settings-dialog input[name="author"]')!;
+const close = () => {
+  const d = document.querySelector<HTMLDialogElement>('.settings-dialog')!;
+  d.removeAttribute('open');
+  d.dispatchEvent(new Event('close'));
+};
+eq('the settings show B’s name', field.value, 'Bob Druhý');
+signIn(A);
+eq('… A’s once A is signed in', field.value, 'Anna A.');
+field.value = 'Anna Třetí';
+close();
+eq('… and change A’s only', [getAuthor(), localStorage.getItem('aidraft.author:uB'), localStorage.getItem('aidraft.author')], ['Anna Třetí', 'Bob Druhý', 'Kdokoli']);
+openSettings();
+user = B; // (not told yet)
+close();
+eq('… a field filled for A is never stored for B', getAuthor(), 'Bob Druhý');
+signIn(B);
+
+// ---- the storage full: the name applies until the app closes, over the change of accounts
+{
+  const set = localStorage.setItem;
+  localStorage.setItem = () => {
+    throw new Error('QuotaExceededError');
+  };
+  eq('not stored: said', setAuthor('Bob Neuložený'), false);
+  signIn(A);
+  eq('… A’s meanwhile', getAuthor(), 'Anna Třetí');
+  signIn(B);
+  eq('… B’s applies', getAuthor(), 'Bob Neuložený');
+  localStorage.setItem = set;
+  eq('… stored with the next change', [setAuthor('Bob'), localStorage.getItem('aidraft.author:uB')], [true, 'Bob']);
+}
+
+// ---- the words written, per person
+{
+  const words = (k: string) => Object.values((JSON.parse(localStorage.getItem(k) ?? '{"days":{}}') as { days: Record<string, number> }).days);
+  const type = (w: number) => chat.measure({ key: 'p', words: w });
+  signIn(A);
+  type(100);
+  type(130);
+  signIn(B);
+  type(130);
+  eq('A’s words are stored when B comes, under the key as before', [words(DAILY_KEY), words(`${DAILY_KEY}:uB`)], [[30], []]);
+  type(135);
+  signIn(A);
+  type(135);
+  eq('B’s five are B’s', [words(DAILY_KEY), words(`${DAILY_KEY}:uB`)], [[30], [5]]);
+  type(136);
+  signIn(null);
+  type(140);
+  signIn(B);
+  type(140);
+  eq('signed out after A: still A’s', [words(DAILY_KEY), words(`${DAILY_KEY}:uB`)], [[35], [5]]);
+}
+
+// ---- the sprints, per person
+{
+  const bar = document.createElement('footer');
+  const chip = document.createElement('button');
+  chip.innerHTML = '<span class="st-sprint-text">Sprint</span>';
+  bar.append(chip);
+  document.body.append(bar);
+  let w = 100;
+  const v: InstanceType<typeof SprintView> = new SprintView({ flush: () => v.report({ key: sprintKey(project), title: 'Film', words: w, eighths: 8 }), say() {}, save: async () => undefined, confirm: async () => true }, chip, bar);
+  changes = () => v.accountChanged();
+  signIn(A);
+  v.init();
+  const sprint = (n: number) => {
+    v.start({ kind: 'time', minutes: 15 });
+    w += n;
+    v.stop();
+  };
+  sprint(10);
+  signIn(B);
+  eq('B does not see A’s sprints', v.records.length, 0);
+  sprint(20);
+  eq('each has its own', [v.records.map((r) => r.words), (JSON.parse(localStorage.getItem(HISTORY_KEY)!) as { words: number }[]).map((r) => r.words)], [[20], [10]]);
+  signIn(A);
+  v.start({ kind: 'time', minutes: 15 });
+  w += 5;
+  signIn(B);
+  v.stop();
+  eq('begun by A, ended under B: A’s', v.records.map((r) => r.words), [20]);
+  signIn(A);
+  eq('… A has it', v.records.map((r) => r.words), [5, 10]);
+  signIn(B);
+  await (v as unknown as { clearHistory(): Promise<void> }).clearHistory();
+  signIn(A);
+  eq('B deletes only B’s history', [localStorage.getItem(`${HISTORY_KEY}:uB`), v.records.length], [null, 2]);
+  changes = () => undefined;
+}
+
+// ---- the statuses seen in the Hub, per person
+{
+  const names = () => hubStatusNames(statusesOf(getSetting('hubStatus'), personSlot()));
+  const w = ensureWork(project);
+  const a = addStatus(w, 'Tajný stav A', '#2e7d32');
+  const b = addStatus(w, 'Stav B', '#2e7d32');
+  setSetting('hubStatus', { ...getSetting('hubStatus'), 'local:C:/x': { n: 'Místní', c: '#2e7d32' } });
+  signIn(A);
+  setWorkMark(w, 'p', { s: a });
+  work.remember();
+  eq('A: as before', [names(), getSetting('hubStatus')['drive:F1']?.n], [['Místní', 'Tajný stav A'], 'Tajný stav A']);
+  signIn(B);
+  eq('B: only the files of this device', names(), ['Místní']);
+  setWorkMark(w, 'p', { s: b });
+  work.remember();
+  eq('… and what B opened', names(), ['Místní', 'Stav B']);
+  signIn(A);
+  eq('A again: A’s', names(), ['Místní', 'Tajný stav A']);
+}
+
+// ---- a device used before this version: the last account is the first one, whoever signs in next
+{
+  signIn(null);
+  localStorage.clear();
+  localStorage.setItem('aidraft.author', 'Anna');
+  localStorage.setItem('aidraft.notify.uid', 'uA');
+  storageChanged(null);
+  start();
+  user = B;
+  noteAccount();
+  eq('used by A before, B signs in first: B’s own name and keys', [localStorage.getItem(FIRST_KEY), getAuthor(), personKey('k')], ['uA', 'Bob', 'k:uB']);
+  user = A;
+  eq('… A keeps the name and the keys', [getAuthor(), personKey('k')], ['Anna', 'k']);
+  user = null;
+}
+
+// ---- main.ts does the same as this test
+{
+  const main = readFileSync('src/main.ts', 'utf8').replaceAll('\r\n', '\n');
+  eq('main.ts: the signed-in account, its name', main.includes('setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : null));'), true);
+  eq('main.ts: told when the account changes', /onAccountChange\(\(\) => \{\n  noteAccount\(\);[^\n]*\n  settingsAccountChanged\(\);\n  sprintView\.accountChanged\(\);/.test(main), true);
+}
+await settle();
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

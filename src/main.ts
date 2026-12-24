@@ -38,8 +38,9 @@ import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { fountainLeftOut, toFountain } from './fountain';
-import { authorTag } from './identity';
-import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
+import { nameOfAccount, setAccountSource } from './accountkeys';
+import { authorTag, noteAccount } from './identity';
+import { openSettings, registerProjectSettings, registerSettingsSection, settingsAccountChanged } from './settingsview';
 import { addLibrary, listLibraries } from './libraries';
 import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
@@ -2586,6 +2587,7 @@ const cloud = new CloudController({
 syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
 // Background sync status (outbox + connection) in the status bar.
+setAccountSource(() => (cloud.user ? { uid: cloud.user.uid, name: nameOfAccount(cloud.user) } : null));
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
@@ -3576,6 +3578,9 @@ window.setTimeout(() => {
   void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
 }, 60_000);
 onAccountChange(() => {
+  noteAccount(); // each account its own name, sprints and settings of them (#606)
+  settingsAccountChanged();
+  sprintView.accountChanged();
   versionsDialog.refresh();
   scriptCheck.refresh(true); // the hidden findings belong to the account (D-123)
 });

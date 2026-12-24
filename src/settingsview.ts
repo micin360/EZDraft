@@ -4,7 +4,7 @@
  * canvas (non-modal, no time limit).
  */
 import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
-import { getAuthor, setAuthor } from './identity';
+import { authorSlot, getAuthor, setAuthor } from './identity';
 import type { PageRules } from './paginate';
 import { BREAKS, DUAL_SPLITS, WIDTHS } from './pagerules';
 import { FORMATS, type FormatId } from './scriptformats';
@@ -210,6 +210,8 @@ function build(): HTMLDialogElement {
   };
   const author = d.querySelector<HTMLInputElement>('input[name="author"]')!;
   const saveAuthor = () => {
+    // Another account signed in meanwhile: what is in the field is not its name.
+    if (authorSlot() !== authorOf) return fillAuthor(d);
     if (author.value.trim() !== getAuthor()) stored(setAuthor(author.value));
   };
   author.addEventListener('change', saveAuthor);
@@ -285,13 +287,25 @@ function build(): HTMLDialogElement {
   return d;
 }
 
+/** Whose name the field shows (`authorSlot`). */
+let authorOf = '';
+function fillAuthor(d: HTMLDialogElement) {
+  authorOf = authorSlot();
+  d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
+}
+
+/** Another account (or none) is signed in: the open settings show its name (#606). */
+export function settingsAccountChanged() {
+  if (dlg?.open && authorSlot() !== authorOf) fillAuthor(dlg);
+}
+
 /** Opens the settings (Soubor ▾ → Nastavení…, Ctrl+, , ⚙ in the Hub); always filled with what is stored now. */
 export function openSettings(focus?: 'selectLeave' | 'pages') {
   dlg ??= build();
   const d = dlg;
   if (d.open) return;
   d.querySelector<HTMLElement>('.set-error')!.hidden = true;
-  d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
+  fillAuthor(d);
   const cur = getSetting('canvasSelectLeave');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
   const theme = getSetting('theme');

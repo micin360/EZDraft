@@ -5,9 +5,10 @@
  */
 import { showContextMenu, type MenuItem } from './contextmenu';
 import type { StepSide } from './editor';
-import { getAuthor, setAuthor } from './identity';
+import { getAuthor, giveAuthor } from './identity';
 import { getSetting, setSetting } from './settings';
-import { withHubStatus } from './hubstatus';
+import { personSlot } from './accountkeys';
+import { statusKey, withHubStatus } from './hubstatus';
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
 import { addSuggestedStatuses, applyWorkStep, editWork, isMine, knownPeople, passesStatus, personOf, pickStatus, sceneMark, scriptMark, setWorkMark, statusName, statusOf, SUGGESTED_STATUSES, workOf, type StatusChoice } from './work';
@@ -55,7 +56,7 @@ export class WorkApp {
       people: () => knownPeople(host.project(), this.me(), [host.peers()]),
       askName: (title) => host.prompt(title, 'Jméno', '', 'Použít'),
       setMyName: (n) => {
-        if (!setAuthor(n)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+        if (!giveAuthor(n)) host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
       },
       addSuggested: () => this.addSuggested(),
       manageStatuses: () => this.view.open('statuses'),
@@ -176,7 +177,8 @@ export class WorkApp {
     // A shared project whose section is not known yet (before the shared state, offline) says nothing.
     if (pid && !p.work) return;
     // Under every key the Hub shows it by: shared (guests' list) and its file (the owner's card).
-    const keys = [pid ? `share:${pid}` : null, this.host.locKey()].filter((k): k is string => !!k);
+    const who = personSlot();
+    const keys = [pid ? `share:${pid}` : null, this.host.locKey()].filter((k): k is string => !!k).map((k) => statusKey(who, k));
     const s = statusOf(workOf(p), scriptMark(p)?.s);
     const map = getSetting('hubStatus');
     const next = keys.reduce((m, k) => withHubStatus(m, k, s ? { n: statusName(s), c: s.color } : null), map);

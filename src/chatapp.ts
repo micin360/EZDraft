@@ -5,7 +5,7 @@
  * editor's history for the project option, opening places); everything else is here.
  */
 import type { StepSide } from './editor';
-import { getAuthor, setAuthor } from './identity';
+import { getAuthor, giveAuthor } from './identity';
 import { registerCommands } from './commands';
 import type { MenuItem } from './contextmenu';
 import { notifyKeys, type ProjectIds } from './projectkey';
@@ -18,6 +18,7 @@ import { ChatView, CHAT_KEYS } from './chatview';
 import { badgeCount, baseline, isUnread, kindText, notificationsOf, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
 import { firestoreBackend, NOTIFY_PREFIX, NotifyStore, OPENED_KEY } from './cloud/notifysync';
+import { personKey } from './accountkeys';
 import { onAccountChange } from './local/db';
 import {
   DAILY_KEY,
@@ -116,7 +117,9 @@ export class ChatApp {
   private keyed: { p: Project; k: string; guest: boolean; turn: number } | null = null;
   private timer = 0;
   private openedTimer = 0;
-  private daily: DailyLog;
+  /** The words written per day, of the person now (`dailyKey`) – read through `daily`. */
+  private dailyLog: DailyLog;
+  private dailyKey: string;
   private dailyTimer = 0;
   /** The shared project's state has been shown since it was opened (the weekly report waits for it). */
   private sharedShown = false;
@@ -124,7 +127,8 @@ export class ChatApp {
   private reminderBar: HTMLElement | null = null;
 
   constructor(private host: ChatAppHost) {
-    this.daily = parseDaily(readJson(DAILY_KEY));
+    this.dailyKey = personKey(DAILY_KEY);
+    this.dailyLog = parseDaily(readJson(this.dailyKey));
     this.store = new NotifyStore(firestoreBackend(() => host.user()), () => (this.accountChanged() ? undefined : this.update(true)));
     this.chat = new ChatView({
       messages: () => chatOf(host.project()),
@@ -226,7 +230,7 @@ export class ChatApp {
     if (me) return me;
     const n = await this.host.prompt('Vaše jméno (uvidí ho tým u zpráv)', 'Jméno', '', 'Použít');
     if (!n) return null;
-    if (!setAuthor(n)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
+    if (!giveAuthor(n)) this.host.notice('Jméno se na tomto zařízení nepodařilo uložit – platí do zavření aplikace.');
     return this.me();
   }
 
@@ -338,9 +342,9 @@ export class ChatApp {
     if (from) this.store.carry(from, k, true);
     for (const x of older) this.store.carry(x, k, false);
     // The numbers of the last report too (what changed since it).
-    const snaps = parseSnaps(readJson(SNAP_KEY));
+    const snaps = parseSnaps(readJson(personKey(SNAP_KEY)));
     const old = [from, ...older].find((x) => x && snaps[x]);
-    if (old && !snaps[k]) writeJson(SNAP_KEY, parseSnaps({ ...snaps, [k]: snaps[old] }));
+    if (old && !snaps[k]) writeJson(personKey(SNAP_KEY), parseSnaps({ ...snaps, [k]: snaps[old] }));
     return k;
   }
 
@@ -525,9 +529,9 @@ export class ChatApp {
   private snapNow(): void {
     const k = this.settledKey();
     if (!k) return;
-    const snaps = parseSnaps(readJson(SNAP_KEY));
+    const snaps = parseSnaps(readJson(personKey(SNAP_KEY)));
     snaps[k] = this.snap();
-    writeJson(SNAP_KEY, parseSnaps(snaps));
+    writeJson(personKey(SNAP_KEY), parseSnaps(snaps));
   }
 
   private snap(): Snap {
@@ -538,16 +542,33 @@ export class ChatApp {
   private reportFor(from: number, to: number, mine: boolean): string {
     const p = this.host.project();
     const k = this.settledKey();
-    const prev = mine && k ? parseSnaps(readJson(SNAP_KEY))[k] : undefined;
+    const prev = mine && k ? parseSnaps(readJson(personKey(SNAP_KEY)))[k] : undefined;
     return reportText({
       title: p.meta.title,
       from,
       to,
       now: this.snap(),
       ...(prev ? { prev } : {}),
-      ...(mine ? { mine: { daily: this.daily, sprints: parseHistory(readRaw(HISTORY_KEY)) } } : {}),
+      ...(mine ? { mine: { daily: this.daily, sprints: parseHistory(readRaw(personKey(HISTORY_KEY))) } } : {}),
       project: p,
     });
+  }
+
+  /** Another person's words from now on (#606): what the previous one wrote is stored under them first. */
+  private get daily(): DailyLog {
+    const key = personKey(DAILY_KEY);
+    if (key !== this.dailyKey) {
+      window.clearTimeout(this.dailyTimer);
+      if (this.dailyTimer) writeJson(this.dailyKey, { days: this.dailyLog.days });
+      this.dailyTimer = 0;
+      this.dailyKey = key;
+      this.dailyLog = parseDaily(readJson(key));
+    }
+    return this.dailyLog;
+  }
+
+  private set daily(log: DailyLog) {
+    this.dailyLog = log;
   }
 
   /** The numbers of the open project (the app's refresh): counted into today's words. */
@@ -558,7 +579,7 @@ export class ChatApp {
     if (!this.dailyTimer) {
       this.dailyTimer = window.setTimeout(() => {
         this.dailyTimer = 0;
-        writeJson(DAILY_KEY, { days: this.daily.days });
+        writeJson(this.dailyKey, { days: this.dailyLog.days });
       }, 2000);
     }
   }
