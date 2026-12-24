@@ -13,7 +13,7 @@ const { SyncQueue, syncQueue, NotReady } = await import('../src/local/syncqueue'
 const { deliverDriveSnapshot, ProjectStore } = await import('../src/store');
 const L = await import('../src/local/drivelineage');
 const H = await import('../src/local/drivehistory');
-const { DriveError } = await import('../src/cloud/drive');
+const { DriveError, DriveMoved } = await import('../src/cloud/drive');
 const { connectivity } = await import('../src/local/connectivity');
 const { viewConflict, placeLabel, isOverwritten, copySentence, OVERWRITTEN_WHERE, stripMarkers } = await import('../src/conflicts');
 void viewConflict;
@@ -1343,6 +1343,96 @@ async function writeOver(drive: Drive, from: string, block: string, text: string
   await push(await v(103, 'E'));
   await H.sweepHistory(Date.now() + 31 * 24 * 3600_000);
   eq('history: dropped after 30 days without a save', [await getDoc(H.historyKey('u9', 'h1')), await getDoc(H.historyImagesKey('u9', 'h1')), (await bodies()).length], [undefined, undefined, 0]);
+}
+
+// #654: a delivery tried again after an interrupted upload
+{
+  const setup = async () => {
+    const id = file(++fileN);
+    const drive = new Drive(JSON.stringify(base0()));
+    const devices = [0, 1].map((i) => new Device(`u${i}`, drive, id, `b${i + 2}`));
+    for (const d of devices) await d.open();
+    return { drive, a: devices[0], b: devices[1] };
+  };
+  const as = (d: Device) => setCurrentAccount(d.uid);
+  const cut = () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  // The same upload again = the same marks and place (so an unfinished session can go on)
+  {
+    const { drive, a, b } = await setup();
+    const io = drive.io();
+    const asked: string[] = [];
+    let fail = true;
+    const real = io.upload;
+    io.upload = async (id, c, props, pos) => {
+      asked.push(JSON.stringify([c, props, pos]));
+      if (fail) cut();
+      return real(id, c, props, pos);
+    };
+    as(a);
+    await a.type('JEDNA');
+    const r = [await a.deliver(io), await a.deliver(io), await a.deliver(io)];
+    eq('#654 store: an interrupted upload tried again – exactly the same one (content, marks, place)', [r, asked.length, new Set(asked).size, JSON.parse(asked[0])[2]], [[false, false, false], 3, 1, 'r0']);
+    // Another save: another upload, with the next number
+    await a.type('DVA');
+    await a.deliver(io);
+    eq('#654 store: another content – other marks', [asked.length, asked[3] === asked[0], JSON.stringify(JSON.parse(asked[3])[1]) === JSON.stringify(JSON.parse(asked[0])[1])], [4, false, false]);
+    // Another device wrote meanwhile: merged first, never the interrupted one again
+    as(b);
+    await b.type('CIZÍ');
+    await b.settle(drive.io());
+    as(a);
+    fail = false;
+    eq('#654 store: Drive changed meanwhile – merged, both texts', [await a.settle(io), asked.slice(4).some((x) => asked.slice(0, 4).includes(x)), ['JEDNA', 'DVA', 'CIZÍ'].map((w) => textOf(drive.content).split(w).length - 1)], [true, false, [1, 1, 1]]);
+  }
+
+  // Carried out, but the answer never came: the next delivery doesn't send it again
+  {
+    const { drive, a, b } = await setup();
+    const io = drive.io();
+    const real = io.upload;
+    let lost = 1;
+    io.upload = async (...x) => {
+      const f = await real(...x);
+      if (lost-- > 0) cut();
+      return f;
+    };
+    as(a);
+    await a.type('POZDĚ');
+    const first = await a.deliver(io);
+    eq('#654 store: an upload whose answer was lost – done by the next delivery, not sent again', [first, await a.deliver(io), drive.revs.length], [false, true, 2]);
+    await a.type('DÁL');
+    await a.settle(io);
+    as(b);
+    await b.type('DRUHÝ');
+    await b.settle(drive.io());
+    eq('… and what follows: every text once, nothing left', [['POZDĚ', 'DÁL', 'DRUHÝ'].map((w) => textOf(drive.content).split(w).length - 1), await db.sync_queue.where('key').equals(a.id).count()], [[1, 1, 1], 0]);
+  }
+
+  // The file changed while the upload was interrupted (DriveMoved): merged in the same delivery
+  {
+    const { drive, a, b } = await setup();
+    const io = drive.io();
+    const real = io.upload;
+    let moved = 0;
+    const places: (string | undefined)[] = [];
+    io.upload = async (id, c, props, pos) => {
+      places.push(pos);
+      if (!moved++) {
+        as(b);
+        await b.type('MEZITÍM');
+        await b.settle(drive.io());
+        as(a);
+        throw new DriveMoved();
+      }
+      return real(id, c, props, pos);
+    };
+    as(a);
+    await a.type('MOJE');
+    eq('#654 store: changed during the interrupted upload – both texts in one delivery', [await a.deliver(io), moved, places, ['MOJE', 'MEZITÍM'].map((w) => textOf(drive.content).split(w).length - 1)], [true, 2, ['r0', 'r1'], [1, 1]]);
+  }
 }
 
 void currentAccount;

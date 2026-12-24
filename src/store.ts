@@ -26,6 +26,8 @@ import {
   utf8Bytes,
   DriveError,
   DriveGone,
+  DriveMoved,
+  drivePlace,
   DriveTooLarge,
   driveFileState,
   driveFileVersion,
@@ -245,8 +247,8 @@ async function fsMtime(path: string): Promise<string> {
 export interface DriveIO {
   version(id: string): Promise<string>;
   read(id: string): Promise<string>;
-  /** `props`: the marks written with the content (D-230). */
-  upload(id: string, content: string, props?: Record<string, string | null>): Promise<{ version?: string; headRevisionId?: string; appProperties?: Record<string, string> }>;
+  /** `props`: the marks written with the content (D-230); `pos`: the file's place they are made for (an interrupted upload goes on only there, #654). */
+  upload(id: string, content: string, props?: Record<string, string | null>, pos?: string): Promise<{ version?: string; headRevisionId?: string; appProperties?: Record<string, string> }>;
   /** The version with the marks of the last writers (D-230); none = a Drive without them (nothing told about overwriting). */
   state?(id: string): Promise<DriveState>;
   /** The file's earlier contents Drive keeps, and one of them. */
@@ -984,6 +986,16 @@ async function deliverDriveRound(
     }
     return { done: true, upload: base!.content!, queued: [] };
   }
+  // Drive has exactly this content under this device's own marks (an upload whose answer never came, #654): done, not sent again.
+  if (marked && !unrecorded && !queued.length && upload === content && at.info && !at.info.raw && !at.info.plus && at.content === upload && at.version === pos.version && pos.marks!.head?.h === at.info.h) {
+    if (await putBase(fileId, a, at, push(), { key: verifyPrefix(a.uid) + fileId, content: at.info.h })) await deleteDocs(driveSentKey(a.uid, fileId));
+    await recordWrote(`drive:${fileId}`, upload);
+    if (notes.length) {
+      await deleteDocs(`cnote:drive:${fileId}`);
+      pendingNotes.delete(fileId);
+    }
+    return { done: true, upload, queued };
+  }
   // (A merge was shown right when it was recorded – onMerged above, D-037 K0: from then on every save
   // of the open project contains it; nothing that can wait on the network comes between.)
   // Changed on Drive since it was read (another device wrote): not overwritten – merged again (#28).
@@ -994,8 +1006,12 @@ async function deliverDriveRound(
     // An own write that isn't in this one (another window's, not found any more) keeps its mark: written as another writer.
     const w = freeWriter(pos.marks, a.uid, ownWriter(a.uid), (x) => covers(have, x.w, x.n, x.h) || made.includes(x.h));
     const h = await contentId(upload);
-    const n = nextN(w, pos.marks, have);
-    const line = { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
+    // The write noted last, tried again with nothing learned since: the same one, its number and marks too – so an
+    // interrupted upload can go on (#654). Never once the file has that number (it got there, whatever came then).
+    const last = sentV && !sentV.raw && sentV.h === h ? sentV.seen[w] : undefined;
+    const retry = !!last && covers(sentV!.seen, w, last.n, h) && nextN(w, pos.marks) <= last.n && Object.entries(have).every(([x, y]) => sentV!.seen[x]?.n === y.n && sentV!.seen[x].h === y.h);
+    const n = retry ? last!.n : nextN(w, pos.marks, have);
+    const line = retry ? { h, seen: sentV!.seen, anc: sentV!.anc } : { h, seen: joinSeen({ [w]: { n, h } }, have), anc: [...new Set([...(at.info ? [at.info.h] : []), ...made])].filter((x) => x !== h).slice(0, 12) };
     mine = { ...line, props: writeMarks(pos.marks, w, { ...line, n, size: utf8Bytes(upload) }) };
   }
   // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
@@ -1013,7 +1029,14 @@ async function deliverDriveRound(
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
-  const f = mine ? await io.upload(fileId, upload, mine.props) : await io.upload(fileId, upload);
+  let f: Awaited<ReturnType<DriveIO['upload']>>;
+  try {
+    f = mine ? await io.upload(fileId, upload, mine.props, drivePlace(pos)) : await io.upload(fileId, upload);
+  } catch (e) {
+    // Another device wrote while the upload was interrupted: merged first, as when it is seen before uploading.
+    if (e instanceof DriveMoved) return { done: false, next: recorded, queued };
+    throw e;
+  }
   const after = mine && f.appProperties ? parseMarks(f.appProperties) : null;
   // Another device's write came right after this one: its version is not this content's – read next time.
   const ours = !after?.head || after.head.h === mine!.h;
@@ -1778,7 +1801,9 @@ async function recordDriveMerge(
  * The write of `rewriteAt` with its marks (D-230): a write of another device it went over is brought back from
  * the file's revisions, merged in and written again.
  */
-async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string, next: string, line: Lineage, marks: Marks): Promise<'written' | 'raced'> {
+async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string, next: string, line: Lineage, at: DrivePos & { marks: Marks }): Promise<'written' | 'raced' | 'changed'> {
+  let { marks } = at;
+  let place = drivePlace(at);
   const versions = new Map([[line.h, read]]);
   // Overwritten before this write: not its doing (the next device that saves the project brings them back).
   const before = new Set(overwritten(marks, line.seen).map((s) => s.h));
@@ -1794,8 +1819,9 @@ async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string,
       const w = freeWriter(marks, uid, writerId(deviceId, uid, 'rewrite'), (x) => covers(has, x.w, x.n, x.h));
       const n = nextN(w, marks, seen);
       seen = joinSeen({ [w]: { n, h } }, seen);
-      up = await io.upload(id, cur, writeMarks(marks, w, { h, seen, anc, n, size: utf8Bytes(cur) }));
+      up = await io.upload(id, cur, writeMarks(marks, w, { h, seen, anc, n, size: utf8Bytes(cur) }), place);
     } catch (e) {
+      if (!round && e instanceof DriveMoved) return 'changed';
       if (!round) throw e;
       return 'raced';
     }
@@ -1821,6 +1847,7 @@ async function rewriteMarked(io: DriveIO, id: string, uid: string, read: string,
       const now = await drivePos(io, id);
       if (now.marks?.head?.h !== h || currentAccount() !== uid) return 'raced';
       marks = now.marks;
+      place = drivePlace(now);
     } catch {
       return 'raced';
     }
@@ -4254,7 +4281,7 @@ export class ProjectStore {
         const next = change(content);
         if (next === null) return 'left';
         if (movedOn(before, await drivePos(io, id)) || currentAccount() !== uid) return 'changed';
-        if (got.line && before.marks && uid) return await rewriteMarked(io, id, uid, content, next, got.line, before.marks);
+        if (got.line && before.marks && uid) return await rewriteMarked(io, id, uid, content, next, got.line, { ...before, marks: before.marks });
         await io.upload(id, next);
         return 'written';
       };

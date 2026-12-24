@@ -6,7 +6,7 @@ import './offline-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 import { FakeDrive } from './fakes/drive';
 const { setCurrentAccount, db } = await import('../src/local/db');
-const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout, readVersionFile, versionFileMeta, DriveVersionTooLarge, DriveVersionNotText } = await import('../src/cloud/drive');
+const { scaleDriveTimeouts, listDriveProjects, createDriveProject, createVersionFile, DriveTimeout, readVersionFile, versionFileMeta, DriveVersionTooLarge, DriveVersionNotText } = await import('../src/cloud/drive');
 const { addVersion, driveCopy, driveCopiesOf, listVersions, nameVersion, readVersion, retryDriveCopy, retryNamedCopies, setDriveCopy } = await import('../src/local/versions');
 const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName, drivePrunePlan, nameMark, DRIVE_PRUNE_MAX, cleanDriveVersion, driveListing, forgetListing, readDriveVersion, trashDriveVersion } = await import('../src/cloud/driveversions');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
@@ -882,6 +882,44 @@ async function main() {
     await db.docs.clear();
     const it = await keep('x'.repeat(5 * 1024 * 1024));
     eq('over 4 MB: uploaded (resumable), one file', [await deliverVersion(it, on), drive.log.some((l) => l === 'POST /upload/drive/v3/files?resumable'), drive.marked({ aidraftVer: 'v' }).length], ['sent', true, 1]);
+
+    // #654: the connection cut in the middle, and still away when Drive is asked: the next delivery sends the rest
+    /** One try whose connection is cut after `n` bytes and stays away for the rest of the call. */
+    const cut = async (n: number, run: () => Promise<unknown>) => {
+      drive.cuts = [n];
+      drive.parts = [];
+      let away = false;
+      drive.intercept = () => {
+        if (drive.parts.length) away = true;
+        if (away) throw new TypeError('Failed to fetch');
+        return undefined;
+      };
+      const e = await run().then(() => null, (x: unknown) => x as Error);
+      drive.intercept = null;
+      const parts = drive.parts;
+      drive.parts = [];
+      return { e, parts };
+    };
+    for (const [n, rest] of [[1_500_000, ['?', '1500000']], [99_000_000, []]] as [number, string[]][]) {
+      fresh();
+      await db.docs.clear();
+      const v = await keep('ž'.repeat(1024 * 1024));
+      const first = await cut(n, () => deliverVersion(v, on));
+      eq(`#654 version: cut after ${n} bytes – an error without the upload's address`, [first.parts, !!first.e, /upload_id|upload\/drive/.test(`${first.e?.message} ${first.e?.stack}`)], [['0'], true, false]);
+      const again = await deliverVersion(v, on);
+      const made = drive.marked({ aidraftVer: 'v' });
+      eq('… the next delivery sends only the rest (or finds the file that was finished), one file, whole', [again, drive.parts, drive.log.filter((l) => l.endsWith('?resumable')).length, made.length, made[0]?.content?.includes('ž'.repeat(1024 * 1024))], [n > 10_000_000 ? 'found' : 'sent', rest, 1, 1, true]);
+    }
+
+    // A new project: the same IDs = the same upload; one folder, one file
+    fresh();
+    const text = project('ř'.repeat(1024 * 1024));
+    let ids: { folder: string; file: string } | undefined;
+    let sum = '';
+    const pend = (i: { folder: string; file: string }, x: string) => void ([ids, sum] = [i, x]);
+    const p1 = await cut(1_000_000, () => createDriveProject('Velký', text, undefined, { onPending: pend }));
+    const p2 = await createDriveProject('Velký', text, undefined, { ids, known: [sum], onPending: pend });
+    eq('#654 new project: cut, the next call sends only the rest – one folder, one file, whole', [!!p1.e, drive.parts, p2.name, drive.files.get(p2.file.id)?.content === text, [...drive.files.values()].filter((f) => f.name.startsWith('Velký')).length], [true, ['?', '1000000'], 'Velký', true, 2]);
   }
 
   // ---- the outbox: versions counted apart from changes; a full Drive for versions never refuses the target

@@ -48,7 +48,11 @@ export class FakeDrive {
   epoch = Date.now();
   /** Bytes per piece of a downloaded body (alt=media comes piece by piece, as from the network). */
   chunk = 64 * 1024;
-  private sessions = new Map<string, { meta: Record<string, unknown> }>();
+  private sessions = new Map<string, { meta: Record<string, unknown>; got: Uint8Array; made?: string }>();
+  /** Bytes taken of the next upload parts before the connection is cut (a network error for the app). */
+  cuts: number[] = [];
+  /** What was sent to upload sessions: '?' = how much is there, else the first byte of the part. */
+  parts: string[] = [];
 
   constructor() {
     this.add({ id: 'root', name: 'My Drive', mimeType: FOLDER, parents: [] });
@@ -200,15 +204,34 @@ export class FakeDrive {
       }
       if (type === 'resumable') {
         const sid = `s${this.nextId++}`;
-        this.sessions.set(sid, { meta: JSON.parse(body) as Record<string, unknown> });
+        this.sessions.set(sid, { meta: JSON.parse(body) as Record<string, unknown>, got: new Uint8Array(0) });
         return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${sid}` } });
       }
     }
     if (p === '/upload/drive/v3/files' && method === 'PUT') {
       const s = this.sessions.get(url.searchParams.get('upload_id') ?? '');
       if (!s) return err(404, 'notFound', 'session');
-      void init;
-      return this.create(s.meta, body);
+      const range = (init.headers as Record<string, string> | undefined)?.['Content-Range'];
+      if (range?.startsWith('bytes */')) {
+        this.parts.push('?');
+        if (s.made) return json(this.view(this.files.get(s.made)!));
+        return new Response(null, { status: 308, headers: s.got.length ? { Range: `bytes=0-${s.got.length - 1}` } : {} });
+      }
+      const from = range ? Number(/^bytes (\d+)-/.exec(range)?.[1]) : 0;
+      this.parts.push(String(from));
+      if (from > s.got.length) return err(400, 'badRequest', 'a gap in the upload');
+      const sent = init.body instanceof Uint8Array ? init.body : new TextEncoder().encode(body);
+      const cut = this.cuts.shift();
+      const part = cut === undefined ? sent : sent.slice(0, cut);
+      const got = new Uint8Array(from + part.length);
+      got.set(s.got.slice(0, from));
+      got.set(part, from);
+      s.got = got;
+      if (cut !== undefined && cut < sent.length) throw new TypeError(`error sending request for url (${url.href})`);
+      const r = this.create(s.meta, new TextDecoder().decode(got));
+      if (r.ok) s.made = String(s.meta.id ?? '') || undefined;
+      if (cut !== undefined) throw new TypeError(`error sending request for url (${url.href})`);
+      return r;
     }
     return err(400, 'unknownInFake', `${method} ${p}`);
   }
