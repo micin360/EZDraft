@@ -29,6 +29,7 @@ const { chooseAction } = await import('../src/promptdialog');
 const { tellTheme } = await import('../src/windows');
 const { initTheme } = await import('../src/theme');
 const { setSetting } = await import('../src/settings');
+const { whatsNewAtStart } = await import('../src/whatsnewview');
 
 const fresh = () => {
   document.body.innerHTML = '<div id="start-cover" aria-hidden="true"></div><div id="app"></div>';
@@ -73,6 +74,17 @@ eq('the app\'s own question: the window shown, still covered', [calls, covered()
 document.querySelector('dialog')?.close();
 await choice;
 endStart();
+
+// ---- „Co je nového“ waits for the end of the start
+fresh();
+begin(false);
+setSetting('whatsNewSeen', '0.0.1');
+whatsNewAtStart(10, 200);
+await tick(80);
+eq('„Co je nového“ never over the cover', document.querySelectorAll('dialog.whatsnew-dialog').length, 0);
+endStart();
+for (let i = 0; i < 100 && !document.querySelector('dialog.whatsnew-dialog'); i++) await tick(10);
+eq('… shown after the start', document.querySelectorAll('dialog.whatsnew-dialog').length, 1);
 
 // ---- the browser: the same cover, no window
 fresh();
