@@ -6,10 +6,11 @@ import { createHash } from 'node:crypto';
  * theme script by its hash) and Google sign-in, connections only to Firebase, Drive and Zotero's Web API
  * (#285, D-193 – the user's read-only key from this page's memory). Not in the
  * Tauri build – its CSP is the header from tauri.conf.json (stricter: no web sign-in, Drive through
- * the http plugin) – nor in `vite dev` (HMR). `authDomain`: the sign-in frame (src/cloud/config.ts).
+ * the http plugin) – nor in `vite dev` (HMR). The browser hashes a script as parsed, with every line end as LF:
+ * index.html checked out on Windows has CRLF (#657). `authDomain`: the sign-in frame (src/cloud/config.ts).
  */
 export function webCsp(html: string, authDomain: string | null): string {
-  const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`);
+  const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${createHash('sha256').update(m[1].replace(/\r\n?/g, '\n')).digest('base64')}'`);
   const photos = [3, 4, 5, 6].map((n) => `https://lh${n}.googleusercontent.com`).join(' ');
   return [
     "default-src 'self'",

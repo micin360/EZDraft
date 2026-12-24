@@ -79,6 +79,27 @@ try {
   const sum = run(['summary', 'results'], { TOTAL: '5' });
   eq('the run fails and names them, each once, none „without a result“', [sum.status, /::error::4 mutací neběželo \(chybný vzor\): gone – old found 0×.*; twice – /.test(sum.stderr), sum.stdout.includes('bez výsledku'), /1 zabito, 0 přežilo, 4 chybný vzor/.test(sum.stdout)], [1, true, false, true]);
   eq('a job that didn’t finish: fails as before', [run(['summary', 'results'], { TOTAL: '6' }).stderr.includes('::error::1 mutací nemá výsledek')], [true]);
+  // Tests that fail without the mutation (#658): red, and the first line says so.
+  const summary = (rows: { id: string; file: string; result: string }[], env: Record<string, string>) => {
+    rmSync(join(dir, 'results'), { recursive: true });
+    mkdirSync(join(dir, 'results'));
+    writeFileSync(join(dir, 'results/result-x.json'), JSON.stringify(rows.map((r) => ({ ...r, fails: [] }))));
+    const r = run(['summary', 'results'], { TOTAL: String(rows.length), ...env });
+    const json = JSON.parse(readFileSync(join(dir, 'out/summary.json'), 'utf8')) as { valid: boolean; mutations: { id: string; result: string }[] };
+    return [r.status, /^### ❌ Výsledek neplatí/.test(r.stdout), /::error::Výsledek neplatí/.test(r.stderr), json.valid, brief(json.mutations)];
+  };
+  writeFileSync(at, 'fn a() {}\n');
+  run(['rust'], { MUTATIONS: JSON.stringify([{ id: 'r', file, old: 'a()', new: 'b()' }]) });
+  eq('Rust tests failing without the mutation: INVALID', brief(read('result-rust.json')), ['r INVALID']);
+  const rs = (result: string) => ({ id: 'r', file, result });
+  const ts = (result: string) => ({ id: 'w', file: 'src/a.ts', result });
+  eq('… the run fails, the first line says it isn’t valid', summary([rs('INVALID')], { BASELINE: 'skipped' }), [1, true, true, false, ['r INVALID']]);
+  eq('web suites failing without a mutation: the same, a Rust result stays', summary([ts('KILLED'), rs('KILLED')], { BASELINE: 'failure' }), [1, true, true, false, ['w INVALID', 'r KILLED']]);
+  eq('… not finished, or not known', ['cancelled', 'skipped', ''].map((BASELINE) => summary([ts('SURVIVED')], { BASELINE })), Array(3).fill([1, true, true, false, ['w INVALID']]));
+  eq('… also when no web mutation has a result', summary([], { BASELINE: 'failure' }).slice(0, 4), [1, true, true, false]);
+  eq('a bad pattern stays one', summary([ts('BAD PATTERN')], { BASELINE: 'failure' })[4], ['w BAD PATTERN']);
+  eq('all evaluated: green, valid', [summary([ts('SURVIVED'), rs('KILLED')], { BASELINE: 'success' }), summary([rs('SURVIVED')], { BASELINE: 'skipped' })], [[0, false, false, true, ['w SURVIVED', 'r KILLED']], [0, false, false, true, ['r SURVIVED']]]);
+  eq('the number of mutations unknown: fails', summary([rs('KILLED')], { TOTAL: 'x' })[0], 1);
   // A web mutation not found in its job (another checkout than the plan's).
   const web = run(['run', 'w'], { MUTATIONS: JSON.stringify([{ id: 'w', file, old: 'nic', new: '', suites: ['store'] }].map((m) => ({ ...m, file: 'src/a.ts' }))) });
   eq('a web job too', [web.status, existsSync(join(dir, 'out/result-w.json')) && brief(read('result-w.json'))], [0, ['w BAD PATTERN']]);

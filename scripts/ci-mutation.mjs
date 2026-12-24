@@ -11,9 +11,10 @@
  *
  * KILLED = a test failed (it caught the mutation); SURVIVED = all passed (a gap or an equivalent mutation);
  * BAD PATTERN = the text to replace is missing or not unique, or the entry is malformed (it never ran);
- * INVALID = the Rust tests fail even without the mutation, so the mutation says nothing.
+ * INVALID = the tests fail even without the mutation (or did not finish with it), so the mutation says nothing.
  * Line ends don't matter: `old` of more lines is found in a checkout with LF or CRLF (Windows), `new` gets the file's.
- * A mutation that never ran (BAD PATTERN, no result) makes the run fail.
+ * The run is green only when every mutation is KILLED or SURVIVED: BAD PATTERN, INVALID or no result makes it fail (#658).
+ * summary: env TOTAL = number of mutations, BASELINE = result of the job with the web suites without a mutation.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -85,6 +86,8 @@ function attempt(m, cmd, args) {
       .filter((l) => /FAIL |^error(\[E\d+\])?:|test .* \.\.\. FAILED|panicked/.test(l))
       .map((l) => l.trim())
       .slice(0, 5);
+    // Not even started, or stopped from outside: no test said anything.
+    if (r.status === null) return { id: m.id, file: m.file, suites: m.suites, result: 'INVALID', fails: [`the tests did not finish (${r.error?.message ?? r.signal})`] };
     return { id: m.id, file: m.file, suites: m.suites, result: r.status === 0 ? 'SURVIVED' : 'KILLED', seconds: Math.round((Date.now() - started) / 1000), fails };
   } finally {
     writeFileSync(m.file, original);
@@ -123,14 +126,21 @@ if (cmd === 'plan') {
     .filter((f) => /^result-.*\.json$/.test(f))
     .flatMap((f) => JSON.parse(readFileSync(join(arg, f), 'utf8')));
   // One row each: a bad pattern may be told by the plan and by the job.
-  const rows = [...new Map(all.map((r) => [r.id, r])).values()];
+  const found = [...new Map(all.map((r) => [r.id, r])).values()];
+  // Web suites that don't pass without a mutation: „killed“ (or survived) means nothing (#658).
+  const baseline = process.env.BASELINE || 'skipped';
+  const ran = (r) => !isRust(r) && (r.result === 'KILLED' || r.result === 'SURVIVED');
+  const webInvalid = !['success', 'skipped'].includes(baseline) || (baseline !== 'success' && found.some(ran));
+  const rows = found.map((r) => (webInvalid && ran(r) ? { ...r, result: 'INVALID', fails: [baseline === 'failure' ? 'the suites fail without the mutation' : `the suites without the mutation: ${baseline}`] } : r));
   const count = (r) => rows.filter((x) => x.result === r).length;
   const totals = { KILLED: count('KILLED'), SURVIVED: count('SURVIVED'), 'BAD PATTERN': count('BAD PATTERN'), INVALID: count('INVALID') };
   // A job that did not finish (cancelled, timed out, npm ci failed) leaves no result: the run must not look complete.
   const missing = Number(process.env.TOTAL) - rows.length;
-  save('summary.json', { totals, mutations: rows });
+  const invalid = webInvalid || totals.INVALID > 0;
+  save('summary.json', { valid: !invalid, totals, mutations: rows });
   const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').slice(0, 200);
   const md = [
+    ...(invalid ? ['### ❌ Výsledek neplatí: testy neprošly (nebo nedoběhly) ani bez mutace', ''] : []),
     `### Mutace: ${totals.KILLED} zabito, ${totals.SURVIVED} přežilo, ${totals['BAD PATTERN']} chybný vzor, ${totals.INVALID} neplatných` +
       (missing ? `, **${missing} bez výsledku**` : ''),
     '',
@@ -140,7 +150,11 @@ if (cmd === 'plan') {
   ].join('\n');
   writeFileSync(join(out, 'summary.md'), md + '\n');
   console.log(md);
-  if (missing) {
+  if (invalid) {
+    console.error(`::error::Výsledek neplatí: testy neprošly (nebo nedoběhly) ani bez mutace${totals.INVALID ? ` – ${rows.filter((r) => r.result === 'INVALID').map((r) => r.id).join(', ')}` : ''}.`);
+    process.exitCode = 1;
+  }
+  if (missing !== 0) {
     console.error(`::error::${missing} mutací nemá výsledek (job nedoběhl) – sada není úplná.`);
     process.exitCode = 1;
   }
