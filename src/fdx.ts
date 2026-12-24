@@ -12,9 +12,11 @@ import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { elementStyle, formatSpec } from './scriptformats';
 import { dualPairs } from './dual';
-import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
+import { fdxTitleRows } from './fdxtitle';
+import { flatMarks, fromRuns, wholeRuns, type Run, type Span, type TextMark } from './textmarks';
 import { fdxFormat, fdxRunAttrs } from './markcodec';
-import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
+import { clipGraphemes, clipText, cleanShortText, stripInvisible } from './shorttext';
+import { inPair } from './textdiff';
 import { DEFAULT_NOTE_TAGS, REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, STORED_FORMATS, type StoredFormat, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
 import { pluralForm } from './plural';
@@ -395,7 +397,7 @@ function noteText(n: XNode): { body: string; cut: boolean } {
         if (typeof t !== 'string') continue;
         const room = max - line.length;
         if (t.length > room) cut = true;
-        if (room > 0) line += t.slice(0, room);
+        if (room > 0) line += clipText(t, room);
       }
     }
     lines.push(line);
@@ -507,7 +509,7 @@ function readNotes(fd: XNode, content: XNode, places: readonly Place[], inside: 
     // The name once, when the text is it or has it as its first line.
     const body = read === name ? '' : name && read.startsWith(`${name}\n`) ? read.slice(name.length + 1) : read;
     const whole = [name, type && !tag ? `Typ: ${type}` : '', body].filter(Boolean).join('\n');
-    const text = whole.length > FDX_NOTE_CHARS ? whole.slice(0, FDX_NOTE_CHARS).replace(/[\uD800-\uDBFF]$/, '') : whole;
+    const text = clipText(whole, FDX_NOTE_CHARS);
     if (cut || text.length < whole.length) loss.cut++;
     const r = noteRange(n);
     let spot = home ? within(home, r) : r && locate(r);
@@ -541,7 +543,7 @@ function clipped(lines: string[], max: number): string {
     s += (s ? '\n' : '') + l;
     if (s.length > max * 4) break;
   }
-  return clipGraphemes(stripInvisible(s.slice(0, max * 4)).trim(), max).trim();
+  return clipGraphemes(stripInvisible(clipText(s, max * 4)).trim(), max).trim();
 }
 
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
@@ -953,6 +955,9 @@ function elementSettings(format?: StoredFormat): string[] {
   });
 }
 
+/** The title page's lines (#622): the text column, single spaced – „General“ in the script has a line before it. */
+const FDX_TITLE_SPEC = 'FirstIndent="0.00" Leading="Regular" LeftIndent="1.50" RightIndent="7.50" SpaceBefore="0" Spacing="1" StartsNewPage="No"';
+
 /** Header with the page number at the right tab stop (from page 2 on, as printed), an empty footer. */
 const HEADER_FOOTER = [
   '  <HeaderAndFooter FooterFirstPage="Yes" FooterVisible="No" HeaderFirstPage="No" HeaderVisible="Yes" StartingPage="1">',
@@ -971,10 +976,12 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
   const out: [number, number, number][] = [];
   let at = 0;
   for (const [s, e, id] of marks) {
-    const from = Math.max(s, at);
-    if (e <= from) continue;
-    out.push([from, e, id]);
-    at = e;
+    // An emoji revised by half (an older mark, a cue in capitals of another length) is revised whole (#614).
+    const from = Math.max(inPair(text, s) ? s - 1 : s, at);
+    const to = inPair(text, e) ? e + 1 : e;
+    if (to <= from) continue;
+    out.push([from, to, id]);
+    at = to;
   }
   return out;
 }
@@ -984,7 +991,7 @@ function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<str
  * (#345): such a piece split further, a revised part in a run of its revision set (`RevisionID`).
  */
 const para = (type: string, text: string, extra = '', inner = '', spans?: readonly Span[], rev: readonly [number, number, number][] = []) => {
-  const runs = spans?.length ? toRuns(text, spans) : [{ t: text, f: {} }];
+  const runs = spans?.length ? wholeRuns(text, spans) : [{ t: text, f: {} }];
   const parts: string[] = [];
   let at = 0;
   for (const r of runs) {
@@ -1077,22 +1084,11 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?
   }
   if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
   out.push('  </Content>', ...sets.xml);
-  const tp: [string, string][] = [
-    ['Center', meta.title],
-    ['Center', meta.subtitle ?? ''],
-    ['Center', meta.credit],
-    ['Center', meta.author],
-    ['Center', meta.source],
-    ['Right', meta.contactR ?? ''],
-    ['Right', meta.draftDate],
-    ['Left', meta.contact],
-  ];
+  const tp = [meta.title, meta.subtitle, meta.credit, meta.author, meta.source, meta.contactR, meta.draftDate, meta.contact];
   // A title page only with something more than the credit (every project has „Scénář“ by default).
-  if (tp.some(([, v]) => v?.trim() && v !== meta.credit)) {
+  if (tp.some((v) => v?.trim() && v !== meta.credit)) {
     out.push('  <TitlePage>', '    <Content>');
-    for (const [align, v] of tp) {
-      for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General">${FDX_TABS}<Text>${xmlText(line.trim())}</Text></Paragraph>`);
-    }
+    for (const r of fdxTitleRows(meta)) out.push(`      <Paragraph Alignment="${r.align}" ${FDX_TITLE_SPEC} Type="General">${FDX_TABS}<Text>${xmlText(r.text)}</Text></Paragraph>`);
     out.push('    </Content>', '  </TitlePage>');
   }
   out.push(...HEADER_FOOTER, ...elementSettings(format));

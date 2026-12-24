@@ -2,6 +2,7 @@ import { imageBox } from './scriptimages';
 import { Block, cleanPageLayout, ElementType, PageGeometry, PageSize, Project, type StoredFormat } from './types';
 import { dualPairs, dualSides, dualWidth, type DualPair } from './dual';
 import { elementStyle, FILM_STYLE } from './scriptformats';
+import { inPair } from './textdiff';
 
 /**
  * Page geometry (inches), Hollywood standard: Courier 12pt = 10 characters per inch,
@@ -166,6 +167,11 @@ function wrap(text: string, width: number, starts?: number[]): number {
         while (len > width) {
           len -= width;
           ws += width;
+          // Never inside an emoji: the line would start with its half.
+          if (inPair(text, ws)) {
+            ws--;
+            len++;
+          }
           lines++;
           starts?.push(ws);
         }

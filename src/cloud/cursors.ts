@@ -1,4 +1,5 @@
 /** Collaborators' cursors and selections in the script, plus avatars in the toolbar. */
+import { initialsOf } from '../shorttext';
 import type { ScriptEditor } from '../editor';
 import type { Peer } from './transport';
 import { presenceNote } from '../workspaces';
@@ -90,12 +91,7 @@ export function renderAvatars(host: HTMLElement, peers: Peer[]) {
         img.referrerPolicy = 'no-referrer';
         a.append(img);
       } else {
-        a.textContent = p.name
-          .split(/\s+/)
-          .map((w) => w[0] ?? '')
-          .join('')
-          .slice(0, 2)
-          .toUpperCase();
+        a.textContent = initialsOf(p.name);
       }
       return a;
     }),
