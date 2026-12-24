@@ -481,11 +481,14 @@ function alignPages(lines: LayoutLine[]): void {
     counts.set(Math.round(l.indent), (counts.get(Math.round(l.indent)) ?? 0) + 1);
   }
   if (pages.size < 3) return;
-  const columns = new Set([...counts].filter(([, n]) => n >= all * 0.05).map(([i]) => i));
   for (const [page, ls] of pages) {
     if (page === 1 && !ls.some((l) => SCENE_RE.test(l.text))) continue; // a title page has columns of its own
     const at = ls.filter((l) => !l.dual).map((l) => Math.round(l.indent));
     if (at.length < 10) continue;
+    // The columns of the other pages.
+    const own = new Map<number, number>();
+    for (const i of at) own.set(i, (own.get(i) ?? 0) + 1);
+    const columns = new Set([...counts].filter(([i, n]) => n - (own.get(i) ?? 0) >= Math.max(1, (all - at.length) * 0.05)).map(([i]) => i));
     const fit = (by: number) => at.filter((i) => columns.has(i + by));
     if (fit(0).length > at.length * 0.4) continue;
     let best = 0;
