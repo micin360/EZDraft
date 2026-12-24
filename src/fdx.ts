@@ -542,7 +542,7 @@ const CREDIT_WORDS = String.raw`written\s+by|screenplay\s+by|teleplay\s+by|story
 const CREDIT = new RegExp(`^(${CREDIT_WORDS})(?=[\\s:]|$)`, 'iu');
 /** A whole line that is only a credit ("Written by", "Scénář:") – no title then. */
 const CREDIT_ONLY = new RegExp(
-  `^(${CREDIT_WORDS}|(written|created|screenplay|teleplay|story)\\s+(and|&)\\s+(directed|created|written|produced|teleplay|screenplay|story)\\s+by|created\\s+by|((an?|original)\\s+)?(screenplay|teleplay|script|play)\\s+by|screenplay|teleplay|napsali|napsal[/(]a\\)?|autorka|autoři|scénář\\s+(napsal[ai]?|a\\s+režie)|napsal[ai]?\\s+a\\s+režíroval[ai]?)\\s*:?$`,
+  `^(${CREDIT_WORDS}|(written|created|screenplay|teleplay|story)\\s+(and|&)\\s+(directed|created|written|produced|teleplay|screenplay|story)\\s+by|created\\s+by|(an?\\s+)?(original\\s+)?(screenplay|teleplay|script|play)\\s+by|screenplay|teleplay|napsali|napsal[/(]a\\)?|autorka|autoři|scénář\\s+(napsal[ai]?|a\\s+režie)|napsal[ai]?\\s+a\\s+režíroval[ai]?)\\s*:?$`,
   'iu',
 );
 /** The words between two authors on a line of their own. */
