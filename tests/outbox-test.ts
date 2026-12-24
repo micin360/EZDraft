@@ -922,9 +922,21 @@ let accountNow = false;
     other.clientID = 778;
     other.getMap('beats').set('k', '{}');
     await yjsDelivery(l, 'w571')([{ seq: 1, kind: 'yjs', key: 'p571d', uid: 'u1', payload: Y.encodeStateAsUpdate(other), timestamp: 1, attempts: 0 } as never], async () => undefined);
-    eq('#571 the clients of a delivery are this device', [got, doc.getMap('beats').has('k')], [[[778, 0]], true]);
+    eq('#571 the clients of a delivery are this device', [got[0], got.every(([c]) => c === 778), doc.getMap('beats').has('k')], [[778, 0], true, true]);
+    // … also when the delivery is large and goes as what the document holds (#600).
+    const big = new Y.Doc();
+    big.clientID = 779;
+    const ups: Uint8Array[] = [];
+    big.on('update', (u: Uint8Array) => ups.push(u));
+    for (let i = 0; i < 4; i++) big.getMap('beats').set('b', `${i}`.repeat(400_000));
+    got.length = 0;
+    let before: boolean | null = null;
+    l.get('p571d')!.wrote = () => (before ??= doc.getMap('beats').has('b'));
+    await yjsDelivery(l, 'w571')(ups.map((payload, i) => ({ seq: i + 2, kind: 'yjs', key: 'p571d', uid: 'u1', payload, timestamp: 1, attempts: 0 }) as never), async () => undefined);
+    eq('#600 … of a large one too, before it is applied', [before, String(doc.getMap('beats').get('b')).length], [false, 400_000]);
   }
-  // No room for the window's own state beside the merged one: the merged copy is stored alone.
+  // No room for the window's own state beside the merged one (#600): the copy stored stays, this window's edit comes
+  // from the queue – both fields are there. (The merged copy alone would hide one of them without a word.)
   {
     const off = { ...transport(new FakeFS()), sendBatch: undefined } as unknown as Transport;
     await putDoc({ key: 'y:u1:p571f', state: seed, version: 'x', updatedAt: Date.now() } as never);
@@ -932,6 +944,7 @@ let accountNow = false;
     await w.loadPersisted();
     w.markReady();
     const p = w.engine.read(p0);
+    const sv = Y.encodeStateVector(w.engine.doc);
     p.schedule.days[0].notes = 'Toto okno';
     w.engine.pushData(p);
     const theirs2 = new SyncEngine();
@@ -945,14 +958,17 @@ let accountNow = false;
       if (row.info?.own) throw new Error('quota');
       return (put as (r: unknown) => unknown).call(db.docs, row);
     };
-    eq('#571 no room for both states: stored', await w.persistNow(), true);
-    (db.docs as { put: unknown }).put = put;
-    const row = await getDoc('y:u1:p571f');
-    const all = new SyncEngine();
-    Y.applyUpdate(all.doc, row!.state!);
-    // (Two versions of the day: one shown, the other in the stored bytes – both windows' clients are there.)
-    eq('#571 … the merged copy alone', [row!.info, all.doc.store.clients.has(w.engine.doc.clientID), all.doc.store.clients.has(theirs2.doc.clientID)], [undefined, true, true]);
+    eq('#600 no room for both states: not stored, the copy stays', [await w.persistNow(), (await getDoc('y:u1:p571f'))!.version], [false, 'y']);
+    const queuedEdit = Y.encodeStateAsUpdate(w.engine.doc, sv);
+    await until(async () => (await rowsOf('p571f')).some((r) => (r.info as { id: string }).id === `c${w.engine.doc.clientID}`));
     await w.stop();
+    (db.docs as { put: unknown }).put = put;
+    const z = new CollabSession(off, 'editor', me, ev, 'p571f');
+    await z.loadPersisted();
+    Y.applyUpdate(z.engine.doc, queuedEdit, REMOTE_ORIGIN);
+    const d = z.engine.read(p0).schedule.days[0];
+    eq('#600 … opened again, the queue delivered: the edits of both windows', [d.title, d.notes], ['Druhé okno', 'Toto okno']);
+    await z.stop();
   }
   // The rows cannot be read: who wrote what is not known – every replaced version counts.
   const where = db.docs.where;

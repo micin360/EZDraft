@@ -419,8 +419,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
   const anc = new Ancestors(store);
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
-  /** Items edited over their deletion: the version deleted (raw) and the first one after it, by `<collection>/<item>`. */
-  const revived = new Map<string, { col: string; item: string; was: unknown; by: string; over: string; here: boolean }>();
+  /**
+   * Items edited over their deletion: the version deleted (raw) and the first one after it, by `<collection>/<item>`;
+   * `near`: the version deleted is not known here, `was` is one before it.
+   */
+  const revived = new Map<string, { col: string; item: string; was: unknown; by: string; over: string; here: boolean; near?: boolean }>();
   /** Parts whose whole may be gone: by `<collection>/<item>`; `*<collection>/<item>` = every part of that whole. */
   const parts = new Set<string>();
 
@@ -833,6 +836,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const field = placeField(next);
           const origin = originOf(where, x, field, value);
           if (recordsAt(p.col, p.item).some(([y, had]) => had.kind === 'deleted' && had.place?.field === field && !out.gone.has(y) && aboutOf(y, item)[0] === origin)) continue;
+          // (No reason for it any more either: written, it would only be withdrawn again.)
+          if (reasonGone(parse(next) as RecordLike, `${origin} ${d} ${item}`)) continue;
           // (Withdrawn before only as told twice: told again – or being withdrawn in this very step.)
           const own = recordId(id);
           out.records.set(out.gone.has(own) ? conflictId([own, 'again']) : own, { rec: next, about: `${origin} ${d} ${item}` });
@@ -1043,7 +1048,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       else out.again.add(id);
     }
 
-    for (const { col, item, was, by, over, here } of revived.values()) {
+    for (const { col, item, was, by, over, here, near } of revived.values()) {
       const map = doc.getMap<unknown>(col);
       const curId = versionId(map, item);
       const w = out.writes.find((x) => x.map === map && x.key === item);
@@ -1071,7 +1076,8 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       // (Another edit merged into it, its value only in a record: told as an edit of the deleted item.)
       const more = !undone && !edits.size && editsIn(`${col}/${item}`, tips).filter((x) => x !== curId && x !== over && !leftOut(map, col, item, x));
       if (more && more.length) tellRest({ place: { col, item, field: '' } }, `${over} ${over}`);
-      if (undone || edits.size || movedPart(col, b, now) || (more && more.length)) out.parts.add(over);
+      // (Compared with an older version than the one deleted, no edit found says nothing: it stays.)
+      if (undone || edits.size || movedPart(col, b, now) || (more && more.length) || (near && !base)) out.parts.add(over);
       else {
         if (w) out.writes.splice(out.writes.indexOf(w), 1);
         out.deletes.push({ map, key: item, over, item: `${col}/${item}` });
@@ -1359,10 +1365,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
           const cur = key === null ? undefined : map._map.get(key);
           if (!cur || key === null) continue;
           if (cur.deleted) {
-            // (With it the own version waiting to be merged: deleted knowingly too.)
+            // (With it the version of this very session waiting to be merged: deleted knowingly too. Not another window's
+            // one, nor one of before a restart: whether it was seen here is not known – told rather than lost.)
             const k = placeKey({ col, item: key, json: true });
             const r = pending.get(k);
-            const own = [...(r?.others.keys() ?? [])].filter((id) => anc.isMine(id));
+            const own = [...(r?.others.keys() ?? [])].filter((id) => id.startsWith(`${doc.clientID}:`));
             setMark('g', `${col}/${key}`, [idKey(verId(cur)), ...own].join(' '));
             for (const id of own) r!.others.delete(id);
             if (r && !r.others.size) pending.delete(k);
@@ -1452,7 +1459,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
         if (!o || known.has(o)) break;
         by = o;
       }
-      revived.set(item, { col, item: key, was, by, over, here: true });
+      revived.set(item, { col, item: key, was, by, over, here: true, ...(exact === undefined ? { near: true } : {}) });
     }
   };
 

@@ -74,6 +74,8 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     const idOf = (seq: number) => `${deviceId}-${win}-${seq}-${attempt}`;
     const payloads = items.map((i) => i.payload as Uint8Array);
     const total = payloads.reduce((n, u) => n + u.length, 0);
+    // (Another window of this device made some of them: this device's edits – known before `leanUpdate` applies them.)
+    for (const c of clientsOf(payloads)) l.wrote?.(c);
     let out: { id: string; update: Uint8Array; seqs: number[] }[] = [];
     // Many versions of the same content (an entity with its images saved again and again) – sent as what
     // the document holds now, when that is smaller: the replaced versions are not sent at all (#30).
@@ -405,21 +407,21 @@ export class CollabSession {
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
-    const write = (beside: boolean) => updateDoc(copyKey(this.uid, this.pid!), (old) => {
+    const ok = await updateDoc(copyKey(this.uid, this.pid), (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
       try {
         const state = Y.mergeUpdates([mine, Y.diffUpdate(old.state, sv)]);
         merged = true;
-        // (This window's own state beside: opened, the two are compared as two devices' edits – `loadPersisted`.)
-        return { state, version: tag, ...(beside ? { info: { own: mine } } : {}) };
+        // (This window's own state beside: opened, the two are compared as two devices' edits – `loadPersisted`. No room
+        // for both: nothing is written – merged alone, one of the two would be hidden without a word. The copy stored
+        // stays and this window's edits come from the queue, compared then, #600.)
+        return { state, version: tag, info: { own: mine } };
       } catch {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }
     });
-    // (No room for both: the copy itself matters more.)
-    const ok = (await write(true)) || (merged && (await write(false)));
     if (ok) this.rowTag = merged ? null : tag;
     return ok;
   }
