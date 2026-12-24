@@ -3,7 +3,7 @@
 // project opened during the deletion keeps its own share (D-033, G4 C1) – and forgets the local data.
 import './offline-setup';
 import * as Y from 'yjs';
-import { gates, store } from './fakes/firebase';
+import { commitHook, gates, store } from './fakes/firebase';
 import { SyncEngine } from '../src/cloud/engine';
 import { db, getDoc, putDoc } from '../src/local/db';
 import { connectivity } from '../src/local/connectivity';
@@ -149,6 +149,41 @@ eq('stop: the share of the project is dropped', [open.share, shares], [undefined
   };
   await ctrl.startSharing();
   eq('#581: another project opened meanwhile – the lock given up, no live copy left', [projects() - before, shares.length - set, unclaimed], [0, 0, 1]);
+  // Another window took the editing over while the live copy was being made
+  const m = host as unknown as { mayOpenOwn?: () => boolean };
+  let may = true;
+  m.mayOpenOwn = () => may;
+  h.claimShared = async () => true;
+  open = newProject();
+  unclaimed = 0;
+  commitHook.fn = () => {
+    may = false;
+    return 'ok';
+  };
+  await ctrl.startSharing();
+  commitHook.fn = null;
+  eq('#581: editing taken over meanwhile – not shared, no live copy left', [may, projects() - before, shares.length - set, open.share ?? null, unclaimed], [false, 0, 0, null, 1]);
+  // The live copy could not be made: the lock is given up
+  may = true;
+  unclaimed = 0;
+  commitHook.fn = () => 'denied';
+  await ctrl.startSharing();
+  commitHook.fn = null;
+  eq('#581: not made – the lock given up', [projects() - before, shares.length - set, unclaimed], [0, 0, 1]);
+  // Turned on twice at once: one attempt only; offline: none
+  let claims = 0;
+  let go!: () => void;
+  h.claimShared = () => (claims++, new Promise<boolean>((r) => (go = () => r(false))));
+  const first = ctrl.startSharing();
+  await ctrl.startSharing();
+  go();
+  await first;
+  const net = connectivity as unknown as { browserOnline: boolean };
+  net.browserOnline = false;
+  await ctrl.startSharing();
+  net.browserOnline = true;
+  eq('#581: one attempt at a time, none offline', claims, 1);
+  delete m.mayOpenOwn;
   delete h.claimShared;
 }
 

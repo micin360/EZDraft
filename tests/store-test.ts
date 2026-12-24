@@ -5278,6 +5278,40 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await until('B read-only after the entry', () => B.st.lockState === 'elsewhere');
     eq('#581 S4: … then read-only, the entry in the file, still shared', [n(files.get(path), 'Položka Bible.'), shareOf(path)], [1, 'pLok']);
   }
+  // … also when the sharing window renames the project meanwhile
+  {
+    const path = file('Bible stara', false);
+    const [A, B] = [make('SAc'), make('SBc')];
+    await A.opener.openPath(path);
+    await B.opener.openPath(path);
+    B.w.bible = true;
+    await A.st.claimShared();
+    await A.share(true);
+    await A.st.save();
+    await A.st.rename('Bible nova');
+    await until('B followed the rename', () => B.st.name === 'Bible nova');
+    B.w.bible = false;
+    await until('B read-only at the new path', () => B.st.lockState === 'elsewhere');
+    eq('#581 S4: renamed while an entry was waited for – still one window edits', [A.st.lockState, B.st.readOnly, editLock(pathOf('Bible nova'))], ['own', true, 'SAc']);
+  }
+  // Sharing turned on again while the save that gives the lock up still runs: the lock stays
+  {
+    const path = file('Znovu sdilet', false);
+    const A = make('SAr');
+    await A.opener.openPath(path);
+    await A.st.claimShared();
+    A.type('Pomalé uložení.');
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (_p, t) => t.includes('Pomalé uložení.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const ending = A.st.unshared();
+    await atWrite;
+    const again = A.st.claimShared();
+    release();
+    await ending;
+    eq('#581 S5: shared again during the last save – the lock is kept', [await again, A.st.lockState, editLock(path)], [true, 'own', 'SAr']);
+  }
   // Sharing turned on: what the other window typed is in this one before the shared copy is made
   {
     const path = file('Predtim', false);

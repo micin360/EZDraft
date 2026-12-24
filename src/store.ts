@@ -1603,31 +1603,40 @@ export class ProjectStore {
    */
   async claimShared(): Promise<boolean> {
     const loc = this.loc;
-    if (!this.locks || loc.kind !== 'local' || this.localEdit) return !this.readOnly;
+    if (!this.locks || loc.kind !== 'local') return !this.readOnly;
+    if (this.localEdit && this.lockState !== 'own') return false;
     const k = localLockKey(loc.dir, loc.file);
-    const ok = await this.locks.acquire(k, 300, true);
-    if (this.loc !== loc || this.localEdit) {
-      if (ok && this.editKey !== k) this.locks.release(k);
-      return false;
+    if (this.localEdit) {
+      // Still held from a sharing that ended or failed: a save running now must not give it up any more.
+      this.endKey = null;
+    } else {
+      const ok = await this.locks.acquire(k, 300, true);
+      if (this.loc !== loc || this.localEdit) {
+        if (ok && this.editKey !== k) this.locks.release(k);
+        return false;
+      }
+      if (!ok) return false;
+      this.localEdit = k;
+      this.endKey = null;
+      this.loadedOwn = true; // what is shown is this window's own work, as saved until now
+      this.lockFree = false;
+      this.lockNote = 'opened';
+      this.lockChanged();
     }
-    if (!ok) return false;
-    this.localEdit = k;
-    this.endKey = null;
-    this.loadedOwn = true; // what is shown is this window's own work, as saved until now
-    this.lockFree = false;
-    this.lockNote = 'opened';
-    this.lockChanged();
     // What the other windows save now is merged here before the shared copy is made of the project.
     await new Promise((r) => setTimeout(r, JOIN_WAIT_MS));
     const still = () => this.loc === loc && this.localEdit === k;
     if (still()) await this.saveCurrent(still);
-    return still() && this.lockState === 'own';
+    if (still() && this.lockState === 'own') return true;
+    // Renamed meanwhile: the lock went along to the new path – not shared now, so not kept.
+    if (this.localEdit) void this.unshared();
+    return false;
   }
 
   /** Sharing ended here (D-203): once the file says so too, a local file may be edited in every window again (D-074). */
   async unshared(): Promise<void> {
     const k = this.localEdit;
-    if (!k || this.host.project().share) return;
+    if (!k || this.lockState !== 'own' || this.host.project().share) return;
     this.endKey = k; // not saved now: given up after the save that succeeds later
     await this.saveCurrent(() => this.endKey === k && this.localEdit === k && !this.host.project().share);
   }
@@ -4296,6 +4305,13 @@ export class ProjectStore {
     this.name = to.name;
     // The lock watched here is the new path's too (D-203).
     const was = this.localEdit;
+    // Not read-only yet (a Bible entry waited for in `sharedElsewhere`): decided again for the new path.
+    if (!was) {
+      const sure = this.joining?.loc === loc && this.joining.sure;
+      void this.editedElsewhere(next).then((yes) => {
+        if (yes && this.loc === next && !this.localEdit) void this.sharedElsewhere(localLockKey(next.dir, next.file), sure);
+      });
+    }
     if (was && this.locks?.holds(was)) void this.moveEditLock(next);
     else if (was && was !== localLockKey(to.dir, to.file)) {
       this.locks?.stopWatch(was);

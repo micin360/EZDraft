@@ -1520,6 +1520,9 @@ export class CloudController {
     void renameCloudProject(info.pid, t).catch(() => undefined);
   }
 
+  /** `startSharing` runs: a second one would make a second live copy (and give up the first one's lock, D-203). */
+  private sharingStarts = false;
+
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste (tlačítko vpravo nahoře).');
@@ -1529,6 +1532,13 @@ export class CloudController {
     // Edited in another window of this device: shared from there (its file keeps the live copy, D-071).
     if (this.host.mayOpenOwn?.() === false) return void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
     if (this.info && !this.info.local) return this.openShare();
+    if (this.sharingStarts) return void notify('Sdílení se právě zapíná – chvíli počkejte.');
+    // Offline the live copy would wait for the connection, with the project held by this window meanwhile.
+    // (Only a missing network counts: a server's failure reported before may be over.)
+    if (!connectivity.browser) return void notify('Zapnout sdílení jde jen s připojením k internetu.');
+    this.sharingStarts = true;
+    let claimed = false;
+    let shared = false;
     try {
       const p = this.host.project();
       const loads = this.loads;
@@ -1540,27 +1550,31 @@ export class CloudController {
         if (mine()) void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
         return;
       }
-      if (!mine() || this.user !== user) return void this.host.unclaimShared?.();
+      claimed = true;
+      if (!mine() || this.user !== user) return;
       const eng = new SyncEngine();
       eng.seed(p);
       // The project's name (as in the window title and on the Projects page), not the title page's (#566).
       const title = this.host.projectName?.().trim() || p.meta.title.trim() || 'Bez názvu';
-      const pid = await createCloudProject(user, title, Y.encodeStateAsUpdate(eng.doc)).catch((e) => {
-        this.host.unclaimShared?.();
-        throw e;
-      });
+      const pid = await createCloudProject(user, title, Y.encodeStateAsUpdate(eng.doc));
       eng.doc.destroy();
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
       // (Or the user started opening something else: never cancel that newer opening.)
-      if (!mine()) {
-        this.host.unclaimShared?.();
+      // The same when another window took the editing over: its file doesn't know of this copy (D-203).
+      const taken = this.host.mayOpenOwn?.() === false;
+      if (!mine() || taken) {
+        if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
         await deleteCloudProject(pid).catch(() => undefined);
         return;
       }
+      shared = true;
       this.host.setShare({ pid, owner: user.uid });
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
+    } finally {
+      this.sharingStarts = false;
+      if (claimed && !shared) this.host.unclaimShared?.();
     }
   }
 
