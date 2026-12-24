@@ -176,9 +176,30 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
     [two[0], ['dialogue', 'Tady. Pojď. Honem. Vidíš?'], two[2], two[3], ['dialogue', 'Konečně! Už jdu. Vidím.'], ['action', 'Ticho.']],
     [...two.slice(0, 4), ['dialogue', 'Konečně! Už jdu. Vidím.'], ['action', 'Ticho.']],
   ]);
+  // The speech of one column longer than the other, its aside in the way.
+  const pair = (left: string[], right: string[]) => [...line(676, [25, 'HANA'], [55, 'PETR']), ...Array.from({ length: Math.max(left.length, right.length) }, (_, i) => line(664 - i * 12, ...([[left[i]?.startsWith('(') ? 22 : 18, left[i]], [right[i]?.startsWith('(') ? 52 : 48, right[i]]] as [number, string | undefined][]).filter((x): x is [number, string] => !!x[1]))).flat()];
+  const said = (name: string, rows: string[]) => [['character', name], ...(rows[0].startsWith('(') ? [['parenthetical', rows[0]]] : []), ['dialogue', rows.filter((x) => !x.startsWith('(')).join(' ')]];
+  const sides: [string[], string[]][] = [[['(tiše)', 'Přijdeš pozdě.'], ['Nepřijdu vůbec.']], [['Přijdeš pozdě.'], ['(tiše)', 'Nepřijdu vůbec.']], [['(tiše)', 'Přijdeš pozdě,', 'zase.', 'Jako vždy.'], ['Ne.']], [['Ne.'], ['Přijdu.', 'Až zítra', 'ráno.']]];
+  eq('dual dialogue: speeches of different lengths, with an aside', sides.map(([a, b]) => read(pair(a, b))), sides.map(([a, b]) => [...said('HANA', a), ...said('PETR', b)]));
   // „Spielberg™“: a small TM a little higher is no line of its own.
   const raised = (y: number) => [{ str: 'TM', x: 24 * CW, y, w: 6, h: 6 }];
   eq('a superscript stays in its line', [read(line(676, [15, 'Spielberg']), raised(681), line(676, [26, 'přichází.'])), read(line(676, [15, 'Spielberg']), raised(673))], [[['action', 'SpielbergTM přichází.']], [['action', 'SpielbergTM']]]);
+}
+
+{
+  // #623: capitals in the middle that nobody speaks under – an act or a caption, never a character.
+  const full = Array.from({ length: 12 }, (_, i) => line(300 - i * 12, [15, 'Voda teče dál.'])).flat();
+  const read = (rows: PdfItem[], ...next: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows, ...full]), ...next.map(page)])).blocks).slice(1);
+  const acts = ['TEASER', 'COLD OPEN', 'TAG', 'ACT ONE', 'END OF ACT ONE', 'END OF TEASER', 'ACT IV', 'ACT TWO: NÁVRAT', 'PRVNÍ AKT', 'KONEC PRVNÍHO AKTU', 'DRUHÉ DĚJSTVÍ', '1. DĚJSTVÍ', 'AKT 2', 'KONEC AKTU'];
+  eq('acts by their names', acts.map((t) => read(line(676, [33, t]))[0]), acts.map((t) => ['act', t]));
+  eq('… at the margin too, alone on a line', [read(line(676, [15, 'ACT TWO']))[0], read([...line(676, [15, 'ACT TWO']), ...line(664, [15, 'začíná.'])])[0]], [['act', 'ACT TWO'], ['action', 'ACT TWO začíná.']]);
+  eq('captions are actions, not joined to the lines around', [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => read([...line(676, [15, 'Ticho.']), ...c.flatMap((t, i) => line(652 - i * 12, [35, t]))]).slice(0, -1)), [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => [['action', 'Ticho.'], ...c.map((t) => ['action', t])]));
+  eq('a caption over a dialogue', read([...line(676, [35, 'VELKÁ RYBA']), ...line(652, [37, 'OLGA']), ...line(640, [25, 'Ano.'])]).slice(0, 3), [['action', 'VELKÁ RYBA'], ['character', 'OLGA'], ['dialogue', 'Ano.']]);
+  eq('a name with a line stays a name: TAG, two names, an aside', [read([...line(676, [37, 'TAG']), ...line(664, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [37, 'PETR']), ...line(652, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [31, '(tiše)']), ...line(652, [25, 'Ano.'])])].map((x) => x.slice(0, -1)), [[['character', 'TAG'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['character', 'PETR'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['parenthetical', '(tiše)'], ['dialogue', 'Ano.']]]);
+  const end = (next: PdfItem[]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...full, ...line(144, [37, 'OLGA'])]), page(next)])).blocks).slice(2);
+  eq('a name alone at the end of a page: its line on the next one, or a caption', [end([...line(700, [25, 'Počkej.']), ...full]).slice(0, 2), end([...line(700, [15, 'Ticho.']), ...full]).slice(0, 2)], [[['character', 'OLGA'], ['dialogue', 'Počkej.']], [['action', 'OLGA'], ['action', 'Ticho.']]]);
+  const cap = (t: string) => ' '.repeat(22) + t;
+  eq('text: an act, a caption, a name', shape(layoutToScript(textLines(['INT. MLÝN - DEN', '', 'Ticho.', '', cap('END OF ACT ONE'), '', 'Voda.', '', cap('OLGA'), ' '.repeat(10) + 'Ano.', '', cap('THE END')].join('\n'))).blocks), [['scene', 'INT. MLÝN - DEN'], ['action', 'Ticho.'], ['act', 'END OF ACT ONE'], ['action', 'Voda.'], ['character', 'OLGA'], ['dialogue', 'Ano.'], ['action', 'THE END']]);
 }
 
 // ------------------------------------------------------------------ production PDF (#604): our own samples
@@ -292,7 +313,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a short sentence and a place at the edge of every page stay', [rows((n) => ['INT. MLÝN', ...w(n), 'Tma.'], [6]), rows((n) => ['KUCHYŇ - DEN', 'INT. x', ...w(n)])], [Array(8).fill([]), Array(8).fill([])]);
   const named = (n: number) => ['INT. MLÝN', ...w(n), 'OLGA', `Ano ${w(n)[0]}.`];
   eq('a name alone at the end of a page stays, also over the page number', [rows((n) => (n === 3 ? ['INT. MLÝN', ...w(n), 'OLGA'] : named(n)), [6]), rows((n) => [...(n === 3 ? ['INT. MLÝN', ...w(n), 'OLGA'] : named(n)), `${n + 1}`], [6, 8])], [Array(8).fill([]), Array.from({ length: 8 }, (_, n) => [n === 3 ? 7 : 8])]);
-  eq('… a name with a number, with an extension in small letters, McCOY, a parenthetical said again and again', ['VOJÁK 1', 'OLGA (mimo obraz)', 'McCOY', 'OLGA'].map((name, k) => rows((n) => ['INT. MLÝN', ...w(n), name, ...(n === 3 ? [] : [k === 3 ? '(do telefonu)' : `Ano ${w(n)[0]}.`])], [6]).flat()), [[], [], [], []]);
+  eq('… a name with a number, with an extension in small letters, McCOY, a parenthetical said again and again', ['VOJÁK 1', 'OLGA (mimo obraz)', 'McCOY', 'OLGA', 'MacDONALD', 'VOJÁK č. 1', 'OLGA a PETR', 'OLGA (v.o.) (tiše)'].map((name, k) => rows((n) => ['INT. MLÝN', ...w(n), name, ...(n === 3 ? [] : [k === 3 ? '(do telefonu)' : `Ano ${w(n)[0]}.`])], [6]).flat()), Array(8).fill([]));
   eq('a header right over CONTINUED on some pages is no name', pageFurniture(Array.from({ length: 8 }, (_, n) => ['STARÝ MLÝN', ...(n % 2 ? ['CONTINUED:'] : []), 'INT. MLÝN', ...w(n)].map((text, i) => ({ text, gap: i === 1 && n % 2 === 0 })))).map((x) => [...x]), Array.from({ length: 8 }, (_, n) => (n % 2 ? [] : [0])));
   eq('a header in capitals is no name', [rows((n) => ['STARÝ MLÝN', 'INT. MLÝN', ...w(n)]), rows((n) => ['STARÝ MLÝN', 'Olga Malá', 'INT. MLÝN', ...w(n)], [2])], [Array(8).fill([0]), Array(8).fill([0, 1])]);
   eq('a numbered word that the first page only says, a place with its time after a comma', [rows((n) => [`HLÍDKA ${n + 1}`, 'INT. x', n ? 'y' : 'HLÍDKA', ...w(n)]), rows((n) => ['KUCHYŇ, DEN', 'INT. x', ...w(n)])], [Array(8).fill([]), Array(8).fill([])]);

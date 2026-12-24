@@ -156,6 +156,7 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   if (!started && !before) return null;
   let split = before?.split ?? 0;
   const names = started ? cues.map((s) => cueName(s.text).toUpperCase()) : before!.names;
+  const isAside = (s: Seg) => s.text.startsWith('(');
   const isRight = (s: Seg) => s.x0 >= split - cw * 1.5;
   // The lines under the names as long as they keep to the two columns: a gap (not on every page a sure one), a line
   // at the margin or one across both columns ends them; a line of one column starts where its others do.
@@ -173,8 +174,12 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
       split = next;
     } else if (segs.some((s) => s.x0 < split - cw * 1.5 && s.x1 > split - cw * 0.5)) break;
     const name = end === i && !started; // „PETR (CONT'D)“ in the middle of his column
-    if (segs.length === 1 && !name && starts.length && !/^\(/.test(segs[0].text) && !starts.some((s) => Math.abs(s.x0 - segs[0].x0) < cw * 1.5)) break;
-    if (!name || segs.length > 1) starts.push(...segs.filter((s, k) => k === 0 || (isRight(s) && !isRight(segs[k - 1]))));
+    if (segs.length === 1 && !name && !isAside(segs[0])) {
+      // („HANA / (tiše) / Přijdeš pozdě.“ beside a shorter speech: only an aside before it – nothing to compare with.)
+      const mine = starts.filter((s) => isRight(s) === isRight(segs[0]));
+      if (mine.length ? !mine.some((s) => Math.abs(s.x0 - segs[0].x0) < cw * 1.5) : isName(segs[0].text)) break;
+    }
+    if (!name || segs.length > 1) starts.push(...segs.filter((s, k) => !isAside(s) && (k === 0 || (isRight(s) && !isRight(segs[k - 1])))));
     at.push({ k: end, segs });
   }
   const said = started ? at.slice(1) : at;

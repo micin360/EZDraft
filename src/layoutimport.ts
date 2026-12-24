@@ -5,8 +5,8 @@
  * ≈ 15, character cues ≈ 22, transitions ≈ 40+ characters. Capitals tell cues, headings and transitions
  * from the rest. Pure functions – no DOM, no file access.
  *
- * By layout mapped to the six classic element types; shot, general text and act break (#297, D-153) only
- * from a paragraph style that names them (Word).
+ * By layout mapped to the six classic element types and the act break (by its name, #623); shot and general text
+ * (#297, D-153) only from a paragraph style that names them (Word).
  */
 import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { CONTD_RE } from './paginate';
@@ -62,6 +62,12 @@ export const isAllCaps = (s: string) => hasLetter(s) && s === s.toUpperCase();
 const SHORT = 200;
 /** "PETR (V.O.)" / "PETR (CONT'D)" → "PETR" (short lines only). */
 export const cueName = (t: string) => t.replace(/\s*\^$/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+const ACT_NUMBER = '(?:\\d{1,2}|[IVX]{1,4}|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN|JEDNA|DVA|TŘI|ČTYŘI|PĚT)';
+const ACT_ORDER = '(?:\\d{1,2}\\.|FIRST|SECOND|THIRD|FOURTH|FIFTH|(?:PRVNÍ|TŘETÍ)(?:HO)?|(?:DRUH|ČTVRT|PÁT|ŠEST|SEDM|OSM)(?:Ý|É|ÉHO))';
+/** The name of an act or its end, alone on a line in capitals (#623): "ACT ONE", "END OF ACT 2", "PRVNÍ AKT", "1. DĚJSTVÍ: NÁVRAT". */
+const ACT_LINE = new RegExp(`^(?:(?:END|START|BEGINNING) OF )?ACT ${ACT_NUMBER}(?:\\s?[:–—-]\\s?.{1,40})?$|^(?:END OF|KONEC|ZAČÁTEK) (?:THE )?(?:ACT|AKTU|DĚJSTVÍ|JEDNÁNÍ|TEASERU?|COLD OPEN|TAG|PROLOGUE?|PROLOGU|EPILOGUE?|EPILOGU)$|^(?:(?:KONEC|ZAČÁTEK|END OF) )?(?:${ACT_ORDER} (?:ACT|AKTU?|DĚJSTVÍ|JEDNÁNÍ)|(?:AKTU?|DĚJSTVÍ|JEDNÁNÍ) ${ACT_NUMBER}\\.?)(?:\\s?[:–—-]\\s?.{1,40})?$`, 'u');
+/** Parts of an episode named by one word; with a line under them they may be somebody's name. */
+const ACT_WORD = /^(?:TEASER|COLD OPEN(?:ING)?|TAG|PROLOG(?:UE)?|EPILOG(?:UE)?)$/u;
 const TRANSITION = /^(?:FADE (?:IN|OUT|TO BLACK)|CUT TO BLACK|SMASH CUT|MATCH CUT|JUMP CUT|DISSOLVE|ROZTMÍVAČKA|ZATMÍVAČKA|STŘIH)\b|(?:TO|NA)[:.]$|:$/u;
 /** Lines a page adds around the script (Final Draft, Fade In, WriterDuet …), never part of it. */
 const PAGE_NOISE = /^(?:\(MORE\)|\(VÍCE\)|\(?CONTINUED\)?:?(?:\s*\(\d+\))?|\(?POKRAČOVÁNÍ\)?:?|\(?POKR\.\)?|CONT(?:'|’)D:?)$/iu;
@@ -137,6 +143,11 @@ const pageCore = (t: string) => (t.length <= SHORT ? withoutMarks(t).replace(NO_
 
 // ------------------------------------------------------------------ page headers and footers (#604)
 
+/** Capitals but for a few letters, extensions aside: "OLGA (mimo obraz)", "MacDONALD", "VOJÁK č. 1", "OLGA a PETR". */
+const mostlyCaps = (t: string): boolean => {
+  const letters = t.replace(/\([^)]*\)/g, '').match(/\p{L}/gu) ?? [];
+  return letters.filter((c) => c === c.toUpperCase()).length > letters.length * 0.6;
+};
 /** Lines at the top and at the bottom of a page looked at. */
 const EDGE = 4;
 /** „5  CONTINUED: (2)  5“ in front of a header on the same line. */
@@ -194,7 +205,7 @@ export function pageFurniture(pages: readonly (readonly { text: string; gap: boo
   for (const p of pages) {
     p.forEach((l, i) => {
       const t = l.text.length > SHORT ? '' : withoutMarks(l.text.trim());
-      if (!t || !isAllCaps(cueName(t).replace(/\bMc(?=\p{Lu})/gu, 'MC')) || !exact.has(plainOf(t))) return;
+      if (!t || !mostlyCaps(t) || !exact.has(plainOf(t))) return;
       const c = cues.get(plainOf(t)) ?? { all: 0, said: 0 };
       c.all++;
       // Right under it a line of its own – not another header, a number of the page or a heading; a parenthetical always is.
@@ -633,6 +644,21 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     flushDual.length = 0;
     prev = 'dialogue';
   };
+  /** Whether line `i` in the place of a name has something said under it (also on the next page, also after another name). */
+  const speaks = (i: number): boolean => {
+    for (let k = i; ; k++) {
+      const next = lines[k + 1];
+      if (!next || next.dual) return false;
+      const r = next.indent - m;
+      const t = next.text.trim();
+      if (next.hint) return next.hint === 'dialogue' || next.hint === 'parenthetical';
+      if (r < 4 || r >= 45 || next.scene || SCENE_RE.test(t)) return false;
+      if (t.startsWith('(')) return r < 30;
+      if (classify(next, r, null, false, false) !== 'character') return r < 25;
+      // Two names right under each other share what is said.
+      if (next.blank || next.para || next.page !== lines[k].page) return false;
+    }
+  };
   for (let i = start; i < lines.length; i++) {
     const l = lines[i];
     if (l.dual) {
@@ -644,6 +670,16 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
     let text = l.text.trim();
     const r = l.indent - m;
     let type = classify(l, r, prev, joined, openParen);
+    // Capitals in the place of a name (#623): an act, or a caption („THE END“) when nobody speaks under them.
+    let alone = false;
+    if (!l.hint && text.length <= 60 && (l.caps || isAllCaps(text)) && (type === 'character' || (type === 'action' && !!l.blank && (!lines[i + 1] || !!lines[i + 1].blank || lines[i + 1].page !== l.page)))) {
+      const name = text.toUpperCase();
+      if (ACT_LINE.test(name) || (ACT_WORD.test(name) && !speaks(i))) type = 'act';
+    }
+    if (type === 'character' && !l.hint && !afterMore.has(l) && !CONTD_RE.test(text) && !speaks(i)) {
+      type = 'action';
+      alone = true;
+    }
     // "PETR (CONT'D)" after a page's (MORE): the same dialogue goes on – no new cue.
     if (type === 'character' && afterMore.has(l) && lastCue && cueName(text).toUpperCase() === lastCue) {
       prev = 'dialogue';
@@ -659,11 +695,11 @@ export function layoutToScript(input: LayoutLine[]): LayoutScript {
       }
     }
     // A wrapped line of the same element: joined (Word paragraphs never).
-    const join = !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
+    const join = !alone && !l.para && !l.blank && prev === type && (type === 'action' || type === 'dialogue' || (type === 'parenthetical' && openParen));
     if (type === 'character') text = text.replace(/\s+/g, ' ');
     emit(type, text, l, join);
     openParen = type === 'parenthetical' && !/\)\s*$/.test(text);
-    prev = type;
+    prev = alone ? null : type;
   }
   if (flushDual.length) dualOut();
   const { sceneLock, note } = lockFromNumbers(blocks, numbers);
