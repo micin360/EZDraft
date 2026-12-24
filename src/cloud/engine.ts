@@ -18,7 +18,8 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { type Gone, putAlts, type PutAway, type watchParagraphs } from './paragraphs';
+import type { Gone, PutAway, watchParagraphs } from './paragraphs';
+import { putAlts } from './putalts';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { chatPartial } from '../chatdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';

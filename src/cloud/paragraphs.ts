@@ -31,10 +31,10 @@ import { stableStringify, type SyncEngine } from './engine';
 import type { Ancestors } from './overwrites';
 import { conflictRecord, MERGED_MAP } from './overwrites';
 import { carryNote, type CharRun, FN_ATTR, leaveNote, type NoteAt, noteNow, notesAt, noteWriters } from './noterecords';
+import { GONE_PARAS, idsPut, restoredId } from './putalts';
 import { attrsFormat, readSpans } from './textfmt';
 
-/** The document's map of what the deletions of paragraphs knew. */
-export const GONE_PARAS = 'pd';
+export { GONE_PARAS };
 /** Kept at most: entries, characters of them all (numbers and ids), days. The oldest go first. */
 const KEEP = { n: 4_000, chars: 1_500_000, days: 90 };
 /** One entry, one mark: characters read at most; pieces of a text written at most. */
@@ -59,20 +59,6 @@ type Key = (typeof KEYS)[number];
 
 /** Characters by their ids: client, clock, how many. */
 type Ids = [number, number, number][];
-
-/** The alternate a lost switch becomes again: the same one on every device. */
-const restoredId = (key: string) => conflictId(['alternate', key]).replace(/^mc/, 'av');
-/** The alternates of these entries: put away by a switch (`p`), or the lost switch's own. */
-const idsPut = (list: readonly (readonly [key: string, p: string | undefined, isSwitch: boolean])[]): Set<string> => new Set(list.flatMap(([key, p, is]) => (is ? [restoredId(key), ...(p ? [p] : [])] : [])));
-/** The alternates switches put away, by their paragraph – of a document read only (without `watchParagraphs`). */
-export function putAlts(doc: Y.Doc): Map<string, Set<string>> {
-  const by = new Map<string, [string, string | undefined, boolean][]>();
-  for (const [key, raw] of doc.getMap(GONE_PARAS).entries()) {
-    const e = /^\d{1,16}:\d{1,16}\|/.test(key) && str(raw).includes('"s":') ? entryOf(raw) : null;
-    if (e?.s) by.set(e.i, [...(by.get(e.i) ?? []), [key, e.s.p, true]]);
-  }
-  return new Map([...by].map(([id, list]) => [id, idsPut(list)]));
-}
 
 /** What the one who threw a text away knew (stored as JSON). Key: `<the paragraph's map>|<client>|<clock>`. */
 interface Entry {
@@ -736,7 +722,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** The alternates of the paragraph `id` that switches put away or gave back – not saved by the user, nor edited into another. */
   const putIds = (id: string): Set<string> => {
     readAll();
-    return idsPut([...(byId.get(id) ?? [])].map((key) => [key, known.get(key)!.e!.s?.p, !!known.get(key)!.e!.s]));
+    return idsPut([...(byId.get(id) ?? [])].flatMap((key) => (known.get(key)!.e!.s ? [[key, known.get(key)!.e!.s!.p] as const] : [])));
   };
   /**
    * Of the paragraphs whose text is an alternate taken in: whether an alternate is that very version, put away by
