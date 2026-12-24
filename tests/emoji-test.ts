@@ -166,6 +166,8 @@ const run = (seed: number, people: number): string | null => {
   const all = team(letter() + pic() + letter() + pic() + pic() + letter(), [1, 2, 3].slice(0, people).sort(() => R() - 0.5));
   const typed = new Set(all[0].text.match(/[\u4e00-\u9fff]/g));
   const deleted = new Set<string>();
+  const unread = new Set<Copy>();
+  const kept = new Set<string>(); // deleted amid what a collaborator changed there, not read yet: it may stay (never the other way)
   const log: string[] = [];
   for (let i = 0; i < 12 + int(14); i++) {
     const w = int(people);
@@ -181,7 +183,7 @@ const run = (seed: number, people: number): string | null => {
       log.push(`${w} píše ${t} @${at[k]} = ${c.text}`);
     } else if (op < 0.62 && k + 1 < at.length) {
       const was = c.text.slice(at[k], at[k + 1]);
-      if (typed.has(was)) deleted.add(was);
+      if (typed.has(was)) (unread.has(c) ? kept : deleted).add(was);
       c.edit(at[k], at[k + 1], R() < 0.8 ? pic() : '');
       log.push(`${w} nahradí @${at[k]} ${was} = ${c.text}`);
     } else if (op < 0.7 && k + 1 < at.length) {
@@ -191,7 +193,11 @@ const run = (seed: number, people: number): string | null => {
     } else {
       const v = (w + 1 + int(people - 1)) % people;
       give(c, all[v]);
-      if (R() < 0.6) all[v].read(); // else the next edit there is over what it has not read
+      // Else the next edit there is over what it has not read.
+      if (R() < 0.6) {
+        all[v].read();
+        unread.delete(all[v]);
+      } else unread.add(all[v]);
       log.push(`${w} -> ${v} = ${all[v].text}`);
     }
   }
@@ -201,7 +207,7 @@ const run = (seed: number, people: number): string | null => {
     if (BAD.test(c.text)) return bad('neplatný znak');
     if (c.text !== all[0].text || JSON.stringify(c.spans) !== JSON.stringify(all[0].spans)) return bad('kopie se liší');
   }
-  for (const t of typed) if (all[0].text.includes(t) === deleted.has(t)) return bad(`znak ${t}`);
+  for (const t of typed) if (!kept.has(t) && all[0].text.includes(t) === deleted.has(t)) return bad(`znak ${t}`);
   return null;
 };
 for (const [people, runs] of [[2, 600], [3, 400]]) {
