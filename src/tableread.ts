@@ -9,7 +9,7 @@
  */
 import type { Block, ElementType } from './types';
 import { characterName, isOmittedHeading } from './scenes';
-import { stripInvisible } from './shorttext';
+import { clipText, stripInvisible } from './shorttext';
 
 // ------------------------------------------------------------------ what is read
 
@@ -141,8 +141,9 @@ export function chunks(text: string, max = CHUNK_MAX): string[] {
       // A single word longer than the limit is cut as it is.
       let p = part;
       while (p.length > max) {
-        pieces.push(p.slice(0, max));
-        p = p.slice(max);
+        const cut = clipText(p, max);
+        pieces.push(cut);
+        p = p.slice(cut.length);
       }
       cur = cur ? `${cur} ${p}` : p;
     }

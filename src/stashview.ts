@@ -47,6 +47,7 @@ import {
   withMarks,
   type MBlock,
 } from './stash';
+import { clipText } from './shorttext';
 
 export interface StashHost {
   editor: ScriptEditor;
@@ -100,7 +101,7 @@ function btn(cls: string, text: string, title?: string, keys?: string): HTMLButt
 
 const excerpt = (t: string, n = 160) => {
   const s = t.replace(/\s+/g, ' ').trim();
-  return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+  return s.length > n ? `${clipText(s, n - 1)}…` : s;
 };
 
 export class StashView {

@@ -29,7 +29,7 @@ import {
   type ResearchNote,
   type ZoteroLink,
 } from './types';
-import { cleanShortText } from './shorttext';
+import { cleanShortText, clipText } from './shorttext';
 import { ensureResearch, newNote, newRef } from './research';
 import { cslToRef, findDuplicate, htmlToText } from './refimport';
 import { stableStringify } from './cloud/engine';
@@ -378,8 +378,8 @@ const looksHtml = (s: string) => /<[a-z][\s\S]*>/i.test(s);
 const plainOf = (s: string, max: number) => {
   // A tag the cut ends inside is dropped whole (its attributes – e.g. a citation's address with the
   // user's number – never become text).
-  const cut = s.length > max * 4 ? s.slice(0, max * 4).replace(/<[^>]*$/, '') : s;
-  return (looksHtml(cut) ? htmlToText(cut) : cut).slice(0, max).trim();
+  const cut = s.length > max * 4 ? clipText(s, max * 4).replace(/<[^>]*$/, '') : s;
+  return clipText(looksHtml(cut) ? htmlToText(cut) : cut, max).trim();
 };
 
 /** A child of an item as a quotation / note; null for an attachment, an image without a comment, unknown types. */

@@ -16,6 +16,7 @@ import { appendCited, citedEl, citeMark, citePieces, citeTip, GONE_LABEL, GONE_T
 import { refName } from './researchview';
 import { shortcutLetter } from './keys';
 import type { Project } from './types';
+import { textDiff } from './textdiff';
 
 /** The key inserting a citation (as in the script, D-149). */
 export const TEXT_CITE_KEY = 'Ctrl+Shift+K';
@@ -90,16 +91,13 @@ export function citeField(f: HTMLTextAreaElement | HTMLInputElement, host: CiteF
       return false;
     }
     const old = f.value;
-    let a = 0;
-    while (a < old.length && a < text.length && old[a] === text[a]) a++;
-    let b = 0;
-    while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
-    const put = text.slice(a, text.length - b);
-    if (a === old.length - b && !put) return true;
+    const { p: a, oldEnd, newEnd } = textDiff(old, text); // whole characters: a field never gets half of an emoji
+    const put = text.slice(a, newEnd);
+    if (a === oldEnd && !put) return true;
     let done = false;
     if (typeof document.execCommand === 'function') {
       f.focus();
-      f.setSelectionRange(a, old.length - b);
+      f.setSelectionRange(a, oldEnd);
       try {
         done = put ? document.execCommand('insertText', false, put) : document.execCommand('delete');
       } catch {

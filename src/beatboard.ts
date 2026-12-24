@@ -46,7 +46,7 @@ import { characterLayer, characters, densityLayer, paceLayer, signed, summary, v
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, bibleCharacterOf, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
-import { clipGraphemes, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
+import { clipGraphemes, clipText, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { beatParagraph, buildTreatment } from './treatment';
 import { citedEl, citeField, TEXT_CITE_KEY, type CiteField, type CiteFieldHost } from './textrefsview';
 import { plainCiteText } from './textrefs';
@@ -1182,7 +1182,7 @@ export class BeatBoard {
     const tags = [tagsText(this.data, b, this.entities()), this.workText(b)].filter(Boolean).join(', ');
     el.setAttribute(
       'aria-label',
-      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
+      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${clipText(text, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
     );
     el.setAttribute('aria-selected', String(selected));
     // The description (G4): what the card's marks say (pace, a jump in the story, dimmed) and its keys –

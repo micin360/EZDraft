@@ -8,6 +8,7 @@
  *    header and the footer can say "Strana X z Y" reliably in every WebView.
  *  - `printSchedule`: renders into #print-root and opens the system print dialog ("Uložit jako PDF").
  */
+import { clipText } from './shorttext';
 import { pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { pageRules } from './paginate';
 import { parseHeading, SceneInfo } from './scenes';
@@ -100,7 +101,7 @@ export function formatLongDate(iso: string): string {
 
 function shortText(s: string, max: number): string {
   const t = s.replace(/\s+/g, ' ').trim();
-  return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+  return t.length > max ? clipText(t, max - 1).trimEnd() + '…' : t;
 }
 
 function factsFor(ctx: ReportContext) {

@@ -12,6 +12,7 @@ import { lockFromNumbers, SCENE_NO, titleMeta } from './fdx';
 import { CONTD_RE } from './paginate';
 import { pluralForm } from './plural';
 import { SCENE_RE } from './scenes';
+import { clipText } from './shorttext';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
 export interface LayoutLine {
@@ -485,7 +486,7 @@ function classify(l: LayoutLine, r: number, prev: ElementType | null, joined: bo
 
 /** What the import says about the page headers it left out. */
 function headersText(n: number, sample: string): string {
-  const text = sample.length > 80 ? `${sample.slice(0, 80).trimEnd()}…` : sample;
+  const text = sample.length > 80 ? `${clipText(sample, 80).trimEnd()}…` : sample;
   return `${pluralForm(n, 'Vynechán', 'Vynechány', 'Vynecháno')} ${n} ${pluralForm(n, 'řádek hlavičky nebo patičky', 'řádky hlaviček a patiček', 'řádků hlaviček a patiček')} stran${n > 1 ? ', nejčastěji' : ':'} „${text}“.`;
 }
 
