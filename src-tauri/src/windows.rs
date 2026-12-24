@@ -91,12 +91,6 @@ impl Launches {
         }
     }
 
-    /// The label of the window made last (the next window of the last run is placed a step from it – #369).
-    pub fn last_label(&self) -> Option<String> {
-        let s = self.0.lock().ok()?;
-        (s.next > 0).then(|| format!("{PREFIX}{}", s.next))
-    }
-
     /// Once: a reload of the page gets no file again (it restores its own backup instead).
     pub fn take(&self, label: &str) -> Launch {
         let kept = self.0.lock().ok().and_then(|mut s| s.pending.remove(label));
@@ -174,19 +168,20 @@ fn lexical(p: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Opens a new window for `file` or a window `backup` of the last run (both None = the Hub), placed a step
-/// below and right of `near`.
+/// Opens a new window for `file` or a window `backup` of the last run (both None = the Hub), placed next to `near`
+/// so that every window is seen (place.rs). A window of the last run comes up behind: the first one restored the
+/// window that was in front, and may be asking something (#629, D-224). Never on the main thread.
 #[cfg(desktop)]
 pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, backup: Option<String>, near: Option<&tauri::WebviewWindow<R>>) -> Result<(), String> {
     use tauri::Manager;
     let launches = app.state::<Launches>();
-    // The windows of the last run (#369) one after another: each a step from the one made before (still open).
-    let before = if backup.is_some() { launches.last_label().and_then(|l| app.get_webview_window(&l)) } else { None };
-    let near = before.as_ref().or(near);
+    let behind = backup.is_some();
     let label = launches.add(file, backup).ok_or("okno nejde otevřít")?;
     // The first window's settings from tauri.conf.json (size, minimum, title, no drag and drop), a new label.
     let mut config = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned().ok_or("chybí nastavení okna")?;
     config.label = label.clone();
+    // Hidden still, it would take the focus from the window in front.
+    config.focus = !behind;
     let built = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build());
     let win = match built {
         Ok(w) => w,
@@ -195,36 +190,20 @@ pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, 
             return Err(e.to_string());
         }
     };
-    if let Some(near) = near {
-        cascade(&win, near);
-    }
-    crate::fit_to_work_area(&win);
-    // Placed: shown (with the focus) once its page has something to show (D-214).
-    crate::reveal::prepare(&win);
+    crate::place::place_window(&win, near);
+    // Placed: shown once its page has something to show (D-214).
+    crate::reveal::prepare(&win, behind);
     Ok(())
 }
 
-/// A step below and right of `near` when that still fits the monitor (otherwise centred, as configured).
-#[cfg(desktop)]
-fn cascade<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: &tauri::WebviewWindow<R>) {
-    let (Ok(pos), Ok(size), Ok(Some(monitor)), Ok(scale)) = (near.outer_position(), win.outer_size(), near.current_monitor(), near.scale_factor()) else {
-        return;
-    };
-    let step = (32.0 * scale) as i32;
-    let area = monitor.work_area();
-    let (x, y) = (pos.x + step, pos.y + step);
-    let fits = x + size.width as i32 <= area.position.x + area.size.width as i32 && y + size.height as i32 <= area.position.y + area.size.height as i32;
-    if fits {
-        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-    }
-}
-
-/// The window to place a new one next to: the focused one, else any.
+/// The window to place a new one next to: the one in front last (on Windows `is_focused` is false for a window whose
+/// page has the focus), else the focused one, else any.
 #[cfg(desktop)]
 pub fn current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
     use tauri::Manager;
     let all = app.webview_windows();
-    all.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| all.values().next()).cloned()
+    let front = app.state::<crate::reveal::Reveals>().front().and_then(|l| all.get(&l));
+    front.or_else(|| all.values().find(|w| w.is_focused().unwrap_or(false))).or_else(|| all.values().next()).cloned()
 }
 
 /// A second start of the app: a new window (with its file) – or, when that fails, the running one shown.
@@ -353,7 +332,6 @@ mod tests {
         let b = l.add(None, None).unwrap();
         let r = l.add(None, Some("k3x9".into())).unwrap();
         assert!(a != b && b != r && a != r);
-        assert_eq!(l.last_label(), Some(r.clone()), "the window made last");
         assert!(a.starts_with(PREFIX) && b.starts_with(PREFIX) && r.starts_with(PREFIX));
         assert_eq!(l.take(&b), launch(None, None, true));
         assert_eq!(l.take(&a), launch(Some("C:/b.json"), None, true));
@@ -392,7 +370,6 @@ mod tests {
             let windows: Vec<&str> = cap["windows"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
             assert_eq!(windows, [MAIN, "w-*"], "{name}");
         }
-        assert_eq!(Launches::default().last_label(), None);
         assert_eq!(Launches::default().add(None, None).unwrap(), "w-1");
     }
 

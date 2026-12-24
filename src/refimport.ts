@@ -334,7 +334,38 @@ function closingBrace(s: string): number {
   return -1;
 }
 
-/** Names of a BibTeX field („Novák, Jan and Petr Svoboda and {Česká televize}“). */
+/** The parts of one BibTeX name between its commas; a comma in braces belongs to the name („{King, Jr.}“). */
+function nameParts(s: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '{') depth++;
+    else if (s[i] === '}') depth--;
+    else if (s[i] === ',' && depth <= 0) {
+      parts.push(s.slice(from, i));
+      from = i + 1;
+    }
+  }
+  return [...parts, s.slice(from)];
+}
+
+/** A suffix of a name that no first name looks like (one letter – „V.“ – is an initial). */
+const SUFFIX = '(?:jr|sr|jun|sen|junior|senior|ml|st|i{2,3}|iv|vi{1,3}|csc|drsc|ph\\.?\\s?d|mba)\\.?';
+const isSuffix = (s: string) => new RegExp(`^${SUFFIX}$`, 'i').test(s);
+
+/** A name of a source from its parts: the suffix goes after the first name, as from RIS and CSL-JSON (#615). */
+function nameOf(last: string, first: string, suffix = ''): RefName {
+  // „{King, Jr.}, Martin Luther“ – the suffix kept with the surname by braces.
+  const m = new RegExp(`^(.*[^,\\s])\\s*,\\s*(${SUFFIX})$`, 'i').exec(last);
+  const given = [first, suffix, m?.[2]].filter(Boolean).join(' ');
+  return { family: m ? m[1] : last, ...(given ? { given } : {}) };
+}
+
+/**
+ * Names of a BibTeX field („Novák, Jan and Petr Svoboda and {Česká televize}“). One name has three forms:
+ * „First Last“, „Last, First“ and „Last, Suffix, First“ (#615).
+ */
 export function bibtexNames(raw: string): RefName[] {
   const parts: string[] = [];
   let depth = 0;
@@ -351,14 +382,22 @@ export function bibtexNames(raw: string): RefName[] {
   parts.push(cur);
   return parts
     .map((p): RefName | null => {
-      const s = p.trim();
+      // `\,` is a thin space („J.\,K.“), not a comma between the parts.
+      const s = p.replace(/\\,/g, ' ').trim();
       if (!s) return null;
       // A name in one pair of braces as a whole is an institution („{Česká televize}“) – not „{\\v C}apek, …“.
       if (s[0] === '{' && closingBrace(s) === s.length - 1) return { literal: latexToText(s) };
       const t = latexToText(s);
       if (/^others$/i.test(t)) return null;
-      const comma = t.split(',').map((x) => x.trim());
-      if (comma.length >= 2) return { family: comma[0], ...(comma.slice(1).join(' ').trim() ? { given: comma.slice(1).join(' ').trim() } : {}) };
+      const [last, second, ...rest] = nameParts(s).map(latexToText);
+      if (second !== undefined) {
+        const third = rest.filter(Boolean).join(' ');
+        // Some programs write „Last, First, Jr.“, as RIS does.
+        return isSuffix(third) && !isSuffix(second) ? nameOf(last, second, third) : nameOf(last, third, second);
+      }
+      // „Martin Luther {King, Jr.}“, „Anna {van der Berg}“: the last word in braces is the whole surname.
+      const at = [...s.matchAll(/\s(?=\{)/g)].find((m) => closingBrace(s.slice(m.index + 1)) === s.length - m.index - 2)?.index;
+      if (at !== undefined) return nameOf(latexToText(s.slice(at)), latexToText(s.slice(0, at)));
       const w = t.split(/\s+/);
       return w.length === 1 ? { family: w[0] } : { family: w[w.length - 1], given: w.slice(0, -1).join(' ') };
     })

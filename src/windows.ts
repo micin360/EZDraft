@@ -101,6 +101,23 @@ export async function reopenWindows(backups: readonly string[], invoke: Invoke =
   return opened;
 }
 
+/**
+ * Called when the window gets the focus (and as its page starts): notes the time it came in front (#629) – once it is
+ * on the screen, and not when it only passed by (shown behind another; the next one while the windows are being closed).
+ */
+export function frontWatcher(o: { held(f: () => void): boolean; hasFocus(): boolean; note(at: number): void; after?: number }): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const came = () => {
+    if (o.held(came)) return;
+    clearTimeout(timer);
+    const at = Date.now();
+    timer = setTimeout(() => {
+      if (o.hasFocus()) o.note(at);
+    }, o.after ?? 500);
+  };
+  return came;
+}
+
 /** What the start of a window does, in this order. */
 export interface StartPlan {
   /**
