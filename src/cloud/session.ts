@@ -267,7 +267,10 @@ export class CollabSession {
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
-          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => void (this.unqueued ||= !ok));
+          if (this.canWrite) {
+            const added = syncQueue.enqueue('yjs', this.pid!, u, false, this.uid).then((ok) => void (ok || this.unqueued++));
+            this.queueing = Promise.all([this.queueing, added]);
+          }
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
@@ -398,8 +401,10 @@ export class CollabSession {
     this.persistTimer = window.setTimeout(() => void this.persist(), 400);
   }
 
-  /** An edit of this session could not be put into the queue: only the local copy may keep it. */
-  private unqueued = false;
+  /** Edits of this session the queue had no room for: only the local copy may keep them. */
+  private unqueued = 0;
+  /** Edits on their way into the queue. */
+  private queueing: Promise<unknown> = Promise.resolve();
 
   private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
@@ -425,7 +430,11 @@ export class CollabSession {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }
     });
-    const ok = (await write(true)) || (merged && this.unqueued && (await write(false)));
+    let ok = await write(true);
+    if (!ok && merged) {
+      await this.queueing;
+      if (this.unqueued) ok = await write(false);
+    }
     if (ok) this.rowTag = merged ? null : tag;
     return ok;
   }
@@ -553,7 +562,9 @@ export class CollabSession {
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
       let queuedAll = true;
+      const failed = this.unqueued;
       if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      if (queuedAll) this.unqueued -= failed; // (they are in it now; one that failed meanwhile is not)
       // What was taken back from a kept version is in the queue now (or already on the server).
       if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();
       // Stopped while queueing (D-033): stop the transport, never register as live.
