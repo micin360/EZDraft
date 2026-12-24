@@ -84,11 +84,19 @@ export async function resendVerification(email: string, password: string): Promi
   }
 }
 
-/** A new password: the current one is checked first (Firebase wants a recent sign-in). */
-export async function changePassword(current: string, next: string): Promise<void> {
+/**
+ * A new password: the current one is checked first (Firebase wants a recent sign-in). Only of the account `uid` the
+ * dialog was opened for – never of one signed in meanwhile from another window (D-225).
+ */
+export async function changePassword(current: string, next: string, uid: string): Promise<void> {
   const fb = await auth();
   const me = fb.auth.currentUser;
   if (!me?.email) throw new Error('Nejdřív se přihlaste.');
+  const still = () => {
+    if (fb.auth.currentUser?.uid !== uid) throw new Error('Účet se mezitím změnil – heslo se nezměnilo.');
+  };
+  still();
   await fb.A.reauthenticateWithCredential(me, fb.A.EmailAuthProvider.credential(me.email, current));
+  still();
   await fb.A.updatePassword(me, next);
 }

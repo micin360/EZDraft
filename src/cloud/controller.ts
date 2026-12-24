@@ -227,6 +227,9 @@ const notConfirmed = (what: string) => (e: unknown): never => {
   return inCzech(e);
 };
 
+/** The question of signing out was answered after another account signed in (D-225). */
+const NOT_SIGNED_OUT = 'Účet se mezitím změnil, proto se nikdo neodhlásil. Chcete-li odhlásit současný účet, zvolte Odhlásit znovu.';
+
 /** Said to the account that comes back to a sharing it was turning on (D-215). */
 const NOT_SHARED = 'Sdílení se nezapnulo – účet se mezitím změnil. Zapněte ho znovu.';
 
@@ -506,6 +509,8 @@ export class CloudController {
    * the server may have refused it because of the account signed in now.
    */
   private accountTurn = 0;
+  /** The account whose own dialog (a new password) is open; null = any other dialog (D-225). */
+  private dlgOf: string | null = null;
 
   /**
    * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
@@ -521,6 +526,7 @@ export class CloudController {
     if (changed && this.user) this.pendingShared = null;
     this.user = u;
     if (changed) {
+      if (this.dlgOf && this.dlg.open) this.dlg.close(); // the previous account's password
       this.accountTurn++;
       dropWaiting();
     }
@@ -777,6 +783,18 @@ export class CloudController {
     };
   }
 
+  /** The same for a dialog of one account: another one never sees it (D-225). */
+  private hostOf(uid: string): AccountHost {
+    return {
+      ...this.accountHost(),
+      open: (build) => {
+        if (this.user?.uid !== uid) return;
+        this.open(build);
+        this.dlgOf = uid;
+      },
+    };
+  }
+
   private async doConnectGoogle() {
     try {
       this.setUser(await connectGoogle());
@@ -793,14 +811,15 @@ export class CloudController {
     if (!cloudConfig) return [];
     if (!u) return [{ label: 'Přihlásit se…', action: () => void this.signInInteractive() }];
     const items: MenuItem[] = [];
-    if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void this.connectDrive() });
-    if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.accountHost(), accountCalls, u) });
+    if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void (this.user?.uid === u.uid && this.connectDrive()) });
+    if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.hostOf(u.uid), accountCalls, u) });
     return items;
   }
 
   /** „Odhlásit“ for the command palette (the account menu adds it with the e-mail). */
   signOutItems(): MenuItem[] {
-    return this.user ? [{ label: 'Odhlásit se', action: () => void this.doSignOut() }] : [];
+    const uid = this.user?.uid;
+    return uid ? [{ label: 'Odhlásit se', action: () => void this.doSignOut(uid) }] : [];
   }
 
   /**
@@ -2134,7 +2153,8 @@ export class CloudController {
       items.push(...this.accountMenuItems());
       items.push({ label: 'Projekty…', action: () => this.host.openHub() });
       items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
-      items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
+      const { uid, email } = this.user!;
+      items.push({ label: `Odhlásit (${email})`, action: () => void this.doSignOut(uid) });
       showContextMenu(r.left, r.bottom + 4, items, { opener: b, label: 'Účet' });
     });
     el.append(b);
@@ -2150,11 +2170,18 @@ export class CloudController {
     }
   }
 
-  private async doSignOut() {
+  /** Signs out the account it was chosen for – never one signed in from another window before it was agreed to (D-225). */
+  private async doSignOut(uid = this.user?.uid ?? null) {
+    const other = () => {
+      if ((this.user?.uid ?? null) === uid) return false;
+      if (this.user) void notify(NOT_SIGNED_OUT); // (none = signed out already)
+      return true;
+    };
+    if (other()) return;
     // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
-    const uid = this.user?.uid ?? null;
     const mine = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)) : [];
     // Versions waiting for Drive (#184) counted apart from the projects' changes.
+    if (other()) return;
     const versions = mine.filter((i) => i.kind === 'drive-version').length;
     const unsent = mine.length - versions;
     const parts = [
@@ -2162,15 +2189,22 @@ export class CloudController {
       versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
     ].filter(Boolean);
     if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
+    if (other()) return;
     // A colleague's project open: closed, its work kept for this account (D-204).
     const owner = this.copyOwner;
     let told: (() => void) | null = null;
     if (owner) {
       if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
+      if (other()) return;
       told = await this.closeShared();
     } else await this.leave();
-    await signOutUser().catch(() => undefined);
-    this.setUser(null);
+    if (other()) return void told?.();
+    // Firebase may know of another account a moment before the app is told.
+    if (!(await signOutUser(uid).catch(() => true))) {
+      told?.();
+      return void notify(NOT_SIGNED_OUT);
+    }
+    if (!this.user || this.user.uid === uid) this.setUser(null); // (another one signed in right after: it stays)
     this.host.stateChanged();
     this.renderAccount();
     told?.();
@@ -2178,6 +2212,7 @@ export class CloudController {
 
   private open(build: (form: HTMLFormElement) => void) {
     this.stopShareWatch(); // whatever the dialog showed is replaced
+    this.dlgOf = null;
     const form = h('form');
     form.method = 'dialog';
     build(form);

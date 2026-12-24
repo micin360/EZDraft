@@ -323,16 +323,24 @@ export async function connectGoogle(): Promise<CloudUser> {
     throw e;
   }
   await cred.user.reload().catch(() => undefined);
+  stillMe();
   return toUser(fb.auth.currentUser ?? cred.user);
 }
 
-export async function signOutUser() {
+/**
+ * Signs out the account `uid` only (D-225): false = another one is signed in by now (from another window) – it stays, with
+ * its Drive tokens. What the device remembers goes first: afterwards it could be another account's already.
+ */
+export async function signOutUser(uid: string | null): Promise<boolean> {
   const fb = await firebase();
-  await fb.A.signOut(fb.auth);
+  const now = fb.auth.currentUser?.uid;
+  if (now && now !== uid) return false;
   saveTokens(null);
   remember(false);
+  await fb.A.signOut(fb.auth);
   // The account's documents cached by Firestore on this device go at the next start (#63 follow-up).
   requestCacheClear();
+  return true;
 }
 
 // ------------------------------------------------------------------ desktop OAuth (PKCE + loopback)

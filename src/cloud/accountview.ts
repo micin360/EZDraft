@@ -17,7 +17,8 @@ export interface AccountCalls {
   resetPassword(email: string): Promise<void>;
   /** The verification link again (signs in for it with the password and out again). */
   resendVerification(email: string, password: string): Promise<void>;
-  changePassword(current: string, next: string): Promise<void>;
+  /** `uid`: the account the dialog was opened for. */
+  changePassword(current: string, next: string, uid: string): Promise<void>;
   strength(password: string, inputs: string[]): Promise<Strength>;
 }
 
@@ -287,7 +288,7 @@ export function changePasswordDialog(host: AccountHost, calls: AccountCalls, use
       }
       go.disabled = true;
       try {
-        await calls.changePassword(cur.input.value, next.input.value);
+        await calls.changePassword(cur.input.value, next.input.value, user.uid);
         host.open((d) => {
           d.append(h('h2', '', 'Heslo je změněné'), h('p', '', 'Příště se přihlaste novým heslem.'));
           const a = h('div', 'dlg-actions');
