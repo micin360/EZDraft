@@ -156,12 +156,14 @@ host.close();
 {
   let server: Person[] = [{ email: 'a@example.com', role: 'admin' }, { email: 'e@example.com', role: 'editor' }];
   let failNext = false;
+  let hold: Promise<void> | null = null;
   const box = peopleSection({
     people: server,
     manage: true,
     ownEmails: ['me@example.com'],
     calls: {
       update: async (change) => {
+        if (hold) await hold;
         if (failNext) {
           failNext = false;
           throw { code: 'unavailable' };
@@ -191,6 +193,25 @@ host.close();
   await add(' Nova@Example.com ', 'viewer');
   eq('people: added (normalized) with the chosen role – invited (D-191)', server.at(-1), { email: 'nova@example.com', role: 'viewer', status: 'pending' });
   eq('people: field emptied', box.querySelector<HTMLInputElement>('.people-input')!.value, '');
+  // While the server answers, the role is chosen again and the next e-mail written: neither is mixed in (#575).
+  {
+    const [was, field, as] = [server, box.querySelector<HTMLInputElement>('.people-input')!, box.querySelector<HTMLSelectElement>('.people-add select')!];
+    let free = () => {};
+    hold = new Promise((r) => (free = r));
+    void add('prvni@example.com', 'viewer');
+    await settle(20);
+    field.value = 'druhy@example.com';
+    as.value = 'admin';
+    free();
+    hold = null;
+    await settle(20);
+    eq('people: added with the role chosen then, the next e-mail stays', [server.at(-1)?.email, server.at(-1)?.role, field.value], ['prvni@example.com', 'viewer', 'druhy@example.com']);
+    [...[...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === 'prvni@example.com')!.querySelectorAll('button')].find((x) => x.textContent === 'Odvolat')!.click();
+    await settle(20);
+    server = was;
+    field.value = '';
+    as.value = 'viewer';
+  }
   const sel = box.querySelectorAll<HTMLSelectElement>('.people-row select')[1];
   sel.value = 'admin';
   sel.dispatchEvent(new Event('change'));

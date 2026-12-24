@@ -15,6 +15,7 @@
  * (built-in and the project's own); the project's README opens by itself when it is new or changed here.
  * In a note's text Ctrl/⌘+Z / Y are the workspace's history (a link inserted is a step too).
  */
+import type { LostEdit } from './goneedit';
 import { CITE_STYLES, LOCATOR_MAX, NOTE_KINDS, REF_TYPES, RNOTE_QUOTE_MAX, RNOTE_TEXT_MAX, isNoteKind, type NoteKind, type Citation, type CiteStyle, type Project, type RefName, type Reference, type ResearchLink, type ResearchNote } from './types';
 import type { SceneInfo } from './scenes';
 import {
@@ -61,7 +62,8 @@ import { errText } from './local/access';
 import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
-import { ask, baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
+import { baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
+import { askDelete, goesOn, NOW_READONLY } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
@@ -76,6 +78,7 @@ import { scriptLang } from './scriptlang';
 import { setSpellcheck, systemSpellcheck } from './spell/system';
 import { typingTarget } from './focusreturn';
 import { noteMemo, readmeDue, setNoteMemo } from './notememo';
+import { followProject, movedCaret, syncActive } from './livefield';
 import { editorOf, NOTE_KEYS, NoteEditor, type NoteCommand } from './noteeditor';
 import { insertImages, NOTE_IMAGE_PX, NOTE_IMAGES_MAX, noteImages, notePictures, plainNote } from './notedoc';
 import { downscale, pickFiles } from './images';
@@ -92,6 +95,8 @@ export interface ResearchViewHost {
   /** Zpět / Znovu skipped a step: a collaborator changed it meanwhile. */
   skipped(): void;
   say(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
   openScene(sceneId: string): void;
   openEntity(entityId: string): void;
   /** Shows a citation in the script (selects its text). */
@@ -666,9 +671,32 @@ export class ResearchView {
     const a = typingTarget();
     if (a && this.root.contains(a) && a.matches(FIELD)) {
       this.pending = true;
+      syncActive(this.root);
+      this.syncTexts(a);
       return;
     }
     this.render();
+  }
+
+  /**
+   * The notes' texts shown but not being written in, as the project has them now (#572). At once, not on entry
+   * as the other fields (`followProject`): redrawing the text under a click would lose the caret's place.
+   * The one with the focus too, until it is typed in.
+   */
+  private typedText = false;
+  private syncTexts(active: Element) {
+    for (const w of this.root.querySelectorAll<HTMLElement>('[data-note]')) {
+      const ed = editorOf(w.querySelector('[data-field="text"]'));
+      const n = noteById(this.host.project(), w.dataset.note!);
+      // Under the open palette the text with the caret waits for the focus to come back (its place is kept, #535).
+      if (!ed || !n || (ed.el.contains(active) && (this.typedText || !ed.el.contains(document.activeElement)))) continue;
+      const fm = n.fm ?? [];
+      if (ed.value !== n.text || JSON.stringify(ed.spans) !== JSON.stringify(fm)) {
+        const [was, s, e] = [ed.value, ed.selectionStart, ed.selectionEnd];
+        ed.set({ text: n.text, spans: fm });
+        if (ed.el.contains(active)) ed.setSelectionRange(movedCaret(was, n.text, s), movedCaret(was, n.text, e));
+      }
+    }
   }
 
   /** Shows a note (from the Bible's „Poznámky rešerše“, a conflict, a link …). */
@@ -801,21 +829,37 @@ export class ResearchView {
     if (this.tab === 'refs' && this.selRef) {
       const r = refById(p, this.selRef);
       if (!r) return;
-      const use = refUsage(p, r.id);
+      // Read again after the question (#575): the citations a collaborator adds meanwhile go only when asked about.
+      const uses = () => ({ ref: refById(this.host.project(), r.id), ...refUsage(this.host.project(), r.id), inText: textCiteUsage(this.host.project(), r.id).count });
+      const first = uses();
       // Citations in the text of cards and Bible entries (#286, D-194) stay – those texts are never rewritten
       // (a colleague's edit of a card would be lost); they show „Smazaný zdroj“ until Zpět brings the source back.
-      const inText = textCiteUsage(p, r.id).count;
-      const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
       // D-149: a source cited in the script is deleted only when asked, and its citations go with it; notes
       // quoting it stay (without the source).
-      if (use.cites.length) {
-        const n = use.cites.length;
-        const notes = use.notes.length ? ` ${use.notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : use.notes.length < 5 ? `${use.notes.length} poznámky, které z něj citují, zůstanou` : `${use.notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes}${textSay} Vše vrátíte jedním Zpět.`, { ok: inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
-        if (!ok) return;
-      } else if (inText) {
-        const ok = await ask(`Smazat zdroj „${iso(refName(r))}“?${textSay} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj', cancel: 'Zrušit' }).catch(() => false);
-        if (!ok) return;
+      if (first.cites.length || first.inText) {
+        const answer = await askDelete({
+          now: () => {
+            const u = uses();
+            // The notes and the citations in cards stay: only the source and its citations in the script would be lost.
+            return u.ref && new Map<string, unknown>([['', u.ref], ...u.cites.map((c): [string, unknown] => [c.id, c])]);
+          },
+          text: () => {
+            const { ref, cites, notes, inText } = uses();
+            const name = iso(refName(ref ?? r));
+            const n = cites.length;
+            const textSay = inText ? ` ${inText === 1 ? 'Citace v kartičce nebo v Bibli zůstane' : inText < 5 ? `${inText} citace v kartičkách a v Bibli zůstanou` : `${inText} citací v kartičkách a v Bibli zůstane`} v textu s označením „Smazaný zdroj“.` : '';
+            const notesSay = notes.length ? ` ${notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : notes.length < 5 ? `${notes.length} poznámky, které z něj citují, zůstanou` : `${notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
+            return n
+              ? `Zdroj „${name}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notesSay}${textSay} Vše vrátíte jedním Zpět.`
+              : `Smazat zdroj „${name}“?${textSay} Vše vrátíte jedním Zpět.`;
+          },
+          labels: () => {
+            const { cites, inText } = uses();
+            return { ok: !cites.length ? 'Smazat zdroj' : inText ? 'Smazat zdroj a citace ve scénáři' : 'Smazat zdroj a citace', cancel: 'Zrušit' };
+          },
+          readOnly: () => this.host.readOnly(),
+        });
+        if (!goesOn(answer, (t) => this.host.say(t))) return;
       }
       const list = filterRefs(p, this.query);
       const i = list.findIndex((x) => x.id === r.id);
@@ -957,7 +1001,7 @@ export class ResearchView {
       if (!choice) return;
       mode = choice as DuplicateMode;
     }
-    if (this.host.readOnly()) return;
+    if (this.host.readOnly()) return void this.host.say(NOW_READONLY);
     let summary = '';
     this.edit((p) => (summary = importSummaryText(applyImport(p, parsed, mode))));
     this.tab = 'refs';
@@ -1349,7 +1393,7 @@ export class ResearchView {
     return w;
   }
 
-  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, area = false): HTMLInputElement | HTMLTextAreaElement {
+  private input(field: string, value: string, label: string, ro: boolean, max: number, on: (v: string) => void, now: () => string | undefined, area = false, after?: () => void): HTMLInputElement | HTMLTextAreaElement {
     const el = area ? h('textarea', 'bible-input') : h('input', 'bible-input');
     el.dataset.field = field;
     el.value = value;
@@ -1358,6 +1402,7 @@ export class ResearchView {
     el.setAttribute('aria-label', label);
     if (area) (el as HTMLTextAreaElement).rows = field === 'text' ? 8 : 3;
     el.addEventListener('input', () => on(stripInvisible(el.value)));
+    followProject(el, now, after);
     return el;
   }
 
@@ -1367,17 +1412,22 @@ export class ResearchView {
     const wrap = h('article', 'rs-detail');
     wrap.dataset.note = id;
     wrap.dataset.pane = pane;
+    this.keepGoneTexts(wrap, 'rnote', n);
     const set = (patch: Partial<ResearchNote>, group?: string, join = false) => {
       if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
       this.edit((q) => updateNote(q, id, patch), group, join);
     };
 
+    const noteNow = () => noteById(this.host.project(), id);
     // The title typed in one visit of the field is one step (with the links rewritten after it).
     const title = this.input('title', n.title, 'Název poznámky', ro, 200, (v) => {
       set({ title: v }, `title:${id}`, true);
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = noteById(this.host.project(), id);
       if (item && now) item.textContent = noteName(now);
+    }, () => noteNow()?.title, false, () => {
+      // A collaborator's rename while the focus stands here: not this one's (its links are theirs to follow).
+      if (this.renaming?.id === id) this.renaming.from = title.value;
     });
     title.classList.add('rs-title');
     (title as HTMLInputElement).placeholder = 'Název poznámky';
@@ -1402,6 +1452,10 @@ export class ResearchView {
       // The note stays in the list (the filter shows its new kind).
       if (!n.tpl && this.filter !== 'all' && this.filter !== 'tpl') this.filter = noteKindOf({ kind: isNoteKind(kind.value) ? (kind.value as NoteKind) : undefined });
       this.render();
+    });
+    followProject(kind, () => {
+      const x = noteNow();
+      return x && noteKindOf(x);
     });
     meta.append(this.field('Druh', kind));
     if (n.tpl) {
@@ -1434,6 +1488,7 @@ export class ResearchView {
       {
         image: (hh) => this.imageOf(hh),
         change: (d, step) => {
+          this.typedText = true;
           if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
           // A step of its own (Enter, a format, a picture, a paste) never joins the typing around it.
           if (step) this.history.seal();
@@ -1455,7 +1510,12 @@ export class ResearchView {
     text.el.setAttribute('aria-label', 'Text poznámky');
     text.el.dataset.placeholder = 'Rešerše, fakta, nápady… [[ odkáže na jinou poznámku, # nadpis, - seznam, - [ ] úkol';
     text.el.title = `[[ = odkaz na poznámku nebo postavu · ${RESEARCH_KEYS.follow} nebo Ctrl+klik = následovat odkaz · ${RESEARCH_KEYS.beside} = otevřít odkaz vedle · obrázek vložíte přetažením nebo ze schránky`;
-    text.el.addEventListener('focus', () => (this.lastEd = { ed: text, id }));
+    text.el.addEventListener('focus', () => {
+      this.lastEd = { ed: text, id };
+      this.typedText = false;
+      setTimeout(() => this.visible && text.el === document.activeElement && this.syncTexts(text.el), 0);
+    });
+    text.el.addEventListener('blur', () => this.typedText && this.host.lost?.('rnote', n, 'text', text.value));
     if (!ro) this.paintTools(tools, text, id);
     this.wireText(text, id);
     const textField = h('div', 'rs-field wide rs-text-field');
@@ -1479,9 +1539,15 @@ export class ResearchView {
       set({ ref: sel.value || undefined });
       this.render();
     });
-    const page = this.input('page', n.page ?? '', 'Strana ve zdroji', ro, LOCATOR_MAX, (v) => set({ page: v || undefined }, `page:${id}`));
+    // An empty field of a note that is there is an empty text; a note that is gone is none.
+    const textNow = (k: 'ref' | 'page' | 'quote') => () => {
+      const x = noteNow();
+      return x && (x[k] ?? '');
+    };
+    followProject(sel, textNow('ref'));
+    const page = this.input('page', n.page ?? '', 'Strana ve zdroji', ro, LOCATOR_MAX, (v) => set({ page: v || undefined }, `page:${id}`), textNow('page'));
     (page as HTMLInputElement).placeholder = 'např. 12';
-    const quote = this.input('quote', n.quote ?? '', 'Citát', ro, RNOTE_QUOTE_MAX, (v) => set({ quote: v || undefined }, `quote:${id}`), true);
+    const quote = this.input('quote', n.quote ?? '', 'Citát', ro, RNOTE_QUOTE_MAX, (v) => set({ quote: v || undefined }, `quote:${id}`), textNow('quote'), true);
     (quote as HTMLTextAreaElement).placeholder = 'Doslovný citát ze zdroje';
     setSpellcheck(quote, systemSpellcheck(scriptLang(p)));
     const row = h('div', 'rs-row');
@@ -1610,13 +1676,19 @@ export class ResearchView {
     if (changed.length) this.host.say(`Odkazy na poznámku přepsány v ${changed.length === 1 ? '1 poznámce' : `${changed.length} poznámkách`} (vrátíte je jedním Zpět).`);
   }
 
-  /** Typing into an item a collaborator deleted meanwhile: said once, never silently (the field is kept until left). */
+  /** Typing into an item a collaborator deleted meanwhile: said once, never silently; kept as a conflict when the field is left (#571). */
+  private keepGoneTexts(wrap: HTMLElement, col: 'rnote' | 'rref', was: { id: string }) {
+    wrap.addEventListener('change', (e) => {
+      const el = e.target;
+      if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.dataset.field) this.host.lost?.(col, was, el.dataset.field, el.value);
+    });
+  }
   private goneSaid = '';
   private gone(what: 'Poznámku' | 'Zdroj') {
     const key = `${what}:${what === 'Zdroj' ? this.selRef : this.selNote}`;
     if (this.goneSaid === key) return;
     this.goneSaid = key;
-    this.host.say(`${what} mezitím smazal kolega – co píšete, se neuloží. Text si zkopírujte (Ctrl+A, Ctrl+C), než pole opustíte.`);
+    this.host.say(`${what} mezitím smazal kolega – až pole opustíte, najdete svůj text v seznamu Konflikty sloučení.`);
   }
 
   /** The `[[…]]` links of a note's text as chips: a link follows (Shift+klik beside), a missing name offers a new note. */
@@ -1868,6 +1940,7 @@ export class ResearchView {
     const style = citeStyleOf(p);
     const wrap = h('article', 'rs-detail');
     wrap.dataset.ref = id;
+    this.keepGoneTexts(wrap, 'rref', x);
     const set = (patch: Partial<Omit<Reference, 'id'>>, group?: string) => {
       if (!refById(this.host.project(), id)) return void this.gone('Zdroj');
       this.edit((q) => updateRef(q, id, patch), group);
@@ -1882,27 +1955,36 @@ export class ResearchView {
     type.value = x.type;
     type.disabled = ro;
     type.addEventListener('change', () => set({ type: type.value }));
+    const refNow = () => refById(this.host.project(), id);
+    followProject(type, () => refNow()?.type);
     const title = this.input('title', x.title, 'Název zdroje', ro, 1000, (v) => {
       set({ title: v }, `title:${id}`);
       const item = this.root.querySelector(`.rs-item[data-id="${CSS.escape(id)}"] .rs-item-name`);
       const now = refById(this.host.project(), id);
       if (item && now) item.textContent = refName(now);
-    });
+    }, () => refNow()?.title);
     title.classList.add('rs-title');
     const row = h('div', 'rs-row');
     row.append(this.field('Druh', type), this.field('Název', title, true));
     wrap.append(row);
 
-    const authors = this.input('authors', namesToText(x.authors), 'Autoři – jeden na řádek: Příjmení, Jméno (instituce bez čárky)', ro, 20000, (v) => set({ authors: textToNames(v) }, `authors:${id}`), true);
+    const namesNow = (k: 'authors' | 'editors') => () => {
+      const r = refNow();
+      return r && namesToText(r[k]);
+    };
+    const authors = this.input('authors', namesToText(x.authors), 'Autoři – jeden na řádek: Příjmení, Jméno (instituce bez čárky)', ro, 20000, (v) => set({ authors: textToNames(v) }, `authors:${id}`), namesNow('authors'), true);
     (authors as HTMLTextAreaElement).placeholder = 'Novák, Jan\nNárodní filmový archiv';
-    const editors = this.input('editors', namesToText(x.editors), 'Editoři – jeden na řádek: Příjmení, Jméno', ro, 20000, (v) => set({ editors: textToNames(v) }, `editors:${id}`), true);
+    const editors = this.input('editors', namesToText(x.editors), 'Editoři – jeden na řádek: Příjmení, Jméno', ro, 20000, (v) => set({ editors: textToNames(v) }, `editors:${id}`), namesNow('editors'), true);
     const names = h('div', 'rs-row');
     names.append(this.field('Autoři (Příjmení, Jméno – jeden na řádek)', authors, true), this.field('Editoři', editors, true));
     wrap.append(names);
 
     const grid = h('div', 'rs-grid');
     for (const fdef of REF_FIELDS) {
-      const el = this.input(fdef.key, String(x[fdef.key] ?? ''), fdef.label, ro, fdef.key === 'container' ? 1000 : 500, (v) => set({ [fdef.key]: v || undefined }, `${fdef.key}:${id}`));
+      const el = this.input(fdef.key, String(x[fdef.key] ?? ''), fdef.label, ro, fdef.key === 'container' ? 1000 : 500, (v) => set({ [fdef.key]: v || undefined }, `${fdef.key}:${id}`), () => {
+        const r = refNow();
+        return r && String(r[fdef.key] ?? '');
+      });
       if (fdef.hint) el.title = fdef.hint;
       grid.append(this.field(fdef.label, el, fdef.wide));
     }

@@ -11,8 +11,12 @@
 import { NoteTag, Project, ScriptNote, uid } from './types';
 import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import type { LostEdit } from './goneedit';
 import { renderThread } from './thread';
-import { ask, notify } from './fileio';
+import { notify } from './fileio';
+import { askDelete, goesOn } from './askdelete';
+import { typingTarget } from './focusreturn';
+import { followProject, syncActive } from './livefield';
 import { iso, stripInvisible } from './shorttext';
 import { openNotes } from './report';
 import { plural } from './workspacestatus';
@@ -28,6 +32,8 @@ export interface ScriptNotesHost {
   showPanel(open: boolean): void;
   /** Number of open (unresolved) notes, for the toolbar badge. */
   count(n: number): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 type HighlightCtor = new (...ranges: Range[]) => { add(r: Range): void; priority: number };
@@ -147,6 +153,12 @@ export class ScriptNotes {
     this.paint(p);
     this.renderFlags(p);
     if (this.isOpen) this.renderList();
+    // The tags as they are now (#572) – not under a field being written in (it goes to its tag by id).
+    if (this.tagDlg.open) {
+      const rows = this.tagDlg.querySelector('.sn-tag-rows')!;
+      if (rows.contains(typingTarget())) syncActive(rows);
+      else this.renderTagRows();
+    }
     this.host.count(p.notes.filter((n) => !n.resolved).length);
   }
 
@@ -284,7 +296,22 @@ export class ScriptNotes {
 
   // ------------------------------------------------------------------ panel
 
+  /** Draws the list again; a reply being written keeps its text (its draft), the focus and the caret (#572). */
   private renderList() {
+    const a = document.activeElement;
+    const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.listEl.contains(a) ? a : null;
+    const id = field?.closest<HTMLElement>('[data-id]')?.dataset.id;
+    const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : [0, 0];
+    this.drawList(id);
+    if (!field || !id) return;
+    const again = this.listEl.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-id="${CSS.escape(id)}"] .${field.classList[0]}`);
+    if (!again) return;
+    again.focus({ preventScroll: true });
+    again.setSelectionRange(sel[0], sel[1]);
+  }
+
+  /** `writing` = the note a reply is being written to: it stays in the list, whatever the filter says (#572). */
+  private drawList(writing?: string) {
     const p = this.host.project();
     const tags = p.noteTags;
     const open = p.notes.filter((n) => !n.resolved).length;
@@ -321,6 +348,7 @@ export class ScriptNotes {
     const notes = p.notes
       .filter(
         (n) =>
+          n.id === writing ||
           (!this.filter.size || this.filter.has(this.tagOf(n, tags).id)) &&
           (this.resolvedEl.checked || !n.resolved) &&
           (!draft || n.draft === draft) &&
@@ -373,7 +401,9 @@ export class ScriptNotes {
     edit.addEventListener('click', () => this.openNoteDialog(n));
     const res = btn('btn', n.resolved ? 'Znovu otevřít' : 'Vyřešit');
     res.addEventListener('click', () => {
-      n.resolved = !n.resolved;
+      const now = this.noteNow(n.id);
+      if (!now) return;
+      now.resolved = !n.resolved;
       this.host.change();
       this.refresh();
     });
@@ -387,6 +417,7 @@ export class ScriptNotes {
       renderThread(t, {
         comments: n.replies,
         placeholder: 'Odpovědět… (Ctrl+Enter odešle)',
+        draftKey: `note:${n.id}`,
         onChange: () => {
           this.host.change();
           disc.textContent = `Diskuse (${n.replies.length})`;
@@ -403,12 +434,34 @@ export class ScriptNotes {
   }
 
   private async deleteNote(n: ScriptNote) {
-    if (!(await ask(`Smazat poznámku „${iso(Array.from(n.text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`))) return;
+    // A reply a collaborator sends while asking is not deleted unseen (#575).
+    const now = () => this.host.project().notes.find((x) => x.id === n.id);
+    const answer = await askDelete({
+      now: () => {
+        const x = now();
+        return x && [x.text, x.replies];
+      },
+      text: () => `Smazat poznámku „${iso(Array.from((now() ?? n).text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`,
+      readOnly: () => document.body.classList.contains('read-only'),
+    });
+    if (!goesOn(answer, notify)) return;
     const p = this.host.project();
     p.notes = p.notes.filter((x) => x.id !== n.id);
     if (this.active === n.id) this.active = null;
     this.host.change();
     this.refresh();
+  }
+
+  /**
+   * The note / tag as the project has it now (#572, as the Natáčení in #564): a collaborator's edit replaces the
+   * lists while a dialog here is open – what is written never goes into the object it was opened with, which
+   * nothing saves any more. Undefined = deleted meanwhile.
+   */
+  private noteNow(id: string): ScriptNote | undefined {
+    return this.host.project().notes.find((x) => x.id === id);
+  }
+  private tagNow(id: string): NoteTag | undefined {
+    return this.host.project().noteTags.find((x) => x.id === id);
   }
 
   // ------------------------------------------------------------------ note dialog
@@ -442,6 +495,8 @@ export class ScriptNotes {
     const author = form.elements.namedItem('author') as HTMLInputElement;
     const authorRow = d.querySelector<HTMLElement>('.sn-dlg-author')!;
     let tag = note ? this.tagOf(note).id : (p.noteTags[0]?.id ?? '');
+    // As opened: saving writes only what was changed here (a collaborator's change of the other stays).
+    const was = { text: note?.text ?? '', tag };
 
     d.querySelector('.sn-dlg-title')!.textContent = note ? 'Upravit ScriptNote' : 'Nová ScriptNote';
     const quote = note?.quote ?? anchor?.quote ?? '';
@@ -454,7 +509,7 @@ export class ScriptNotes {
     const tagsEl = d.querySelector<HTMLElement>('.sn-dlg-tags')!;
     const drawTags = () =>
       tagsEl.replaceChildren(
-        ...p.noteTags.map((t) => {
+        ...this.host.project().noteTags.map((t) => {
           const c = btn('sn-chip', t.name);
           c.style.setProperty('--tag', t.color);
           c.setAttribute('role', 'radio');
@@ -474,9 +529,15 @@ export class ScriptNotes {
       if (submitter?.value !== 'save') return;
       if (!authorRow.hidden && author.value.trim()) setAuthor(author.value);
       if (note) {
-        note.text = stripInvisible(text.value).trim(); // D-120
-        note.tag = tag;
-        this.active = note.id;
+        const now = this.noteNow(note.id);
+        if (now) {
+          if (text.value !== was.text) now.text = stripInvisible(text.value).trim(); // D-120
+          if (tag !== was.tag) now.tag = tag;
+          this.active = note.id;
+        } else {
+          const old = { ...note, text: was.text };
+          this.host.lost?.('notes', old, 'text', text.value); // deleted meanwhile (#571)
+        }
       } else if (anchor) {
         const n: ScriptNote = {
           id: uid(),
@@ -489,7 +550,7 @@ export class ScriptNotes {
           resolved: false,
           replies: [],
         };
-        p.notes.push(n);
+        this.host.project().notes.push(n);
         this.active = n.id;
       }
       this.host.change();
@@ -541,7 +602,9 @@ export class ScriptNotes {
         color.value = /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : '#9a9ca8';
         color.setAttribute('aria-label', `Barva štítku ${t.name}`);
         color.addEventListener('input', () => {
-          t.color = color.value;
+          const now = this.tagNow(t.id);
+          if (!now) return;
+          now.color = color.value;
           this.host.change();
           this.refresh();
         });
@@ -550,18 +613,43 @@ export class ScriptNotes {
         name.value = t.name;
         name.setAttribute('aria-label', 'Název štítku');
         name.addEventListener('input', () => {
-          t.name = stripInvisible(name.value); // D-120
+          const now = this.tagNow(t.id);
+          if (!now) return; // deleted meanwhile (a tag is no item of the conflict list)
+          now.name = stripInvisible(name.value); // D-120
           this.host.change();
           this.refresh();
         });
-        const count = p.notes.filter((n) => this.tagOf(n, p.noteTags).id === t.id).length;
+        followProject(name, () => this.tagNow(t.id)?.name);
+        const countNow = () => {
+          const q = this.host.project();
+          return q.notes.filter((n) => this.tagOf(n, q.noteTags).id === t.id).length;
+        };
+        const count = countNow();
         const del = btn('btn danger', 'Smazat', `Smazat štítek ${t.name}`);
         del.disabled = p.noteTags.length <= 1;
         del.addEventListener('click', async () => {
-          const rest = p.noteTags.filter((x) => x.id !== t.id);
-          if (count && !(await ask(`Štítek „${iso(t.name)}“ má ${plural(count, 'poznámku', 'poznámky', 'poznámek')}. ${count === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso(rest[0].name)}“. Pokračovat?`))) return;
-          for (const n of p.notes) if (this.tagOf(n, p.noteTags).id === t.id) n.tag = rest[0].id;
-          p.noteTags = rest;
+          const others = () => this.host.project().noteTags.filter((x) => x.id !== t.id);
+          const to = others()[0];
+          if (!to) return;
+          if (countNow()) {
+            // The notes only move; the name a collaborator gives the tag meanwhile would be lost (#575).
+            const answer = await askDelete({
+              now: () => this.tagNow(t.id)?.name,
+              text: () => {
+                const count = countNow();
+                return `Štítek „${iso(this.tagNow(t.id)!.name)}“ má ${plural(count, 'poznámku', 'poznámky', 'poznámek')}. ${count === 1 ? 'Přesune' : 'Přesunou'} se pod „${iso((this.tagNow(to.id) ?? to).name)}“. Pokračovat?`;
+              },
+              readOnly: () => document.body.classList.contains('read-only'),
+            });
+            if (!goesOn(answer, notify)) return;
+          }
+          // The tags and notes as they are now (#572): a collaborator may have changed them while asking.
+          const q = this.host.project();
+          const rest = others();
+          const target = rest.find((x) => x.id === to.id) ?? rest[0];
+          if (!target) return;
+          for (const n of q.notes) if (this.tagOf(n, q.noteTags).id === t.id) n.tag = target.id;
+          q.noteTags = rest;
           this.filter.delete(t.id);
           this.host.change();
           this.renderTagRows();

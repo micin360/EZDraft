@@ -3,6 +3,7 @@
  * history, the Beat Board, the scene panel, the dialog „Úkoly a stavy“ and the Hub's memory of the script's
  * status. main.ts gives what it owns (the project, the editor's history, refresh); everything else is here.
  */
+import type { LostEdit } from './goneedit';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import type { StepSide } from './editor';
 import { getAuthor, setAuthor } from './identity';
@@ -31,6 +32,8 @@ export interface WorkAppHost {
   /** The project's data changed: saved, sent, redrawn (the Beat Board, the scene panel). */
   changed(): void;
   notice(text: string): void;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
   prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   /** Where the project is (for the Hub's memory of its status); null = not saved anywhere yet. */
   locKey(): string | null;
@@ -76,6 +79,7 @@ export class WorkApp {
         else host.openCard(r.id);
       },
       say: (t) => host.notice(t),
+      lost: (...a) => host.lost?.(...a),
     });
   }
 
