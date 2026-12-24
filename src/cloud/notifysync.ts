@@ -183,8 +183,7 @@ export class NotifyStore {
     // window signed one in: they have gone there already.)
     const first = this.who === NOBODY && !readKey(ACCOUNT_KEY);
     if (first) this.reread();
-    const { mine, own } = this;
-    const pending = this.pending || readKey(keyOf(PENDING_KEY, this.who)) === '1';
+    const { mine, own, pending } = this;
     this.who = uid;
     if (this.timer !== null) this.clock.cancel(this.timer);
     this.timer = null;
