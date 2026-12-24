@@ -123,8 +123,8 @@ dialog.merge-dialog[open] {
   gap: var(--sp-1);
   font-size: var(--fs-sm);
 }
-.mrg-out,
-.mrg-totals {
+.merge-dialog .mrg-out,
+.merge-dialog .mrg-totals {
   margin: 0;
   font-size: var(--fs-sm);
 }

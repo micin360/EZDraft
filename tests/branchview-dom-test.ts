@@ -210,12 +210,12 @@ for (const how of [null, 'throw'] as const) {
 
   const k1 = await run('c1', edited, during);
   eq('#580: changed during the preview – prepared again, a conflict, nothing merged', [offered(), /znovu připravený/.test(said.at(-1) ?? ''), main.blocks[1].text, findBranch(main, 'c1')?.state], [['conflict:t1'], true, T, 'active']);
-  eq('#580: „Obojí“ says the branch\'s text will not be in the script, and is not archived by itself', [out(), box().checked, /jen jako alternativa: 1/.test(totals())], [`Ve scénáři bude: „${T}“. Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: „Třetí ve větvi.“.`, false, true]);
+  eq('#580: „Obojí“ says the branch\'s text will not be in the script, and is not archived by itself', [out(), box().checked, /jen jako alternativa: 1/.test(totals())], [`Ve scénáři bude: „${T}“ Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: „Třetí ve větvi.“`, false, true]);
   eq('#580: no text of the branch in the name of the choice', /Třetí/.test(item().querySelector('legend')!.textContent ?? ''), false);
   pickRadio('branch');
-  eq('#580: „Z větve“ shown at once, archived again', [out(), box().checked], ['Ve scénáři bude: „Třetí ve větvi.“.', true]);
+  eq('#580: „Z větve“ shown at once, archived again', [out(), box().checked], ['Ve scénáři bude: „Třetí ve větvi.“', true]);
   pickRadio('main');
-  eq('#580: „Hlavní verze“ – nothing taken, not archived', [out(), box().checked], [`Ve scénáři bude: „${T}“.`, false]);
+  eq('#580: „Hlavní verze“ – nothing taken, not archived', [out(), box().checked], [`Ve scénáři bude: „${T}“`, false]);
   pickRadio('both');
   await mergeNow();
   eq('#580: „Obojí“ merged – the main text in the script, the branch\'s an alternate, the branch active', [main.blocks[1].text, alts(), findBranch(main, 'c1')?.state], [T, [['t1', 'Třetí ve větvi.']], 'active']);
@@ -245,11 +245,11 @@ for (const how of [null, 'throw'] as const) {
 
   // One of the changes taken, the other an alternate.
   await run('c5', (b) => (edited(b), void (b.blocks[2].text = 'Čtvrtý ve větvi.')));
-  eq('#580: a change and a conflict – sum, not archived', [totals().startsWith('Po sloučení: změny z větve ve scénáři: 1, jen jako alternativa: 1.'), box().checked, out('t2')], [true, false, 'Ve scénáři bude: „Čtvrtý ve větvi.“.']);
+  eq('#580: a change and a conflict – sum, not archived', [totals().startsWith('Po sloučení: změny z větve ve scénáři: 1, jen jako alternativa: 1.'), box().checked, out('t2')], [true, false, 'Ve scénáři bude: „Čtvrtý ve větvi.“']);
   item('t2').dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true }));
-  eq('#580: the refused change says the main text', out('t2'), 'Ve scénáři bude: „Čtvrtý.“.');
+  eq('#580: the refused change says the main text', out('t2'), 'Ve scénáři bude: „Čtvrtý.“');
   [...doc.querySelectorAll<HTMLButtonElement>('.merge-dialog button')].find((x) => x.textContent === 'Přijmout vše')!.click();
-  eq('#580: „Přijmout vše“ shows both again', [out('t2'), /alternativa odstavce/.test(out() ?? '')], ['Ve scénáři bude: „Čtvrtý ve větvi.“.', true]);
+  eq('#580: „Přijmout vše“ shows both again', [out('t2'), /alternativa odstavce/.test(out() ?? '')], ['Ve scénáři bude: „Čtvrtý ve větvi.“', true]);
   doc.querySelector<HTMLDialogElement>('.merge-dialog')!.close();
 
   // The merge did not get into the project: no success, the branch as it was, its file not written.

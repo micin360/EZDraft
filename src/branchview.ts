@@ -139,15 +139,17 @@ const BOTH_TITLE = {
 } as const;
 
 const CLIP = 200;
+/** A sentence's end after a quoted text that has its own. */
+const stop = (s: string) => (/[.!?…]“$/.test(s) ? s : `${s}.`);
 const quoted = (t: string | undefined) => (t?.trim() ? `„${clipGraphemes(t, CLIP)}“` : '(prázdný řádek)');
 
 /** What the script has after the merge with the choice (#580): the preview says it of every change. */
 export function outcomeText(it: MergeItem, c: Choice): string {
   const how = outcomeOf(it, c);
-  const alt = how === 'alt' ? ` Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${quoted(it.branch?.text)}.` : '';
+  const alt = how === 'alt' ? stop(` Text z větve ve scénáři nebude, uloží se jako alternativa odstavce: ${quoted(it.branch?.text)}`) : '';
   if (it.kind === 'move') return how === 'script' ? 'Ve scénáři bude na místě podle větve.' : 'Ve scénáři zůstane na místě podle hlavní verze.';
   const b = how === 'script' ? it.branch : it.main;
-  return `${b ? `Ve scénáři bude: ${quoted(b.text)}.` : 'Ve scénáři odstavec nebude.'}${alt}`;
+  return `${b ? stop(`Ve scénáři bude: ${quoted(b.text)}`) : 'Ve scénáři odstavec nebude.'}${alt}`;
 }
 
 /** „změny z větve ve scénáři: 2, jen jako alternativa: 1, ponechaná hlavní verze: 1“ */
