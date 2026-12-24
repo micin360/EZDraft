@@ -590,7 +590,8 @@ export function keepNotes(spans: readonly Span[], from: readonly Span[], fromTex
     for (const ctx of [wide, word.length >= 3 && word !== wide ? word : '']) {
       if (!ctx.trim() || at >= 0) continue;
       for (let i = text.indexOf(ctx); i >= 0 && at < 0; i = text.indexOf(ctx, i + 1)) {
-        const j = i + ctx.length - 1;
+        const c = i + ctx.length - 1;
+        const j = /[\ud800-\udbff]/.test(text[c]) && /[\udc00-\udfff]/.test(text[c + 1] ?? '') ? c + 1 : c; // after a whole emoji
         const k = inMarker(j);
         if (!k && ok(j)) at = j;
         else if (k && stretch < 0) stretch = k.start;

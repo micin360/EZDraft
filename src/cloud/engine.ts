@@ -28,7 +28,7 @@ import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
 import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
-import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, isLive, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
+import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -1082,7 +1082,8 @@ export class SyncEngine {
     const arr = this.blocks;
     // Footnotes (#596): which the project had and has now, wherever in the script they are.
     let nowNotes: Set<string> | undefined;
-    const ctx: NoteContext = { known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
+    const removed = new Set<string>();
+    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
@@ -1159,8 +1160,9 @@ export class SyncEngine {
     const now = notesOf(marks, dom);
     for (const [id, text] of this.shadowNotes) {
       if (now.has(id)) continue;
-      if (isLive(this.doc, id)) this.awayNotes.set(id, text);
-      else this.awayNotes.delete(id);
+      // (With its paragraph: also one a collaborator deleted, not read here yet – Zpět never brings that one back.)
+      if (removed.has(id)) this.awayNotes.delete(id);
+      else this.awayNotes.set(id, text);
     }
     for (const id of now.keys()) this.awayNotes.delete(id);
     this.shadowNotes = now;

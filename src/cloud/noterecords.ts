@@ -96,11 +96,6 @@ function liveKey(doc: Y.Doc, id: string): string {
 const hasRecords = (doc: Y.Doc, key: string): boolean => anchorOf(doc, key) !== null;
 /** Whether anything of this issue is in the document (one of a deleted paragraph has only its text). */
 const known = (doc: Y.Doc, key: string): boolean => hasRecords(doc, key) || textOf(doc, key) !== undefined;
-/** Whether the footnote is in the document and nobody deleted it (it may be in a paragraph that is gone). */
-export const isLive = (doc: Y.Doc, id: string): boolean => {
-  const key = liveKey(doc, id);
-  return key === id || known(doc, key);
-};
 
 interface Anchor {
   c: CharId;
@@ -218,7 +213,7 @@ export function notesIn(yt: Y.Text, index?: NoteIndex): { key: string; n: FootNo
   const doc = yt.doc;
   const text = yt.toString();
   if (!doc || !text) return [];
-  const list = [...((index ?? noteIndex(doc)).get(yt) ?? [])];
+  const list: Placed[] = [...((index ?? noteIndex(doc)).get(yt) ?? [])];
   for (const m of marksIn(yt)) {
     if (gone(doc).has(m.key) || hasRecords(doc, m.key)) continue;
     const n = cleanFootNote({ id: idOf(m.key), text: textOf(doc, m.key) ?? m.text ?? '' });
@@ -234,11 +229,13 @@ export function notesIn(yt: Y.Text, index?: NoteIndex): { key: string; n: FootNo
   };
   const out: { key: string; n: FootNote; pos: number }[] = [];
   // Each at its own character first: nobody else's collision moves a footnote away from it.
-  const own = (x: Placed) => x.exact && !taken.has(x.pos) && !!taken.add(x.pos);
+  // (A mark on the first half of an emoji, e.g. from a file: after the whole of it.)
+  const whole = (i: number) => (/[\ud800-\udbff]/.test(text[i] ?? '') && /[\udc00-\udfff]/.test(text[i + 1] ?? '') ? i + 1 : i);
+  const own = (x: Placed) => x.exact && !taken.has(whole(x.pos)) && !!taken.add(whole(x.pos));
   const home = new Set(list.filter(own));
   for (const x of list) {
     if (home.has(x)) {
-      out.push({ key: x.key, n: x.n, pos: x.pos });
+      out.push({ key: x.key, n: x.n, pos: whole(x.pos) });
       continue;
     }
     const from = Math.min(x.pos, text.length - 1);
@@ -335,6 +332,8 @@ export interface NoteContext {
   known?: ReadonlyMap<string, string>;
   /** The footnotes the local user's project has now, anywhere (a footnote taken to another element isn't deleted). */
   now?: () => ReadonlySet<string>;
+  /** The footnotes the user removed in this step (`removeNote`); the others gone went with their paragraph. */
+  removed?: Set<string>;
 }
 
 /**
@@ -403,6 +402,7 @@ export function removeNote(yt: Y.Text, n: FootNote, ctx: NoteContext): boolean {
   if (!doc) return false;
   const key = liveKey(doc, n.id);
   if (ctx.now?.().has(n.id)) return false; // taken to another element (its record follows from there)
+  ctx.removed?.add(n.id);
   if (!known(doc, key)) return false; // deleted by a collaborator already
   gone(doc).set(key, '1');
   for (const k of [key, key + BASE]) {
