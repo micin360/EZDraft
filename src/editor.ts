@@ -521,6 +521,13 @@ export class ScriptEditor {
     return { id: el.dataset.id, img: this.meta.get(el.dataset.id)?.img };
   }
 
+  /** The id of the paragraph with the caret (else the last caret's), for what is put there after a dialog (#575). */
+  caretParagraph(): string | undefined {
+    const el = this.getCaret()?.el ?? (this.lastCaret ? this.els()[Math.min(this.lastCaret.index, this.els().length - 1)] : undefined);
+    if (el && !el.dataset.id) el.dataset.id = uid();
+    return el?.dataset.id;
+  }
+
   /**
    * Image paragraphs inserted as one step of Zpět / Znovu (#359, D-177): under the element `afterId` (none =
    * the caret's, else the last caret's, else at the end), in the given order; an empty action or general

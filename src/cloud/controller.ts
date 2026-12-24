@@ -22,7 +22,9 @@ import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost
 import { passwordStrength } from './password';
 import { peopleSection, type PeopleSink } from './peopleview';
 import { linkSection, type LiveView } from './linkview';
-import { firestoreErrText } from './firestoreerrors';
+import { firestoreErrText, unconfirmed } from './firestoreerrors';
+import { answered, CACHED_WAIT_MS, type ListEar, type ListWhy } from './serverwait';
+import { prepareWaiting, waiting } from './waiting';
 import { inviteMail, memberRole, readPeople, verifiedEmail, type PersonRole } from './people';
 import { openMail } from '../mailopen';
 import { cleanShortText, iso } from '../shorttext';
@@ -33,6 +35,7 @@ import {
   CloudProjectInfo,
   createCloudProject,
   deleteCloudProject,
+  dropCloudProject,
   FirestoreTransport,
   joinCloudProject,
   StopSharingError,
@@ -85,6 +88,19 @@ export interface CloudHost {
    * loaded.
    */
   keepUnsaved(p: Project, title: string, replace: boolean): void;
+  /**
+   * The colleague's project shown is being closed – its account signed out (D-204): what is shown is taken at
+   * once and kept for that account on this device. False = it could not be kept.
+   */
+  keepForAccount?(uid: string, guestPid: string | null, stored: Promise<boolean>): Promise<boolean | 'file'>;
+  /** … before it is taken: what is being written (a footnote, a field, an entry) goes into the project, windows over it close. */
+  finishEditing?(): void;
+  /** … and once its account is out: told where the work waits (`joined`: also in the shared project itself). */
+  sharedClosed?(joined: boolean): void;
+  /** … then nothing of it is shown any more: the Projects page, as after a start without a project. */
+  closeShared?(): void;
+  /** Before signing out with a colleague's project open: false = stay signed in (the user cancelled, or it can't be kept). */
+  mayCloseShared?(uid: string, stored: () => Promise<boolean>): Promise<boolean>;
   /**
    * Keeps a version that can't be merged automatically as a separate project; true = really kept.
    * Not kept: false, or why (not told by the host – the controller says it once, #33).
@@ -193,6 +209,21 @@ const errMsg = (e: unknown): string => firestoreErrText(e instanceof StopSharing
 const inCzech = (e: unknown): never => {
   const text = firestoreErrText(e);
   throw text ? new Error(text) : e;
+};
+
+/** The whole content of a shared project this device has no copy of may take this long (said meanwhile). */
+const OPEN_WAIT_MS = 300_000;
+
+/** A shared project that can be opened neither from the server nor from this device: why (#597). */
+const notHere = (e?: unknown): Error =>
+  connectivity.browser && e !== undefined
+    ? new Error(`${errMsg(e)}\nTento projekt zatím v zařízení uložený není.`)
+    : new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
+
+/** `what` wasn't confirmed in time – it may have gone through: said so, never as a failure (its message is the whole text). */
+const notConfirmed = (what: string) => (e: unknown): never => {
+  if (unconfirmed(e)) throw Object.assign(new Error(what), { name: 'UnconfirmedError' });
+  return inCzech(e);
 };
 
 /** The server didn't say how the sharing is set within this time: said so (it is shown whenever it answers). */
@@ -356,6 +387,7 @@ export class CloudController {
   pendingShared: string | null = null;
 
   constructor(private host: CloudHost) {
+    prepareWaiting();
     this.cursors = new CursorLayer(host.editor, host.paperWrap);
     this.dlg = h('dialog', 'cloud-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
@@ -455,6 +487,8 @@ export class CloudController {
    */
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
+    // A colleague's project open under another account: closed before the new one is known (D-204).
+    if (this.copyOwner && this.copyOwner !== (u?.uid ?? null)) void this.closeShared().then((told) => told?.());
     // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
     // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
     if (changed && this.user) this.pendingShared = null;
@@ -463,6 +497,76 @@ export class CloudController {
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
     this.canvasLockChanged();
+  }
+
+  /**
+   * The account the open project belongs to when it is a colleague's opened here (D-204) – also after its session
+   * or its sharing ended; null = not one (an own project, a file, another project loaded since).
+   */
+  private guestOwner: string | null = null;
+  /** The colleague's project whose content is shown now – `info` names the next one while it is still being opened. */
+  private shownGuest: string | null = null;
+  /** The colleague's project the shown content belongs to (its backup joins it again); null = the content is another project's. */
+  get shownGuestPid(): string | null {
+    // What is shown could not follow the shared project and has no copy: joined again, it would be replaced.
+    if (this.remoteApplyFailed || this.newerCopyFailed) return null;
+    return this.isGuest && this.shownGuest && this.info?.pid === this.shownGuest ? this.shownGuest : null;
+  }
+  get copyOwner(): string | null {
+    if (!this.guestOwner) return null;
+    // Saved as an own file since (Uložit jako): the user's own. (Without a file its backup is its place, F6b.)
+    const at = this.host.locKey();
+    return at && !at.startsWith('backup:') ? null : this.guestOwner;
+  }
+
+  /** The project just loaded came from a colleague's project of `uid` (a backup, a kept version, a copy; D-204). */
+  setCopyOwner(uid: string | null) {
+    this.guestOwner = uid;
+  }
+
+  /**
+   * What is shown now goes into the account's shared copy on this device (as leave() does): true = stored there.
+   * False: not joined, not sent from here (opening, the safe read-only mode, a newer app's), or not stored.
+   */
+  private storeShown(): Promise<boolean> {
+    const s = this.session;
+    if (!s || !this.shownGuestPid || !this.canSend) return Promise.resolve(false);
+    s.pushBlocks(this.host.editor.getBlocks(), this.host.editor.marksById?.());
+    s.pushData(this.host.project());
+    return s.persistNow().catch(() => false);
+  }
+
+  /** The signed-in account when `pid` is a colleague's project for it (its copies are its own, D-204), else null. */
+  async guestAccountOf(pid: string | null): Promise<string | null> {
+    const uid = this.user?.uid;
+    if (!uid || !pid || !SHARED_PID.test(pid)) return null;
+    const c = await this.cachedShare(uid, pid).catch(() => undefined);
+    return c && c.role !== 'owner' ? uid : null;
+  }
+
+  /**
+   * The colleague's project shown is closed (its account signed out, D-204). In one step, so the next account
+   * never sees it: its content is taken, the session ends (what was typed goes into the account's shared copy
+   * and outbox), another project is shown. Resolves once everything is stored, with what tells the user where it is.
+   */
+  private async closeShared(): Promise<(() => void) | null> {
+    const owner = this.copyOwner;
+    if (!owner) return null;
+    this.host.finishEditing?.();
+    // Only what is sent into the shared copy counts as joined: anything else is kept as a copy of its own –
+    // joining the project again would replace it.
+    const joined = this.canSend ? this.shownGuestPid : null;
+    const stored = this.storeShown();
+    const kept = this.host.keepForAccount?.(owner, joined, stored) ?? Promise.resolve(true);
+    const left = this.leave();
+    this.guestOwner = this.shownGuest = null;
+    if (this.dlg.open) this.dlg.close(); // the project's people
+    this.host.closeShared?.();
+    await left;
+    const where = await kept.catch(() => false as const);
+    if (where === 'file') return null; // the user agreed to it: nothing to tell
+    if (where) return () => this.host.sharedClosed?.(!!joined);
+    return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 
   /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
@@ -578,9 +682,9 @@ export class CloudController {
     for (const fn of this.listeners) fn();
   }
 
-  /** Connected to the internet now (as the app knows it). */
+  /** The device has a network (a server that doesn't answer is found out, and said, by asking it – #597). */
   get online(): boolean {
-    return connectivity.online;
+    return connectivity.browser;
   }
 
   get configured(): boolean {
@@ -681,17 +785,30 @@ export class CloudController {
     ).catch(() => false);
   }
 
-  /** Invitations waiting for the account (D-191) – from the server only (none offline). */
-  async listInvites(): Promise<Invitation[]> {
-    if (!this.user || !connectivity.online) return [];
-    return listInvites(this.user);
+  /**
+   * Invitations waiting for the account (D-191). Without `ear` only the server's answer (none offline, otherwise
+   * an error); with it never fails: what the device remembers comes with the reason (#597).
+   */
+  async listInvites(ear?: ListEar<Invitation>): Promise<Invitation[]> {
+    if (!this.user || !connectivity.browser) {
+      ear?.told([], this.user ? 'offline' : null);
+      return [];
+    }
+    return listInvites(this.user, ear).catch((e: unknown) => {
+      if (!ear) throw e;
+      ear.told([], 'failed'); // Firebase itself could not be loaded
+      return [];
+    });
   }
 
   /** „Přijmout“ / „Odmítnout“ an invitation (D-191): needs a connection; the lists are read again after. */
   async answerInvite(pid: string, answer: 'joined' | 'declined'): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
-    if (!connectivity.online) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
-    await answerInvite(this.user, pid, answer).catch(inCzech);
+    if (!connectivity.browser) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
+    const done = waiting(answer === 'joined' ? 'Přijímám pozvánku – čekám na server…' : 'Odmítám pozvánku – čekám na server…');
+    await answerInvite(this.user, pid, answer)
+      .catch(notConfirmed(`Server ${answer === 'joined' ? 'přijetí' : 'odmítnutí'} pozvánky včas nepotvrdil. Než to zkusíte znovu, podívejte se, jestli už není ${answer === 'joined' ? 'projekt mezi sdílenými' : 'pryč'}.`))
+      .finally(done);
     // Open already through the link: connected again, so the role and the place among the people are the new ones (#588).
     if (answer === 'joined' && this.isGuest && this.info?.pid === pid) void this.session?.listenAgain();
   }
@@ -710,36 +827,69 @@ export class CloudController {
    */
   async leaveShared(pid: string): Promise<void> {
     if (!this.user) throw new Error('Nejdřív se přihlaste.');
-    if (!connectivity.online) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
-    const uid = this.user.uid;
-    if (this.isGuest && this.info?.pid === pid) await this.leave();
-    await leaveProject(this.user, pid).catch(inCzech);
+    if (!connectivity.browser) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
+    const user = this.user;
+    const uid = user.uid;
+    const done = waiting('Opouštím projekt – čekám na server…');
+    const wasOpen = this.isGuest && this.info?.pid === pid;
+    // Not left: what is shown stays, not connected (as after leaving) – never joined again by itself, which would replace
+    // what was typed since.
+    const { loads } = this;
+    const apart = () => (wasOpen && this.loads === loads && !this.session ? '\nOtevřený projekt je teď odpojený – úpravy v něm se kolegům neposílají. Co v něm teď napíšete, si uložte přes Soubor → Uložit jako. Kolegův projekt znovu otevřete ze seznamu „Sdíleno se mnou“, pokud v něm ještě je.' : '');
+    try {
+      if (wasOpen) await this.leave();
+      await leaveProject(user, pid)
+        .catch(notConfirmed('Server opuštění projektu včas nepotvrdil. Zkontrolujte, jestli je projekt ještě mezi sdílenými.'))
+        .catch((e: unknown) => {
+          throw apart() ? Object.assign(new Error(errMsg(e) + apart()), { name: e instanceof Error ? e.name : 'Error' }) : e;
+        });
+    } finally {
+      done();
+    }
     // Not listed offline any more (the device's copy of the content stays, like after sharing ended).
     await deleteDocs(shareKey(uid, pid));
   }
 
-  /** Projects colleagues shared with me – from the server, or (offline) the ones kept locally. */
-  async listShared(): Promise<CloudProjectInfo[]> {
+  /**
+   * Projects colleagues shared with me – from the server; while it can't be asked, what this device knows (the ones
+   * opened here and Firestore's memory). `ear` is told which of the two it is, and again once the server answers (#597).
+   */
+  async listShared(ear?: ListEar<CloudProjectInfo>): Promise<CloudProjectInfo[]> {
     if (!this.user) return [];
     const uid = this.user.uid;
+    const kept = await this.keptShared(uid);
+    let out = kept;
+    const told = (list: CloudProjectInfo[], why: ListWhy | null) => {
+      const theirs = list.filter((p) => p.owner !== uid);
+      out = why ? [...theirs, ...kept.filter((k) => !theirs.some((p) => p.id === k.id))] : theirs;
+      ear?.told(out, why);
+    };
+    const once = new AbortController();
     try {
-      if (!connectivity.online) throw new Error('offline');
-      return (await listCloudProjects(this.user)).filter((p) => p.owner !== uid);
+      if (!connectivity.browser) told([], 'offline');
+      else await listCloudProjects(this.user, { signal: ear?.signal ?? once.signal, told });
     } catch {
-      try {
-        // Only this account's rows (and an earlier version's, if they are its own) – never another's (#63).
-        const legacy = ownsLegacy(uid);
-        const rows = (await db.docs.where('key').startsWith('share:').toArray()).filter((r) =>
-          r.key.startsWith(`share:${uid}:`) || (legacy && !r.key.slice(6).includes(':')),
-        );
-        const seen = new Set<string>();
-        return rows
-          .map((r) => (r.info as { info: CloudProjectInfo } | undefined)?.info)
-          .filter((p) => !!p && !seen.has(p.id) && !!seen.add(p.id))
-          .filter((p): p is CloudProjectInfo => !!p && p.owner !== uid);
-      } catch {
-        return [];
-      }
+      told([], 'failed'); // Firebase itself could not be loaded
+    }
+    if (!ear) once.abort();
+    return out;
+  }
+
+  /** Colleagues' projects opened on this device. */
+  private async keptShared(uid: string): Promise<CloudProjectInfo[]> {
+    try {
+      // Only this account's rows (and an earlier version's, if they are its own) – never another's (#63).
+      const legacy = ownsLegacy(uid);
+      const rows = (await db.docs.where('key').startsWith('share:').toArray()).filter((r) =>
+        r.key.startsWith(`share:${uid}:`) || (legacy && !r.key.slice(6).includes(':')),
+      );
+      const seen = new Set<string>();
+      return rows
+        .map((r) => (r.info as { info: CloudProjectInfo } | undefined)?.info)
+        .filter((p) => !!p && !seen.has(p.id) && !!seen.add(p.id))
+        .filter((p): p is CloudProjectInfo => !!p && p.owner !== uid);
+    } catch {
+      return [];
     }
   }
 
@@ -765,6 +915,7 @@ export class CloudController {
    * safe read-only mode (see `remoteApplyFailed`) and the error is thrown on – never ignored.
    */
   private applyRemote(p: Project, live = false) {
+    this.loadedPrint = null; // more than what was loaded is shown from now on (D-203)
     // Owner of this live copy, and the shown content really changes -> the file must follow it.
     const before = this.host.project();
     // (Never what a newer app wrote, #140: this app would save it incompletely.)
@@ -974,7 +1125,11 @@ export class CloudController {
     if (pid) this.pendingShared = pid;
   }
 
+  /** Takes back what an opening says it waits for (left meanwhile: nobody waits for it). */
+  private openWait: () => void = () => undefined;
+
   async leave() {
+    this.openWait();
     this.openSeq++; // any opening still waiting is stale now (D-033)
     this.accessNotice = null;
     const s = this.session;
@@ -1104,6 +1259,9 @@ export class CloudController {
     this.pendingShared = null;
     if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
     let s: CollabSession | null = null;
+    const WAITS = 'Otevírám sdílený projekt – čekám na server…';
+    let done = waiting(WAITS);
+    this.openWait = () => done();
     let dropCopy = false;
     let copied = false;
     try {
@@ -1112,14 +1270,20 @@ export class CloudController {
       let info: CloudProjectInfo;
       let role: Role;
       try {
-        if (!connectivity.online) throw new Error('offline');
-        ({ info, role } = await joinCloudProject(user, pid, (q) => this.confirmLink(q)));
+        if (cached ? !connectivity.online : !connectivity.browser) throw new Error('offline');
+        const confirm = async (q: LinkQuestion) => {
+          done(); // now it waits for the user
+          const yes = await this.confirmLink(q);
+          done = waiting(WAITS);
+          return yes;
+        };
+        ({ info, role } = await joinCloudProject(user, pid, confirm, cached ? CACHED_WAIT_MS : undefined));
         await putDoc({ key: shareKey(user.uid, pid), info: { info, role } });
       } catch (e) {
         // Gone / no access / not confirmed: decided by the server or the user. Anything else (offline, a lost
         // connection): the cached copy.
         if (e instanceof SharedGoneError || e instanceof NoAccessError || e instanceof OpenCancelledError) throw e;
-        if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
+        if (!cached) throw notHere(e);
         ({ info, role } = cached);
       }
       if (!live()) return false;
@@ -1170,8 +1334,8 @@ export class CloudController {
         this.setStatus(connectivity.online ? 'online' : 'offline');
         void s.connectInBackground().then(() => this.renderStatus());
       } else {
-        if (!connectivity.online) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
-        await s.start();
+        if (!connectivity.browser) throw notHere();
+        await answered(s.start(), OPEN_WAIT_MS);
         if (!live()) return this.stale(s);
         this.setStatus('online');
         this.checkWriteLevel(s);
@@ -1285,8 +1449,13 @@ export class CloudController {
           this.pendingShared = wasGuest;
           void this.reconnect();
         }
-      } else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      } else {
+        done(); // not under the message
+        void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      }
       return false;
+    } finally {
+      done();
     }
   }
 
@@ -1301,6 +1470,10 @@ export class CloudController {
     // before a restart is not reopened over it (D-033).
     this.loads++;
     this.pendingShared = null;
+    // A colleague's project belongs to the account that opened it (D-204).
+    const guest = this.ownLoad && this.isGuest;
+    this.guestOwner = guest ? (this.user?.uid ?? null) : null;
+    this.shownGuest = guest ? (this.info?.pid ?? null) : null;
     // A session of the previous project ends: it must never get this project's content (D-033).
     if (this.session && !this.ownLoad) {
       this.loaded = false;
@@ -1557,11 +1730,14 @@ export class CloudController {
     if (kept && still()) {
       try {
         this.host.keepUnsaved(kept, name, showing);
+        this.guestOwner = cached?.role === 'owner' ? null : uid; // a colleague's: still the account's only (D-204)
         shown = true;
       } catch {
         /* stays stored in gone:<pid> */
       }
     }
+    // Another account now (D-204): the project of the previous one is not named to it.
+    if (this.user?.uid !== uid) return;
     // Never opened on this device (no cached info, nothing kept): maybe just a wrong link (G4 F5).
     const ended = cached || title || state ? `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).` : 'Sdílený projekt neexistuje – sdílení skončilo, nebo odkaz není platný.';
     void notify(
@@ -1625,11 +1801,11 @@ export class CloudController {
     if (share && share.owner === this.user.uid) {
       if (this.openings) return void notify('Sdílený projekt se právě otevírá – chvíli počkejte.');
       const at = this.loads;
-      const who = this.user;
+      const who = this.user.uid;
       await this.reconnect();
       // Another project was opened meanwhile, or another account: never that one shared.
-      if (this.loads !== at || this.user !== who) return;
-      if (this.info && !this.info.local) return this.openShare();
+      if (this.loads !== at || this.user?.uid !== who) return;
+      if (this.info && !this.info.local) return this.info.pid === share.pid ? this.openShare() : undefined;
       if (this.host.project().share) return;
       // Its live copy is gone (the sharing ended elsewhere): shared anew.
     }
@@ -1640,6 +1816,7 @@ export class CloudController {
     this.sharingStarts = loads;
     let claimed = false;
     let shared = false;
+    const done = waiting('Zapínám sdílení – čekám na server…', 0);
     try {
       const p = this.host.project();
       const req = this.requests;
@@ -1651,7 +1828,7 @@ export class CloudController {
         return;
       }
       claimed = true;
-      if (!mine() || this.user !== user) return;
+      if (!mine() || this.user?.uid !== user.uid) return;
       this.host.refresh?.(); // the last keys typed
       const eng = new SyncEngine();
       eng.seed(p);
@@ -1678,16 +1855,20 @@ export class CloudController {
       if (!mine() || taken) {
         if (mine()) void notify('Sdílení se nezapnulo – úpravy projektu mezitím převzalo jiné okno. Zapněte ho tam.');
         await deleteDocs(copyKey(user.uid, pid), shareKey(user.uid, pid), `synced:${pid}`).catch(() => undefined);
-        await deleteCloudProject(pid).catch(() => undefined);
+        dropCloudProject(user.uid, pid);
         return;
       }
       shared = true;
       this.loadedPrint = { pid, print: seeded };
       this.host.setShare({ pid, owner: user.uid });
+      this.guestOwner = null; // shared by this account now: its own project (D-204)
+      done();
       if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
-      void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
+      done(); // not under the message
+      void notify(shared ? `Sdílení je zapnuté, ale jeho dialog se nepodařilo otevřít.\n${errMsg(e)}` : `Sdílení se nepodařilo zapnout – projekt zůstává nesdílený.\n${errMsg(e)}`);
     } finally {
+      done();
       if (this.sharingStarts === loads) this.sharingStarts = -1;
       if (claimed && !shared) this.host.unclaimShared?.();
     }
@@ -1717,19 +1898,22 @@ export class CloudController {
     if (!uid) return;
     // The live copy is deleted first: only then are the project's share and the local copy dropped –
     // a failure leaves everything as it was (#60).
-    if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
+    if (!connectivity.browser) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
     await this.leave();
     // Run again on request after a part failed (D-191): it finishes what is left. Once the access ended, it
     // stays ended whatever a later attempt reports.
     let ended = false;
     for (;;) {
+      const done = waiting('Ukončuji sdílení – čekám na server…');
       try {
         await deleteCloudProject(pid);
+        done();
         break;
       } catch (e) {
+        done(); // before what is said or asked now
         ended ||= e instanceof StopSharingError && e.accessEnded;
         if (!ended) {
-          void notify(`Sdílení se nepodařilo ukončit – kolegové mají k projektu přístup dál. Zkontrolujte připojení k internetu a zkuste to znovu.\n${errMsg(e)}`);
+          void notify(`Sdílení se nepodařilo ukončit – kolegové můžou mít k projektu přístup dál. Zkuste to znovu.\n${errMsg(e)}`);
           void this.reconnect();
           return;
         }
@@ -1737,8 +1921,8 @@ export class CloudController {
           'Přístup kolegů k projektu skončil, ale sdílenou kopii se nepodařilo úplně smazat z Firebase (třeba kvůli připojení).\n\nZopakovat úklid teď? Jinak ho dokončíte později znovu volbou „Ukončit sdílení“.',
           { ok: 'Zopakovat', cancel: 'Později' },
         ).catch(() => false);
-        if (again && !connectivity.online) void notify('Jste offline – úklid dokončíte po připojení k internetu znovu volbou „Ukončit sdílení“.');
-        if (!again || !connectivity.online) {
+        if (again && !connectivity.browser) void notify('Jste offline – úklid dokončíte po připojení k internetu znovu volbou „Ukončit sdílení“.');
+        if (!again || !connectivity.browser) {
           void this.reconnect();
           return;
         }
@@ -1748,7 +1932,6 @@ export class CloudController {
     if (this.host.project().share?.pid === pid) this.host.setShare(null);
     this.canvasUnshared(pid);
     await CollabSession.forget(pid, uid);
-    if (this.dlg.open) this.dlg.close();
   }
 
   // ------------------------------------------------------------------ UI
@@ -1887,11 +2070,18 @@ export class CloudController {
       versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
     ].filter(Boolean);
     if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
-    await this.leave();
+    // A colleague's project open: closed, its work kept for this account (D-204).
+    const owner = this.copyOwner;
+    let told: (() => void) | null = null;
+    if (owner) {
+      if (!((await this.host.mayCloseShared?.(owner, () => this.storeShown())) ?? true)) return;
+      told = await this.closeShared();
+    } else await this.leave();
     await signOutUser().catch(() => undefined);
     this.setUser(null);
     this.host.stateChanged();
     this.renderAccount();
+    told?.();
   }
 
   private open(build: (form: HTMLFormElement) => void) {
@@ -2105,6 +2295,7 @@ export class CloudController {
               },
               peopleOf: (id) => readTeam(id, true, true).then(readPeople),
             },
+            unseen: (m) => void notify(m),
             live: (sink) => {
               const focus = follow;
               follow = () => {

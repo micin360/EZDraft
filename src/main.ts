@@ -33,7 +33,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
-import { deleteScene, scriptWords, getScenes, moveScene, SceneInfo } from './scenes';
+import { insertBefore, scriptWords, getScenes, moveSceneTo, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -61,6 +61,8 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
+import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
@@ -81,7 +83,7 @@ import { BranchView } from './branchview';
 import { SeasonView, seasonKindOf } from './seasonview';
 import { seasonShows } from './season';
 import { branchPlaces, rememberPlaces } from './branches';
-import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
+import { addItem, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed, withMarks, type MBlock } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, researchSkippedMsg, SCRIPT_UNDO_IN_RESEARCH_MSG, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -92,6 +94,8 @@ import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, applyRevStep, Revisions, revStep } from './revisions';
 import { RevisionsView } from './revisionsview';
+import { clearDrafts, goneDrafts } from './thread';
+import { keepGone, type LostEdit } from './goneedit';
 import { revisionLook } from './revpalette';
 import { lastPageNumber, lockedPagesQuestion, lockPages, pageLabel, pagesOf } from './pagelock';
 import { isOmittedHeading, lockScenes } from './scenes';
@@ -130,7 +134,7 @@ import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
@@ -317,6 +321,11 @@ const footnotes = new FootnoteBubble({
   showScript: () => {
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
+  // After the collaborator's change is applied whole (the footnotes are read with the script).
+  lost: (...a) => {
+    const p = state.project;
+    setTimeout(() => state.project === p && lostEdit(...a), 0);
+  },
 });
 $('#script').addEventListener('click', (e) => {
   if (!e.shiftKey && !e.ctrlKey && !e.metaKey) footnotes.click(e.target, e.clientX);
@@ -341,9 +350,10 @@ const sidebar = new Sidebar($('#sidebar'), {
   select: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  move: (id, target, after) => moveSceneBy(id, target, after),
+  remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   stashMenu: (sid) => stashSceneMenu(sid),
   beatsOf: (sid) => {
     const board = state.project.beatBoard;
@@ -394,12 +404,13 @@ function setSceneLine(id: string, color: string | undefined): boolean {
 }
 
 const board = new Board($('#board-view'), {
-  remove: (index) => void removeScene(index),
-  insert: (index) => insertSceneAt(index),
+  remove: (id) => void removeSceneById(id),
+  readOnly: () => isReadOnly(),
+  insert: (beforeId) => insertSceneBefore(beforeId),
   open: (id) => {
     openSceneEnd(id);
   },
-  move: (from, to) => moveScenes(from, to),
+  move: (id, target, after) => moveSceneBy(id, target, after),
   synopsis: (id, text) => {
     if (refused()) return;
     editor.setMeta(id, { synopsis: text }, 'typing'); // Zpět on the Nástěnka undoes it (#193)
@@ -455,7 +466,8 @@ const board = new Board($('#board-view'), {
     if (!lane) return;
     const name = lane.name || 'Linka';
     const done = (ok: boolean) => {
-      if (!ok) return;
+      // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
+      if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah nebo cílovou linku. Zkuste to znovu.`);
       refresh();
       board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
@@ -468,7 +480,21 @@ const board = new Board($('#board-view'), {
       r.left,
       r.bottom + 4,
       // Gone = no line has its id any more (moved, it is an alias of the target – laneOf would find that).
-      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !state.project.beatBoard.lanes.some((l) => l.id === lane.id))) } : it)),
+      items.map((it) =>
+        it.action
+          ? {
+              ...it,
+              action: () => {
+                const there = () => state.project.beatBoard.lanes.some((l) => l.id === lane.id);
+                // While the menu was open: read-only, or a collaborator deleted the line – no step to take back.
+                if (isReadOnly()) return refusedLate();
+                if (!there()) return board.lineNotice(`Linku „${name}“ mezitím smazal kolega.`);
+                it.action!();
+                done(!there());
+              },
+            }
+          : it,
+      ),
       { opener: anchor },
     );
   },
@@ -534,6 +560,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   entities: () => state.project.bible.entities,
   cites: () => textCiteHost,
   workUi: () => workApp?.ui,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -555,7 +582,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
   createScene: (beat) => {
     const blocks = editor.getBlocks();
-    const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
+    const at = sceneInsertIndex(state.project.beatBoard, beat, getScenes(blocks), blocks.length);
     const id = uid();
     // Citations as readable text (#286, D-194): a scene's synopsis has no citation marks.
     const synopsis = [beat.title, plainCiteText(state.project, beat.text)].filter(Boolean).join(' – ');
@@ -591,6 +618,7 @@ const scriptNotes = new ScriptNotes({
   paperWrap: $('#paper-wrap'),
   panel: $('#notes-panel'),
   project: () => state.project,
+  lost: lostEdit,
   change: () => {
     setDirty(true);
     scheduleAutosave();
@@ -674,6 +702,7 @@ function lockPagesNow() {
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
   if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
+  if (isReadOnly()) return refusedLate(); // meanwhile
   revStepRun([], () => delete state.project.pageLock);
 }
 
@@ -697,6 +726,49 @@ function refused(): boolean {
   return true;
 }
 
+/** A text written into an item a collaborator deleted meanwhile (#571, #572): into „Konflikty sloučení“, and said. */
+function lostEdit(...a: Parameters<LostEdit>) {
+  keepGone(
+    {
+      project: () => state.project,
+      change: () => {
+        setDirty(true);
+        scheduleAutosave();
+        conflictPanel.refresh();
+      },
+      readOnly: isReadOnly,
+      say: (t) => showNotice(t, 0),
+    },
+    ...a,
+  );
+}
+
+/** The cards and notes (`draftKey`) a collaborator deleted – never those deleted here (comments being written to them). */
+const remoteGone = new Set<string>();
+const draftItem = (key: string) => ({ col: key.startsWith('beat:') ? 'beats' : 'notes', id: key.slice(key.indexOf(':') + 1) });
+const draftItemThere = (key: string) => {
+  const { col, id } = draftItem(key);
+  return (col === 'beats' ? state.project.beatBoard.beats : state.project.notes).some((x) => x.id === id);
+};
+
+/** Comments being written to a card or a note a collaborator deleted; one still written in waits for its field to be left. */
+function keepGoneDrafts() {
+  if (isReadOnly()) return; // they wait
+  const col = (key: string) => draftItem(key).col;
+  const id = (key: string) => draftItem(key).id;
+  for (const d of goneDrafts((key) => !remoteGone.has(key) || draftItemThere(key))) lostEdit(col(d.key), { id: id(d.key) }, col(d.key) === 'beats' ? 'comments[new]' : 'replies[new]', d.text);
+}
+
+document.addEventListener('focusout', (e) => {
+  if (remoteGone.size && e.target instanceof Element && e.target.closest('.thread-form')) setTimeout(keepGoneDrafts, 0);
+});
+
+/** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
+function refusedLate() {
+  if (store.readOnly) flashLockBanner();
+  else showNotice(NOW_READONLY, 0);
+}
+
 const bibleView = new BibleView($('#bible-view'), {
   project: () => state.project,
   scenes: () => state.scenes,
@@ -715,6 +787,7 @@ const bibleView = new BibleView($('#bible-view'), {
       if (state.view === 'research') researchView.focusNote(id);
     }),
   cites: () => textCiteHost,
+  lost: lostEdit,
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -760,10 +833,12 @@ const budgetView = new BudgetView($('#budget-view'), {
     void bibleView.focus(id);
   },
   openSchedule: () => showView('schedule'),
+  lost: lostEdit,
 }, $('#ctx-budget'));
 
 // Shot list and storyboard (#271, D-144): its own history of Zpět / Znovu.
 const shotView = new ShotView($('#shots-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => {
@@ -784,6 +859,7 @@ const shotView = new ShotView($('#shots-view'), {
 // Research notes, sources and citations (#284, D-149): the Rešerše workspace has its own history of
 // Zpět / Znovu; citations in the script are steps of the script's history (the script stays as it is).
 const researchView = new ResearchView($('#research-view'), {
+  lost: lostEdit,
   project: () => state.project,
   scenes: () => state.scenes,
   change: () => researchChanged(),
@@ -978,6 +1054,7 @@ const altsView: AltsView = new AltsView($('#alts-panel'), {
 
 // The stash and omitted scenes (#355, D-173): the Odkladiště panel; its moves are steps of the script's Zpět / Znovu.
 const stashView: StashView = new StashView($('#stash-panel'), {
+  lost: lostEdit,
   editor,
   project: () => state.project,
   refused,
@@ -1113,6 +1190,7 @@ workApp = new WorkApp({
     updateWorkStatus();
   },
   notice: (t) => showNotice(t, 0),
+  lost: lostEdit,
   prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   locKey: () => locKeyOf(store.loc),
   sharedPid: () => cloud.guestPidShown,
@@ -1404,7 +1482,7 @@ function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blo
   // page's title – two projects with the same title page (an import and its copy „X (3)“) stay apart (#522).
   // Its place (file, Drive file) is the same after a restart: a sprint goes back to the window with it (#532).
   const place = placeKey(openIds()); // a colleague's project: its shared id (#591)
-  return { key: sprintKey(p), title: projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
+  return { key: sprintKey(p), title: cloud.copyOwner ? 'Projekt kolegy' : projectName() || p.meta.title, ...(place ? { place } : {}), ...(writer.showingSample ? { sample: true } : {}), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -2164,8 +2242,10 @@ async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | nu
 /** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
 async function openDeviceCopy(key: string): Promise<string | null> {
   if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
-  const r = await readDeviceCopy(key, currentAccount());
+  const account = currentAccount();
+  const r = await readDeviceCopy(key, account);
   if (!r) return 'Kopie už v tomto prohlížeči není.';
+  const guest = r.meta.guest ? account : await cloud.guestAccountOf(r.meta.pid ?? null);
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(r.content));
@@ -2174,8 +2254,9 @@ async function openDeviceCopy(key: string): Promise<string | null> {
   }
   // Before it is loaded: a share id would link it to the live shared project (security N6).
   delete p.share;
-  if (!(await beforeSwitch())) return null;
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, r.meta.title, false);
+  cloud.setCopyOwner(guest); // of a colleague's project: this account's only (D-204)
   return null;
 }
 
@@ -2359,6 +2440,7 @@ function applyReadOnly() {
   editor.setReadOnly(ro);
   beatBoard.setReadOnly(ro);
   translationView.setReadOnly(ro);
+  if (!ro && remoteGone.size) setTimeout(keepGoneDrafts, 0); // those that waited
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
   // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
@@ -2575,6 +2657,42 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
+  // Its account signed out (D-204): what is being written in it is finished first (a window or a question over it closed).
+  finishEditing: () => finishEditing(),
+  keepForAccount: (uid, pid, stored) => writer.keepForAccount(uid, pid, stored),
+  sharedClosed: (joined) =>
+    hub.tell(
+      `Projekt kolegy se odhlášením zavřel, ${joined ? 'vaše úpravy v něm zůstaly' : 'jeho kopie zůstala'} v tomto zařízení. Až se přihlásíte stejným účtem, najdete ${joined ? 'ho v části Sdíleno se mnou' : 'ji tady v Projektech'}.`,
+    ),
+  closeShared: () => {
+    const o = attempts.begin(); // an opening still running ends without loading
+    showSample();
+    o.done = true;
+    showView('editor');
+    void hub.show();
+  },
+  mayCloseShared: async (uid, stored) => {
+    if (!(await bibleView.confirmLeave())) return false;
+    // Joined: what was typed is in the account's shared copy on this device.
+    if (await stored()) return true;
+    finishEditing(); // what is judged is what will be closed
+    const may = await writer.mayClose(
+      uid,
+      async () =>
+        (await chooseAction(
+          'Zavřít projekt bez uložení v tomto zařízení?',
+          'Projekt kolegy se do tohoto zařízení nevejde (úložiště je plné). Úpravy, které se ještě neodeslaly, zůstanou jen ve staženém souboru. Než projekt zavřete, zkontrolujte, že se soubor opravdu stáhl.',
+          [
+            { value: 'keep', label: 'Nechat otevřený' },
+            { value: 'close', label: 'Zavřít a odhlásit' },
+          ],
+          null,
+        )) === 'close',
+    );
+    if (may !== 'full') return may === 'yes';
+    void notify('Otevřený projekt se nepodařilo uložit do tohoto zařízení (úložiště je plné), odhlášením by se ztratil. Nejdřív ho uložte přes Soubor → Uložit jako, pak se odhlaste.');
+    return false;
+  },
   saveConflictCopy: async (p, why, uid) => {
     const kept = await saveConflictCopyFile(p, why, uid ?? null);
     // Not kept: the controller says it once, with why and what it means (#33).
@@ -2767,10 +2885,12 @@ const hub = new ProjectsHub({
   openRescued: async (pid) => {
     if (scriptImport.busy) return IMPORT_BUSY; // on its card (#536)
     // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
+    const account = currentAccount();
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
-    if (!(await beforeSwitch())) return null;
+    if (!(await beforeSwitch()) || currentAccount() !== account) return null;
     keepUnsaved(r.project, r.title, false);
+    cloud.setCopyOwner(account); // a colleague's project: this account's only (D-204)
     return null;
   },
   unsentDamaged: () => store.unsentDamaged(),
@@ -2846,16 +2966,21 @@ async function offerMergeFailed(fileId: string, differs: boolean) {
   if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
 }
 
-/** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
-async function openAsUnsaved(content: string, title: string): Promise<string | null> {
+/**
+ * Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. `owner`: made
+ * from a colleague's project – that account's only (D-204).
+ */
+async function openAsUnsaved(content: string, title: string, owner: string | null = null): Promise<string | null> {
   let p: Project;
   try {
     p = normalizeProject(JSON.parse(content));
   } catch {
     return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
   }
-  if (!(await beforeSwitch())) return null;
+  const account = currentAccount();
+  if (!(await beforeSwitch()) || currentAccount() !== account) return null;
   keepUnsaved(p, title, false);
+  cloud.setCopyOwner(owner);
   return null;
 }
 
@@ -2924,6 +3049,25 @@ function projectName(): string {
   return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
 }
 
+/** What is being written goes into the open project now (a footnote, a field, a Bible entry); windows over it close. */
+function finishEditing() {
+  footnotes.close(true);
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // a field writes its text when left
+  document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.cloud-dialog)').forEach((d) => d.close());
+  bibleView.finish();
+  refresh();
+}
+
+/** The sample: shown until a project is restored / opened, and after a colleague's project was closed (D-204). Not saved anywhere. */
+function showSample() {
+  const p = newProject(sampleBlocks());
+  p.meta.title = 'Ukázkový scénář';
+  // Its name first: what is drawn and kept (a running sprint) while it is loaded never has the closed project's (D-204).
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  loadProject(p);
+  writer.showingSample = true;
+}
+
 /** Window title + status bar (name, where it is saved, save state). */
 function updateTitle() {
   const name = projectName();
@@ -2943,6 +3087,9 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-155).
   sprintRemote();
   editor.applyExternal(p.blocks, keepHistory, p.textMarks ?? []);
+  // All of them: a comment may be started after the card is gone (its inspector stays while written in).
+  const discussed = () => new Set([...pr.beatBoard.beats.map((b) => `beat:${b.id}`), ...pr.notes.map((n) => `note:${n.id}`)]);
+  const had = discussed();
   // A footnote whose bubble is open removed by a collaborator (#359): the bubble goes too.
   footnotes.refresh();
   // Pictures of image paragraphs (#359): theirs added (saving keeps only those shown), drawn once they are here.
@@ -3025,6 +3172,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  const has = discussed();
+  for (const key of had) if (!has.has(key)) remoteGone.add(key);
+  for (const key of has) remoteGone.delete(key); // brought back
+  if (remoteGone.size) setTimeout(() => state.project === pr && keepGoneDrafts(), 0);
 }
 
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
@@ -3061,6 +3212,7 @@ async function toggleSceneLock() {
   if (lock.locked) {
     const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
     if (!ok) return;
+    if (isReadOnly()) return refusedLate(); // meanwhile (#575)
     state.project.sceneLock = { locked: false, numbers: {} };
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
@@ -3224,6 +3376,13 @@ const backups = new WindowBackups({
   storage: storageOf('localStorage'),
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
+  account: () => currentAccount(),
+  // Without Web Locks: another account's work in the single backup goes among its copies (D-204).
+  keepAside: async (d) => {
+    const p = JSON.parse(JSON.stringify(d.project)) as Project;
+    delete p.share;
+    return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: true })) !== null;
+  },
   // The desktop app marks the windows open now: the next start restores them (#369).
   track: isTauri() && !mobileApp,
 });
@@ -3236,7 +3395,8 @@ const writer: BackupWriter = new BackupWriter({
   shown: () => state.project,
   dirty: () => state.dirty,
   isGuest: () => cloud.isGuest,
-  guestPid: () => cloud.info?.pid,
+  guestPid: () => cloud.shownGuestPid,
+  copyOwner: () => cloud.copyOwner,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
   attempts,
@@ -3257,6 +3417,7 @@ const opener: ProjectOpener = new ProjectOpener({
   setPendingShared: (pid) => {
     cloud.pendingShared = pid;
   },
+  setCopyOwner: (uid) => cloud.setCopyOwner(uid),
   notify: (msg) => void notify(msg),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
@@ -3386,6 +3547,8 @@ function loadProject(p: Project) {
   stashView.endTyping();
   // A footnote's text being written belongs to the previous project (#359): written there first.
   footnotes.close(true);
+  // Pages prepared for printing hold the previous project's text (D-204).
+  document.getElementById('print-root')?.replaceChildren();
   state.project = p;
   chatApp?.projectChanged();
   document.body.dataset.pageSize = p.pageSize;
@@ -3398,6 +3561,8 @@ function loadProject(p: Project) {
   translationView.load();
   altsView.load();
   stashView.load();
+  clearDrafts();
+  remoteGone.clear();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -3417,13 +3582,16 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   // Taken before any wait (#115): the copy belongs to the account whose project it is, and to that project.
-  const pid = p.share?.pid ?? null;
+  // A colleague's project (D-204): the copy stays that account's – on the device, never a file for everybody.
+  const guest = cloud.copyOwner;
+  if (guest) uid = guest;
+  const pid = p.share?.pid ?? cloud.shownGuestPid;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
     // A sequence: the copy too is read-only for older apps (D-142).
     copy.rev = copyRev(copy);
-    if (isTauri()) {
+    if (isTauri() && !guest) {
       const { join } = await import('@tauri-apps/api/path');
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
       // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
@@ -3438,11 +3606,13 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       const content = JSON.stringify(copy);
       const title = sanitizeName(name);
       const rec = pid ? sharedCopyConflict(pid, title, content).id : undefined;
-      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}) }))) {
+      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}), ...(guest ? { guest: true } : {}) }))) {
         throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
       }
+      // Signed out meanwhile (D-204): its account finds it in the Projects, nobody else is told.
+      if (guest && currentAccount() !== guest) return { name: title, content };
       showNotice(
-        `${why} Uložil jsem ji v tomto prohlížeči jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
+        `${why} Uložil jsem ji v tomto ${isTauri() ? 'zařízení' : 'prohlížeči'} jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
         0,
         1,
         { name: title + '.aidraft.json', content: JSON.stringify(copy, null, 2) },
@@ -3659,7 +3829,7 @@ const versionsDialog = new VersionsDialog({
     delete p.share;
     const before = state.project;
     if (scriptImport.busy) return IMPORT_BUSY; // #536
-    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80), versionProj().startsWith('shared:') ? currentAccount() : cloud.copyOwner);
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);
   },
@@ -3782,7 +3952,7 @@ async function readByKey(key: string, auto = false): Promise<string> {
  */
 async function openBranchAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null> {
   const before = state.project;
-  const why = await openAsUnsaved(JSON.stringify(p), title);
+  const why = await openAsUnsaved(JSON.stringify(p), title, cloud.copyOwner);
   if (why) return { error: why };
   if (state.project === before) return null;
   const fromKey = versionProj();
@@ -3999,8 +4169,14 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
     if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     const fromKey = versionProj();
-    const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
-    if (ok && still()) {
+    const saved = await saveAsStep({
+      save: () => (target === 'drive' ? store.saveAsDrive(still, leaveGuest) : store.saveAsLocal(still, leaveGuest)),
+      still,
+      locKey: () => store.locKey,
+      ownFile: () => cloud.setCopyOwner(null),
+      downloaded: () => writer.downloaded(),
+    });
+    if (saved) {
       setDirty(false);
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
@@ -4020,8 +4196,10 @@ async function cmdRename() {
   if (cloud.isGuest) return;
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
+  const asked = state.project;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
+  if (state.project !== asked) return showNotice(OTHER_PROJECT, 0); // (#575)
   try {
     await store.flush();
     const renamed = state.project;
@@ -4712,29 +4890,29 @@ function focusSceneEnd(id: string) {
   editor.focusBlockEnd(lastId ?? id);
 }
 
-/** Inserts a new empty scene before scene `index` (or after the last one). */
-function insertSceneAt(index: number) {
+/** Inserts a new empty scene in front of scene `beforeId` (null = after the last one). */
+function insertSceneBefore(beforeId: string | null) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const at = state.scenes[index]?.start ?? blocks.length;
   const id = uid();
-  editor.replaceBlocks([
-    ...blocks.slice(0, at),
+  const next = insertBefore(editor.getBlocks(), beforeId, [
     { id, type: 'scene', text: '' },
     { id: uid(), type: 'action', text: '' },
-    ...blocks.slice(at),
   ]);
+  if (!next) return showNotice(SCENE_GONE, 0);
+  editor.replaceBlocks(next);
   if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   refresh();
   // The caret goes into the new heading, ready for "INT. …".
   editor.focusBlockEnd(id);
 }
 
-function moveScenes(from: number, to: number) {
+/** Moves a scene next to another one – both found by id in the script as it is now (#575). */
+function moveSceneBy(id: string, targetId: string, after: boolean) {
   if (refused()) return;
   const blocks = editor.getBlocks();
   const caretId = blocks[state.caretIndex]?.id;
-  const moved = moveScene(blocks, from, to);
+  const moved = moveSceneTo(blocks, id, targetId, after);
+  if (!moved) return showNotice(SCENE_GONE, 0);
   if (moved === blocks) return;
   // The caret (and the sidebar's active scene) follows the same content to its new position.
   if (caretId) {
@@ -4747,14 +4925,13 @@ function moveScenes(from: number, to: number) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
-async function removeScene(index: number) {
+async function removeSceneById(id: string) {
   if (refused()) return;
-  const blocks = editor.getBlocks();
-  const s = getScenes(blocks)[index];
-  if (!s) return;
-  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: state.project.stash, blocks }, s.id)} Vrátit to jde přes Zpět (Ctrl+Z).`);
-  if (!ok) return;
-  editor.replaceBlocks(deleteScene(blocks, index));
+  const done = await removeScene(
+    { project: () => state.project, blocks: () => editor.getBlocks(), marks: () => editor.getTextMarks(), readOnly: refused, replace: (b) => editor.replaceBlocks(b), say: (t) => showNotice(t, 0) },
+    id,
+  );
+  if (!done) return;
   refresh();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
@@ -5733,14 +5910,7 @@ try {
 // Conflict copies other devices make from now on are told when first seen here (#29).
 void startCopyLog();
 
-// The sample is shown until a project is restored / opened (it is not saved anywhere).
-{
-  const p = newProject(sampleBlocks());
-  p.meta.title = 'Ukázkový scénář';
-  loadProject(p);
-  store.set({ kind: 'memory' }, 'Ukázkový scénář');
-  writer.showingSample = true;
-}
+showSample();
 showView('editor');
 updateTypeIndicator('scene');
 // A sprint left running on this device: paused since the app was closed (or ended, its time over).

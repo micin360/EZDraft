@@ -10,8 +10,10 @@
  * #588: the list follows the server while the dialog is open (`live`); until it is known nothing is claimed.
  */
 import { stripInvisible } from '../shorttext';
+import { firestoreErrText, unconfirmed } from './firestoreerrors';
 import { AFTER_WRITE_MS, type NotKnown } from './linkview';
 import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, reinvited, restorePerson, ROLE_HINT, ROLE_LABEL, STATUS_LABEL, statusOf, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
+import { waitingIn } from './waiting';
 
 export interface PeopleCalls {
   /**
@@ -43,6 +45,8 @@ export interface PeopleOpts {
   calls: PeopleCalls;
   /** Gets the sink for the server's list: each one is shown as it comes (one that comes during a write a moment after it). */
   live?(sink: PeopleSink): void;
+  /** A change failed after the dialog was closed – never only written into it (#597). */
+  unseen?(message: string): void;
 }
 
 const NOT_READ = 'Seznam lidí teď není načtený ze serveru – změnit ho půjde, až se načte.';
@@ -72,7 +76,10 @@ function btn(cls: string, text: string): HTMLButtonElement {
 const errText = (e: unknown) =>
   (e as { code?: unknown } | null)?.code === 'permission-denied'
     ? 'Na změnu seznamu lidí nemáte oprávnění (nebo vlastník ještě nenasadil nová pravidla Firebase).'
-    : 'Seznam lidí se nepodařilo uložit. Jste připojení k internetu? Zkuste to znovu.';
+    : unconfirmed(e)
+      ? 'Server změnu seznamu lidí včas nepotvrdil – než ji zopakujete, zkontrolujte, kdo v seznamu je.'
+      : `Seznam lidí se nepodařilo uložit. ${firestoreErrText(e) ?? 'Jste připojení k internetu? Zkuste to znovu.'}`;
+const CHECKING = 'Čekám na server…';
 
 function roleSelect(value: PersonRole, label: string): HTMLSelectElement {
   const s = h('select', 'people-role');
@@ -123,6 +130,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     const before = held;
     box.setAttribute('aria-busy', 'true');
     say.textContent = '';
+    const done = waitingIn(state, 'Ukládám – čekám na server…');
     try {
       list = await opts.calls.update(change, resend);
       if (held === before) held = null;
@@ -130,10 +138,12 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       return true;
     } catch (e) {
       say.textContent = errText(e);
+      if (!box.isConnected || box.closest('dialog')?.open === false) opts.unseen?.(`${say.textContent}\nKdo má přístup, vidíte v dialogu Sdílení.`);
       render(); // the select shows the stored role again
       return false;
     } finally {
       busy = false;
+      done();
       box.removeAttribute('aria-busy');
       if (held) heldTimer = window.setTimeout(() => held && show(held), AFTER_WRITE_MS);
     }
@@ -218,9 +228,10 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
         const sel = roleSelect(p.role, `Role – ${p.email}`);
         sel.addEventListener('change', async () => {
           let gone = false as boolean;
+          const to = sel.value as PersonRole; // as chosen now, not when the server answers
           const ok = await write((now) => {
             gone = !now.some((q) => q.email === p.email);
-            return withRole(now, p.email, sel.value as PersonRole);
+            return withRole(now, p.email, to);
           });
           if (ok && gone) say.textContent = `${p.email} mezitím ze seznamu odebral někdo jiný.`;
         });
@@ -289,7 +300,9 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     const role = roleSelect('editor', 'Role nového člověka');
     const go = btn('btn', 'Přidat');
     const doAdd = async () => {
-      const email = normEmail(input.value);
+      const typed = input.value;
+      const email = normEmail(typed);
+      const as = role.value as PersonRole; // as chosen now, not when the server answers
       if (!fresh) return void (await write((now) => now)); // says why
       const why = addError(list, email, opts.ownEmails);
       if (why) {
@@ -300,10 +313,11 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       let late = null as string | null;
       const ok = await write((now) => {
         late = addError(now, email, opts.ownEmails);
-        return late ? now : withPerson(now, email, role.value as PersonRole);
+        return late ? now : withPerson(now, email, as);
       });
       if (!ok) return;
       if (late) return void (say.textContent = late);
+      if (input.value !== typed) return; // the next e-mail is being written already
       input.value = '';
       input.focus();
     };
@@ -324,6 +338,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     pick.hidden = true;
     from.addEventListener('click', async () => {
       from.disabled = true;
+      const done = waitingIn(state, CHECKING);
       try {
         const others = (await opts.calls.otherProjects()).filter((p) => p.people.length);
         pick.replaceChildren();
@@ -346,12 +361,14 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
             // Their people now, not when the list of projects was read (#588).
             let from: Person[];
             go.disabled = true;
+            const read = waitingIn(state, CHECKING);
             try {
               from = opts.calls.peopleOf ? await opts.calls.peopleOf(src.id) : src.people;
-            } catch {
-              say.textContent = 'Lidi z toho projektu se nepodařilo načíst. Zkuste to znovu.';
+            } catch (e) {
+              say.textContent = `Lidi z toho projektu se nepodařilo načíst. ${firestoreErrText(e) ?? 'Zkuste to znovu.'}`;
               return;
             } finally {
+              read();
               go.disabled = false;
             }
             if (!from.length) return void (say.textContent = 'Ten projekt už žádné lidi nemá.');
@@ -370,9 +387,10 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
           pick.append(sel, go);
         }
         pick.hidden = false;
-      } catch {
-        say.textContent = 'Seznam projektů se nepodařilo načíst. Zkuste to znovu.';
+      } catch (e) {
+        say.textContent = `Seznam projektů se nepodařilo načíst. ${firestoreErrText(e) ?? 'Zkuste to znovu.'}`;
       } finally {
+        done();
         from.disabled = false;
       }
     });

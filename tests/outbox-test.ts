@@ -970,13 +970,13 @@ let accountNow = false;
     (db.sync_queue as { add: unknown }).add = () => {
       throw new Error('quota');
     };
+    await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'z', updatedAt: Date.now() } as never);
     const pv = v.engine.read(p0);
     pv.schedule.days[0].callTime = '05:00';
     v.engine.pushData(pv);
-    await wait(100);
-    (db.sync_queue as { add: unknown }).add = add0;
-    await putDoc({ key: 'y:u1:p571f', state: Y.encodeStateAsUpdate(theirs2.doc), version: 'z', updatedAt: Date.now() } as never).catch(() => undefined);
+    // (Stored right after the edit: whether the queue took it is waited for.)
     eq('#600 … nor for the queue: the merged copy is stored alone', await v.persistNow(), true);
+    (db.sync_queue as { add: unknown }).add = add0;
     const alone = new Y.Doc();
     Y.applyUpdate(alone, (await getDoc('y:u1:p571f'))!.state!);
     eq('#600 … with the edits of both', [alone.store.clients.has(v.engine.doc.clientID), alone.store.clients.has(theirs2.doc.clientID)], [true, true]);

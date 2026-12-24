@@ -20,6 +20,9 @@ import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CAR
 import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
+import { typingTarget } from './focusreturn';
+import type { LostEdit } from './goneedit';
+import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -30,6 +33,8 @@ import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
+import { askDelete, goesOn, NOW_READONLY, OTHER_PROJECT } from './askdelete';
+import { stableStringify } from './cloud/engine';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardEntities, extraLines, hasLine, nextValue, tagHighlightChoices, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
@@ -41,7 +46,7 @@ import { addMoreScene, bibleCharacterOf, cardsForScenes, charactersOfBeat, cover
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import { clipGraphemes, graphemeCount, iso, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { beatParagraph, buildTreatment } from './treatment';
-import { citedEl, citeField, TEXT_CITE_KEY, type CiteFieldHost } from './textrefsview';
+import { citedEl, citeField, TEXT_CITE_KEY, type CiteField, type CiteFieldHost } from './textrefsview';
 import { plainCiteText } from './textrefs';
 import { chronoJumps, chronoLabel, chronoOrder, clearChrono, dropInChrono, hasChrono, JUMP_TEXT, moveInChrono, setChronoLabel, stepInChrono, CHRONO_LABEL_MAX, type ChronoJump } from './chrono';
 import {
@@ -90,6 +95,8 @@ export interface BeatBoardEvents {
   cites?(): CiteFieldHost | undefined;
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
   workUi?(): WorkUi | undefined;
+  /** A text written into an item deleted meanwhile (goneedit.ts). */
+  lost?: LostEdit;
 }
 
 /**
@@ -534,7 +541,7 @@ export class BeatBoard {
       this.renderMain();
       // The pace in the inspector follows the script too (the script beside the Beat Board), but never
       // while the user types in it.
-      if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+      this.refreshInspector();
     }
   }
 
@@ -590,7 +597,7 @@ export class BeatBoard {
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
-    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+    this.refreshInspector();
   }
 
   setSplit(on: boolean) {
@@ -608,7 +615,7 @@ export class BeatBoard {
     if (!this.visible || this.busy()) return;
     this.renderToolbar();
     this.renderMain();
-    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+    this.refreshInspector();
   }
 
   beforeExternal() {
@@ -982,21 +989,33 @@ export class BeatBoard {
    */
   private async deleteBeatsAsk(ids: string[]) {
     if (this.readOnly || this.asking) return;
-    const list = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    const current = () => ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    const data = this.data;
+    let list = current();
     if (!list.length) return;
     const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || moreScenes(this.data, b.id).length || hasLinks(this.data, b));
     if (list.length > 1 || rich) {
-      const msg =
+      const msg = () =>
         list.length > 1
           ? `Smazat ${list.length} ${list.length <= 4 ? 'kartičky' : 'kartiček'} ze všech pohledů Beat Boardu?\n\nVrátit je můžete pomocí Ctrl+Z.`
           : `Smazat kartičku „${list[0].title || 'Bez názvu'}“ i s jejím obsahem${hasLinks(this.data, list[0]) ? ' a vazbami' : ''} ze všech pohledů?\n\nVrátit ji můžete pomocí Ctrl+Z.`;
       this.asking = true; // one dialog at a time (Delete key repeat)
       try {
-        if (!(await ask(msg, { ok: 'Smazat', cancel: 'Zrušit' }))) return;
+        // What the cards hold, not their places: a card a collaborator writes into while asking is asked about again (#575).
+        const answer = await askDelete({
+          now: () => {
+            if (this.data !== data) return null; // another project opened while asking
+            list = current();
+            return new Map(list.map((b) => [b.id, this.cardWork(b)]));
+          },
+          text: msg,
+          labels: () => ({ ok: 'Smazat', cancel: 'Zrušit' }),
+          readOnly: () => this.readOnly,
+        });
+        if (!goesOn(answer, (t) => this.showNotice(t))) return;
       } finally {
         this.asking = false;
       }
-      if (this.readOnly) return; // became read-only while asking
     }
     this.record();
     deleteBeats(
@@ -1910,7 +1929,7 @@ export class BeatBoard {
       this.asking = false;
     }
     // Another project opened while asking: its chronology is not the one the user meant.
-    if (this.data !== data) return;
+    if (this.data !== data) return this.showNotice(OTHER_PROJECT);
     if (this.chronoEdit(() => clearChrono(this.data))) this.showNotice('Pořadí děje je zase podle scénáře.');
   }
 
@@ -2610,8 +2629,15 @@ export class BeatBoard {
     const msg = this.data.beats.length
       ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
-    // The project may have become read-only while the question was open (another window, sharing).
-    if (!(await ask(msg)) || this.readOnly) return false;
+    // While the question is open (#575) the project may become read-only or be closed, and a collaborator may
+    // change the acts and sequences the template replaces.
+    const data = this.data;
+    const answer = await askDelete({
+      now: () => (this.data !== data ? null : [data.acts.map((a) => [a.id, a.name, a.length]), data.canvas.seq ?? {}]),
+      text: () => msg,
+      readOnly: () => this.readOnly,
+    });
+    if (!goesOn(answer, (t) => this.showNotice(t), OTHER_PROJECT)) return false;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window
@@ -2979,6 +3005,45 @@ export class BeatBoard {
     }, 0);
   }
 
+  /**
+   * The inspector after a change from elsewhere (#572): drawn again, except the field with the focus – what is
+   * written there stays, the rest around it (status, assignment, tags …) is as the project has it.
+   */
+  private refreshInspector() {
+    const a = typingTarget();
+    if (!a || !this.insBody.contains(a)) {
+      if (!a || !this.inspector.contains(a)) this.renderInspector();
+      return;
+    }
+    // Its item is gone: what is written there stays on the screen (#571).
+    if (!this.selected()) return;
+    const field = keptPart(a);
+    if (field) syncActive(this.inspector);
+    const live = this.insBody;
+    const scroll = live.scrollTop;
+    this.insBody = h('div', live.className);
+    try {
+      this.renderInspector();
+      const fresh = this.insBody;
+      // A group the new drawing hasn't (its scene unlinked by a colleague): nothing of it is worth keeping.
+      if (field) redrawAround(live, fresh, field) || (field.dataset.together && live.replaceChildren(...fresh.childNodes));
+      else {
+        // A button: drawn again too, the focus goes to the same one.
+        const like = (r: Element) => [...r.querySelectorAll<HTMLElement>('button, a, [tabindex]')];
+        const key = (x: HTMLElement) => `${x.dataset.tagKey ?? ''}|${x.dataset.tagKey ? '' : `${x.className}|${x.getAttribute('aria-label') ?? x.textContent}`}`;
+        const old = like(live).filter((x) => key(x) === key(a as HTMLElement));
+        const to = like(fresh).filter((x) => key(x) === key(a as HTMLElement))[old.indexOf(a as HTMLElement)];
+        if (to) {
+          live.replaceChildren(...fresh.childNodes);
+          to.focus({ preventScroll: true });
+        }
+      }
+    } finally {
+      this.insBody = live;
+    }
+    live.scrollTop = scroll;
+  }
+
   private renderInspector() {
     this.paceCache = null;
     const item = this.selected();
@@ -3057,8 +3122,11 @@ export class BeatBoard {
     return l;
   }
 
-  /** Text field bound to a property; one undo point per editing session. */
-  private textInput(value: string, onValue: (v: string) => void, area = false, cls = ''): HTMLInputElement | HTMLTextAreaElement {
+  /**
+   * Text field bound to a property; one undo point per editing session. `now` = the property as the board has it
+   * now (undefined: the item is gone) – entered after a collaborator's change, the field shows it (#572).
+   */
+  private textInput(value: string, onValue: (v: string) => void, now: () => string | undefined, area = false, cls = '', after?: () => void): HTMLInputElement | HTMLTextAreaElement {
     const f = area ? h('textarea', 'bb-field bb-area') : h('input', 'bb-field ' + cls);
     f.value = value;
     f.disabled = this.readOnly;
@@ -3073,15 +3141,23 @@ export class BeatBoard {
       this.emit();
       this.renderMain();
     });
+    followProject(f, now, after);
     return f;
   }
 
-  private numInput(value: number, min: number, onValue: (v: number) => void): HTMLInputElement {
+  /** A text field of `was`: left after a collaborator deleted the item, what is written there is not lost (#571). */
+  private ofItem<T extends HTMLInputElement | HTMLTextAreaElement>(f: T, col: string, was: { id: string }, field: string): T {
+    f.addEventListener('change', () => this.ev.lost?.(col, was, field, f.value));
+    return f;
+  }
+
+  private numInput(value: number, min: number, onValue: (v: number) => void, now: () => number | undefined): HTMLInputElement {
     const f = h('input', 'bb-field');
     f.type = 'number';
     f.step = '0.5';
     f.min = String(min);
-    f.value = String(Math.round(value * 100) / 100);
+    const shown = (v: number) => String(Math.round(v * 100) / 100);
+    f.value = shown(value);
     f.disabled = this.readOnly;
     f.addEventListener('change', () => {
       const v = parseFloat(f.value.replace(',', '.'));
@@ -3089,6 +3165,10 @@ export class BeatBoard {
       this.record();
       onValue(Math.max(min, v));
       this.changed();
+    });
+    followProject(f, () => {
+      const v = now();
+      return v === undefined ? undefined : shown(v);
     });
     return f;
   }
@@ -3117,19 +3197,22 @@ export class BeatBoard {
     // Collaborators' changes replace the beat objects while the inspector may stay open (and
     // focused): every change is written to the CURRENT beat with this id, never to `b`.
     const beatId = b.id;
+    // (Deleted meanwhile: nothing here; the texts are kept as a conflict when the field is left – `ofItem`, #571.)
     const live = (f: (x: Beat) => void) => {
       const x = this.beat(beatId);
       if (x) f(x);
     };
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
-    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), false, 'bb-title-input')));
-    const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), true);
+    parts.push(this.field('Název', this.ofItem(this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), () => this.beat(beatId)?.title, false, 'bb-title-input'), 'beats', b, 'title')));
+    let citesOf: CiteField | undefined;
+    const desc = this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), () => this.beat(beatId)?.text, true, '', () => citesOf?.refresh());
+    this.ofItem(desc, 'beats', b, 'text');
     parts.push(this.field('Popis', desc));
     const cites = this.ev.cites?.();
     if (cites) {
       // Citations of research sources (#286, D-194): the key and button insert one, the labels below edit it.
-      const cf = citeField(desc, cites);
+      const cf = (citesOf = citeField(desc, cites));
       if (!ro) {
         const add = btn('btn small tcite-add', 'Citace', `Vložit citaci zdroje z Rešerše (${TEXT_CITE_KEY})`);
         add.addEventListener('click', () => {
@@ -3139,6 +3222,7 @@ export class BeatBoard {
         const bar = h('div', 'tcite-bar');
         bar.append(add);
         parts.push(bar, cf.row);
+        keepWith(desc, bar, cf.row);
       } else parts.push(cf.row);
     }
 
@@ -3146,6 +3230,7 @@ export class BeatBoard {
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
+    followProject(lane, () => this.beat(beatId)?.laneId);
     parts.push(this.field('Linka', lane));
     parts.push(this.tagsSection(beatId));
     const work = this.workSection(cardKey(beatId));
@@ -3153,8 +3238,8 @@ export class BeatBoard {
 
     const time = h('div', 'bb-time');
     time.append(
-      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))))),
-      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)))),
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))), () => this.beat(beatId)?.start)),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)), () => this.beat(beatId)?.length)),
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
@@ -3181,6 +3266,10 @@ export class BeatBoard {
       // „— nepropojeno —“ with further scenes: the first of them becomes the main one (D-112).
       live((x) => setMainScene(this.data, x, sel.value));
       this.changed();
+    });
+    followProject(sel, () => {
+      const x = this.beat(beatId);
+      return x && (x.sceneId ?? '');
     });
     sceneRow.append(sel);
     const sceneBtns = h('div', 'bb-actions');
@@ -3236,7 +3325,8 @@ export class BeatBoard {
       pick.addEventListener('click', async () => {
         try {
           const [src] = await pickImages(900, false);
-          if (!src) return;
+          if (!src || this.readOnly) return;
+          if (!this.beat(beatId)) return this.showNotice('Kartičku mezitím někdo smazal – obrázek se nevložil.');
           this.record();
           live((x) => (x.image = src));
           this.changed();
@@ -3274,6 +3364,8 @@ export class BeatBoard {
           const have = new Set(x.comments.map((c) => c.id));
           x.comments = [...x.comments.filter((c) => !removed.has(c.id)), ...shown.filter((c) => !known.has(c.id) && !have.has(c.id))];
         });
+        // The card deleted meanwhile: a comment sent to it is not lost (#571).
+        if (!this.beat(beatId)) for (const c of shown) if (!known.has(c.id)) this.ev.lost?.('beats', b, `comments[${c.id}]`, c.text);
         known = now;
         // Comments are not undoable (a discussion is never undone).
         this.history.absorb(boardEntries(this.data));
@@ -3282,6 +3374,7 @@ export class BeatBoard {
         this.renderInspector();
       },
       placeholder: 'Komentář pro tým…',
+      draftKey: `beat:${beatId}`,
     });
     parts.push(thread);
 
@@ -3341,10 +3434,19 @@ export class BeatBoard {
       const have = new Set(scenesOfBeat(this.data, b));
       // A choice and a button (as for links): arrow keys on a closed select fire `change` on Windows.
       const pick = h('div', 'bb-link-add');
+      pick.dataset.together = pick.dataset.key = 'add-scene';
       const add = h('select', 'bb-field');
       add.setAttribute('aria-label', 'Další scéna ke kartičce');
-      add.append(new Option('— vyberte scénu —', ''));
-      for (const s of this.ctx.scenes) if (!have.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+      const fill = () => {
+        const was = add.value;
+        const now = this.beat(beatId);
+        const taken = now ? new Set(scenesOfBeat(this.data, now)) : have;
+        add.replaceChildren(new Option('— vyberte scénu —', ''));
+        for (const s of this.ctx.scenes) if (!taken.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+        add.value = [...add.options].some((o) => o.value === was) ? was : '';
+      };
+      fill();
+      add.addEventListener('focus', fill); // kept while all around it was drawn again: the scenes there are now
       const ok = btn('btn small-btn', '+ Další scéna');
       const full = more.length >= SCENE_LIST_MAX;
       add.disabled = ok.disabled = locked || full || add.options.length <= 1;
@@ -3412,6 +3514,7 @@ export class BeatBoard {
       this.emit();
       this.renderMain();
     });
+    followProject(inp, () => (this.beat(beatId) ? chronoLabel(this.data, beatId) : undefined));
     sec.append(this.field('Štítek v ději', inp));
     if (locked && !ro) sec.append(h('p', 'muted small', 'Pořadí v ději je zatím zamčené – podrobnosti v pruhu nahoře.'));
     return sec;
@@ -4289,6 +4392,7 @@ export class BeatBoard {
     role.addEventListener('change', () => {
       if (!this.tagEdit((d) => setRole(d, beatId, role.value), `Strukturní role: ${roleLabel(role.value).toLowerCase() || 'žádná'}.`, 'role')) role.value = tagsOf(this.data, beatId)?.r ?? '';
     });
+    followProject(role, () => (this.beat(beatId) ? (tagsOf(this.data, beatId)?.r ?? '') : undefined));
 
     // Characters and places of the Bible
     const entRow = h('div', 'bb-row bb-tag-row');
@@ -4387,6 +4491,7 @@ export class BeatBoard {
         label.setAttribute('aria-label', `Popisek vazby ${name(target) || 'bez vyplacení'}`);
         label.disabled = ro || locked;
         label.addEventListener('change', () => this.editLinks(() => setLinkLabel(this.data, l.id, label.value)));
+        followProject(label, () => Object.values(linksOfBeat(this.data, beatId)).flat().find((x) => x.id === l.id)?.label);
         li.append(label);
         if (timeConflict(d, l)) {
           const where = hasChrono(d) ? 'v ději' : 'na časové ose';
@@ -4418,18 +4523,22 @@ export class BeatBoard {
     if (!ro) {
       // Adding by choosing – also with the keyboard and a screen reader (D-111).
       const add = h('div', 'bb-link-add');
+      add.dataset.together = add.dataset.key = 'add-link';
       const kind = h('select', 'bb-field');
       kind.setAttribute('aria-label', 'Druh nové vazby');
       kind.append(new Option('Vede k (následek)', 'cause'), new Option('Připravuje (vyplacení)', 'setup'));
       const to = h('select', 'bb-field');
       to.setAttribute('aria-label', 'Kartička na druhém konci');
       const fill = () => {
+        const was = to.value;
         to.replaceChildren(new Option('— vyberte kartičku —', ''));
         if (kind.value === 'setup') to.append(new Option('(zatím bez vyplacení)', '*'));
         for (const x of this.data.beats) if (x.id !== beatId) to.append(new Option(x.title || 'Bez názvu', x.id));
+        to.value = [...to.options].some((o) => o.value === was) ? was : '';
       };
       fill();
       kind.addEventListener('change', fill);
+      to.addEventListener('focus', fill); // kept while all around it was drawn again: the cards there are now
       const ok = btn('btn small-btn', 'Přidat vazbu');
       kind.disabled = to.disabled = ok.disabled = locked;
       if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
@@ -4441,7 +4550,7 @@ export class BeatBoard {
         this.editLinks(() => (made = addLink(this.data, beatId, target, k)));
         if (this.canvasLock || this.readOnly) return;
         if (!made) this.showNotice(target && !this.beat(target) ? 'Kartička mezitím zmizela.' : 'Taková vazba už existuje.');
-        else this.inspector.querySelector<HTMLElement>('.bb-link-add select')?.focus();
+        else this.inspector.querySelector<HTMLElement>('[data-key="add-link"] select')?.focus();
       });
       add.append(kind, to, ok);
       sec.append(add);
@@ -4522,12 +4631,17 @@ export class BeatBoard {
     if (!r) return;
     const q = r.entry;
     const off = this.readOnly || !!this.canvasLock;
+    // From where the sequence is when the item is chosen (#575), not where it was when the menu opened.
+    const by = (start: number, length: number) => {
+      const now = this.seqRange(id)?.entry;
+      if (now) this.setSeq(id, now.s + start, now.l + length);
+    };
     const items: MenuItem[] = [
       { label: 'Upravit sekvenci…', hint: 'Enter', action: () => { this.select({ kind: 'seq', id }); this.focusInspector(); } },
-      { label: 'Posunout dřív o 0,5 min', hint: 'Alt+←', disabled: off, action: () => this.setSeq(id, q.s - 0.5, q.l) },
-      { label: 'Posunout později o 0,5 min', hint: 'Alt+→', disabled: off, action: () => this.setSeq(id, q.s + 0.5, q.l) },
-      { label: 'Zkrátit o 0,5 min', hint: 'Alt+Shift+←', disabled: off, action: () => this.setSeq(id, q.s, q.l - 0.5) },
-      { label: 'Prodloužit o 0,5 min', hint: 'Alt+Shift+→', disabled: off, action: () => this.setSeq(id, q.s, q.l + 0.5) },
+      { label: 'Posunout dřív o 0,5 min', hint: 'Alt+←', disabled: off, action: () => by(-0.5, 0) },
+      { label: 'Posunout později o 0,5 min', hint: 'Alt+→', disabled: off, action: () => by(0.5, 0) },
+      { label: 'Zkrátit o 0,5 min', hint: 'Alt+Shift+←', disabled: off, action: () => by(0, -0.5) },
+      { label: 'Prodloužit o 0,5 min', hint: 'Alt+Shift+→', disabled: off, action: () => by(0, 0.5) },
       { label: 'Smazat sekvenci (kartičky zůstanou)', hint: 'Delete', disabled: off, action: () => this.deleteSeq(id) },
     ];
     showContextMenu(x, y, items, { label: `Sekvence ${seqName(q)}`, ...(opener ? { opener } : {}) });
@@ -4709,14 +4823,23 @@ export class BeatBoard {
     const act = this.data.acts[r.actIndex];
     const off = this.readOnly || !!this.canvasLock;
     const parts: HTMLElement[] = [close, h('h3', '', 'Sekvence')];
-    const name = this.textInput(q.n ?? '', (v) => void renameSequence(this.data, id, v), false, 'bb-title-input');
+    const name = this.textInput(q.n ?? '', (v) => void renameSequence(this.data, id, v), () => {
+      const now = this.seqRange(id)?.entry;
+      return now && (now.n ?? '');
+    }, false, 'bb-title-input');
+    this.ofItem(name, 'bseq', { id, ...q }, 'n');
     name.maxLength = SEQ_NAME_MAX * 4; // cut to the limit by the validation as the user sees it
     name.placeholder = 'Bez názvu';
     name.disabled = off;
     parts.push(this.field('Název', name));
     parts.push(h('p', 'muted small', `Akt: ${act?.name || 'Akt'}`));
-    const start = this.numInput(q.s, 0, (v) => void setSeqSpan(this.data, id, v, q.l));
-    const len = this.numInput(q.l, 0.5, (v) => void setSeqSpan(this.data, id, q.s, v));
+    // The other end as the sequence has it now (#572): a collaborator may have changed it since this was drawn.
+    const span = (f: (now: { s: number; l: number }) => void) => {
+      const now = this.seqRange(id)?.entry;
+      if (now) f(now);
+    };
+    const start = this.numInput(q.s, 0, (v) => span((now) => setSeqSpan(this.data, id, v, now.l)), () => this.seqRange(id)?.entry.s);
+    const len = this.numInput(q.l, 0.5, (v) => span((now) => setSeqSpan(this.data, id, now.s, v)), () => this.seqRange(id)?.entry.l);
     start.disabled = len.disabled = off;
     parts.push(this.field('Začátek v aktu (min)', start), this.field('Délka (min)', len));
     const n = this.data.beats.filter((b) => seqOfBeat(this.data, b) === id).length;
@@ -4747,18 +4870,19 @@ export class BeatBoard {
     parts.push(
       this.field(
         'Název',
-        this.textInput(
+        this.ofItem(this.textInput(
           a.name,
           (v) => {
             const x = this.data.acts[at()];
             if (x) x.name = stripInvisible(v);
           },
+          () => this.data.acts[at()]?.name,
           false,
           'bb-title-input',
-        ),
+        ), 'acts', a, 'name'),
       ),
     );
-    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v))));
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v), () => this.data.acts[at()]?.length)));
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     // Pace of the act (#161): the script against the plan, and the cards whose pace is off.
     if (this.ctx.scenes.length) {
@@ -4821,7 +4945,18 @@ export class BeatBoard {
           // A season's episode with its script (#361): the script stays, its cards keep coming back to the season.
           const made = ep ? this.season?.colNote(a.id) === 'Scénář vytvořen' : false;
           const why = made ? '\n\nEpizoda už má scénář: jeho soubor zůstane a propojené kartičky se do série dál převezmou.' : '';
-          if ((n || made) && !(await ask(`Smazat „${iso(a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`))) return;
+          const count = () => this.data.beats.filter((b) => actIndexAt(this.data, b.start) === at()).length;
+          const data = this.data;
+          // The act as it is after the question (#575): its cards stay, its name and sequences go.
+          const now = () => {
+            const x = this.data === data ? data.acts[at()] : undefined;
+            return x && [x.name, x.length, Object.entries(data.canvas.seq ?? {}).filter(([, q]) => q.a === actId)];
+          };
+          const text = () => `Smazat „${iso(data.acts[at()]?.name ?? a.name)}“? ${ep ? 'Její kartičky zůstanou a přesunou se na začátek místa, kde epizoda byla.' : 'Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.'}${why}`;
+          if (count() || made) {
+            const answer = await askDelete({ now, text, readOnly: () => this.readOnly });
+            if (!goesOn(answer, (t) => this.showNotice(t))) return;
+          }
           if (at() < 0) return;
           this.record();
           removeAct(this.data, at());
@@ -4997,10 +5132,31 @@ export class BeatBoard {
     this.phLive.textContent = `Linka ${this.lane(id)?.name || 'Linka'}: ${j + dir + 1}. z ${this.data.lanes.length}`;
   }
 
-  /** Deletes a lane; its cards go to `moveTo`, or with it (null). */
-  private dropLane(id: string, moveTo: string | null) {
+  /** What is lost with a card (deleteBeats), not its place: its texts, discussion, image, scenes, links and tags. */
+  private cardWork(b: Beat): unknown {
+    return [b.title, b.text, b.comments, b.image ?? '', b.sceneId ?? '', moreScenes(this.data, b.id), shownLinks(this.data).filter((l) => l.from === b.id || l.to === b.id).map((l) => l.id).sort(), tagsOf(this.data, b.id) ?? null];
+  }
+
+  /** The cards and scenes of a lane now: what deleting it with its cards would take. */
+  private laneContent(id: string): Map<string, string> {
+    const lines = lineMap(this.data.lanes);
+    return new Map([
+      ...this.data.beats.filter((b) => b.laneId === id).map((b): [string, string] => [b.id, stableStringify(this.cardWork(b))]),
+      ...this.ctx.scenes.filter((s) => s.color && lines.get(s.color)?.id === id).map((s): [string, string] => [`scene:${s.id}`, '']),
+    ]);
+  }
+
+  /**
+   * Deletes a lane; its cards go to `moveTo`, or with it (null). `seen` = its content when the menu offering it
+   * opened: a card or a scene a collaborator added, or a card they wrote into since, never goes unseen (#575).
+   */
+  private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
+    if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
-    if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
+    if (this.readOnly) return this.showNotice(NOW_READONLY); // since its menu opened
+    if (!this.lane(id)) return this.showNotice('Linku mezitím smazal kolega.');
+    if (moveTo && !this.lane(moveTo)) return this.showNotice('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
+    if (this.data.lanes.length <= 1 || moveTo === id) return;
     this.record();
     // Its cards placed by hand on the canvas go with them into the target's band, as with a new line
     // (D-102 (a)); never while the canvas is locked (D-090).
@@ -5028,6 +5184,7 @@ export class BeatBoard {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
     const scenes = this.sceneCount(id);
     if (!count && !scenes) return null;
+    const seen = this.laneContent(id);
     const what = [count ? plural(count, 'beat', 'beaty', 'beatů') : '', scenes ? plural(scenes, 'scénu', 'scény', 'scén') : ''].filter(Boolean).join(' a ');
     return [
       ...this.data.lanes
@@ -5038,7 +5195,7 @@ export class BeatBoard {
         label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
         hint: scenes ? 'scény zůstanou bez linky' : undefined,
         danger: true,
-        action: () => this.dropLane(id, null),
+        action: () => this.dropLane(id, null, seen),
       },
     ];
   }
@@ -5097,6 +5254,7 @@ export class BeatBoard {
     const ro = this.readOnly;
     const i = this.data.lanes.indexOf(l);
     const del = this.laneDeleteItems(id);
+    const seen = this.laneContent(id);
     const items: MenuItem[] = [
       {
         label: 'Upravit linku',
@@ -5118,7 +5276,7 @@ export class BeatBoard {
       { separator: true, label: '' },
       del
         ? { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, submenu: del }
-        : { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, action: () => this.dropLane(id, null) },
+        : { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, action: () => this.dropLane(id, null, seen) },
     ];
     // The lane's name is redrawn by most of the items: the board keeps the focus then (never the page).
     showContextMenu(x, y, items, { label: `Linka ${l.name || 'Linka'}`, fallbackFocus: this.host });
@@ -5201,15 +5359,16 @@ export class BeatBoard {
     parts.push(
       this.field(
         'Název',
-        this.textInput(
+        this.ofItem(this.textInput(
           l.name,
           (v) => {
             const x = live();
             if (x) x.name = stripInvisible(v);
           },
+          () => live()?.name,
           false,
           'bb-title-input',
-        ),
+        ), 'lanes', l, 'name'),
       ),
     );
     const colorRow = h('div', 'bb-row');

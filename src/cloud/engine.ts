@@ -28,7 +28,8 @@ import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
-import { insertRuns, newText, pushFormat, readSpans, unionFormat } from './textfmt';
+import { insertRuns, newText, placeNotes, pushFormat, readSpans, unionFormat } from './textfmt';
+import { charIds, type CharId, type CharRun, charRuns, convertAll, convertNotes, hasOrphans, leaveNote, type NoteContext, type NoteIndex, noteIndex, rehomeNotes, removeNote, settleOrphans } from './noterecords';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -158,7 +159,7 @@ function blockToMap(b: Block, spans?: readonly Span[]): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
   m.set('id', b.id);
   m.set('type', b.type);
-  // Formatting (#353) as attributes of the text.
+  // Formatting (#353) as attributes of the text (footnotes: `placeNotes` once it is in the document).
   m.set('text', newText(b.text, spans));
   if (b.synopsis) m.set('synopsis', b.synopsis);
   if (b.color) m.set('color', b.color);
@@ -176,6 +177,13 @@ function imgOf(v: unknown): Block['img'] {
   } catch {
     return undefined;
   }
+}
+
+/** The footnotes of a script (of the elements `of`): id -> text. */
+function notesOf(marks: ReadonlyMap<string, readonly Span[]>, of?: readonly Block[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const l of of ? of.map((b) => marks.get(b.id) ?? []) : marks.values()) for (const m of l) if (m.k === 'footnote' && m.n) out.set(m.n.id, m.n.text);
+  return out;
 }
 
 /** Id of an element of the script array; '' for anything that isn't a proper element (written by a faulty client). */
@@ -617,9 +625,16 @@ export class SyncEngine {
   private shadowText = new Map<string, string>();
   /**
    * Formatting of each element (#353) as the local editor last agreed with it (read or pushed), with the text it
-   * fits: only what the user changed against it is written, so a collaborator's formatting is never reverted.
+   * fits: only what the user changed against it is written, so a collaborator's formatting is never reverted. `r`: the
+   * ids of the characters of that text (a character is found by them whatever collaborators typed around it).
    */
-  private shadowFmt = new Map<string, { t: string; s: Span[] }>();
+  private shadowFmt = new Map<string, { t: string; s: Span[]; r?: readonly CharRun[] }>();
+  /** The footnotes the local project had when it last agreed with the document (#596): id -> text. */
+  private shadowNotes = new Map<string, string>();
+  /** Footnotes that left the local project with their paragraph, not deleted themselves (Zpět may bring them back). */
+  private awayNotes = new Map<string, string>();
+  /** Whether the last read found footnotes known only by their place (`settleOrphans`). */
+  private orphans = false;
   /** Type, synopsis and colour of each element as last read or pushed (#140: `differsFromRead`). */
   private shadowMeta = new Map<string, string>();
   /**
@@ -677,6 +692,7 @@ export class SyncEngine {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
       this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
+      if (p.textMarks?.some((m) => m.kind === 'footnote')) this.blocks.forEach((m) => placeNotes(m.get('text'), marks.get(blockId(m))));
       this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? []), ...notePictures(p.research?.notes)], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
         const [col, key] = splitKey(k);
@@ -737,6 +753,8 @@ export class SyncEngine {
     // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
     const seenIds = new Set<string>();
     const fmt = new Map<string, Span[]>();
+    const chars = new Map<string, readonly CharRun[]>();
+    const notes = noteIndex(this.doc);
     const blocks = this.blocks
       .toArray()
       .filter((m) => {
@@ -747,7 +765,9 @@ export class SyncEngine {
       })
       .map((m) => {
         const b = mapToBlock(m);
-        fmt.set(b.id, readSpans(m.get('text')));
+        const yt = m.get('text');
+        fmt.set(b.id, readSpans(yt, notes));
+        if (commit && yt instanceof Y.Text) chars.set(b.id, charRuns(yt));
         return b;
       });
 
@@ -948,7 +968,9 @@ export class SyncEngine {
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
     // The VALIDATED formatting (what the editor gets): over the limits the rest stays in the document untouched.
     const kept = groupMarks(result.textMarks);
-    this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [] }]));
+    this.shadowFmt = new Map(blocks.map((b) => [b.id, { t: b.text, s: kept.get(b.id) ?? [], r: chars.get(b.id) }]));
+    this.shadowNotes = notesOf(kept);
+    this.orphans = hasOrphans(notes);
     this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');
@@ -1077,6 +1099,7 @@ export class SyncEngine {
     const first = new Map<string, Y.Map<unknown>>();
     const dup: number[] = [];
     const renew: Y.Map<unknown>[] = [];
+    let index: NoteIndex | undefined;
     const unite: { yt: Y.Text; copy: Span[] }[] = [];
     const records = new Map<string, string>();
     arr.toArray().forEach((m, i) => {
@@ -1095,8 +1118,9 @@ export class SyncEngine {
       else if (a === b) {
         dup.push(i);
         const kt = kept.get('text');
-        const cs = readSpans((m as Y.Map<unknown>).get('text'));
-        if (kt instanceof Y.Text && !sameSpans(readSpans(kt), cs)) unite.push({ yt: kt, copy: cs });
+        index ??= noteIndex(this.doc);
+        const cs = readSpans((m as Y.Map<unknown>).get('text'), index);
+        if (kt instanceof Y.Text && !sameSpans(readSpans(kt, index), cs)) unite.push({ yt: kt, copy: cs });
       } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
@@ -1107,6 +1131,7 @@ export class SyncEngine {
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
+      for (const i of dup) rehomeNotes(arr.get(i).get('text'), first.get(blockId(arr.get(i)))?.get('text'));
       // Read again for each copy: a third copy sees what the second one brought.
       for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
@@ -1155,6 +1180,10 @@ export class SyncEngine {
    */
   pushBlocks(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>, alts?: () => readonly Alt[] | undefined) {
     const arr = this.blocks;
+    // Footnotes (#596): which the project had and has now, wherever in the script they are.
+    let nowNotes: Set<string> | undefined;
+    const removed = new Set<string>();
+    const ctx: NoteContext = { removed, known: new Map([...this.awayNotes, ...this.shadowNotes]), now: () => (nowNotes ??= new Set(notesOf(marks ?? new Map(), dom).keys())) };
     this.doc.transact((tr) => {
       // Image paragraphs new or changed here (#359, D-177): their pictures go with them.
       const fresh = dom.filter((b) => b.img && this.shadowMeta.get(b.id) !== metaOf(b));
@@ -1163,7 +1192,11 @@ export class SyncEngine {
       const since = tr.beforeState.get(this.doc.clientID) ?? 0;
       // An edit of a paragraph moved elsewhere, not merged there yet (#577): first, so this one continues it.
       if (paras?.waits()) paras.settle();
-      const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks) : { joins: [], added: new Set<string>() };
+      if (this.orphans && (order !== this.shadowOrder || dom.some((b) => this.shadowText.get(b.id) !== b.text))) {
+        settleOrphans(this.doc);
+        this.orphans = false;
+      }
+      const { joins, added } = order !== this.shadowOrder ? this.pushStructure(dom, marks, ctx) : { joins: [], added: new Set<string>() };
       const byId = new Map<string, Y.Map<unknown>>();
       for (const m of arr.toArray()) {
         const id = blockId(m);
@@ -1230,22 +1263,26 @@ export class SyncEngine {
               paras!.gone(m, b.id, thrown);
               if (there !== shadow) clashes.push(this.concurrent!.clash(m, b.id, 'text', b.text, there));
             }
+            let p = 0;
             if (thrown) {
               // (All of it, also a letter both have: no character of the old text stands in the new one.)
+              convertNotes(yt);
               yt.delete(0, yt.length);
               if (spans) insertRuns(yt, 0, b.text, spans);
               else if (b.text) yt.insert(0, b.text);
               paras!.back(b.id, yt);
-            } else applyLocalEdit(yt, shadow, b.text, spans);
+            } else p = applyLocalEdit(yt, shadow, b.text, spans);
+            this.moveChars(b, yt, shadow, p);
             this.shadowText.set(b.id, yt.toString());
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));
+            placeNotes(m.get('text'), spans, ctx);
             this.shadowText.set(b.id, b.text);
             if (spans) this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
           }
         }
-        if (spans) this.pushFmt(b, m.get('text'), spans);
+        if (spans) this.pushFmt(b, m.get('text'), spans, ctx);
       }
       for (const [g, id] of joins) paras!.joined(g, byId.get(id)?.get('text'), since);
       // The pictures the elements now show and the document lacks – in the same update as the reference.
@@ -1260,6 +1297,29 @@ export class SyncEngine {
       for (const done of clashes) done();
       this.concurrent?.marks(tr);
     }, LOCAL_ORIGIN);
+    if (!marks) return;
+    const now = notesOf(marks, dom);
+    for (const [id, text] of this.shadowNotes) {
+      if (now.has(id)) continue;
+      // (With its paragraph: also one a collaborator deleted, not read here yet – Zpět never brings that one back.)
+      if (removed.has(id)) this.awayNotes.delete(id);
+      else this.awayNotes.set(id, text);
+    }
+    for (const id of now.keys()) this.awayNotes.delete(id);
+    this.shadowNotes = now;
+  }
+
+  /** The ids of an element's characters after its text was edited here (`p` = where the shared text got what was typed). */
+  private moveChars(b: Block, yt: Y.Text, shadow: string, p: number) {
+    const was = this.shadowFmt.get(b.id);
+    if (!was) return;
+    if (yt.toString() === b.text) was.r = charRuns(yt);
+    else if (was.r && was.t === shadow) {
+      const d = textDiff(shadow, b.text);
+      const old = charIds(was.r);
+      const typed = charIds(charRuns(yt)).slice(p, p + d.newEnd - d.p);
+      was.r = [...old.slice(0, d.p), ...typed, ...old.slice(d.oldEnd)].map(([c, k]): CharRun => [c, k, 1]);
+    } else was.r = undefined;
   }
 
   /** Whether the document has `text` as an alternate of the paragraph. */
@@ -1278,16 +1338,25 @@ export class SyncEngine {
   }
 
   /** Writes what the user changed in the formatting of an element (#353) since the shadow. */
-  private pushFmt(b: Block, yt: unknown, spans: readonly Span[]) {
+  private pushFmt(b: Block, yt: unknown, spans: readonly Span[], ctx: NoteContext) {
     const was = this.shadowFmt.get(b.id);
-    this.shadowFmt.set(b.id, { t: b.text, s: [...spans] });
+    this.shadowFmt.set(b.id, { t: b.text, s: [...spans], r: was?.r });
     if (!was || !(yt instanceof Y.Text)) return;
     const base = shiftMarks(was.s, was.t, b.text);
-    if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text)) this.edited = true;
+    // A footnote whose character the user deleted goes with it (D-177): deleted for good, never on the next character (#596).
+    const left = new Set([...base, ...spans].map((m) => m.n?.id));
+    for (const m of was.s) if (m.k === 'footnote' && m.n && !left.has(m.n.id) && removeNote(yt, m.n, ctx)) this.edited = true;
+    if (!sameSpans(base, shiftMarks(spans, b.text, b.text)) && pushFormat(yt, base, spans, b.text, this.idsOf(was.r, b.text), ctx)) this.edited = true;
+  }
+
+  /** The ids of the characters of `text`, when they are known. */
+  private idsOf(runs: readonly CharRun[] | undefined, text: string): CharId[] | undefined {
+    const ids = runs && charIds(runs);
+    return ids?.length === text.length ? ids : undefined;
   }
 
   /** The paragraphs joined to a neighbour (its id) and the new ones are returned. */
-  private pushStructure(dom: Block[], marks?: ReadonlyMap<string, readonly Span[]>): { joins: [Gone, string][]; added: Set<string> } {
+  private pushStructure(dom: Block[], marks: ReadonlyMap<string, readonly Span[]> | undefined, ctx: NoteContext): { joins: [Gone, string][]; added: Set<string> } {
     const joins: [Gone, string][] = [];
     const added = new Set<string>();
     const paras = this.concurrent?.paras;
@@ -1324,6 +1393,8 @@ export class SyncEngine {
       }
       return undefined;
     };
+    convertAll(this.doc);
+    let index: NoteIndex | undefined;
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
@@ -1341,6 +1412,7 @@ export class SyncEngine {
         const synopsis = String(m.get('synopsis') ?? '');
         if (synopsis !== (this.shadowMeta.get(id)?.split('\u0000')[1] ?? synopsis)) paras.dropped(m, id, String(m.get('type') ?? ''), scene, synopsis, 'synopsis');
       }
+      for (const m of this.shadowFmt.get(id)?.s ?? []) if (m.k === 'footnote' && m.n && !ctx.now?.().has(m.n.id)) leaveNote(this.doc, m.n.id);
       arr.delete(i, 1);
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
@@ -1361,15 +1433,18 @@ export class SyncEngine {
         idx = prev + 1;
         ids.splice(idx, 0, b.id);
         added.add(b.id);
-        paras?.back(b.id, arr.get(idx).get('text'));
+        const yt = arr.get(idx).get('text');
+        placeNotes(yt, spans, ctx);
+        if (spans?.some((m) => m.k === 'footnote')) index = undefined; // they stand here now
+        paras?.back(b.id, yt);
         this.shadowText.set(b.id, b.text);
-        this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])] });
+        this.shadowFmt.set(b.id, { t: b.text, s: [...(spans ?? [])], r: yt instanceof Y.Text ? charRuns(yt) : undefined });
       } else if (!stays.has(n) || idx <= prev) {
         // (Only what really moved: a scene taken past others never writes those again, #577.)
         const old = arr.get(idx);
         const cur = mapToBlock(old);
         // Its formatting as the document has it (#353) – moving never loses it.
-        const curSpans = readSpans(old.get('text'));
+        const curSpans = readSpans(old.get('text'), (index ??= noteIndex(this.doc)));
         const g = paras?.gone(old, b.id);
         arr.delete(idx, 1);
         ids.splice(idx, 1);
@@ -1379,7 +1454,13 @@ export class SyncEngine {
         arr.insert(prev + 1, [blockToMap(cur, curSpans)]);
         idx = prev + 1;
         ids.splice(idx, 0, b.id);
-        if (g) paras!.placed(g, arr.get(idx).get('text'));
+        const yt = arr.get(idx).get('text');
+        // Its footnotes as the document has them: only their characters are new.
+        placeNotes(yt, curSpans, { known: notesOf(new Map([[b.id, curSpans]])) });
+        if (curSpans.some((m) => m.k === 'footnote')) index = undefined;
+        const had = this.shadowFmt.get(b.id);
+        if (had) had.r = yt instanceof Y.Text && cur.text === had.t ? charRuns(yt) : undefined;
+        if (g) paras!.placed(g, yt);
       }
       prev = idx;
     }
@@ -2033,9 +2114,11 @@ function writtenOver(was: string, now: string): boolean {
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the
- * same line meanwhile (shared text != shadow), positions are shifted past their edit.
+ * same line meanwhile (shared text != shadow), positions are shifted past their edit. Returns where
+ * the inserted text is.
  */
-export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?: readonly Span[]) {
+export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?: readonly Span[]): number {
+  convertNotes(yt);
   const L = textDiff(shadow, local);
   const shared = yt.toString();
   let p = L.p;
@@ -2056,4 +2139,5 @@ export function applyLocalEdit(yt: Y.Text, shadow: string, local: string, spans?
   // With the local formatting (#353): the inserted text gets exactly its own, never the neighbour's.
   if (ins && spans) insertRuns(yt, p, ins, sliceSpans(spans, L.p, L.newEnd));
   else if (ins) yt.insert(p, ins);
+  return p;
 }

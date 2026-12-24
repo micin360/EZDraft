@@ -60,7 +60,8 @@ export const commits: { writes: number; bytes: number; paths: string[] }[] = [];
 /**
  * Decides commit #n (from 1, counted while set): 'ok', 'network' (nothing written, connection error),
  * 'after' (written, then reported as a timeout), 'invalid', 'quota', 'denied' (the rules refuse it), 'hang' (neither confirmed nor
- * failed until `held.release()` – then written and confirmed: the SDK kept sending it).
+ * failed until `held.release()` – then written and confirmed: the SDK kept sending it), 'again' (a transaction: not
+ * written, the connection lost at `held.release()` – the SDK runs it again).
  */
 export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; n: number } = { fn: null, n: 0 };
 export const held: { release: () => void } = { release: () => undefined };
@@ -88,7 +89,7 @@ const wireSize = (d: Data) =>
   Object.entries(d).reduce((n, [k, x]) => n + strSize(k) + (isBytes(x) ? Math.ceil(valSize(x) / 3) * 4 : valSize(x)), 0);
 
 /** Checks a commit before it is applied; returns what happens after applying it. */
-function check(ops: Op[]): 'ok' | 'after' | 'hang' {
+function check(ops: Op[]): 'ok' | 'after' | 'hang' | 'again' {
   let how = 'ok';
   if (commitHook.fn) how = commitHook.fn(++commitHook.n, ops.map((o) => o.ref.path));
   if (how === 'network') throw fail('unavailable', 'Failed to get document because the client is offline.');
@@ -110,7 +111,7 @@ function check(ops: Op[]): 'ok' | 'after' | 'hang' {
     if (bytes > limits.commitBytes) throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
     commits.push({ writes: ops.length, bytes, paths: ops.map((o) => o.ref.path) });
   }
-  return how === 'after' || how === 'hang' ? how : 'ok';
+  return how === 'after' || how === 'hang' || how === 'again' ? how : 'ok';
 }
 
 const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void; err?: (e: unknown) => void }>();
@@ -146,6 +147,31 @@ export const txFail: { code: string | null } = { code: null };
 export const txGate: { p: Promise<void> | null } = { p: null };
 /** Runs once between a transaction's reads and its commit (another writer). */
 export const txBetween: { fn: (() => void) | null } = { fn: null };
+/**
+ * How the server behaves (#597): 'refuse' = the daily limit (429), 'silent' = no answer until `answer()` – a
+ * commit already sent is then written, whether or not anybody still waits for it. As in the SDK, a read that gets no
+ * answer gives `memory` (what the device remembers) or `unavailable`; it never says `resource-exhausted`.
+ */
+export const net: { how: 'ok' | 'refuse' | 'silent' } = { how: 'ok' };
+export const memory = new Map<string, Data>();
+let unanswered: (() => void)[] = [];
+export const answer = () => {
+  net.how = 'ok';
+  for (const go of unanswered.splice(0)) go();
+};
+const server = async (code = 'unavailable') => {
+  if (net.how === 'refuse') throw fail(code, 'Quota exceeded.');
+  while (net.how === 'silent') await new Promise<void>((r) => unanswered.push(r));
+};
+const remembered = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => memory.get(path) ?? {}, exists: () => memory.has(path), metadata: { fromCache: true } });
+/** Single documents (getDoc) are answered only after this. */
+export const docGate: { p: Promise<void> | null } = { p: null };
+/** Queries followed until the server answers them (the account's lists). */
+export const asking = new Set<object>();
+/** How many times such a list was asked for (answered or not). */
+export const asked = { n: 0 };
+/** Runs after each document a transaction reads. */
+export const afterTxGet: { fn: ((path: string) => void) | null } = { fn: null };
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
@@ -224,7 +250,14 @@ const F = {
   where: (f: string, op: string, v: unknown): Where => ({ f, op, v }),
   query: (c: Col, w: Where, _limit?: unknown): Col => ({ col: c.col, where: w }),
   limit: (n: number) => ({ limit: n }),
+  getDocFromCache: async (r: Ref) => {
+    if (!memory.has(r.path)) throw fail('unavailable', 'Failed to get document from cache.');
+    return remembered(r.path);
+  },
   getDoc: async (r: Ref) => {
+    if (net.how === 'refuse' && memory.has(r.path)) return remembered(r.path);
+    await server();
+    await docGate.p;
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
@@ -234,11 +267,14 @@ const F = {
     const hook = afterGetFromServer.fn;
     afterGetFromServer.fn = null;
     hook?.();
+    await server();
+    if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },
   getDocsFromServer: async (q: Col) => F.getDocs(q),
   getDocs: async (q: Col) => {
+    await server();
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
     if (oldRules.on && (q.where?.f === 'joined' || q.col === 'invites')) throw fail('permission-denied', 'Missing or insufficient permissions.');
@@ -254,6 +290,23 @@ const F = {
       docListened.push(c.path);
       setTimeout(() => docListeners.has(d) && tellDoc(d), 0);
       return () => void docListeners.delete(d);
+    }
+    if (c.where && !c.col.includes('/')) {
+      // A list of the account: the device's memory at once, then the server's answer.
+      const me = {};
+      asked.n++;
+      asking.add(me);
+      const on = b as (s: unknown) => void;
+      const ask = async () => {
+        const mine = [...memory.keys()].filter((k) => parent(k) === c.col && matches(memory.get(k)!, c.where)).map(remembered);
+        if (mine.length && asking.has(me)) on({ docs: mine, metadata: { fromCache: true } });
+        await server('resource-exhausted');
+        if (!asking.has(me)) return;
+        const s = await F.getDocs(c);
+        if (asking.has(me)) on({ ...s, metadata: { fromCache: false } });
+      };
+      setTimeout(() => void ask().catch((x) => asking.delete(me) && (e as (e: unknown) => void)?.(x)), 0);
+      return () => void asking.delete(me);
     }
     const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void, err: (typeof a === 'function' ? b : e) as ((e: unknown) => void) | undefined };
     listeners.add(l);
@@ -286,11 +339,18 @@ const F = {
     // A document read here and changed before the commit: refused, the function runs again (at most 5 times).
     const seen = new Map<string, Data | undefined>();
     const r = await fn({
-      get: async (x: Ref) => (seen.set(x.path, store.get(x.path)), snap(x.path)),
+      get: async (x: Ref) => {
+        await server('resource-exhausted');
+        seen.set(x.path, store.get(x.path));
+        const s = snap(x.path);
+        afterTxGet.fn?.(x.path);
+        return s;
+      },
       update: (x: Ref, d: Data) => void ops.push({ op: 'update', ref: x, d }),
       set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
       delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
     });
+    await server('resource-exhausted');
     const between = txBetween.fn;
     txBetween.fn = null;
     between?.();
@@ -298,12 +358,29 @@ const F = {
       if (attempt >= 5) throw fail('aborted', 'The transaction was aborted.');
       return F.runTransaction(_db, fn, attempt + 1);
     }
+    // Written without reading (#597): decided by `commitHook` like a batch.
+    if ([...seen.values()].every((d) => d === undefined) && ops.length) {
+      if (ops.some((o) => o.op === 'delete' && /^(projects|teams)\/[^/]+$/.test(o.ref.path))) await gates.deleteDoc;
+      const how = check(ops);
+      if (how === 'hang' || how === 'again') await new Promise<void>((r) => (held.release = r));
+      if (how === 'again') return F.runTransaction(_db, fn, attempt + 1);
+      apply(ops);
+      if (how === 'after') throw new Error('network timeout – server did not confirm the write');
+      return r;
+    }
     apply(ops);
     return r;
   },
-  setDoc: async (r: Ref, d: Data) => apply([{ op: 'set', ref: r, d }]),
-  updateDoc: async (r: Ref, d: Data) => apply([{ op: 'update', ref: r, d }]),
+  setDoc: async (r: Ref, d: Data) => {
+    if (net.how !== 'ok') await server('resource-exhausted');
+    apply([{ op: 'set', ref: r, d }]);
+  },
+  updateDoc: async (r: Ref, d: Data) => {
+    if (net.how !== 'ok') await server('resource-exhausted');
+    apply([{ op: 'update', ref: r, d }]);
+  },
   deleteDoc: async (r: Ref) => {
+    await server('resource-exhausted');
     await gates.deleteDoc;
     apply([{ op: 'delete', ref: r }]);
   },

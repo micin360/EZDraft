@@ -739,14 +739,58 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     for (const f of swap) change(a.e, f);
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('only a footnote × swapped for an alternate'), [JSON.stringify(p.alts).includes('dvora') || places(p, 'dvora').length > 0, all2(a, b)], [true, true]);
+    eq(n('only a footnote × swapped for an alternate'), [JSON.stringify([p.alts, p.textMarks]).split('dvora').length - 1, recs(p), all2(a, b)], [1, [], true]);
   }
   {
     const { a, b } = pair(ca, cb);
     fmtPush(b.e, { a2: [foot] });
     change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
     converge(a.e, b.e);
-    eq(n('only a footnote × written over'), [places(a.e.read(base()), 'dvora'), all2(a, b)], [['deleted footnote n1 text'], true]);
+    eq(n('only a footnote × written over: it stays in the paragraph'), [JSON.stringify(a.e.read(base()).textMarks).includes('dvora'), recs(a.e.read(base())), all2(a, b)], [true, [], true]);
+  }
+  // A footnote goes with its own character wherever its paragraph goes (#596).
+  {
+    const note = (s: number): Span => ({ s, e: s + 1, k: 'footnote', n: { id: 'n1', text: 'Okno do dvora' } });
+    const typed = (p: Project) => void (blk(p, 'a2').text = 'Jde pomalu k oknu.');
+    const at = (p: Project) => {
+      const m = (p.textMarks ?? []).filter((x) => x.kind === 'footnote');
+      return m.map((x) => `${x.blockId} ${blk(p, x.blockId).text.slice(0, x.end)}`);
+    };
+    const up = (p: Project) => p.blocks.unshift(...p.blocks.splice(2, 1));
+    const cases: [string, number, ((p: Project) => void) | undefined, (p: Project) => void, string][] = [
+      ['moved', 2, undefined, up, 'a2 Jde'],
+      ['moved, words typed before it', 9, typed, up, 'a2 Jde pomalu'],
+      ['moved, on a word typed', 5, typed, up, 'a2 Jde po'],
+      ['joined to the one before', 2, undefined, (p) => ((blk(p, 'a1').text += ' Jde k oknu.'), drop(p, 'a2')), 'a1 Petr vstane z postele. Jde'],
+      ['split before it', 8, undefined, (p) => ((blk(p, 'a2').text = 'Jde'), p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: 'k oknu.' })), 'n1 k okn'],
+    ];
+    for (const [name, i, edit, away, exp] of cases) {
+      const { a, b } = pair(ca, cb);
+      fmtPush(b.e, { a2: [note(i)] }, edit);
+      change(a.e, away);
+      send(a.e, b.e);
+      b.e.read(base());
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      eq(n(`a footnote × ${name}`), [at(p), recs(p), all2(a, b)], [[exp], [], true]);
+    }
+    for (const [name, i, edit] of [['stash', 2, undefined], ['stash, on a word typed', 5, typed]] as [string, number, ((p: Project) => void) | undefined][]) {
+      const { a, b } = pair(ca, cb);
+      fmtPush(b.e, { a2: [note(i)] }, edit);
+      change(a.e, (p) => stash(p, 'a2'));
+      converge(a.e, b.e);
+      const p = a.e.read(base());
+      const x = p.stash?.paras[0] as { text: string; fm?: Span[] } | undefined;
+      eq(n(`a footnote × ${name}`), [x?.fm?.filter((m) => m.k === 'footnote').map((m) => [m.s, m.n?.text]), recs(p), all2(a, b)], [[[i, 'Okno do dvora']], [], true]);
+    }
+    // Deleted by someone who saw it: it doesn't come back.
+    const { a, b } = pair(ca, cb);
+    fmtPush(b.e, { a2: [note(2)] });
+    change(a.e, up);
+    converge(a.e, b.e);
+    fmtPush(a.e, {});
+    converge(a.e, b.e);
+    eq(n('a footnote put in, then deleted'), [at(b.e.read(base())), all2(a, b)], [[], true]);
   }
   {
     const { a, b } = pair(ca, cb);

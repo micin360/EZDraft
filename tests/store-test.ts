@@ -7427,6 +7427,25 @@ eq('no network request was made', network, 0);
     log.push('before');
     delete open.share;
   });
+  // #584 (D-204): the window gets its own file – a colleague's project is the user's own from then on; cancelled, failed
+  // or another project opened meanwhile: nothing changes
+  {
+    const { saveAsStep } = await import('../src/opening');
+    const openWas = open;
+    const did: string[] = [];
+    const step = (save: () => Promise<boolean>, still = () => true) => saveAsStep({ save, still, locKey: () => store.locKey, ownFile: () => void did.push('own'), downloaded: () => void did.push('download') });
+    store.set({ kind: 'memory' }, 'Od kolegy');
+    store.pickFolder = async () => null;
+    const no = await step(() => store.saveAsLocal());
+    store.pickFolder = async () => { throw new Error('dialog selhal'); };
+    const failed = await step(() => store.saveAsLocal()).catch(() => 'chyba');
+    store.pickFolder = async () => ROOT;
+    eq('#584 desktop: Uložit jako cancelled or failed – nothing changes', [no, failed, store.locKey, did], [false, 'chyba', null, []]);
+    const yes = await step(() => store.saveAsLocal());
+    eq('#584 desktop: saved – the window has its own file', [yes, store.locKey?.startsWith('local:'), did], [true, true, ['own']]);
+    eq('#584: another project opened while saving – nothing changes', [await step(async () => true, () => false), did], [false, ['own']]);
+    open = openWas;
+  }
   store.pickFolder = realPick;
   const copy = [...files.entries()].find(([k]) => k.includes('Alfa (') || (k !== pathOf('Alfa') && k.endsWith('/Alfa.aidraft.json') && k.startsWith(ROOT)));
   eq('G4 #229 Save as: `before` after the folder, the copy without the sharing', [ok, log, !!copy, copy ? copy[1].includes('kolegaPid') : null], [true, ['pick', 'pick', 'before'], true, false]);

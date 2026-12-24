@@ -2,6 +2,8 @@
  * Czech texts for Firebase Auth errors (D-183) – by the error code only, never the server's English
  * message; never telling whether an e-mail has an account. No Firebase here (tested in Node).
  */
+import { partErrText } from '../lazypart';
+
 export const codeOf = (e: unknown): string => {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : '';
@@ -43,6 +45,6 @@ export function authErrorText(e: unknown): string {
     case 'auth/account-exists-with-different-credential':
       return 'K tomuto e-mailu už patří účet s jiným způsobem přihlášení – přihlaste se tak, jak jste účet založili.';
     default:
-      return e instanceof Error && !codeOf(e) ? e.message : 'Akce se nezdařila. Zkuste to prosím znovu.';
+      return partErrText(e) ?? (e instanceof Error && !codeOf(e) ? e.message : 'Akce se nezdařila. Zkuste to prosím znovu.');
   }
 }

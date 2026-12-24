@@ -1,13 +1,42 @@
 /** Discussion thread (used on beats and ScriptNotes). Comments are signed with the writer's name. */
 import { Comment, uid } from './types';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { typingTarget } from './focusreturn';
 import { stripInvisible } from './shorttext';
 
 export interface ThreadOptions {
   comments: Comment[];
   onChange(): void;
   placeholder?: string;
+  /**
+   * What the thread belongs to (a note, a card): a comment being written is kept under it, so a redraw of the
+   * list around it (a collaborator's change – #572) never takes the text away.
+   */
+  draftKey?: string;
 }
+
+/**
+ * The comments being written whose item (`draftKey`) is gone and that nobody writes in now: taken out, for
+ * „Konflikty sloučení“ (#572).
+ */
+export function goneDrafts(there: (key: string) => boolean): { key: string; text: string }[] {
+  const at = typingTarget()?.closest<HTMLElement>('.thread-form')?.dataset.draft;
+  const out: { key: string; text: string }[] = [];
+  for (const [key, d] of [...drafts]) {
+    if (key === at || there(key)) continue;
+    drafts.delete(key);
+    // Its form may stay on the screen (a deleted card's inspector): handed over once, never sent again.
+    for (const f of document.querySelectorAll<HTMLElement>('.thread-form')) if (f.dataset.draft === key) f.querySelector('textarea')!.value = '';
+    if (d.text.trim()) out.push({ key, text: d.text });
+  }
+  return out;
+}
+
+/** Comments being written and not sent yet, by `draftKey` (this window only). */
+const drafts = new Map<string, { text: string; name: string }>();
+
+/** Another project: its notes and cards may have the same ids (a copy) – nothing written in the previous one. */
+export const clearDrafts = () => drafts.clear();
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -39,6 +68,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   }
 
   const form = el('form', 'thread-form');
+  form.dataset.together = form.dataset.key = 'thread-form'; // the name, the text and the button (livefield.ts)
   let nameInput: HTMLInputElement | null = null;
   if (!getAuthor()) {
     nameInput = el('input', 'thread-name');
@@ -54,6 +84,23 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   send.type = 'submit';
   form.append(ta, send);
 
+  const key = opts.draftKey;
+  if (key) {
+    form.dataset.draft = key;
+    const d = drafts.get(key);
+    if (d) {
+      ta.value = d.text;
+      if (nameInput) nameInput.value = d.name;
+    }
+    const keep = () => {
+      const now = { text: ta.value, name: nameInput?.value ?? '' };
+      if (now.text || now.name) drafts.set(key, now);
+      else drafts.delete(key);
+    };
+    ta.addEventListener('input', keep);
+    nameInput?.addEventListener('input', keep);
+  }
+
   const submit = () => {
     const text = stripInvisible(ta.value).trim(); // D-120: line breaks kept
     if (!text) return ta.focus();
@@ -61,6 +108,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
       if (!nameInput.value.trim()) return nameInput.focus();
       setAuthor(nameInput.value);
     }
+    if (key) drafts.delete(key);
     opts.comments.push({ id: uid(), author: getAuthor(), text, created: nowIso() });
     opts.onChange();
     renderThread(host, opts);
