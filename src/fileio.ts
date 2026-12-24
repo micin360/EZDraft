@@ -214,6 +214,7 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = busy = true;
+    const from = document.activeElement; // (Safari doesn't focus a clicked button)
     try {
       const r = await prepare();
       if (typeof r === 'string') {
@@ -230,7 +231,7 @@ export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepa
       a.className = btn.className || 'btn';
       // (Something else used meanwhile keeps the focus.)
       const f = document.activeElement;
-      const free = !f || f === document.body || f === btn;
+      const free = !f || f === document.body || f === btn || f === from;
       btn.replaceWith(a);
       link = a;
       if (free) a.focus();

@@ -22,7 +22,6 @@ for (const id of ['account', 'presence', 'cloud-status']) {
   document.body.append(e);
 }
 const { newProject } = await import('../src/types');
-const { connectivity } = await import('../src/local/connectivity');
 const { CloudController } = await import('../src/cloud/controller');
 
 type User = { uid: string; displayName: null; email: string; photoURL: null; emailVerified: boolean; providerData: { providerId: string }[]; getIdTokenResult(): Promise<{ signInProvider: string }> };
@@ -532,8 +531,8 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   const w = await started();
   await noted('aidraft.settings');
   localStorage.setItem(KEY, '1');
-  connectivity.report(false);
-  connectivity.report(true);
+  window.dispatchEvent(new Event('offline'));
+  window.dispatchEvent(new Event('online'));
   localStorage.removeItem(KEY);
   await noted(); // (a sign-out: the note is gone)
   eq('#672 nobody signed in anywhere: Firebase isn’t asked', [asked, w.user, label()], [0, null, '☁ Přihlásit se']);
@@ -547,10 +546,10 @@ eq('… another account while it is being sent: done, it stays, said', [said('ac
   offline = false;
   await noted('aidraft.settings');
   eq('#672 … nothing else in the storage makes it ask again', asked, 1);
-  connectivity.report(false);
+  window.dispatchEvent(new Event('offline'));
   await wait();
   eq('#672 … nor the connection lost', asked, 1);
-  connectivity.report(true); // the connection is back
+  window.dispatchEvent(new Event('online')); // the connection is back
   await wait();
   eq('#672 signed in in another window: taken over here', [asked, w.user?.uid, label()?.startsWith('b@example.com')], [2, 'u-b', true]);
   await noted();
