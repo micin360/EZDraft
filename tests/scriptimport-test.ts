@@ -210,7 +210,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a cue with a number on top of the pages stays', pageFurniture(many((n) => [`${n + 2}.`, `VOJÁK ${nos[n]}`, 'Stát!', 'x', 'y', 'z', 'u', 'v']).map((p) => p.map((text, i) => ({ text, gap: i === 1 })))).slice(1).map((s) => [...s]), Array(5).fill([0]));
   eq('parts of a play stay', [f(...many((n) => ['INT. x', `SCÉNA ${n + 1}`, 'a', 'b', 'c'])), f(...many((n) => [`${n + 1}. OBRAZ`, 'a', 'b', 'c', 'd'])), f(...many((n) => [`ACT ${n + 1}`, 'a', 'b', 'c', 'd']))].flat().every((s) => !s.length), true);
   eq('a transition at the edge of every page stays', pageFurniture(many(() => ['CUT TO:', 'INT. MLÝN', 'x', 'y', 'z', 'u', 'v', 'STŘIH NA:']).map((p) => p.map((text) => ({ text, gap: true })))).every((s) => !s.size), true);
-  eq('a sentence about revisions stays, a header said once goes', f(['INT. MLÝN - DEN'], ['Olga ukládá tři revize ze 3. 12. do stolu.', 'x'], ['Blue Rev. (12/20/26)', 'x'], ['Modrá revize 20. 12.', 'x'], ['NÁPIS: REVIZE 12. 3. 1984', 'x']), [[], [], [0], [0], []]);
+  eq('a sentence about revisions stays, a header said once goes', f(['INT. MLÝN - DEN'], ['Olga ukládá tři revize ze 3. 12. do stolu.', 'a'], ['Blue Rev. (12/20/26)', 'b'], ['Modrá revize 20. 12.', 'c'], ['NÁPIS: REVIZE 12. 3. 1984', 'd']), [[], [], [0], [0], []]);
   eq('„5 CONTINUED: 5“ is no page number: the one under it goes', f(['INT. MLÝN'], ['5 CONTINUED: 5', '2.', 'x']), [[], [1]]);
   eq('a page number with a letter, a range of pages', f(['INT. MLÝN'], ['7A.', 'x'], ['11-12.', 'x'], ['A7.', 'x']), [[], [0], [0], [0]]);
   eq('the title page keeps its title', f(...[['Starý mlýn', 'Olga Malá', 'Blue Revision 3/4/98']], ...many(() => ['Starý mlýn', 'x', 'y', 'z', 'u'])), [[], ...Array(6).fill([0])]);
