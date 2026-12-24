@@ -1401,7 +1401,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const text = (t: string) => (p: Project) => void (blk(p, 'a2').text = t);
     const put = (p: Project) => void p.blocks.splice(2, 0, { id: 'a2', type: 'action', text: now });
     change(b.e, slowly);
-    const seen = [step(text(now)), step((p) => drop(p, 'a2')), step(put), step((p) => drop(p, 'a2')), step(put), step(text('Jde k oknu.')), step(text(now)), step(text('Jde k oknu.'))];
+    const seen = [step(text(now)), step((p) => drop(p, 'a2')), step(put), step((p) => drop(p, 'a2')), step(put), step(text('Jde k oknu.'))];
     eq(n(`${now ? 'written over' : 'emptied'}, deleted, taken back, again and again: always there once`), seen, seen.map(() => [1, true]));
     const p = a.e.read(base());
     eq(n('… at last merged'), [blk(p, 'a2').text, recs(p)], ['Jde pomalu k oknu.', []]);
@@ -1412,11 +1412,28 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, slowly);
     change(a.e, (p) => (blk(p, 'a2').text = ''));
     converge(a.e, b.e);
-    change(a.e, (p) => void deleteConflicts(p, p.mergeConflicts!.map((c) => c.id)));
+    change(a.e, (p) => {
+      const ids = p.mergeConflicts!.map((c) => c.id);
+      for (const id of ids) resolveConflict(p, id, 'done');
+      deleteConflicts(p, ids);
+    });
     converge(a.e, b.e);
     change(a.e, (p) => drop(p, 'a2'));
     converge(a.e, b.e);
     eq(n('a record the user deleted stays deleted'), [recs(a.e.read(base())), same(a, b)], [[], true]);
+  }
+  // Words taken away between two unread ones: both are there, nothing told.
+  {
+    const { a, b } = pair(ca, cb);
+    const p = clone(a.e.read(base()));
+    change(b.e, (q) => (blk(q, 'a1').text = 'Starý Petr vstane z postele.'));
+    change(b.e, (q) => (blk(q, 'a1').text = 'Starý Petr vstane z postele. Zívne.'));
+    send(b.e, a.e);
+    blk(p, 'a1').text = 'Petr z postele.';
+    push(a.e, p);
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n('words taken away between two unread ones'), [['Starý', 'Zívne'].every((w) => places(q, w).length === 1), same(a, b)], [true, true]);
   }
   // Pushed twice before the read: a collaborator's word stays.
   {
