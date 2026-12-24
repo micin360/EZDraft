@@ -184,7 +184,7 @@ for (const how of [null, 'throw'] as const) {
   const before = JSON.stringify(main.branches);
   onPrompt = () => ((refused = true), 'Pozdní');
   await view.create();
-  eq('#575: read-only while asking for the name – no branch made', JSON.stringify(main.branches), before);
+  eq('#575: read-only while asking for the name – no branch made, said why', [JSON.stringify(main.branches), said.at(-1)], [before, 'Projekt je teď jen pro čtení – nic se nezměnilo.']);
   refused = false;
   onPrompt = null;
 }

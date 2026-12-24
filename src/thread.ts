@@ -50,6 +50,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   }
 
   const form = el('form', 'thread-form');
+  form.dataset.together = form.dataset.key = 'thread-form'; // the name, the text and the button (livefield.ts)
   let nameInput: HTMLInputElement | null = null;
   if (!getAuthor()) {
     nameInput = el('input', 'thread-name');

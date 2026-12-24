@@ -21,7 +21,7 @@ import { plural, pluralForm } from './workspacestatus';
 import { CanvasView, cardsAcc, cardsDone, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { typingTarget } from './focusreturn';
-import { followProject, keepWith, redrawAround, syncActive } from './livefield';
+import { followProject, keepWith, keptPart, redrawAround, syncActive } from './livefield';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -3014,7 +3014,7 @@ export class BeatBoard {
     }
     // Its item is gone: what is written there stays on the screen (#571).
     if (!this.selected()) return;
-    const field = a.closest<HTMLElement>('input, textarea, select');
+    const field = keptPart(a);
     if (field) syncActive(this.inspector);
     const live = this.insBody;
     const scroll = live.scrollTop;
@@ -3421,10 +3421,19 @@ export class BeatBoard {
       const have = new Set(scenesOfBeat(this.data, b));
       // A choice and a button (as for links): arrow keys on a closed select fire `change` on Windows.
       const pick = h('div', 'bb-link-add');
+      pick.dataset.together = pick.dataset.key = 'add-scene';
       const add = h('select', 'bb-field');
       add.setAttribute('aria-label', 'Další scéna ke kartičce');
-      add.append(new Option('— vyberte scénu —', ''));
-      for (const s of this.ctx.scenes) if (!have.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+      const fill = () => {
+        const was = add.value;
+        const now = this.beat(beatId);
+        const taken = now ? new Set(scenesOfBeat(this.data, now)) : have;
+        add.replaceChildren(new Option('— vyberte scénu —', ''));
+        for (const s of this.ctx.scenes) if (!taken.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+        add.value = [...add.options].some((o) => o.value === was) ? was : '';
+      };
+      fill();
+      add.addEventListener('focus', fill); // kept while all around it was drawn again: the scenes there are now
       const ok = btn('btn small-btn', '+ Další scéna');
       const full = more.length >= SCENE_LIST_MAX;
       add.disabled = ok.disabled = locked || full || add.options.length <= 1;
@@ -4501,18 +4510,22 @@ export class BeatBoard {
     if (!ro) {
       // Adding by choosing – also with the keyboard and a screen reader (D-111).
       const add = h('div', 'bb-link-add');
+      add.dataset.together = add.dataset.key = 'add-link';
       const kind = h('select', 'bb-field');
       kind.setAttribute('aria-label', 'Druh nové vazby');
       kind.append(new Option('Vede k (následek)', 'cause'), new Option('Připravuje (vyplacení)', 'setup'));
       const to = h('select', 'bb-field');
       to.setAttribute('aria-label', 'Kartička na druhém konci');
       const fill = () => {
+        const was = to.value;
         to.replaceChildren(new Option('— vyberte kartičku —', ''));
         if (kind.value === 'setup') to.append(new Option('(zatím bez vyplacení)', '*'));
         for (const x of this.data.beats) if (x.id !== beatId) to.append(new Option(x.title || 'Bez názvu', x.id));
+        to.value = [...to.options].some((o) => o.value === was) ? was : '';
       };
       fill();
       kind.addEventListener('change', fill);
+      to.addEventListener('focus', fill); // kept while all around it was drawn again: the cards there are now
       const ok = btn('btn small-btn', 'Přidat vazbu');
       kind.disabled = to.disabled = ok.disabled = locked;
       if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
@@ -5126,7 +5139,10 @@ export class BeatBoard {
   private dropLane(id: string, moveTo: string | null, seen?: Map<string, string>) {
     if (!moveTo && seen && [...this.laneContent(id)].some(([b, was]) => seen.get(b) !== was)) return this.showNotice('Kolega mezitím změnil obsah této linky – nic se nesmazalo. Zkuste to znovu.');
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
-    if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
+    if (this.readOnly) return;
+    if (!this.lane(id)) return this.showNotice('Linku mezitím smazal kolega.');
+    if (moveTo && !this.lane(moveTo)) return this.showNotice('Cílovou linku mezitím smazal kolega – nic se nesmazalo. Zkuste to znovu.');
+    if (this.data.lanes.length <= 1 || moveTo === id) return;
     this.record();
     // Its cards placed by hand on the canvas go with them into the target's band, as with a new line
     // (D-102 (a)); never while the canvas is locked (D-090).

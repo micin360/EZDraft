@@ -87,6 +87,13 @@ export function keepWith(field: Element, ...els: Element[]): void {
   kits.set(field, els);
 }
 
+/**
+ * What stays when all else is drawn again: the field with the focus, or the whole group it is a part of
+ * (`data-together` – choices and the button that uses them, a comment with its name: one is no good without
+ * the others). null = nothing is being written.
+ */
+export const keptPart = (active: Element): HTMLElement | null => active.closest<HTMLElement>('[data-together]') ?? active.closest<HTMLElement>('input, textarea, select');
+
 /** How a field is found again in the new drawing: its key, else its kind and its label. */
 const signOf = (el: Element): string => {
   const d = (el as HTMLElement).dataset ?? {};

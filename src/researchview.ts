@@ -62,7 +62,7 @@ import { researchDocs, bibliographyText } from './researchreport';
 import { textCiteCounts, textCiteUsage } from './textrefs';
 import { printPages } from './printpages';
 import { baseName, fileSize, isTauri, notify, saveTextFile } from './fileio';
-import { askDelete, goesOn } from './askdelete';
+import { askDelete, goesOn, NOW_READONLY } from './askdelete';
 import { chooseAction } from './promptdialog';
 import { withoutMarkers } from './conflicts';
 import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
@@ -998,7 +998,7 @@ export class ResearchView {
       if (!choice) return;
       mode = choice as DuplicateMode;
     }
-    if (this.host.readOnly()) return;
+    if (this.host.readOnly()) return void this.host.say(NOW_READONLY);
     let summary = '';
     this.edit((p) => (summary = importSummaryText(applyImport(p, parsed, mode))));
     this.tab = 'refs';

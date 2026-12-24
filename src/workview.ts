@@ -211,7 +211,7 @@ export class WorkView {
     // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
     const active = typingTarget() as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
-    const stays = !force && field && (this.writing(field) || field.dataset.key === 'new-task') ? field : null;
+    const stays = !force && field && (this.writing(field) || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
     const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();

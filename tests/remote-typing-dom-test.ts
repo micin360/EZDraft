@@ -14,9 +14,11 @@ import type { Project } from '../src/types';
   o.selected = selected;
   return o;
 };
-const { newProject } = await import('../src/types');
+const { newProject, BEAT_COLORS } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
 const { applySharedBoard, newBeat } = await import('../src/story');
+const { linksOfBeat } = await import('../src/links');
+const { moreScenes } = await import('../src/beatscenes');
 const { newItem } = await import('../src/budget');
 const { newEntity } = await import('../src/bible');
 const { addShot } = await import('../src/shots');
@@ -285,10 +287,11 @@ const div = () => document.body.appendChild(document.createElement('div'));
   for (const text of ['U1', 'U2', 'U3']) addTask(w, { text, by: '' });
   const id = (text: string) => p.work!.tasks.find((t) => t.text.startsWith(text))!.id;
   const [u1, u2, u3] = [id('U1'), id('U2'), id('U3')];
+  let lockedWhy: string | null = null;
   const v = new WorkView({
     project: () => p,
     ui: { work: () => p.work!, me: () => null, people: () => [], askName: async () => null, setMyName: () => {}, addSuggested: () => false, manageStatuses: () => {} },
-    locked: () => null,
+    locked: () => lockedWhy,
     edit: (f) => !!editWork(p, f),
     undo: () => {},
     redo: () => {},
@@ -359,6 +362,15 @@ const div = () => document.body.appendChild(document.createElement('div'));
   eq('Úkoly: the text of a deleted task is not taken away while written', [gone.isConnected, gone.value], [true, 'U3 y']);
   await leave(gone);
   eq('… drawn after it', f(`text-${u3}`), null);
+  // Read-only meanwhile: „Nový úkol“ can't be written in any more; what was written is there when it may be again.
+  f('new-task').focus();
+  type(f('new-task'), 'nedopsaný');
+  lockedWhy = 'Projekt je jen pro čtení.';
+  v.refresh();
+  const off = [f('new-task').disabled, f('new-task').value];
+  lockedWhy = null;
+  v.refresh();
+  eq('Úkoly: read-only meanwhile – „Nový úkol“ is off, its text stays', [...off, f('new-task').disabled, f('new-task').value], [true, 'nedopsaný', false, 'nedopsaný']);
   v.dlg.close();
 }
 
@@ -785,6 +797,8 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   const area = f<HTMLTextAreaElement>('.bb-area');
   swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
   eq('Beat Board: a text stood in follows once left and entered', area.value, 'Popis A + B');
+  area.blur();
+  area.focus();
   swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A2'));
   const stood = [area.value];
   swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.text = 'Popis A + B'));
@@ -806,6 +820,51 @@ const { followProject, movedCaret, syncActive } = await import('../src/livefield
   len.focus();
   await enter(f<HTMLInputElement>('.bb-title-input'));
   eq('Beat Board: a card\'s title, text and length go on from the collaborator\'s', [b().title, b().text, len.value], ['Karta A + B', 'Popis A + B', '7']);
+  // Choices and the button that uses them stay together: a new link, a further scene, a comment with its name (#572).
+  const other = newBeat(p.beatBoard, 'lane1', 20, { title: 'Druhá' }).id;
+  p.beatBoard.beats.find((x) => x.id === id)!.sceneId = 's1';
+  p.blocks.push({ id: 's2', type: 'scene', text: 'EXT. LES - NOC' });
+  board.setContext({ ...(board as unknown as { ctx: Parameters<typeof board.setContext>[0] }).ctx, scenes: scenes() });
+  setAuthor('');
+  board.setVisible(true);
+  await settle();
+  const color = (c: string) => swap((q) => (q.beatBoard.beats.find((x) => x.id === id)!.color = c));
+  const swatch = () => host.querySelector('.bb-inspector .bb-swatches [aria-pressed="true"]')?.getAttribute('aria-label') ?? '';
+  const choice = (label: string) => f<HTMLSelectElement>(`select[aria-label="${label}"]`);
+  const press = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('.bb-inspector button')].find((x) => x.textContent === text)!;
+  const [kind, to] = [choice('Druh nové vazby'), choice('Kartička na druhém konci')];
+  kind.value = 'setup';
+  kind.dispatchEvent(new Event('change'));
+  to.focus();
+  to.value = other;
+  const before = swatch();
+  color(BEAT_COLORS[0]);
+  eq('Beat Board: a link being chosen stays, all around it is drawn', [choice('Druh nové vazby').value, choice('Kartička na druhém konci').value, swatch() !== before], ['setup', other, true]);
+  press('Přidat vazbu').focus();
+  color(BEAT_COLORS[1]);
+  eq('… with the focus on its button too', [choice('Druh nové vazby').value, choice('Kartička na druhém konci').value, document.activeElement === press('Přidat vazbu')], ['setup', other, true]);
+  swap((q) => void newBeat(q.beatBoard, 'lane1', 30, { title: 'Třetí od A' }));
+  to.focus();
+  eq('… a colleague\'s new card is offered, the choice stays', [[...to.options].some((o) => o.text === 'Třetí od A'), to.value], [true, other]);
+  press('Přidat vazbu').click();
+  eq('… and „Přidat vazbu“ makes what is chosen', linksOfBeat(p.beatBoard, id).setsUp.map((l) => l.to), [other]);
+  const more = choice('Další scéna ke kartičce');
+  more.focus();
+  more.value = 's2';
+  color(BEAT_COLORS[0]);
+  eq('Beat Board: a further scene being chosen stays', choice('Další scéna ke kartičce').value, 's2');
+  press('+ Další scéna').click();
+  eq('… and is added', moreScenes(p.beatBoard, id), ['s2']);
+  const [who, say] = [f<HTMLInputElement>('.thread-name'), f<HTMLTextAreaElement>('.thread-input')];
+  type(say, 'Komentář B');
+  who.focus();
+  type(who, 'Tester B');
+  color(BEAT_COLORS[1]);
+  swap((q) => q.beatBoard.beats.find((x) => x.id === id)!.comments.push({ id: 'kA', author: 'A', text: 'Komentář A', created: '2026-12-24T10:00:00.000Z' }));
+  eq('Beat Board: a comment and its name stay together, a colleague\'s comment shows', [f<HTMLTextAreaElement>('.thread-input') === say, f<HTMLInputElement>('.thread-name') === who, host.querySelectorAll('.bb-inspector .thread-item').length], [true, true, 1]);
+  who.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  eq('… sent once, signed, both comments there', b().comments.map((c) => [c.author, c.text]), [['A', 'Komentář A'], ['Tester B', 'Komentář B']]);
+  setAuthor('Tester B');
   const sel = (kind: string, sid: string) => (board as unknown as { select(s: unknown): void }).select({ kind, id: sid });
   sel('act', p.beatBoard.acts[0].id);
   await settle();

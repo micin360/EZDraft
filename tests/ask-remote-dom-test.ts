@@ -342,6 +342,19 @@ const remote = (edit: (q: Project) => void, refresh: () => void) => {
   swap((q) => (q.beatBoard.beats[0].text = 'přepsáno'));
   last(m);
   eq('Beat Board: … nor one written into', cards(), ['L1', 'Od kolegy']);
+  // The target, or the line itself, deleted meanwhile: nothing done, no step of the history, said.
+  swap((q) => void q.beatBoard.lanes.push({ id: 'laneX', name: 'Cíl', color: '#3e63dd' }));
+  m = menu();
+  swap((q) => (q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'laneX')));
+  let mark = board.undoMark();
+  m.find((x) => (x as { label?: string }).label?.includes('„Cíl“'))!.action!();
+  eq('Beat Board: the target line gone since the menu opened', [cards(), p.beatBoard.lanes.some((l) => l.id === 'lane2'), board.undoMark() === mark, host.textContent!.includes('Cílovou linku mezitím smazal kolega')], [['L1', 'Od kolegy'], true, true, true]);
+  swap((q) => (q.beatBoard.lanes.push({ id: 'laneX', name: 'Cíl', color: '#3e63dd' }), void newBeat(q.beatBoard, 'laneX', 3, { title: 'X' })));
+  const mx = board.lineDeleteMenu('laneX')!;
+  swap((q) => ((q.beatBoard.lanes = q.beatBoard.lanes.filter((l) => l.id !== 'laneX')), (q.beatBoard.beats = q.beatBoard.beats.filter((b) => b.title !== 'X'))));
+  mark = board.undoMark();
+  mx[0].action!();
+  eq('Beat Board: the line itself gone since the menu opened', [cards(), board.undoMark() === mark, host.textContent!.includes('Linku mezitím smazal kolega')], [['L1', 'Od kolegy'], true, true]);
   m = menu();
   swap((q) => (q.beatBoard.beats = q.beatBoard.beats.slice(1)));
   last(m);

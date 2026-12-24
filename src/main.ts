@@ -61,7 +61,7 @@ import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
-import { OTHER_PROJECT } from './askdelete';
+import { NOW_READONLY, OTHER_PROJECT } from './askdelete';
 import { removeScene, SCENE_GONE } from './removescene';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
@@ -461,7 +461,7 @@ const board = new Board($('#board-view'), {
     const name = lane.name || 'Linka';
     const done = (ok: boolean) => {
       // Refused on the Beat Board (a collaborator changed the line since the menu opened, #575): said here.
-      if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah. Zkuste to znovu.`);
+      if (!ok) return board.lineNotice(`Linka „${name}“ se nesmazala – kolega mezitím změnil její obsah nebo cílovou linku. Zkuste to znovu.`);
       refresh();
       board.render(state.scenes, state.project.plotLines);
       board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
@@ -474,7 +474,21 @@ const board = new Board($('#board-view'), {
       r.left,
       r.bottom + 4,
       // Gone = no line has its id any more (moved, it is an alias of the target – laneOf would find that).
-      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !state.project.beatBoard.lanes.some((l) => l.id === lane.id))) } : it)),
+      items.map((it) =>
+        it.action
+          ? {
+              ...it,
+              action: () => {
+                const there = () => state.project.beatBoard.lanes.some((l) => l.id === lane.id);
+                // While the menu was open: read-only, or a collaborator deleted the line – no step to take back.
+                if (isReadOnly()) return refusedLate();
+                if (!there()) return board.lineNotice(`Linku „${name}“ mezitím smazal kolega.`);
+                it.action!();
+                done(!there());
+              },
+            }
+          : it,
+      ),
       { opener: anchor },
     );
   },
@@ -680,7 +694,7 @@ function lockPagesNow() {
 async function unlockPagesNow() {
   if (!state.project.pageLock || refused()) return;
   if (!(await ask('Odemknout strany?\n\nStrany se znovu očíslují 1, 2, 3 … a čísla v rozdaných stránkách přestanou odpovídat.'))) return;
-  // revStepRun asks again whether the project may be changed (it may have become read-only while asking).
+  if (isReadOnly()) return refusedLate(); // meanwhile
   revStepRun([], () => delete state.project.pageLock);
 }
 
@@ -702,6 +716,12 @@ function refused(): boolean {
   if (!isReadOnly()) return false;
   if (store.readOnly) flashLockBanner();
   return true;
+}
+
+/** Read-only since a question was asked (or a menu opened): nothing is done, and it is said why. */
+function refusedLate() {
+  if (store.readOnly) flashLockBanner();
+  else showNotice(NOW_READONLY, 0);
 }
 
 const bibleView = new BibleView($('#bible-view'), {
@@ -3056,7 +3076,8 @@ async function toggleSceneLock() {
   const lock = state.project.sceneLock;
   if (lock.locked) {
     const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
-    if (!ok || refused()) return; // read-only meanwhile (#575)
+    if (!ok) return;
+    if (isReadOnly()) return refusedLate(); // meanwhile (#575)
     state.project.sceneLock = { locked: false, numbers: {} };
   } else {
     state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
