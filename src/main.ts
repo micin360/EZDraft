@@ -140,7 +140,7 @@ import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { bigBackups } from './local/bigbackup';
-import { type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
+import { asideUid, type BackupData, describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, contentMissing, detachedMessage, guestSaveAsStep, keptNote, lostNote, OpenAttempts, ProjectOpener, saveAndLeave, saveAsStep, unkeptMessage } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
@@ -3391,7 +3391,7 @@ const backups = new WindowBackups({
   keepAside: async (d) => {
     const p = JSON.parse(JSON.stringify(d.project)) as Project;
     delete p.share;
-    return (await addProjectCopy({ uid: d.owner, pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: !!d.owner })) !== null;
+    return (await addProjectCopy({ uid: asideUid(d), pid: null, title: sanitizeName(d.name || p.meta?.title || 'Sdílený projekt'), content: JSON.stringify(p), guest: !!d.owner })) !== null;
   },
   // A project too big for localStorage (#652).
   big: bigBackups(),

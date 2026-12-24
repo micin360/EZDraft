@@ -27,7 +27,7 @@ const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener, saveAsStep } = await import('../src/opening');
 const { ImportError } = await import('../src/scriptimport');
 const { bigBackups } = await import('../src/local/bigbackup');
-const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
+const { asideUid, LEGACY_KEY, OPEN_PREFIX, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
 connectivity.report(false); // nothing is delivered on its own
@@ -2117,6 +2117,22 @@ const savedNow = async (x: Win) => {
   hub.crash('PC4');
 }
 {
+  // Only its place known and its file gone: never opened as an empty project, nothing written over anything
+  clearSlots();
+  await clearBig();
+  onDrive('dP1', proj('Smazaný', 'text'));
+  drive.get('dP1')!.gone = true;
+  await db.docs.delete('cache:drive:uT:dP1');
+  for (const pending of [false, true]) {
+    ls.setItem(slotKey('misto'), JSON.stringify({ big: null, title: 'Smazaný', loc: { kind: 'drive', fileId: 'dP1', folderId: null }, name: 'Smazaný', uid: 'uT', at: 5, pending }));
+    const B = awin(`PL${pending}`);
+    const shown = B.w.shown;
+    const r = await B.opener.restoreLast();
+    eq(`#652 only the place, its file gone (${pending}): not opened, said why`, [r.r, B.w.shown === shown, B.store.locKey, /nejde najít/.test(r.note ?? ''), drive.get('dP1')!.uploads.length, (await queued('dP1')).length], [false, true, null, true, 0, 0]);
+    hub.crash(`PL${pending}`);
+  }
+}
+{
   // A backup whose content is gone never stands before the project worked on last
   clearSlots();
   await clearBig();
@@ -2150,6 +2166,7 @@ const savedNow = async (x: Win) => {
   const lost = slot(A)?.pending;
   (db.docs as unknown as { add: unknown }).add = add;
   await A.store.saveCurrent();
+  A.writer.cancel(); // a save that took longer than the backup's delay: only its end is left to tell
   A.writer.storeChanged();
   await stored(A);
   eq('#652 not backed up, then saved: the backup says so', [lost, slot(A)?.pending, slot(A)?.big], [true, false, null]);
@@ -2195,6 +2212,11 @@ const savedNow = async (x: Win) => {
   await putDoc({ key: 'cache:drive:uT:dK1', content: drive.get('dK1')!.content });
   const get = db.docs.get.bind(db.docs);
   (db.docs as unknown as { get: unknown }).get = (k: string) => (String(k).startsWith('wbak:') ? Promise.reject(new Error('blocked')) : get(k));
+  const T = awin('KE0');
+  T.store.openDrive = () => Promise.reject(new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.'));
+  const t = await T.opener.restoreLast();
+  eq('#652 unreadable now, the file neither: never said that the changes were not backed up', [t.r, /nepodařilo zálohovat/.test(t.note ?? ''), /teď nejde z úložiště/.test(t.note ?? ''), raw(id) === before], [false, false, true, true]);
+  hub.crash('KE0');
   const B = awin('KE2');
   const r = await B.opener.restoreLast();
   (db.docs as unknown as { get: unknown }).get = get;
@@ -2202,6 +2224,39 @@ const savedNow = async (x: Win) => {
   eq('#652 unreadable changes of a project with a file: the file opened, the backup kept', [r.r, r.kept?.id, raw(id) === before, (await bigRows()).length], [true, id, true, 1]);
   hub.crash('KE2');
   await db.sync_queue.clear();
+}
+{
+  // The windows of the last run: one whose content is gone and has no file gets no window
+  clearSlots();
+  await clearBig();
+  onDrive('dW1', proj('Okno', 'okno'));
+  const A = awin('LW1', undefined, { track: true });
+  await A.backups.start();
+  await A.opener.openDrive({ id: 'dW1', name: 'dW1.aidraft.json' });
+  await stored(A);
+  hub.crash('LW1');
+  ls.setItem(slotKey('ziva'), JSON.stringify({ project: proj('Živá', 'živá'), loc: { kind: 'memory' }, dirty: true, at: 6 }));
+  ls.setItem(slotKey('mrtva'), JSON.stringify({ big: 'wbak:1-mrtva-aaaaaaaa', title: 'M', loc: { kind: 'memory' }, dirty: true, at: 5 }));
+  for (const id of ['ziva', 'mrtva']) ls.setItem(OPEN_PREFIX + id, '1');
+  const B = awin('LW2', undefined, { track: true });
+  const first = await B.backups.start();
+  first?.adopt();
+  const both = [first?.info.id, ...(await B.backups.lastRunOthers())];
+  eq('#652 no window for a backup without its content', [both.length, both.includes('ziva'), both.includes('mrtva'), raw('mrtva') !== ''], [2, true, false, true]);
+  hub.crash('LW2');
+  await db.sync_queue.clear();
+}
+{
+  // Kept aside without Web Locks: a Drive project's copy is its account's (D-097), a colleague's its owner's (D-204)
+  const at = (o: Partial<BackupData>): BackupData => ({ project: proj('X', 'x'), loc: { kind: 'memory' }, ...o });
+  eq('#652 whose a copy kept aside is', [asideUid(at({ loc: { kind: 'drive', fileId: 'f', folderId: null }, uid: 'uA' })), asideUid(at({ owner: 'uB' })), asideUid(at({ uid: 'uA' }))], ['uA', 'uB', null]);
+  // Rows left behind are cleared there too
+  clearSlots();
+  await clearBig();
+  await putDoc({ key: 'wbak:1-stary-aaaaaaaa', content: '{}', info: {} });
+  await new WindowBackups({ storage: ls, locks: null, big: bigBackups() }).start();
+  await wait(20);
+  eq('#652 without locks: a row no backup names is cleared', await bigRows(), []);
 }
 {
   // Without Web Locks: what could not be read is never replaced

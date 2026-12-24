@@ -287,6 +287,9 @@ function parseTitle(content: string): string {
   }
 }
 
+/** Whose copy a backup kept aside becomes: its owner's (D-204), a Drive project's account's (D-097); null = anybody's. */
+export const asideUid = (d: BackupData): string | null => d.owner ?? (d.loc.kind === 'drive' && typeof d.uid === 'string' ? d.uid : null);
+
 export function describe(id: string, d: BackupData): BackupInfo {
   const kind = d.loc?.kind === 'local' || d.loc?.kind === 'drive' ? d.loc.kind : 'memory';
   const locKey = kind === 'memory' ? null : locKeyOf(d.loc);
@@ -760,10 +763,14 @@ export class WindowBackups {
     const last = this.lastRun;
     this.lastRun = null;
     if (!last || !this.supported) return [];
-    const chosen = (await this.abandoned())
-      .filter((e) => last.has(e.info.id) && !e.info.recent && !this.isTold(e.info.id, e.info.at) && !this.foreign(e.info))
-      .map((e) => e.info.id)
-      .slice(0, Math.max(0, max));
+    const chosen: string[] = [];
+    for (const e of await this.abandoned()) {
+      if (chosen.length >= max) break;
+      if (!last.has(e.info.id) || e.info.recent || this.isTold(e.info.id, e.info.at) || this.foreign(e.info)) continue;
+      // Its content is gone and it has no file (#652): that window would have nothing to open.
+      if (e.data.big && !e.info.locKey && (await this.full(e.info.id, e.data)).missing === 'gone') continue;
+      chosen.push(e.info.id);
+    }
     for (const id of last) if (!chosen.includes(id)) this.unpend(id);
     return chosen;
   }
@@ -791,6 +798,7 @@ export class WindowBackups {
 
   /** Without (working) Web Locks: the single key, as before – this window continues in it. */
   private async single(): Promise<Taken | null> {
+    void this.sweep();
     const data = parseBackup(this.get(LEGACY_KEY));
     this.singleOwn = !!data && !this.foreign(describe(LEGACY_ID, data));
     if (!data || !this.singleOwn) return null;

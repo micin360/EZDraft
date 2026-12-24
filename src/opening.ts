@@ -690,7 +690,6 @@ export class ProjectOpener {
     }
   }
 
-  /** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
   /**
    * Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was).
    * `release` ends holding the window's backup back: as soon as another project is opened meanwhile, the
@@ -910,7 +909,7 @@ export class ProjectOpener {
       if (!o.still()) return res('stale');
       this.h.attempts.fail(o);
       const cant = `Projekt „${name}“ z Google Disku se teď nepodařilo otevřít (například se právě odesílá).`;
-      const where = this.work(data) ? 'Vaše neuložené změny jsou v záloze.' : data.pending ? 'Poslední změny před ukončením se nepodařilo zálohovat.' : 'Vaše změny jsou uložené v tomto zařízení.';
+      const where = this.work(data) ? 'Vaše neuložené změny jsou v záloze.' : missing === 'unread' ? contentMissing('unread') : data.pending ? 'Poslední změny před ukončením se nepodařilo zálohovat.' : 'Vaše změny jsou uložené v tomto zařízení.';
       return { ...res(false), why: [cant, where, this.tryAgain()].filter(Boolean).join(' ') };
     }
     // Only where it is was backed up (#652) and it can't be opened from there: nothing else to show.

@@ -579,8 +579,20 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   const shown = hub.show();
   await settle();
   eq('#656 the lists still being read: „Pokračovat“ is there already', [texts(again(), '.hub-title'), sample()], [['Odesílaný'], true]);
+  again()!.querySelector<HTMLButtonElement>('[data-act="restore"]')!.focus();
   go();
   await shown;
+  eq('#656 … the lists read: the focus stays on its button', [(document.activeElement as HTMLElement).dataset.act, !!document.activeElement?.closest('.hub-again')], ['restore', true]);
+  // … and so does a question asked meanwhile
+  hub.hide();
+  const shown2 = hub.show();
+  await settle();
+  again()!.querySelector<HTMLButtonElement>('[data-act="discard"]')!.click();
+  const back = document.activeElement;
+  go();
+  await shown2;
+  eq('#656 … the lists read: the question stays, once, with its focus', [again()?.querySelectorAll('.hub-backup-confirm').length, document.querySelectorAll('.hub-again').length, !!back?.closest('.hub-again .hub-backup-confirm') && document.activeElement === back], [1, 1, true]);
+  (back as HTMLButtonElement).click();
   store.listLocal = async () => [];
   list = [];
   await hub['refreshBackups']();

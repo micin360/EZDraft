@@ -295,6 +295,7 @@ export class ProjectsHub {
     this.visible = false;
     this.asking?.abort(); // nothing waits for the server unseen
     this.root.hidden = true;
+    this.body.querySelector('.hub-again')?.remove(); // a question open in it is over
     this.newTitle = '';
     document.body.classList.remove('hub-open');
     this.host.hidden?.();
@@ -341,7 +342,8 @@ export class ProjectsHub {
     void backupsRead.then((b) => {
       if (stale() || !this.loading || !this.visible || gen !== this.backupsGen) return;
       this.backups = b;
-      this.paintAgain();
+      // Nothing moves under a press; a question open stays: drawn with the lists then.
+      if (!this.pressed && !this.body.querySelector('.hub-again .hub-backup-confirm')) this.paintAgain();
     });
     const [local, drive, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
@@ -785,6 +787,9 @@ export class ProjectsHub {
 
     const lists = h('div', 'hub-lists');
     parts.push(lists);
+    // „Pokračovat“ is there before the slow lists (#656): what the user does in it goes on.
+    const was = this.body.querySelector<HTMLElement>('.hub-again');
+    const at = was?.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     this.body.replaceChildren(...parts);
     if (caret) {
       const again = this.body.querySelector<HTMLInputElement>('.hub-new-title');
@@ -792,6 +797,12 @@ export class ProjectsHub {
       again?.setSelectionRange(...caret);
     }
     this.renderLists();
+    const now = this.body.querySelector<HTMLElement>('.hub-again');
+    if (!was || !now || was.getAttribute('aria-labelledby') !== now.getAttribute('aria-labelledby')) return;
+    if (!this.backupBusy && was.querySelector('.hub-backup-confirm')) {
+      now.replaceWith(was);
+      at?.focus();
+    } else if (at) (now.querySelector<HTMLElement>(`[data-act="${at.dataset.act ?? 'restore'}"]`) ?? now.querySelector<HTMLElement>('.btn.primary'))?.focus();
   }
 
   /** The project this window's start could not open (#656): „Pokračovat“ is this one, unless another is open. */
