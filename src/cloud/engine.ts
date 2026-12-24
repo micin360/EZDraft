@@ -1092,9 +1092,9 @@ export class SyncEngine {
     this.altTwins.delete(id);
   }
 
-  /** Whether the alternate was there at the last read, or written since (not thrown away here). */
+  /** Whether the alternate was there at the last read (shown or as the same as another one), or written since (not thrown away here). */
   sawAlt(id: string): boolean {
-    return this.docSeen.has(`alt/${id}`);
+    return this.docSeen.has(`alt/${id}`) || [this.altTwins, this.altInScript].some((twins) => [...twins.values()].some((list) => list.some(([x]) => x === id)));
   }
   /** The alternate shown instead of `id` when a colleague's switch put the same version away too (#619); null = none (never one the user saved). */
   altTwin(id: string): string | null {

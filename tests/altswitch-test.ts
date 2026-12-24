@@ -548,6 +548,31 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const r = read(b);
     eq(n(`moved, the version put away thrown away by ${who}`), [blk(r).text, alts(r).sort(), recs(r), all(a) === all(b)], [V[0], (who === 'the one who switched' ? [V[1]] : [O, V[1]]).sort(), [], true]);
   }
+  for (const c of [3, 0.5]) {
+    // … put away by two at once (one of the two is not shown), or by one who switched there, back and on.
+    const [a, b, d] = start(seedOf(abc()), ca * 2, cb * 2, c * 2);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    change(a, take('v0'));
+    change(d, take('v0'));
+    settle(a, d);
+    send(a, b);
+    send(d, b);
+    read(b);
+    change(b, (p) => (p.alts = p.alts!.filter((x) => x.text !== O)));
+    settle(a, b, d);
+    const r = read(b);
+    eq(n(`moved, the version two put away thrown away there, ${c}`), [[blk(r).text, ...alts(r)].sort(), all(a) === all(b)], [[O, V[0], V[1]].sort(), true]);
+  }
+  {
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => p.blocks.unshift(...p.blocks.splice(2, 1)));
+    for (const f of [take('v0'), takeText(O), takeText(V[1])]) change(a, f);
+    send(a, b);
+    change(b, (p) => (p.alts = p.alts!.filter((x) => x.text !== O)));
+    settle(a, b);
+    const r = read(b);
+    eq(n('moved, there, back and on, the version put away thrown away there'), [[blk(r).text, ...alts(r)].sort(), all(a) === all(b)], [[O, V[0], V[1]].sort(), true]);
+  }
   for (const thrown of [false, true]) {
     // Deleted before the switch came, its version thrown away there or not: who switched is told only of one that is there.
     const [a, b] = start(seedOf(abc()), ca, cb);
