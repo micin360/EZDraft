@@ -357,7 +357,7 @@ jobs:
             /** The lists of projects are filled in after the cover is gone; then a moment for an error to be written. */
             const settled = async (page, name, when) => {
               await page.locator('#hub', { hasText: 'Načítám…' }).waitFor({ state: 'detached', timeout: 30_000 })
-                .catch(() => { throw new Error(`${name}: ${when} se seznamy projektů nenačetly`); });
+                .catch(async () => { await noErrors(page, name, when); throw new Error(`${name}: ${when} se seznamy projektů nenačetly`); });
               await sleep(2000);
             };
             async function start(exe, name, port) {
@@ -386,11 +386,12 @@ jobs:
                 let first;
                 const covered = await within(`${name}: stránka`, page.locator('#start-cover').count());
                 try {
+                  // #hub first: the app's script makes it, so the cover of index.html is surely there by then.
+                  await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
                   await page.locator('#start-cover').waitFor({ state: 'detached', timeout: 60_000 });
                   // From the page's own beginning; when the cover was gone before the script connected, it is the most
                   // the start can have taken.
                   first = Math.round(await within(`${name}: doba startu`, page.evaluate(() => performance.now())));
-                  await page.locator('#hub').waitFor({ state: 'visible', timeout: 60_000 });
                   await page.locator('#hub button:visible').first().waitFor({ timeout: 10_000 });
                 } finally {
                   await page.screenshot({ path: path.join(out, `${name}.png`), timeout: 30_000 }).catch((e) => console.log(`snímek: ${e.message}`));
