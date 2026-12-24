@@ -272,6 +272,8 @@ export class Sidebar {
       if (s.omitted) heading.append(span('omit-tag', 'vypuštěno · v odkladišti'));
       if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
       if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
+      // Its parts are lines, with nothing between them in the text: run together they were read as one word (#598).
+      main.setAttribute('aria-label', [s.heading, s.omitted ? 'vypuštěno, v odkladišti' : '', s.characters.join(', '), s.synopsis].map((x) => (x ?? '').trim()).filter(Boolean).join(', '));
       const chips = this.ev.workChips?.(s.id);
       if (chips) top.insertBefore(chips, reorder);
       const words = this.ev.workWords?.(s.id);

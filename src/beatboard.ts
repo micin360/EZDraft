@@ -13,6 +13,8 @@
  * so mouse, pen and touch work the same.
  */
 import { shortcutLetter } from './keys';
+import { announce, LiveLine } from './announce';
+import { swapKeeping } from './keepel';
 import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
 import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
@@ -211,7 +213,7 @@ export class BeatBoard {
   /** The layer windows of the last timeline render (the readout says the value under the playhead). */
   private heatCache: { what: string; cells: HeatCell[] } | null = null;
   /** Announces playhead moves that do not come from the focused slider itself. */
-  private phLive!: HTMLElement;
+  private phLive!: LiveLine;
   /** Per render (cards change between renders). */
   private paceCache: PaceIndex | null = null;
   private toolbar: HTMLElement;
@@ -419,15 +421,14 @@ export class BeatBoard {
     this.buildSheet();
     body.append(main, this.inspector);
     this.notice = h('div', 'bb-notice');
-    this.notice.setAttribute('role', 'status');
-    this.notice.setAttribute('aria-live', 'polite');
+    this.notice.setAttribute('role', 'group');
+    this.notice.setAttribute('aria-label', 'Hlášení');
     this.notice.hidden = true;
-    this.phLive = h('div', 'bb-sr');
-    this.phLive.setAttribute('aria-live', 'polite');
+    this.phLive = new LiveLine('bb-sr');
     if (bar) {
       bar.replaceChildren(this.toolbar);
-      host.replaceChildren(body, this.notice, this.phLive);
-    } else host.replaceChildren(this.toolbar, body, this.notice, this.phLive);
+      host.replaceChildren(body, this.notice, this.phLive.el);
+    } else host.replaceChildren(this.toolbar, body, this.notice, this.phLive.el);
     host.tabIndex = -1;
 
     // A long press (finger, pen) opens the menu of a card / lane head (#195) – before the press redraws it.
@@ -639,6 +640,7 @@ export class BeatBoard {
   private showNotice(text: string, undo?: () => void) {
     clearTimeout(this.noticeTimer);
     this.notice.textContent = text;
+    announce(text); // the bar itself is no live region: one shown with its text is not read (#598)
     if (undo) {
       // A step of another history (the script's): undone from here, the ↶ of the Beat Board doesn't reach it.
       const b = btn('btn small-btn bb-notice-undo', 'Zpět');
@@ -801,6 +803,7 @@ export class BeatBoard {
     const b = this.beat(this.sel.id);
     if (!b || this.statusShown(b)) return;
     this.statusFilterOff();
+    this.phLive.textContent = ''; // the notice says it (#598)
     this.showNotice('Nová kartička nemá stav vybraný ve filtru – filtr stavu je vypnutý, zobrazeny jsou kartičky všech stavů.');
   }
   /**
@@ -1027,12 +1030,13 @@ export class BeatBoard {
     }
     this.hlCache = undefined;
     this.renderHighlight();
-    // A card / lane head focused by the keyboard keeps the focus across the redraw (its element is replaced).
+    // A card / lane head focused by the keyboard keeps the focus across the redraw (its element stays, #598).
     const focused = this.focusedCard();
     const focusedHead = this.focusedLaneHead();
     // The cards in their order before the redraw: a focused card that is gone (deleted, undone, filtered
     // out) gives the focus to its neighbour – never to the page (G4).
     const order = focused ? this.shownCardIds() : [];
+    this.keepEl = focused || focusedHead ? (document.activeElement as HTMLElement) : null;
     this.timelineHost.hidden = this.mode !== 'timeline';
     this.actsHost.hidden = this.mode !== 'acts';
     this.treatHost.hidden = this.mode !== 'treatment';
@@ -1041,10 +1045,53 @@ export class BeatBoard {
     else if (this.mode === 'acts') this.renderActs();
     else if (this.mode === 'treatment') this.renderTreatment();
     else this.canvas.render();
+    this.keepEl = null;
     if (focused) this.refocusAfter(focused, order);
     else if (focusedHead) this.focusLaneHead(focusedHead);
     this.renderLoose();
     this.renderClear();
+  }
+
+  /** The focused card / lane head while the view is drawn anew. */
+  private keepEl: HTMLElement | null = null;
+  /** A key changes the focused card and its result is said on its own (Alt + an arrow, H). */
+  private quiet = false;
+  /** The focused card's new name and description, not given to it yet (see swapView). */
+  private later: { el: HTMLElement; attrs: [string, string][] } | null = null;
+
+  /**
+   * `fresh` as the view's content, the focused card / lane head staying the very same element (#598, D-211) – a
+   * new one is read whole again by screen readers. They read a changed name of the focused element too: after a
+   * key whose result is said on its own, the card gets its new name when the focus leaves it (or at the next
+   * redraw by anything else).
+   */
+  private swapView(view: HTMLElement, fresh: HTMLElement[]) {
+    const el = this.keepEl;
+    const { beat, id, laneHead } = el?.dataset ?? {};
+    const sel = beat ? `.tl-beat[data-beat="${CSS.escape(beat)}"]` : id ? `.ab-card[data-id="${CSS.escape(id)}"]` : `.tl-lane-head[data-lane-head="${CSS.escape(laneHead ?? '')}"]`;
+    const its = (el && fresh.map((x) => x.querySelector<HTMLElement>(sel)).find((x) => !!x)) || null;
+    const names = this.quiet && !laneHead ? ['aria-label', 'aria-description'] : [];
+    this.later = null;
+    if (!swapKeeping(view, fresh, el, its, names) || !el || !its || !names.length) return;
+    this.later = { el, attrs: names.map((n) => [n, its.getAttribute(n) ?? '']) };
+    el.addEventListener('focusout', () => this.nameLater(el), { once: true });
+  }
+
+  /** The focused card's name put off by swapView. */
+  private nameLater(el: HTMLElement) {
+    if (this.later?.el !== el) return;
+    for (const [n, v] of this.later.attrs) el.setAttribute(n, v);
+    this.later = null;
+  }
+
+  /** `fn` changes the focused card and says the result itself. */
+  private quietly(fn: () => void) {
+    this.quiet = true;
+    try {
+      fn();
+    } finally {
+      this.quiet = false;
+    }
   }
 
   /** The id of the timeline's / acts' card that has the focus (null = none). */
@@ -1574,7 +1621,7 @@ export class BeatBoard {
     const keep = prev ? { l: prev.scrollLeft, t: prev.scrollTop } : null;
     const ro = this.readOnly;
 
-    const sc = h('div', 'tl-scroll');
+    let sc = h('div', 'tl-scroll');
     sc.addEventListener(
       'wheel',
       (e) => {
@@ -1747,7 +1794,8 @@ export class BeatBoard {
         ),
       );
     }
-    this.timelineHost.replaceChildren(sc);
+    this.swapView(this.timelineHost, [sc]);
+    sc = this.timelineHost.querySelector<HTMLElement>('.tl-scroll')!;
     this.scroll = sc;
     if (keep) {
       sc.scrollLeft = keep.l;
@@ -1774,7 +1822,7 @@ export class BeatBoard {
     const told = new Map(sortBeats(this.data, this.data.beats).map((x, i) => [x.id, i + 1]));
     const jumps = chronoJumps(this.data);
 
-    const sc = h('div', 'tl-scroll tl-chrono');
+    let sc = h('div', 'tl-scroll tl-chrono');
     const canvas = h('div', 'tl-canvas');
     canvas.style.width = `${HEAD_W + order.length * SLOT + 40}px`;
     const top = h('div', 'tl-top');
@@ -1812,7 +1860,8 @@ export class BeatBoard {
     else if (!hasChrono(this.data)) help.append(h('p', '', 'Zatím ve stejném pořadí jako scénář.'));
     help.append(h('p', '', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text} – vůči vyprávění scénáře`));
     this.timelineHost.classList.add('is-chrono');
-    this.timelineHost.replaceChildren(help, sc);
+    this.swapView(this.timelineHost, [help, sc]);
+    sc = this.timelineHost.querySelector<HTMLElement>('.tl-scroll')!;
     this.scroll = sc;
     if (keep) {
       sc.scrollLeft = keep.l;
@@ -1894,8 +1943,8 @@ export class BeatBoard {
     }
     col.append(head, list);
     cols.append(col);
-    this.actsHost.replaceChildren(cols);
-    list.scrollTop = keep;
+    this.swapView(this.actsHost, [cols]);
+    this.actsHost.querySelector('.ab-list')!.scrollTop = keep;
   }
 
   /** „Zrušit pořadí děje“: every card back to the order of the script (asks – Ctrl+Z brings it back). */
@@ -2498,8 +2547,8 @@ export class BeatBoard {
       }
       cols.append(col);
     }
-    this.actsHost.replaceChildren(cols);
-    cols.scrollLeft = keepX;
+    this.swapView(this.actsHost, [cols]);
+    this.actsHost.querySelector('.ab-cols')!.scrollLeft = keepX;
     this.actsHost.querySelectorAll<HTMLElement>('.ab-list').forEach((l, i) => (l.scrollTop = keep[i] ?? 0));
     this.applyRoving();
   }
@@ -2738,13 +2787,13 @@ export class BeatBoard {
     // H / Shift+H: the story value of the selected cards (#256) – on the card / the board, never elsewhere.
     if (!mod && !e.altKey && shortcutLetter(e) === 'h' && cur && this.selectedBeats().has(cur)) {
       e.preventDefault();
-      this.cycleValue([...this.selectedBeats()], e.shiftKey ? -1 : 1);
+      this.quietly(() => this.cycleValue([...this.selectedBeats()], e.shiftKey ? -1 : 1));
       return;
     }
     if (!arrow || !e.altKey || mod) return;
     // A focused card other than the selected one (cannot happen by the keys – they select): nothing moves.
     if (cur !== b.id) return;
-    this.moveByKey(b, e.key, e.shiftKey);
+    this.quietly(() => this.moveByKey(b, e.key, e.shiftKey));
   }
 
   /**
@@ -4101,6 +4150,7 @@ export class BeatBoard {
     const mk = (tagKey: string, field: string, label: string, title: string, items: () => MenuItem[]) => {
       const b = menuButton(btn('btn small-btn wk-pick', label, title));
       b.dataset.tagKey = tagKey;
+      b.setAttribute('aria-label', `${field}: ${label.replace(' ▾', '')}`); // „Bez stavu“ alone doesn't say of what (#598)
       b.disabled = this.readOnly;
       if (locked) b.title = `${title}\nPlátno je zatím zamčené – podrobnosti v pruhu nahoře.`;
       b.addEventListener('click', () => {
@@ -4156,8 +4206,8 @@ export class BeatBoard {
   toggleMine(): boolean {
     const me = this.ev.workUi?.()?.me();
     if (!me) {
-      this.phLive.textContent = 'Nejdřív nastavte své jméno (Soubor › Úkoly a stavy › Zvýraznit moje kartičky se na něj zeptá) – podle něj se poznají vaše kartičky.';
-      notify(this.phLive.textContent);
+      // A dialog (read by itself): never also through the live line (#598).
+      notify('Nejdřív nastavte své jméno (Soubor › Úkoly a stavy › Zvýraznit moje kartičky se na něj zeptá) – podle něj se poznají vaše kartičky.');
       return false;
     }
     this.setHighlight(this.hl?.kind === 'person' && this.hl.mine ? null : { kind: 'person', p: me, mine: true });
@@ -4512,8 +4562,7 @@ export class BeatBoard {
 
   /** A sentence for screen readers (the board's live region). */
   private say(text: string) {
-    const live = this.host.querySelector<HTMLElement>('.bb-sr[aria-live]');
-    if (live) live.textContent = text;
+    this.phLive.textContent = text;
   }
 
   /** The menu of a sequence: its commands with their keys (the list of commands, #252 rules). */
