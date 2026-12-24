@@ -518,5 +518,15 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   host.newProject = async () => undefined;
 }
 
+// ---- #598: a message told from outside (a colleague's project closed on signing out, D-204)
+{
+  await hub.show();
+  hub.tell('Projekt kolegy se zavřel.');
+  hub.tell('Projekt kolegy se zavřel.');
+  await settle(250);
+  const note = document.getElementById('hub-recovery-note');
+  eq('#598 told from outside: shown and said once, politely; the line itself is no live region', [note?.textContent, note?.getAttribute('role'), saidLines('Projekt kolegy se zavřel.')], ['Projekt kolegy se zavřel.', null, ['polite']]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

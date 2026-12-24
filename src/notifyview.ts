@@ -154,6 +154,12 @@ export class NotifyView {
     if (this.isOpen) this.render();
   }
 
+  /** „Vrátit“ no longer applies (another account signed in – #594). */
+  forgetUndo() {
+    this.undoRead = null;
+    window.clearTimeout(this.undoTimer);
+  }
+
   private setTab(k: 'all' | 'mine') {
     this.tab = k;
     this.render();

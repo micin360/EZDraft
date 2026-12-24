@@ -85,6 +85,11 @@ export interface BackupData {
   name?: string;
   dirty?: boolean;
   guestPid?: string | null;
+  /**
+   * A colleague's shared project without an own file (D-204): the account it was opened under – offered and
+   * opened only under it, never to another account or signed out. Missing / null = everybody's on this device.
+   */
+  owner?: string | null;
   /** A Drive project: the account it was opened under (D-080; older versions leave it out). */
   uid?: string | null;
   backupId?: unknown;
@@ -111,6 +116,8 @@ export interface BackupInfo {
   /** Work that isn't anywhere else: a project without a file with unsaved changes, or changes not yet saved / sent. */
   unsaved: boolean;
   guest: boolean;
+  /** The only account it is offered to (D-204); '' = a colleague's project of an unknown account (nobody's); null = everybody's. */
+  owner: string | null;
   /** Its file is open in another window that is running (restoring it there would be a second copy). */
   elsewhere: boolean;
   /** Its file is the project open in this window (#67). */
@@ -168,6 +175,10 @@ export interface BackupOptions {
   reloadWaitMs?: number;
   /** The clock (tests). */
   now?: () => number;
+  /** The account signed in now (null = none): a colleague's project is offered to its account only (D-204). Missing = not judged. */
+  account?: () => string | null;
+  /** Without Web Locks: work of a colleague's project kept among its account's copies on this device (D-204); false = not stored. */
+  keepAside?: (d: BackupData & { owner: string }) => Promise<boolean>;
   /** Mark the windows open now (OPEN_PREFIX – the desktop app, #369). */
   track?: boolean;
 }
@@ -208,13 +219,15 @@ export function describe(id: string, d: BackupData): BackupInfo {
     fileName,
     unsaved: (!locKey && !!d.dirty) || !!d.pending,
     guest: typeof d.guestPid === 'string' && !!d.guestPid,
+    // A file's backup is never a colleague's project.
+    owner: locKey ? null : typeof d.owner === 'string' && d.owner ? d.owner : typeof d.guestPid === 'string' && d.guestPid ? '' : null,
     elsewhere: false,
     here: false,
     recent: false,
   };
 }
 
-const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'elsewhere', 'here', 'recent'] as const satisfies readonly (keyof BackupInfo)[];
+const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'owner', 'elsewhere', 'here', 'recent'] as const satisfies readonly (keyof BackupInfo)[];
 
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
@@ -233,6 +246,16 @@ export function byPriority(a: BackupInfo, b: BackupInfo): number {
 export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
   // The old single key is never removed automatically (an older version of the app reads it).
   return e.id !== LEGACY_ID && !!e.locKey && !e.unsaved && all.some((o) => o !== e && o.locKey === e.locKey && o.at > e.at);
+}
+
+/**
+ * An older backup of a colleague's shared project (D-204) next to a newer one of the same project and account:
+ * both were written while it was joined – its edits are in the account's shared copy and outbox on this device,
+ * the newer one was made on top of them. (Signing out leaves a backup each time: they never pile up.)
+ */
+export function supersededGuest(d: BackupData, at: number, all: { info: BackupInfo; data: BackupData }[]): boolean {
+  // The old single key: a window without locks may still write it.
+  return all.find((o) => o.data === d)?.info.id !== LEGACY_ID && !!d.guestPid && !!d.owner && all.some((o) => o.data !== d && o.data.guestPid === d.guestPid && o.data.owner === d.owner && o.info.at > at);
 }
 
 export class WindowBackups {
@@ -261,6 +284,11 @@ export class WindowBackups {
   /** This window's backup id (null before `start`, or without Web Locks). */
   get id(): string | null {
     return this.slot;
+  }
+
+  /** A colleague's project of another account than the signed-in one (D-204): never offered nor opened here. */
+  private foreign(i: Pick<BackupInfo, 'owner'>): boolean {
+    return i.owner !== null && !!this.o.account && (!i.owner || i.owner !== this.o.account());
   }
 
   private clock(): number {
@@ -513,7 +541,7 @@ export class WindowBackups {
     this.lastRun = null;
     if (!last || !this.supported) return [];
     const chosen = (await this.abandoned())
-      .filter((e) => last.has(e.info.id) && !e.info.recent && !this.isTold(e.info.id, e.info.at))
+      .filter((e) => last.has(e.info.id) && !e.info.recent && !this.isTold(e.info.id, e.info.at) && !this.foreign(e.info))
       .map((e) => e.info.id)
       .slice(0, Math.max(0, max));
     for (const id of last) if (!chosen.includes(id)) this.unpend(id);
@@ -533,8 +561,12 @@ export class WindowBackups {
   /** Without (working) Web Locks: the single key, as before – this window continues in it. */
   private single(): Taken | null {
     const data = parseBackup(this.get(LEGACY_KEY));
-    return data ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
+    this.singleOwn = !!data && !this.foreign(describe(LEGACY_ID, data));
+    return data && !this.foreign(describe(LEGACY_ID, data)) ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
   }
+
+  /** The single key holds what this window restored or wrote – else a colleague's project in it was never offered here (D-204). */
+  private singleOwn = false;
 
   /** What is told (#66); unreadable = nothing. */
   private toldMap(): Record<string, number> {
@@ -581,10 +613,13 @@ export class WindowBackups {
       const t = setTimeout(() => ctl.abort(), this.o.reloadWaitMs ?? 1000);
       const release = await this.hold(lockName.backup(hint), { signal: ctl.signal });
       clearTimeout(t);
-      if (release) {
-        const raw = this.get(slotKey(hint));
+      const raw = release ? this.get(slotKey(hint)) : null;
+      const data = parseBackup(raw);
+      // A colleague's project of another account (signed out meanwhile, D-204): it waits for that account – this
+      // window starts in a new backup.
+      if (release && data && this.foreign(describe(hint, data))) release();
+      else if (release) {
         this.bind(hint, release, raw);
-        const data = parseBackup(raw);
         if (data) {
           void this.cleanup();
           let settled = false;
@@ -685,7 +720,7 @@ export class WindowBackups {
     // Read under the lock: what it holds now (an older version of the app may have written meanwhile).
     const raw = this.get(slotKey(id));
     const data = parseBackup(raw);
-    if (!raw || !data) {
+    if (!raw || !data || this.foreign(describe(id, data))) {
       release();
       return null;
     }
@@ -790,6 +825,39 @@ export class WindowBackups {
       });
   }
 
+  /**
+   * The colleague's project shown is closed because its account signed out (D-204): its last state is written into
+   * this window's backup, which stays for that account (abandoned – startup, the Hub), and the window continues in
+   * a new one. Writes queued before are dropped (older). Not 'ok' = not stored there ('off' without Web Locks:
+   * the single key is the next project's; a copy kept aside is 'ok'). `null`: nothing is written, the backup
+   * stays as it is.
+   */
+  keepAndLeave(content: BackupData | null | Promise<BackupData>): Promise<WriteResult> {
+    const epoch = ++this.epoch;
+    const run = this.chain.then(async (): Promise<WriteResult> => {
+      // Another backup taken over meanwhile: this window writes into that one now.
+      const data = await content;
+      if (data?.owner && !this.supported && !data.guestPid && (await this.o.keepAside?.({ ...data, owner: data.owner }).catch(() => false))) {
+        // The single key's older state of the same work isn't needed any more.
+        const old = parseBackup(this.get(LEGACY_KEY));
+        if (old?.owner === data.owner && old.backupId === data.backupId) this.remove(LEGACY_KEY);
+        return 'ok';
+      }
+      if (epoch !== this.epoch || !this.supported || !this.slot) return 'off';
+      const r = data ? await this.doWrite(data, epoch) : 'ok';
+      if (epoch !== this.epoch) return r;
+      const release = this.releaseSlot;
+      const id = this.slot;
+      if (await this.fresh(epoch)) {
+        release?.();
+        void this.cleanup();
+      } else if (id && epoch === this.epoch) this.failed = true;
+      return r;
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   /** Queued backup work done (tests). */
   settled(): Promise<void> {
     return this.chain.then(() => undefined);
@@ -811,7 +879,15 @@ export class WindowBackups {
     if (!this.o.storage) return 'off';
     const json = JSON.stringify(data);
     if (!this.supported) {
+      // Work of another account in the single key that is nowhere else (D-204; also of this one, signed in only after
+      // the start, when it could not be offered): moved among its copies, never replaced – with no room there this backup isn't written.
+      const old = this.o.account ? parseBackup(this.get(LEGACY_KEY)) : null;
+      if (old?.owner && !old.guestPid && (!this.singleOwn || this.foreign(describe(LEGACY_ID, old)))) {
+        if (!(await this.o.keepAside?.({ ...old, owner: old.owner }).catch(() => false))) return 'quota';
+        if (epoch !== this.epoch) return 'off';
+      }
       if (!this.put(LEGACY_KEY, json)) return 'quota';
+      this.singleOwn = true;
       // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
       if (this.failed) this.hint(LEGACY_ID);
       return 'ok';
@@ -861,12 +937,13 @@ export class WindowBackups {
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
     // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
-    return (await this.abandoned()).map((e) => e.info).filter((i) => !i.locKey || i.unsaved || i.recent);
+    return (await this.abandoned()).map((e) => e.info).filter((i) => (!i.locKey || i.unsaved || i.recent) && !this.foreign(i));
   }
 
   /** An abandoned backup's content (Hub: „Stáhnout“); the backup stays. */
   read(id: string): BackupData | null {
-    return ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
+    const d = ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
+    return d && !this.foreign(describe(id, d)) ? d : null;
   }
 
   /**
@@ -886,6 +963,7 @@ export class WindowBackups {
       const cur = parseBackup(raw);
       if (!cur) return 'changed';
       const info = describe(id, cur);
+      if (this.foreign(info)) return 'changed'; // another account's (D-204)
       // Before the `at` check: the more telling reason (an older tab wrote just now).
       if (recentLegacy(id, info.at, this.clock())) return 'recent';
       if (at !== undefined && info.at !== at) return 'changed';
@@ -904,8 +982,8 @@ export class WindowBackups {
     const { backups: alive } = await this.held();
     const infos = all.map((e) => e.info);
     let n = 0;
-    for (const e of infos) {
-      if (alive.has(e.id) || e.id === this.slot || this.holding.has(e.id) || this.get(OPEN_PREFIX + e.id) !== null || !superseded(e, infos)) continue;
+    for (const { info: e, data } of all) {
+      if (alive.has(e.id) || e.id === this.slot || this.holding.has(e.id) || this.get(OPEN_PREFIX + e.id) !== null || !(superseded(e, infos) || supersededGuest(data, e.at, all))) continue;
       const release = await this.hold(lockName.backup(e.id), { ifAvailable: true });
       if (!release) continue;
       // Still what was judged (another window may have taken it over and written meanwhile).

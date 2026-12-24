@@ -94,5 +94,21 @@ function setup() {
   t.root.remove();
 }
 
+{
+  // #584 (D-204): the project is being closed without asking – what can be saved is, an empty name and a wrong rate go back.
+  const t = setup();
+  const type = (label: string, v: string) => {
+    const el = t.input(label);
+    el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  await t.bv.focus('e1');
+  type('Jméno', '');
+  type('Jména ve scénáři (aliasy)', 'HANIČKA');
+  t.bv.finish();
+  eq('finish: an empty name goes back, the rest is kept', [t.q.bible.entities[0].name, t.q.bible.entities[0].aliases, t.changes()], ['HANA', ['HANIČKA'], 1]);
+  t.root.remove();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
