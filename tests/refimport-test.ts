@@ -245,6 +245,16 @@ const MD = `# Anotace
   eq('… one more in the next export: added, then none', [imp(q1), imp(q9, q1), imp(q9, q1), researchOf(next).notes.map((n) => n.page)], [1, 1, 0, ['1', '9']]);
   researchOf(next).notes[0].page = '2';
   eq('… a page changed here: not added again', imp(q9, q1), 0);
+  // One source in two entries of a file: its quotations are taken together.
+  const entry = (note: string) => ({ title: 'T', DOI: '10.1/dva', note });
+  const file = (...notes: string[]) => parseCslJson(JSON.stringify(notes.map(entry)));
+  const pages = (first: string[], ...then: string[]) => {
+    const x = newProject();
+    if (first.length) applyImport(x, file(...first));
+    applyImport(x, file(...then));
+    return [researchOf(x).refs.length, researchOf(x).notes.map((n) => n.page)];
+  };
+  eq('a source twice in a file: the same quotation once; a new page added, the one here not twice', [pages([], q1, q1), pages([q9], q1, q9)], [[1, ['1']], [1, ['9', '1']]]);
   eq('CSL: a date as a text – its year', one({ issued: '2020-05-01' }).ref.year, '2020');
   eq('an ISBN in brackets is no date', parseNoteText('(978-80-200-0000-0)'), [{ quote: '', text: '(978-80-200-0000-0)' }]);
   eq('… a heading with its date in brackets', parseNoteText('Annotations (3/4/2026, 1:00:00 PM)\nText'), [{ quote: '', text: 'Text' }]);

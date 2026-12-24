@@ -706,8 +706,6 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
   const r = ensureResearch(p);
   const sum: ImportSummary = { added: 0, updated: 0, skipped: 0, quotes: 0, errors: [...parsed.errors] };
   let full = false;
-  /** Notes of the project a quotation of this file is (each only once). */
-  const claimed = new Set<string>();
   const addQuotes = (refId: string | undefined, quotes: ImportedQuote[]) => {
     // Written as they would be (cleaned, cut to the limits), so that a long one is found again too.
     const seen = new Set<string>();
@@ -726,6 +724,7 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
     // of the project: the same page and comment first, then the page, then the words alone (a page changed
     // here) – so the same words on two pages are two quotations.
     const had = new Set<ResearchNote>();
+    const claimed = new Set<string>();
     const same: ((x: ResearchNote, n: ResearchNote) => boolean)[] = [
       (x, n) => (n.quote ? x.quote === n.quote && x.page === n.page && x.text.trim() === n.text.trim() : !x.quote && x.text.trim() === n.text.trim()),
       (x, n) => !!n.quote && x.quote === n.quote && x.page === n.page,
@@ -747,9 +746,15 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
         return;
       }
       r.notes.push(n);
-      claimed.add(n.id);
       sum.quotes++;
     }
+  };
+  /** The quotations of each source together – a file may have a source in more entries. */
+  const byRef = new Map<string | undefined, ImportedQuote[]>();
+  const collect = (id: string | undefined, quotes: ImportedQuote[]) => {
+    const list = byRef.get(id);
+    if (list) for (const q of quotes) list.push(q);
+    else byRef.set(id, [...quotes]);
   };
   for (const item of parsed.refs) {
     const dup = findDuplicate(r.refs, item.ref);
@@ -778,15 +783,9 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
       sum.added++;
       id = x.id;
     }
-    addQuotes(id, item.quotes);
+    collect(id, item.quotes);
   }
-  const byRef = new Map<string | undefined, ImportedQuote[]>();
-  for (const q of parsed.quotes) {
-    const id = refForCite(r.refs, q.cite);
-    const list = byRef.get(id);
-    if (list) list.push(q);
-    else byRef.set(id, [q]);
-  }
+  for (const q of parsed.quotes) collect(refForCite(r.refs, q.cite), [q]);
   for (const [id, list] of byRef) addQuotes(id, list);
   if (full) sum.errors.push('Rešerše je plná (nejvýš 5000 zdrojů a 5000 poznámek) – zbytek souboru se nenačetl.');
   return sum;
