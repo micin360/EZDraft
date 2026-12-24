@@ -42,9 +42,8 @@ export function netErrText(e: unknown): string | null {
 }
 
 export const DAMAGED_FILE = 'Soubor je poškozený nebo neúplný, a tak ho nejde otevřít. Zkuste jeho starší verzi, zálohu z úvodní stránky nebo kopii na Google Disku.';
-/** The same of a version and of a copy kept on the device (or a version on Drive). */
-export const DAMAGED_VERSION = 'Verze je poškozená nebo neúplná, a tak ji nejde přečíst. Zkuste jinou verzi nebo zálohu, tuhle si můžete stáhnout jako soubor.';
-export const DAMAGED_COPY = 'Kopie je poškozená nebo neúplná, a tak ji nejde otevřít. Zkuste jinou kopii, verzi nebo zálohu, tuhle si můžete stáhnout jako soubor.';
+/** The same of a copy kept on the device. */
+export const DAMAGED_COPY = 'Kopie je poškozená nebo neúplná, a tak ji nejde otevřít. Zkuste jinou kopii, verzi nebo zálohu. Poškozenou kopii si můžete stáhnout jako soubor.';
 /** The Czech text (`text`) of a file whose JSON can't be read (cut short, damaged); null = another error. The browser's own goes to the console. */
 export function damagedFileText(e: unknown, text = DAMAGED_FILE): string | null {
   // Every engine names JSON (a SyntaxError of a regular expression doesn't).

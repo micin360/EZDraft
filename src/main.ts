@@ -46,11 +46,11 @@ import { librarySection } from './libraryview';
 import { zoteroSettingsSection } from './zoteroview';
 import { wasSignedIn } from './cloud/auth';
 import { currentAccount, driveCacheKey, getDoc, onAccountChange } from './local/db';
-import { DAMAGED_COPY, DAMAGED_VERSION, damagedFileText } from './neterror';
+import { DAMAGED_COPY, damagedFileText } from './neterror';
 import { takenText, waitingText } from './statuswords';
 import { ALL_FILES, AccessGate, errText, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersionOrWhy, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
@@ -3832,14 +3832,14 @@ const versionsDialog = new VersionsDialog({
   textMarks: () => editor.getTextMarks(),
   saveNamed: (name) => keepVersion('named', 'manual', name),
   importFile: () => importVersionFile(),
-  read: (key) => readVersion(key, currentAccount()),
+  read: (key) => readVersionOrWhy(key, currentAccount()),
   restore: async (v, content) => {
     if (tooNewJson(content)) return 'Tuto verzi uložila novější verze EZDraftu – otevřete ji tam, nebo ji stáhněte a otevřete po aktualizaci.';
     let p: Project;
     try {
       p = normalizeProject(JSON.parse(content));
-    } catch (e) {
-      return damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+    } catch {
+      return 'Verzi se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
     }
     // A new project: never bound to the sharing it came from.
     delete p.share;

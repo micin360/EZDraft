@@ -11,7 +11,6 @@ import type { DriveListing, DriveVersionItem, DriveVersionRead } from './cloud/d
 import { armDownload, type Prepared } from './fileio';
 import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionEntry, VersionReason } from './local/versions';
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
-import { DAMAGED_VERSION, damagedFileText } from './neterror';
 import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
 import { diffVersions, wordDiff, type Change, type VersionDiff } from './versiondiff';
 import { plural, pluralForm } from './workspacestatus';
@@ -30,8 +29,8 @@ export interface VersionsHost {
   saveNamed(name: string): Promise<AddResult>;
   /** Picks a project or Fountain file and keeps it as a named version of this project; why not, or null (cancelled: ''). */
   importFile(): Promise<string | null>;
-  /** A version's project JSON and its missing images (null = gone). */
-  read(key: string): Promise<ReadResult | null>;
+  /** A version's project JSON and its missing images, or why there is none. */
+  read(key: string): Promise<ReadResult | 'gone' | 'damaged'>;
   /** Opens a version as a new unsaved project; why not, '' (the user kept the open project), or null (opened). */
   restore(v: Pick<VersionEntry, 'title' | 'at'>, content: string): Promise<string | null>;
   rename(v: VersionEntry, name: string): Promise<ChangeResult>;
@@ -129,6 +128,11 @@ export const SOURCE_LABEL: Record<Source, string> = {
 
 /** A row of the list: a version on the device (with its copy and its file on Drive), or one only on Drive. */
 type Row = { dev: VersionEntry; copy?: DriveCopy; file?: DriveVersionItem } | { dev?: undefined; file: DriveVersionItem };
+/** A version of the device that couldn't be read. */
+const NOT_READ = {
+  gone: 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.',
+  damaged: 'Verze je v zařízení poškozená nebo neúplná, a tak ji nejde přečíst. Zkuste jinou verzi nebo zálohu.',
+};
 const rowKey = (r: Row) => (r.dev ? r.dev.key : `drv:${r.file.fileId}`);
 const rowAt = (r: Row) => (r.dev ? r.dev.at : r.file.at);
 
@@ -518,8 +522,8 @@ export class VersionsDialog {
       let marks: TextMark[] | undefined;
       try {
         ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(text)));
-      } catch (e) {
-        return this.say(damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi z Google Disku se nepodařilo přečíst jako projekt.');
+      } catch {
+        return this.say('Verzi z Google Disku se nepodařilo přečíst jako projekt.');
       }
       const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
@@ -574,7 +578,7 @@ export class VersionsDialog {
 
   private async prepareDownload(v: VersionEntry): Promise<Prepared | string> {
     const r = await this.host.read(v.key);
-    if (r === null) return 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
+    if (typeof r === 'string') return NOT_READ[r];
     const content = withoutShare(r.content);
     if (r.missing) this.say(`Pozor: ${missingImagesText(r.missing)} – soubor je bez nich.`);
     // The file name is made safe by the download itself (safeFileName).
@@ -617,13 +621,13 @@ export class VersionsDialog {
       const r = await this.host.read(v.key);
       // Another version was chosen meanwhile: its detail is shown, this result is not.
       if (!box.isConnected || this.selected !== v.key) return;
-      if (!r) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
+      if (typeof r === 'string') return this.say(NOT_READ[r]);
       let blocks: Block[];
       let marks: TextMark[] | undefined;
       try {
         ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(r.content)));
-      } catch (e) {
-        return this.say(damagedFileText(e, DAMAGED_VERSION) ?? 'Verzi se nepodařilo přečíst jako projekt.');
+      } catch {
+        return this.say('Verzi se nepodařilo přečíst jako projekt.');
       }
       const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
@@ -703,7 +707,7 @@ export class VersionsDialog {
     btn.disabled = true;
     try {
       const r = await this.host.read(v.key);
-      if (r === null) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
+      if (typeof r === 'string') return this.say(NOT_READ[r]);
       if (r.missing && !(await this.host.confirm(`Verzi ${iso(versionLabel(v))} chybí ${plural(r.missing, 'obrázek', 'obrázky', 'obrázků')} (v zařízení už nejsou). Obnovit ji i tak bez nich?`, 'Obnovit bez obrázků'))) return;
       const why = await this.host.restore(v, r.content);
       if (why === null) this.el.close();

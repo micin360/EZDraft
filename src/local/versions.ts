@@ -572,6 +572,9 @@ export interface ReadResult {
   meta: VersionMeta;
 }
 
+/** For the versions' window: why there is nothing (#659); a storage error reads as gone. */
+export const readVersionOrWhy = (key: string, viewer: string | null): Promise<ReadResult | 'gone' | 'damaged'> => readVersionForDrive(key, viewer).catch(() => 'gone' as const);
+
 /** The version's project JSON (images back), or null (gone, not the viewer's, unreadable). */
 export async function readVersion(key: string, viewer: string | null): Promise<ReadResult | null> {
   try {
