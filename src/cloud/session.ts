@@ -162,6 +162,25 @@ const mine = (i: QueueItem, uid: string) => itemOwner(i) === uid;
 
 // ------------------------------------------------------------------ session
 
+let ancestorsCleaned = false;
+/** The kept versions of projects not opened any more: after ANC_DAYS too, once per start of the application. */
+function cleanAncestors() {
+  if (ancestorsCleaned) return;
+  ancestorsCleaned = true;
+  const old = Date.now() - ANC_DAYS * 86_400_000;
+  // (Who wrote what, `c<client>`, stays with the project's local copy: a few characters each.)
+  try {
+    void db.docs
+      .where('key')
+      .startsWith('anc:')
+      .filter((r) => r.updatedAt < old && !/^c\d+$/.test((r.info as AncestorRow | undefined)?.id ?? ''))
+      .delete()
+      .catch(() => undefined);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 export interface SessionEvents {
   /** The shared document changed because of a collaborator (called once per frame at most). */
   remote(): void;
@@ -259,6 +278,21 @@ export class CollabSession {
     } catch {
       this.ancestors.unknown = true;
     }
+    cleanAncestors();
+  }
+
+  /** The clients that wrote the edits still waiting to be sent: this device's (also an earlier version's). */
+  private async queuedClients(): Promise<Set<number>> {
+    const out = new Set<number>();
+    for (const i of await syncQueue.pendingFor('yjs', this.pid!)) {
+      if (!mine(i, this.uid) || !(i.payload instanceof Uint8Array)) continue;
+      try {
+        for (const c of Y.parseUpdateMeta(i.payload).to.keys()) out.add(c);
+      } catch {
+        /* unreadable: the delivery sees to it */
+      }
+    }
+    return out;
   }
 
   private get queued(): boolean {
@@ -288,6 +322,7 @@ export class CollabSession {
       // Never "the same row": the account's copy is written for the first time (merged, see persist).
       if (row) row = { ...row, version: undefined };
     }
+    if (this.ancestors) this.ancestors.opened(!!row?.state, await this.queuedClients());
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {

@@ -71,8 +71,10 @@ export interface ConcurrentHooks {
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
   /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
   silentEdit(col: string, was: string, now: string): boolean;
-  /** The record of a metadata field cleared here over a collaborator's edit not read yet. */
-  cleared(key: string, there: string): Map<string, string>;
+  /** Whether a collaborator moved the part deleted here to another whole (a strip to another day) that is there. */
+  moved(col: string, seen: string, there: string): boolean;
+  /** The records of a value (a metadata field, a setting) cleared here over a collaborator's edit not read yet. */
+  cleared(col: string, key: string, seen: string, there: string): Map<string, string>;
   /** Marks what a local step deleted, and wrote over a deletion it knew (at its end, inside its transaction). */
   marks(tr: Y.Transaction): void;
 }
@@ -603,6 +605,8 @@ export class SyncEngine {
   concurrent: ConcurrentHooks | null = null;
   /** The raw value of each item as the project here last had it – read or pushed (#562: has a collaborator changed it since?). */
   private docSeen = new Map<string, string>();
+  /** The same of the items deleted here since that read (taken back before the next one, they are merged against it). */
+  private goneSeen = new Map<string, string>();
   /**
    * Entries this session wrote since its last read (#573): they are its project's own, so their absence is a deletion
    * also in a section still marked partial (its first item was made here, in a project that had none).
@@ -956,6 +960,7 @@ export class SyncEngine {
     }
     this.shadowKV = shadow;
     this.docSeen = new Map(kv);
+    this.goneSeen.clear();
     this.wrote.clear();
     // The places in the records as just parsed (#287, D-192): the next push parses no record again.
     for (const [k, raw] of shadow) {
@@ -1090,7 +1095,12 @@ export class SyncEngine {
     if (!hooks) return;
     this.doc.transact(() => {
       // The format number with it, as with any write (D-185; below one list of lines it comes with the join).
-      if (hooks.settle() && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+      // (Never in the way of reading what the collaborators wrote: a value nobody expected ends only the merging.)
+      try {
+        if (hooks.settle() && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+      } catch (e) {
+        console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
+      }
     }, LOCAL_ORIGIN);
   }
 
@@ -1180,6 +1190,7 @@ export class SyncEngine {
         if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       }
       for (const done of clashes) done();
+      this.concurrent?.marks(tr);
     }, LOCAL_ORIGIN);
   }
 
@@ -1400,7 +1411,7 @@ export class SyncEngine {
         // the merge, a push before it writes nothing again).
         const there = this.map(col).get(key);
         // (A metadata field from the old one value, #419: seen there.)
-        const seen = this.docSeen.get(k) ?? join?.get(k);
+        const seen = this.docSeen.get(k) ?? this.goneSeen.get(k) ?? join?.get(k);
         const m = this.concurrent && typeof there === 'string' && there !== seen && !(CONFLICT_COLLECTIONS as readonly string[]).includes(col) ? this.concurrent.merge(col, key, seen, v, there) : null;
         if (m) {
           this.map(col).set(key, m.value);
@@ -1418,6 +1429,8 @@ export class SyncEngine {
       }
       /** Items deleted here that a collaborator edited meanwhile: they stay (with their place). */
       const stay = new Set<string>();
+      let strips: string[] | null = null;
+      const stripsNow = () => (strips ??= [...cur].filter(([x]) => x.startsWith('strips/')).map((x) => x[1]));
       // (What goes with another item – its place, links, parts – after all the items.)
       const gone = [...this.shadowKV.keys()].filter((k) => !cur.has(k));
       for (const k of [...gone.filter((k) => !WITH_ITEM.has(splitKey(k)[0])), ...gone.filter((k) => WITH_ITEM.has(splitKey(k)[0]))]) {
@@ -1430,7 +1443,7 @@ export class SyncEngine {
         // The place of an item of an unknown list (#287, D-192) is kept with the list.
         const own = this.wrote.has(k);
         // (A stash paragraph returned to the script goes: never twice.)
-        const of = stay.size && WITH_ITEM.has(col) && !(col === 'sblk' && p.blocks.some((b) => b.id === key)) && !(col === 'strips' && sceneIn([...cur].filter(([x]) => x.startsWith('strips/')).map((x) => x[1]), this.shadowKV.get(k)!)) ? itemsOf(col, key, this.shadowKV.get(k)!) : [];
+        const of = stay.size && WITH_ITEM.has(col) && !(col === 'sblk' && p.blocks.some((b) => b.id === key)) && !(col === 'strips' && sceneIn(stripsNow(), this.shadowKV.get(k)!)) ? itemsOf(col, key, this.shadowKV.get(k)!) : [];
         if (of.some((x) => stay.has(x)) && of.every((x) => stay.has(x) || cur.has(x))) {
           stay.add(k);
           this.shadowKV.delete(k);
@@ -1446,10 +1459,11 @@ export class SyncEngine {
         const [refsWas, refsNow] = this.concurrent && isImageCollection(col) ? this.refsChanged(col, key) : ['', ''];
         if (this.concurrent && typeof there === 'string' && seen !== undefined && (there !== seen || refsWas !== refsNow)) {
           const told = this.concurrent.deletedEdits(col, key, withRefs(seen, refsWas), withRefs(there, refsNow));
-          // A metadata field cleared here, edited there: cleared, the other version in the list.
-          if (col === 'meta') this.addRecords(this.concurrent.cleared(key, there));
-          // (An alternate a collaborator edited stays without a record – D-172: it is there to be read.)
-          if (told.size || col === 'alt') {
+          // A metadata field (a setting) cleared here, edited there: cleared, the other version in the list.
+          this.addRecords(this.concurrent.cleared(col, key, seen, there));
+          // (An alternate a collaborator edited stays without a record – D-172: it is there to be read. So does a part
+          // moved to another whole.)
+          if (told.size || col === 'alt' || this.concurrent.moved(col, seen, there)) {
             this.addRecords(told);
             this.shadowKV.delete(k);
             stay.add(k);
@@ -1459,6 +1473,7 @@ export class SyncEngine {
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         this.wrote.delete(k);
+        if (seen !== undefined) this.goneSeen.set(k, seen);
         this.docSeen.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
         if (isImageCollection(col)) {
@@ -1667,7 +1682,7 @@ export class SyncEngine {
     const mine = stableStringify(item);
     let own = mine;
     const there = this.map(col).get(key);
-    const seen = this.docSeen.get(k);
+    const seen = this.docSeen.get(k) ?? this.goneSeen.get(k);
     const m = this.concurrent && typeof there === 'string' && there !== seen ? this.concurrent.merge(col, key, seen, own, there) : null;
     if (m) own = m.value;
     this.map(col).set(key, own);

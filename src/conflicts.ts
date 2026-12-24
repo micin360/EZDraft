@@ -294,6 +294,11 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  resolved: 'vyřešená',
+  tag: 'štítek',
+  aliases: 'přezdívky',
+  dayRate: 'denní sazba',
+  pageCountEighths: 'délka v osminách strany',
   // The scene breakdown (D-171)
   bd: 'kategorie rozpisu',
   kind: 'druh položky',
@@ -471,10 +476,16 @@ export function keepDeletedEdit(p: Project, place: ConflictPlace, was: unknown, 
     // (A new record – the content of one never changes under its id.)
     p.mergeConflicts = p.mergeConflicts!.map((c) => (c === last ? { id: c.id, state: 'gone' } : c));
   }
-  const rec = deletedRecord(place, was, text, valueHash(text));
-  // (The same text again after its record gave way to another: a new record, a gone one never opens.)
-  while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
-  addConflicts(p, [{ ...rec, ...(by ? { by } : {}) }]);
+  // (Longer than a record may be: several of them – nothing of the text is left out.)
+  const max = CONFLICT_LIMITS.value;
+  const n = Math.ceil(text.length / max);
+  for (let i = 0; i < n; i++) {
+    const rec = deletedRecord(place, was, text.slice(i * max, (i + 1) * max), valueHash(text) + (n > 1 ? `:${i}` : ''));
+    if (n > 1) rec.kept += ` (část ${i + 1} z ${n})`;
+    // (The same text again after its record gave way to another: a new record, a gone one never opens.)
+    while (p.mergeConflicts?.some((c) => c.id === rec.id && c.state === 'gone')) rec.id = conflictId([rec.id, 'again']);
+    addConflicts(p, [{ ...rec, ...(by ? { by } : {}) }]);
+  }
   return true;
 }
 
@@ -565,7 +576,9 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     const v = Array.isArray(list) ? (list as { id: string }[]).find((x) => x?.id === last.id) : undefined;
     return v ? { obj: v as unknown as Record<string, unknown>, key: '' } : null;
   }
-  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' ? { obj, key: last.key } : null;
+  // (A cleared title-page field is left out of the project: its place is still there.)
+  const cleared = col === 'f' && item === 'meta' && segs.length === 1 && Object.prototype.hasOwnProperty.call(FIELD_NAMES, last.key);
+  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' || cleared ? { obj, key: last.key } : null;
 }
 
 /** A record's place in words (Czech), e.g. „Scéna 12 · Akce“, „Bible · Petr · popis“. */
@@ -815,6 +828,19 @@ export function deviceOtherFits(p: Project, c: MergeConflict, dev: DeviceOther):
   return { ok: true, current: now };
 }
 
+/** The value of an edit in words: yes / no, a list of names. */
+function inWords(v: string): string {
+  if (v === 'true') return 'ano';
+  if (v === 'false') return 'ne';
+  if (!v.startsWith('["')) return v;
+  try {
+    const list = JSON.parse(v) as unknown[];
+    return list.every((x) => typeof x === 'string') ? list.join(', ') : v;
+  } catch {
+    return v;
+  }
+}
+
 export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): ConflictView {
   const mine0 = c.kept ?? '';
   const other0 = c.other ?? '';
@@ -827,14 +853,16 @@ export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): C
     const same = c.cut || (now !== null && now.repr === other0) || other0 === '(obrázek)';
     return {
       mine: '',
-      other: c.cut && now ? now.repr : other0,
+      other: inWords(c.cut && now ? now.repr : other0),
       status: 'info',
       canUseOther: false,
       why: back
         ? same
           ? 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. Úprava se neztratila: položka se s ní vrátila do projektu. Jestli ji nechcete, smažte ji znovu.'
           : 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. V projektu zase je, ale teď je v ní něco jiného než tahle úprava – můžete ji odsud zkopírovat.'
-        : 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. Text úpravy zůstal jen tady – můžete ho odsud zkopírovat.',
+        : other0 === '(obrázek)' || (c.cut && !other0)
+          ? `Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. ${c.cut ? 'Text úpravy byl pro seznam příliš dlouhý a nezachoval se' : 'Obrázek z úpravy se nezachoval'}.`
+          : 'Položka byla smazána ve chvíli, kdy ji někdo jiný upravoval. Text úpravy zůstal jen tady – můžete ho odsud zkopírovat.',
     };
   }
   const cur = current(p, c);

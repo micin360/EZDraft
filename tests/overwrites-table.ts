@@ -106,6 +106,7 @@ const OPS: Record<string, Op> = {
   text: (p, t) => void (card(p) && (card(p)!.text = `text ${t}`)),
   back: (p) => void (card(p) && (card(p)!.title = 'Karta')),
   move: (p, t) => void (card(p) && (card(p)!.start = 30 + t.length * 7 + (t.charCodeAt(0) % 7))),
+  comment: (p, t) => void card(p)?.comments.push({ id: `c${t}`, author: 'Jana', text: `komentář ${t}`, created: '2027-01-01T00:00:00.000Z' }),
   place: (p, t) => void (card(p) && ((p.beatBoard.canvas.pos ??= {}).k1 = { x: 100 + t.charCodeAt(0), y: 5 })),
   del: dropCard,
   // The day and its strips.
@@ -209,7 +210,7 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
         about.add(c.id);
         if (c.kind === 'deleted') {
           if (!t.gone && !(!t.s && !t.now)) bad.push(`${name}.${f}: told as deleted, nobody deleted it`);
-          else if (!t.sides.some((x) => x.there && x.v![f] === c.other) && !(back && t.between(f).has(c.other))) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
+          else if (!t.sides.some((x) => x.there && x.ch.includes(f) && x.v![f] === c.other) && !(back && t.between(f).has(c.other))) bad.push(`${name}.${f}: told „${c.other}“, no edit of a deleted item`);
         } else if (back && t.between(f).has(c.kept) && t.between(f).has(c.other)) continue;
         else if (all.size < 2) bad.push(`${name}.${f}: a conflict, one value written only (${c.kept} | ${c.other})`);
         else if (![c.kept, c.other].every((v) => all.has(v))) bad.push(`${name}.${f}: a conflict of values nobody left (${c.kept} | ${c.other})`);
@@ -218,10 +219,16 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
   };
 
   const FC = ['title', 'text'];
-  const c = thing('card', 'beats', 'k1', (p) => card(p) as never, FC);
+  const comments = (p: Project) => (card(p)?.comments ?? []).filter((x) => !card(was)?.comments.some((y) => y.id === x.id));
+  const c = thing('card', 'beats', 'k1', (p) => card(p) as never, FC, (p) => comments(p).length > 0);
   if (c.s) {
     values('card', 'beats', 'k1', c, FC);
     if (!c.now && (!c.gone || c.alive)) bad.push('the card is gone');
+    for (const x of did) for (const m of comments(x.end)) if (!comments(end).some((y) => y.id === m.id && y.text === m.text)) bad.push(`a comment is gone (${m.text})`);
+    for (const r of recs.filter((y) => y.place?.col === 'beats' && y.place.field.startsWith('comments['))) {
+      about.add(r.id);
+      if (r.kind !== 'deleted' || !c.gone || !did.some((x) => comments(x.end).some((m) => m.text === r.other))) bad.push(`a comment told for nothing (${r.kind} ${r.other})`);
+    }
     if (c.now && c.gone && !c.alive && !c.undone && !c.returned('title')) bad.push('the card came back with no edit');
     if (c.now && c.gone && c.alive && !c.undone && !recs.some((r) => r.kind === 'deleted' && r.place?.col === 'beats')) bad.push('the card came back, not told');
     if (c.now) {
@@ -232,6 +239,16 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
       for (const [k, v] of Object.entries(part(was))) if (v !== undefined && part(end)[k] === undefined) bad.push(`the card's ${k} is gone`);
       const places = did.flatMap((x) => [x.end, ...x.before.values()]).map((p) => JSON.stringify(part(p).pos));
       if (!places.includes(JSON.stringify(part(end).pos))) bad.push('the card is at a place nobody gave it');
+      // Moved by one device only, nobody deleted it: there.
+      if (did.every((x) => card(x.end) && !x.undone.has('card'))) {
+        const put = (get: (p: Project) => unknown, what: string) => {
+          const s = JSON.stringify(get(was));
+          const moved = did.map((x) => JSON.stringify(get(x.end))).filter((v) => v !== s);
+          if (moved.length === 1 && JSON.stringify(get(end)) !== moved[0]) bad.push(`the card's ${what} is not where its one mover put it`);
+        };
+        put((p) => part(p).pos, 'place');
+        put((p) => card(p)!.start, 'start');
+      }
     }
   }
 
@@ -271,6 +288,12 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
     }
     if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id) || x.before.has(id))) bad.push(`${id} is gone from its day`);
     if (!movers.length && home && day(end, home) && !did.some((x) => x.cut.has(id) || (x.before.has(id) && where(x.before.get(id)!, id) !== home)) && did.some((x) => where(x.end, id) === home)) bad.push(`${id} did not come back with its day`);
+  }
+  const twice = new Set<string>();
+  for (const r of recs) {
+    const k = `${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field}`;
+    if (did.length === 2 && twice.has(k)) bad.push(`${k} told twice`);
+    twice.add(k);
   }
   for (const r of recs) if (!about.has(r.id)) bad.push(`a record of nothing done: ${r.kind} ${r.place?.col}/${r.place?.item}/${r.place?.field} (${r.kept} | ${r.other})`);
   return bad;
@@ -346,11 +369,11 @@ const run = (name: string, clients: readonly number[], how: How, rounds: readonl
   });
 };
 
-const CARD = [[], ['title'], ['text'], ['title', 'title'], ['title', 'text'], ['title', 'back'], ['move'], ['move', 'move'], ['move', 'title'], ['place'], ['place', 'text'], ['del'], ['title', 'del'], ['move', 'del'], ['place', 'del'], ['del', 'undo'], ['del', 'undo', 'title'], ['del', 'undo', 'del'], ['title', 'del', 'undo']];
+const CARD = [[], ['title'], ['text'], ['title', 'title'], ['title', 'text'], ['title', 'back'], ['move'], ['move', 'move'], ['move', 'title'], ['place'], ['place', 'text'], ['del'], ['title', 'del'], ['move', 'del'], ['place', 'del'], ['del', 'undo'], ['del', 'undo', 'title'], ['del', 'undo', 'del'], ['title', 'del', 'undo'], ['comment'], ['comment', 'del'], ['move', 'comment']];
 const DAY = [[], ['dtitle'], ['dnotes'], ['dtitle', 'dnotes'], ['ddel'], ['dtitle', 'ddel'], ['label', 'ddel'], ['ddel', 'undo'], ['ddel', 'undo', 'dnotes'], ['label'], ['label', 'label'], ['smove'], ['smove', 'label'], ['smove', 'ddel'], ['smove', 'd2del'], ['d2del'], ['sdel'], ['label', 'sdel'], ['sdel', 'undo'], ['sdel', 'ddel'], ['snew'], ['snew', 'ddel'], ['order'], ['order', 'order']];
 const all = (...x: string[][][]): string[][][] => x.reduce<string[][][]>((l, ops) => l.flatMap((a) => ops.map((o) => [...a, o])), [[]]);
 
-const CARD3 = [[], ['title'], ['text'], ['move'], ['place'], ['del'], ['title', 'del'], ['del', 'undo']];
+const CARD3 = [[], ['comment'], ['title'], ['text'], ['move'], ['place'], ['del'], ['title', 'del'], ['del', 'undo']];
 const DAY3 = [[], ['dtitle'], ['dnotes'], ['ddel'], ['label'], ['smove'], ['sdel'], ['snew']];
 const ORDER = [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]];
 
