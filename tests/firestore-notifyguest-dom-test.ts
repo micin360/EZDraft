@@ -13,6 +13,8 @@ import type { NotifyState } from '../src/notify';
 import type { Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+// fake-indexeddb puts itself on `window` (the DOM's); Dexie looks for it on globalThis.
+for (const k of ['indexedDB', 'IDBKeyRange']) (globalThis as unknown as Record<string, unknown>)[k] ??= (window as unknown as Record<string, unknown>)[k];
 const { CloudController } = await import('../src/cloud/controller');
 const { ChatApp, NO_KEY } = await import('../src/chatapp');
 const { SyncEngine } = await import('../src/cloud/engine');
@@ -43,7 +45,7 @@ rules.getMissing = true;
 const EMAIL = 'a@example.com';
 const petr = { n: 'Petr', u: 'uPetr' };
 type Role = 'owner' | 'admin' | 'editor' | 'viewer';
-type Internals = { store: InstanceType<typeof ChatApp>['store'] & { holdUntil: number }; update(popUps: boolean): void };
+type Internals = { store: InstanceType<typeof ChatApp>['store']; update(popUps: boolean): void };
 
 /** One device of the account: an empty localStorage and IndexedDB, the top bar, the chat, the cloud. */
 async function device(uid: string, role: Role, pid: string, own: Project) {
@@ -131,7 +133,7 @@ async function device(uid: string, role: Role, pid: string, own: Project) {
     },
     /** The window hidden (the 12 s kept for „Vrátit“ over): what was read goes to the account. */
     async upload() {
-      inner.store.holdUntil = 0;
+      (inner.store as unknown as { holdUntil: number }).holdUntil = 0;
       await inner.store.tick();
       await inner.store.flush();
     },
