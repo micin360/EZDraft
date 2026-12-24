@@ -11,7 +11,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
-import { auth, commitHook, gates, held, store as cloudDocs } from './fakes/firebase';
+import { auth, commitHook, gates, held, store as cloudDocs, unavailable } from './fakes/firebase';
 import { newProject, type Project } from '../src/types';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -437,6 +437,7 @@ async function run(first: Event, second: Event, ends: End[], delay: number): Pro
   await Promise.race([Promise.all(running), wait(15_000)]);
   await wait(150);
   clearInterval(typing);
+  if (A.w.closed) for (const d of [...doing]) if (!d.endsWith('take')) doing.delete(d); // what a window that is gone was doing
   if (doing.size) bad.add(`neskončilo: ${[...doing].join(', ')}`);
 
   if (delay % 60) for (const x of wins) if (!x.w.closed && !x.st.readOnly) void x.st.saveCurrent(); // else by the autosave
@@ -571,6 +572,32 @@ const check = (name: string, got: unknown, exp: unknown) => {
     states.push([x.st.readOnly, y.st.readOnly]);
   }
   check('shared and ended by both windows in turns – one live copy, then both edit again', [states, [...cloudDocs.values()].filter((d) => d.title === `Stridave ${id}`).length], [[[true, true], [false, false], [true, true], [false, false]], 0]);
+  // Taken over before the live copy was open in the window that turned the sharing on: what both typed goes into it
+  {
+    const path2 = pathOf(`Hned prevzaty ${id}`);
+    files.set(path2, JSON.stringify(newProject([{ id: `h${id}`, type: 'action', text: 'Základ.' }])));
+    mtimes.set(path2, ++clock);
+    const [C, D] = [openWindow(`C${id}`), openWindow(`D${id}`)];
+    await C.opener.openPath(path2);
+    await D.opener.openPath(path2);
+    const on = C.cloud.startSharing();
+    const made = () => [...cloudDocs].find(([k, d]) => /^projects\/[^/]+$/.test(k) && d.title === `Hned prevzaty ${id}`)?.[0];
+    await until(() => !!made());
+    unavailable.add(made()!); // the live copy can't be opened here now
+    C.type('Napsáno v C.');
+    await on;
+    await until(() => D.st.lockState === 'elsewhere');
+    await D.take();
+    D.type('Napsáno v D.');
+    unavailable.clear();
+    await D.cloud.reconnect();
+    await D.st.saveCurrent();
+    const got = () => ['Základ.', 'Napsáno v C.', 'Napsáno v D.'].map((t) => times(cloudContent(made()!.slice(9)), t));
+    await until(() => got().every((n) => n === 1));
+    check('taken over before the live copy was open – what both typed is in it once, no conflict copy', [got(), D.live(), C.w.copies + D.w.copies], [[1, 1, 1], true, 0]);
+    C.close();
+    D.close();
+  }
   // A colleague's change arrives, isn't shown yet and the live copy is left; typed on, joined again: nothing of theirs is lost
   await A.cloud.startSharing();
   await until(() => A.live());
