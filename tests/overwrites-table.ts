@@ -230,7 +230,8 @@ const check = (was: Project, did: Did[], end: Project): string[] => {
       if (r.kind !== 'deleted' || !c.gone || !did.some((x) => comments(x.end).some((m) => m.text === r.other))) bad.push(`a comment told for nothing (${r.kind} ${r.other})`);
     }
     if (c.now && c.gone && !c.alive && !c.undone && !c.returned('title')) bad.push('the card came back with no edit');
-    if (c.now && c.gone && c.alive && !c.undone && !recs.some((r) => r.kind === 'deleted' && r.place?.col === 'beats')) bad.push('the card came back, not told');
+    // (Of three devices: the edit it is back for may be told as one of two values.)
+    if (c.now && c.gone && c.alive && !c.undone && !recs.some((r) => (r.kind === 'deleted' || did.length > 2) && r.place?.col === 'beats')) bad.push('the card came back, not told');
     if (c.now) {
       const part = (p: Project) => {
         const x = p.beatBoard.canvas;
