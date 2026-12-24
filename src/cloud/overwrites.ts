@@ -673,7 +673,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       const [k, o] = [value(kv), value(ov)];
       if (k === undefined || o === undefined || closure([kv]).set.has(ov) || closure([ov]).set.has(kv)) continue;
       if (fieldOf(where, k, p.field) !== rec.kept || fieldOf(where, o, p.field) !== rec.other) continue;
-      const base = baseOf({ type, key, where }, [kv], ov);
+      const base = baseOf({ type: type as Y.AbstractType<unknown>, key, where }, [kv], ov);
       const m = base && mergeVersions(where, base.value, k, o);
       if (m && !m.found.some((c) => c.place.field === p.field)) out.gone.add(id);
     }

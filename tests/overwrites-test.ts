@@ -13,7 +13,8 @@ import { resolveConflict } from '../src/conflicts';
 import { altsFor, cycleAlt, saveAsAlt, updateAltText } from '../src/alts';
 import { addItem, removeItem } from '../src/stash';
 import { APP_LEVEL } from '../src/caps';
-import { LINES_LEVEL, newProject, workPartial, type Project } from '../src/types';
+import { LINES_LEVEL, newProject, type Project } from '../src/types';
+import { workPartial } from '../src/workdata';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -1078,7 +1079,7 @@ for (const [ca, cb] of [
     converge(a.e, b.e);
     const marks = a.e.doc.getMap('bwork').size;
     const act = a.e.read(base()).beatBoard.acts[1].id;
-    change(a.e, (p) => (p.beatBoard.acts[1].title = 'Akt jinak'));
+    change(a.e, (p) => (p.beatBoard.acts[1].name = 'Akt jinak'));
     change(b.e, (p) => {
       p.beatBoard.acts = p.beatBoard.acts.filter((x) => x.id !== act);
       delete p.beatBoard.canvas.seq![q];
