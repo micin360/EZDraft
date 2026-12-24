@@ -502,7 +502,7 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
             if (!(how === 'branch' && conflict) && words(mb).includes('zpívá') && !(how === 'branch' && vb.length === 0) && (got.match(/zpívá/g) ?? []).length !== (words(mb).match(/zpívá/g) ?? []).length) bad('chybí změna hlavní verze');
             // What the branch wrote is in the script, an alternate, or was refused.
             if (how !== 'main' && (all.match(/tančí/g) ?? []).length < (words(vb).match(/tančí/g) ?? []).length) bad('chybí změna větve');
-            if (how === 'branch' && conflict && p.items.length === 1 && vb.length && got !== words(vb)) bad('zvolena větev, a není to její text');
+            if (how === 'branch' && p.items[0]?.parts && p.items.length === 1 && vb.length && got !== words(vb)) bad('zvolena větev, a není to její text');
             // Nobody deleted it and it is not there.
             if (mb.length && vb.length) for (const name of ['Anna', 'Karel']) if (!got.includes(name)) bad(`chybí ${name}`);
             if (notMerged(p, ch, r, r).length) bad('falešný poplach');
