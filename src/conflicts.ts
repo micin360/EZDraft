@@ -57,6 +57,17 @@ export function fileCopyConflict(path: string, file: string, copyContent: string
   return { id: copyConflictId('file', path, valueHash(copyContent)) + FILE_COPY_SUFFIX, state: 'open', kind: 'copy', copy: { file, src: 'file' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
 }
 
+/** Ends the id of a record of another device's save overwritten on Drive and not found there any more (#641, D-230). */
+export const OVERWRITTEN_SUFFIX = '-over';
+export const isOverwritten = (c: Pick<MergeConflict, 'id' | 'kind'>): boolean => c.kind === 'copy' && c.id.endsWith(OVERWRITTEN_SUFFIX);
+/** Where that save is and what to do – said at once and in the conflict list. */
+export const OVERWRITTEN_WHERE =
+  'Přepsané uložení se v historii souboru na Google Disku nepodařilo najít. Zůstalo v zařízení, které ho uložilo: otevřete v něm tento projekt a EZDraft jeho úpravy doplní. Dokud to neuděláte, mohou v projektu chybět.';
+/** Record of that save (a kind of copy record, so that every version of the app keeps it). */
+export function overwrittenConflict(fileId: string, h: string, file: string, by?: string): MergeConflict {
+  return { id: conflictId(['copy', 'over', fileId, h]) + OVERWRITTEN_SUFFIX, state: 'open', kind: 'copy', copy: { file: clipText(file, 200), src: 'drive' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
+}
+
 /** Conflict copies a device already knows (#29): announced or made here; `since` = when it started keeping them. */
 export interface SeenCopies {
   since: string;
@@ -66,11 +77,12 @@ export interface SeenCopies {
 /**
  * Conflict-copy records of a list this device doesn't know yet (#29): not announced or made here, and
  * found after the device started keeping them (older ones were there before – never announced late).
- * A deleted record's trace has no kind: never counted. Resolved ones count – this device never saw them.
+ * A deleted record's trace has no kind: never counted. Resolved ones count – this device never saw them (but not an
+ * overwritten save brought back since: nothing is missing).
  */
 export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies): MergeConflict[] {
   const known = new Set(seen.ids);
-  return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !!c.at && c.at >= seen.since);
+  return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !(c.state === 'resolved' && isOverwritten(c)) && !!c.at && c.at >= seen.since);
 }
 
 /**
@@ -79,6 +91,14 @@ export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies
  */
 export function deviceCopyWhere(src: string | undefined): string {
   return src === 'file' ? 'v zařízení, kde vznikla, ve složce Dokumenty › AIDraft' : 'v zařízení, kde vznikla (v aplikaci ve složce Dokumenty › AIDraft, v prohlížeči na úvodní stránce)';
+}
+
+/** Records of overwritten saves the project contains by now (`hs` = what it was made from): resolved by themselves. */
+export function closeOverwritten(p: Project, fileId: string, hs: string[]): void {
+  const open = (p.mergeConflicts ?? []).filter((c) => c.state === 'open' && isOverwritten(c));
+  if (!open.length) return;
+  const ids = new Set(hs.map((h) => conflictId(['copy', 'over', fileId, h]) + OVERWRITTEN_SUFFIX));
+  for (const c of open) if (ids.has(c.id)) Object.assign(c, { state: 'resolved', res: { how: 'edited', at: new Date().toISOString() } });
 }
 
 /** Where a conflict copy is (as the conflict panel says it). */
@@ -93,15 +113,19 @@ const COPY_NAMES = 3;
  * The sentence about conflict copies another device made (#29): their names and where they are – the
  * project may lack what is in them ("nothing was lost" is never said about it). '' = none.
  */
-export function copySentence(copies: MergeConflict[]): string {
-  if (!copies.length) return '';
+export function copySentence(all: MergeConflict[]): string {
+  if (!all.length) return '';
+  const copies = all.filter((c) => !isOverwritten(c));
+  // An overwritten save another device couldn't find (D-230): no copy of it exists.
+  const lost = copies.length < all.length ? `Dvě zařízení uložila projekt na Google Disk ve stejnou chvíli. ${OVERWRITTEN_WHERE}` : '';
+  if (!copies.length) return lost;
   const names = copies.slice(0, COPY_NAMES).map((c) => (c.copy?.file ? `„${c.copy.file}“` : 'konfliktní kopie'));
   const rest = copies.length - names.length;
   const list = rest > 0 ? `${names.join(', ')} a ${rest} ${rest === 1 ? 'další' : 'dalších'}` : names.length > 1 ? `${names.slice(0, -1).join(', ')} a ${names[names.length - 1]}` : names[0];
   const srcs = new Set(copies.map((c) => (c.copy?.src === 'shared' || c.copy?.src === 'file' ? 'device' : 'drive')));
   const where = srcs.size === 1 ? ` ${copyPlace(copies[0].copy?.src)}` : ' (kde je najdete, ukazuje seznam konfliktů)';
   const what = copies.length === 1 ? `jednu verzi projektu jako samostatný projekt ${list}${where}` : `verze projektu jako samostatné projekty ${list}${where}`;
-  return `Jiné zařízení při slučování uložilo ${what}. Pokud vám v projektu něco chybí, najdete to tam.`;
+  return `Jiné zařízení při slučování uložilo ${what}. Pokud vám v projektu něco chybí, najdete to tam.${lost ? ` ${lost}` : ''}`;
 }
 
 /** Record of a conflict copy of a shared project (the own version kept as its own project). */
@@ -614,6 +638,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
 
 /** A record's place in words (Czech), e.g. „Scéna 12 · Akce“, „Bible · Petr · popis“. */
 export function placeLabel(p: Project, c: MergeConflict): string {
+  if (isOverwritten(c)) return `Přepsané uložení projektu „${c.copy?.file ?? ''}“ z jiného zařízení`;
   if (c.kind === 'copy') return `Konfliktní kopie projektu „${c.copy?.file ?? ''}“`;
   if (c.kind === 'summary') return 'Další místa (nad limit seznamu)';
   const pl = c.place;
@@ -822,7 +847,7 @@ export function imageCopyOf(p: Project, c: MergeConflict): MergeConflict | undef
   let best: MergeConflict | undefined;
   let bestAt = Infinity;
   for (const x of p.mergeConflicts ?? []) {
-    const at = x.kind === 'copy' && x.state !== 'gone' && x.copy?.file && x.at ? Date.parse(x.at) : NaN;
+    const at = x.kind === 'copy' && !isOverwritten(x) && x.state !== 'gone' && x.copy?.file && x.at ? Date.parse(x.at) : NaN;
     // The nearest one made then (a later copy of another merge is not it).
     if (at >= t && at - t <= COPY_NEAR_MS && at < bestAt) [best, bestAt] = [x, at];
   }
