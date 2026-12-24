@@ -192,7 +192,7 @@ const MD = `# Anotace
   eq('… a particle, a suffix in braces', bibtexNames('van der Berg, Jr., Anna and King, {Jr.}, Martin Luther'), [berg, king]);
   eq('… an empty part', bibtexNames('King, , Martin and King, Jr., and King, Martin, and King, ,'), [{ family: 'King', given: 'Martin' }, { family: 'King', given: 'Jr.' }, { family: 'King', given: 'Martin' }, { family: 'King' }]);
   eq('… the suffix in braces with the surname', bibtexNames('{King, Jr.}, Martin Luther and Martin Luther {King, Jr.}'), [king, king]);
-  eq('… the suffix last, as RIS has it', bibtexNames('King, Martin Luther, Jr. and Gates, William Henry, III'), [king, { family: 'Gates', given: 'William Henry III' }]);
+  eq('… the suffix last, as RIS has it', bibtexNames('King, Martin Luther, Jr. and Gates, William Henry, III and Novák, Jan, CSc. and Malá, Olga, Ph.D.'), [king, { family: 'Gates', given: 'William Henry III' }, { family: 'Novák', given: 'Jan CSc.' }, { family: 'Malá', given: 'Olga Ph.D.' }]);
   eq('… an initial is no suffix', bibtexNames('Smith, Jr., V. and Novák, Ing., V.'), [{ family: 'Smith', given: 'V. Jr.' }, { family: 'Novák', given: 'V. Ing.' }]);
   eq('… a thin space is no comma', bibtexNames('Rowling, J.\\,K.'), [{ family: 'Rowling', given: 'J. K.' }]);
   eq('… a surname of more words in braces, an accent in braces', bibtexNames('Ren{\\\'e} {van der Berg} and Karel {\\v C}apek and {\\v C}apek, Karel'), [{ family: 'van der Berg', given: 'René' }, { family: 'Čapek', given: 'Karel' }, { family: 'Čapek', given: 'Karel' }]);

@@ -8,7 +8,7 @@
  */
 import { CONTD_RE } from './paginate';
 import { SCENE_RE } from './scenes';
-import { cueName, isAllCaps, isPageNoise, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
+import { cueName, isPageNoise, mostlyCaps, numberPair, pageFurniture, sceneNumber, splitSceneNumber, withoutMarks, type LayoutLine } from './layoutimport';
 
 /** A piece of text on a page: PDF user space (points, y up), `x`/`y` its baseline start. */
 export interface PdfItem {
@@ -84,6 +84,8 @@ function takeNumber(l: RawLine, cw: number): void {
 }
 
 interface TextLine {
+  /** Raised pieces joined to it (a hostile page has no end of them). */
+  raised?: number;
   y: number;
   h: number;
   items: PdfItem[];
@@ -98,9 +100,9 @@ function joinRaised(lines: TextLine[], cw: number): TextLine[] {
     if (prev && prev.y - l.y <= Math.max(prev.h, l.h) * 0.6) {
       const small = prev.h < l.h ? prev : l;
       const main = small === prev ? l : prev;
-      if (small.h <= main.h * 0.8 && small.items.length <= 3 && small.items.every((it) => touches(it, main))) {
+      if ((main.raised ?? 0) < 20 && small.h <= main.h * 0.8 && small.items.length <= 3 && small.items.every((it) => touches(it, main))) {
         out.pop();
-        l = { y: main.y, h: main.h, items: [...main.items, ...small.items] };
+        l = { y: main.y, h: main.h, raised: (main.raised ?? 0) + 1, items: [...main.items, ...small.items] };
       }
     }
     out.push(l);
@@ -119,23 +121,30 @@ function withExtensions(segs: Seg[]): Seg[] {
   return out;
 }
 
-/** A name of a character: capitals („McCOY“ too), no sentence and no heading. */
+/** A name of a character: capitals („MacDONALD“, „OLGA a PETR“ too), no sentence and no heading. */
 const isName = (t: string) => {
-  const name = cueName(t).replace(/\bMc(?=\p{Lu})/gu, 'MC');
-  return t.length <= 60 && /^[\p{L}\d"“„#]/u.test(name) && isAllCaps(name) && !/[.!?:;,…]$/.test(name.replace(/\b(?:JR|SR|DR|ST)\.$/, '')) && !SCENE_RE.test(t);
+  const name = t.replace(/\([^)]*\)/g, '').trim();
+  return t.length <= 60 && /^[\p{L}\d"“„#]/u.test(name) && mostlyCaps(name) && !/[.!?:;,…]$/.test(name.replace(/\b(?:JR|SR|DR|ST)\.$/, '')) && !SCENE_RE.test(t);
 };
 
-/** Where the right column of a dual dialogue starts: behind the widest space no piece of the lines goes across. */
-function columnStart(rows: Seg[][], cw: number, until: number): number | null {
-  const segs = rows.flat();
+/**
+ * Where the right column of a dual dialogue starts: between the two names, behind the widest space no piece of the
+ * lines goes across – first of all where both have something under them („Ne.“ alone is narrower than the name over it).
+ */
+function columnStart(cues: Seg[], under: Seg[][], cw: number): number | null {
+  const segs = [...cues, ...under.flat()];
+  const right = (s: Seg, x: number) => s.x0 >= x - cw * 1.5;
   let at: number | null = null;
-  let widest = 0;
+  let best = 0;
   for (const { x0 } of segs) {
-    if (x0 > until || segs.some((s) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5)) continue;
-    const space = x0 - Math.max(...segs.map((s) => (s.x0 < x0 - cw * 0.5 ? s.x1 : -Infinity)));
-    if (Number.isFinite(space) && space > widest) {
+    if (right(cues[0], x0) || !right(cues[1], x0) || segs.some((s) => s.x0 < x0 - cw * 0.5 && s.x1 > x0 - cw * 0.5)) continue;
+    let left = -Infinity;
+    for (const s of segs) if (s.x0 < x0 - cw * 0.5) left = Math.max(left, s.x1);
+    const both = under.some((l) => l.some((s) => right(s, x0))) && under.some((l) => l.some((s) => !right(s, x0)));
+    const width = x0 - left + (both ? 10_000 : 0);
+    if (width > best) {
       at = x0;
-      widest = space;
+      best = width;
     }
   }
   return at;
@@ -144,10 +153,19 @@ function columnStart(rows: Seg[][], cw: number, until: number): number | null {
 interface Dual {
   /** The lines of the dual dialogue (indexes), each with its left and right text. */
   rows: Map<number, { left: Seg[]; right: Seg[] }>;
+  start: number;
   end: number;
   split: number;
   names: string[];
+  /** Starts with two names (else the rest of one from the page before). */
+  started: boolean;
+  /** Where its lines start and how far one is from the next. */
+  starts: number[];
+  spacing: number;
 }
+
+/** Lines and pieces of one dual dialogue, and tries of a file that came to nothing: a hostile file must not make it slow. */
+const DUAL_MAX = { lines: 60, pieces: 120, tries: 200 };
 
 /**
  * A dual dialogue starting at line `i` (#617): two names side by side with lines under both and a free column between
@@ -155,6 +173,7 @@ interface Dual {
  */
 function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number, before: Dual | null): Dual | null {
   const inside = (l: RawLine) => (l.segs[0].x0 - margin) / cw >= 2.5;
+  const near = (a: number, b: number) => Math.abs(a - b) < cw * 1.5;
   const first = raw[i];
   if (first.segs.length > 20) return null;
   const cues = withExtensions(first.segs);
@@ -162,31 +181,50 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   if (!started && !before) return null;
   let split = before?.split ?? 0;
   const names = started ? cues.map((s) => cueName(s.text).toUpperCase()) : before!.names;
-  const isAside = (s: Seg) => s.text.startsWith('(');
-  const isRight = (s: Seg) => s.x0 >= split - cw * 1.5;
-  // The lines under the names as long as they keep to the two columns: a gap (not on every page a sure one), a line
-  // at the margin or one across both columns ends them; a line of one column starts where its others do.
+  const isRight = (s: { x0: number }) => s.x0 >= split - cw * 1.5;
+  const starts: number[] = started ? [] : [...before!.starts];
+  if (!started && !inside(first) && !starts.some((x) => near(x, first.segs[0].x0))) return null;
+  // The lines under the names as long as they keep to the two columns: a larger space than under the names, or a line
+  // across both columns ends them; a line of one column starts where its others do (or goes on with „(…“).
   const at: { k: number; segs: Seg[] }[] = started ? [{ k: i, segs: cues }] : [];
-  const starts: Seg[] = [];
+  const open = { left: false, right: false };
+  let spacing = started ? 0 : before!.spacing;
+  let pieces = 0;
+  let last = first;
   let end = started ? i + 1 : i;
-  for (; end < raw.length && raw[end].page === first.page && at.length < 100; end++) {
+  for (; end < raw.length && raw[end].page === first.page && at.length < DUAL_MAX.lines; end++) {
     const l = raw[end];
     if (l.drop || isPageNoise(l.text)) continue;
-    if ((l.gap && end > i) || l.sceneNo !== undefined || l.segs.length > 20 || (l.segs.length < 2 && !inside(l))) break;
     const segs = l.segs;
+    pieces += segs.length;
+    if (end > i) {
+      const d = last.y - l.y;
+      if (l.gap || (spacing > 0 && d > spacing * 1.4)) break;
+      if (!spacing) spacing = d;
+    }
+    if (l.sceneNo !== undefined || segs.length > 20 || pieces > DUAL_MAX.pieces) break;
     if (started) {
-      const next = columnStart([...at.map((x) => x.segs), segs], cw, cues[1].x0 + cw);
+      const next = columnStart(cues, [...at.slice(1).map((x) => x.segs), segs], cw);
       if (next === null) break;
       split = next;
     } else if (segs.some((s) => s.x0 < split - cw * 1.5 && s.x1 > split - cw * 0.5)) break;
-    const name = end === i && !started; // „PETR (CONT'D)“ in the middle of his column
-    if (segs.length === 1 && !name && !isAside(segs[0])) {
-      // („HANA / (tiše) / Přijdeš pozdě.“ beside a shorter speech: only an aside before it – nothing to compare with.)
-      const mine = starts.filter((s) => isRight(s) === isRight(segs[0]));
-      if (mine.length ? !mine.some((s) => Math.abs(s.x0 - segs[0].x0) < cw * 1.5) : isName(segs[0].text)) break;
+    const cue = end === i && !started && segs.length === 1; // „PETR (CONT'D)“ in the middle of his column
+    const sides = { left: segs.filter((s) => !isRight(s)), right: segs.filter(isRight) };
+    if (segs.length === 1 && !cue) {
+      const side = isRight(segs[0]) ? 'right' : 'left';
+      const mine = starts.filter((x) => isRight({ x0: x }) === (side === 'right'));
+      const goesOn = open[side] || segs[0].text.startsWith('(');
+      if (!goesOn && (mine.length ? !mine.some((x) => near(x, segs[0].x0)) : !inside(l) || isName(segs[0].text))) break;
     }
-    if (!name || segs.length > 1) starts.push(...segs.filter((s, k) => !isAside(s) && (k === 0 || (isRight(s) && !isRight(segs[k - 1])))));
+    for (const side of ['left', 'right'] as const) {
+      const list = sides[side];
+      if (!list.length) continue;
+      const aside = open[side] || list[0].text.startsWith('(');
+      if (!aside && !cue) starts.push(list[0].x0);
+      open[side] = aside && !/\)\s*$/.test(list[list.length - 1].text);
+    }
     at.push({ k: end, segs });
+    last = l;
   }
   const said = started ? at.slice(1) : at;
   // Two columns of capitals are a table, not two speeches.
@@ -196,7 +234,7 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
   const both = under.some((x) => x.left.length) && under.some((x) => x.right.length);
   // Only one of the two goes on over the page: „PETR (CONT'D)“ in his column.
   const goesOn = !started && first.segs.length <= 2 && CONTD_RE.test(first.text) && names.includes(cueName(first.text).toUpperCase());
-  return both || goesOn ? { rows, end, split, names } : null;
+  return both || goesOn ? { rows, start: i, end, split, names, started, starts, spacing } : null;
 }
 
 /** PDF pages → laid-out lines (indentation in characters from the page's left edge). */
@@ -275,6 +313,8 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
 
   const out: LayoutLine[] = [];
   let dual: Dual | null = null;
+  let tries = 0;
+  let newPair = false;
   raw.forEach((l, i) => {
     const segs = l.segs;
     const x0 = segs[0].x0;
@@ -287,12 +327,16 @@ export function pdfLines(pages: PdfPage[]): LayoutLine[] {
     if (!dual || i >= dual.end) {
       const first = !raw.slice(Math.max(0, i - 8), i).some((b) => b.page === l.page && !b.drop && !isPageNoise(b.text));
       const before: Dual | null = first ? dual : null;
-      dual = dualRows(raw, i, margin, cw, before);
+      const next: Dual | null = tries < DUAL_MAX.tries ? dualRows(raw, i, margin, cw, before) : null;
+      if (!next && segs.length > 1) tries += withExtensions(segs.slice(0, 20)).filter((s) => isName(s.text)).length === 2 ? 1 : 0;
+      // The same two over the page: their speeches go on (#350), else a new pair.
+      newPair = !!next?.started && !(before && CONTD_RE.test(l.text) && next.names.join() === before.names.join());
+      dual = next;
     }
     const row = dual?.rows.get(i);
     if (row) {
       const side = (list: Seg[], name: 'left' | 'right') => {
-        if (list.length) out.push({ ...base, text: list.map((s) => s.text).join(' '), indent: list[0].x0 / cw, dual: name });
+        if (list.length) out.push({ ...base, text: list.map((s) => s.text).join(' '), indent: list[0].x0 / cw, dual: name, ...(newPair && dual?.start === i ? { pairStart: true } : {}) });
       };
       side(row.left, 'left');
       side(row.right, 'right');

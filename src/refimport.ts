@@ -351,7 +351,7 @@ function nameParts(s: string): string[] {
 }
 
 /** A suffix of a name that no first name looks like (one letter – „V.“ – is an initial). */
-const SUFFIX = '(?:jr|sr|jun|sen|junior|senior|ml|st|i{2,3}|iv|vi{1,3})\\.?';
+const SUFFIX = '(?:jr|sr|jun|sen|junior|senior|ml|st|i{2,3}|iv|vi{1,3}|csc|drsc|ph\\.?\\s?d|mba)\\.?';
 const isSuffix = (s: string) => new RegExp(`^${SUFFIX}$`, 'i').test(s);
 
 /** A name of a source from its parts: the suffix goes after the first name, as from RIS and CSL-JSON (#615). */

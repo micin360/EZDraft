@@ -184,6 +184,37 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('wide spaces at the same place of two lines of a dialogue', read(line(676, [37, 'OLGA']), line(664, [25, 'Vezmi si.'], [47, 'Jdeme.']), line(652, [25, 'Stůj.'], [47, 'Hned.'])), [['character', 'OLGA'], ['dialogue', 'Vezmi si. Jdeme. Stůj. Hned.']]);
   eq('two names, a line under one of them only', read(line(676, [31, 'OLGA'], [48, 'PETR']), line(664, [25, 'Ano tady.'])), [['character', 'OLGA PETR'], ['dialogue', 'Ano tady.']]);
   eq('dual dialogue: a wide space at one place of the left column', read(line(676, [19, 'JANA'], [52, 'PETR']), line(664, [18, 'Tady.'], [27, 'Pojď.'], [48, 'Konečně!']), line(652, [18, 'Ano.'], [27, 'Vidíš?'])), [['character', 'JANA'], ['dialogue', 'Tady. Pojď. Ano. Vidíš?'], ['character', 'PETR'], ['dialogue', 'Konečně!']]);
+  // G4: two geometries – an indented left column and one at the action margin (as EZDraft prints it).
+  for (const [L0, L1, R0, R1] of [[18, 25, 48, 55], [15, 24, 46, 55]]) {
+    const duo = (a: string, b: string, ...rows: [string, string][]) => [...line(676, [L1, a], [R1, b]), ...rows.flatMap(([x, y], i) => line(664 - i * 12, ...([[x.startsWith('(') || x.endsWith(')') ? L0 + 4 : L0, x], [y.startsWith('(') || y.endsWith(')') ? R0 + 4 : R0, y]] as [number, string][]).filter((q) => q[1])))];
+    eq(`dual dialogue at ${L0}: short speeches under long names, a short answer, columns of other lengths`, [
+      read(duo('HANA (mimo obraz)', 'PETR', ['Ne.', 'Nikdy jsem tam nebyl.'])),
+      read(duo('HANA', 'PETR', ['Přijdeš pozdě, jako vždy.', 'Ne.'])),
+      read(duo('HANA', 'PETR', ['Přijdeš pozdě,', 'Nepřijdu vůbec.'], ['jako vždycky.', ''], ['Zase.', ''])),
+      read(duo('HANA', 'MacDONALD', ['Ano.', 'Ne.'])),
+    ], [
+      [['character', 'HANA (mimo obraz)'], ['dialogue', 'Ne.'], ['character', 'PETR'], ['dialogue', 'Nikdy jsem tam nebyl.']],
+      [['character', 'HANA'], ['dialogue', 'Přijdeš pozdě, jako vždy.'], ['character', 'PETR'], ['dialogue', 'Ne.']],
+      [['character', 'HANA'], ['dialogue', 'Přijdeš pozdě, jako vždycky. Zase.'], ['character', 'PETR'], ['dialogue', 'Nepřijdu vůbec.']],
+      [['character', 'HANA'], ['dialogue', 'Ano.'], ['character', 'MacDONALD'], ['dialogue', 'Ne.']],
+    ]);
+    eq(`dual dialogue at ${L0}: an aside of two lines`, read(duo('HANA', 'PETR', ['(otočí se k', 'Nepřijdu vůbec.'], ['oknu)', ''], ['Přijdeš pozdě.', ''])), [['character', 'HANA'], ['parenthetical', '(otočí se k oknu)'], ['dialogue', 'Přijdeš pozdě.'], ['character', 'PETR'], ['dialogue', 'Nepřijdu vůbec.']]);
+    eq(`dual dialogue at ${L0}: an action after it, another pair after it`, [
+      read([...duo('HANA', 'PETR', ['Ano.', 'Ne.']), ...line(640, [15, 'Ticho.'])]),
+      read([...duo('HANA', 'PETR', ['Ano.', 'Ne.']), ...line(640, [L1, 'HANA'], [R1, 'PETR']), ...line(628, [L0, 'Proč?'], [R0, 'Proto.'])]),
+    ], [
+      [['character', 'HANA'], ['dialogue', 'Ano.'], ['character', 'PETR'], ['dialogue', 'Ne.'], ['action', 'Ticho.']],
+      [['character', 'HANA'], ['dialogue', 'Ano.'], ['character', 'PETR'], ['dialogue', 'Ne.'], ['character', 'HANA'], ['dialogue', 'Proč?'], ['character', 'PETR'], ['dialogue', 'Proto.']],
+    ]);
+  }
+  eq('an action with a wide space on top of the page after a dual dialogue', shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...both]), page([...line(700, [15, 'Olga jde ke dveřím a čeká.'], [48, 'Ticho.']), ...full])])).blocks).slice(-1)[0][1].startsWith('Olga jde ke dveřím a čeká. Ticho.'), true);
+  {
+    // A hostile page: names side by side over and over, never a dialogue.
+    const many = Array.from({ length: 3000 }, (_, i) => (i % 2 ? line(90_000 - i * 12, ...Array.from({ length: 20 }, (_, k): [number, string] => [20 + k * 5, 'X'])) : line(90_000 - i * 12, [20, 'OLGA'], [48, 'PETR']))).flat();
+    const t0 = cpuMs();
+    pdfLines([page(many)]);
+    eq('a hostile page of names side by side is read fast', cpuMs() - t0 < 5000, true);
+  }
   // „Spielberg™“: a small TM a little higher is no line of its own.
   const raised = (y: number) => [{ str: 'TM', x: 24 * CW, y, w: 6, h: 6 }];
   eq('… only a small one that touches the text', [[24, 12], [60, 6]].map(([x, h]) => pdfLines([page([...line(676, [15, 'Spielberg']), { str: 'TM', x: x * CW, y: 681, w: 6, h }, ...full])]).slice(0, 2).map((l) => l.text)), [['TM', 'Spielberg'], ['TM', 'Spielberg']]);
@@ -194,7 +225,7 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   // #623: capitals in the middle that nobody speaks under – an act or a caption, never a character.
   const full = Array.from({ length: 12 }, (_, i) => line(300 - i * 12, [15, 'Voda teče dál.'])).flat();
   const read = (rows: PdfItem[], ...next: PdfItem[][]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...rows, ...full]), ...next.map(page)])).blocks).slice(1);
-  const acts = ['TEASER', 'COLD OPEN', 'TAG', 'ACT ONE', 'END OF ACT ONE', 'END OF TEASER', 'ACT IV', 'ACT TWO: NÁVRAT', 'PRVNÍ AKT', 'KONEC PRVNÍHO AKTU', 'DRUHÉ DĚJSTVÍ', '1. DĚJSTVÍ', 'AKT 2', 'KONEC AKTU'];
+  const acts = ['TEASER', 'COLD OPEN', 'TAG', 'ACT ONE', 'END OF ACT ONE', 'END OF TEASER', 'ACT IV', 'ACT TWO: NÁVRAT', 'PRVNÍ AKT', 'KONEC PRVNÍHO AKTU', 'DRUHÉ DĚJSTVÍ', '1. DĚJSTVÍ', 'AKT 2', 'KONEC AKTU', 'DĚJSTVÍ PRVNÍ', 'AKT DRUHÝ'];
   eq('acts by their names', acts.map((t) => read(line(676, [33, t]))[0]), acts.map((t) => ['act', t]));
   eq('… at the margin too, alone on a line', [read(line(676, [15, 'ACT TWO']))[0], read([...line(676, [15, 'ACT TWO']), ...line(664, [15, 'začíná.'])])[0]], [['act', 'ACT TWO'], ['action', 'ACT TWO začíná.']]);
   eq('captions are actions, not joined to the lines around', [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => read([...line(676, [15, 'Ticho.']), ...c.flatMap((t, i) => line(652 - i * 12, [35, t]))]).slice(0, -1)), [['THE END'], ['END OF EPISODE ONE'], ['INVENTING ROOM'], ['VELKÁ', 'RYBA']].map((c) => [['action', 'Ticho.'], ...c.map((t) => ['action', t])]));
@@ -203,6 +234,8 @@ eq('PDF: empty pages → no lines', pdfLines([page([])]), []);
   eq('a name with a line stays a name: TAG, two names, an aside', [read([...line(676, [37, 'TAG']), ...line(664, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [37, 'PETR']), ...line(652, [25, 'Ano.'])]), read([...line(676, [37, 'OLGA']), ...line(664, [31, '(tiše)']), ...line(652, [25, 'Ano.'])])].map((x) => x.slice(0, -1)), [[['character', 'TAG'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['character', 'PETR'], ['dialogue', 'Ano.']], [['character', 'OLGA'], ['parenthetical', '(tiše)'], ['dialogue', 'Ano.']]]);
   const end = (next: PdfItem[]) => shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...full, ...line(144, [37, 'OLGA'])]), page(next)])).blocks).slice(2);
   eq('a name alone at the end of a page: its line on the next one, or a caption', [end([...line(700, [25, 'Počkej.']), ...full]).slice(0, 2), end([...line(700, [15, 'Ticho.']), ...full]).slice(0, 2)], [[['character', 'OLGA'], ['dialogue', 'Počkej.']], [['action', 'OLGA'], ['action', 'Ticho.']]]);
+  eq('a name over (MORE), its line on the next page', shape(layoutToScript(pdfLines([page([...line(700, [15, 'INT. MLÝN - DEN']), ...full, ...line(144, [37, 'OLGA']), ...line(132, [37, '(MORE)'])]), page([...line(700, [37, "OLGA (CONT'D)"]), ...line(688, [25, 'Počkej.']), ...full])])).blocks).slice(2, 4), [['character', 'OLGA'], ['dialogue', 'Počkej.']]);
+  eq('Word: two names over what they say together', shape(layoutToScript([{ text: 'INT. MLÝN', indent: 0 }, { text: 'OLGA', indent: 22, blank: true }, { text: 'PETR', indent: 22 }, { text: 'Ano.', indent: 10 }].map((l) => ({ ...l, para: true }))).blocks).slice(1), [['character', 'OLGA'], ['character', 'PETR'], ['dialogue', 'Ano.']]);
   const cap = (t: string) => ' '.repeat(22) + t;
   eq('text: an act, a caption, a name', shape(layoutToScript(textLines(['INT. MLÝN - DEN', '', 'Ticho.', '', cap('END OF ACT ONE'), '', 'Voda.', '', cap('OLGA'), ' '.repeat(10) + 'Ano.', '', cap('THE END')].join('\n'))).blocks), [['scene', 'INT. MLÝN - DEN'], ['action', 'Ticho.'], ['act', 'END OF ACT ONE'], ['action', 'Voda.'], ['character', 'OLGA'], ['dialogue', 'Ano.'], ['action', 'THE END']]);
 }
