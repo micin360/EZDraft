@@ -2039,6 +2039,31 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
     eq(n('written over × joined with the next one, joined and split'), [now.includes('prší'), now.includes('Usne.'), all(a.e) === all(b.e)], [true, true, true]);
   }
+  // Written over here; there the next one joined to it, split, joined again and all of it to the one before.
+  {
+    const { a, b } = pair(ca, cb);
+    change(b.e, (p) => {
+      blk(p, 'a2').text += 'Venku prší.';
+      drop(p, 'a3');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a2').text = 'Jde ';
+      p.blocks.splice(3, 0, { id: 'n1', type: 'action', text: 'k oknu.Venku prší.' });
+    });
+    change(b.e, (p) => {
+      blk(p, 'a2').text = 'Jde k oknu.Venku prší.';
+      drop(p, 'n1');
+    });
+    change(b.e, (p) => {
+      blk(p, 'a1').text += 'Jde k oknu.Venku prší.';
+      drop(p, 'a2');
+    });
+    change(a.e, (p) => (blk(p, 'a2').text = 'Usne.'));
+    converge(a.e, b.e);
+    const p = a.e.read(base());
+    const now = [...texts(p), ...recs(p).map((r) => String(r[3]))].join(' ');
+    eq(n('written over × joined, split, joined again and joined to the one before'), [now.includes('prší'), now.includes('Usne.'), all(a.e) === all(b.e)], [true, true, true]);
+  }
   // Cleared by both, both know it, taken back by both at once.
   {
     const { a, b } = pair(ca, cb);
