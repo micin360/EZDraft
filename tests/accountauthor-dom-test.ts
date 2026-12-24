@@ -328,6 +328,16 @@ eq('… A’s once A is signed in', field.value, 'Anna A.');
 field.value = 'Anna Třetí';
 close();
 eq('… and change A’s only', [getAuthor(), localStorage.getItem('aidraft.author:uB'), localStorage.getItem('aidraft.author')], ['Anna Třetí', 'Bob Druhý', 'Kdokoli']);
+signIn(B);
+signIn(null);
+restoring = true;
+openSettings();
+const pending = field.value;
+restoring = false;
+settingsAccountChanged();
+eq('the sign-in being restored: B’s name; nobody answered: the device’s', [pending, field.value], ['Bob Druhý', 'Kdokoli']);
+close();
+signIn(A);
 openSettings();
 user = B; // (not told yet)
 close();
