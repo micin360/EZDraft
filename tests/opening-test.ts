@@ -2415,6 +2415,7 @@ eq('no network request was made', network, 0);
   await C.backups.closing();
   eq('#668 the window with the explanation closed: the Drive project still waits', [rc.r, C.backups.cloudLast, ls.getItem(OPEN_PREFIX + id)], [false, true, 'p']);
   hub.crash('ND5');
+  setCurrentAccount('uT');
 
   // Unsaved changes of a Drive project: in the list; opened as a copy, its backup stays for the version with the cloud
   clearSlots();
