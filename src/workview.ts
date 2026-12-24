@@ -9,7 +9,7 @@ import { showContextMenu, menuButton, type MenuItem } from './contextmenu';
 import { typingTarget } from './focusreturn';
 import { shortcutLetter } from './keys';
 import type { LostEdit } from './goneedit';
-import { LeftBehind } from './leftbehind';
+import { LeftBehind, onceLeft } from './leftbehind';
 import { keepWith, redrawAround } from './livefield';
 import type { Project } from './types';
 import {
@@ -224,7 +224,13 @@ export class WorkView {
     return f.type === 'text' && f.dataset.saved !== undefined && f.value !== f.dataset.saved;
   }
 
-  private render(force = false) {
+  private render(force = false, arrived = false) {
+    // A text just left (its `change` saves it): drawn once the focus is where it goes (#636).
+    const later = () => {
+      this.shown = '';
+      if (this.dlg.open) this.render(false, true);
+    };
+    if (onceLeft(this.body, later)) return;
     if (!force && this.left.mark()) return;
     const p = this.host.project();
     const w = workOf(p);
@@ -236,7 +242,9 @@ export class WorkView {
     // (The palette open over the field counts as typing there – src/focusreturn.ts, #535.)
     const active = typingTarget() as HTMLElement | null;
     const field = active instanceof HTMLInputElement && this.body.contains(active) ? active : null;
-    const stays = !force && field && (this.writing(field) || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
+    // A day or a colour just being picked: drawn again, its picker would close (#636).
+    const picks = arrived && (field?.type === 'date' || field?.type === 'color');
+    const stays = !force && field && (this.writing(field) || picks || (field.dataset.key === 'new-task' && !this.ro())) ? field : null;
     const caret = field?.type === 'text' ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
     this.shown = sig;
     const why = this.host.locked();
@@ -305,11 +313,11 @@ export class WorkView {
       fresh.append(head, tabs, panel);
       if (redrawAround(this.body, fresh, stays)) {
         // Left as it was drawn first (typed and put back): nothing is saved, the project's text shows.
-        if (this.writing(stays)) stays.addEventListener('blur', () => stays.isConnected && !this.writing(stays) && this.refresh(true), { once: true });
+        if (this.writing(stays) || picks) stays.addEventListener('blur', () => stays.isConnected && !this.writing(stays) && this.refresh(true), { once: true });
         return;
       }
       // Its task is gone or filtered out: drawn once the field is left.
-      if (this.writing(stays)) {
+      if (this.writing(stays) || picks) {
         this.shown = '';
         if (!this.left.holds(stays)) stays.addEventListener('blur', () => this.refresh(), { once: true });
         return;
