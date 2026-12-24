@@ -1347,7 +1347,7 @@ export class SyncEngine {
           if (spans) insertRuns(yt, 0, b.text, spans);
           else if (b.text) yt.insert(0, b.text);
           placeNotes(yt, spans, ctx);
-          paras!.back(b.id, yt);
+          paras!.back(b.id, yt, sw.taken.id);
           this.moveChars(b, yt, shadow, 0);
           this.shadowText.set(b.id, b.text);
         } else if (shadow !== b.text) {

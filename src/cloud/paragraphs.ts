@@ -517,13 +517,15 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     if (total(n) === total(e.r)) put(g.key, { ...e, n });
   };
-  /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again). */
-  const back = (id: string, yt: unknown) => {
+  /** The paragraph `id` has the text of `yt` again (a deletion taken back, the first version taken in again: `alt` = the alternate it was). */
+  const back = (id: string, yt: unknown, alt?: string) => {
     readAll();
     if (!byId.get(id)?.size || !(yt instanceof Y.Text)) return;
     const text = yt.toString();
     const h = valueHash(text);
-    for (const key of [...byId.get(id)!].sort((a, b) => clockOf(b) - clockOf(a))) {
+    // (The one that put away the very alternate first: several may have thrown away the same words.)
+    const isIt = (key: string) => (alt && known.get(key)?.e?.s?.p === alt ? 1 : 0);
+    for (const key of [...byId.get(id)!].sort((a, b) => isIt(b) - isIt(a) || clockOf(b) - clockOf(a))) {
       const e = known.get(key)?.e;
       // (Joined to a neighbour and taken back at once: the characters are still there now – not in this paragraph.)
       const to = e?.n && spot(...idAt(e.n, 0)!)?.yt;
@@ -1450,8 +1452,8 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       || s.run.some((p) => Object.values(p.f ?? {}).some(([, c, k]) => unread(e, c, k)) && placeIn(e.r, p.c, p.k) >= 0)
       || (s.x ?? []).some(([c, from, len]) => e.r.some(([c2, from2, len2]) => c === c2 && from < from2 + len2 && from2 < from + len));
     const lives = (e: Entry) => !!e.n && !!spot(...idAt(e.n, 0)!);
-    // (Its entry names the very text that was here.)
-    const named = thrown && s.y ? list.filter((x) => x.o === s.y) : [];
+    // (First those that name the very text that was here.)
+    const named = thrown && s.y ? list.filter((x) => x.o === s.y && near(x)) : [];
     const e = named.find(lives) ?? named[0] ?? list.find((x) => near(x) && lives(x)) ?? list.find(near) ?? list.find(lives) ?? list.find((x) => !x.a) ?? list[0];
     // (What someone else wrote is told by their device; not heard of from it for a while, by this one.)
     const late = Date.now() - s.at > LATE_MS;
