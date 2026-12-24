@@ -214,7 +214,7 @@ function dualRows(raw: readonly RawLine[], i: number, margin: number, cw: number
       const side = isRight(segs[0]) ? 'right' : 'left';
       const mine = starts.filter((x) => isRight({ x0: x }) === (side === 'right'));
       const goesOn = open[side] || segs[0].text.startsWith('(');
-      if (!goesOn && (mine.length ? !mine.some((x) => near(x, segs[0].x0)) : !inside(l) || isName(segs[0].text))) break;
+      if (!goesOn && (mine.length ? !mine.some((x) => near(x, segs[0].x0)) : (!started && !inside(l)) || isName(segs[0].text))) break;
     }
     for (const side of ['left', 'right'] as const) {
       const list = sides[side];
