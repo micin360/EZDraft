@@ -13,6 +13,7 @@ import type { Block, Project } from '../types';
 import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { watchOverwrites, type AncestorRow, type Ancestors, type AncestorStore } from './overwrites';
+import { applyIncoming } from './paragraphs';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
@@ -113,7 +114,7 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
       for (const o of out) {
         if (!ids.includes(o.id) || applied.has(o.id)) continue;
         applied.add(o.id);
-        if (now) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
+        if (now) applyIncoming(now.doc, o.update, REMOTE_ORIGIN);
       }
     };
     // Each confirmed commit removes its items from the queue at once: a failure later in a large
@@ -291,7 +292,7 @@ export class CollabSession {
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (row?.state) {
-      Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
+      applyIncoming(this.engine.doc, row.state, PERSIST_ORIGIN);
       this.rowTag = row.version ?? null;
       this.persistedAt = row.updatedAt;
     }
@@ -302,7 +303,7 @@ export class CollabSession {
       if (this.stopped) return false;
       if (kept?.state) {
         try {
-          Y.applyUpdate(this.engine.doc, kept.state, PERSIST_ORIGIN);
+          applyIncoming(this.engine.doc, kept.state, PERSIST_ORIGIN);
           this.adoptedRescue = kept.updatedAt;
           this.rowTag = null; // the stored copy lacks it: merged on the next write
           this.schedulePersist();
@@ -450,7 +451,7 @@ export class CollabSession {
         },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);
-          Y.applyUpdate(this.engine.doc, u, REMOTE_ORIGIN);
+          applyIncoming(this.engine.doc, u, REMOTE_ORIGIN);
         },
         peers: (p) => {
           this.peers = p;

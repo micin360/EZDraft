@@ -32,6 +32,7 @@ import { fieldText, mergeItem, overwrittenFields, type Candidate } from '../loca
 import { conflictId, deletedRecord, valueConflictId, valueHash } from '../conflicts';
 import { CONFLICT_LIMITS } from '../types';
 import { REF_COLLECTIONS } from './doclayout';
+import { watchParagraphs } from './paragraphs';
 
 /** Collections whose items are checked: the project's data (not the records' own collections). */
 const CHECKED = new Set<string>([...COLLECTIONS.filter((c) => !(CONFLICT_COLLECTIONS as readonly string[]).includes(c)), 'f']);
@@ -260,6 +261,10 @@ export class Ancestors {
   isMine(id: string): boolean {
     return this.mine.has(id.slice(0, id.indexOf(':')));
   }
+  /** The kept rows whose id starts so, oldest first. */
+  withPrefix(prefix: string): AncestorRow[] {
+    return [...this.rows.values()].filter((r) => r.id.startsWith(prefix));
+  }
   get(id: string): unknown {
     return this.rows.get(id)?.v;
   }
@@ -378,6 +383,8 @@ type Base = { value: unknown } | null;
 export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[], store?: AncestorStore): ConcurrentHooks & { ancestors: Ancestors } {
   const doc = engine.doc;
   const anc = new Ancestors(store);
+  /** Paragraphs of the script deleted or moved over an edit (#577). */
+  const paras = watchParagraphs(engine, anc, origins);
   /** By `placeKey`. */
   const pending = new Map<string, Replaced>();
   /** Items edited over their deletion: the version deleted (raw) and the first one after it, by `<collection>/<item>`. */
@@ -781,9 +788,11 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
 
   const hooks: ConcurrentHooks & { ancestors: Ancestors } = {
     ancestors: anc,
+    lost: paras.lost,
     peek: () => new Map([...settle().records].map(([id, { rec }]) => [id, rec])),
     settle: () => {
-      if (!pending.size && !revived.size && !parts.size && !arrived.size) return false;
+      const script = paras.settle();
+      if (!pending.size && !revived.size && !parts.size && !arrived.size) return script;
       const s = settle();
       // The versions merged stay known: they are a later concurrent edit's common versions.
       const keep: { id: string; k: string; v: unknown }[] = [];
@@ -811,7 +820,7 @@ export function watchOverwrites(engine: SyncEngine, origins: readonly unknown[],
       }
       for (const d of s.parts) restoreParts(d);
       writeRecords(s.records);
-      return s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
+      return script || s.writes.length + s.held.length + s.deletes.length + s.records.size + s.gone.size > 0;
     },
     merge: (col, key, seen, local, there) => {
       const where: Where = col === 'meta' ? { col: 'f', item: 'meta', metaField: key, json: true } : { col, item: key, json: true };

@@ -69,6 +69,8 @@ export interface ConcurrentHooks {
   clash(m: Y.Map<unknown>, id: string, field: string, local: string, there: string): () => void;
   /** The records of an edit (`was` -> `now`) of an item the other side deleted (#571, D-199); none = nothing to tell. */
   deletedEdits(col: string, key: string, was: string, now: string): Map<string, string>;
+  /** An edit (`base` -> `text`) of a script paragraph that is gone from the document (#577, D-200). */
+  lost(id: string, type: string, scene: string, base: string, text: string): void;
   /** Whether an edit of an item is only a silent one (a position): it brings no deleted item back. */
   silentEdit(col: string, was: string, now: string): boolean;
   /** The record of a metadata field cleared here over a collaborator's edit not read yet. */
@@ -1122,9 +1124,19 @@ export class SyncEngine {
         if (id) byId.set(id, m as Y.Map<unknown>);
       }
       const clashes: (() => void)[] = [];
+      let scene = '';
       for (const b of dom) {
+        if (b.type === 'scene') scene = b.text;
         const m = byId.get(b.id);
-        if (!m) continue;
+        if (!m) {
+          // Written into a paragraph a collaborator deleted, not read yet (#577): never dropped without a word.
+          const had = this.shadowText.get(b.id);
+          if (this.concurrent && had !== undefined && had !== b.text) {
+            this.concurrent.lost(b.id, b.type, b.type === 'scene' ? '' : scene, had, b.text);
+            this.shadowText.set(b.id, b.text);
+          }
+          continue;
+        }
         // Only what the user changed since the last sync (#249): a collaborator's type / synopsis / colour
         // not shown here yet is never written back (as the text, `applyLocalEdit`).
         const was = this.shadowMeta.get(b.id)?.split('\u0000');
@@ -1196,7 +1208,17 @@ export class SyncEngine {
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
       const id = blockId(arr.get(i));
-      if (id && !domIds.has(id) && this.shadowIds.has(id)) arr.delete(i, 1);
+      if (id && !domIds.has(id) && this.shadowIds.has(id)) {
+        // A collaborator's edit of it not read yet (#577): told, or merged where the paragraph went.
+        const had = this.shadowText.get(id);
+        const there = mapText(arr.get(i));
+        if (this.concurrent && had !== undefined && had !== there) {
+          let scene = '';
+          for (let j = i - 1; j >= 0 && !scene; j--) if (arr.get(j).get('type') === 'scene') scene = mapText(arr.get(j));
+          this.concurrent.lost(id, String(arr.get(i).get('type') ?? ''), scene, had, there);
+        }
+        arr.delete(i, 1);
+      }
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
     const indexOf = (id: string) => {

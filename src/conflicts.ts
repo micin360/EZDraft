@@ -424,6 +424,11 @@ export const DELETED_EDIT_MSG = 'Položka, do které jste psali, byla mezitím s
 /** An item in words from its data as it was, e.g. „Natáčecí den „Hrad“ · poznámky“ (it may be gone from the project). */
 function deletedLabel(col: string, was: unknown, field: string): string {
   const x = (was && typeof was === 'object' ? was : {}) as Record<string, unknown>;
+  // A paragraph of the script (#577): its kind and its scene.
+  if (col === 'blocks') {
+    const scene = typeof x.scene === 'string' ? x.scene.replace(/\s+/g, ' ').trim() : '';
+    return `${BLOCK_NAMES[String(x.type)] ?? 'Odstavec'}${scene ? ` ve scéně „${scene.length > 60 ? `${scene.slice(0, 59)}…` : scene}“` : ''} · ${FIELD_NAMES[field] ?? field}`;
+  }
   const raw = [x.title, x.name, x.n, x.description, x.label, x.date, col === 'footnote' ? x.text : undefined].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? '';
   const name = raw.replace(/\s+/g, ' ').trim();
   const f = field.replace(/^.*\./, '').replace(/\[.*$/, '');
