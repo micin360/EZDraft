@@ -8,7 +8,6 @@ import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import { watchOverwrites } from '../src/cloud/overwrites';
 import { imageAddress } from '../src/cloud/doclayout';
-import { watchOverwrites } from '../src/cloud/overwrites';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NO_ACCESS_PEOPLE, NoAccessError, RoleChangedError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
