@@ -18,7 +18,7 @@ let fails = 0;
 for (const k of ['indexedDB', 'IDBKeyRange']) (globalThis as unknown as Record<string, unknown>)[k] ??= (window as unknown as Record<string, unknown>)[k];
 window.alert = (m?: unknown) => {
   fails++;
-  console.log(`FAIL ALERT ${String(m)}`);
+  console.log(`FAIL ALERT ${String(m).replaceAll('\n', ' | ')}`);
 };
 const { CloudController } = await import('../src/cloud/controller');
 const { ChatApp, NO_KEY } = await import('../src/chatapp');
