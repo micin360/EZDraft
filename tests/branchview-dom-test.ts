@@ -261,12 +261,12 @@ for (const how of [null, 'throw'] as const) {
   // The other parts merge by themselves: a merge that leaves the script out never merges them twice (what the main
   // version deleted since then does not come back), the script is offered again.
   {
-    const k = await run('c11', (b) => (edited(b), void (b.bible = [...b.bible, { ...clone(newProject([]).bible[0] ?? {}), id: 'bb1', kind: 'character', name: 'HANA' } as unknown as Project['bible'][number]])));
-    const has = () => main.bible.some((x) => x.id === 'bb1');
+    const k = await run('c11', (b) => (edited(b), void b.bible.entities.push({ id: 'bb1', kind: 'character', name: 'HANA' } as unknown as Project['bible']['entities'][number])));
+    const has = () => main.bible.entities.some((x) => x.id === 'bb1');
     eq('#580: other parts and a conflict – not archived by itself', [box().checked, offered()], [false, ['conflict:t1']]);
     await mergeNow();
     eq('#580: …the Bible merged, the base moved with the script left as it was', [has(), findBranch(main, 'c11')?.state, (JSON.parse(files.get(k)!) as Project).branch?.mt === findBranch(main, 'c11')?.m, /Ostatní části projektu jsou sloučené/.test(said.at(-1) ?? '')], [true, 'active', true, true]);
-    main.bible = main.bible.filter((x) => x.id !== 'bb1');
+    main.bible.entities = main.bible.entities.filter((x) => x.id !== 'bb1');
     await settle(5);
     await view.mergeRecord(findBranch(main, 'c11')!);
     await settle();
