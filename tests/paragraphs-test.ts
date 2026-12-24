@@ -7,7 +7,7 @@ import { watchOverwrites, type AncestorRow } from '../src/cloud/overwrites';
 import type { Span } from '../src/textmarks';
 import { cycleAlt, saveAsAlt } from '../src/alts';
 import { omitScene } from '../src/stash';
-import { placeLabel, resolveConflict } from '../src/conflicts';
+import { deleteConflicts, placeLabel, resolveConflict } from '../src/conflicts';
 import { cpuMs } from './cputime';
 import { newProject, type Project } from '../src/types';
 
@@ -426,7 +426,11 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(b.e, (p) => (blk(p, 'a2').text = 'Jde pomalu k oknu.'));
     change(a.e, (p) => drop(p, 'a2'));
     converge(a.e, b.e);
-    change(a.e, (p) => (p.mergeConflicts = how === 'removed' ? [] : p.mergeConflicts!.map((c) => ({ ...c, state: 'resolved' as const }))));
+    change(a.e, (p) => {
+      const ids = p.mergeConflicts!.map((c) => c.id);
+      for (const id of ids) resolveConflict(p, id, 'done');
+      if (how === 'removed') deleteConflicts(p, ids);
+    });
     converge(a.e, b.e);
     change(a.e, (p) => (blk(p, 'a1').text = 'Petr sedí.'));
     converge(a.e, b.e);
