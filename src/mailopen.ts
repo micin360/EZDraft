@@ -5,11 +5,12 @@
  */
 import { isTauri } from './fileio';
 import { mailtoOf, type MailParts } from './crashlog';
+import { wellFormed } from './shorttext';
 
 export async function openMail(m: MailParts): Promise<void> {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('open_mail', { to: m.to, subject: m.subject, body: m.body });
+    await invoke('open_mail', { to: wellFormed(m.to), subject: wellFormed(m.subject), body: wellFormed(m.body) });
     return;
   }
   const a = document.createElement('a');
