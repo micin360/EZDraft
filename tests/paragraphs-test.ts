@@ -309,7 +309,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   {
     const { a, b } = pair(ca, cb);
     change(b.e, (p) => ((blk(p, 'a1').text = 'Petr rychle vstane z postele.'), down(p)));
-    change(a.e, (p) => p.blocks.push(p.blocks.splice(1, 1)[0]));
+    change(a.e, (p) => p.blocks.splice(2, 0, p.blocks.splice(1, 1)[0]));
     converge(a.e, b.e);
     const p = a.e.read(base());
     eq(n('both moved, one edited'), [p.blocks.filter((x) => x.id === 'a1').length, places(p, 'rychle'), all(a.e) === all(b.e)], [1, ['value blocks a1 text'], true]);
@@ -2232,7 +2232,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     change(a.e, (p) => void p.blocks.unshift(...p.blocks.splice(2, 1)));
     converge(a.e, b.e);
     const p = a.e.read(base());
-    eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], ['Usne.Venku prší.', true]);
+    eq(n('written over, joined to, read, moved'), [blk(p, 'a2').text, all(a.e) === all(b.e)], [ca < cb ? 'Venku prší.Usne.' : 'Usne.Venku prší.', true]);
   }
   // Split and joined again, then written over or a word of it deleted: what was taken away never comes back.
   const back2 = (e: SyncEngine) => splitJoin(e, 3, 'n1');
