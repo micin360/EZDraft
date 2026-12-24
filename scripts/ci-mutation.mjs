@@ -12,6 +12,8 @@
  * KILLED = a test failed (it caught the mutation); SURVIVED = all passed (a gap or an equivalent mutation);
  * BAD PATTERN = the text to replace is missing or not unique, or the entry is malformed (it never ran);
  * INVALID = the Rust tests fail even without the mutation, so the mutation says nothing.
+ * Line ends don't matter: `old` of more lines is found in a checkout with LF or CRLF (Windows), `new` gets the file's.
+ * A mutation that never ran (BAD PATTERN, no result) makes the run fail.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,6 +24,21 @@ const out = 'out';
 mkdirSync(out, { recursive: true });
 const save = (name, data) => writeFileSync(join(out, name), JSON.stringify(data, null, 2));
 const isRust = (m) => m.file.startsWith('src-tauri/');
+
+/** Where `old` is in the text, whatever line ends either of them has. */
+function found(text, old) {
+  const lines = old.split(/\r?\n/).map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return old ? [...text.matchAll(new RegExp(lines.join('\\r?\\n'), 'g'))] : [];
+}
+
+/** `old` (there exactly once) replaced; the new lines end as those of the file. */
+function mutated(text, m) {
+  const [at] = found(text, m.old);
+  const eol = /\r?\n/.exec(at[0])?.[0] ?? /\r?\n/.exec(text)?.[0] ?? '\n';
+  return text.slice(0, at.index) + m.new.replace(/\r?\n/g, eol) + text.slice(at.index + at[0].length);
+}
+
+const badResult = (m) => ({ id: m.id, file: m.file, result: 'BAD PATTERN', fails: [m.invalid] });
 
 /** The mutations from the input, each checked; malformed ones get a reason instead of running. */
 function load() {
@@ -47,9 +64,9 @@ function load() {
     if (!suites.every((s) => typeof s === 'string' && /^[\w-]+$/.test(s))) return bad('suites must be names like "store"');
     const mut = { id, file, old: m.old, new: m.new, suites };
     if (!isRust(mut) && !suites.length) return bad('a web mutation needs its suites');
-    const count = readFileSync(file, 'utf8').split(m.old).length - 1;
+    const count = found(readFileSync(file, 'utf8'), m.old).length;
     if (count !== 1) return bad(`old found ${count}× (must be exactly once)`);
-    if (m.old === m.new) return bad('old and new are the same');
+    if (m.old.replace(/\r\n/g, '\n') === m.new.replace(/\r\n/g, '\n')) return bad('old and new are the same');
     return mut;
   });
 }
@@ -57,7 +74,7 @@ function load() {
 /** Applies a mutation, runs the command, restores the file. */
 function attempt(m, cmd, args) {
   const original = readFileSync(m.file, 'utf8');
-  writeFileSync(m.file, original.replace(m.old, () => m.new));
+  writeFileSync(m.file, mutated(original, m));
   try {
     const started = Date.now();
     const r = spawnSync(cmd, args, { encoding: 'utf8', shell: process.platform === 'win32', maxBuffer: 64 * 1024 * 1024 });
@@ -79,29 +96,34 @@ if (cmd === 'plan') {
   const all = load();
   const web = all.filter((m) => !m.invalid && !isRust(m));
   const rust = all.filter((m) => !m.invalid && isRust(m));
-  save('result-plan.json', all.filter((m) => m.invalid).map((m) => ({ id: m.id, file: m.file, result: 'BAD PATTERN', fails: [m.invalid] })));
+  save('result-plan.json', all.filter((m) => m.invalid).map(badResult));
   const suites = [...new Set(web.flatMap((m) => m.suites))].join(' ');
   console.log(`web=${JSON.stringify(web.map((m) => m.id))}`);
   console.log(`rust=${rust.length ? 'true' : 'false'}`);
   console.log(`suites=${suites}`);
   console.log(`total=${all.length}`);
 } else if (cmd === 'run') {
-  const m = load().find((x) => x.id === arg && !x.invalid && !isRust(x));
-  if (!m) throw new Error(`no valid web mutation ${arg}`);
-  save(`result-${m.id}.json`, [attempt(m, process.execPath, ['tests/run.mjs', ...m.suites])]);
+  const m = load().find((x) => x.id === arg && !isRust(x));
+  if (!m) throw new Error(`no web mutation ${arg}`);
+  save(`result-${m.id}.json`, [m.invalid ? badResult(m) : attempt(m, process.execPath, ['tests/run.mjs', ...m.suites])]);
 } else if (cmd === 'rust') {
-  const list = load().filter((m) => !m.invalid && isRust(m));
+  // One not found in this checkout is said too, never left out (the plan ran on another system).
+  const list = load().filter(isRust);
   const cargo = ['test', '--manifest-path', 'src-tauri/Cargo.toml', '--lib', '--locked'];
   // Baseline first: without it a failing test would count every mutation as killed.
   const base = spawnSync('cargo', cargo, { stdio: 'inherit', shell: process.platform === 'win32' });
   save(
     'result-rust.json',
-    base.status === 0 ? list.map((m) => attempt(m, 'cargo', cargo)) : list.map((m) => ({ id: m.id, file: m.file, result: 'INVALID', fails: ['Rust tests fail without the mutation'] })),
+    list.map((m) =>
+      m.invalid ? badResult(m) : base.status === 0 ? attempt(m, 'cargo', cargo) : { id: m.id, file: m.file, result: 'INVALID', fails: ['Rust tests fail without the mutation'] },
+    ),
   );
 } else if (cmd === 'summary') {
-  const rows = readdirSync(arg)
+  const all = readdirSync(arg)
     .filter((f) => /^result-.*\.json$/.test(f))
     .flatMap((f) => JSON.parse(readFileSync(join(arg, f), 'utf8')));
+  // One row each: a bad pattern may be told by the plan and by the job.
+  const rows = [...new Map(all.map((r) => [r.id, r])).values()];
   const count = (r) => rows.filter((x) => x.result === r).length;
   const totals = { KILLED: count('KILLED'), SURVIVED: count('SURVIVED'), 'BAD PATTERN': count('BAD PATTERN'), INVALID: count('INVALID') };
   // A job that did not finish (cancelled, timed out, npm ci failed) leaves no result: the run must not look complete.
@@ -120,7 +142,12 @@ if (cmd === 'plan') {
   console.log(md);
   if (missing) {
     console.error(`::error::${missing} mutací nemá výsledek (job nedoběhl) – sada není úplná.`);
-    process.exit(1);
+    process.exitCode = 1;
+  }
+  const bad = rows.filter((r) => r.result === 'BAD PATTERN');
+  if (bad.length) {
+    console.error(`::error::${bad.length} mutací neběželo (chybný vzor): ${bad.map((r) => `${r.id} – ${cell(r.fails?.[0])}`).join('; ')}`);
+    process.exitCode = 1;
   }
 } else {
   console.error('usage: node scripts/ci-mutation.mjs plan | run <id> | rust | summary <dir>');
