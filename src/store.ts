@@ -2822,19 +2822,30 @@ export class ProjectStore {
   }
 
   /**
+   * `p` with the sharing the file has (#581, D-203): another window turned it on – a save of this one never takes
+   * it out. Only the window that edits the shared project (`edit`) ends it; without locks between windows: one
+   * whose last version had it.
+   */
+  private withFileShare(p: Project, content: string, base: string, edit: string | null): Project {
+    const has = (c: string) => (/"share"\s*:\s*\{/.test(c) ? tryParse(c)?.share : undefined);
+    const share = p.share || edit || (!this.locks && has(base)) ? undefined : has(content);
+    return share ? { ...p, share } : p;
+  }
+
+  /**
    * Writes a local file; merges first when someone else changed it since we last read / wrote it.
    * From reading the base to recording the written file under the file's short lock (#52): two windows
    * never both pass the time check before either has written. Inside only file / IndexedDB calls and
    * synchronous host calls – never a dialog awaited, never another save, write or rename (not reentrant).
    */
   private async writeLocal(dir: string, file: string, p: Project, fresh = false) {
+    /** A shared project's file (D-203): written only while its lock is this window's. */
+    const edit = !fresh && this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.localEdit : null;
     const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     const path = await join(dir, file);
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
-    /** A shared project's file (D-203): written only while its lock is this window's. */
-    const edit = !fresh && this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.localEdit : null;
     const content = await this.localIo(dir, file, async () => {
       // Checked under the file's short lock: a window that took editing over reads the file under it, after this write.
       if (edit && !(await this.genKept(edit))) throw new LockGone(edit);
@@ -2870,6 +2881,8 @@ export class ProjectStore {
         // A base that isn't a project (recorded from a damaged file by an older version) can't be merged
         // against: as if none – a file there is then never overwritten unseen (#27).
         const base = known && this.validBase(known.content) ? known : null;
+        // Found in the file by an earlier save of this window (it doesn't show it, D-203).
+        if (base && this.locks && !edit) toWrite = this.withFileShare(toWrite, base.content, '', null);
         // What this window or device last read there was a newer app's (#128): never written over – also
         // when the file looks unchanged since.
         if (tooNewJson(known?.content) || (foreign && tooNewJson(shared?.content))) throw new NewerVersion();
@@ -2918,8 +2931,7 @@ export class ProjectStore {
             // Written by a newer app meanwhile (#128): never merged or written over.
             if (tooNewJson(disk)) throw new NewerVersion();
             // Shared by another window since (#581): this window's save never takes the sharing out of the file.
-            const theirs = tryParse(disk)?.share;
-            if (theirs && !toWrite.share && !tryParse(base.content)?.share) toWrite = { ...toWrite, share: theirs };
+            toWrite = this.withFileShare(toWrite, disk, base.content, edit);
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
             // A file that isn't a project (damaged, #27) is never merged: the command reports it.
             // A branch's base moved meanwhile (#507) counts as a difference: merged in, never written over.

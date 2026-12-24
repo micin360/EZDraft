@@ -5247,6 +5247,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const same = shareOf(path);
     B.type('Neslyšel.');
     await B.st.save();
+    B.type('Ani podruhé.');
+    await B.st.save();
     eq('#581 S4: a deaf window’s save keeps the sharing in the file', [same, shareOf(path), n(files.get(path), 'Neslyšel.')], ['pLok', 'pLok', 1]);
   }
   // … not saved when the sharing starts: kept as a copy
@@ -5276,6 +5278,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     A.type('Po přejmenování.');
     eq('#581 S6: … saved, then taken over there', [await A.st.save(), await B.take(), B.st.lockState, shows(B, 'Po přejmenování.')], [true, null, 'own', 1]);
     await B.st.createLocal('Kopie sdileneho', ROOT);
+    await until('the old lock free', () => editLock(pathOf('Prejm2')) === null);
     eq('#581 S6: Save as – the lock of the new file, the old one free', [B.st.lockState, editLock(pathOf('Prejm2')), editLock(pathOf('Kopie sdileneho'))], ['own', null, 'SB7']);
   }
 
