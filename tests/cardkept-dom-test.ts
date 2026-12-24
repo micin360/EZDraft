@@ -138,6 +138,14 @@ const was = document.activeElement;
 board.undo();
 await settle();
 eq('Zpět (nothing else says it): the same element, its name current at once', [document.activeElement === was, was === el(A.id), focuses.length, el(A.id).getAttribute('aria-label')!.includes('2,5–6,5 min')], [true, true, 0, true]);
+await kept('ArrowRight', { altKey: true });
+beat(A.id).title = 'Shledání';
+board['renderMain']();
+await settle();
+eq('redrawn by anything else after a key: the same element, its name current at once', [document.activeElement === was, was === el(A.id), el(A.id).getAttribute('aria-label')!.startsWith('Scéna: Shledání')], [true, true, true]);
+beat(A.id).title = 'Setkání';
+board.undo();
+await settle();
 // The scroll and the drawn timeline go on working on the kept elements.
 eq('the timeline\'s scroller is the one in the page', board['scroll'] === host.querySelector('.tl-scroll'), true);
 

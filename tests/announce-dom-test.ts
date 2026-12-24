@@ -97,9 +97,16 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('said in the dialog, not in the page under it (inert)', [lines(own), lines(polite).includes('V dialogu.')], [['V dialogu.'], false]);
   // Its content drawn anew takes the regions away: made again, and the message still said, once.
   dlg.replaceChildren(document.createElement('p'));
+  const atFirst: number[] = [];
+  const seen = new MutationObserver((ms) => {
+    for (const m of ms) for (const n of m.addedNodes) if ((n as Element).classList?.contains('sr-say')) atFirst.push((n as Element).querySelectorAll('[aria-live] > *').length);
+  });
+  seen.observe(dlg, { childList: true });
   announce('Po překreslení.');
   await said();
   await said();
+  seen.disconnect();
+  eq('… in the page empty first, filled a moment later (else not read)', atFirst, [0]);
   eq('the dialog re-rendered: new regions, the message in them once', lines(regions(dlg)[0]), ['Po překreslení.']);
   announce('Po zavření.');
   dlg.close();
@@ -275,6 +282,15 @@ eq('nothing to say: nothing', lines(polite).at(-1), 'Druhá.');
   eq('on: in text it stays (Shift + right click: spelling, D-129)', [open('t'), open('s'), open('s', true)], [true, true, true]);
   const sel = (text: string, collapsed = false) => ({ isCollapsed: collapsed, rangeCount: 1, toString: () => text, getRangeAt: () => ({ getClientRects: () => [{ left: 10, right: 50, top: 10, bottom: 30 }] }) }) as unknown as Selection;
   eq('selected text (also only to read): the menu with „Kopírovat“ on it, not beside it', [onSelection(20, 20, sel('text')), onSelection(60, 20, sel('text')), onSelection(20, 40, sel('text')), onSelection(20, 20, sel('', true)), onSelection(20, 20, null)], [true, false, false, false, false]);
+  const getSelection = window.getSelection;
+  window.getSelection = () => sel('text');
+  const on = (clientX: number) => {
+    const e = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX, clientY: 20 });
+    at('p').dispatchEvent(e);
+    return !e.defaultPrevented;
+  };
+  eq('on: it stays on selected text, not beside it', [on(20), on(60)], [true, false]);
+  window.getSelection = getSelection;
   const own: boolean[] = [];
   at('p').addEventListener('contextmenu', (e) => own.push(e.defaultPrevented));
   open('p');

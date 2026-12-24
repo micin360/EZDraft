@@ -74,6 +74,10 @@ eq('typing searches without diacritics', rows()[0], 'Otevřít (paleta test)');
     remove.call(this);
     if (inList && !document.getElementById(active() ?? '')) missing.push(this.id);
   };
+  // The active row itself goes.
+  type('selze');
+  type('ulozit paleta');
+  type('otevrit paleta');
   const first = pal.dlg.querySelector('.pal-row')!;
   type('otevrit palet');
   type('otevrit');
