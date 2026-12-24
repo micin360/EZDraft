@@ -57,6 +57,8 @@ export interface AltsHost {
   /** The alternates changed (drawn, saved and sent). */
   changed(): void;
   say(text: string): void;
+  /** The alternate shown instead of `id` (`altTwin` of the engine). */
+  twinOf?(id: string): string | null;
   /** The element with the caret (or the last one it was in), else null. */
   caretBlockId(): string | null;
   showPanel(open: boolean): void;
@@ -207,7 +209,7 @@ export class AltsView {
   private side(step: AltStep) {
     const run = (dir: 'undo' | 'redo') => {
       this.endTyping();
-      if (applyAltStep(this.host.project(), step, dir) === 'kept') this.host.say(ALT_KEPT_MSG);
+      if (applyAltStep(this.host.project(), step, dir, undefined, (id) => this.host.twinOf?.(id) ?? null) === 'kept') this.host.say(ALT_KEPT_MSG);
       this.host.changed();
     };
     return { undo: () => run('undo'), redo: () => run('redo') };

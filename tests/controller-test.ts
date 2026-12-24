@@ -444,7 +444,7 @@ for (const switched of [false, true]) {
 }
 eq('#619 where it is, by the paragraph', [putAwayMsg('switch', ['Jana sedí.']), putAwayMsg('gone', ['a', 'b'])], [
   'Odstavec „Jana sedí.“ se ve stejnou chvíli změnil i jinde. Ve scénáři je tamní verze, vaše je mezi jeho alternativami.',
-  'Víc odstavců (2) bylo mezitím jinde spojeno s vedlejšími nebo přesunuto do odkladiště. Verze, na které jste přepnuli, jsou mezi alternativami.',
+  'Víc odstavců (2) už ve scénáři není – jinde byly mezitím spojeny s vedlejšími, odloženy nebo smazány. Verze, na které jste přepnuli, jsou mezi alternativami.',
 ]);
 
 // 7. Editor: after showing failed, no path sends the old local state into the shared document

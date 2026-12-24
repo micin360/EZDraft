@@ -278,8 +278,9 @@ const parse = (v: string): Alt | null => {
  * Undoes / redoes a step on the project as it is now. Never loses a version: where an alternate was changed
  * meanwhile (a collaborator), what is there now stays and the step's version is added as an alternate of its
  * own (`kept`); a removal of a changed alternate is left out. 'applied' = exactly the step.
+ * `twinOf` = the alternate shown instead of one put away by this and a collaborator's switch (`altTwin` of the engine).
  */
-export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', newId: () => string = uid): 'applied' | 'kept' {
+export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', newId: () => string = uid, twinOf?: (id: string) => string | null): 'applied' | 'kept' {
   const from = dir === 'undo' ? step.after : step.before;
   const to = dir === 'undo' ? step.before : step.after;
   const list = ensureAlts(p);
@@ -294,14 +295,13 @@ export function applyAltStep(p: Project, step: AltStep, dir: 'undo' | 'redo', ne
   let kept = false;
   const remove = new Set<string>();
   const add: Alt[] = [];
-  /** The paragraphs of an alternate this gives back: a switch (not one only saved or discarded). */
-  const switched = new Set([...to].flatMap(([k, want]) => (want !== undefined && from.get(k) === undefined ? parse(want)?.b ?? [] : [])));
   for (const [k, want] of to) {
     const now = cur.get(k);
     // The version put away by the switch undone here: a collaborator switched the same way at once, so it is there once,
-    // under the id of theirs (#619) – that one is taken back.
+    // under the id of theirs (#619) – that one is taken back. Never one somebody saved.
     const gone = want === undefined && now === undefined ? parse(from.get(k) ?? '') : null;
-    const twin = gone && switched.has(gone.b) && list.find((x) => x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
+    const other = gone && twinOf?.(gone.id);
+    const twin = other && list.find((x) => x.id === other && x.b === gone.b && !remove.has(`alt:${x.id}`) && isVersion(x, gone));
     if (twin) remove.add(`alt:${twin.id}`);
     if (now === want) continue;
     if (now !== from.get(k)) {

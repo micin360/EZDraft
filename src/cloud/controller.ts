@@ -160,7 +160,7 @@ export function putAwayMsg(kind: PutAway, names: readonly string[]): string {
   const many = names.length > 1;
   const one = names[0] ? `Odstavec „${names[0]}“` : 'Odstavec';
   if (kind === 'text') return many ? `Víc odstavců (${names.length}) bylo mezitím jinde přepnuto na jinou alternativu. Co jste do nich napsali, je mezi jejich alternativami.` : `${one} byl mezitím jinde přepnutý na jinou alternativu. Co jste do něj napsali, je mezi jeho alternativami.`;
-  if (kind === 'gone') return many ? `Víc odstavců (${names.length}) bylo mezitím jinde spojeno s vedlejšími nebo přesunuto do odkladiště. Verze, na které jste přepnuli, jsou mezi alternativami.` : `${one} byl mezitím jinde spojený s vedlejším nebo přesunutý do odkladiště. Verze, na kterou jste přepnuli, je mezi alternativami.`;
+  if (kind === 'gone') return many ? `Víc odstavců (${names.length}) už ve scénáři není – jinde byly mezitím spojeny s vedlejšími, odloženy nebo smazány. Verze, na které jste přepnuli, jsou mezi alternativami.` : `${one} už ve scénáři není – jinde byl mezitím spojený s vedlejším, odložený nebo smazaný. Verze, na kterou jste přepnuli, je mezi alternativami.`;
   return many ? `Víc odstavců (${names.length}) se ve stejnou chvíli změnilo i jinde. Ve scénáři jsou tamní verze, vaše jsou mezi jejich alternativami.` : `${one} se ve stejnou chvíli změnil i jinde. Ve scénáři je tamní verze, vaše je mezi jeho alternativami.`;
 }
 
@@ -587,6 +587,10 @@ export class CloudController {
     return () => void notify('Kopii sdíleného projektu kolegy se po odhlášení nepodařilo uložit – úložiště zařízení je plné nebo nedostupné.');
   }
 
+  /** The alternate shown instead of `id`, put away by a colleague's switch at once (#619); null = none. */
+  altTwin(id: string): string | null {
+    return this.session?.engine.altTwin(id) ?? null;
+  }
   /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
   canvasLock(): CanvasLockWhy | null {
     const c = this.canvasLoad;

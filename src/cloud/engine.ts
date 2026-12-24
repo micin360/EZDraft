@@ -1067,7 +1067,7 @@ export class SyncEngine {
       const put = paras ? paras.putIds(b) : (all ??= putAlts(this.doc)).get(b);
       if (!put?.size) continue;
       // (As it was put away, nothing written into it since.)
-      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.o && valueHash(wellFormed(String(x.a.text))) === put.get(x.id)!.h;
+      const asPut = (x: (typeof list)[number]) => !!put.get(x.id)?.o && typeof x.a.text === 'string' && valueHash(wellFormed(x.a.text)) === put.get(x.id)!.h;
       const rank = (x: (typeof list)[number]) => (put.has(x.id) ? (asPut(x) ? 4 : 2) : 0) + (x.a.src ? 0 : 1);
       const shown: typeof list = [];
       for (const x of list.sort((x, y) => rank(x) - rank(y) || (x.id < y.id ? -1 : 1))) {
@@ -1084,6 +1084,16 @@ export class SyncEngine {
   private dropTwins(id: string) {
     for (const [x, raw] of this.altTwins.get(id) ?? []) if (this.map('alt').get(x) === raw) this.map('alt').delete(x);
     this.altTwins.delete(id);
+  }
+
+  /** The alternate shown instead of `id` when a colleague's switch put the same version away too (#619); null = none (never one the user saved). */
+  altTwin(id: string): string | null {
+    for (const [x, list] of this.altTwins) {
+      if (!list.some(([y]) => y === id)) continue;
+      const b = /"b":("(?:[^"\\]|\\.)*")/.exec(this.docSeen.get(`alt/${x}`) ?? '')?.[1];
+      return b && this.concurrent?.paras.putIds(JSON.parse(b) as string).has(x) ? x : null;
+    }
+    return null;
   }
 
   /** The shared content now, without any effect (the next push still sees the last read state). */
@@ -1237,7 +1247,8 @@ export class SyncEngine {
       // The format number with it, as with any write (D-185; below one list of lines it comes with the join).
       // (Never in the way of reading what the collaborators wrote: a value nobody expected ends only the merging.)
       try {
-        if (hooks.settle() && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+        const settled = hooks.settle();
+        if ((hooks.paras.missed(this.docSeen) || settled) && this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
       } catch (e) {
         console.error('EZDraft: souběžné úpravy se nepodařilo sloučit', e);
       }
@@ -1445,7 +1456,7 @@ export class SyncEngine {
         if (sw) {
           const fm = spans ? spansRecord(spans, b.text.length) : sw.taken.fm;
           const { fm: _fm, ...taken } = sw.taken;
-          paras!.took(g, m, { ...taken, type: b.type, ...(fm ? { fm } : {}) }, sw.p?.id, since);
+          paras!.took(g, m, { ...taken, type: b.type, ...(fm ? { fm } : {}) }, sw.p?.id, since, sw.saved);
           this.swapAlts(sw, returned);
         }
       }
@@ -1507,7 +1518,7 @@ export class SyncEngine {
    * The alternate that became the text of the paragraph `b` here (gone from the project's list, #577, #619) and the one
    * its text (`shadow`) was put away as; null = the text was changed in another way.
    */
-  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt } | null {
+  private switched(b: Block, shadow: string, spans: readonly Span[] | undefined, typed: boolean, added: readonly Alt[] | undefined, alts?: () => readonly Alt[] | undefined): { taken: Alt; p?: Alt; saved?: boolean } | null {
     // (Saved before the switch: it was there already.)
     const p = added?.find((a) => wellFormed(a.text) === shadow) ?? (shadow === b.text ? undefined : alts?.()?.find((a) => a.b === b.id && wellFormed(a.text) === shadow));
     // (The same text in both: only its type or formatting tells the switch.)
@@ -1519,6 +1530,9 @@ export class SyncEngine {
     // (Never one it does not show: that version is there already, typed again it is no switch.)
     for (const [k, raw] of this.map('alt').entries()) if (!raws.has(k) && (this.docSeen.has(`alt/${k}`) || this.shadowKV.has(`alt/${k}`))) raws.set(k, raw);
     let near: Alt | null = null;
+    let exact: Alt | null = null;
+    // (That very version saved before by the user, the one put away took its place.)
+    let saved = false;
     for (const [id, raw] of raws) {
       if (have.has(id) || typeof raw !== 'string' || !raw.includes(JSON.stringify(b.id))) continue;
       let a: Alt | null = null;
@@ -1530,11 +1544,13 @@ export class SyncEngine {
         /* unreadable: none */
       }
       // (In the project it is an alternate still: only the same text typed again.)
-      if (!a || a.b !== b.id || a.text !== b.text) continue;
-      if (a.type === b.type && (!spans || sameSpans(a.fm ?? [], spansRecord(spans, b.text.length) ?? []))) return { taken: a, ...(p ? { p } : {}) };
-      near ??= a;
+      if (p && a?.b === b.id && a.type === p.type && a.text === wellFormed(p.text) && sameSpans(a.fm ?? [], p.fm ?? [])) saved = true;
+      if (exact || !a || a.b !== b.id || a.text !== b.text) continue;
+      if (a.type === b.type && (!spans || sameSpans(a.fm ?? [], spansRecord(spans, b.text.length) ?? []))) exact = a;
+      else near ??= a;
     }
-    return near && shadow !== b.text ? { taken: near, ...(p ? { p } : {}) } : null;
+    const taken = exact ?? (shadow !== b.text ? near : null);
+    return taken && { taken, ...(p ? { p } : {}), ...(saved ? { saved } : {}) };
   }
 
   /**

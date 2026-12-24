@@ -1034,6 +1034,7 @@ async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null)
 
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
+  twinOf: (id) => cloud.altTwin(id),
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,

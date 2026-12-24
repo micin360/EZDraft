@@ -237,6 +237,15 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
         eq(n('the saved copy edited by the other one: the version put away stays'), [blk(p).text, alts(p).sort()], [V[0], [O, 'Jde k oknu a zpět.'].sort()]);
         const q = two(list, [take('v0')], [(p) => void (p.alts = p.alts!.filter((x) => x.id !== 's'))]).p;
         eq(n('… discarded'), [blk(q).text, alts(q)], [V[0], [O]]);
+        // Words written meanwhile: at the version put away – the one saved stays as it was, whoever saved it and when.
+        const seen = two(list, [take('v0')], [type('Jde pomalu k oknu.')]);
+        eq(n('saved before, written into by the other one: both there'), [blk(seen.p).text, alts(seen.p).sort(), recs(seen.p), seen.b.said], [V[0], [O, 'Jde pomalu k oknu.'].sort(), [], ['text a2']]);
+        for (const id of ['a0', 'zz']) {
+          const w = two([alt('v0', V[0], 0)], [take('v0')], [(p) => void p.alts!.push(alt(id, O, 5)), type('Jde pomalu k oknu.')]).p;
+          eq(n(`saved by the one who writes (${id}): both there`), [blk(w).text, alts(w).sort(), w.alts!.find((x) => x.id === id)?.text, recs(w)], [V[0], [O, 'Jde pomalu k oknu.'].sort(), O, []]);
+        }
+        const both = two(list, [take('v0')], [take('v0'), type(`${V[0]} Tiše.`), takeText(O), type('Jde pomalu k oknu.')]).p;
+        eq(n('saved before, both switched, one back and wrote: nothing lost'), [O, V[0], 'Tiše', 'pomalu'].filter((x) => !count(both, x)), []);
         const r = two(list, [take('v0')], [take('v0')]).p;
         eq(n('… both switched'), [blk(r).text, alts(r)], [V[0], [O]]);
       }
@@ -283,7 +292,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
           meet([a, b], order, each);
           const q = read(a);
           if (same || blk(q).text === V[0]) {
-            applyAltStep(q, step, 'undo');
+            applyAltStep(q, step, 'undo', undefined, (id) => a.e.altTwin(id));
             write(q, { type: 'action', text: O });
             push(a, q);
             settle(a, b);
@@ -292,6 +301,28 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
           eq(n(`Zpět, ${same ? 'the same one' : 'different ones'}: every version once`), [[blk(r).text, ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
           if (same) eq(n('… the script as before the switch'), blk(r).text, O);
         }
+      }
+      for (const later of [true, false]) {
+        // The version put away saved by the other one: Zpět leaves it there.
+        const [a, b] = start(seedOf([alt('v0', V[0], 0)]), ca, cb);
+        const p = read(a);
+        const was = altEntries(p);
+        take('v0')(p);
+        const step: AltStep = diffAlts(was, altEntries(p))!;
+        push(a, p);
+        if (later) {
+          settle(a, b);
+          change(b, takeText(O));
+        }
+        change(b, (q) => void q.alts!.push(alt('s1', O, 7)));
+        meet([a, b], order, each);
+        const q = read(a);
+        applyAltStep(q, step, 'undo', undefined, (id) => a.e.altTwin(id));
+        write(q, { type: 'action', text: O });
+        push(a, q);
+        settle(a, b);
+        const r = read(b);
+        eq(n(`Zpět, the version saved by the other one ${later ? 'since' : 'at once'}: it stays`), [blk(r).text, r.alts!.find((x) => x.id === 's1')?.text, alts(r).includes(V[0]), all(a) === all(b)], [O, O, true, true]);
       }
       {
         // Thrown away by the user afterwards: it never comes again.
@@ -435,6 +466,34 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     settle(a, b);
     const r = read(a);
     eq(n('the same one, moved by one of them at once'), [blk(r).text, alts(r).sort(), [...a.e.doc.getMap('alt').values()].filter((v) => String(v).includes(V[0])).length, recs(r), a.said, b.said], [V[0], [O, V[1]].sort(), 0, [], [], []]);
+  }
+  for (const how of ['moved', 'joined up']) {
+    // The other one was offline then; who switched is not back since.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(b, (p) => {
+      if (how === 'moved') p.blocks.push(...p.blocks.splice(2, 1));
+      else {
+        blk(p, 'a1').text += O;
+        p.blocks.splice(2, 1);
+      }
+    });
+    change(a, take('v0'));
+    send(a, b);
+    const p = read(b);
+    eq(n(`${how} before the switch came, the one who switched is away: its version is there`), [alts(p).includes(V[0]), alts(p).length], [true, 3]);
+    settle(a, b);
+    const r = read(b);
+    eq(n(`… and back`), [[...(how === 'moved' ? [blk(r).text] : []), ...alts(r)].sort(), recs(r), all(a) === all(b)], [[O, V[0], V[1]].sort(), [], true]);
+  }
+  {
+    // A broken alternate of a faulty client: left out, the project is read.
+    const [a, b] = start(seedOf(abc()), ca, cb);
+    change(a, take('v0'));
+    const m = a.e.doc.getMap<string>('alt');
+    const [id, raw] = [...m.entries()].find(([, v]) => v.includes(O))!;
+    m.set(id, JSON.stringify({ ...JSON.parse(raw), text: { toString: null } }));
+    settle(a, b);
+    eq(n('a broken alternate: read without it'), [blk(read(b)).text, alts(read(b))], [V[0], [V[1]]]);
   }
   {
     // The same version from two branches: both, each with its name – also on a device that only reads.

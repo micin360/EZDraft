@@ -102,6 +102,8 @@ interface Switch {
   p?: string;
   /** The version of the paragraph's type written with it. */
   z?: number;
+  /** The text of the script was among the alternates too, saved by the user: `p` took its place. */
+  c?: 1;
 }
 /** Characters as they were here: ids, text, attributes with the version that set each. */
 interface Piece {
@@ -204,6 +206,7 @@ function switchOf(v: unknown): Switch | null {
     ...(src && typeof src.k === 'string' ? { src: { k: src.k, ...(typeof src.l === 'string' ? { l: src.l } : {}) } } : {}),
     ...(typeof x.p === 'string' && x.p ? { p: x.p } : {}),
     ...(count(x.z) ? { z: x.z } : {}),
+    ...(x.c === 1 ? { c: 1 as const } : {}),
   };
 }
 
@@ -493,9 +496,9 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   };
   /**
    * After the paragraph `m` got the alternate `alt` as its text (at the end of the step, in its transaction); `p` = the
-   * alternate its old text became, `since` = this device's clock before the step.
+   * alternate its old text became, `since` = this device's clock before the step, `saved` = that text was saved before too.
    */
-  const took = (g: Gone | null, m: Y.Map<unknown>, alt: Pick<Alt, 'type' | 'text' | 'fm' | 'o' | 'at' | 'src'>, p: string | undefined, since: number) => {
+  const took = (g: Gone | null, m: Y.Map<unknown>, alt: Pick<Alt, 'type' | 'text' | 'fm' | 'o' | 'at' | 'src'>, p: string | undefined, since: number, saved = false) => {
     const e = g && known.get(g.key)?.e;
     const it = m._map.get('text');
     const yt = lastOf(it);
@@ -514,6 +517,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       ...(alt.src ? { src: { ...alt.src } } : {}),
       ...(p ? { p } : {}),
       ...(z && !z.deleted && z.id.client === doc.clientID && z.id.clock >= since ? { z: z.id.clock } : {}),
+      ...(p && saved ? { c: 1 as const } : {}),
     };
     // (Whoever wrote its footnotes is known here too.)
     const k = { ...e.k };
@@ -724,8 +728,47 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     readAll();
     return idsPut([...(byId.get(id) ?? [])].flatMap((key) => {
       const e = known.get(key)!.e!;
-      return e.s ? [[key, e.s.p, e.o, e.h] as const] : [];
+      return e.s ? [[key, e.s.p, e.o, e.h, e.s.c === 1] as const] : [];
     }));
+  };
+  /** Before words are written into the alternate `alt` (`raw`): the version the user had saved stays as one of its own. */
+  const keepSaved = (id: string, alt: string, raw: string) => {
+    const from = putIds(id).get(alt);
+    const a = from?.saved ? obj(raw) : null;
+    if (!from || !a || valueHash(wellFormed(str(a.text))) !== from.h) return;
+    const mark = `${BACK}${from.map}|c|${from.o || alt}`;
+    if (pd().has(mark)) return;
+    const own = conflictId(['saved', id, from.o || alt]).replace(/^mc/, 'as');
+    doc.getMap<string>('alt').set(own, stableStringify({ ...a, id: own }));
+    pd().set(mark, '1');
+  };
+  /**
+   * Alternates taken in where the paragraph had been moved, joined or deleted before – that text never came here, the one
+   * who took it in may not be back for long: the alternate is there again. `seen` = the entries as read last.
+   */
+  const missed = (seen: ReadonlyMap<string, string>): boolean => {
+    const alts = doc.getMap<string>('alt');
+    const gone = [...seen].filter(([k]) => k.startsWith('alt/') && !alts.has(k.slice(4))).map(([, raw]) => obj(raw));
+    if (!gone.length) return false;
+    readAll();
+    let wrote = false;
+    for (const map of withSwitch) {
+      if (mapAt(map)) continue;
+      for (const key of switches(map)) {
+        const e = known.get(key)!.e!;
+        const s = e.s!;
+        if (pd().has(BACK + key) || isOver(key) || wentWith(map) === key) continue;
+        // (Taken in where the paragraph is now already.)
+        if ([...(byId.get(e.i) ?? [])].some((x) => x !== key && known.get(x)!.e!.s?.g === s.g && !isOver(x))) continue;
+        const a = gone.find((x) => x?.b === e.i && str(x.type) === s.ty && valueHash(wellFormed(str(x.text))) === s.q);
+        if (!a) continue;
+        const id = restoredId(key);
+        alts.set(id, stableStringify({ ...a, id }));
+        pd().set(BACK + key, '1');
+        wrote = true;
+      }
+    }
+    return wrote;
   };
   /**
    * Of the paragraphs whose text is an alternate taken in: whether an alternate is that very version, put away by
@@ -777,6 +820,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const { fm: had, ...rest } = obj(at[1])!;
     const fm = spansRecord(spans ?? shiftMany(cleanSpans(had, was.length), was, text), text.length);
+    keepSaved(id, at[0], at[1]);
     alts.set(at[0], stableStringify({ ...rest, text, ...(fm ? { fm } : {}) }));
     if (!said.has(id)) said.set(id, 'text');
   };
@@ -843,7 +887,10 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         const fm = spansRecord(c.spans, c.text.length);
         const v = stableStringify({ ...rest, text: c.text, ...(fm ? { fm } : {}) });
         if (c.text.length <= ALT_TEXT_MAX) {
-          if (v !== alts.get(p)) alts.set(p, v);
+          if (v !== alts.get(p)) {
+            keepSaved(id, p, alts.get(p)!);
+            alts.set(p, v);
+          }
           return;
         }
       }
@@ -881,7 +928,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     const w = known.get(key)!.e!.s!;
     const same = valueHash(now.toString()) === w.q;
-    took(g, to, { type: w.ty as Alt['type'], text: now.toString(), at: w.at, o: w.o, ...(w.src ? { src: w.src } : {}), fm: spansRecord(readSpans(now), now.length) }, x.s!.p, since);
+    took(g, to, { type: w.ty as Alt['type'], text: now.toString(), at: w.at, o: w.o, ...(w.src ? { src: w.src } : {}), fm: spansRecord(readSpans(now), now.length) }, x.s!.p, since, x.s!.c === 1);
     const mine = g && known.get(g.key)?.e;
     if (g && same && mine?.s) put(g.key, { ...mine, s: { ...mine.s, g: w.g } });
     words(g?.key ?? key);
@@ -1994,6 +2041,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
         );
       }
       if (stableStringify(next) === stableStringify(x)) return true;
+      if (col === 'alt' && next.text !== x.text) keepSaved(s.id, item, stableStringify(x));
       doc.getMap<string>(col).set(item, stableStringify(next));
       wrote = true;
       return true;
@@ -2003,7 +2051,14 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (!e) return null;
       const alts = doc.getMap<string>('alt');
       const list = [...alts.entries()].sort(([x], [y]) => (x < y ? -1 : 1));
-      for (const by of [...(thrown ? [e] : []), ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of list) {
+      const ids = putIds(s.id);
+      // (The one it was put away as, then another of the same put away; one the user saved is no such place.)
+      const places = (by: Entry) => {
+        const own = by.s?.p;
+        const rank = (x: string) => (x === own ? 0 : ids.has(x) ? 1 : 2);
+        return list.filter(([x]) => !own || rank(x) < 2).sort(([x], [y]) => rank(x) - rank(y));
+      };
+      for (const by of [...(thrown ? [e] : []), ...[e, ...twins].flatMap((x) => putAgain(x, s.id))]) for (const [id, raw] of places(by)) {
         const a = obj(raw);
         const was = wellFormed(str(a?.text));
         if (a?.b !== s.id || (valueHash(was) !== by.h && was !== text)) continue;
@@ -2130,5 +2185,5 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       console.error('EZDraft: úpravu smazaného odstavce se nepodařilo přečíst', e);
     }
   });
-  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, said };
+  return { settle, waits: () => marked && (shots().length > 0 || anc.kept('sV').length > 0), lost, dropped, droppedNotes, gone, took, unseen, typedAway, placed, split, joined, back, isSwitchType, shownAs, putIds, missed, said };
 }
