@@ -233,7 +233,7 @@ export function countTypes(blocks: Block[]): Record<ElementType, number> {
 const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
 
 /** Lines of the pages left out of the script: numbers and (MORE) / CONTINUED, then headers with their wording. */
-const pageNotes = (r: LayoutScript): string[] => {
+export const pageNotes = (r: LayoutScript): string[] => {
   const n = r.dropped - r.headers;
   return [
     ...(n ? [`${plural(n, 'řádek stránky (číslo strany, MORE, CONTINUED) vynechán', 'řádky stránek (čísla stran, MORE, CONTINUED) vynechány', 'řádků stránek (čísla stran, MORE, CONTINUED) vynecháno')}.`] : []),
