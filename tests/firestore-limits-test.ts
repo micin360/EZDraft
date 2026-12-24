@@ -851,8 +851,10 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   try {
     commitHook.n = 0;
     commitHook.fn = (n) => (n === 2 ? 'hang' : 'ok');
+    unavailable.add('projects/pL19'); // a lost connection
     const acked: string[] = [];
     const e = await S.t.sendBatch([{ id: 'small', update: new Uint8Array(10).fill(1) }, { id: 'huge', update: new Uint8Array(6_000_000).fill(2) }], (ids) => void acked.push(...ids)).then(() => null, (x: Error) => x.message);
+    unavailable.clear();
     held.release();
     await wait(50);
     eq('L19 spread over two commits: not acknowledged late', [/timeout/.test(e ?? ''), acked], [true, ['small']]);

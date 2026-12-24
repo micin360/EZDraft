@@ -354,7 +354,7 @@ await fast(async () => {
   pipe.gate = big;
   void writes.follow(big, 200_000);
   A.type();
-    void A.q.flush();
+  void A.q.flush();
   await wait(5_000);
   eq('P5e behind a large write of another project: no limit, online', [A.st.some((s) => s.refused || !s.online), await queued('p5e')], [false, 1]);
   // Its own time (28 s for 200 kB, here 7) and two waits passed and nothing is confirmed: the limit after all.
@@ -365,6 +365,30 @@ await fast(async () => {
   await A.close();
 }, 4, 4);
 
+// P5n. A large write gets its whole time again once the connection is back.
+{
+  let free!: () => void;
+  const real = performance.now.bind(performance);
+  void writes.follow(new Promise<void>((r) => (free = r)), 200_000);
+  performance.now = () => real() + 3_600_000;
+  const was = writes.large;
+  const A = await open('p5n');
+  let open2!: () => void;
+  pipe.gate = new Promise((r) => (open2 = r));
+  unavailable.add('projects/p5n');
+  await fast(async () => {
+    A.type();
+    await A.q.flush();
+  });
+  eq('P5n past its time, then the server does not answer: its time from then on', [was, writes.large], [false, true]);
+  performance.now = real;
+  unavailable.clear();
+  free();
+  open2();
+  connectivity.report(true);
+  await A.close();
+}
+
 // P5m. A large text of its own that is never confirmed: the limit too, not „offline“.
 await fast(async () => {
   const A = await open('p5m');
@@ -373,7 +397,9 @@ await fast(async () => {
   const big = new Y.Doc();
   big.getMap('m').set('i', new Uint8Array(150_000));
   await A.q.enqueue('yjs', 'p5m', Y.encodeStateAsUpdate(big), false, 'u1');
-  await A.q.flush();
+  const flushed = A.q.flush();
+  eq('P5m counted as a large one', await until(() => writes.large, 1_000), true);
+  await flushed;
   eq('P5m the limit, online, kept', [A.st.at(-1)!.refused?.code, A.st.some((s) => !s.online), await queued('p5m')], ['resource-exhausted', false, 1]);
   pipe.gate = null;
   free();
@@ -386,6 +412,7 @@ await fast(async () => {
   const B = await open('p5f');
   let free2!: () => void;
   pipe.gate = new Promise((r) => (free2 = r));
+  await writes.follow(Promise.resolve()); // (the clock of the blocks above ran ahead)
   const other = new BroadcastChannel('aidraft:writes');
   let asked = 0;
   other.onmessage = (e) => {
