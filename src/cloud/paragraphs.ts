@@ -215,7 +215,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
   /** Characters put in arrived, or anything a shot waits for. */
   let marked = true;
   /** Characters put in (`copies`), as read last; null = to be read again. */
-  let marks: { root: (key: string) => string; list: Map<string, [number, number][]> } | null = null;
+  let marks: { root: (key: string) => string; list: Map<string, [number, number][]>; again: Set<string> } | null = null;
   const clockOf = (key: string) => Number(key.slice(key.lastIndexOf('|') + 1));
   const mapOf = (key: string) => key.slice(0, key.indexOf('|'));
   /** Of every writer: where its characters are in the entries (null = to be read again). */
@@ -322,7 +322,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
     }
     // How far the writers of those let go of had seen: enough to tell an edit they did not know from one they did. Of
     // the oldest ones only together.
-    const stubs = [...pd().entries()].flatMap(([key, raw]) => (key.startsWith('z:') && key.includes('|') ? [{ key, ...(stubOf(raw) ?? { d: 0, k: {} }) }] : []));
+    const stubs = [...pd().entries()].flatMap<{ key: string; d: number; k: Entry['k'] }>(([key, raw]) => (key.startsWith('z:') && key.includes('|') ? [{ key, ...(stubOf(raw) ?? { d: 0, k: {} }) }] : []));
     if (stubs.length > STUBS * 1.1) {
       for (const x of stubs.sort((a, b) => Math.min(b.d, now) - Math.min(a.d, now) || clockOf(b.key) - clockOf(a.key)).slice(STUBS)) {
         for (const [c, k] of Object.entries(x.k)) saw[c] = Math.max(saw[c] ?? 0, k);
@@ -610,7 +610,7 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
       if (had) had.push(at);
       else list.set(src, [at]);
     }
-    return (marks = { root, list });
+    return (marks = { root, list, again: new Set(from.values()) });
   };
   /** Where a character is if it is still in the script. */
   const alive = (client: number, clock: number) => {
@@ -621,8 +621,13 @@ export function watchParagraphs(engine: SyncEngine, anc: Ancestors, origins: rea
 
   /** Put in by another device already: there, or taken away again by someone who saw it. */
   const had = (e: Entry, c: number, k: number): boolean => {
-    const { root, list } = copies();
-    return (list.get(root(`${c}:${k}`)) ?? []).some(([a, b]) => !(a === c && b === k) && (!unread(e, a, b) || !!spot(a, b) || goneWith(a, b).length > 0));
+    const { root, list, again } = copies();
+    // (One put in elsewhere again was taken away by that; of several at once only the first one stays – `twice`: that
+    // the others are gone says nothing.)
+    const last = (list.get(root(`${c}:${k}`)) ?? []).filter(([a, b]) => !again.has(`${a}:${b}`)).sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    const other = ([a, b]: [number, number]) => !(a === c && b === k);
+    const first = last[0];
+    return last.some((x) => other(x) && (!unread(e, ...x) || !!alive(...x))) || (!!first && other(first) && (!!spot(...first) || goneWith(...first).length > 0));
   };
 
   /** Where in the visible text of `yt` the characters are: the index of each (of a deleted one, where it was). */

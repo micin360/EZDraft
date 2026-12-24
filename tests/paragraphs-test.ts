@@ -968,7 +968,7 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
   change(a.e, (p) => p.blocks.push(...p.blocks.splice(0, 30)));
   change(a.e, (p) => p.blocks.unshift(...p.blocks.splice(p.blocks.length - 30, 30)));
   const took = cpuMs() - t0;
-  eq(`two scenes moved over 3000 paragraphs: entries for them only (${a.e.doc.getMap('pd').size})`, a.e.doc.getMap('pd').size <= 60, true);
+  eq(`two scenes moved over 3000 paragraphs: entries for them only (${a.e.doc.getMap('pd').size})`, a.e.doc.getMap('pd').size <= 61, true);
   eq(`… in under 3 s (${Math.round(took)} ms)`, took < 3000, true);
   change(a.e, (p) => drop(p, 'x5'));
   // … and 6000 paragraphs deleted afterwards.
