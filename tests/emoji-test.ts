@@ -135,6 +135,17 @@ for (const ids of [[1, 2], [2, 1]]) {
     eq(`S3 ${ids} typed after an emoji a collaborator replaced meanwhile`, [a.text, b.text], ['A😁👍B', 'A😁👍B']);
   }
   {
+    // … and two edits before it is read (the app pushes once more right before reading): the collaborator's text stays.
+    const [a, b] = team('AB', ids);
+    b.edit(1, 1, '😁x');
+    give(b, a);
+    a.edit(2, 2, '👍');
+    a.edit(4, 4, 'y');
+    a.edit(0, 0, '');
+    settle([a, b]);
+    eq(`S6 ${ids} several edits over a collaborator’s not read yet: nothing of it is lost`, [a.text, b.text], ['A😁xB👍y', 'A😁xB👍y']);
+  }
+  {
     // Formatting that ends inside an emoji (from a file).
     const [a, b] = team('A😀B', ids);
     a.edit(3, 3, '😁C', [{ s: 0, e: 4, k: 'bold' }]);

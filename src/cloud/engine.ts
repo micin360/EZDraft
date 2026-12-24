@@ -1208,7 +1208,8 @@ export class SyncEngine {
           if (yt instanceof Y.Text) {
             const p = applyLocalEdit(yt, shadow, b.text, spans);
             this.moveChars(b, yt, shadow, p);
-            this.shadowText.set(b.id, yt.toString());
+            // What the user has – never a collaborator's text not read here yet: the next push would take it for deleted (#614).
+            this.shadowText.set(b.id, b.text);
           } else {
             // The element's text was not a shared text (faulty client): the local edit replaces it.
             m.set('text', newText(b.text, spans));
