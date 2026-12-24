@@ -2074,7 +2074,7 @@ export class CloudController {
       this.status === 'online'
         ? n
           ? this.info.role === 'viewer' || this.session?.noAccess
-            ? `neodesláno – ${waits} (vidíte je jen vy, odešlou se, až budete mít právo úprav)`
+            ? `neodesláno – ${waits} (vidíte ${n === 1 ? 'ji jen vy, odešle' : 'je jen vy, odešlou'} se, až budete mít právo úprav)`
             : waits
           : 'synchronizováno'
         : this.status === 'offline'
