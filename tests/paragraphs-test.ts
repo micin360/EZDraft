@@ -2109,6 +2109,20 @@ for (const [ca, cb] of [[1, 2], [2, 1]] as const) {
     const q = a.e.read(base());
     eq(n('a footnote in the other end'), [q.textMarks?.map((m) => m.note?.text), all(a.e) === all(b.e)], [['Dubové.'], true]);
   }
+  // Split and joined again, a footnote written on a character of the end; the other one splits it: it stays on it.
+  {
+    const { a, b } = pair(ca, cb);
+    splitJoin(a.e, 5, 'n1');
+    const p = clone(a.e.read(base()));
+    const at = blk(p, 'a1').text.indexOf('ostele');
+    p.textMarks = [{ blockId: 'a1', start: at, end: at + 1, kind: 'footnote', note: { id: 'fn1', text: 'Dubové.' } }];
+    a.e.pushBlocks(p.blocks, groupMarks(p.textMarks), () => p.alts);
+    a.e.pushData(p);
+    cutAt(b.e, 11, 'n2');
+    converge(a.e, b.e);
+    const q = a.e.read(base());
+    eq(n('a footnote on a character joined again'), [q.textMarks?.map((m) => [m.note?.text, blk(q, m.blockId).text.slice(m.start, m.end)]), all(a.e) === all(b.e)], [[['Dubové.', 'o']], true]);
+  }
   // Written, deleted there by a third one: in whatever order the two splits come.
   const ends = ([[0, 1], [1, 0]] as const).map((order) => {
     const { a, b } = pair(ca, cb);
