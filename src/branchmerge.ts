@@ -332,7 +332,8 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
       // A name deleted with its line is not joined into a paragraph that mentions it.
       const next = b0.blocks[i + 1];
       const cue = x.type === 'character' || x.type === 'parenthetical';
-      const k = b0.blocks.slice(0, i).findLastIndex((y) => own.has(y.id));
+      let k = i - 1;
+      while (k >= 0 && !own.has(b0.blocks[k].id)) k--;
       const into = k >= 0 ? text.get(b0.blocks[k].id)! : '';
       if (hasText(into, was) && !hasText(baseText[k], was) && !(cue && next && !own.has(next.id) && !hasText(into, baseText[i + 1]))) joins.push([b0.blocks[k].id, x.id]);
       else if (!cue) {
